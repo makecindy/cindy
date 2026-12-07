@@ -130,7 +130,7 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
     } };
   }
   const buildBindings = () => skillhubIpcBindings({ skillhub: {
-    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: ['example', 'local'].flatMap(name => {
+    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: ['example', 'local', 'local/nested'].flatMap(name => {
       const absolutePath = target(name);
       const mdPath = path.join(absolutePath, 'SKILL.md');
       return fs.existsSync(mdPath) ? [{ kind: 'skill', engine: 'claude-code', scope: 'project', name, absolutePath, mdPath, workingDir: project }] : [];
@@ -268,6 +268,18 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   fs.mkdirSync(localDir);
   const localNotes = path.join(localDir, 'notes.txt');
   fs.writeFileSync(localNotes, 'Keep my notes');
+  const nestedDir = path.join(localDir, 'nested');
+  const nestedManifest = path.join(nestedDir, 'SKILL.md');
+  fs.mkdirSync(nestedDir);
+  fs.writeFileSync(nestedManifest, md('nested'));
+  const namespaceScan = await scan();
+  assert.ok(namespaceScan.skills.some(skill => skill.absolutePath === nestedDir));
+  const namespacePick = await pick();
+  await assert.rejects(invoke('import-local', {
+    grantToken: namespacePick.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(nestedManifest, 'utf8'), md('nested'));
+  fs.rmSync(nestedDir, { recursive: true });
   await scan();
   const retry = await pick();
   assert.equal((await use(retry)).errorCode, 'CONFLICT_USER_OWNED');

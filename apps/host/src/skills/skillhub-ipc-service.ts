@@ -302,8 +302,13 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       };
       checkRoot();
       // A plain directory is user-owned even though it cannot appear in a Skill scan.
-      const needsSkillGrant = () => linked || findScannedSkill(activeSnapshot(ctx), target) !== undefined
-        || ['SKILL.md', 'skill.md'].some(file => fs.lstatSync(path.join(target, file), { bigint: true, throwIfNoEntry: false }) !== undefined);
+      const hasManifestEntry = (directory: string) => ['SKILL.md', 'skill.md'].some(file =>
+        fs.lstatSync(path.join(directory, file), { bigint: true, throwIfNoEntry: false }) !== undefined);
+      const needsSkillGrant = () => linked || hasManifestEntry(target)
+        || activeSnapshot(ctx)?.grants?.records.some(({ skill }) =>
+          [skill.absolutePath, ...(skill.discoveryPaths ?? [skill.discoveredPath])].some(source => isPathWithin(target, source)))
+        // Skill discovery supports a namespace directory with one level of nested Skills.
+        || fs.readdirSync(target, { withFileTypes: true }).some(entry => entry.isDirectory() && hasManifestEntry(path.join(target, entry.name)));
       const previous = original && needsSkillGrant() ? await requireSkill(ctx, target) : undefined;
       if (previous && (!previous.record.target || previous.record.target.linkOnly
         || previous.record.skill.builtIn || previous.record.skill.managedByPlugin || previous.record.pluginSnapshot)) {
@@ -566,15 +571,11 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     } catch { throwIpcError('PRECONDITION_FAILED', 'Skill source changed; refresh and retry'); }
   }
 
-  function findScannedSkill(state: Scan | undefined, source: string, id?: string) {
-    return state?.grants?.records.find(({ skill, pluginSnapshot }) =>
-      (id === undefined || id === skill.id) && (skill.absolutePath === source
-        || (pluginSnapshot && (skill.discoveryPaths ?? [skill.discoveredPath]).includes(source))));
-  }
-
   async function requireSkill(ctx: HostIpcHandlerContext, source: string, id?: string) {
     const state = activeSnapshot(ctx);
-    const record = findScannedSkill(state, source, id);
+    const record = state?.grants?.records.find(({ skill, pluginSnapshot }) =>
+      (id === undefined || id === skill.id) && (skill.absolutePath === source
+        || (pluginSnapshot && (skill.discoveryPaths ?? [skill.discoveredPath]).includes(source))));
     if (!state?.grants || !record) throwIpcError('PRECONDITION_FAILED', 'Refresh the Skill list and retry');
     if (!record.pluginSnapshot && (record.skill.managedByPlugin
       || isPluginManagedSkillPath(record.skill.absolutePath, ports.getManagedSkillRoots()))) {
