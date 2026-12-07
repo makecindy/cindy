@@ -226,7 +226,7 @@ import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src
 import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
-import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, maskPath, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
+import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
@@ -243,11 +243,9 @@ import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
-import { createHostLearnRuntime } from './agent/learn-runtime.js';
 import { isCindyLearnSkillEnabled } from '../../desktop/src/main/skillhub/activationPreferences.js';
 import { getNewTaskDraftSelection } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
-import { admitPluginEngineSwitchTarget } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
-import { invokeHostLearnFromDevice, isHostLearnEvent } from './assembly/learn.js';
+import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { hostClaudeOAuthPorts } from './ipc-bindings/maker-provider-auth.js';
@@ -2788,37 +2786,6 @@ const taskWriteAdmission = {
 };
 const skillhubMarketFetch = createSkillhubMarketFetcher(serverApi, () =>
   readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl);
-const hostLearn = createHostLearnRuntime({
-  ...taskWriteAdmission, profileDir, getDatabase: getCurrentDbClientSnapshot,
-  input: {
-    withLearnTurn: inputQueue.withLearnTurn,
-    drainLearnTurn: inputQueue.drainLearnTurn,
-    learnRevisionActive: inputQueue.learnRevisionActive,
-    learnRevisionSettled: inputQueue.learnRevisionSettled,
-    discardLearnRevision: inputQueue.discardLearnRevision,
-    profileRouteStartupSignal: inputQueue.profileRouteStartupSignal,
-  },
-  maker: () => agentGraph?.maker ?? null,
-  isReady: () => runtime.state === 'ready' && !!agentGraph,
-  isEnabled: isCindyLearnSkillEnabled,
-  ports: {
-    listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-    draft: agent => getNewTaskDraftSelection(activeOwnerScopeKey(), agent),
-    admitPluginEngine: target => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
-    market: skillhubMarketFetch, pendingHandoff, insertMessage: insertSessionMessage,
-    sessionCreated: (id, workDir) => {
-      sessionDraftPorts.emitSessionCreated(id);
-      sessionDraftPorts.notifyPluginSessionCreated({ sessionId: id, workdir: workDir });
-    },
-    getAppLocale: () => Intl.DateTimeFormat().resolvedOptions().locale,
-    recoverInstalls: owner => recoverSkillInstalls?.(owner),
-  },
-  log: createLogger('learn-host'), maskPath,
-  publish: (payload, ownerStamp) => {
-    eventHub.publish({ type: 'plugin_push', channel: 'learn:event', payload, ownerStamp });
-    tapWindowBroadcast('learn:event', payload, ownerStamp);
-  },
-});
 const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
@@ -2921,7 +2888,16 @@ const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
-  learn: () => hostLearn,
+  learn: {
+    readOwnerStamp: taskWriteAdmission.readOwnerStamp, isOwnerBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
+    profileHoldGeneration: taskWriteAdmission.profileHoldGeneration,
+    getDatabase: getCurrentDbClientSnapshot, inputQueue, maker: () => agentGraph?.maker ?? null,
+    isReady: () => runtime.state === 'ready' && !!agentGraph, isEnabled: isCindyLearnSkillEnabled,
+    listProviders, readGateway: currentGateway, readOwnerScopeKey: activeOwnerScopeKey, readDraft: getNewTaskDraftSelection,
+    listPluginEngines: listPluginEngineViews, readModelDisableOverrides,
+    market: skillhubMarketFetch, pendingHandoff, insertMessage: insertSessionMessage, sessions: sessionDraftPorts,
+    recoverInstalls: owner => recoverSkillInstalls?.(owner), broadcastWindow: tapWindowBroadcast,
+  },
   imBindings: {
     readOwner: readSessionOwnerStamp,
     readDisplayName: () => projectAuthState().user?.name ?? null,
@@ -2990,6 +2966,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
 });
+const hostLearn = learnRuntimeFor(hostAssemblyContext);
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,

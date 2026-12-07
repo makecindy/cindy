@@ -210,7 +210,7 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
   };
 
   return {
-    readReplyDatabase: deps.getDatabase, operations, retire,
+    operations, retire,
     tools: { authorizeSkillLearning, skillLearning },
     recover() {
       if (!deps.isReady() || deps.isOwnerBoundaryPending()) return;

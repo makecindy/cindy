@@ -21,17 +21,17 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
-import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { Maker } from '@cindy/maker-core';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { LearnEventPayload, LearnRunPublic } from '../../../desktop/src/shared/learnTypes.js';
-import { createHostLearnRuntime } from '../agent/learn-runtime.js';
 import { holdError } from '../agent/profile-hold.js';
-import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
-import { invokeHostLearnFromDevice, isHostLearnEvent } from '../assembly/learn.js';
+import { assembleHostFamilies, createHostNativeOwnerEvents, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import { invokeHostLearnFromDevice, learnRuntimeFor, type HostLearnAssemblyPorts } from '../assembly/learn.js';
+import type { HostLearnRuntimeDeps } from '../agent/learn-runtime.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { createEventHub } from '../events.mjs';
@@ -116,10 +116,16 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
         return recoverSkillInstalls(stamp.dataOwnerId, gate, error => { throw error; });
       },
   };
-  const learn = createHostLearnRuntime({
-    ...storageDeps,
+  const learnPorts: HostLearnAssemblyPorts = {
+    getDatabase: storageDeps.getDatabase, readOwnerStamp: storageDeps.readOwnerStamp,
+    profileHoldGeneration: storageDeps.profileHoldGeneration, isOwnerBoundaryPending: storageDeps.isOwnerBoundaryPending,
     isReady: () => ready, isEnabled: () => enabled, maker: () => maker,
-    input: {
+    listProviders: async () => { throw new Error('fixture: use the stored route'); },
+    readGateway: () => null, readOwnerScopeKey: () => owner.dataOwnerId, readDraft: () => null,
+    listPluginEngines: () => assert.fail('unexpected plugin engine'), readModelDisableOverrides: () => undefined,
+    market: ports.market, pendingHandoff: ports.pendingHandoff, insertMessage: ports.insertMessage,
+    recoverInstalls: ports.recoverInstalls, sessions: { emitSessionCreated() {}, notifyPluginSessionCreated() {} },
+    inputQueue: {
       async withLearnTurn(id, signal, check, dispatch) {
         const session = fake.getSession(id);
         return dispatch(session, signal, check, () => {}, (_generation, observe) => {
@@ -135,18 +141,22 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
       learnRevisionSettled: async () => true,
       discardLearnRevision: async (_session, check, discard) => { check(); await discard(); },
       profileRouteStartupSignal: () => new AbortController().signal,
-    },
-    ports,
-    publish(payload, ownerStamp) {
+    } satisfies HostLearnRuntimeDeps['input'],
+    broadcastWindow(channel, payload, ownerStamp) {
+      assert.equal(channel, 'learn:event');
+      assert.ok(matchesHostIpcOwnerStamp(ownerStamp, owner));
       observed.push(payload);
-      events.publish({ type: 'plugin_push', channel: 'learn:event', payload, ownerStamp });
       when(payload.run.status).resolve(payload.run);
       if (payload.run.status === 'failed') provider.reject(new Error(payload.run.error));
     },
+  };
+  const assembly = testAssemblyContext({
+    profileDir: profile, get runtime() { return { owner: owner.dataOwnerId }; },
+    assertWritable: gate, eventHub: events, learn: learnPorts,
   });
+  const learn = learnRuntimeFor(assembly);
   void provider.promise.catch(() => {});
   t.after(async () => { acceptTurn.resolve(); await learn.retire(); });
-  const assembly = testAssemblyContext({ learn: () => learn });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly).learn;
   let beforeReply: (() => Promise<void>) | undefined;
   const route = createHostIpcRoute({
@@ -156,7 +166,7 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
   const server = createHostServer({
     instanceId, token, probe: () => ({}), isOwnerReady: () => true, webAuth: createWebAuth(), events,
     getAuthState: () => owner, readSessionOwnerStamp: () => owner,
-    requiresNativeOwnerEvent: isHostLearnEvent,
+    requiresNativeOwnerEvent: createHostNativeOwnerEvents(),
     ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
       const reply = await route.handle(request);
       if (request.channel === (options.replyChannel ?? 'learn:list-runs')) await beforeReply?.();

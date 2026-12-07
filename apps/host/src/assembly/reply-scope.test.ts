@@ -64,7 +64,7 @@ test('every git-github channel is registered with the GitHub family scope', () =
   const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['companion-cloud', 'git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth', 'owner-location-resets', 'provider-custom', 'remote-ssh']);
+    ['companion-cloud', 'git-github', 'im-bindings', 'learn', 'maker-auxiliary-models', 'maker-provider-auth', 'owner-location-resets', 'provider-custom', 'remote-ssh']);
 });
 
 test('each directory write is claimed only by the owner-location-resets family', () => {
@@ -92,6 +92,22 @@ test('the auxiliary-model, Claude sign-in and custom provider families claim eve
   for (const { replyChannels } of HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels)) {
     for (const channel of replyChannels!) assert.equal(typeof scopes(channel), 'function', channel);
   }
+});
+
+test('each Learn channel is claimed only by the Learn family', () => {
+  const scopedFamilies = HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels);
+  const allClaims = [...scopedFamilies, ...HOST_INLINE_REPLY_SCOPES];
+  const channels = HOST_IPC_FAMILIES.learn.map(entry => entry.channel).sort();
+  assert.equal(channels.length, 6);
+  const learn = scopedFamilies.find(entry => entry.family === 'learn')!;
+  assert.deepEqual([...learn.replyChannels!].sort(), channels);
+  for (const channel of channels) {
+    assert.deepEqual(allClaims.filter(claim => claim.replyChannels?.includes(channel)).map(claim => claim.family), ['learn']);
+  }
+  const ctx = testAssemblyContext();
+  assert.throws(() => createHostReplyScopes(ctx, HOST_FAMILY_ASSEMBLY, [{
+    family: 'provider-custom', replyChannels: ['learn:apply'], replyScope: () => () => true,
+  }]), /learn:apply has two reply scopes/);
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {
