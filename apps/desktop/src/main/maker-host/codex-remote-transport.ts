@@ -247,6 +247,21 @@ case "$PLATFORM" in
   *) exit 78 ;;
 esac
 
+lock_domain() {
+  local NODE BOOT PID_NS
+  NODE="$(hostname)" && [ -n "$NODE" ] || return 1
+  if [ "$PLATFORM" = Linux ]; then
+    IFS= read -r BOOT < /proc/sys/kernel/random/boot_id || return 1
+    PID_NS="$(readlink /proc/self/ns/pid)" && [ -n "$PID_NS" ] || return 1
+  else
+    BOOT="$(sysctl -n kern.bootsessionuuid)" || return 1
+    PID_NS=host
+  fi
+  [ -n "$BOOT" ] || return 1
+  printf '%s:%s:%s' "$NODE" "$BOOT" "$PID_NS"
+}
+DOMAIN="$(lock_domain 9>&- 2>/dev/null)" || exit 75
+
 process_start() {
   if [ "$PLATFORM" = Linux ]; then
     # /proc field 22 is measured from boot, independently of wall clock edits.
@@ -262,10 +277,14 @@ process_start() {
 }
 
 # Keep one stable lock inode. Before exec the kernel serializes contenders;
-# during bootstrap the published PID/start record is the reservation.
+# during bootstrap the published owner record is the reservation.
 if [ -e "$LOCK/owner" ] || [ -L "$LOCK/owner" ]; then
   [ -f "$LOCK/owner" ] && [ ! -L "$LOCK/owner" ] || exit 73
-  { IFS= read -r OWNER_PID && IFS= read -r OWNER_START; } < "$LOCK/owner" || exit 73
+  {
+    IFS= read -r OWNER_PID && IFS= read -r OWNER_START && IFS= read -r OWNER_DOMAIN
+  } < "$LOCK/owner" || exit 75
+  # Local process status cannot establish liveness in another lock domain.
+  [ "$OWNER_DOMAIN" = "$DOMAIN" ] || exit 75
   case "$OWNER_PID" in ''|0|*[!0-9]*) exit 73 ;; esac
   [ -n "$OWNER_START" ] || exit 73
   if CURRENT_START="$(process_start "$OWNER_PID" 9>&- 2>/dev/null)" && [ -n "$CURRENT_START" ]; then
@@ -304,12 +323,15 @@ SOCKET="$CONTROL_DIR/app-server-control.sock"
 [ ! -e "$SOCKET" ] && [ ! -L "$SOCKET" ] || exit 74
 
 START="$(process_start "$$" 9>&- 2>/dev/null)" && [ -n "$START" ] || exit 73
-# A fixed staging name is safe under the kernel lock. A killed pre-exec
-# process cannot leave a half-written owner record. File mutations inherit
-# the guard until they finish, even if the parent shell dies first.
-rm -f "$LOCK/owner.next" || exit 73
-printf '%s\\n%s\\n' "$$" "$START" > "$LOCK/owner.next" || exit 73
-mv -f "$LOCK/owner.next" "$LOCK/owner" || exit 73
+# Publish a complete record without replacing a reservation won in another
+# lock domain. The kernel guard may only be local to this node.
+STAGED="$(mktemp "$LOCK/owner.XXXXXXXX")" || exit 73
+trap 'rm -f "$STAGED"' EXIT
+printf '%s\\n%s\\n%s\\n' "$$" "$START" "$DOMAIN" > "$STAGED" || exit 73
+if [ "$PLATFORM" = Linux ]; then LINK_OPTION=-T; else LINK_OPTION=-h; fi
+ln "$LINK_OPTION" "$STAGED" "$LOCK/owner" 2>/dev/null && [ "$STAGED" -ef "$LOCK/owner" ] || exit 73
+rm -f "$STAGED" || exit 73
+trap - EXIT
 printf '%s' ${shellQuote(DAEMON_PREPARE_DISPATCHED)}
 # Preserve the PID across exec and keep the guard FD out of the daemon.
 exec ${command(['app-server', 'daemon', 'bootstrap', '--remote-control'])} 9>&-

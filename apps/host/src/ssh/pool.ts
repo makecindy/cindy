@@ -5,7 +5,9 @@ import {
   readSshConfigDetailed, type HostConfig, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import { createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts } from './host-key-store.js';
+import {
+  captureHostSshReplyIdentity, createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts,
+} from './host-key-store.js';
 import type { SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { waitForAction, type SharedAction } from './explicit-action.js';
 
@@ -33,6 +35,8 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
 }) {
   const lifetime = new AbortController();
   const admission = createHostSshAdmission(ports);
+  const assertOwner = captureHostSshReplyIdentity(ports);
+  const assertReplyIdentity = () => { assertOwner(); lifetime.signal.throwIfAborted(); };
   const captureDialAdmission = () => {
     const assertAdmitted = admission();
     return () => { lifetime.signal.throwIfAborted(); assertAdmitted(); };
@@ -187,6 +191,7 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   return {
     get: (id: string) => pool.get(id),
     captureAdmission: captureDialAdmission,
+    assertReplyIdentity,
     async assertConfigured(config: HostConfig) {
       const check = captureDialAdmission();
       const current = await readTarget(config.id);

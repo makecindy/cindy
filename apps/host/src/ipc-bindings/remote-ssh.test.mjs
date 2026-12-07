@@ -1561,20 +1561,26 @@ test('Host explicit daemon preparation checks the verified target at HTTP delive
   assert.equal(remote.starts, 1);
 });
 
-test('Host explicit daemon preparation rejects a hold cycle at HTTP delivery', { timeout: 20_000 }, async t => {
-  const remote = await codexFixture(t);
-  const f = await fixture(t, {
-    onRemoteExec: remote.exec,
-    afterRoute(channel, reply) {
-      if (channel !== PREPARE_ENTRY.channel || !reply.body.ok) return;
-      f.hold();
-      f.releaseHold();
-    },
-  });
-  await f.pinHost();
-  await assert.rejects(f.prepareDaemon(), { code: 'OWNER_CHANGED' });
-  assert.equal(remote.starts, 0);
-});
+for (const timing of ['bootstrap receipt', 'account reply', 'HTTP reply', 'HTTP hold cycle']) {
+  test(`Host explicit daemon preparation settles a successful start through hold at the ${timing}`,
+    { timeout: 20_000 }, async t => {
+      const remote = await codexFixture(t);
+      remote.setState('daemon-down');
+      const f = await fixture(t, {
+        onRemoteExec: remote.exec,
+        afterRoute(channel, reply) {
+          if (!timing.startsWith('HTTP') || channel !== PREPARE_ENTRY.channel || !reply.body.ok) return;
+          f.hold();
+          if (timing === 'HTTP hold cycle') f.releaseHold();
+        },
+      });
+      if (timing === 'bootstrap receipt') remote.pauseBootstrapReply(() => { f.hold(); });
+      if (timing === 'account reply') remote.pauseAccount(() => { f.hold(); });
+      await f.pinHost();
+      assert.deepEqual(await f.prepareDaemon(), { ready: true });
+      assert.equal(remote.starts, 1);
+    });
+}
 
 for (const boundary of ['account reply', 'HTTP reply']) {
   test(`Host explicit daemon preparation discards a success crossing A→B→A at the ${boundary}`, { timeout: 20_000 }, async t => {
@@ -1778,7 +1784,7 @@ test('Host explicit daemon preparation reclaims a dead bootstrap owner before th
     const interrupted = f.start({ pause: 'bootstrap' });
     assert.equal(await interrupted.entered, 'bootstrap');
     const owner = path.join(f.install, '.codex-daemon-prepare', 'owner');
-    assert.match(await fs.readFile(owner, 'utf8'), /^\d+\n\S.*\n$/);
+    assert.match(await fs.readFile(owner, 'utf8'), /^\d+\n\S.*\n\S.*\n$/);
     assert.equal((await f.start().receipt).exitCode, 73);
     interrupted.kill();
     assert.equal((await interrupted.receipt).signal, 'SIGKILL');
@@ -1788,6 +1794,34 @@ test('Host explicit daemon preparation reclaims a dead bootstrap owner before th
     assert.equal((await f.start().receipt).exitCode, 0);
     assert.equal(await f.startCount(), 2, 'the interrupted and explicitly retried starts never overlapped');
   });
+
+for (const recorded of ['another lock domain', 'unverified legacy owner']) {
+  test(`Host explicit daemon preparation preserves a live shared reservation from ${recorded}`,
+    { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+      const first = await isolatedDaemonShell(t);
+      const second = await isolatedDaemonShell(t);
+      const running = first.start({ pause: 'bootstrap' });
+      assert.equal(await running.entered, 'bootstrap');
+      const reservation = '.codex-daemon-prepare/owner';
+      const [pid] = (await fs.readFile(path.join(first.install, reservation), 'utf8')).split('\n');
+      const seenFromSecond = path.join(second.install, reservation);
+      await fs.mkdir(path.dirname(seenFromSecond));
+      // Separate guard inodes model local-only kernel locks over one logical reservation.
+      // A different start identity makes the local PID table look safe to reclaim.
+      const otherStart = process.platform === 'darwin' ? 'Sun Jan  1 00:00:00 2023' : 'foreign-boot:100';
+      const owner = `${pid}\n${otherStart}\n${recorded === 'another lock domain' ? 'foreign-domain\n' : ''}`;
+      await fs.writeFile(seenFromSecond, owner);
+      const outcome = await second.start().receipt;
+      const started = await second.startCount();
+      const preserved = await fs.readFile(seenFromSecond, 'utf8');
+      assert.equal(await first.startCount(), 1);
+      running.resume();
+      assert.equal((await running.receipt).exitCode, 0);
+      assert.equal(outcome.exitCode, 75);
+      assert.equal(started, 0);
+      assert.equal(preserved, owner);
+    });
+}
 
 // A fake Codex executable at the managed path lets the actual guarded shell
 // action observe a daemon that came up, or a version that changed, after the

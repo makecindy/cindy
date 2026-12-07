@@ -33,6 +33,7 @@ async function startStoppedDaemon(host: RemoteHost, check: () => void, signal: A
   switch (receipt.exitCode) {
     case 73: throw createIpcError('PRECONDITION_FAILED', 'Could not reserve remote Codex daemon startup; try again');
     case 74: throw createIpcError('SSH_EXEC_FAILED', 'Could not verify the remote Codex daemon status');
+    case 75: throw createIpcError('PRECONDITION_FAILED', 'Another computer may be preparing remote Codex; try again after it finishes');
     case 76: throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The remote Codex version changed before startup');
     case 77: throw createIpcError('SSH_EXEC_FAILED', 'Permission denied reading the SSH Codex daemon socket');
     case 78: throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex startup requires flock on Linux or lockf on macOS');
@@ -52,8 +53,9 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
     });
     let dispatched = false;
     try {
+      // Login and socket checks can settle a sent startup during a hold.
       const check = () => {
-        admitted();
+        pool.assertReplyIdentity();
         signal.throwIfAborted();
         assertTarget();
       };
@@ -72,7 +74,7 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
         socketPath = await probe();
       } catch (error) {
         if (!isIpcError(error) || error.code !== 'REMOTE_CODEX_DAEMON_UNAVAILABLE') throw error;
-        dispatched = await startStoppedDaemon(host, check, signal);
+        dispatched = await startStoppedDaemon(host, () => { admitted(); check(); }, signal);
         socketPath = await probe();
       }
       check();
@@ -80,13 +82,13 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
       check();
       return { dispatched };
     } catch (error) {
+      pool.assertReplyIdentity();
       if (isIpcError(error) && error.code === 'RESULT_UNKNOWN') throw error;
       // Once startup may have happened, target invalidation is a lost outcome.
       // The route separately rejects changes of the authenticated owner.
       if (dispatched) {
         try { assertTarget(); } catch { throw unknownReceipt(); }
       }
-      admitted();
       if (isIpcError(error)) {
         if (dispatched) return { dispatched, error };
         throw error;
@@ -106,6 +108,7 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
 
   return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => {
     const admitted = pool.captureAdmission();
+    checkBeforeReply?.(async () => pool.assertReplyIdentity);
     signal?.throwIfAborted();
     const host = await pool.connectForExplicitAction(id, signal);
     admitted();
@@ -115,10 +118,10 @@ export function createHostCodexDaemonPreparation(pool: ReturnType<typeof createH
     const { dispatched, error } = await waitForAction(inFlight, JSON.stringify([id, identity]), signal, shared =>
       run(host, admitted, assertTarget, shared));
     const check = () => {
+      pool.assertReplyIdentity();
       try { assertTarget(); } catch (error) { throw dispatched ? unknownReceipt() : error; }
     };
     check();
-    admitted();
     signal?.throwIfAborted();
     checkBeforeReply?.(async () => check);
     if (error) throw error;
