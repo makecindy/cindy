@@ -1,5 +1,3 @@
-import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } from './remote-ssh.js';
-
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { AGENT_BINARIES_RESULT_FIELDS, agentBinariesIpcBindings, type AgentBinariesIpcDeps } from './agent-binaries.js';
@@ -52,7 +50,6 @@ import {
   makerCoreSettingsIpcBindings,
   type MakerCoreSettingsDeps,
 } from './maker-core-settings.js';
-import { MAKER_GOAL_RESULT_FIELDS, makerGoalIpcBindings, type MakerGoalDeps } from './maker-goal.js';
 import {
   MAKER_MCP_RESULT_FIELDS,
   makerMcpIpcBindings,
@@ -156,7 +153,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
-  ...MAKER_GOAL_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
   ...MAKER_MEMORY_RESULT_FIELDS,
   ...MAKER_MEMORY_SETTINGS_RESULT_FIELDS,
@@ -176,7 +172,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...PLUGIN_AUTHOR_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...PROVIDER_CATALOG_RESULT_FIELDS,
-  ...REMOTE_SSH_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
 };
@@ -209,7 +204,6 @@ export type HostIpcBindingsDeps =
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
-  & MakerGoalDeps
   & MakerMcpDeps
   & MakerMemoryDeps
   & MakerMemorySettingsDeps
@@ -227,7 +221,6 @@ export type HostIpcBindingsDeps =
   & PluginAuthorIpcDeps
   & PluginMarketIpcDeps
   & ProviderCatalogIpcDeps
-  & RemoteSshDeps
   & SkillhubIpcDeps
   & SubscriptionPoolQuotaIpcDeps;
 
@@ -250,7 +243,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
-    'maker-goal': makerGoalIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
     'maker-memory': makerMemoryIpcBindings(deps),
     'maker-memory-settings': makerMemorySettingsIpcBindings(deps),
@@ -271,7 +263,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'plugin-author': pluginAuthorIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
     'provider-catalog': providerCatalogIpcBindings(deps),
-    'remote-ssh': remoteSshIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }

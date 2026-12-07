@@ -13,6 +13,7 @@ import {
 const LOCKED_FINGERPRINTS: Record<string, string> = {
   'binding:list-attached': '250dd675cb37438c',
   'binding:resolve-session': 'f590945c3a4ed832',
+  'binding:revoke': 'e1b36e7807097fc5',
   'buddy-workspace:choose': '1b38a7c5829ffd8a',
   'buddy-workspace:get': '2d656cd76d9e5263',
   'buddy-workspace:reset': '3f4d817097c7b7d8',
@@ -170,6 +171,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
   'maker:remote-ssh:install-agent': '6639b4c0840f81ff',
   'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
+  'maker:remote-ssh:prepare-codex-daemon': '04c6b2bc8e9fae60',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',
   'maker:schedule:delete': '24b20d52f7849809',

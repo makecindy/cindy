@@ -236,7 +236,7 @@
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
 | `binding:resolve-session` | invoke | contract | — | 15 | `im/index.ts` |
-| `binding:revoke` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
+| `binding:revoke` | invoke | contract | — | 0 | `im/index.ts` |
 | `botImConnection:add` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
 | `botImConnection:adopt` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImPersonalAdoption.ts` |
 | `botImConnection:archive-lane` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |

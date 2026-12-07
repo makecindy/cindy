@@ -730,7 +730,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
-      telegram?.start();
+      void telegram?.start();
       void orca?.restoreReportQueues();
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
@@ -1979,7 +1979,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
-  telegram?.start();
+  await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
 }
 
@@ -2864,9 +2864,13 @@ const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getAc
 const ownerLocations = { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user };
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
-  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   canPublishSkillhub,
-  imBindings: { readOwner: readSessionOwnerStamp, readDisplayName: () => projectAuthState().user?.name ?? null },
+  imBindings: {
+    readOwner: readSessionOwnerStamp,
+    readDisplayName: () => projectAuthState().user?.name ?? null,
+    getImBindingWrites: () => telegram?.bindingWrites,
+  },
   remoteSsh: { getSshRuntime: () => hostSsh },
   ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
   github: {
@@ -2944,7 +2948,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
         } };
       },
     },
-    getSshRuntime: () => hostSsh,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
@@ -2957,7 +2960,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    goal: hostGoal,
     getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,

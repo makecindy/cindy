@@ -5,7 +5,7 @@ import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspace
 
 const store = createWorkspaceDirectoryStore({
   filePath: () => ownerScopedUserDataPath(DIALOGUE_WORKSPACE_SETTINGS_FILE),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey(),
   log: createLogger('dialogue-workspace'),
 }, 'dialogue');
 

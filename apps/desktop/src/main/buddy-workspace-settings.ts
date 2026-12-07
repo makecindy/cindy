@@ -28,7 +28,7 @@ function validDirectory(value: unknown): value is string {
 
 const store = createWorkspaceDirectoryStore({
   filePath: () => ownerScopedUserDataPath(BUDDY_WORKSPACE_SETTINGS_FILENAME),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey(),
   log: createLogger('buddy-workspace'),
 }, 'buddy');
 

@@ -341,6 +341,7 @@ import * as authManager from './authManager';
 import { createAuthCredentialRecovery } from './authCredentialRecovery';
 import {
   evaluateRelaunchBusyActivity,
+  evaluateUnattendedRelaunchBusyActivity,
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
@@ -7315,13 +7316,20 @@ const registerIpcHandlers = () => {
     makerStartupGate.complete();
     try {
       setUpdateAutoRelaunchBusyProbe(async () => {
-        return hasUpdateRelaunchBusyActivity({
-          readSynchronousBusy: () =>
-            getUpdateRelaunchControllers().length > 0 ||
-            hasInFlightRemoteInvokes() ||
-            anySessionInTurn(getMakerIfReady()),
-          readScheduleBusy: () => readUpdateRelaunchScheduleBusy(getScheduleStorageIfInitialized()),
-        });
+        return (
+          await evaluateUnattendedRelaunchBusyActivity({
+            ...readRelaunchActivitySources(),
+            anyUnattendedSessionBlocker: () =>
+              isAppSessionBoundaryPending() ||
+              authManager.isAuthFlowBusy() ||
+              getUpdateRelaunchControllers().length > 0 ||
+              hasInFlightRemoteInvokes(),
+            anyPiSubagentRunningAsync: () =>
+              hasActivePiSubagentRuns(path.join(app.getPath('userData'), 'pi-agent-home'), {
+                hostPid: process.pid,
+              }),
+          })
+        ).busy;
       });
       if (process.platform === 'darwin' && !app.isPackaged && personalMonitorEnvironment) {
         let personalReady = false;

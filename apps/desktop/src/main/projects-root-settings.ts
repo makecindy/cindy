@@ -4,7 +4,7 @@ import { createProjectsRootStore, PROJECTS_ROOT_SETTINGS_FILE, writeProjectsRoot
 
 const store = createProjectsRootStore({
   filePath: () => ownerScopedUserDataPath(PROJECTS_ROOT_SETTINGS_FILE),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey(),
   log: createLogger('projects-root-settings'),
 });
 
