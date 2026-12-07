@@ -21051,6 +21051,13 @@
           "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        },
+        "outline": {
+          "title": "Plan",
+          "ariaLabel": "Plan du document",
+          "toggleAria": "Afficher ou masquer le plan du document",
+          "showTooltip": "Afficher le plan",
+          "hideTooltip": "Masquer le plan"
         }
       },
       "sessionTabs": {

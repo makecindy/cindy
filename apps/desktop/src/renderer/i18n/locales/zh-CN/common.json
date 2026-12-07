@@ -20681,6 +20681,13 @@
           "truncatedNotice": "仅展示前 {{shownRows}} 行、前 {{shownCols}} 列（共 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅展示前 {{shownRows}} 行（共 {{totalRows}} 行）",
           "truncatedColsNotice": "仅展示前 {{shownCols}} 列（共 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "大纲",
+          "ariaLabel": "文档大纲",
+          "toggleAria": "切换文档大纲",
+          "showTooltip": "显示大纲",
+          "hideTooltip": "收起大纲"
         }
       },
       "sessionTabs": {

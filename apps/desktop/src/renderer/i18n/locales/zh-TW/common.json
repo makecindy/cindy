@@ -20681,6 +20681,13 @@
           "truncatedNotice": "僅顯示前 {{shownRows}} 列、前 {{shownCols}} 欄（共 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅顯示前 {{shownRows}} 列（共 {{totalRows}} 列）",
           "truncatedColsNotice": "僅顯示前 {{shownCols}} 欄（共 {{totalCols}} 欄）"
+        },
+        "outline": {
+          "title": "大綱",
+          "ariaLabel": "文件大綱",
+          "toggleAria": "切換文件大綱",
+          "showTooltip": "顯示大綱",
+          "hideTooltip": "收合大綱"
         }
       },
       "sessionTabs": {

@@ -20681,6 +20681,13 @@
           "truncatedNotice": "先頭 {{shownRows}} 行・{{shownCols}} 列のみ表示しています（全 {{totalRows}} 行・{{totalCols}} 列）",
           "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
           "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "アウトライン",
+          "ariaLabel": "ドキュメントのアウトライン",
+          "toggleAria": "ドキュメントのアウトラインを切り替え",
+          "showTooltip": "アウトラインを表示",
+          "hideTooltip": "アウトラインを隠す"
         }
       },
       "sessionTabs": {

@@ -21051,6 +21051,13 @@
           "truncatedNotice": "Mostrando las primeras {{shownRows}} filas y {{shownCols}} columnas de {{totalRows}} filas y {{totalCols}} columnas",
           "truncatedRowsNotice": "Mostrando las primeras {{shownRows}} de {{totalRows}} filas",
           "truncatedColsNotice": "Mostrando las primeras {{shownCols}} de {{totalCols}} columnas"
+        },
+        "outline": {
+          "title": "Esquema",
+          "ariaLabel": "Esquema del documento",
+          "toggleAria": "Alternar esquema del documento",
+          "showTooltip": "Mostrar esquema",
+          "hideTooltip": "Ocultar esquema"
         }
       },
       "sessionTabs": {

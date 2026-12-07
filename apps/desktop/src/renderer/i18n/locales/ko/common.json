@@ -20681,6 +20681,13 @@
           "truncatedNotice": "전체 {{totalRows}}행 {{totalCols}}열 중 처음 {{shownRows}}행 {{shownCols}}열만 표시합니다",
           "truncatedRowsNotice": "전체 {{totalRows}}행 중 처음 {{shownRows}}행만 표시합니다",
           "truncatedColsNotice": "전체 {{totalCols}}열 중 처음 {{shownCols}}열만 표시합니다"
+        },
+        "outline": {
+          "title": "개요",
+          "ariaLabel": "문서 개요",
+          "toggleAria": "문서 개요 전환",
+          "showTooltip": "개요 표시",
+          "hideTooltip": "개요 숨기기"
         }
       },
       "sessionTabs": {
