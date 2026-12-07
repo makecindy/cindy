@@ -279,8 +279,16 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
     grantToken: namespacePick.grantToken, installPath: localDir, force: true,
   }), { code: 'PRECONDITION_FAILED' });
   assert.equal(fs.readFileSync(nestedManifest, 'utf8'), md('nested'));
-  fs.rmSync(nestedDir, { recursive: true });
+  const linkedSource = path.join(root, 'linked-skill');
+  fs.renameSync(nestedDir, linkedSource);
   await scan();
+  // This discovery link was added after scanning, so only the on-disk guard sees it.
+  fs.symlinkSync(linkedSource, nestedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(invoke('import-local', {
+    grantToken: namespacePick.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(nestedManifest, 'utf8'), md('nested'));
+  fs.unlinkSync(nestedDir);
   const retry = await pick();
   assert.equal((await use(retry)).errorCode, 'CONFLICT_USER_OWNED');
   assert.deepEqual(fs.readdirSync(localDir), ['notes.txt']);

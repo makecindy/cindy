@@ -308,7 +308,12 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
         || activeSnapshot(ctx)?.grants?.records.some(({ skill }) =>
           [skill.absolutePath, ...(skill.discoveryPaths ?? [skill.discoveredPath])].some(source => isPathWithin(target, source)))
         // Skill discovery supports a namespace directory with one level of nested Skills.
-        || fs.readdirSync(target, { withFileTypes: true }).some(entry => entry.isDirectory() && hasManifestEntry(path.join(target, entry.name)));
+        || fs.readdirSync(target, { withFileTypes: true }).some(entry => {
+          const child = path.join(target, entry.name);
+          const directory = entry.isDirectory() || (entry.isSymbolicLink()
+            && fs.statSync(child, { bigint: true, throwIfNoEntry: false })?.isDirectory());
+          return directory && hasManifestEntry(child);
+        });
       const previous = original && needsSkillGrant() ? await requireSkill(ctx, target) : undefined;
       if (previous && (!previous.record.target || previous.record.target.linkOnly
         || previous.record.skill.builtIn || previous.record.skill.managedByPlugin || previous.record.pluginSnapshot)) {
