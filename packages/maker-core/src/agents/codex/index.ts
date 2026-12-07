@@ -4259,6 +4259,7 @@ assertRouteCurrent();
         data: {
           type: 'codex/usage_receipt',
           ...(isSubagent ? { isSubagent: true } : {}),
+          ...(isSubagent && turnId ? { rootTurnId: turnId } : {}),
           usage,
         },
       });

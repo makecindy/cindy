@@ -3953,6 +3953,173 @@ describe('usage through the production event pipeline', () => {
     } finally { await h.dispose(); }
   });
 
+  it('includes a BYOK child receipt in its parent turn estimate once', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const execution = { model: requestModel, providerId, credentialMode: 'provider-oauth' };
+    const root = { ...segment, id: 'codex:1:1', model: 'served-model', requestModel };
+    const child = { ...segment, id: 'codex-child:1:2', model: 'served-model', requestModel,
+      inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel
+        ? { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+            approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+        rootTurnId: 'root-turn', usage: {
+          execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50, segments: [child],
+        } }));
+      h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      expect(effects.fn('recordModelTurnUsage').mock.calls
+        .filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(2);
+    } finally { await h.dispose(); }
+  });
+
+  function byokChildTurn(h: ReturnType<typeof harness>) {
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const execution = { model: requestModel, providerId, credentialMode: 'provider-oauth' };
+    const root = { ...segment, id: 'codex:1:1', model: 'served-model', requestModel };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel
+        ? { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+            approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    const emitChild = (id: string, rootTurnId = 'root-turn', model = requestModel) => {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true, rootTurnId, usage: {
+        execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+        segments: [{ ...segment, id, model: 'served-model', requestModel: model,
+          inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+      } }));
+    };
+    const emitDone = (rootTurnId = 'root-turn') => {
+      h.emit(event('done', { raw: { id: rootTurnId }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+    };
+    return { emitChild, emitDone, execution, root, requestModel };
+  }
+
+  it('adds a late BYOK child receipt only to its matching completed turn', async () => {
+    const h = harness();
+    const { emitChild, emitDone } = byokChildTurn(h);
+    try {
+      emitDone();
+      await microtasks();
+      emitChild('codex-child:1:2', 'other-turn');
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      emitChild('codex-child:1:3');
+      await microtasks();
+      const calls = effects.fn('recordSchedulerTurnCost').mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.[0]).toMatchObject({ clientId: 'assistant-row', requireMessage: true });
+      expect(calls[1]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      emitChild('codex-child:1:3');
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(2);
+    } finally { await h.dispose(); }
+  });
+
+  it('adds multiple BYOK child receipts without counting the root receipt again', async () => {
+    const h = harness();
+    const { emitChild, emitDone, execution, root } = byokChildTurn(h);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      emitChild('codex-child:1:2');
+      emitChild('codex-child:1:3');
+      emitDone();
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000911, 9);
+      expect(effects.fn('recordModelTurnUsage').mock.calls.filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(3);
+    } finally { await h.dispose(); }
+  });
+
+  it('does not show a partial BYOK child subtotal when one child model is unpriced', async () => {
+    const h = harness();
+    const { emitChild, emitDone } = byokChildTurn(h);
+    try {
+      emitChild('codex-child:1:2');
+      emitChild('codex-child:1:3', 'root-turn', 'byok-openai-codex/unpriced');
+      emitDone();
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000141, 9);
+    } finally { await h.dispose(); }
+  });
+
+  it('includes a direct API provider child receipt priced by its response model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'direct-api-provider';
+    const execution = { model: 'selected-model', providerId, credentialMode: 'provider-oauth' };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === 'served-model'
+        ? { providerId, modelId: model, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+        rootTurnId: 'root-turn', usage: {
+          execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+          segments: [{ ...segment, id: 'codex-child:1:2', model: 'served-model',
+            inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+        } }));
+      h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        segments: [{ ...segment, id: 'codex:1:1', model: 'served-model' }],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+    } finally { await h.dispose(); }
+  });
+
+  it.each([['xd', false], ['openai', true]] as const)(
+    'keeps %s child receipt out of the parent message estimate', async (_provider, subscription) => {
+      const h = harness();
+      pricing(subscription);
+      try {
+        h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+          rootTurnId: 'root-turn', usage: {
+            execution: { model: 'test-model', providerId: subscription ? 'openai' : 'xd',
+              credentialMode: subscription ? 'oauth-bearer' : 'gateway-key' },
+            promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+            segments: [{ ...segment, id: 'codex-child:1:2', inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+          } }));
+        h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+          execution: { model: 'test-model', providerId: subscription ? 'openai' : 'xd',
+            credentialMode: subscription ? 'oauth-bearer' : 'gateway-key' },
+          promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+          segments: [{ ...segment, id: 'codex:1:1' }],
+        } }));
+        await microtasks();
+        expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+        expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000141, 9);
+      } finally { await h.dispose(); }
+    });
+
   it('reports BYOK Codex company usage under the response model', async () => {
     const h = harness();
     pricing(false);

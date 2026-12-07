@@ -2615,6 +2615,11 @@ describe('CodexAgent permissions', () => {
     const sending = handle.send({ type: 'user', content: 'hello' });
     await waitForExpectation(() => expect(host.request.mock.calls.some(([m]) => m === Method.TurnStart)).toBe(true));
     handlers.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.itemStarted!({ threadId: 'start-thread-id', turnId: 'turn-1', item: {
+      id: 'spawn-item', type: 'collabAgentToolCall', tool: 'spawnAgent',
+      senderThreadId: 'start-thread-id', receiverThreadIds: ['child-usage'],
+      status: 'inProgress', agentsStates: [],
+    } });
     handlers.descendantThreadStarted!({ thread: { id: 'child-usage', parentThreadId: 'start-thread-id', model: childModel } });
     handlers.descendantNotification!('child-usage', 'turn/started', {
       threadId: 'child-usage', turn: { id: 'child-turn' },
@@ -2629,6 +2634,7 @@ describe('CodexAgent permissions', () => {
       (e.data as { type?: string }).type === 'codex/usage_receipt')).toBe(true));
     const receipt = events.find(e => e.type === 'account_usage' &&
       (e.data as { type?: string }).type === 'codex/usage_receipt');
+    expect(receipt?.data).toMatchObject({ isSubagent: true, rootTurnId: 'turn-1' });
     expect((receipt?.data as { usage: { segments: unknown[] } }).usage.segments)
       .toEqual([expect.objectContaining({ model: expectedModel, requestModel: childModel, priceVariant: 'priority', modelConfirmed: true })]);
     handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
