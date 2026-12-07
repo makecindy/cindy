@@ -1,25 +1,3 @@
-/**
- * cindy_telegram_bot —— Agent 在 Telegram 轮次里直接驱动 Bot API。
- *
- * 作用域不来自模型参数:渠道在 provider 开始这一轮前登记 `ChannelToolScope`
- * (当前 chat / 触发者是不是用户 / 这条连接自己的 transport), 终态释放
- * (im/shared/channelToolScope.ts)。没有活跃作用域的调用一律 fail closed ——
- * 桌面任务、官方 hook 会话、轮次结束后的迟到调用都调不动任何 chat。
- * 已接线的后台回报另有发送媒体的租约，不授予上述渠道 API 或请求者身份。
- *
- * 目标 chat 的纪律:
- *   - 具名工具永远发到本轮所在的 chat / topic(不接受 chat_id 参数);
- *   - `call_api` 默认把 chat_id 钉在当前 chat。只有**本人私聊**触发的轮次允许指定别的
- *     chat_id(群轮次即使用户触发也不放开 —— 群窗口 / 引用块把成员可控文本注入本人轮次,
- *     注入可借用户身份把内容发到别的群; 与群历史检索 2026-07-30 的裁决同一信任模型);
- *   - 非本人触发的轮次只能用「只读 + 发消息」这一类方法, 管理动作(踢人 / 禁言 / 改群 /
- *     删消息 / 置顶 / 退群)需要用户触发, 否则 PERMISSION_DENIED;
- *   - 与长轮询抢更新 / 改 webhook / 注销的方法(getUpdates、setWebhook…)任何人都不能调。
- *
- * 出站回流: 经这里发出的消息与 transport 自己发的一样进群窗口, 下一轮群上下文里才看得到
- * "bot 刚才发了什么"。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -42,7 +20,6 @@ export interface TelegramBotMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
 }
 
-/** 任何人都不能经 Agent 调的方法: 抢长轮询 / 改 webhook / 注销 bot。 */
 const HARD_BLOCKED_METHODS: ReadonlySet<string> = new Set([
   'getUpdates',
   'setWebhook',
@@ -52,10 +29,6 @@ const HARD_BLOCKED_METHODS: ReadonlySet<string> = new Set([
   'close',
 ]);
 
-/**
- * 非本人触发的轮次允许的 call_api 方法前缀: 读信息、发消息、改自己发的消息、应答回调。
- * 其余(ban / restrict / promote / set*Chat* / pin / delete / leaveChat / 论坛话题管理…)需要用户触发。
- */
 const GUEST_ALLOWED_METHOD_RE =
   /^(get[A-Z]\w*|send[A-Z]\w*|copyMessages?|forwardMessages?|editMessage\w*|setMessageReaction|answer\w*|stopPoll|stopMessageLiveLocation)$/;
 
@@ -88,7 +61,6 @@ function denied(error: string) {
   return result({ ok: false, errorCode: 'PERMISSION_DENIED', error }, true);
 }
 
-/** Bot API 错误原样回给模型(error_code + description 足够它自纠); 其它异常不泄内部细节。 */
 function failure(err: unknown, method: string) {
   if (err instanceof TelegramApiError) {
     return result(
@@ -104,7 +76,6 @@ function failure(err: unknown, method: string) {
     );
   }
   const message = err instanceof Error ? err.message : String(err);
-  // transport 的 sendMedia / downloadFile 用短码表达可预期失败(NOT_FOUND / TOO_LARGE …)。
   if (/^[A-Z_]+(:\d+)?$/.test(message)) {
     return result({ ok: false, errorCode: message.split(':')[0], error: message, method }, true);
   }
@@ -122,7 +93,6 @@ function isTgMessage(value: unknown): value is TgMessage {
   );
 }
 
-/** 消息 id 参数: 原生数字 id 或渠道编码 `chatId|msgId`; 都解不出 → null。 */
 function nativeMessageId(value: string | undefined, fallback: string): number | null {
   const raw = (value ?? '').trim() || fallback;
   if (!raw) return null;
@@ -161,7 +131,6 @@ function withinDir(root: string, candidate: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/** workingDir 与 candidate 都取 realpath 后判定包含关系; 任一端解析失败或越界返回 null。 */
 async function realPathWithinDir(workingDir: string | undefined, candidate: string): Promise<string | null> {
   if (!workingDir) return null;
   try {
@@ -172,7 +141,6 @@ async function realPathWithinDir(workingDir: string | undefined, candidate: stri
   }
 }
 
-/** 群 / 私聊两种 chat 的只读信息(管理员列表只在群里有)。 */
 async function describeChat(scope: TelegramToolScope) {
   const api = scope.im.getBotApi();
   if (!api) throw new Error('NOT_CONNECTED');
@@ -276,7 +244,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       const scope = scopeOf();
       const ctx = deps.getSessionContext();
       const replyScope = !scope ? readTelegramReplyMediaScope(ctx) : null;
-      // Reply-only authority shares the transport, never requester identity or other Bot API tools.
       const target = scope ?? replyScope;
       if (!target) return noScope();
       if (reply_to_message_id !== undefined && nativeMessageId(reply_to_message_id, '') === null) {
@@ -287,8 +254,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
         if (!path.isAbsolute(absPath)) {
           return result({ ok: false, errorCode: 'PATH_NOT_ABSOLUTE', error: 'path 必须是绝对路径' }, true);
         }
-        // 非本人触发的轮次只能发本任务工作目录里的文件: 群成员不能借 bot 把本机任意文件发进群。
-        // 两端都按 realpath 判定(工作目录里指向外面的 symlink 也拦), 出站用校验过的真实路径。
         if ((scope && !scope.requesterIsOwner) || replyScope?.requesterIsOwner === false) {
           const real = await realPathWithinDir(deps.getSessionContext().workingDir, absPath);
           if (!real) return denied('非绑定用户触发的轮次只能发送当前任务工作目录内的文件。');
@@ -489,7 +454,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           return denied(`${key} 只能是当前对话(${scope.chatId}); 要操作别的 chat 请在私聊里由绑定用户发起。`);
         }
       }
-      // 不带 chat_id 的方法默认落在当前对话; topic id 只补给发送类方法(其它方法不认这个参数)。
       if (input.chat_id === undefined && method !== 'getMe' && !/^(get|set|delete)My[A-Z]/.test(method)) {
         const target = scope.im.resolveSendTarget(scope.laneUserId);
         input.chat_id = target.chat_id;
@@ -518,6 +482,5 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
   return server;
 }
 
-/** 测试用: 下载目录名(与 download_file 同源)。 */
 export const TELEGRAM_DOWNLOAD_SUBDIR = DOWNLOAD_SUBDIR;
 

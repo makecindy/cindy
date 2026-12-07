@@ -25,17 +25,14 @@ import { canonicalBotSession } from './botSessionOwners';
 import { useBotProfiles } from './botStore';
 import { useRemoteBots } from './useRemoteBots';
 
-/** Live identity of the original session behind a (read-only) task card; never a second task. */
 export interface BotTaskSessionRef {
   row: BotDelegationView | null;
   resolved: boolean;
   stale: boolean;
   targetId: string | null;
   session: Session | null;
-  /** The parent's device when the bot chat is remote; local controls stay hidden there. */
   sourceDeviceId: string | undefined;
   activity: { compactDetail?: string; workingPhase?: string; startedAtMs?: number | null } | null;
-  /** Actual runtime state of the original session, independent of the delegation status. */
   running: boolean;
   originConflict: boolean;
   open: () => void;

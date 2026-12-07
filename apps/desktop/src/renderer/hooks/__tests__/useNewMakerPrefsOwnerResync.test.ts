@@ -22,24 +22,19 @@ describe('useNewMakerPrefsOwnerResync (#4469)', () => {
     const syncWorker = vi.fn();
     const { rerender } = renderHook(() => useNewMakerPrefsOwnerResync(sync, syncWorker));
     expect(sync).toHaveBeenCalledTimes(1);
-    // MakerBootstrap only mounts after the maker IPC listener can receive this snapshot.
     expect(syncWorker).toHaveBeenCalledTimes(1);
 
-    // Unrelated re-render: same owner, same epoch, same generation → no push.
     rerender();
     expect(sync).toHaveBeenCalledTimes(1);
 
-    // Same-owner projection repair: only the generation moves.
     auth.current = { ...auth.current, dataOwnerGeneration: 2 };
     rerender();
     expect(sync).toHaveBeenCalledTimes(2);
 
-    // A rejected boundary restores the generation and bumps the recovery epoch.
     auth.current = { ...auth.current, dataOwnerRecoveryEpoch: 1 };
     rerender();
     expect(sync).toHaveBeenCalledTimes(3);
 
-    // Owner switch still re-pushes as before.
     auth.current = { dataOwnerId: 'owner-b', dataOwnerRecoveryEpoch: 1, dataOwnerGeneration: 5 };
     rerender();
     expect(sync).toHaveBeenCalledTimes(4);

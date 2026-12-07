@@ -1,19 +1,9 @@
-/**
- * 分工 prompts and parsing (docs/product-rules/bot-group-chat.md §7).
- *
- * Whether to split work is decided by code: the host always asks, the model only
- * fills a fixed JSON shape, and this module validates it (members, step count,
- * lengths). Nothing here reaches a system prompt; the step brief is the hidden
- * user segment of the Bot's 分工 Session.
- */
-
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import {
   BOT_GROUP_PLAN_MAX_STEPS,
   BOT_GROUP_PLAN_TASK_MAX_CHARS,
 } from '../../shared/botGroupChat.js';
 
-/** `auto`: decide; `forced`: 「+」→ 安排分工; `revise`: the user commented on the proposed plan. */
 export type PlanDecisionMode = 'auto' | 'forced' | 'revise';
 
 export interface PlanDecisionMember {
@@ -27,17 +17,10 @@ export interface PlanDecisionInput {
   groupName: string;
   organizerName: string;
   members: PlanDecisionMember[];
-  /**
-   * Recent group messages, oldest first, excluding `request`. `sharedReplyId` marks a thread
-   * reply re-posted to the main chat: a reference, never a new request.
-   */
   recent: Array<{ from: string; text: string; sharedReplyId?: string }>;
   request: string;
-  /** Names of what the user attached to `request`. */
   requestAttachments?: string[];
-  /** 引用回复: the earlier group message `request` quotes, as the host read it. */
   requestQuote?: { from: string; text: string; attachments?: number; attachmentName?: string };
-  /** Current proposed steps when revising. */
   currentSteps?: Array<{ botId: string; task: string }>;
 }
 
@@ -129,11 +112,6 @@ function extractJsonObject(text: string): unknown {
   }
 }
 
-/**
- * Strict validation of the organizer's answer; null means unusable (the caller tries the
- * next model). In `auto`, a plan that does not involve two different members is not a
- * division of work and is treated as "no" (§7.2).
- */
 export function parsePlanDecision(
   text: string,
   mode: PlanDecisionMode,
@@ -161,11 +139,6 @@ export function parsePlanDecision(
   return { needsPlan: true, steps };
 }
 
-/**
- * Card steps from an organizer's answer or a request that wrote them out (§7.0). Each step stops
- * for 继续, so one member's consecutive work is one step; code, not a prompt, keeps it so.
- * Null when a task is empty or the merged steps exceed the plan limit.
- */
 export function draftPlanSteps(items: ReadonlyArray<{ botId: string; task: string }>): PlanStepDraft[] | null {
   const steps: PlanStepDraft[] = [];
   for (const { botId, task } of items) {
@@ -182,21 +155,14 @@ export interface PlanStepBriefInput {
   groupName: string;
   botName: string;
   request: string;
-  /** Names of what the user attached to the request (bot-group-chat.md §3.1). */
   attachments?: string[];
-  /** The request's attachments come with this message (otherwise they came with an earlier one). */
   attachmentsIncluded?: boolean;
   steps: Array<{ position: number; botName: string; task: string; status: string }>;
   position: number;
-  /** Earlier steps' hand-offs, oldest first. */
   handoffs: Array<{ position: number; botName: string; note: string; files: string[] }>;
   recent: Array<{ from: string; text: string }>;
   workDir: string;
   branch: string | null;
-  /**
-   * `redo`: the user asked for changes after the step finished; `more`: the user added
-   * while it ran; `retry`: the previous attempt did not finish and the user commented.
-   */
   userNotes?: { kind: 'redo' | 'more' | 'retry'; texts: string[]; attachments?: string[] };
 }
 

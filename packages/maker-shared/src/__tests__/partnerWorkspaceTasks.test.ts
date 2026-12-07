@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：Desktop 与 Mobile 共用的伙伴任务分类与分桶模块（classifyPartnerTaskItem / classifyPartnerTaskList）。
- * - 规则依据：严格复用原生收件箱 taskInboxSection 四桶（待处理 inbox / 进行中 working / 稍后处理 snoozed / 已处理 archived）；
- *   侧栏嵌套任务仅包含待处理与进行中两类；未归档项目任务留在待处理而非误判为已处理；
- *   伙伴自身工作区空闲任务落入已处理并退出侧栏；历史截断仅作用于已处理桶。
- * - tier：unit（node）。
- */
 import { describe, expect, it } from 'vitest';
 import {
   classifyPartnerTaskItem,
@@ -71,7 +63,6 @@ describe('partnerWorkspaceTasks', () => {
     expect(autoContinue.bucket).toBe('working');
     expect(autoContinue.isSidebarTask).toBe(true);
 
-    // Unarchived task in a regular user project stays in Inbox 待处理 (not 已处理) until archived.
     const unhandledProjectTask = classifyPartnerTaskItem(
       {
         session: makeSession({
@@ -89,7 +80,6 @@ describe('partnerWorkspaceTasks', () => {
     expect(unhandledProjectTask.unreadDone).toBe(true);
     expect(unhandledProjectTask.isSidebarTask).toBe(true);
 
-    // Idle task in the partner's own workspace settles out of Inbox into archived (已处理).
     const idleBotOwnTask = classifyPartnerTaskItem(
       {
         session: makeSession({ id: 's-own-idle' }),

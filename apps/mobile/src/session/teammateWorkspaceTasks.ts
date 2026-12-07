@@ -1,12 +1,3 @@
-/**
- * Mobile partner workspace task classification & Inbox grouping.
- *
- * Delegates status priority & Inbox 待处理 / 进行中 / 已处理 rules directly to the shared
- * `@cindy/maker-shared/partner-workspace-tasks` module so Desktop and Mobile stay 100% aligned:
- * - Active partner tasks fold cleanly under their owning partner in List Mode & Avatar Mode.
- * - Archived / snoozed / settled tasks recede to「近况」and never inflate attention dots or headers.
- * - Cross-device delegated tasks resolve to their owning partner's host device when available.
- */
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
   classifyPartnerTaskList,
@@ -35,9 +26,7 @@ export interface MobileTeammateTaskSignals {
   runningSessionIds: ReadonlySet<string>;
   getLiveActivity(sessionId: string, deviceId?: string): RemoteSessionLiveActivity | null;
   hasPendingInteraction?(sessionId: string): boolean;
-  /** Optional host online predicate so stale remote running snapshots on offline machines decay. */
   isDeviceOnline?(deviceId: string): boolean;
-  /** Optional Inbox context signals matching main Home/Inbox rules. */
   isFollowing?(session: RemoteSession): boolean;
   isQuietRun?(session: RemoteSession): boolean;
   isProjectMuted?(session: RemoteSession): boolean;
@@ -98,23 +87,10 @@ export function classifyMobileTeammateTasks(
 }
 
 export interface MobileHomeTeammateTasksGrouping {
-  /** Active/classified task summary keyed by `taskTeammateKey`. */
   byTeammateKey: ReadonlyMap<string, MobileTeammateTasksSummary>;
-  /**
-   * Unpinned active session identity keys (`${deviceId}:${sessionId}`) attributed to visible teammates.
-   * Callers should filter by which teammates are actually expanded/reachable on screen.
-   */
   claimedSessionKeys: ReadonlySet<string>;
 }
 
-/**
- * Build a reusable teammate-key resolver shared between `groupHomeTeammateTasks` and Home's
- *「筛选 → 伙伴」filter so both cover all four attribution sources identically:
- * 1. Explicit teammate lane (`isTeammateTask` -> `companion.id`)
- * 2. Task running inside a teammate's own project folder (`teammateFolderOfProjectPath`)
- * 3. `rel === 'following'` links advertised on the `teammates` remote collection (modern V2 `send_to_session`)
- * 4. `taskTeammate.id` / `createdBySession.botId` (honoring `createdBySession.deviceId` for cross-device delegation)
- */
 export function createMobileTeammateKeyResolver(input: {
   teammates: readonly HostedRemoteCollectionItem[];
   cloudIds: ReadonlySet<string>;
@@ -167,8 +143,6 @@ export function createMobileTeammateKeyResolver(input: {
 
     const creatorId = taskTeammateId(session);
     if (!creatorId) return undefined;
-    // Prefer the originating partner's computer on cross-device delegations before falling back
-    // to the task's execution computer (and finally an unambiguous botId match).
     const ownerDeviceId = session.createdBySession?.deviceId ?? taskDeviceId;
     const ownerKey = taskTeammateKey(creatorId, ownerDeviceId, cloudIds, cindyIds);
     if (visibleKeys.has(ownerKey)) return ownerKey;
@@ -186,10 +160,6 @@ export function createMobileTeammateKeyResolver(input: {
   return { visibleKeys, mainSessionKeys, resolveKey };
 }
 
-/**
- * Group home sessions under their visible owning teammates using the same attribution rules
- * as Desktop (`botFollowScopes`) and Home filtering.
- */
 export function groupHomeTeammateTasks(input: {
   sessions: readonly RemoteSession[];
   teammates: readonly HostedRemoteCollectionItem[];
@@ -236,7 +206,6 @@ export function groupHomeTeammateTasks(input: {
   return { byTeammateKey, claimedSessionKeys };
 }
 
-/** Bubble active partner task statuses up to the partner's row / circular avatar status dot. */
 export function mergeMobileTeammateStatus(
   base: TeammateStatus,
   summary?: MobileTeammateTasksSummary,
@@ -251,10 +220,6 @@ export function mergeMobileTeammateStatus(
   return aggregateTeammateStatus([base, ...statuses]);
 }
 
-/**
- * Omit teammate-claimed active tasks from the lower Home task list while the top「伙伴」section
- * is showing them, recomputing project & overview counts so headers and "View all N" stay exact.
- */
 export function omitClaimedTeammateTasks(
   home: MobileHomePresentation,
   claimedSessionKeys: ReadonlySet<string>,

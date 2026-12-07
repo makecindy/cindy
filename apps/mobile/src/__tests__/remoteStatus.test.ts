@@ -30,8 +30,6 @@ beforeAll(async () => {
 });
 
 describe('remoteStatus', () => {
-  // A switch refusal reaches mobile inside the device-link IPC_ERROR envelope.
-  // Verify the real alert/toast formatter, which differs from chat rendering.
   it('localizes nested Harness errors without exposing the technical fallback', async () => {
     const previousLanguage = i18n.language;
     try {
@@ -87,8 +85,6 @@ describe('remoteStatus', () => {
     expect(describeRemoteError('REMOTE_WORKDIR_NOT_FOUND missing folder')).not.toBe(i18n.t('deviceLink.remoteError.notFound'));
   });
 
-  // #4841 (unit): the existing banner cases only cover stable codes, not a
-  // direct Expo Android DNS error that has bypassed the API wrapper.
   it('describes Expo Android DNS failure in the connection banner language', () => {
     const error = 'fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname';
     expect(describeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.transient'));
@@ -105,9 +101,6 @@ describe('remoteStatus', () => {
     expect(formatRemoteError(new Error('[NOT_CONNECTED] offline'))).toBe('[NOT_CONNECTED] offline');
   });
 
-  // Production create-failure formatter, unit: maker:create-session refuses
-  // with binary_not_ready inside the existing precondition envelope. Other
-  // preconditions must still use their original copy.
   it('renders the no-engine refusal in the current language, including after restoring draft state', async () => {
     const error = new DeviceLinkError('IPC_ERROR' as never, '[PRECONDITION_FAILED] binary_not_ready: No Agent engine is available');
     const raw = formatRemoteError(error);
@@ -128,9 +121,6 @@ describe('remoteStatus', () => {
     expect(describeNewSessionError(otherPrecondition)).toBe(otherPrecondition);
   });
 
-  // #13990 follow-up (unit): #13990 only exercised the formatter with an
-  // already-chosen name. Exercise the form's inputs, where the original route
-  // and saved draft can identify different computers from the latest submit.
   it('uses the failed request’s computer from the route, saved draft or submit', () => {
     const creationError = '[IPC_ERROR] [PRECONDITION_FAILED] binary_not_ready: No engine';
     const route = newSessionErrorFromRoute({
@@ -153,8 +143,6 @@ describe('remoteStatus', () => {
     expect(describeNewSessionError(submitted)).toBe(expected('Submit Tower'));
   });
 
-  // #13990 follow-up (unit): a saved draft may carry an unnamed label from a
-  // different locale. Previous formatter tests never passed a picker label or ID.
   it('only uses a known computer name in remote guidance', () => {
     const otherLocaleLabel = i18n.getResource('ja', 'common', 'devices.cloudCompanion.unknownDevice');
     expect(typeof otherLocaleLabel).toBe('string');
@@ -193,7 +181,6 @@ describe('remoteStatus', () => {
   });
 
   it('recognizes a host refusal because the task is still running', () => {
-    // 被控端 handler 抛 `[SESSION_RUNNING] ...`,经隧道到手机时外层 code 是 IPC_ERROR。
     expect(isSessionRunningRemoteError(
       new DeviceLinkError('IPC_ERROR' as never, '[SESSION_RUNNING] Session s1 is running a turn'),
     )).toBe(true);
@@ -265,7 +252,6 @@ describe('remoteStatus', () => {
       expect(connectionIssueHint('version-mismatch')).toContain('Update to the latest version');
       expect(connectionIssueTitle('unstable')).toBe('Connection keeps dropping');
       expect(connectionIssueTitle('device-removed')).toBe('Device removed');
-      // Official removal: the phone rejoins with one tap (2026-11-23), no sign-out.
       expect(connectionIssueHint('device-removed')).toContain('Rejoin');
     } finally {
       await i18n.changeLanguage(previousLanguage);

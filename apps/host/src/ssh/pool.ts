@@ -10,7 +10,7 @@ import type { SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 
 type PoolDeps = ConstructorParameters<typeof ConnectionPool>[0];
 
-function pathRevision(file: string) {
+export function pathRevision(file: string) {
   try {
     const target = realpathSync(file);
     const stat = statSync(target, { bigint: true });
@@ -37,7 +37,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     return () => { lifetime.signal.throwIfAborted(); assertAdmitted(); };
   };
   const trust = createHostSshTrustStore(ports);
-  // Catalog probes share the pool without writing diagnostics or opening prompts.
   const catalogProbe = new AsyncLocalStorage<boolean>();
   const log = (level: keyof PoolDeps['logger']): PoolDeps['logger']['info'] => (...args) => {
     if (!catalogProbe.getStore()) ports.logger[level](...args);
@@ -56,40 +55,38 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   }
 
   const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
-  async function captureReconnectTarget(config: HostConfig) {
-    const notDialed = () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed');
+  async function captureConfiguredTarget(config: HostConfig, changed: () => Error) {
     const revisions = new Map<string, string | null>();
-    // Compare effective fields once before credential I/O. The last guard
-    // verifies that the same config graph and pin still apply, using bounded
-    // metadata checks instead of a second async parse before dialing.
     const observe = (file: string) => {
       if (revisions.has(file)) return;
-      if (revisions.size >= 256) throw notDialed();
+      if (revisions.size >= 256) throw changed();
       revisions.set(file, pathRevision(file));
     };
     const assertCurrent = () => {
       try {
         for (const [file, revision] of revisions) {
-          if (pathRevision(file) !== revision) throw notDialed();
+          if (pathRevision(file) !== revision) throw changed();
         }
       } catch {
-        throw notDialed();
+        throw changed();
       }
     };
     try {
       observe(trust.filePath);
       const current = await readTarget(config.id, observe);
-      if (connectionFieldsChanged(config, current)) throw notDialed();
+      if (connectionFieldsChanged(config, current)) throw changed();
       if (current.authMethod === 'key' && current.identityFile) observe(current.identityFile);
       assertCurrent();
       return assertCurrent;
     } catch {
-      throw notDialed();
+      throw changed();
     }
   }
 
   const pool = new ConnectionPool({
-    logger, hostKeys: trust, captureDialAdmission, captureReconnectTarget,
+    logger, hostKeys: trust, captureDialAdmission,
+    captureReconnectTarget: config => captureConfiguredTarget(config,
+      () => createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed; the host was not dialed')),
     async requestPassphrase(config, signal) {
       if (catalogProbe.getStore()) {
         throw createIpcError('SSH_PASSPHRASE_REQUIRED', 'Connect to the SSH host to unlock the private key');
@@ -103,8 +100,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       return typeof answer === 'string' && answer.length <= 4096 ? answer : null;
     },
   });
-  // An alias's in-flight callers share a generation. Disconnect aborts that
-  // generation before touching the pool, including callers still reading config.
   const connecting = new Map<string, { abort: AbortController; callers: number; interactive: boolean }>();
 
   async function connect(id: string, signal: AbortSignal, assertAdmitted: () => void, interactive: boolean) {
@@ -112,8 +107,6 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     check();
     const config = await readTarget(id);
     check();
-    // A read or dial for one alias must leave accepted work on every other
-    // connection alone. A removed alias is refused on its own next admission.
     const existing = pool.get(id);
     if (existing && connectionFieldsChanged(existing.config, config)) {
       const status = existing.getStatus();
@@ -194,6 +187,8 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       return (await open(id, true, requestSignal)).snapshot();
     },
     connectForCatalog: (id: string, signal?: AbortSignal) => catalogProbe.run(true, () => open(id, false, signal)),
+    connectForInstall: (id: string, signal?: AbortSignal) => open(id, true, signal),
+    captureInstallTarget: (config: HostConfig) => captureConfiguredTarget(config, targetChanged),
     async disconnect(id: string) {
       try {
         captureDialAdmission()();

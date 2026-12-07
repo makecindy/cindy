@@ -6,7 +6,6 @@ type EmbeddedTarget = {
   owner: ReturnType<typeof getDataOwnerGeneration>;
 };
 
-// Scoped to the mounted details and plugin views in the current account.
 const embeddedTargets = new Map<string, Set<EmbeddedTarget>>();
 
 export function registerEmbeddedSidebarHost(

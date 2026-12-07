@@ -14,13 +14,9 @@ export type MobileVoiceCue = {
 
 const SAMPLE_RATE = 44_100;
 const SILENCE_TAIL_SECONDS = 0.025;
-// Fallback release if the player never reports completion (cue is ~0.3 s).
 const CUE_RELEASE_TIMEOUT_MS = 3_000;
-// Web Audio exponential ramps cannot start from 0; desktop starts and ends here.
 const SILENT_GAIN = 0.0001;
 
-// Same note and envelope as desktop apps/desktop/src/renderer/voice-input/startCue.ts:
-// a soft attack, a round body, then a short bell-like decay.
 export const MOBILE_VOICE_INTERACTION_NOTE: MobileVoiceCue = {
   fromFrequency: 880,
   toFrequency: 987.77,
@@ -32,7 +28,6 @@ export const MOBILE_VOICE_INTERACTION_NOTE: MobileVoiceCue = {
   attack: 0.008,
 };
 
-// Desktop's end cue: repeat the note, then answer a minor third lower.
 const LOWER_PITCH_RATIO = 2 ** (-3 / 12);
 export const MOBILE_VOICE_END_CUES: readonly MobileVoiceCue[] = [
   MOBILE_VOICE_INTERACTION_NOTE,
@@ -46,30 +41,10 @@ export const MOBILE_VOICE_END_CUES: readonly MobileVoiceCue[] = [
 
 const END_CUE = buildCueDataUri(MOBILE_VOICE_END_CUES);
 
-/**
- * Plays the optional end-of-dictation feedback, matching desktop's end cue.
- *
- * NOTE: there is intentionally NO start cue on mobile. Playing a cue through
- * expo-audio (`createAudioPlayer().play()`) re-activates the shared iOS
- * AVAudioSession, which silently stalls the concurrent AVAudioEngine capture tap
- * — the tap stops delivering PCM after ~300ms with no interruption / route /
- * configuration-change notification, so the recording captures nothing and the
- * ASR server times out waiting for packets. The end cue is safe because it only
- * plays after capture has stopped. Do NOT reintroduce a start cue through
- * expo-audio during capture; if start feedback is ever wanted, it must be played
- * natively in a way that does not touch the active record session.
- *
- * Audio feedback is intentionally best-effort: recording and transcription must
- * not depend on a platform accepting the generated data URI.
- */
 export function playMobileVoiceInputEndCue(): void {
   playCue(END_CUE);
 }
 
-// Players stay referenced until playback ends. expo-audio tears the native
-// player down when its JS object is garbage-collected; an unreferenced player
-// could be collected mid-cue during the UI updates that follow stop, cutting
-// the sound off after its first note.
 const playingCues = new Set<{ release(): void }>();
 
 function playCue(uri: string): void {
@@ -85,7 +60,6 @@ function playCue(uri: string): void {
         try {
           player.release();
         } catch {
-          // Already released.
         }
       },
     };
@@ -96,7 +70,6 @@ function playCue(uri: string): void {
     timer = setTimeout(() => entry.release(), CUE_RELEASE_TIMEOUT_MS);
     player.play();
   } catch {
-    // Optional feedback only.
   }
 }
 
@@ -111,7 +84,6 @@ function buildCueDataUri(cues: readonly MobileVoiceCue[]): string {
   return `data:audio/wav;base64,${encodeBase64(buildWav(samples))}`;
 }
 
-/** Gain at `t` seconds into a cue, reproducing desktop's exponential ramps. */
 export function mobileVoiceCueGain(cue: MobileVoiceCue, t: number): number {
   const ramp = (from: number, to: number, start: number, end: number): number =>
     from * ((to / from) ** Math.min(1, Math.max(0, (t - start) / (end - start))));

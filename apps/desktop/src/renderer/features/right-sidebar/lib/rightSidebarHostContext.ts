@@ -1,11 +1,8 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 
 export interface RightSidebarHostBridge {
-  /** Reads whether the attached RightSidebar is currently visually collapsed. */
   isCollapsed: () => boolean;
-  /** Reads whether the RightSidebar is currently detached into a separate window. */
   isDetached?: () => boolean;
-  /** Optional reactive subscription to collapsed-state changes without destabilizing the bridge ref. */
   subscribeCollapsed?: (listener: () => void) => () => void;
   getVisibleTabId?: (sessionId: string) => string | null;
   subscribeVisibleTab?: (listener: () => void) => () => void;
@@ -29,14 +26,12 @@ const RightSidebarHostContext = createContext<RightSidebarHostBridge | null>(nul
 
 export const RightSidebarHostProvider = RightSidebarHostContext.Provider;
 
-/** Non-null when rendered inside MainLayout's workspace shell. */
 export function useRightSidebarHost(): RightSidebarHostBridge | null {
   return useContext(RightSidebarHostContext);
 }
 
 const NOOP_SUBSCRIBE = () => () => {};
 
-/** Reactively tracks whether the attached RightSidebar is collapsed. */
 export function useRightSidebarCollapsed(host: RightSidebarHostBridge | null): boolean {
   const subscribe = useCallback(
     (listener: () => void) => host?.subscribeCollapsed?.(listener) ?? NOOP_SUBSCRIBE(),
@@ -46,7 +41,6 @@ export function useRightSidebarCollapsed(host: RightSidebarHostBridge | null): b
   return useSyncExternalStore(subscribe, getSnapshot, () => true);
 }
 
-/** Reactively tracks whether the RightSidebar is detached into a separate window. */
 export function useRightSidebarDetached(host: RightSidebarHostBridge | null): boolean {
   const subscribe = useCallback(
     (listener: () => void) => host?.subscribeCollapsed?.(listener) ?? NOOP_SUBSCRIBE(),

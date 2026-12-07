@@ -17,7 +17,6 @@ function directoryDevice(deviceId: string, name: string, platform: string, extra
   };
 }
 
-/** A 48×48 picture as the icon editor stores an upload (a PNG data URL). */
 function fixturePicture(): DeviceCustomIcon {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 48;
@@ -31,8 +30,6 @@ function fixturePicture(): DeviceCustomIcon {
   return canvas.toDataURL('image/png') as DeviceCustomIcon;
 }
 
-// UI regression: eight unread tasks used to force nested scrollbars and hide the headline.
-// Render the production panel and snapshot builder; only the host/data boundary is simulated.
 mountPage({
   render: ctx => {
     const now = Date.now();
@@ -57,8 +54,6 @@ mountPage({
       { name: 'Gemini 4 Neon', harness: 'acp' as const, money: 0, tokens: 11_700_000 },
     ];
     const scope: MenubarUsageScopeInput = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
-    // usage-lens: the chart's model and engine tabs as collect.ts sends them (owner request,
-    // 2026-12-05: models first, each plugin engine by name). Unnamed slices are named by the builder.
     if (ctx.case === 'usage-lens') {
       const modelSlices: MenubarUsageSliceInput[] = [
         { id: 'model:opus', name: 'Opus 5.5', color: 'model1' }, { id: 'model:sol', name: 'GPT-6.2 Sol', color: 'model2' },
@@ -95,9 +90,6 @@ mountPage({
     let listener: ((view: MenubarView | null) => void) | undefined;
     let unread = true;
     let devicesListed = true;
-    // crowded: nine sources at the widest panel, a balance and a used-up account on credits among
-    // them (a Windows screenshot, 2026-11-22: "100" wrapped over its "%" and "¥90.20" ran into
-    // the next column).
     const used = ctx.case === 'crowded' ? [87, 35, 63, 100, 0, 13, 48, 28] : [95, 39, 60];
     const names = ctx.case === 'crowded' ? ['alex', 'mxm', 'mira', 'leo', 'nova', 'vick', 'dash', 'guy'] : ['Home-PC', 'guyong', 'Work'];
     const build = () => {
@@ -112,9 +104,6 @@ mountPage({
       });
       if (ctx.case === 'crowded') sources.unshift({ kind: 'balance', id: 'cindy', logoSvg: MENUBAR_CINDY_LOGO, available: 90.2,
         fullAmount: 100, burnPerDay: 3, observedAtMs: now, currency: 'CNY', quota: null });
-      // detail-fit: a plugin engine reporting four windows, as Antigravity does; its detail page has
-      // the longest legend and reset sentence (a Windows recording, 2026-11-26: the page jumped up
-      // and down nonstop on Antigravity and Grok, never on OpenAI).
       if (ctx.case === 'detail-fit') sources.unshift({
         kind: 'subscription', id: 'antigravity', providerId: 'acp-plugin:agy:agy', family: 'plugin',
         logoSvg: familyLogo('plugin'), brand: 'Antigravity', account: null, plan: 'Google AI Pro',
@@ -246,10 +235,6 @@ mountPage({
             value: 26_221.17, tokens: 0, running: false, startedAtMs: null, idleStatus: '', meta: '' },
         ];
       }
-      // The header's device button and its page: this computer under remote control, two more
-      // online, two offline (folded away until opened). Built from a device directory like main's,
-      // so each row carries the icon the app shows: detected models and distributions, system
-      // marks, a chosen preset and an uploaded picture (owner report, 2026-12-05).
       const listed = !devicesListed ? null : [
         directoryDevice('self', 'Studio MacBook Pro', 'darwin', { isSelf: true, deviceInfo: { modelLabel: 'MacBook Pro (16-inch, 2024)' } }),
         directoryDevice('air', 'MacBook Air', 'darwin', { deviceInfo: { modelLabel: 'MacBook Air (M3, 2024)' } }),

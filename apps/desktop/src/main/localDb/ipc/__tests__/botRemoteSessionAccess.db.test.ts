@@ -47,7 +47,6 @@ beforeEach(() => {
       active++;
       peak = Math.max(peak, active);
       try {
-        // Real SQL through the production async Drizzle proxy, with a delayed RPC reply.
         const rows = sqlite.prepare(sql).raw().all(...params);
         await new Promise<void>((resolve) => setImmediate(resolve));
         beforeReply?.();
@@ -96,7 +95,6 @@ describe('remote visibility batch SQL', () => {
     expect(await projectRemoteSessionResult('local-db:sessions:get-many', rows)).toEqual(rows);
   });
 
-  // Integration: a queued sidebar-status reply loses access if the task is no longer observable.
   it('rechecks the same task scope on every status delivery in one database read', async () => {
     const ids = ['archived-task', 'removed', 'hidden-task', 'linked', 'worker', 'assigned-worker', 'review', 'side-chat'];
     const insert = sqlite.prepare("INSERT INTO sessions(id, source) VALUES (?, 'desktop')");
@@ -143,8 +141,6 @@ describe('remote visibility batch SQL', () => {
     const fromOrdinary = { id: 'from-ordinary', createdBySession: { kind: 'session', sessionId: 'ordinary', title: 'Ordinary task' } };
     const fromRemote = { id: 'from-remote', createdBySession: { kind: 'session', sessionId: 'other-device::hidden', title: 'Remote task', deviceId: 'other-device' } };
 
-    // Real readRemoteBotSessionAccessBatch returns 'background' for hidden/archived companions and plugin background tasks:
-    // list channels must omit createdBySession so hidden companion metadata never leaks into remote sidebars.
     expect(await projectRemoteSessionResult('local-db:sessions:list', [
       fromHiddenBot,
       fromArchivedBot,
@@ -171,7 +167,6 @@ describe('remote visibility batch SQL', () => {
       { sessionId: 'from-visible-bot', createdBySession: fromVisibleBot.createdBySession },
     ]);
 
-    // Live pushes for newly created/patched ordinary tasks must also strip hidden/background origins without dropping the visible task.
     expect(await projectRemoteBotPush({ session: fromHiddenBot }, 'local-db:sessions:created')).toEqual({
       session: { id: 'from-hidden-bot' },
     });
@@ -183,7 +178,6 @@ describe('remote visibility batch SQL', () => {
       session: fromVisibleBot,
     });
 
-    // Exact-ID reads and history queries keep 'background' companion lineage readable by ID.
     expect(await projectRemoteSessionResult('local-db:sessions:get', fromHiddenBot)).toEqual(fromHiddenBot);
     expect(await projectRemoteSessionResult('local-db:sessions:get-many', [fromHiddenBot, fromVisibleBot])).toEqual([
       fromHiddenBot,

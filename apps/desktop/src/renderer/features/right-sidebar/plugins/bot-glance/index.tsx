@@ -1,9 +1,3 @@
-/**
- * bot-glance plugin —— 右侧栏伙伴「近况」单例页签。
- *
- * 不出现在「+」菜单里（避免污染普通非伙伴任务），由伙伴头部近况按钮、
- * 左侧栏伙伴二级任务、以及伙伴对话内委派任务卡片按需打开。
- */
 import { lazy } from 'react';
 import { LayoutGrid } from 'lucide-react';
 import type { TFunction } from 'i18next';

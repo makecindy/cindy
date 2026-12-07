@@ -1,6 +1,3 @@
-/**
- * 运行期单例按账号隔离：换账号后冷却、目录缓存不沿用上一个账号的。
- */
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
@@ -37,8 +34,6 @@ const io = vi.hoisted(() => ({
   boundary: false,
 }));
 
-// Keep the real account runtime; capture only its event subscription so both
-// local and remote invalidation exercise the production directory/cache owner.
 vi.mock('../../subscription-accounts/runtime.js', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   const readPool = actual.readSubscriptionPoolUsage as (providerId: string) => Promise<unknown>;
@@ -48,8 +43,6 @@ vi.mock('../../subscription-accounts/runtime.js', async importOriginal => {
     readSubscriptionPoolUsage: (providerId: string) => (io.poolUsage ?? readPool)(providerId),
   };
 });
-// The account runtime now statically imports route admission. These directory/cache tests never
-// dispatch accounts; keep that permission leaf fail-closed without loading share/fast-policy assembly.
 vi.mock('../../subscription-accounts/legacyAccountAccess.js', () => ({
   legacyCodexAccountCanRun: () => false,
   openAiRouteAllowsModel: () => false,
@@ -76,8 +69,6 @@ vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({ readDevicePro
 vi.mock('../bindings.desktop.js', () => ({ listProviderGroupBindings: () => ({}) }));
 vi.mock('../store.js', () => ({ readProviderGroup: io.group, readStoredProviderGroup: io.group }));
 vi.mock('../coolingStore.js', () => ({ readProviderGroupCooling: () => ({}), writeProviderGroupCooling: vi.fn() }));
-// Heavy leaves used only by service's failover/auto-resume paths, which these runtime
-// cases never execute. The real service/runtime/client/executor/reader stay in place.
 vi.mock('../../maker-ipc/interruptedTurnAutoResume.js', () => ({ interruptedTurnResumeDelayMs: () => 0 }));
 vi.mock('../../shared/agentInputQueue.js', () => ({ USAGE_LIMIT_RESET_AUTO_RESUME_REASON: 'usage-limit-reset' }));
 vi.mock('../failurePolicy.js', () => ({
@@ -116,8 +107,6 @@ afterEach(() => {
 });
 
 describe('provider group runtime', () => {
-  // PR #7697: local group scheduling must count app bindings without sending
-  // them through a loopback remote lease. A remote group's binding is excluded.
   it('counts local application bindings in the owning group only', () => {
     owner = 'local-app-group-owner';
     const load = getProviderGroupApplicationLoad();
@@ -149,9 +138,6 @@ describe('provider group runtime', () => {
     expect(getProviderGroupApplicationLoad().runningProviders()).toEqual(['q']);
     setProviderGroupApplicationLoadListener(() => {});
   });
-  // Unit / provider-sharing.md §5.1 (2026-11-02): resolveMembers must reject a signed-out shared computer,
-  // where groupAssigned tasks run directly. Existing quota fixtures mock the catalog and miss guest projection.
-  // Minimal regression: connected:false + groupSize:3 on an active share; exercise the real catalog reader.
   it.each([
     [false, { state: 'unavailable', reason: 'disconnected' }],
     [true, { state: 'ok', view: { connected: true } }],
@@ -216,7 +202,6 @@ describe('provider group runtime', () => {
     expect(scope.isCurrent()).toBe(true);
     owner = 'owner-d';
     expect(scope.isCurrent()).toBe(false);
-    // 换账号之后才记上的占用落在 owner-c 那份里，owner-d 看不到。
     scope.externalLoad.recordPick('laptop', 's1', 'anthropic', 'local');
     expect(scope.externalLoad.running('anthropic', 'local')).toBe(1);
     expect(getProviderGroupOwnerScope().externalLoad.running('anthropic', 'local')).toBe(0);
@@ -241,24 +226,11 @@ describe('remote group continuity wiring', () => {
     expect(await groups.readGroup('group-owner', 'openai', { allowSnapshot: true })).toEqual(config);
     const snapshot = groups.readSnapshotGroup!('group-owner', 'openai');
     expect(snapshot).toBeInstanceOf(Promise);
-    // Mirrors service.ts's never-run task path; a sync config would throw here.
     await expect(snapshot.catch(() => null)).resolves.toEqual(config);
     io.catalog.mockResolvedValueOnce([]);
     expect(await groups.readGroup('other-owner', 'openai')).toBeNull();
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.assignBeforeStart
-  //   -> assignFromRemoteGroup for a new task) racing a first group pick that creates the local
-  //   routing generation for the same owner/provider.
-  // - Rule: provider-groups.md short-outage section: a live directory reply is the owner's current
-  //   membership; only a replaced generation may keep it from clearing acknowledged routes.
-  // - Gap: the post-read generation guard compared "no generation yet" with the generation the
-  //   concurrent pick created, so a valid live config was discarded and the new task fell back to
-  //   running directly on the group owner instead of a member.
-  // - Minimal failing input: readGroup({allowSnapshot:true}) in flight, one concurrent pick creates
-  //   the generation, then the live directory reply carries the group summary.
-  // - Tier: unit (real runtime/client/directory wiring; transport and directory reply controlled).
   it('keeps a live group config for a new task when a concurrent pick creates the routing generation', async () => {
     owner = 'continuity-live-generation-owner';
     io.invoke.mockReset();
@@ -285,8 +257,6 @@ describe('remote group continuity wiring', () => {
     });
     const groups = getProviderGroupRemoteGroups();
     const newTaskRead = groups.readGroup('live-generation-owner', 'openai', { allowSnapshot: true });
-    // An existing task's binding reconciliation stays conservative instead of
-    // acting on a reply which predates the routes a concurrent pick installed.
     const existingTaskRead = groups.readGroup('live-generation-owner', 'openai');
     const concurrentPick = groups.pick('live-generation-owner', { sessionId: 'live-generation-task',
       providerId: 'openai', agentKind: 'codex', model: 'model', exclude: [], allowOffline: true });
@@ -306,15 +276,6 @@ describe('remote group continuity wiring', () => {
     });
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().pick (used by provider-group/service.ts).
-  // - Rule: provider-groups.md short-outage section: a temporarily unavailable O must not erase a
-  //   context already acknowledged by O and M; a new task may still be admitted on M.
-  // - Coverage gap: existing wiring cases only cover directory read failures, not an O handler
-  //   that is not ready yet ([UNAVAILABLE] from dispatch).
-  // - Minimal failing input: acknowledge one pick, then make O answer [UNAVAILABLE] for the next
-  //   new-task pick while M still accepts the context.
-  // - Tier: unit (real continuity client/wiring; only transport is mocked).
   it('keeps acknowledged contexts and admits a new task when the owner is not ready yet', async () => {
     owner = 'continuity-unavailable-owner';
     io.invoke.mockReset();
@@ -346,22 +307,11 @@ describe('remote group continuity wiring', () => {
     ownerReady = false;
     expect(await groups.pick('group-owner', { sessionId: 'new-task', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true })).toMatchObject({ kind: 'member' });
-    // Existing tasks still wait for the owner; a temporary "not ready" answer must
-    // not retire the context a later new task may still use.
     await expect(groups.pick('group-owner', { sessionId: 'existing-task', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: false })).rejects.toThrow('UNAVAILABLE');
     expect(await groups.readSnapshotGroup!('group-owner', 'openai')).toEqual(config);
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup / pick (used by service.ts).
-  // - Rule: provider-groups.md short-outage section: a live read that confirms the group is gone
-  //   retires that target's directory and routing context immediately; other targets stay.
-  // - Gap: existing wiring cases cover an unavailable read, not a successful read proving deletion
-  //   followed by an owner outage that would otherwise reuse the stale pick config.
-  // - Minimal failing input: acknowledged pick with continuity, live directory without the provider,
-  //   then an offline new-task pick for that provider.
-  // - Tier: unit (real continuity client/wiring; only transport/directory are mocked).
   it('retires only the deleted group routing contexts after a live directory read', async () => {
     owner = 'continuity-group-deleted-owner';
     io.invoke.mockReset();
@@ -405,15 +355,6 @@ describe('remote group continuity wiring', () => {
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true })).rejects.toThrow('owner offline');
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.ts), actual
-  //   Main invokeProviderMetadataContinuity + readDeviceProviderCatalog + directory cache.
-  // - Rule: a cached directory or a stale continuity reply is not the owner's confirmation
-  //   that a group was deleted; only a current live read may retire acknowledged routes.
-  // - Gap: readGroup treated any successful array reply without the provider as deletion.
-  // - Minimal failing input: confirm a pick, then return an empty stale reply (or reuse the
-  //   15s local directory cache) after the physical read is unavailable.
-  // - Tier: unit integration (real runtime/client/directory/reader; transport and clock only).
   it.each([
     { lane: 'stale Main reply', invalidate: true, stale: true },
     { lane: 'local directory cache', invalidate: false, stale: false },
@@ -472,16 +413,6 @@ describe('remote group continuity wiring', () => {
     expect(await groups.readSnapshotGroup!(target, 'openai')).toEqual(openai);
     expect(await groups.readSnapshotGroup!(target, 'anthropic')).toEqual(anthropic);
   });
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup/pick (used by service.ts).
-  // - Rule: provider-groups.md short-outage section: a late directory result from an old local
-  //   account/endpoint generation must not clear the new generation's acknowledged rows for the
-  //   same remote owner/provider.
-  // - Gap: readGroup awaited the directory facade and then called forgetGroup using the current
-  //   local state, so a late old-scope null could clear a newer scope's context.
-  // - Minimal failing input: A read pending, switch to B, warm B's same owner/provider rows,
-  //   then deliver A's successful missing-group result.
-  // - Tier: unit (real continuity client/wiring; only transport/directory are mocked).
   it('does not let a late old-generation readGroup clear newer routing rows', async () => {
     owner = 'continuity-scope-owner-a';
     io.invoke.mockReset();
@@ -532,16 +463,6 @@ describe('remote group continuity wiring', () => {
       .toMatchObject({ kind: 'member', member: { agentDeviceId: 'executor' } });
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.ts) with the
-  //   actual metadata capture/reader and only the IPC transport controlled.
-  // - Rule: a successful live directory read must not be discarded merely because an
-  //   unregistered target cannot enter the offline metadata capture at the 1024 target cap.
-  // - Gap: the unconditional post-await targetScope guard bound this online read to the
-  //   fail-closed offline capture.
-  // - Minimal failing input: fill the real target registry, then return a valid provider list
-  //   for a new owner through the actual live-only reader path.
-  // - Tier: unit/integration (real runtime factory, capture and reader; only transport mocked).
   it('keeps a live directory read when the offline metadata target table is full', async () => {
     owner = 'continuity-capacity-owner';
     io.invoke.mockReset();
@@ -568,29 +489,18 @@ describe('remote group continuity wiring', () => {
     expect(captureProviderMetadataContinuityScope('continuity-capacity-owner')()).toBe(false);
     io.catalog.mockImplementationOnce(readDeviceProviderViews);
     const groups = getProviderGroupRemoteGroups();
-    // service.assignFromRemoteGroup would fall back to this snapshot; with no
-    // prepared row it is null, so an undefined live read leaves the task on O.
     expect(await groups.readSnapshotGroup!('continuity-capacity-owner', 'openai')).toBeNull();
     expect(await groups.readGroup('continuity-capacity-owner', 'openai')).toEqual(config);
     expect(await groups.pick('continuity-capacity-owner', { sessionId: 'capacity-online', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true }))
       .toMatchObject({ kind: 'member', member: { agentDeviceId: 'capacity-executor' } });
     expect(livePicks).toBe(1);
-    // The online pick is authoritative, but a full offline capture must not retain a row.
     expect(await groups.readSnapshotGroup!('continuity-capacity-owner', 'openai')).toBeNull();
     io.status.mockReturnValue('offline');
     await expect(groups.pick('continuity-capacity-owner', { sessionId: 'capacity-offline', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true })).rejects.toThrow('owner offline');
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.ts).
-  // - Rule: provider-groups.md short-outage section: a directory snapshot is not the owner's
-  //   current membership confirmation; a stale reply may predate a live-picked member.
-  // - Gap: readGroup used a stale fallback catalog as a live group config, so service's
-  //   binding reconciliation could release a never-run task for a member absent from the snapshot.
-  // - Minimal failing input: one stale provider-list reply which still carries the group summary.
-  // - Tier: unit (real runtime facade and directory read state; only transport mocked).
   it('does not report a stale directory snapshot as the current group membership', async () => {
     owner = 'stale-membership-owner';
     const staleConfig = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
@@ -603,14 +513,6 @@ describe('remote group continuity wiring', () => {
 
     expect(await groups.readGroup('stale-membership-owner', 'openai')).toBeUndefined();
   });
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups + createProviderGroupService.assignBeforeStart.
-  // - Rule: a live online owner pick must assign and persist M even when the offline metadata
-  //   target registry is full; a later offline task must still fail closed.
-  // - Gap: the previous followup stopped at readGroup returning config and did not execute the
-  //   service pick/binding/persist path.
-  // - Minimal failing input: registry full, new O not in members, group has only M, O online pick returns M.
-  // - Tier: integration-style unit (real runtime/client/service; IPC and service host deps controlled).
   it('assigns and persists M through the real service when the metadata registry is full', async () => {
     owner = 'continuity-service-local';
     io.invoke.mockReset();
@@ -702,8 +604,6 @@ describe('provider group runtime quota account selection', () => {
     return { read, config, localId };
   }
 
-  // Unit, interrupted add-computer lookup: the original owner and endpoint fence the live retry.
-  // Minimal case: a single device reports a metadata error after the account or endpoint changes.
   it.each(['owner', 'endpoint'] as const)('does not retry an interrupted candidate read after the %s changes', async (changed) => {
     const { localId } = harness();
     io.shares.mockReturnValue([]);
@@ -717,8 +617,6 @@ describe('provider group runtime quota account selection', () => {
     expect(io.catalogState).toHaveBeenCalledTimes(1);
   });
 
-  // PR #10910 / unit: production owner factory must wire external pending load,
-  // not just direct router fixtures that inject that dependency themselves.
   it('wires pending same-account picks through the owner runtime and actual remote handler', async () => {
     const h = harness('anthropic', 'claude');
     const model = 'claude-sonnet-5';
@@ -750,9 +648,6 @@ describe('provider group runtime quota account selection', () => {
       .toEqual(['pooled', 'pooled', 'pooled', 'single', 'pooled']);
   });
 
-  // Unit: actual owner runtime → IPC client → parser → router. Prior pool tests
-  // only returned quota/availability; they could not detect a new host's anonymous
-  // account load being dropped, or old replies accidentally becoming capacity.
   it.each(['current', 'old', 'wrong-model', 'malformed', 'full'] as const)(
     'uses only negotiated, matching account scheduling facts (%s)', async reply => {
       const h = harness('anthropic', 'claude');
@@ -781,13 +676,10 @@ describe('provider group runtime quota account selection', () => {
       const result = await getProviderGroupRouter().pick({ providerId: h.localId, model, agentKind: 'claude-code' });
       expect(result).toMatchObject({ kind: 'member', member: { agentDeviceId: reply === 'current' ? 'pooled' : 'single' } });
       expect(io.invoke.mock.calls.filter(([, , args]) => args.length === 3)).toHaveLength(reply === 'old' ? 0 : 2);
-      // The owner uses this internally, including for its shared guests; no account summary is in the pick response.
       expect(JSON.stringify(result)).not.toContain('totalRunning');
     },
   );
 
-  // #9833, unit: run the owner runtime → directory → router with a remote
-  // account-pool reply. Legacy aggregate quota cannot prove model availability.
   it.each(['healthy', 'legacy-target', 'exhausted', 'old-peer', 'wrong-model', 'owner-change'] as const)(
     'recovers remote model cooling only from a current matching pool reply (%s)', async (reply) => {
       const providerId = reply === 'legacy-target' ? 'anthropic-target' : 'anthropic';
@@ -828,9 +720,6 @@ describe('provider group runtime quota account selection', () => {
     },
   );
 
-  // Unit: a new controller must keep the existing provider usable when an old
-  // host explicitly rejects the new pool channel; named-account echo tests do
-  // not cover that capability failure and fallback across both quota sources.
   it.each(['claude', 'codex'])('uses legacy %s quota when an old host rejects pool queries', async (native) => {
     const providerId = native === 'claude' ? 'anthropic' : 'openai';
     const h = harness(providerId, native);
@@ -849,9 +738,6 @@ describe('provider group runtime quota account selection', () => {
     expect(io.invoke.mock.calls.filter(([, channel]) => channel === 'maker:subscription-pool:quota')).toHaveLength(1);
   });
 
-  // Test value / unit: real event/runtime/router gates a delayed healthy second
-  // account. The previous immediate recovery matrix missed deadline + revocation
-  // races; a late success must help future picks but never erase newer evidence.
   it.each(['healthy', 'new-failure', 'identity', 'revoked', 'owner'] as const)(
     'fences a late pool recovery against %s state', async state => {
       vi.useFakeTimers();
@@ -895,8 +781,6 @@ describe('provider group runtime quota account selection', () => {
     },
   );
 
-  // Unit, pause report: invalidate all cache layers for the affected computer,
-  // retaining the other computer's evidence (local changes used to clear both).
   it.each(['local', 'remote'])('scopes pool quota invalidation to %s account changes', async source => {
     const h = harness('anthropic', 'claude');
     let percent = 100;
@@ -909,9 +793,6 @@ describe('provider group runtime quota account selection', () => {
     expect((await h.read())[1].claudeUsage?.fiveHour?.utilization).toBe(source === 'remote' ? 10 : 100);
   });
 
-  // Test value / unit: event → real runtime/readers/directory/router, two competing
-  // members. A busy member's update used to discard the healthier second pool's
-  // pending reply and select the busy one. Earlier tests only invalidated settled reads.
   it.each([
     ['claude', false], ['codex', false], ['claude', true], ['codex', true],
   ] as const)('keeps %s healthy-pool allocation through notifications and late=%s reads', async (native, late) => {
@@ -928,8 +809,6 @@ describe('provider group runtime quota account selection', () => {
     const devices = ['busy', 'healthy'];
     io.devices.mockResolvedValue({ devices: devices.map(deviceId => ({ deviceId, online: true,
       remoteControlEnabled: true, controlEnabled: true, platform: 'darwin' })) });
-    // Healthy runs more tasks: only its readable quota puts it ahead. Since 2026-11-19 an unreadable member stays a
-    // candidate (provider-groups.md §5), so a timed-out read must fall back to load, i.e. the less loaded busy one.
     io.catalog.mockImplementation(async (_invoke, deviceId) => [provider(providerId, deviceId === 'busy' ? 2 : 3)]);
     h.config.members = normalizeProviderGroupConfig({ strategy: 'expiring', members: devices.map(agentDeviceId => ({
       kind: 'device', agentDeviceId, providerId,
@@ -974,8 +853,6 @@ describe('provider group runtime quota account selection', () => {
     const second = pick();
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS);
     expect(await second).toMatchObject({ member: { agentDeviceId: 'healthy' } });
-    // Busy's settled quota was refreshed once on demand; healthy's pending and cached
-    // pool reply survived all 80 notifications, including its own load changes.
     expect(io.invoke.mock.calls.filter(([deviceId]) => deviceId === 'healthy')).toHaveLength(late ? 2 : 1);
     expect(io.invoke.mock.calls.filter(([deviceId]) => deviceId === 'busy')).toHaveLength(2);
     if (late) {
@@ -1020,7 +897,6 @@ describe('provider group runtime quota account selection', () => {
     },
   );
 
-  // PR review: pooled native quota must survive both remote parsing and source merging for bridge engines.
   it.each(['openai', 'legacy-target'])('uses %s remote pool buckets for Pi and Claude Code while retaining model-specific capacity', async providerId => {
     const h = harness(providerId, 'codex');
     io.catalog.mockResolvedValue([{ id: providerId, connected: true, subscriptionAccountPool: 'openai',
@@ -1037,7 +913,6 @@ describe('provider group runtime quota account selection', () => {
     const resolved = await h.read();
     expect(resolved[1].codexUsage?.nativeAccountPool).toBe(true);
     for (const kind of ['pi', 'claude-code']) {
-      // The native bucket still describes the full plan window, but the pool can spend credits.
       expect(providerGroupMemberUsageState(resolved[1], 'chatgpt/gpt-6', Date.now(), kind))
         .toMatchObject({ limited: false, quota: { usedPercent: 100 } });
       expect(providerGroupMemberUsageState(resolved[1], 'chatgpt/special-model', Date.now(), kind).limited).toBe(false);
@@ -1068,13 +943,6 @@ describe('provider group runtime quota account selection', () => {
     expect(resolved[1].claudeUsage !== null).toBe(accepted);
   });
 
-  /*
-   * 4G-6a 表征：组运行期搬到零 Electron 的 runtimeCore.ts（6b 的 Host 用同一个工厂）之前，下面两条没有测试。
-   * - 生产入口：runtime.ts 的组目录门面 resolveMembers，经 createProviderGroupRuntime 装配。
-   * - 最小失败输入：本机订阅账号池的连接不再记成账号池，额度改走单账号读取；会话边界进行中读到的本机连接
-   *   仍被采用并发起额度读取。
-   * - 依据：同一份用例在搬移前的 main 上通过（batch4g6a/red/）。tier：单元，进程内替身。
-   */
   it('reads a local pooled connection through the account pool, not the single-account reader', async () => {
     const h = harness();
     io.local.mockResolvedValue([{ id: h.localId, connected: true, subscriptionAccountPool: 'anthropic',
@@ -1115,8 +983,6 @@ describe('provider group runtime quota account selection', () => {
     expect(() => preSend()).toThrow('provider group account changed');
   });
 
-  // Unit: real runtime/directory reads must select each OpenAI connection, including legacy peers.
-  // Claude's channel/echo cases cannot detect wrong arguments or accidental default-account reuse here.
   it.each([
     ['openai-second', 'openai-second', true], ['openai-second', undefined, false],
     ['openai-second', 'openai', false], ['openai', undefined, true],
@@ -1138,7 +1004,6 @@ describe('provider group runtime quota account selection', () => {
     expect(resolved[0].codexUsage?.appServerBuckets?.__default__?.primary?.usedPercent).toBe(30);
     expect(resolved[1].codexUsage !== null).toBe(accepted);
     await h.read();
-    // Built-in OpenAI probes account-pool support once, shared by its two quota sources.
     expect(io.invoke).toHaveBeenCalledTimes(id === 'openai' ? 3 : 2);
     expect(local).toHaveBeenCalledTimes(1);
     expect(localLimits).toHaveBeenCalledTimes(1);
@@ -1168,10 +1033,6 @@ describe('provider group runtime quota account selection', () => {
     expect(resolved[1].codexUsage?.appServerBuckets?.__default__?.primary?.usedPercent).toBe(45);
   });
 
-  // Unit: real runtime/directory quota eligibility must retain a completed source after the other times out.
-  // P1 regression: immediate unsupported-channel cases miss a fast exhausted quota plus a pending sibling read.
-  // Minimal input: native or WHAM at 100%, the other source deferred beyond 1.5s; cover local and same-account peers.
-  // Standalone runtime.test.ts: 1.51s Vitest / 3.21s command wall time (including quick-pick regressions below).
   it.each([true, false])('keeps completed OpenAI quota while the other source is pending and merges its late result (native=%s)', async (native) => {
     vi.useFakeTimers();
     const h = harness('openai-second', 'codex');
@@ -1224,10 +1085,6 @@ describe('provider group runtime quota account selection', () => {
     expect(io.invoke).toHaveBeenCalledTimes(4);
   });
 
-  // Unit / PR #6562 P1: runtime → directory → router must retain quota at the outer quick-pick deadline.
-  // Existing source-timeout cases start with an immediate catalog and never cross that deadline.
-  // Minimal input: the first member's catalog takes 2s, one quota is 100%, its sibling never returns;
-  // the second member is usable with unknown quota. Both source directions must pick the second at 3s.
   it.each([true, false])('avoids an exhausted member at the quick-pick deadline after a slow catalog (native=%s)', async (native) => {
     vi.useFakeTimers();
     const h = harness('openai-second', 'codex');

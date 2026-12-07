@@ -1,16 +1,3 @@
-/**
- * Level-2 in-panel task detail view for the partner「近况」right-sidebar tab.
- *
- * Matches the Orca BotItemPane / approved design spec:
- * - Clean Back bar (`← 近况`, partner badge, `↗` open in main view)
- * - Frozen task header: title, unified status icon (`BotTaskStatusIcon`) + harness + device + age,
- *   linked Orca协同 Workers & PR chips + `+ 协同 Worker` entry, and 2-column metadata `<dl>`
- *   (`来源` / `工作区` / `目标`)
- * - Lightweight embedded `CCAgentSessionView` (`embeddedDetail`) so streaming,
- *   thinking/work-rhythm, tool cards, plugin UI cards, approvals, and inline steer
- *   work authentically across Claude Code, Codex, Pi, and ACP plugins without nested-window bloat
- * - Pinned bottom task stepper (`1 / N` + prev/next)
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -154,20 +141,16 @@ export function BotTaskDetailPane({
       taskItem.session.deviceLinkConnectionStatus !== 'connected',
   );
 
-  // Keep embedded Level-2 task registered with the host partner right sidebar even when the user
-  // temporarily switches to a sibling plugin tab alongside「近况」so plugin previews stay linked.
   useEffect(() => {
     if (!selectedTaskId || !rootSessionId || taskItem?.session.remoteHostId) return;
     return registerEmbeddedSidebarHost(selectedTaskId, rootSessionId, isRemoteHost ? effectiveDeviceId : null);
   }, [effectiveDeviceId, isRemoteHost, rootSessionId, selectedTaskId, taskItem?.session.remoteHostId]);
 
-  // Reset inline title edit state when switching tasks.
   useEffect(() => {
     setIsEditingTitle(false);
     setMenuOpen(false);
   }, [selectedTaskId]);
 
-  // Pin remote session origin before mounting CCAgentSessionView so reads/writes target the right machine.
   useEffect(() => {
     if (!selectedTaskId) return;
     if (isRemoteHost && effectiveDeviceId) {
@@ -179,8 +162,6 @@ export function BotTaskDetailPane({
     }
   }, [effectiveDeviceId, isRemoteHost, selectedTaskId, taskOriginKey]);
 
-  // Clear passive 'done' unread dot when the user inspects a completed task in Level-2.
-  // Never clear 'awaiting' (must be answered), 'error' (must be handled), or 'running'.
   useEffect(() => {
     if (!viewVisible || !selectedTaskId) return;
     if (status === 'awaiting' || status === 'error' || status === 'running') return;
@@ -190,8 +171,6 @@ export function BotTaskDetailPane({
     }
   }, [isRemoteHost, selectedAttentionKind, selectedTaskId, status, taskItem?.attention, viewVisible]);
 
-  // Esc returns to Level-1 overview only when no interactive prompt is active and
-  // focus is either inside Level-2 or on the document root (never hijack the middle chat).
   useEffect(() => {
     if (!viewVisible || status === 'awaiting') return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -214,7 +193,6 @@ export function BotTaskDetailPane({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onBack, status, viewVisible]);
 
-  // Subscribe PR refs for this task while visible.
   const { registerPrConsumer } = usePrActions();
   useEffect(() => {
     if (!viewVisible || !selectedTaskId) return;
@@ -224,7 +202,6 @@ export function BotTaskDetailPane({
   const pullRequests = usePrRefsForSession(selectedTaskId).slice(0, MAX_STATUS_QUERIES);
   const { statuses, successfulStatuses } = usePrStatuses(selectedTaskId);
 
-  // Real linked Orca协同 Workers when this task is an Orca Lead.
   const isOrcaLead = taskItem?.session.orcaRole === 'lead';
   const workerLeadId = isOrcaLead && viewVisible ? selectedTaskId : undefined;
   useWorkerProjectionOwner(workerLeadId);
@@ -384,7 +361,6 @@ export function BotTaskDetailPane({
       data-testid="bot-glance-task-detail"
       className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
     >
-      {/* Level-2 back bar (matching design.html l2-backbar + native plugin header slot & task menu) */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] px-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <button
@@ -404,7 +380,6 @@ export function BotTaskDetailPane({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          {/* Native plugin header actions (GitHub PR/Issue/Actions, etc.) */}
           <PluginUiSlot
             position="session.header"
             sessionId={selectedTaskId}
@@ -480,7 +455,6 @@ export function BotTaskDetailPane({
         </div>
       </div>
 
-      {/* Frozen Level-2 task header (Title + Status/Meta + Linked Workers & PRs + Metadata dl) */}
       <div className="shrink-0 border-b border-[var(--border-default)] px-4 py-3">
         {isEditingTitle && taskItem?.session ? (
           <SessionRenameInput
@@ -540,7 +514,6 @@ export function BotTaskDetailPane({
           ) : null}
         </div>
 
-        {/* Read-only chips for existing linked Orca Workers & PRs (never prompt creating a worker team inside the narrow sidebar). */}
         {linkedWorkers.length > 0 || pullRequests.length > 0 ? (
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-testid="bot-detail-chips">
             {linkedWorkers.map((worker) => (
@@ -591,7 +564,6 @@ export function BotTaskDetailPane({
           </div>
         ) : null}
 
-        {/* Clean 2-column metadata (auto label column so German/Japanese labels never collide with values) */}
         <dl
           data-testid="bot-detail-metadata"
           className="mt-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-11 leading-[1.45]"
@@ -641,7 +613,6 @@ export function BotTaskDetailPane({
         </dl>
       </div>
 
-      {/* Embedded live session stream (Claude Code / Codex / Pi / ACP plugins, lightweight chrome) */}
       <div className="chat-rail-compact min-h-0 flex-1">
         {isSidebarWindow() ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center">
@@ -675,7 +646,6 @@ export function BotTaskDetailPane({
         )}
       </div>
 
-      {/* Pinned compact bottom task stepper (matching design.html l2-stepper) */}
       {allTasks.length > 1 && currentIndex >= 0 ? (
         <div className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-default)] px-3 text-11 text-[var(--text-tertiary)]">
           <span className="tabular-nums">

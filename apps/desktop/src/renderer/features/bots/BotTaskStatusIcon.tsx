@@ -1,16 +1,3 @@
-/**
- * Unified task status glyph shared across Left Sidebar nested tasks, Right Panel
- * Level-1 Inbox groups, and Right Panel Level-2 task header.
- *
- * Strictly aligned with Cindy's native Inbox semantics:
- * - error    -> red static AttentionDot (--card-status-error)
- * - awaiting -> teal static AttentionDot (--card-status-awaiting)
- * - running  -> neutral gray spinning ring (--text-tertiary, matching main task list & mobile)
- * - pending  -> unread green AttentionDot (--card-status-done) when unread; subtle muted Circle
- *               (--text-tertiary) when read-but-still-in-Inbox Pending (never a green checkmark)
- * - snoozed  -> muted Clock (--text-tertiary)
- * - done     -> green CircleCheck (--card-status-done) — ONLY for settled/archived (已处理) tasks
- */
 import { Circle, CircleCheck, Clock } from 'lucide-react';
 import type { PartnerTaskStatus } from '@cindy/maker-shared/partner-workspace-tasks';
 
@@ -22,9 +9,7 @@ export type BotTaskVisualStatus = PartnerTaskStatus;
 
 export interface BotTaskStatusIconProps {
   status: BotTaskVisualStatus;
-  /** Whether a pending Inbox task still carries an unread completion dot. */
   unread?: boolean;
-  /** Icon pixel size for ring / check / circle glyphs. Defaults to 13. */
   size?: number;
   className?: string;
   label?: string;

@@ -268,9 +268,12 @@
     "retry": "Chargement impossible. Réessayer",
     "moved": "Tâche déplacée",
     "failed": "Impossible de déplacer la tâche. Arrêtez-la, vérifiez le répertoire de destination et réessayez.",
-    "menuItem": "Continuer sur un autre ordinateur…",
     "otherComputers": "Continuer sur un autre ordinateur",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Déplacer à la fin de ce tour",
+      "description": "La tâche pourra être déplacée vers {{name}} à la fin de ce tour. Vous pouvez attendre ou l’arrêter maintenant."
+    },
     "dialog": {
       "title": "Continuer sur un autre ordinateur",
       "description": "La tâche est déplacée vers cet ordinateur avec sa conversation et les fichiers du projet, puis s’y poursuit. Sur cet ordinateur, elle passe en lecture seule.",
@@ -7425,7 +7428,8 @@
         "allowInboundAria": "Autoriser ou non {{name}} à contrôler cet appareil",
         "peerControlOff": "Contrôle à distance non activé sur l'autre appareil",
         "masterOffHint": "Activez d'abord l'interrupteur principal ci-dessus",
-        "controllingThisMac": "Connecté à Cindy"
+        "controllingThisMac": "Connecté à Cindy",
+        "identityUntrustedHint": "La vérification d'identité Agent-Net de cet appareil a échoué, les connexions sont bloquées par sécurité. Rejoignez à nouveau Agent-Net dans Connexion à distance sur cet appareil ; en cas de nouveau refus, supprimez-le ici d'abord."
       },
       "toast": {
         "revoked": "Accès révoqué pour cet appareil",
@@ -7800,7 +7804,8 @@
           "offline": "Hors ligne"
         },
         "attention": {
-          "unresponsive": "Ne répond pas, nouvelle tentative en cours"
+          "unresponsive": "Ne répond pas, nouvelle tentative en cours",
+          "identityUntrusted": "Échec de vérification Agent-Net"
         },
         "relay": {
           "official": "Relais Cindy"
@@ -8111,7 +8116,12 @@
           "agentNet": "Assure le chiffrement de bout en bout (E2EE) et les connexions directes LAN/P2P à faible latence, avec topologie en direct, latence et activité récente.",
           "deviceLink": "Achemine tout le trafic via le serveur relais sans chiffrement de bout en bout. Utile pour le diagnostic réseau ou les anciens appareils ; vue topologique indisponible.",
           "interopNote": "S’applique uniquement à cet ordinateur. Si deux appareils utilisent des protocoles différents, ils basculent automatiquement sur un protocole commun."
-        }
+        },
+        "refused": "L'identité Agent-Net de cet appareil a été refusée et il est repassé sur Device Link. Les autres appareils utilisant Agent-Net ne pourront pas s'y connecter.",
+        "refusedNeedsApproval": "L'identité Agent-Net de cet appareil ne correspond pas à l'enregistrement cloud et il est repassé sur Device Link. Essayez de rejoindre à nouveau ci-dessous, ou supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil.",
+        "refusedRejoin": "Rejoindre Agent-Net",
+        "refusedRejoining": "Reconnexion en cours…",
+        "refusedRejoinRequiresRemoval": "Une ancienne identité Agent-Net de cet appareil est encore active. Supprimez d'abord cet appareil dans Mes appareils depuis un autre appareil, puis sélectionnez Rejoindre Agent-Net ici."
       },
       "sshAccess": {
         "title": "Autoriser mes autres appareils à se connecter à cet ordinateur en SSH",
@@ -12652,6 +12662,7 @@
       "restart": "Redémarrer",
       "shellNotFound": "Shell introuvable : {{detail}}",
       "spawnFailed": "Impossible de démarrer le terminal : {{detail}}",
+      "restoreFailed": "Impossible de restaurer la sortie du terminal.",
       "remoteUnavailableTitle": "Indisponible pour les sessions à distance",
       "remoteUnavailableDescription": "Le terminal n'est actuellement disponible que pour les sessions exécutées sur cet appareil."
     },
@@ -19862,7 +19873,9 @@
         "version-mismatch": "La version du protocole ne correspond pas à celle du serveur : mettez à jour l'application et réessayez",
         "unstable": "Cet ordinateur perd et rétablit sans cesse sa connexion : les actions à distance risquent d'expirer à répétition. Vérifiez le réseau ou redémarrez Cindy et réessayez",
         "agent-net-relay-down": "Cet ordinateur ne joint pas le relais Agent-Net et se reconnecte. Les actions à distance échouent si l'autre ordinateur n'est pas connecté directement"
-      }
+      },
+      "identityUntrusted": "La vérification d'identité Agent-Net de cet appareil a échoué, la synchronisation est en pause — rejoignez à nouveau Agent-Net sur cet appareil",
+      "openRemoteSettings": "Ouvrir les réglages"
     },
     "common": {
       "openFolderFailed": "Impossible d'ouvrir le dossier",
@@ -20057,7 +20070,8 @@
         "menuTrigger": "Portée des sessions",
         "selectedCount_one": "{{count}} appareil",
         "selectedCount_other": "{{count}} appareils",
-        "selectedCount_many": "{{count}} appareils"
+        "selectedCount_many": "{{count}} appareils",
+        "tasksIdentityUntrusted": "La vérification d'identité Agent-Net de {{device}} a échoué, la connexion a été refusée. Rejoignez à nouveau Agent-Net dans Connexion à distance sur cet appareil."
       },
       "pinned": "Épinglées",
       "pinnedToggleExpand": "Développer les éléments épinglés",
@@ -20476,7 +20490,6 @@
         "moveToProjectFailed": "Échec du déplacement vers le projet",
         "moveToDialogueDone": "Déplacée vers Conversations",
         "moveToDialogueFailed": "Échec du déplacement vers Conversations",
-        "moveToProjectRunningBlocked": "Cette session est en cours d'exécution. Déplacez-la une fois terminée.",
         "moveToProjectAttachedBlocked": "Cette session est contrôlée à distance. Déplacez-la une fois le contrôle terminé.",
         "moveToProjectRemoteUnsupported": "Le déplacement des sessions distantes n'est pas encore pris en charge",
         "moveToProjectWorktreeBlocked": "Le répertoire de travail de cette session est un worktree : elle ne peut pas encore être déplacée vers un autre projet",
@@ -23836,7 +23849,8 @@
       "remoteDirLabel": "Dossier sur {{device}}",
       "remoteDirChat": "Conversation",
       "remoteDirPath": "Indiquer un dossier",
-      "remoteDirChatHint": "Créer une session de conversation sur {{device}} sans la lier à un projet.",
+      "remoteDirChatHint": "Le Worker utilisera un nouveau dossier à lui sur {{device}}, sans modifier de projet.",
+      "remoteDirProjectHint": "Le Worker modifiera directement {{project}} sur {{device}}. La création d’un nouveau worktree pour le Worker sur un autre ordinateur n’est pas encore prise en charge.",
       "remoteDirPathHint": "Vérifié sur {{device}}. S'il n'existe pas, la création échoue ; un dossier de cet ordinateur n'est jamais utilisé à la place.",
       "remoteDirInvalid": "Saisissez un chemin absolu sur {{device}}.",
       "errors": {

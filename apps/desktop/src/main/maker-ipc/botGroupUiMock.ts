@@ -1,4 +1,3 @@
-/** Optional service input for the real, account-free Desktop --mock group route. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
@@ -49,10 +48,8 @@ function detail(data: Input): BotGroupDetail {
   };
 }
 
-/** Replaces only synthetic service inputs; routes, rendering and roster reduction stay real. */
 export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
   const changed = () => deps.onChanged?.({ groupId, change: 'plan' }, deps.captureOwnerScope?.());
-  // Synthetic transport state only; never runs a companion or contacts the server.
   const sent = new Map<string, BotGroupMessageView>();
   const project = (data: Input): BotGroupDetail => ({ ...detail(data), messages: [
     ...detail(data).messages, ...[...sent.values()].filter(message => !message.threadRootId),

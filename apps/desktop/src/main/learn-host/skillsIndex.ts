@@ -1,14 +1,3 @@
-/**
- * skillsIndex.ts —— 已装 skill 清单(learn 的"改 vs 加"决策依据)。
- *
- * 蒸馏前把 ~/.agents/skills/(learn 落盘与市场安装的共享根)下所有 skill 的
- * name/description 注入 prompt,让模型显式决策:同域已有 skill → 沿用
- * 原名出改进版(落盘自动走"与已装版本 diff+备份");否则才新建。没有这份
- * 清单,模型只能碰运气自己去翻,"改还是加"就不可复现(规则 9)。
- *
- * 扫描是只读 fs 遍历,失败静默降级(清单缺失不阻断蒸馏)。
- */
-
 import { promises as fs } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
@@ -21,15 +10,12 @@ import { redactSensitive } from './redaction';
 
 const log = createLogger('learn-host:skills-index');
 
-/** 清单条数上限(超出截断并注明 —— no silent caps)。 */
 export const SKILLS_INDEX_MAX = 100;
-/** description 展示截断。 */
 const DESC_CAP = 160;
 
 export interface InstalledSkillEntry {
   name: string;
   description: string;
-  /** skill 目录绝对路径 —— 仅供内部定位;prompt 清单不暴露本地路径。 */
   absolutePath: string;
 }
 
@@ -37,9 +23,6 @@ function redactPromptMetadata(value: string): string {
   return redactSensitive(value).text.replace(/\s+/g, ' ').trim();
 }
 
-/** 纯格式化:清单 → prompt 块(空清单返回空串;供单测)。
- *  清单只暴露名称/描述,不暴露本地路径(Codex review):否则 agent 可自行 Read
- *  原始 SKILL.md,绕过 controller 的 redactSensitive 预处理。 */
 export function formatSkillsIndexBlock(entries: InstalledSkillEntry[], truncatedCount = 0): string {
   if (entries.length === 0) return '';
   const lines = entries.map(
@@ -76,13 +59,11 @@ async function findSkillMd(dir: string): Promise<string | null> {
     try {
       if ((await fs.stat(path.join(dir, name))).isFile()) return name;
     } catch {
-      // Try the other spelling.
     }
   }
   return null;
 }
 
-/** 扫描全局 skill 根,读每个 SKILL.md 的 frontmatter name/description。 */
 export async function listInstalledSkills(): Promise<{ entries: InstalledSkillEntry[]; truncatedCount: number }> {
   const root = path.join(os.homedir(), '.agents', 'skills');
   let skillTargets: Array<{ dir: string; skillFile: string }>;
@@ -99,8 +80,6 @@ export async function listInstalledSkills(): Promise<{ entries: InstalledSkillEn
     topLevel.sort((a, b) => a.name.localeCompare(b.name));
 
     skillTargets = [];
-    // Direct Skills first, so they win over nested Skills with the same leaf
-    // name regardless of directory order.
     const namespaces: typeof topLevel = [];
     for (const entry of topLevel) {
       const skillFile = await findSkillMd(entry.path);
@@ -108,13 +87,9 @@ export async function listInstalledSkills(): Promise<{ entries: InstalledSkillEn
         skillTargets.push({ dir: entry.path, skillFile });
         continue;
       }
-      // 共享 skill 链接流程会把既有 Claude/Codex 全局 skill 以 symlink 形式挂进
-      // 本根 —— 只认真实目录会漏掉它们。直接 symlink skill 已在上方计入;
-      // symlink namespace 不下钻,避免越界或循环。
       if (entry.isSymlink || shouldPruneSkillScanDirectory(entry.name)) continue;
       namespaces.push(entry);
     }
-    // 最多一层 namespace/author: <root>/<namespace>/<skill>。
     for (const entry of namespaces) {
       let nestedEntries: Dirent[];
       try {
@@ -124,8 +99,6 @@ export async function listInstalledSkills(): Promise<{ entries: InstalledSkillEn
       }
       for (const nested of nestedEntries.sort((a, b) => a.name.localeCompare(b.name))) {
         if (nested.name.startsWith('.') || /\.bak\.\d+$/.test(nested.name)) continue;
-        // Direct Skills win over nested Skills with the same leaf name; keep the
-        // first namespace when names collide, matching the other scanners.
         if (skillTargets.some((target) => path.basename(target.dir) === nested.name)) continue;
         const nestedPath = path.join(entry.path, nested.name);
         if (!(await isDirectoryEntry(nested, nestedPath))) continue;
@@ -133,7 +106,6 @@ export async function listInstalledSkills(): Promise<{ entries: InstalledSkillEn
         if (nestedSkillFile) skillTargets.push({ dir: nestedPath, skillFile: nestedSkillFile });
       }
     }
-    // Truncation must be deterministic: sort before applying SKILLS_INDEX_MAX.
     skillTargets.sort((a, b) => {
       const byName = path.basename(a.dir).localeCompare(path.basename(b.dir));
       return byName !== 0 ? byName : a.dir.localeCompare(b.dir);
@@ -158,7 +130,6 @@ export async function listInstalledSkills(): Promise<{ entries: InstalledSkillEn
       const description = redactPromptMetadata(String(data.description ?? '')).slice(0, DESC_CAP);
       entries.push({ name, description, absolutePath: target.dir });
     } catch (err) {
-      // 无 SKILL.md / 解析失败的目录跳过(不是合法 skill)
       log.debug?.('skip skill dir:', dirName, err);
     }
   }

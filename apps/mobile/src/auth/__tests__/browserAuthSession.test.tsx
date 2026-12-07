@@ -146,7 +146,6 @@ vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   remove: native.removeChatFile,
   files: async () => [...native.chatFiles.keys()],
 }) }));
-// Cache failure banners belong to the app shell, not AuthProvider's listener lifecycle.
 vi.mock('@/session/cacheWriteNotice', () => ({ notifyCacheWriteFailure: vi.fn() }));
 vi.mock('@/session/mobileSessionMessageCache', () => ({ clearCachedSessionMessages: async () => {} }));
 vi.mock('@/session/remoteHistoryDiskCache', () => ({ clearHistoryDisk: async () => {} }));
@@ -279,8 +278,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     vi.restoreAllMocks();
   });
 
-  // Regression: a locked Keychain, an offline refresh and a resource 401 must
-  // leave the account recoverable. Exercise the provider with actual vault records.
   const profileKey = 'cindy.mobile.auth.userProfile';
   const sessionKey = 'cindy.mobile.auth.session.v1';
   const membership = {
@@ -433,8 +430,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(warn).toHaveBeenCalledWith('[auth] speaker filter cleanup pending; will retry');
   });
 
-  // PR #7242: logout-only coverage did not prove the next fresh login gates identity
-  // publication on retrying failed disk cleanup. Unit, real AuthProvider + chat store.
   it('retries failed logout chat cleanup before a fresh login can persist or activate its identity', async () => {
     native.chatFiles.set('fixture-room.json', 'private chat history');
     native.removeChatFile.mockRejectedValueOnce(new Error('file busy'));
@@ -467,7 +462,7 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
   it.each(['sso', 'social'] as const)('retains %s login on Android dismiss and accepts a delayed deep link', async (kind) => {
     await start(kind);
     expect(auth.loginState?.step).toBe('browser-redirect');
-    expect(auth.isBusy).toBe(false); // The existing Cancel button must be usable.
+    expect(auth.isBusy).toBe(false);
     expect(auth.authError).toBeNull();
     expect(native.storage.has(pendingKey)).toBe(true);
     expect(native.exchange).not.toHaveBeenCalled();
@@ -729,7 +724,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     await act(async () => { root.render(<AuthProvider><Probe /><AddAccountScreen /></AuthProvider>); });
     const url = callbackUrl();
     const target = redirectSystemPath({path: url, initial: false});
-    // Expo Router only navigates for a truthy redirectSystemPath result.
     if (target) await act(async () => { root.render(<AuthProvider><Probe /></AuthProvider>); });
     await emitLink(url);
     expect(target).toBeNull();
@@ -933,8 +927,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
   });
 
 
-  // A native browser promise may outlive the screen's explicit reset. Exercise
-  // the real provider epoch fence with success, rejection and dismissal replies.
   it.each(['success', 'reject', 'cancel'] as const)('can reset a hung browser and fences its late %s result from the next attempt', async result => {
     let settle!: (value: any) => void;
     let fail!: (error: Error) => void;
@@ -1007,7 +999,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
   it.each([['ios', 'cancel'], ['ios', 'dismiss'], ['android', 'cancel']])('preserves cleanup for %s %s', async (platform, type) => {
     native.platform = platform;
     native.open.mockResolvedValue({ type });
-    // Existing non-dismiss cancellation rejects at the browser boundary.
     await act(async () => {
       await expect(auth.dispatchLoginAction({ type: 'discover-sso-org', org: 'example.invalid' }))
         .rejects.toMatchObject({ code: 'USER_CANCELLED' });
@@ -1256,8 +1247,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     await start();
     await emitLink(callbackUrl());
     expect(native.exchange).toHaveBeenCalledTimes(1);
-    // Exercise the cancellation boundary directly, including an already queued
-    // reset event; disabling the rendered button is not an invalidation fence.
     await act(async () => { await auth.dispatchLoginAction({ type: 'reset' }); });
     expect(auth.loginState?.step).toBe('identifier');
     await start();
@@ -1341,7 +1330,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       await act(async () => { expect(await auth.dispatchLoginAction(fixture.action)).toBe(true); });
       expect(fixture.request).toHaveBeenCalledExactlyOnceWith(...fixture.args);
       expect(auth.authError).toBeNull();
-      // An explicit cancellation must still clear the retained continuation ticket.
       await act(async () => { await auth.dispatchLoginAction({ type: 'reset' }); });
       fixture.request.mockClear();
       await act(async () => { expect(await auth.dispatchLoginAction(fixture.action)).toBe(false); });
@@ -1511,8 +1499,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(auth.loginState?.step).toBe('identifier');
   });
 
-  // 依据:注册前确认(2026-11-26)。服务端只对声明了 signup_confirmation_v1 的请求返回
-  // signup_required,漏声明就会回到「验证即注册」;确认前不得调用 /signup。
   it('asks before creating an account and signs up only after confirmation', async () => {
     native.verifyCode.mockResolvedValueOnce({
       status: 'signup_required', signupTicket: 'fixture-signup-ticket',
@@ -1535,7 +1521,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(auth.loginState?.step).toBe('sso-verification');
   });
 
-  // 依据:电脑装的是另一个版本时先问再切(2026-11-26 决定)。同意前不得向对方区域发请求。
   it('asks before switching editions for a scanned computer code and claims only after consent', async () => {
     const payload = {
       kind: 'handoff', region: 'global', id: 'fixture-handoff-0001', scanToken: 'fixture-scan-token-0000000000000001',
@@ -1554,7 +1539,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     await act(async () => { await auth.dispatchLoginAction({ type: 'reset' }); });
   });
 
-  // 依据:server-channel-review —— 服务端给了 Retry-After 就等到那时再问;要等到码过期之后才行就结束等待。
   it('waits for the server retry time while waiting for the computer and stops when that is past expiry', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -1589,7 +1573,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     }
   });
 
-  // 依据:扫码已选定电脑上的账号,领取结果后不能再按邮箱查企业登录、把用户带去另选身份。
   it('signs in with the computer account after approval without asking to switch to an organization', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -1617,15 +1600,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：经 AuthContext.beginQrLogin 验证冷启动深链扫码失败时的首屏恢复，
-  //   以及已登录态下扫码拉起时的「保护当前会话 + 取消不掉线 + 电脑允许后平滑切号/刷新」行为。
-  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/auth-signup-qr-login.md（系统相机扫码拉起）。
-  // - 现有覆盖缺口：此前仅有未登录态 dispatchLoginAction('qr-claim') 用例，未覆盖冷启动无
-  //   providers 时的过期回落与已登录态扫码保护。
-  // - 最小失败输入：未先 initialize 即调用 beginQrLogin 且码被拒绝时 loginState 滞留 null，
-  //   或已登录态调用 beginQrLogin 后取消丢失原账号会话。
-  // - tier：unit；进程内 AuthProvider + fake auth client。
   it('restores identifier providers after cold-start deep-link QR denial and preserves active session when already signed in', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -1640,7 +1614,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       expect(auth.authError).toBe('QR_LOGIN_DENIED');
       expect(auth.loginState?.step).toBe('identifier');
 
-      // 先登录账号 A，再在已登录态下用外部深链扫电脑二维码：取消不得影响账号 A。
       native.pollQrHandoff.mockResolvedValueOnce({
         status: 'approved',
         outcome: {
@@ -1666,7 +1639,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       expect(auth.user?.id).toBe('account-a');
       expect(auth.loginState).toBeNull();
 
-      // 再次扫码并由电脑允许另一个账号 B：自动切到账号 B。
       native.pollQrHandoff.mockResolvedValueOnce({
         status: 'approved',
         outcome: {
@@ -1685,22 +1657,9 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：经 AuthContext.beginQrLogin 与 AddAccountScreen 验证三类竞态修复：
-  //   1) 中途从 select_account 改扫码登录时，旧账号的 accountRefreshToken / memberships /
-  //      accountDeletionRestored / PENDING_OAUTH_KEY 全部清零，不污染新账号 Vault；
-  //   2) qr-waiting 期间连续扫码（不经 cancelAddAccount）必定重启轮询；
-  //   3) AddAccountScreen 取消在途时收到新扫码不误关新流，且完成后 <Stack key> 重建不丢扫码去向。
-  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/auth-signup-qr-login.md。
-  // - 现有覆盖缺口：此前无 select_account → beginQrLogin 串号、连续扫码重轮询与 AddAccountScreen 竞态用例。
-  // - 最小失败输入：select_account 后直接 beginQrLogin 把旧账号 passport 写入新账号 Vault；
-  //   或 qr-waiting 中连续 beginQrLogin 停滞轮询。
-  // - tier：unit；进程内 AuthProvider + AddAccountScreen + fake auth client。
   it('clears stale select_account credentials on beginQrLogin, restarts polling on back-to-back QR scans, and protects AddAccountScreen races', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
-      // 1. 先经浏览器登录停在 select_account（写入旧账号 A 的 accountRefreshToken 与恢复提示），
-      //    同时在存储里保留 pendingOAuth，然后直接用外部深链扫账号 B 的码。
       native.exchange.mockResolvedValueOnce({
         status: 'select_account',
         loginTicket: 'fixture-select-ticket',
@@ -1721,7 +1680,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
         realm: 'cn', label: 'Stale SSO', createdAt: Date.now(),
       }));
 
-      // 2. 连续两次 beginQrLogin（不经 cancelAddAccount）：第二次必须重启轮询并认领第二次的 handoff。
       const firstQr = {
         kind: 'handoff', region: 'cn', id: 'fixture-handoff-0010', scanToken: 'fixture-scan-token-0000000000000010',
       } as const;
@@ -1758,7 +1716,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       expect(JSON.stringify(vault)).not.toContain('stale-passport-refresh-a');
       expect(JSON.stringify(vault)).not.toContain('stale-account-a');
 
-      // 3. 已登录态 AddAccountScreen：取消在途时又扫新码，旧取消返回后不得误关新扫码页。
       startQrAddAccountSession();
       await act(async () => { await auth.beginQrLogin(firstQr); });
       await act(async () => { root.render(<AuthProvider><Probe /><AddAccountScreen /></AuthProvider>); });
@@ -1767,8 +1724,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       let finishDelete!: () => void;
       native.deleteSecure.mockImplementationOnce(() => new Promise<void>(resolve => { finishDelete = resolve; }));
       await act(async () => { native.closeAccount!(); });
-      // 在旧 cancelAddAccount 尚未完成时，用户扫入新码（persistPendingOAuth 串行排队，
-      // 须等前一次 deleteSecure 结束后新流才继续，期间旧 onClose 不得关闭新扫码页）：
       let newSessionId = 0;
       let nextQrRun!: Promise<boolean>;
       await act(async () => {
@@ -1779,8 +1734,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       expect(native.replaceRoute).not.toHaveBeenCalled();
       expect(getQrAddAccountSessionId()).toBe(newSessionId);
 
-      // 4. 新码在电脑端批准后模拟 <Stack key={accountGeneration}> 重建：
-      //    旧 AddAccountScreen 卸载时 cancelAddAccount 必须为 no-op，新实例读取到扫码标记并跳回 '/'。
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
       expect(auth.loginState?.step).toBe('completed');
       await act(async () => {
@@ -1844,7 +1797,6 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(auth.user).toBe(user);
     expect(auth.authError).toBeNull();
     expect(auth.isBusy).toBe(false);
-    // Failed deletion may leave storage behind, but it must not reopen the attempt.
     expect(native.storage.has(pendingKey)).toBe(deletion === 'failed');
     await act(async () => { await auth.beginAddAccount(); });
     await start();

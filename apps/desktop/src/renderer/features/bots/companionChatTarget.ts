@@ -1,8 +1,5 @@
-// The split tree and the native window drag carry an opaque string. Task IDs
-// keep their existing representation; companion entries carry their chat path.
 export function companionChatTarget(pathname: string, search = ''): string | null {
   if (!pathname.startsWith('/bots/')) return null;
-  // Accept encoded IDs, but never a traversal or a non-chat destination.
   try {
     if (
       pathname.split('/').some((segment) => {
@@ -38,12 +35,6 @@ export function isCompanionChatTarget(target: string): boolean {
 
 const GROUP_MESSAGE_UUID_RE = /^[0-9a-f-]{36}$/i;
 
-/**
- * Validated route for opening a companion chat or group thread reply in a
- * secondary window. Extends `companionChatTarget` with group message jump
- * parameters (`messageId`, optional `threadRootId`) while rejecting unknown
- * query keys so split-pane identities stay unaffected.
- */
 export function companionWindowBootRoute(target: string): string | null {
   const queryIndex = target.indexOf('?');
   const pathname = queryIndex >= 0 ? target.slice(0, queryIndex) : target;

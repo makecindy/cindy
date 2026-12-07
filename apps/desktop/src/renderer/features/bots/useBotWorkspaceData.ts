@@ -1,11 +1,3 @@
-/**
- * Read-only partner workspace projection shared between the left sidebar nested tasks
- * and the right-sidebar「近况」partner workspace panel.
- *
- * Zero new persistence tables: projects directly from existing session, remote session,
- * attention, activity, PR ref, and delegation stores so Claude Code / Codex / Pi and
- * ACP plugin engines all report live progress through the exact same pipeline.
- */
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
@@ -67,7 +59,6 @@ export interface BotWorkspaceTaskItem {
   session: Session;
   bucket: BotTaskBucket;
   status: BotTaskVisualStatus;
-  /** Shared Inbox section (`inbox` = 待处理, `working` = 进行中, `snoozed` = 稍后处理, `archived`/`null` = 已处理). */
   inboxSection: TaskInboxSection | null;
   attention: AttentionKind | null;
   unreadDone: boolean;
@@ -90,7 +81,6 @@ export interface BotWorkspaceOutputFile {
 
 export interface BotWorkspaceTasksSummary {
   allTasks: BotWorkspaceTaskItem[];
-  /** Live sidebar tasks: strictly Inbox 待处理 (`inbox`) + 进行中 (`working`). */
   sidebarTasks: BotWorkspaceTaskItem[];
   inbox: BotWorkspaceTaskItem[];
   working: BotWorkspaceTaskItem[];
@@ -230,12 +220,6 @@ function buildTaskInput(
   };
 }
 
-/**
- * Pure classification and ordering for partner-attributed tasks, backed by
- * `@cindy/maker-shared/partner-workspace-tasks` for exact Desktop/Mobile/Inbox parity:
- * - Four native Inbox buckets: `inbox` (待处理) / `working` (进行中) / `snoozed` (稍后处理) / `archived` (已处理)
- * - `sidebarTasks`: strictly Inbox `inbox` (待处理) + `working` (进行中)
- */
 export function classifyBotWorkspaceTasks(
   sessions: readonly Session[],
   displayRunningIds: ReadonlySet<string>,
@@ -544,10 +528,6 @@ export interface SidebarPartnerDescriptor {
   bot: BotWorkspaceIdentity;
 }
 
-/**
- * Single-pass index of attributed tasks per partner for the left sidebar (`TeammatesSection`).
- * Avoids running N hooks or N full scans when rendering the partner list.
- */
 export function useBotNestedTasksMap(
   partners: readonly SidebarPartnerDescriptor[],
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {

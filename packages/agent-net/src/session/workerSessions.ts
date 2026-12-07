@@ -1,11 +1,3 @@
-/**
- * Agent-Net sessions when the core runs in a worker (Desktop's `AgentNetWorkerSocket`, docs/agent-net-session-plan.md
- * §10.1). The session itself — framing, cross-lane order, JSON — runs in the worker beside the core, so a large result
- * is parsed off Main; Main gets decoded messages. Main acknowledges each delivered message once its handler settled,
- * and only then does that lane hand over its next message: the same serial delivery as a session on one thread.
- * Main chooses every request's lane, so the worker needs no channel policy. Messages here cross threads of one process;
- * none of this is on the wire.
- */
 import type { SessionLane } from './lanes.js';
 import type { SessionConfig, SessionHandle, SessionHandlers, SessionPeer, SessionRequest, SessionRequestOptions, SessionResult } from './peer.js';
 import { SessionError } from './peer.js';
@@ -31,26 +23,15 @@ type Event =
   | { event: 'presence'; payload: unknown };
 
 const failure = (code: string, message: string): SessionResult => ({ ok: false, error: { code, message } });
-/**
- * While a session's lanes still hold data, the worker reports their backlog again this often until it is gone. Main reads it
- * as the link's queue depth (Device Link's reliable window) and holds text pushes back while it is high; heard only after
- * Main's own calls, a backlog that drained with nothing new to send stayed "full" and remote text stopped (2026-11-17 review).
- */
 export const SESSION_BACKLOG_REPORT_MS = 50;
 
-/** What the worker needs of its socket: the session side of `PortableSocket`. */
 export interface SessionHost {
   useSessions(config: SessionConfig): void;
   session(key: string): SessionPeer | null;
-  /** `deviceId`: the connection the session runs on (differs from the key inside a delegation). */
   onSession(listener: (key: string, session: SessionPeer, deviceId: string) => void): void;
   connectSession?(key: string): Promise<boolean>;
 }
 
-/**
- * Worker side. Returns the handler for Main's session messages (`true` when it was one). The returned promises of the
- * session handlers resolve on Main's acknowledgement, which holds the lane; a broken session releases its waiting ones.
- */
 export function serveWorkerSessions(socket: SessionHost, send: (message: unknown) => void): (message: any) => boolean {
   const acks = new Map<number, { peer: string; resolve(): void }>();
   let sequence = 0;
@@ -110,11 +91,9 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
     }
     try {
       switch (call.op) {
-        // Replies go out the moment the session settles them (not from a promise callback): a push the peer sent after the
-        // result or the accept is handed over to Main after it, in the same order the peer sent them.
         case 'open': session.open(call.payload, call.timeoutMs, (outcome) => reply('opened' in outcome ? { opened: outcome.opened }
           : { error: { code: outcome.error instanceof SessionError ? outcome.error.code : 'DEVICE_OFFLINE', message: String(outcome.error?.message ?? outcome.error) } }))
-          .catch(() => { /* replied above */ });
+          .catch(() => { });
           break;
         case 'request': void session.request(call.channel, call.args, { timeoutMs: call.timeoutMs, lane: call.lane, extra: call.extra, id: call.id, unordered: call.unordered,
           onSettled: (result) => reply({ result }) });
@@ -129,25 +108,22 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
         case 'respond':
           try { session.respond(call.id, call.result); }
           catch (error) {
-            // Too large to frame: the caller gets a definite failure instead of waiting for its timeout.
             if (error instanceof Error && error.message === 'PAYLOAD_TOO_LARGE') session.respond(call.id, failure('PAYLOAD_TOO_LARGE', 'result too large'));
             else throw error;
           }
           break;
       }
-    } catch { /* A closed session already failed its callers; Main hears of it from `session-broken`. */ }
+    } catch { }
     taken(call.peer, call.bytes);
     return true;
   };
 }
 
-/** Main side: the sessions of one `AgentNetWorkerSocket`. */
 export class WorkerSessions {
   private config: SessionConfig | null = null;
   private readonly sessions = new Map<string, WorkerSession>();
   private readonly calls = new Map<number, { session: WorkerSession; settle(value: any): void }>();
   private readonly connecting = new Map<number, (connected: boolean) => void>();
-  /** Session key → the connection it runs on, as the worker announced it. */
   private readonly devices = new Map<string, string>();
   private nextCall = 0;
 
@@ -159,10 +135,8 @@ export class WorkerSessions {
   }
 
   session(key: string): SessionHandle | null { return this.sessions.get(key) ?? null; }
-  /** The connection (directory or delegation id) the live session for this key runs on. */
   device(key: string): string | null { return this.sessions.has(key) ? this.devices.get(key) ?? null : null; }
 
-  /** See `PortableSocket.connectSession`; false once the worker is gone. */
   connect(key: string): Promise<boolean> {
     if (!this.config) return Promise.resolve(false);
     const id = ++this.nextCall;
@@ -172,7 +146,6 @@ export class WorkerSessions {
     });
   }
 
-  /** Handles a message from the worker; `true` when it was a session message. */
   receive(message: any): boolean {
     switch (message?.type) {
       case 'session-up': {
@@ -216,7 +189,6 @@ export class WorkerSessions {
     return false;
   }
 
-  /** The worker is gone: every session with it is too. */
   closeAll(code: string): void {
     for (const session of [...this.sessions.values()]) session.broken(code);
     this.sessions.clear();
@@ -225,14 +197,12 @@ export class WorkerSessions {
     this.connecting.clear();
   }
 
-  /** @internal */
   call(session: WorkerSession, call: Call, bytes: number, settle?: (value: any) => void): void {
     const id = ++this.nextCall;
     if (settle) this.calls.set(id, { session, settle });
     this.post({ type: 'session-call', peer: session.deviceId, call: id, bytes, ...call });
   }
 
-  /** @internal */
   forget(session: WorkerSession, code: string): void {
     if (this.sessions.get(session.deviceId) === session) { this.sessions.delete(session.deviceId); this.devices.delete(session.deviceId); }
     const callCode = code === 'SESSION_REPLACED' ? 'SESSION_REPLACED' : 'DEVICE_OFFLINE';
@@ -247,7 +217,6 @@ export class WorkerSessions {
 class WorkerSession implements SessionHandle {
   private reason: string | null = null;
   private readonly handlers: SessionHandlers;
-  /** Bytes posted to the worker that it has not taken yet, and what its lanes still hold. */
   private posted = 0;
   private remote = 0;
 
@@ -286,7 +255,6 @@ class WorkerSession implements SessionHandle {
     this.broken(code);
   }
 
-  /** @internal */
   deliver(event: Event): void | Promise<void> {
     if (this.reason) return;
     switch (event.event) {
@@ -297,14 +265,12 @@ class WorkerSession implements SessionHandle {
       case 'presence': return this.handlers.onPresence?.(event.payload);
     }
   }
-  /** @internal */
   taken(bytes: number, remote: number): void {
     const before = this.bufferedAmount;
     this.posted = Math.max(0, this.posted - bytes);
     this.remote = remote;
     if (this.bufferedAmount < before) this.handlers.onDrain?.();
   }
-  /** @internal */
   broken(code: string): void {
     if (this.reason) return;
     this.reason = code;
@@ -321,10 +287,6 @@ class WorkerSession implements SessionHandle {
   }
 }
 
-/**
- * About how many bytes a payload takes once framed, without serializing it on Main: strings by length, the rest by a
- * bounded walk. Only for `bufferedAmount`, which callers use to back off; the worker reports the exact backlog.
- */
 export function roughBytes(value: unknown, budget = { nodes: 10_000 }): number {
   if (typeof value === 'string') return value.length + 2;
   if (value === null || typeof value !== 'object') return 8;

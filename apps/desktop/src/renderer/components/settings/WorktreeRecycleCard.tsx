@@ -56,7 +56,6 @@ export function WorktreeRecycleCard() {
   const refreshQueued = useRef(false);
   const controlBusy = useRef(false);
 
-  // P2: Auto-cleanup policy + cross-repo worktree storage governance
   const [policy, setPolicy] = useState<WorktreeAutoCleanupPolicy>({
     ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
     customized: false,
@@ -183,7 +182,6 @@ export function WorktreeRecycleCard() {
                   setKnownDevices(listed.devices);
                 }
               } catch {
-                // Device list is only used to enrich display names; fall back to stored name/ID.
               }
             }
           })
@@ -553,7 +551,6 @@ export function WorktreeRecycleCard() {
             )}
           </SettingsBlock>
 
-          {/* 方案 A：仅存在需人工干预的回收异常/已保留项时按需浮现，默认折叠为 1 行摘要 */}
           {hasAttentionSection && (
             <SettingsBlock id={worktreeRecycleCardSettings.worktreeRecycleTitle.targetId}>
               <div className="flex flex-wrap items-center justify-between gap-3">

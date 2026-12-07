@@ -16,8 +16,6 @@ import { ProviderShareDialog, ProviderShareDialogFooter, ProviderShareDialogTitl
 
 const key = 'providerShare.modelAccess.';
 
-// Group display rows only. Permissions and runtime routing still use every exact
-// catalog ID, including the chatgpt/ ID required by Pi and Claude Code.
 function modelAccessRows(models: RemoteModelAccessView['availableModels']) {
   const rows = new Map<string, { id: string; name: string; ids: string[] }>();
   for (const model of models) {
@@ -32,7 +30,6 @@ function modelAccessRows(models: RemoteModelAccessView['availableModels']) {
 
 export function RemoteModelAccessSection({ providerId, deviceId, poolName }: {
   providerId: string; deviceId?: string;
-  /** Set for a connection merged into an account pool: it shows the pool's range, which is changed on the pool. */
   poolName?: string;
 }) {
   const { t } = useTranslation();
@@ -118,7 +115,6 @@ export function RemoteModelAccessDialog({ providerId, deviceId, memberId, member
   const view = loadedOwner.current && isDataOwnerGenerationCurrent(loadedOwner.current) ? storedView : null;
   const providerAllows = (id: string) => !memberId || view?.providerModels === null || view?.providerModels.includes(id) === true;
   const available = view?.availableModels ?? [];
-  // Preserve explicit selections for temporarily missing models; users can remove them without silently expanding a grant.
   const missing = (view ? models ?? [] : []).filter((id) => !available.some((model) => model.id === id)).map((id) => ({ id, name: id }));
   const availableIds = new Set(available.map(model => model.id));
   const rows = modelAccessRows([...available, ...missing]).filter((model) => `${model.name} ${model.ids.join(' ')}`.toLowerCase().includes(search.toLowerCase()));

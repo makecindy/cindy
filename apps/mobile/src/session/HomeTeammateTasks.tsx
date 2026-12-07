@@ -1,12 +1,3 @@
-/**
- * Active partner task lists rendered inside HomeTeammatesSection (List Mode + Avatar Mode).
- *
- * Uses Cindy's shared Inbox 待处理 + 进行中 definition (`summary.sidebarTasks`):
- * - Only active tasks appear under the partner; settled tasks automatically recede to「近况」.
- * - Single-pane mobile navigation: tapping any task pushes directly into that task screen.
- * - Running tasks use Cindy's neutral gray spinning `SessionRightSpinner` (matching Desktop).
- * - 100% mobile design tokens (zero hardcoded colors, font sizes, or off-ladder icon sizes).
- */
 import { memo, useState } from 'react';
 import { LayoutAnimation, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, Circle, CircleCheck, Clock } from 'lucide-react-native';
@@ -51,7 +42,6 @@ function animateExpandToggle() {
   }
 }
 
-/** Crisp status glyph shared by Home nested partner tasks and CompanionGlanceSheet. */
 export const MobileTaskStatusGlyph = memo(function MobileTaskStatusGlyph({
   status,
   unread = false,
@@ -144,10 +134,6 @@ const TaskRowAge = memo(function TaskRowAge({ timestampMs }: { timestampMs: numb
   );
 });
 
-/**
- * Compact active task rows nested directly under a partner in Home List Mode.
- * Returns null when the partner has zero active Inbox tasks or is collapsed (avoiding double dividers).
- */
 export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   teammateKey,
   summary,
@@ -235,10 +221,6 @@ export interface MobileStripPartnerTaskEntry {
   item: MobileTeammateTaskItem;
 }
 
-/**
- * Collapsible active-tasks list rendered directly beneath the Avatar Mode horizontal strip
- * whenever any visible partner has active 待处理 / 进行中 tasks. Automatically disappears when idle.
- */
 export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripActiveTasks({
   entries,
   expanded,

@@ -14,7 +14,6 @@ import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { CindyDevicePicker } from './CindyDevicePicker';
 import type { CindyDeviceOption } from './cindyDeviceRoster';
 
-/** One visual row, with separate sibling buttons for opening chat and choosing its device. */
 export function CindyDeviceRow({
   current,
   options,

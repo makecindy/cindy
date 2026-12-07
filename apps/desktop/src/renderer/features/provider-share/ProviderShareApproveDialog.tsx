@@ -1,9 +1,3 @@
-/**
- * 分享者审批弹窗(设计稿场景 5)：只显示申请人的昵称和头像，以及同一个配对码供核对。
- * 右上角 × 与 Esc = 稍后处理，申请留在管理页「待处理」里(24 小时内有效)。
- * 分享在同账号另一台电脑上时(本机生成的链接)，同意 / 拒绝转交那台电脑执行。
- * 这个供应商建了组时，同意说明写「由供应商组选一台电脑运行 Agent」，不说在这台电脑上运行(供应商组 §8)。
- */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -35,7 +29,6 @@ export function ProviderShareApproveDialog({
   returnFocusTo,
 }: {
   item: ProviderSharePendingRequest;
-  /** 处理完或稍后处理：关闭并显示队列里的下一条。 */
   onClose: () => void;
   returnFocusTo?: HTMLElement | null;
 }) {
@@ -54,7 +47,6 @@ export function ProviderShareApproveDialog({
     ? undefined
     : (hostDeviceId ? remote.providers : providers).find((view) => view.id === share.providerId);
   const claudeEmail = !isPluginEngine && sharesClaudeLoginEmail(providerForApproval);
-  // 本机的组读本机组设置；另一台电脑上的分享读那台目录里带的组摘要。插件引擎没有供应商组。
   const localGroups = useLocalProviderGroupsState();
   const grouped = isPluginEngine
     ? false
@@ -64,7 +56,6 @@ export function ProviderShareApproveDialog({
   const calloutKey = grouped
     ? 'providerShare.approve.calloutGroup'
     : hostDeviceId ? 'providerShare.approve.calloutRemote' : 'providerShare.approve.callout';
-  // 请求成功不代表目录里有目标供应商；找到它并确认类型、有没有组后才能同意，避免漏掉 Claude 邮箱告知或说错 Agent 在哪运行。
   const providerClassificationReady = isPluginEngine
     ? (hostDeviceId
         ? remotePluginEngines.engines !== null
@@ -89,7 +80,6 @@ export function ProviderShareApproveDialog({
       onClose();
     } catch (error) {
       toast.error(t(providerManagementErrorKey(error, Boolean(hostDeviceId))));
-      // 申请已不在(被撤回、过期或在别处处理)：不再停留在这条上。
       if (extractIpcError(error)?.code === 'NOT_FOUND') {
         removeProviderSharePendingRequest(request.requestId);
         onClose();

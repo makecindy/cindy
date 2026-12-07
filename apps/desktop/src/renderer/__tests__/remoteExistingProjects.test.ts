@@ -1,9 +1,3 @@
-/**
- * remoteExistingProjects 单测 —— 「添加远程项目」弹窗「已有项目」列表的数据源:
- *   - recentWorkdirsToProjects:被控端 recent_workdirs → 项目(保序 + 同名消歧)
- *   - sshExistingProjects:本地会话按 host 过滤去重 → 项目
- *   - loadDeviceLinkExistingProjects:命中正确隧道 channel/args 并映射
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -69,13 +63,13 @@ describe('sshExistingProjects', () => {
   it('只取该 host 的 project 会话,workingDir 去重', () => {
     const sessions = [
       sess({ remoteHostId: 'h1', workingDir: '/srv/app' }),
-      sess({ remoteHostId: 'h1', workingDir: '/srv/app' }), // 重复目录 → 去重
+      sess({ remoteHostId: 'h1', workingDir: '/srv/app' }),
       sess({ remoteHostId: 'h1', workingDir: '/srv/api' }),
-      sess({ remoteHostId: 'h2', workingDir: '/srv/other' }), // 他 host → 排除
-      sess({ remoteHostId: null, workingDir: '/local/x' }), // 本地 → 排除
-      sess({ remoteHostId: 'h1', workspaceKind: 'dialogue', workingDir: '/srv/chat' }), // 非 project → 排除
-      sess({ remoteHostId: 'h1', workingDir: null }), // 空目录 → 排除
-      sess({ remoteHostId: 'h1', workingDir: '   ' }), // 空白目录 → 排除
+      sess({ remoteHostId: 'h2', workingDir: '/srv/other' }),
+      sess({ remoteHostId: null, workingDir: '/local/x' }),
+      sess({ remoteHostId: 'h1', workspaceKind: 'dialogue', workingDir: '/srv/chat' }),
+      sess({ remoteHostId: 'h1', workingDir: null }),
+      sess({ remoteHostId: 'h1', workingDir: '   ' }),
     ];
     const out = sshExistingProjects(sessions, 'h1');
     expect(out).toEqual([

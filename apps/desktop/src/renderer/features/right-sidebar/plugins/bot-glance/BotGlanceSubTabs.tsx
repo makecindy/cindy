@@ -1,9 +1,3 @@
-/**
- * In-panel sub-tabs and live Automations section for the partner「近况」right panel.
- *
- * Keeps all partner operations (自动化 / 消息平台 / 记忆 / 输出内容) natively inspectable
- * right inside the 368px right panel without bouncing out to full-screen settings drawers.
- */
 import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
@@ -59,10 +53,6 @@ function scheduleTimingLabel(
   return t('scheduler.cell.subtitleOnce');
 }
 
-/**
- * Orca-style bottom Automations section embedded directly inside Level-1「近况」.
- * Displays the partner's real project schedules with human-readable cadence and live toggle.
- */
 export function BotPanelAutomationsSection({
   botId,
   homeDir,
@@ -191,10 +181,6 @@ function channelPlatformName(
   return t(`bots.channels.platform.${conn.channel}`);
 }
 
-/**
- * In-panel「消息平台」sub-tab: lists this partner's real connected IM channels with
- * live transport status and opens full channel setup only when adding/editing credentials.
- */
 export function BotPanelChannelsTab({
   botId,
   botName,
@@ -314,9 +300,6 @@ export function BotPanelChannelsTab({
   );
 }
 
-/**
- * In-panel「记忆」sub-tab: live searchable list + inline Markdown reader for this partner's memories.
- */
 export function BotPanelMemoryTab({
   botId,
   botName,
@@ -529,9 +512,6 @@ function OutputPrItem({ pr }: { pr: SessionPrRef }) {
   );
 }
 
-/**
- * Dedicated in-panel「输出内容」sub-tab: all PRs and generated files produced by this partner.
- */
 export function BotPanelOutputsTab({
   prs,
   files,

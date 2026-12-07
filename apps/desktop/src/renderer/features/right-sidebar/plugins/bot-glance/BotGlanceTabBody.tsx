@@ -1,13 +1,3 @@
-/**
- * Right-sidebar「近况」partner workspace tab body.
- *
- * Strictly aligned with Cindy's native Inbox model and terminology:
- * - Top 3-tab strip: 近况 (badge) | 消息平台 | 记忆
- * - Level 1 (近况): Partner header + borderless 电脑 switcher ->
- *   待处理 / 进行中 / 输出内容 (5-item fold/expand) / 稍后处理 (5-item fold/expand) / 已处理 (5-item fold/expand) / 自动化
- * - Level 2: Clicking any task drills in-place into `BotTaskDetailPane` without leaving
- *   the partner's main chat.
- */
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
@@ -245,7 +235,6 @@ function FileOutputRow({
   );
 }
 
-/** Remote tabs read only through the partner's own computer, including during capability discovery. */
 function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
   bot: BotChatIdentity & { deviceId: string };
   online: boolean;
@@ -276,7 +265,6 @@ function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
           }
         }
       } catch {
-        // A failed remote read must never fall back to local data.
       }
       if (isCurrent()) setResult('unavailable');
     })();
@@ -546,7 +534,6 @@ function BotGlanceTabBodyInner({
     </div>
   );
 
-  // Level-2: in-panel live task detail view.
   if (activeSubTab === 'overview' && state.selectedTaskId) {
     const selectedItem =
       data.allTasks.find((item) => item.session.id === state.selectedTaskId &&
@@ -624,7 +611,6 @@ function BotGlanceTabBodyInner({
     );
   }
 
-  // Level-1: partner「近况」overview.
   const selfName = devices?.find((device) => device.isSelf)?.name?.trim();
   const currentComputerName = cloudHome
     ? homeSwitch.homeName
@@ -659,9 +645,7 @@ function BotGlanceTabBodyInner({
     >
       {topTabStrip}
 
-      {/* Scrollable Level-1 body (matching design.html right-scroll spacing & calm rhythm) */}
       <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3 py-3.5">
-        {/* Partner Header (Orca BotPanelHeader + borderless Cindy device trigger) */}
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 items-center gap-2.5">
             <BotAvatar bot={liveBot} size="sm" />
@@ -718,7 +702,6 @@ function BotGlanceTabBodyInner({
           </div>
         </div>
 
-        {/* 1. 待处理 (Inbox pending: awaiting / error / unread / unhandled project results) */}
         {data.inbox.length > 0 ? (
           <ActivitySection
             sectionId="inbox"
@@ -740,7 +723,6 @@ function BotGlanceTabBodyInner({
           </ActivitySection>
         ) : null}
 
-        {/* 2. 进行中 (Inbox working: live across Claude Code / Codex / Pi / ACP) */}
         {data.working.length > 0 ? (
           <ActivitySection
             sectionId="working"
@@ -762,7 +744,6 @@ function BotGlanceTabBodyInner({
           </ActivitySection>
         ) : null}
 
-        {/* 3. 输出内容 (PRs + generated files, unified 5-item fold/expand inside overview) */}
         {visibleOutputs.length > 0 ? (
           <ActivitySection
             sectionId="outputs"
@@ -800,7 +781,6 @@ function BotGlanceTabBodyInner({
           </ActivitySection>
         ) : null}
 
-        {/* 4. 稍后处理 (Inbox snoozed, unified 5-item fold/expand) */}
         {data.snoozed.length > 0 ? (
           <ActivitySection
             sectionId="snoozed"
@@ -838,7 +818,6 @@ function BotGlanceTabBodyInner({
           </ActivitySection>
         ) : null}
 
-        {/* 5. 已处理 (Inbox archived / settled, unified 5-item fold/expand) */}
         {data.archived.length > 0 ? (
           <ActivitySection
             sectionId="archived"
@@ -887,7 +866,6 @@ function BotGlanceTabBodyInner({
           </div>
         ) : null}
 
-        {/* 6. 自动化 (real project schedules with live toggle) */}
         {!liveBot.deviceId ? (
           <BotPanelAutomationsSection
             botId={liveBot.id}
@@ -903,11 +881,6 @@ function BotGlanceTabBodyInner({
   );
 }
 
-/**
- * Detached pop-out sidebar windows (`#/sidebar-window`) do not mount a React Router.
- * Supply an isolated MemoryRouter when rendered outside a Router so `useNavigate` / `useLocation`
- * in overview, sub-tabs, and Level-2 task detail never crash on pop-out.
- */
 export function BotGlanceTabBody(props: TabKindBodyProps<BotGlanceTabState>) {
   const inRouter = useInRouterContext();
   if (!inRouter) {

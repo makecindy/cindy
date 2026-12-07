@@ -1,38 +1,3 @@
-/**
- * 伙伴列表行的**数值基线**。
- *
- * 为什么要有这么一份写死数字的静态扫描:这一行的左右间距已经被反复打回过
- * (行尾挂过齿轮 → 齿轮下线 → `pr-2` 占位残留 → 右边比左边窄一截)。截图目检
- * 抓不住 2px,jsdom 也量不出 Tailwind 类的真实像素,唯一能"再漂移就直接红"的
- * 办法就是把定稿数值本身钉在测试里。
- *
- * 数值来自定稿原型 `Cindy-伙伴原型/styles.css` 的行布局:
- *
- *   .row       { display:flex; align-items:center; border-radius:12px }   → rounded-lg(2026-11-06 随任务行改 8px),行容器**不带**内边距
- *   .row-open  { flex:1; padding:8px 10px; gap:10px }                     → px-2.5 gap-2.5(左右对称;
- *                                                                           行高见 2026-11-06)
- *   .row-l1    { display:flex; align-items:baseline; gap:8px }            → gap-2
- *   .row-l2    { 横向间隔 8px；距首行 2px }                               → 网格 gap-x-2 gap-y-0.5
- *   .row-meta  { 时间靠右、不折行；展开按钮只占第二行 }                      → 网格右列，独立折叠按钮
- *   .row-name  { font-size:14px }                                        → text-14
- *   .row-time  { font-size:11px; flex:none }                             → text-11 shrink-0
- *   .row-prev  { font-size:12.5px }                                      → text-12(仓库字号阶梯里最近的一档)
- *   .badge     { min-width:16px; height:16px; padding:0 4px; radius:9999 } → h-4 min-w-4 px-1 rounded-full
- *   列表头像  { 44px }                                                   → BotAvatar size="row"
- *   .side-list { padding:0 12px 12px }                                    → 容器 pl-3(伙伴段并入任务侧栏后,
- *                                                                           右侧由侧栏滚动区统一留白)
- *
- * 未读角标依用户的侧栏细化反馈收小，数字采用等宽，预览不再随未读加粗。
- * 2026-10-13 伙伴从整栏切换改为任务侧栏里的「伙伴」段(TeammatesSection):行几何不变,
- * 段头改与置顶 / 全部任务段头同款。
- * 2026-10-29 头像几何按 DESIGN.md「Mobile task home teammate section」统一为
- * 列表 44px；2026-11-04 收起沿用 36px 头像、40px 点击区与 4px 间距。
- * 2026-11-06 用户要求展开后的伙伴行与任务列表模式的一条任务同高:两边共用
- * SIDEBAR_LIST_ROW_HEIGHT_CLASS(默认约 59px,随界面字号缩放),头像与文字垂直居中;
- * 头像外层用 flex,不再落在文字基线上把行撑到 66px。随后选中样式(SIDEBAR_LIST_ROW_ACTIVE_CLASS)
- * 与行间 2px 也统一为任务行的值,取代 10-29 的淡色选中。
- * 行高由共用常量固定,py-2 仍保留:时间列 self-start 靠它落在名称同一行(否则时间高于名称约 8px)。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -43,13 +8,11 @@ const source = readFileSync(resolve(__dirname, '..', 'TeammatesSection.tsx'), 'u
   '\n',
 );
 
-/** 去掉注释后的代码。注释里可以复盘历史(「以前这里有 pr-2」),JSX 里不能再有。 */
 const code = source
   .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
   .replace(/\/\*[\s\S]*?\*\//g, '')
   .replace(/(^|[^:])\/\/.*$/gm, '$1');
 
-/** 可点行本体(头像 + 两行文字)的类名串。 */
 const ROW_BUTTON_CLASS =
   'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left';
 const ROW_CONTAINER_CLASS = 'group relative flex w-full min-w-0 items-center rounded-lg transition-colors';
@@ -58,17 +21,13 @@ const ROW_TIMESTAMP_CLASS = 'min-h-4 justify-self-end whitespace-nowrap text-rig
 
 describe('伙伴行的间距基线', () => {
   it('行容器不带内边距,也不再给行尾留占位列', () => {
-    // 容器只负责选中态背景与圆角;任何 padding / gap 落在这里都会变成
-    // 「左边 12+x、右边 x」的不对称。
     expect(source).toContain(`'${ROW_CONTAINER_CLASS}',`);
-    // 伙伴行容器不为行尾操作按钮预留 padding；其它控件可以按自身需要使用 pr-*。
     expect(ROW_CONTAINER_CLASS).not.toMatch(/\bp[rxe]-/);
     expect(code).not.toMatch(/<span className="flex shrink-0 items-center gap-1/);
   });
 
   it('唯一的可点区域用对称的 10px 左右内边距,行高与任务列表模式的一条任务相同', () => {
     expect(source).toContain(ROW_BUTTON_CLASS);
-    // px-2.5 = 10px 两侧。出现 px-3 / pl-* / pr-* 都意味着又不对称了。
     expect(ROW_BUTTON_CLASS).toContain('px-2.5');
     expect(source).toContain(`'${ROW_BUTTON_CLASS} outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)`);
     expect(ROW_BUTTON_CLASS).not.toMatch(/\bp[lrxse]-(?!2\.5)/);
@@ -86,10 +45,8 @@ describe('伙伴行的间距基线', () => {
   });
 
   it('五要素的字号与固定尺寸不漂', () => {
-    // 名字 14px / 预览 12px；时间字号由下面的右列断言锁定。
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
     expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
-    // 未读由第二行行尾状态点表达。
     expect(source).toContain('<BotAvatar bot={bot} size="row" />');
   });
 
@@ -117,7 +74,6 @@ describe('伙伴行的间距基线', () => {
     expect(source).toContain(
       'group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
     );
-    // 空态只留创建入口，外层间距固定，不恢复大卡片。
     expect(source).toContain(
       '<div className="px-3 py-3">',
     );
@@ -125,23 +81,16 @@ describe('伙伴行的间距基线', () => {
     expect(source).toContain(
       'mb-1 flex items-center gap-2 px-2.5 text-10 font-medium text-[var(--sidebar-list-muted)]',
     );
-    // 列表容器:左 12px 与 `.side-list` 一致;不再自带滚动,随任务侧栏一起滚。
     expect(source).toContain('<div className="flex flex-col pt-1 pr-0 pl-3">');
-    // 行间距与任务列表一致(2px)。
     expect(source).toContain('<div className="flex flex-col gap-0.5">\n            {displayedChats.map');
     expect(code).not.toContain('overflow-y-auto');
   });
 
   it('段头与置顶 / 全部任务段头同款,收起后的头像行与行内正文左缘对齐', () => {
-    // 段头:高 24,左 24 / 右 12,与 PinnedSection 段头一致。
     expect(source).toContain(
       '<div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">',
     );
-    // 头像行的挂载、容量与 +N 由 teammatesSection.test.tsx 经过真实组件验证，
-    // 换行与对齐由 teammates-section 单页场景验证，不再匹配旧 JSX 字面量。
-    // 段头动作是 20px 图标钮,与其它段头动作同尺寸。
     expect(source).toContain('<BotCreateMenu variant="header" />');
-    // 加入群聊收进「+」菜单的「输入邀请链接…」(#6013),段头不再有单独的加群按钮。
     expect(source).not.toContain('ChatJoinButton');
   });
 });

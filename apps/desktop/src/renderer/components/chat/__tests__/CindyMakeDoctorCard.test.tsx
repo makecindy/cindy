@@ -54,7 +54,6 @@ vi.mock('@/features/device-link/stickySessionOrigin', () => ({
   getStickySessionDeviceId: vi.fn(),
 }));
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
-// Partner task cards have their own integration suite; isolate this sibling variant.
 vi.mock('@/features/bots/BotCollaborationCard', () => ({
   BotSessionTaskCard: () => null,
   BotSessionTaskMessageTrace: () => null,
@@ -870,7 +869,6 @@ describe('doctor card interactions', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
     expect(screen.getByText('cindyMake.prepare.stop')).toBeTruthy();
     expect(screen.queryByText('cindyMakeDoctor.scope')).toBeNull();
-    // Live reports carry the shared progress: a stalled bar explains the reconnect.
     view.rerender(
       <MakeDoctorReportCard
         report={{
@@ -1008,7 +1006,7 @@ describe('doctor card interactions', () => {
     expect(content.querySelector('b')).toBeNull();
     expect(screen.getByText('cindyMake.request')).toBeTruthy();
     expect(screen.queryByText('cindyMakeDoctor.recheck')).toBeNull();
-    expect(screen.getAllByRole('button')).toHaveLength(2); // Collapse and details only.
+    expect(screen.getAllByRole('button')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: 'cindyMakeDoctor.title' }));
     expect(screen.queryByText(/literal HTML/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'cindyMakeDoctor.title' }));

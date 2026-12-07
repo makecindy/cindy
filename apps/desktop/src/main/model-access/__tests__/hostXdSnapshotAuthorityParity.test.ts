@@ -1,17 +1,3 @@
-/**
- * 测试价值
- * - 可观察结果：同一串账号与 `/models` 事件，桌面的模型目录同步（model-access/index.ts 的
- *   runModelsSync，桌面自己的代码）与 Host 的供应商目录（apps/host/src/agent/providers.mjs，按
- *   main.ts 的接法）在 active-catalog 里留下的 XD 快照相同：清单、权威标记、付费墓碑、XD 静态嵌入模型
- *   兜底是否还在。三串事件：成功、刷新、失败与换账号（六种情况）；冷启动首轮失败后再成功；同一账号换
- *   网关 key 后进行中、失败、再成功。
- * - 规则依据：放行表第二节「XD 快照的权威标记」。只有本轮成功的快照才能把清单里的缺席当作拒绝；
- *   Codex 代理的 grok 线路判断和子代理模型准入都读这个标记。换 owner、代次或端点才清空；只换 key
- *   保留上一份清单与付费墓碑、只撤销权威；冷启动在第一次成功之前保留嵌入模型兜底。
- * - 最小失败输入：Host 刷新进行中仍是权威；失败后仍是权威；失败后丢掉付费墓碑；第一次读取就关掉
- *   嵌入兜底；只换 key 就清空清单与墓碑。
- * - tier：unit（两边都在进程内；`/models` 请求由测试控制，不连网）。
- */
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -80,7 +66,6 @@ import {
   getActiveCatalog, getXdGatewayModelAccessSnapshot, getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels,
 } from '../../maker-host/active-catalog.js';
 
-// providers.mjs is JavaScript without declarations; the shape this test calls.
 type HostProviders = { createProviderCatalog: (ports: Record<string, unknown>) =>
   (options: { gateway?: { endpoint: string; credential: string }; ownerId: string; force?: boolean }) => Promise<unknown> };
 const hostModule = '../../../../../host/src/agent/providers.mjs';
@@ -97,7 +82,6 @@ const snapshot = () => {
   const xd = getActiveCatalog().providers.find(provider => provider.id === 'xd');
   return {
     authoritative: value.authoritative, models: value.models.map(m => m.id), paid: [...value.paymentRequiredModelIds].sort(),
-    // The bundled XD embedding fallback: kept until the first authoritative round, off at an account boundary.
     embedding: (xd?.embeddingModels ?? []).length > 0,
   };
 };
@@ -108,7 +92,6 @@ const answer = (outcome: 'ok' | 'fail') => {
   if (outcome === 'ok') pending.resolve(payload); else pending.reject(new Error('fixture /models failure'));
 };
 
-// Desktop: its own models sync, driven by auth and credential events, from a fresh process.
 type Snapshot = ReturnType<typeof snapshot>;
 const desktopRun = async (steps: (record: () => void) => Promise<void>): Promise<Snapshot[]> => {
   const out: Snapshot[] = [];
@@ -127,7 +110,6 @@ const switchAccount = async (id: string) => {
   await settle();
 };
 
-// Host: its own provider catalog with main.ts's ports, from a fresh process.
 const hostRun = async (steps: (list: (options: { credential: string; ownerId: string; force?: boolean }) => Promise<unknown>, record: () => void) => Promise<void>): Promise<Snapshot[]> => {
   const out: Snapshot[] = [];
   const { createProviderCatalog } = await import(hostModule) as HostProviders;
@@ -175,7 +157,6 @@ describe('Host XD snapshot authority matches the desktop', () => {
     });
     expect(Object.fromEntries(STATES.map((state, i) => [state, host[i]])))
       .toEqual(Object.fromEntries(STATES.map((state, i) => [state, desktop[i]])));
-    // What the states are, so a change on both sides cannot pass unnoticed.
     expect(desktop).toEqual([
       { authoritative: false, models: [], paid: [], embedding: true },
       { authoritative: true, models: both, paid, embedding: false },

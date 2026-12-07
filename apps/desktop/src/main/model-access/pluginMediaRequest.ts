@@ -64,8 +64,6 @@ function readField(value: unknown, path: string[]): unknown {
   return value;
 }
 
-// Paths come from the validated gateway guide. Build new nested fields without
-// traversing inherited properties or changing a caller-supplied model value.
 function withField(body: Record<string, unknown>, path: string[], value: string): Record<string, unknown> | undefined {
   const [key, ...rest] = path;
   const existing = Object.hasOwn(body, key) ? body[key] : undefined;
@@ -125,7 +123,6 @@ function readEbmlElement(bytes: Uint8Array, start: number, limit: number) {
   const id = readVint(4, false);
   const size = readVint(8, true);
   if (id === undefined || size === undefined) return undefined;
-  // Streaming WebM uses an unknown Segment size. Other metadata must be bounded.
   if (size === Infinity) return id === 0x18538067 ? { id, data: offset, end: limit } : undefined;
   if (size > limit - offset) return undefined;
   return { id, data: offset, end: offset + size };
@@ -138,10 +135,9 @@ function isAudioOnlyWebm(bytes: Uint8Array): boolean {
   while (segment?.id === 0xec) segment = readEbmlElement(bytes, segment.end, bytes.length);
   if (segment?.id !== 0x18538067) return false;
 
-  // Read element boundaries instead of searching payload bytes for track markers.
   for (let offset = segment.data; offset < segment.end;) {
     const child = readEbmlElement(bytes, offset, segment.end);
-    if (!child || child.id === 0x1f43b675) return false; // Tracks must precede media clusters.
+    if (!child || child.id === 0x1f43b675) return false;
     offset = child.end;
     if (child.id !== 0x1654ae6b) continue;
     let hasAudio = false;
@@ -351,7 +347,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
       };
       if (response.ok && taskIdPath && pollGuide) {
         let taskId: unknown;
-        try { taskId = readField(JSON.parse(body), taskIdPath); } catch { /* Keep the upstream reply. */ }
+        try { taskId = readField(JSON.parse(body), taskIdPath); } catch { }
         if (typeof taskId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,255}$/.test(taskId)) {
           const now = Date.now();
           for (const [ref, entry] of videoReferences) {

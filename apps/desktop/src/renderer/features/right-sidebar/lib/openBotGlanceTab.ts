@@ -22,9 +22,7 @@ export interface BotGlanceTabState {
   avatar?: string | null;
   avatarColor?: string | null;
   cloudHome?: boolean;
-  /** Active in-panel sub-tab inside the partner workspace right panel. */
   activeSubTab?: BotGlanceSubTab;
-  /** When non-empty, drills into Level-2 live task detail inside the right panel. */
   selectedTaskId?: string | null;
   selectedTaskDeviceId?: string | null;
 }
@@ -62,23 +60,17 @@ export function hydrateBotGlanceTabState(raw: unknown): BotGlanceTabState {
 }
 
 export interface OpenBotGlanceTabOptions {
-  /** The partner's canonical session ID (owns the right-sidebar tab bucket). */
   sessionId: string;
   bot: Pick<
     BotChatIdentity,
     'id' | 'name' | 'templateId' | 'deviceId' | 'deviceName' | 'avatar' | 'avatarColor'
   >;
   cloudHome?: boolean;
-  /** Pass a task session ID to open Level-2 directly; pass `null` to reset to Level-1 overview; omit to preserve current level. */
   selectedTaskId?: string | null;
   selectedTaskDeviceId?: string | null;
   userInitiated?: boolean;
 }
 
-/**
- * Opens or focuses the partner's singleton「近况」right-sidebar tab, optionally drilling
- * straight into a Level-2 task session without leaving the partner's main chat.
- */
 export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<string> {
   const { sessionId, bot, cloudHome, selectedTaskId, selectedTaskDeviceId, userInitiated = true } =
     opts;
@@ -134,12 +126,6 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
   return tabId;
 }
 
-/**
- * Toggles the partner's「近况」right-sidebar tab from the chat header button:
- * - If collapsed or viewing another tab -> opens & focuses「近况」(Level-1).
- * - If already visible on「近况」Level-2 -> returns to Level-1 overview.
- * - If already visible on「近况」Level-1 -> collapses the right sidebar.
- */
 export async function toggleBotGlanceTab(opts: {
   sessionId: string;
   bot: Pick<
@@ -179,10 +165,6 @@ export async function toggleBotGlanceTab(opts: {
   });
 }
 
-/**
- * Subscribes to the currently drilled-in Level-2 task session ID inside a partner's
- * right-sidebar「近况」tab, so the left sidebar can highlight the active nested task.
- */
 export function useActiveBotGlanceTaskId(partnerSessionId: string | null | undefined): string | null {
   const subscribe = useCallback(
     (listener: () => void) =>

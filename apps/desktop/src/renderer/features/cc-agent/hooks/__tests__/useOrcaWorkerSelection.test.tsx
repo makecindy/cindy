@@ -59,7 +59,6 @@ import { useOrcaWorkerSelection as useOrcaWorkerSelectionImpl } from '../useOrca
 
 type TestSelectionOptions = Parameters<typeof useOrcaWorkerSelectionImpl>[0];
 
-/** Most hook tests render an active worker pane; visibility-specific cases override this default. */
 function useOrcaWorkerSelection(
   options: Omit<TestSelectionOptions, 'viewVisible'> & { viewVisible?: boolean },
 ) {

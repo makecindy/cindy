@@ -1,13 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：伙伴工作区投影（useBotWorkspaceData / classifyBotWorkspaceTasks）、
- *   右侧栏「近况」页签（BotGlanceTabBody 一级概览 ↔ 二级面板内任务详情 BotTaskDetailPane）、
- *   左侧栏伙伴行下二级任务（BotSidebarNestedTasks）点击不跳离主对话。
- * - 规则依据：3 Harness（Claude Code / Codex / Pi）+ 远程设备任务统一按 attention/running 分桶；
- *   二级面板嵌入原生 CCAgentSessionView（navigationMode="sidebar-embedded"）承载真实进展与直回。
- * - tier：unit（jsdom）。
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
@@ -279,8 +270,6 @@ describe('classifyBotWorkspaceTasks', () => {
       () => null,
     );
 
-    // Settled teammate-workspace task & archived task recede out of sidebarTasks,
-    // while remaining visible in Right Panel `archived`.
     expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([
       't-wait',
       't-proj',
@@ -321,7 +310,6 @@ describe('classifyBotWorkspaceTasks', () => {
       ['t-interrupted', 'error'],
     ]);
     expect(summary.working).toHaveLength(0);
-    // Awaiting tasks must not display a contradictory "processing..." live detail even while isRunning=true.
     const tMock = ((key: string) => key) as never;
     expect(botTaskLiveDetail(summary.inbox[0]!, tMock)).toBeNull();
     expect(botTaskLiveDetail({ status: 'running', workingPhase: 'thinking' }, tMock)).toBeTruthy();
@@ -519,13 +507,11 @@ describe('BotSidebarNestedTasks', () => {
     expect(screen.queryByTestId('bot-nested-home-chat')).toBeNull();
     expect(container.innerHTML).not.toContain('border-l');
 
-    // Settled bot-workspace t-2 recedes out of the left sidebar; Inbox pending t-3 & running t-1 stay visible.
     const rows = screen.getAllByTestId('bot-nested-task-row');
     expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['pending', 'running']);
     expect(screen.queryByText('Settled summary')).toBeNull();
 
     fireEvent.click(screen.getByText('Fix checkout button'));
-    // Already on this partner's main chat (`partnerSelected`): MUST NOT re-navigate (zero page refresh!).
     expect(h.navigate).not.toHaveBeenCalled();
     expect(h.openBotGlanceTab).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：手机伙伴近况的「输出内容」列哪些文件（companionGlanceOutputs）与任务列表。
- * - Bug／规则依据：docs/product-rules/cindy-bots-runtime.md「伙伴近况」；桌面同一入口在 #6681 review 中
- *   被指出只读一页时第 26 条之后看不到、引用不了、删不掉；模拟器目检发现 Hermes 没有 Intl.RelativeTimeFormat，
- *   今天到期的待办让近况整块渲染报错。
- * - 现有覆盖缺口：新入口；顶栏测试只验证打开近况，不覆盖数据。
- * - 最小失败输入：30 条未完成待办；一份含成品、源码、已删文件的完成委派与一份失败委派。
- * - tier：unit（jsdom 驱动真实 hook，device-link 用内存 fake）。
- */
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -46,7 +36,6 @@ vi.mock('@/device-link/remoteResourceAvailability', async importOriginal => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' }, accountGeneration: 1 }) }));
-// Stable like the real context: new functions per render would re-run the read effect forever.
 const link = vi.hoisted(() => ({ status: 'online', connectionEpoch: 1, getPresenceAvailability: (id: string) => !h.offline.has(id), invoke: vi.fn(), openLink: async () => undefined, onRemoteResourceChanged: vi.fn((_callback: any) => () => undefined) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => link, subscribeRemoteBotChanges: () => () => undefined }));
 vi.mock('@/device-link/remoteResources', () => ({
@@ -95,8 +84,6 @@ it('pauses retained query reads without discarding layout data, then refreshes o
   expect(latest!.value).toBeNull();
 });
 
-// Unit regression: the real query used to publish every equal polling response, rebuilding
-// retained chat metadata. Pause coverage above did not cover active, unchanged snapshots.
 it('publishes only changed companion data while keeping refresh errors and removed fields visible', async () => {
   vi.useFakeTimers(); h.liveQuery = true;
   const { useRemoteCompanionQuery } = await import('@/session/useRemoteCompanionQuery');
@@ -148,8 +135,6 @@ it("lists only this teammate's finished deliverables, newest first, each opening
   expect(outputs.map(file => [file.name, file.childSessionId])).toEqual([['deck.pptx', 'c2'], ['report.docx', 'c1']]);
 });
 
-// Real sheet rendering covers the new empty state and cross-device task/PR projection;
-// the existing hook-only cases cannot catch incorrect labels or navigation targets.
 import { CompanionGlanceSheet } from '@/session/CompanionGlanceSheet';
 
 it('opens attributed tasks on their own host, with existing unread and true PR titles', async () => {
@@ -160,7 +145,6 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
     { id: 'remote', title: 'Task B', deviceLinkDeviceId: 'other-pc', status: 'active', updatedAt: '2026-10-28T11:00:00Z', taskTeammate: { id: 'cindy-default' } },
     { id: 'unrelated', title: 'Unrelated task', deviceLinkDeviceId: 'pc', status: 'active', taskTeammate: { id: 'other-bot' } },
   ];
-  // The Home snapshot has no local tasks (e.g. its archived filter); glance reads all statuses.
   h.queried = [{ id: 'local', title: 'Task A', status: 'active', updatedAt: '2026-10-28T12:00:00Z', taskTeammate: { id: 'cindy-default' } }];
   h.activity.set('local', { phase: 'completed', attention: true });
   h.activity.set('remote', { phase: 'error', attention: true });
@@ -175,8 +159,6 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   expect(host.textContent).toContain('Real PR title');
   await act(async () => (host.querySelector('[data-testid="companion.glance.pr"]') as HTMLButtonElement).click());
   expect(h.openURL).toHaveBeenCalledWith('https://github.com/example/app/pull/7');
-  // Both unread active project task ('local', Task A) and error task ('remote', Task B)
-  // belong to Inbox 待处理, ordered newest activity first (matching Home Inbox).
   const taskButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="companion.glance.task"]')];
   expect(taskButtons.map(b => b.textContent)).toEqual(['Task A', 'Task B']);
   expect(host.querySelector('[data-testid="mobile.taskGlyph.error"]')).toBeTruthy();
@@ -187,7 +169,6 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   expect(onOpenTask).toHaveBeenCalledWith('remote', 'other-pc');
 });
 
-// Regression: mixed output types must share the same preview budget and expand/collapse action.
 it('mixes PRs and files by time and expands all outputs together', async () => {
   const host = document.createElement('div');
   await act(async () => root.unmount()); root = createRoot(host);
@@ -212,8 +193,6 @@ it('mixes PRs and files by time and expands all outputs together', async () => {
   expect(rows()).toHaveLength(3);
 });
 
-// Review regression: production query timer must replace the open sheet snapshot, including deletions.
-// Unit: real query + component, fake host; fake timers avoid wall-clock waits.
 it('refreshes tasks in an open sheet and stops querying after closing it', async () => {
   vi.useFakeTimers(); h.liveQuery = true;
   const host = document.createElement('div');
@@ -240,8 +219,6 @@ it('refreshes tasks in an open sheet and stops querying after closing it', async
   expect(link.invoke.mock.calls).toHaveLength(reads);
 });
 
-// Six computers previously occupied six rows before tasks. Exercise the real sheet's fold,
-// online navigation and offline rows, including reopening; no layout/source-string assertions.
 it('keeps six computers compact, expands all copies and switches only after closing', async () => {
   const host = document.createElement('div');
   await act(async () => root.unmount()); root = createRoot(host);
@@ -271,7 +248,6 @@ it('keeps six computers compact, expands all copies and switches only after clos
   expect(onClose).toHaveBeenCalledOnce();
   expect(onOpenCindy).not.toHaveBeenCalled();
   await render(false);
-  // The native sheet retains its children during exit: keep expanded rows until onClosed.
   expect(host.textContent).toContain('Computer 0');
   await act(async () => h.closed?.());
   expect(onOpenCindy).toHaveBeenCalledWith(h.copies[2]);

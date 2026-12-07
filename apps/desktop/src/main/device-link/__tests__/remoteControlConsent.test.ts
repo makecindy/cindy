@@ -8,9 +8,6 @@ const nativeDialog = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => ({ dialog: { showMessageBox: nativeDialog } }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 
-// Test value: new pre-control entry had no coverage. A request must never grant access
-// without a local decision; late/replayed/foreign replies must not resume work. Unit tier,
-// injected dialog/transport with fake clocks; minimal input is one valid request.
 const id = '12345678-1234-1234-1234-123456789abc';
 function harness(app?: string | (() => string | undefined)) {
   let enabled = false, eligible = true, scope = 'owner-a';
@@ -24,8 +21,6 @@ function harness(app?: string | (() => string | undefined)) {
 const request = () => ({ version: 1, kind: 'request', id, purpose: 'Download source', ttlMs: 45_000 });
 afterEach(() => vi.useRealTimers());
 describe('remote control consent', () => {
-  // Mixed-version App routing, unit: real controller cache + consent request.
-  // Missing-app frames previously erased a known Friend and sent it a Cindy dialog.
   it('retains a known App across old presence until explicitly replaced or the owner cache resets', async () => {
     clearControllerPlatforms();
     setControllerPlatform('other', 'darwin', 'cindy-friend');
@@ -42,8 +37,6 @@ describe('remote control consent', () => {
       expect(getControllerApp('other')).toBeUndefined();
     } finally { h.consent.reset(); clearControllerPlatforms(); }
   });
-  // App routing, unit: platform-only eligibility offered Cindy consent dialogs to
-  // Friend/unknown Apps. Real request/receive must neither send nor prompt.
   it.each(['cindy-friend', 'other-app'])('does not exchange Cindy consent requests with app=%s', async app => {
     const h = harness(app);
     await expect(h.consent.request('other', 'Download source')).resolves.toBe('unavailable');
@@ -52,7 +45,6 @@ describe('remote control consent', () => {
     expect(h.prompt).not.toHaveBeenCalled();
     expect(h.enable).not.toHaveBeenCalled();
   });
-  // Regression: unparented macOS dialogs ignore AbortSignal.
   it('always parents the native dialog and never falls back to an unparented prompt', async () => {
     const parent = { isDestroyed: () => false, isMinimized: () => false, show: vi.fn(), focus: vi.fn() } as unknown as BrowserWindow;
     const abort = new AbortController();
@@ -112,7 +104,7 @@ describe('remote control consent', () => {
     h.prompt.mockImplementationOnce(() => new Promise(resolve => { decide = resolve; }));
     const incoming = h.consent.receive('other', request());
     h.consent.peerGone('other');
-    decide(true); await incoming; // the peer is eligible again by the time the user answers
+    decide(true); await incoming;
     expect(h.prompt.mock.calls[0]![2].aborted).toBe(true);
     expect(h.enable).not.toHaveBeenCalled();
     await h.consent.receive('another', request());
@@ -153,8 +145,8 @@ describe('remote control consent', () => {
     const sent = vi.spyOn(Date, 'now');
     try {
       sent.mockReturnValue(1_000_000);
-      const frame = request(); // sender's wall clock is irrelevant: only a relative lifetime travels
-      sent.mockReturnValue(1_000_000 - 600_000); // receiver is ten minutes behind
+      const frame = request();
+      sent.mockReturnValue(1_000_000 - 600_000);
       await h.consent.receive('other', frame);
       expect(h.prompt).toHaveBeenCalledOnce();
     } finally { sent.mockRestore(); }

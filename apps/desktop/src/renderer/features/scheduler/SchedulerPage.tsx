@@ -1,16 +1,6 @@
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
-/**
- * SchedulerPage — /cc-agent/scheduled 主路由（跨设备 master-detail）
- * ---------------------------------------------------------------------------
- * - 顶栏右侧：有远程可控设备时渲染 SchedulerDevicePicker（默认「仅本机」并记住上次选择，
- *   页面独立状态，不耦合侧栏 MachineSwitcherMenu）；无远程设备时完全隐藏，零额外噪音。
- * - 支持 URL 深链：?device=<deviceId>&focus=<scheduleId>&workingDir=<dir>&edit=<token>
- *   （URL device 仅做本次定位，不覆写用户持久化偏好）。
- * - 列表与详情以复合键 (deviceId | 'local', schedule.id) 维护选中态，避免跨设备 ID 碰撞。
- * - 切换选中 task 时 RunHistoryPane 不 remount（无 key prop），避免空帧闪烁。
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -97,10 +87,6 @@ import {
   readPluginScheduleCreateIntent,
 } from './lib/pluginScheduleCreateIntent';
 
-/**
- * 排序：active 与 expired 同 rank，paused 沉底；
- * 组内按 lastFiredAt desc，没跑过的落本组末尾，最后 updatedAt desc 稳定排序。
- */
 const STATUS_RANK: Record<Schedule['status'], number> = {
   active: 0,
   expired: 0,
@@ -155,16 +141,12 @@ export function SchedulerPage() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // URL 参数：?device=<id>&workingDir=<dir>&focus=<id>&edit=<token>
   const params = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const urlDeviceParam = params.get('device');
   const filterWorkingDir = params.get('workingDir');
   const focusId = params.get('focus');
   const editToken = params.get('edit');
 
-  // 页面独立的设备范围：默认 'local' 并记住上次主动选择；
-  // URL ?device= 仅作本次定位不覆写持久化；带 ?focus= / ?workingDir= 但未带 ?device=
-  // 代表本机任务直达链接，显式定位到本机而不被已保存的远程设备范围劫持。
   const urlExplicitScope = useMemo<SchedulerDeviceScope | null>(() => {
     if (urlDeviceParam?.trim()) return urlDeviceParam.trim();
     if (focusId || filterWorkingDir) return LOCAL_SCHEDULE_DEVICE;
@@ -220,7 +202,6 @@ export function SchedulerPage() {
     setUrlScopeOverride(null);
     setSavedScope(next);
     persistDeviceScope(next);
-    // 切设备范围时清空搜索词，避免残留上一台设备的过滤关键字造成新设备看似空白。
     setSearchQuery('');
   }, []);
 
@@ -241,7 +222,6 @@ export function SchedulerPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
-  // 仅持有当前选中单条远程任务的完整定义；全量缓存由 useMultiDeviceSchedules.fullCacheRef 统一管理，避免无界增长。
   const [hydratedSelected, setHydratedSelected] = useState<{
     cacheKey: string;
     schedule: Schedule;
@@ -253,10 +233,8 @@ export function SchedulerPage() {
   const statusSyncedFocusKeyRef = useRef<string | null>(null);
   const handledEditTokenRef = useRef<string | null>(null);
   const handledScheduleCreateRequestRef = useRef<string | null>(null);
-  // 编辑 / 复制 / 新建 / 关闭弹窗共用同一单调序号，封死慢返回 hydrate 覆盖当前弹窗的竞态。
   const formHydrateSeqRef = useRef(0);
 
-  /** 单一表单弹窗入口：每次打开自动从 CLOSED_FORM_STATE 干净重建并推进水合序号，杜绝跨流程脏状态残留。 */
   const openForm = useCallback(
     (patch: Partial<Omit<FormModalState, 'open'>>, opts?: { bumpSeq?: boolean }) => {
       if (opts?.bumpSeq !== false) formHydrateSeqRef.current += 1;
@@ -290,7 +268,6 @@ export function SchedulerPage() {
         : null;
     }
     if (focusId) {
-      // 未带 ?device= 的 ?focus= 链接固定指向本机任务。
       return null;
     }
     return effectiveScope !== LOCAL_SCHEDULE_DEVICE && effectiveScope !== ALL_SCHEDULE_DEVICES
@@ -336,7 +313,6 @@ export function SchedulerPage() {
       errorKey: 'scheduler.toast.actionFailed' | 'scheduler.toast.hydrateFailed',
     ): Promise<Schedule | null> => {
       const seq = ++formHydrateSeqRef.current;
-      // 命中本机、非摘要或同版本完整缓存时直接复用，仅在确实需要远程拉取时要求对端在线。
       const cached = getCachedFullSchedule(item.deviceId, item.schedule);
       if (cached) return cached;
       if (!item.deviceOnline) {
@@ -388,7 +364,6 @@ export function SchedulerPage() {
     void openEditDialog(focused);
   }, [editToken, focusId, items, matchFocusedItem, openEditDialog]);
 
-  // 插件请求新建自动化（始终面向本机，用户点保存才落库）
   useEffect(() => {
     const intent = readPluginScheduleCreateIntent(location.state);
     if (!intent || handledScheduleCreateRequestRef.current === intent.requestId) return;
@@ -456,7 +431,6 @@ export function SchedulerPage() {
 
   const sorted = useMemo(() => sortByStatusThenLastRun(filtered), [filtered]);
 
-  // selectedKey 维护：pending(刚创建的) > focus > 已选未失效 > 列表头条 > null
   useEffect(() => {
     if (sorted.length === 0) {
       setSelectedKey(null);
@@ -484,8 +458,6 @@ export function SchedulerPage() {
     [sorted, selectedKey],
   );
 
-  // 选中远程摘要任务时按需静默拉取完整定义，供右侧「指令」摘要条展示 prompt 与前置检查。
-  // 全量缓存由 useMultiDeviceSchedules.fullCacheRef 托管，此处只保留当前选中这一条。
   useEffect(() => {
     if (!selected || !selected.summaryOnly || !selected.deviceId) {
       setHydratedSelected(null);
@@ -511,7 +483,6 @@ export function SchedulerPage() {
         setHydratedSelected({ cacheKey, schedule: full });
       })
       .catch(() => {
-        /* 摘要条可选，离线或瞬时失败不打扰用户 */
       });
     return () => {
       cancelled = true;
@@ -525,7 +496,6 @@ export function SchedulerPage() {
     return hydratedSelected?.cacheKey === cacheKey ? hydratedSelected.schedule : selected.schedule;
   }, [hydratedSelected, selected]);
 
-  // 传未过滤的 items 而非 sorted：搜索框每次敲字只做本地内存过滤，不触发跨设备未读 RPC 风暴。
   const unreadRunCounts = useMultiDeviceScheduleUnreadRunCounts(items);
 
   const deviceSections = useMemo<TaskListDeviceSection[] | undefined>(() => {
@@ -555,7 +525,6 @@ export function SchedulerPage() {
     for (const device of remoteDevices) {
       if (device.revoked) continue;
       const deviceItems = byDeviceKey.get(device.deviceId) ?? [];
-      // 离线且无缓存任务的不占列表噪音（设备下拉中仍可见其离线状态）。
       if (!device.online && deviceItems.length === 0) continue;
       sections.push({
         sectionKey: device.deviceId,
@@ -578,7 +547,6 @@ export function SchedulerPage() {
     [deviceSections, effectiveScope, sorted],
   );
 
-  // 键盘导航：/ 聚焦搜索，↑/↓ 按左栏实际可视化顺序切换任务，Esc 清空搜索
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (formState.open || templatesOpen) return;
@@ -652,8 +620,6 @@ export function SchedulerPage() {
     [defaultCreateTargetDeviceId, filterWorkingDir, openForm],
   );
 
-  // 复制 / 复用到其他设备：预填原任务核心配置（指令、频率、前置检查、引擎），
-  // 清除会话绑定以防抢占原任务会话；跨机（含离线缓存复制到本机）自动清洗机器绑定字段。
   const handleDuplicate = useCallback(
     async (item: ScopedSchedule) => {
       const full = await hydrateItemForForm(item, 'scheduler.toast.hydrateFailed');
@@ -734,8 +700,6 @@ export function SchedulerPage() {
         setStatusFilter('active');
       }
       pendingSelectKeyRef.current = scheduleItemKey(targetDeviceId, created.id);
-      // 若用户在弹窗里把新建目标切到了另一台设备，而当前页面范围只看原单机，
-      // 自动切到目标设备（或保留在「全部设备」），确保新建条目立即可见。
       const targetScope: SchedulerDeviceScope = targetDeviceId ?? LOCAL_SCHEDULE_DEVICE;
       if (effectiveScope !== ALL_SCHEDULE_DEVICES && effectiveScope !== targetScope) {
         setUrlScopeOverride(null);
@@ -1072,7 +1036,6 @@ export function SchedulerPage() {
     }
   }, [confirm, pausedPrBusy, pausedPrSchedules, refreshScope, t]);
 
-  // 页面级态判定（按所选设备范围严格区分离线 / 报错 / 首次加载 / 空态 / 主列表）
   const isSingleRemoteOfflineEmpty = Boolean(
     selectedRemoteDevice &&
       !selectedRemoteDevice.online &&
@@ -1326,7 +1289,6 @@ export function SchedulerPage() {
           )}
       </div>
 
-      {/* 从模板创建弹窗：非空态随时可复用模板库，不给主界面增加额外入口负担 */}
       <Dialog.Root open={templatesOpen} onOpenChange={setTemplatesOpen}>
         <Dialog.Portal>
           <Dialog.Overlay

@@ -1,13 +1,3 @@
-/**
- * Cross-platform partner workspace task classification & Inbox bucketing
- * shared between Desktop (`useBotWorkspaceData`) and Mobile (`teammateWorkspaceTasks` / `CompanionGlanceSheet`).
- *
- * Strictly aligned with Cindy's native Inbox (`taskInboxSection`) — zero invented buckets or rules:
- * - Four Inbox buckets: `inbox` (待处理) / `working` (进行中) / `snoozed` (稍后处理) / `archived` (已处理)
- * - Sidebar / Home nested tasks: strictly the two live Inbox buckets (`inbox` + `working`)
- * - Settled tasks (`snoozed` / `archived` / idle teammate-own `null`) never surface in nested rows
- *   or active attention dots
- */
 import {
   isTeammateOwnInboxTask,
   taskInboxSection,
@@ -41,7 +31,6 @@ export interface PartnerTaskSignals {
   hasPendingInteraction: boolean;
   hasError: boolean;
   isRunning: boolean;
-  /** Unread completion marker (ignored when awaiting/error/running/archived/snoozed). */
   hasUnreadCompletion: boolean;
   following?: boolean;
   quietRun?: boolean;
@@ -68,7 +57,6 @@ export interface ClassifiedPartnerTask<T extends PartnerTaskSessionLike> {
 
 export interface PartnerTasksSummary<T extends PartnerTaskSessionLike> {
   allTasks: ClassifiedPartnerTask<T>[];
-  /** Live sidebar / home nested tasks: strictly Inbox `inbox` (待处理) + `working` (进行中). */
   sidebarTasks: ClassifiedPartnerTask<T>[];
   inbox: ClassifiedPartnerTask<T>[];
   working: ClassifiedPartnerTask<T>[];
@@ -165,7 +153,6 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
     };
   }
 
-  // inboxSection === 'inbox' (待处理)
   const status: PartnerTaskStatus = isAwaitingRaw
     ? 'awaiting'
     : hasErrorRaw
@@ -205,10 +192,6 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     else archived.push(item);
   }
 
-  // Match TaskInbox / Mobile Inbox ordering strictly:
-  // - inbox & working: newest activity first
-  // - snoozed: soonest wake-up first
-  // - archived: newest handle/activity time first
   inbox.sort((a, b) => b.activityAtMs - a.activityAtMs);
   working.sort((a, b) => b.activityAtMs - a.activityAtMs);
   snoozed.sort((a, b) => taskSnoozeUntil(a.session) - taskSnoozeUntil(b.session));

@@ -1,13 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：移动端伙伴活跃任务归属与 Inbox 分桶（classifyMobileTeammateTasks / groupHomeTeammateTasks）、
- *   首页下方任务列表去重（omitClaimedTeammateTasks）、伙伴列表行下嵌套任务（HomeTeammateNestedTasks）
- *   与头像模式下活跃任务条（HomeTeammatesStripActiveTasks）点按直进任务页。
- * - 规则依据：与桌面端共用 @cindy/maker-shared/live-task-priority 的 taskInboxSection / isTeammateOwnInboxTask，
- *   待处理与进行中任务收束到伙伴名下，已处理自动退场到「近况」，单栏移动端点击任务直达会话页。
- * - tier：unit（jsdom）。
- */
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -143,7 +134,6 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     const cindyKey = JSON.stringify(['teammate', 'cindy']);
     const summary = grouping.byTeammateKey.get(cindyKey)!;
     expect(summary).toBeDefined();
-    // Main conversation & standalone user task excluded; settled bot-workspace task recedes out of sidebarTasks.
     expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual([
       't-err',
       't-unread',
@@ -153,7 +143,6 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(summary.archived.map((t) => t.session.id)).toContain('t-settled');
     expect(mergeMobileTeammateStatus('idle', summary)).toBe('error');
 
-    // Claimed keys exclude pinned tasks so explicit pins stay in Pinned.
     expect(grouping.claimedSessionKeys.has('mac-1:t-err')).toBe(true);
     expect(grouping.claimedSessionKeys.has('mac-1:t-run')).toBe(true);
     expect(grouping.claimedSessionKeys.has('mac-1:t-pinned')).toBe(false);
@@ -304,7 +293,6 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     await act(async () => btn!.click());
     expect(onOpenTask).toHaveBeenCalledWith(tRun);
 
-    // Collapsed partner returns null so no duplicate divider container is rendered.
     await act(async () => {
       root.render(
         el(HomeTeammateNestedTasks, {

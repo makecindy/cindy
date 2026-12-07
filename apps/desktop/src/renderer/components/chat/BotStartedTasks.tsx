@@ -1,9 +1,3 @@
-/**
- * Tasks a teammate started or handed work to in one reply, shown under that reply in the teammate
- * chat: one light chip per task that opens it (2026-11-10). The teammate's tool steps stay folded, so
- * without this the owner had only the reply text to find the task. Read from the `send_to_session`
- * receipts of the turn, not from what the reply says.
- */
 import { useId, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -40,7 +34,6 @@ import type { RenderItem } from './messageWorkGroups';
 
 export interface BotStartedTask {
   sessionId: string;
-  /** Title from the receipt; the live title wins when this computer knows the task. */
   title: string | null;
   created: boolean;
 }
@@ -79,7 +72,6 @@ function parseLinkedSessionTarget(sessionId: string | undefined): { sessionId: s
   return parseSourceSessionTarget(sessionId);
 }
 
-/** The tasks one turn started or sent work to, in order, once each. */
 export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStartedTask[] {
   const sends = new Set(turn.filter((message) => message.role === 'tool_use' && isSendToSession(message))
     .map((message) => message.toolUseId).filter((id): id is string => typeof id === 'string'));
@@ -103,11 +95,6 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
   return [...tasks.values()];
 }
 
-/**
- * The buddy behind this session, when that session lives on this computer. A remote
- * session can carry the same bare id as a local buddy's canonical chat, so the
- * device has to agree before a local name may replace the remote title.
- */
 export function currentBuddyName(
   sessionId: string | undefined,
   onThisComputer: boolean,
@@ -122,14 +109,11 @@ export function currentBuddyName(
   return name || null;
 }
 
-/** The live title of a task this chat refers to; reads the target computer's store, never mixing local and remote IDs. */
 export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId: string | undefined, fallback: string | null): string | null {
   const selfDeviceId = useOptionalAuthDeviceId();
   const target = parseLinkedSessionTarget(sessionId);
   const resolvedId = target?.sessionId ?? sessionId;
   const hostDeviceId = getStickySessionDeviceId(hostSessionId);
-  // An explicit receipt device wins over the computer hosting the chat.
-  // Only a session owned by this computer may read a local buddy's name or local task title.
   const deviceId = target?.deviceId ?? hostDeviceId ?? getStickySessionDeviceId(resolvedId);
   const onThisComputer = !deviceId || deviceId === selfDeviceId || deviceId === 'local';
   const buddyName = currentBuddyName(resolvedId, onThisComputer, useBotProfiles());
@@ -141,7 +125,6 @@ export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId:
   return buddyName || (onThisComputer ? localTitle : remoteTitle) || fallback;
 }
 
-/** Opens a task this chat refers to, or null where the chat cannot navigate there. */
 export function useOpenLinkedTask(
   sessionId: string | undefined,
   hostSessionId: string | undefined,
@@ -151,7 +134,6 @@ export function useOpenLinkedTask(
   const selfDeviceId = useOptionalAuthDeviceId();
   const rightSidebarHost = useRightSidebarHost();
   const target = parseLinkedSessionTarget(sessionId);
-  // An explicit receipt device wins over the computer hosting the teammate chat.
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const { openTarget, navigationMode } = useSessionLinkTarget(
     target
@@ -215,12 +197,6 @@ export function useOpenLinkedTask(
 
 export type LinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
 
-/**
- * The state of a started task right now, from the stores the task list already keeps (2026-11-21):
- * the renderer's run state, the host's live activity feed and the attention dot. A local task this
- * computer knows reads as idle once none of them says otherwise; a remote task only shows what that
- * computer's live feed reports, and nothing when the feed is silent. Null means "don't say".
- */
 export function resolveLinkedTaskStatus({ run, livePhase, attention, known }: {
   run: SessionStatusInfo | undefined;
   livePhase: AgentIslandSessionPhase | undefined;
@@ -239,8 +215,6 @@ export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | u
   const selfDeviceId = useOptionalAuthDeviceId();
   const target = parseLinkedSessionTarget(sessionId);
   const id = target?.sessionId ?? sessionId;
-  // Same choice as useOpenLinkedTask: the receipt's device wins over the computer hosting the chat;
-  // only then is this computer's own id read as local.
   const targetDevice = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
   const deviceId = targetDevice && targetDevice !== selfDeviceId ? targetDevice : undefined;
   const run = useSyncExternalStore(makerChatStore.subscribeAll,
@@ -252,8 +226,6 @@ export function useLinkedTaskStatus(sessionId: string, hostSessionId: string | u
     (onChange) => sessionsStore.subscribe(onChange),
     () => (deviceId ? undefined : sessionsStore.findById(id)?.status),
   );
-  // Archived or deleted tasks keep only the link, even with an error dot still on them: archiving
-  // keeps the attention (only deletion clears it), and an unloaded archive list must not read Idle.
   if (record === 'archived' || record === 'deleted') return null;
   return resolveLinkedTaskStatus({
     run,
@@ -271,10 +243,6 @@ const STATUS_LABEL = {
   idle: 'chat.botStartedTasks.status.idle',
 } as const satisfies Record<LinkedTaskStatus, string>;
 
-/**
- * "· Running" after a started task's title, in the secondary ink of the "Started" label beside it: it is
- * read, not de-emphasized metadata. Colour (a static AttentionDot) only where the owner may need to act.
- */
 function LinkedTaskStatusLabel({ sessionId, hostSessionId }: { sessionId: string; hostSessionId?: string }) {
   return <LinkedTaskStatusText status={useLinkedTaskStatus(sessionId, hostSessionId)} />;
 }
@@ -292,7 +260,6 @@ function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null;
   );
 }
 
-/** The pill every task reference in a teammate chat uses: a started task, a letter from a task. */
 export const BOT_TASK_PILL_CLASS = 'inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 text-13 text-[var(--msg-assistant-text)]';
 
 function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId?: string }) {
@@ -319,7 +286,6 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
       data-split-pane-route-action=""
       title={t('chat.botStartedTasks.open', { title })}
       aria-label={t('chat.botStartedTasks.open', { title })}
-      // The label names the action; the state inside would be hidden behind it, so it describes the button.
       aria-describedby={status ? statusId : undefined}
       onClick={open}
       className={cn(
@@ -358,10 +324,6 @@ function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
   );
 }
 
-/**
- * Foot of the reply bubble that started the tasks: one line per task, "↳ Started <task> ›", read as
- * the reply's last sentence rather than a separate card (owner's pick, 2026-11-10).
- */
 export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   return (
@@ -371,10 +333,6 @@ export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonl
   );
 }
 
-/**
- * Moves each turn's started tasks into the reply that announced them; a turn without a reply
- * (still working, or only tool steps) keeps the standalone row.
- */
 export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
   const result: RenderItem[] = [];
   for (const item of items) {
@@ -392,7 +350,6 @@ export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
   return result;
 }
 
-/** Standalone row for a turn whose tasks have no reply to sit in. */
 export function BotStartedTasks({ tasks, hostSessionId }: { tasks: readonly BotStartedTask[]; hostSessionId?: string }) {
   const { t } = useTranslation();
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
@@ -408,10 +365,6 @@ export function BotStartedTasks({ tasks, hostSessionId }: { tasks: readonly BotS
   );
 }
 
-/**
- * A message another task sent into the teammate chat, folded to one pill in the same shape as the
- * task chips: which task wrote, and its first line. Opens to the full text (UserMessage owns that).
- */
 export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId, preview, expanded, onToggle }: {
   senderSessionId?: string;
   senderTitle: string | null;
@@ -441,7 +394,6 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
   );
 }
 
-/** Opens the task a letter came from, under the expanded text. */
 export function BotTaskLetterOpen({
   senderSessionId,
   senderMessageClientId,

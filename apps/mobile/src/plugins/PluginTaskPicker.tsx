@@ -7,7 +7,6 @@ import {
 import type { RemoteSession } from "@/session/types";
 import { PluginTaskPickerView } from "./PluginTaskPickerView";
 
-/** Host task chooser. Its list is never exposed to plugin JavaScript or cindy.tasks. */
 export function PluginTaskPicker({
   deviceId,
   visible,

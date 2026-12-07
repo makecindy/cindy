@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * RemoteProviderTopology 组件单测。
- * 规则依据：
- * - 用户明确要求：对端主机图标与设备连接拓扑共用一套（.rcv2-tile + PlatformGlyph / ShareAvatar）；
- * - 用户明确要求：展开任务束后点击任务行直接跳转到对应会话，且行内不显示冗余“跳转”文案；
- * - 同账号在线机器弹出层可复用现有线路偏好切换（auto / direct / relay）。
- * 覆盖缺口：新组件 RemoteProviderTopology，此前无渲染与交互覆盖。
- * 最小失败输入：1 台承载 3 个任务的同账号机器 + 1 个跨账号分享任务。
- * tier:unit(jsdom 组件)。实测耗时：<1s。
- */
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -209,20 +199,16 @@ describe('RemoteProviderTopology', () => {
       />,
     );
 
-    // Same-account machine tile reuses .rcv2-tile with live state and orange busy indicator
     const liveTile = container.querySelector('.rcv2-tile[data-live="true"]');
     expect(liveTile).not.toBeNull();
     expect(liveTile?.querySelector('svg')).not.toBeNull();
     expect(liveTile?.querySelector('.rcv2-busy')).not.toBeNull();
 
-    // Cross-account share never leaks raw hostname, uses sharer initial ('C' for Chris, not '来'), and shows machine badge
     expect(container.textContent).not.toContain('HIDDEN-HOST');
     const shareBadge = container.querySelector('.rcv2-prov-host-badge');
     expect(shareBadge).not.toBeNull();
     expect(shareBadge?.parentElement?.textContent?.trim()).toBe('C');
 
-    // 2026-11-26 用户要求：不点开卡片也能看出数据走 Agent-Net 还是 Device Link——
-    // 直连写在中间线路标签下面；经中转的写在中转站下面一次就够（中转只转发，前后两段是同一种协议），分支上不再重复。
     const directPill = container.querySelector('.rcv2-prov-direct-pill');
     expect(directPill?.textContent).toBe('直连 · UDP 4 ms');
     expect(directPill?.nextElementSibling?.textContent).toBe('Agent-Net');
@@ -233,18 +219,15 @@ describe('RemoteProviderTopology', () => {
     expect(relayRtt?.textContent).toBe('28 ms');
     expect(container.querySelectorAll('.rcv2-prov-protocol-tag')).toHaveLength(2);
 
-    // Click the Task Bundle card (>= 3 running tasks on Mac Studio) to expand task popover
     const bundleButton = screen.getByRole('button', { name: /3 个运行中/ });
     fireEvent.click(bundleButton);
 
-    // Popover shows all 3 tasks cleanly without "跳转 ↗" label text
     const taskRows = Array.from(document.querySelectorAll<HTMLButtonElement>('.rcv2-prov-task-row'));
     expect(taskRows).toHaveLength(3);
     const targetRow = taskRows.find((el) => el.textContent?.includes('重构支付结算核心状态机'));
     expect(targetRow).toBeDefined();
     expect(targetRow?.textContent).not.toContain('跳转');
 
-    // Clicking a task row navigates to that exact task
     fireEvent.click(targetRow!);
     expect(onOpenTask).toHaveBeenCalledTimes(1);
     expect(onOpenTask.mock.calls[0][0].id).toBe('sess-1');
@@ -264,24 +247,19 @@ describe('RemoteProviderTopology', () => {
       />,
     );
 
-    // Single task card on cross-account share jumps directly on click
     const singleTaskBtn = screen.getByRole('button', { name: /跨账号协议兼容检查/ });
     fireEvent.click(singleTaskBtn);
     expect(onOpenTask).toHaveBeenCalledTimes(1);
     expect(onOpenTask.mock.calls[0][0].id).toBe('sess-share');
 
-    // Open Mac Studio machine popover, check auto-route rule info button, and switch path preference to relay
     const macCard = screen.getByRole('button', { name: /Mac Studio/ });
     fireEvent.click(macCard);
-    // 2026-11-26 用户要求：路径与延迟改成设备卡片的「线路选择」写法——直连、经「中转」中转各一行写最近测得的延迟，
-    // 传输协议单列在「连接方式」，不再有把两条延迟挤在一起的「延迟」行。
     expect(screen.getByText('经「Cindy 中转」中转')).not.toBeNull();
     expect(screen.getByText('4 ms')).not.toBeNull();
     expect(screen.getByText('18 ms')).not.toBeNull();
     expect(screen.getByText('最近测得')).not.toBeNull();
     expect(screen.queryByText('延迟')).toBeNull();
     expect(screen.getByText('连接方式')).not.toBeNull();
-    // 「连接方式」写出数据实际走的协议与底层传输（同账号机器经加密控制链路直连 → Agent-Net · UDP）。
     const machineCard = within(screen.getByRole('dialog'));
     expect(machineCard.getByText('Agent-Net')).not.toBeNull();
     expect(machineCard.getByText('· UDP')).not.toBeNull();
@@ -295,12 +273,6 @@ describe('RemoteProviderTopology', () => {
     expect(onPathPreferenceChange).toHaveBeenCalledWith('dev-mac', 'relay');
   });
 
-  // 测试价值：
-  // - 生产入口与可观察结果：RemoteProviderTopologyPanel 挂载后展示正在使用远端插件引擎的任务与机器卡片；
-  // - Bug 依据：侧栏显示转圈（插件引擎回合后后台活动或 Agent Island 实时运行态）而 makerChatStore.getRunningSnapshot()
-  //   无条目时，面板此前漏掉这两类信号，误显示「当前无运行中的远程供应商任务」；
-  // - 覆盖缺口：此前仅测纯展示组件 RemoteProviderTopology，未覆盖 RemoteProviderTopologyPanel 的运行态汇总；
-  // - 最小失败输入：2 条指向远端 Mac Studio 的 acp 任务，1 条仅在 background activity 集合、1 条仅在 Agent Island 活动快照。
   it('shows remote plugin-engine tasks active via background activity or Agent Island even when makerChatStore snapshot is empty', async () => {
     let pushBgActivity: ((payload: { sessionId: string; active: boolean }) => void) | null = null;
     let pushIslandActivity: ((list: AgentIslandSessionActivity[]) => void) | null = null;

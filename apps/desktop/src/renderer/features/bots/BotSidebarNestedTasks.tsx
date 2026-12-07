@@ -1,15 +1,3 @@
-/**
- * Active partner task list rendered in the left sidebar (both List Mode and Avatar Mode).
- *
- * Uses Cindy's shared Inbox 待处理 (`inbox`) + 进行中 (`working`) definition (`summary.sidebarTasks`):
- * - Only pending / running / unread-done tasks appear in the left sidebar; settled (`已处理`)
- *   tasks automatically recede to the right-sidebar「近况 → 已完成」section without manual archiving.
- * - No redundant `主对话` row: clicking the partner row itself returns to the partner's main chat,
- *   while the chevron toggle on the partner row smoothly expands/collapses its active tasks.
- * - Clicking any task keeps/opens the partner's main chat and drills directly into Level-2 detail
- *   in the right-sidebar「近况」panel without page refresh (falling back to main navigation when
- *   the right sidebar is detached). Right-click opens full task lifecycle actions; rows support drag.
- */
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronRight } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -179,7 +167,6 @@ function NestedTaskContextMenu({
   );
 }
 
-/** Compact expand/collapse chevron mounted directly on a partner row when it has active tasks. */
 export function BotNestedExpandToggle({
   expanded,
   count,
@@ -221,7 +208,6 @@ export function BotNestedExpandToggle({
 export interface BotSidebarNestedTasksProps {
   bot: BotChatIdentity;
   partnerRoute: string | null;
-  /** Optional direct navigation state (e.g. BOT_DIRECT_ENTRY_STATE) when switching from another route. */
   partnerRouteState?: unknown;
   partnerSelected: boolean;
   cloudHome: boolean;
@@ -447,11 +433,6 @@ export interface IconStripPartnerTaskEntry {
   item: BotWorkspaceTaskItem;
 }
 
-/**
- * Compact active-tasks list rendered directly beneath the Avatar Mode (icon strip) partner row
- * whenever any visible partner has active 待处理 / 进行中 tasks. Automatically disappears when
- * all partner tasks are settled (已处理) so idle Avatar Mode remains a single compact row.
- */
 export function BotIconStripActiveTasks({
   entries,
   expanded,
