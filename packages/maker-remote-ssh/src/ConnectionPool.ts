@@ -160,12 +160,14 @@ export class ConnectionPool {
   }
 }
 
+/** The same identity governs pool reuse and merging a remote write. */
+export function connectionIdentity(config: HostConfig): string {
+  return JSON.stringify([
+    config.hostname, config.port, config.user, config.hostKeyAlias,
+    config.strictHostKeyChecking, effectiveAuthenticationFingerprint(config),
+  ]);
+}
+
 export function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
-  return left.hostname !== right.hostname
-    || left.port !== right.port
-    || left.user !== right.user
-    // A live connection was verified under its host-key identity; a new one must verify again.
-    || left.hostKeyAlias !== right.hostKeyAlias
-    || left.strictHostKeyChecking !== right.strictHostKeyChecking
-    || effectiveAuthenticationFingerprint(left) !== effectiveAuthenticationFingerprint(right);
+  return connectionIdentity(left) !== connectionIdentity(right);
 }

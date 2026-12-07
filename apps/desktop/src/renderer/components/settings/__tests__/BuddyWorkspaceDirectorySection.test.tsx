@@ -17,6 +17,9 @@ vi.mock('@/contexts/SettingsSearchContext', () => ({
   useSettingsSearchHighlight: () => ({ highlightedTargetId: null }),
   useSettingsSearchOptional: () => null,
 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalDataOwnerGeneration: () => 0,
+}));
 
 const toastMocks = vi.hoisted(() => ({
   success: vi.fn(),

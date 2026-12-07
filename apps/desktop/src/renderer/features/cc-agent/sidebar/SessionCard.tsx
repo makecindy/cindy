@@ -111,6 +111,7 @@ import {
 import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyContext';
 import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import {
   isSessionAutoContinueWaiting,
@@ -220,6 +221,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
+  const remoteWorkerRunning = useRemoteLeadWorkerRunning(session.id, session.orcaRole === 'lead' ? session.deviceLinkDeviceId : undefined);
   const pluginPage = session.source === 'plugin-page';
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
   const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
@@ -241,7 +243,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       remoteSchedule?.hasUnreadFailedRun === true ||
       worktreeCreation?.status === 'failed',
     isRunning: session.deviceLinkDeviceId
-      ? remoteActivity?.phase === 'running' || inboxRemoteRank === LIVE_TASK_PRIORITY.running
+      ? remoteActivity?.phase === 'running' || remoteWorkerRunning || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
     hasAttentionNotification: inboxRemoteRank === undefined
       ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true

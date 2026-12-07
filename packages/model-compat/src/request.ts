@@ -112,7 +112,9 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
   if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
   const normalized = normalizeXaiResponsesWebSearch(next, { baseUrl: route.upstreamBase });
   if (isPlainObject(normalized)) next = normalized;
-  const promoted = normalizeOpenCodeGoAdditionalTools(next, route.upstreamBase.replace(/\/+$/, '') + '/responses');
+  let baseEnd = route.upstreamBase.length;
+  while (baseEnd > 0 && route.upstreamBase.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+  const promoted = normalizeOpenCodeGoAdditionalTools(next, route.upstreamBase.slice(0, baseEnd) + '/responses');
   if (isPlainObject(promoted)) next = promoted;
   if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
     const rewriteTools = (tools: unknown[]): unknown[] => tools.map(tool => {

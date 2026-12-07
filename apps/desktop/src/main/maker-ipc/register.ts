@@ -262,10 +262,10 @@ import {
   type ProviderGroupRemoteSessionRow,
   type ProviderGroupRoute,
   type ProviderGroupService,
-  type ProviderGroupSessionRow,
   type ProviderGroupStartContext,
   type ProviderGroupTurnErrorHooks,
 } from '../provider-group/service.js';
+import { providerGroupSessionRowReader } from '../provider-group/sessionGroupCore.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
@@ -477,6 +477,8 @@ import {
 } from '../device-link/remoteControlAccess.js';
 import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
+import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
+import { desktopProviderSync } from '../provider-sync/providerSync.desktop.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
   deriveAutoTitleSeed,
@@ -664,7 +666,7 @@ import {
   isDbClientNotReadyError,
   tryGetDbClient,
 } from '../localDb/client/current.js';
-import { isUnavailableFilesystemError } from './workingDirectoryRecovery.js';
+import { isUnavailableFilesystemError, worktreeFreshStartNote } from './workingDirectoryRecovery.js';
 import { workingDirectoryRecovery } from './workingDirectoryRecovery.desktop.js';
 import { createWorkingDirectoryPreflight } from './workingDirectoryPreflight.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
@@ -1306,6 +1308,7 @@ import {
   resolveExplicitSourceRef,
   resolveFreshSourceBranch,
   getManagedWorktreeReadinessForSession,
+  setWorktreeFreshStartListener,
   WorktreeManager as worktreeManager,
   worktreeStore,
 } from '../worktree/index.js';
@@ -1467,6 +1470,7 @@ import { onQuit } from '../lifecycle.js';
 import { isInputHandoffDisabledForSession } from '../input-handoff/botPolicy.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { createMacHandoffDriver, readPictureQr } from '../input-handoff/macDriver.js';
+import { clearTransientPaste } from '../remote-desktop/clipboard.js';
 import { supportsRemotePluginOauth } from '../plugin-oauth/runtime.js';
 import {
   parseOrcaRemoteLead,
@@ -5316,6 +5320,7 @@ initInputHandoffService({
   },
   captureWakeRoute: captureHostWakeRoute,
   continueAgent: async (sessionId, requestId, message, route) => {
+    clearTransientPaste();
     if (!inputHandoffContinuation) throw new Error('INPUT_HANDOFF_CONTINUATION_UNAVAILABLE');
     await inputHandoffContinuation(sessionId, requestId, message, route);
   },
@@ -11269,31 +11274,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 供应商组(docs/product-rules/provider-groups.md)：在 agentSwitchDeps 就绪后装配。
   let providerGroupService: ProviderGroupService | null = null;
 
-  async function readProviderGroupSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null> {
-    const [row] = await getDbClient()
-      .drizzle.select({
-        agentKind: sessions.agentKind,
-        model: sessions.model,
-        providerId: sessions.providerId,
-        agentDeviceId: sessions.agentDeviceId,
-        remoteHostId: sessions.remoteHostId,
-        sdkSessionId: sessions.sdkSessionId,
-        source: sessions.source,
-      })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-    // 审查任务的设置固定跟随源任务，不归供应商组分配；插件引擎任务不归内置供应商组管理。协同的 Lead 与 Worker 与普通任务一样归组(2026-10-10)。
-    if (!row || row.source === 'review' || isPluginEngineKind(row.agentKind)) return null;
-    return {
-      agentKind: dbToMakerAgentKind(row.agentKind),
-      model: row.model ?? null,
-      providerId: row.providerId ?? null,
-      agentDeviceId: row.agentDeviceId ?? null,
-      remoteHostId: row.remoteHostId ?? null,
-      sdkSessionId: row.sdkSessionId ?? null,
-    };
-  }
+  const readProviderGroupSessionRow = providerGroupSessionRowReader(() => getDbClient().drizzle);
 
   /**
    * Like `readProviderGroupSessionRow`, but includes remote plugin-engine (`acp`)
@@ -17529,6 +17510,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // A turn is running or queued in a companion's main task: no context rebuild, no hand-over.
   const companionTurnActive = (sessionId: string) => !!maker.getSession(sessionId)?.isTurnRunning?.()
     || inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue.length > 0;
+  // 同账号中转目录(自建中转):另一台设备列出或申请加入这台电脑的中转。
+  desktopAccountPreferenceChanges.subscribe(notifyRelayAccountPreferenceChanged);
+  // 供应商清单与使用方式表:别的设备改了就重读变化的那一条(同步启动之前这里什么都不做)。
+  desktopAccountPreferenceChanges.subscribe((key) => desktopProviderSync.notifyPreferenceChanged(key));
   const botGroupChatDeps: BotGroupChatServiceDeps = {
     refineTopicTitle: refineGroupTopic,
     chatHistoryStore: (endpoint, human, reader, current) => createSqliteChatHistoryStore(getDbClient(), endpoint, human, reader, current),
@@ -17842,8 +17827,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onChatGroupAttention: (groupId, input, current) => {
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
-    // 同账号中转目录(自建中转):另一台设备列出或申请加入这台电脑的中转。
-    onAccountPreferenceChanged: notifyRelayAccountPreferenceChanged,
+    // 账号私有的设置项有变(这台或同账号其他设备写的):分发给登记过的使用方,各自只重读自己的键。
+    onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
@@ -29842,6 +29827,9 @@ const checkWorkDirExists = createWorkingDirectoryPreflight({
   workdirLog,
   log,
 });
+// 发送期自愈把已合并的任务分支移到最新默认分支后，下一条消息带上说明（与目录恢复说明同一通道）。
+setWorktreeFreshStartListener((sessionId, workingDir, notice) =>
+  workingDirectoryRecovery.attachNote(sessionId, workingDir, worktreeFreshStartNote(notice)));
 /**
  * ENOENT 兜底:扫一下 parent 目录,找一个 trim/大小写 后等于目标 basename 的真实条目。
  * 命中的最典型场景是 macOS Finder 里目录名末尾带了不可见空格,而 sessions.ts 写库时

@@ -137,11 +137,14 @@ export interface ExitInfo {
 export interface DataPayload {
   id: string;
   chunk: string;
+  generation?: string;
+  sequence?: number;
 }
 
 export interface ExitPayload {
   id: string;
   exit: ExitInfo;
+  generation?: string;
 }
 
 /** 主进程对外暴露的事件接收器。生产代码 → 走 webContents.send；测试 → 自定义收集。 */
@@ -170,6 +173,7 @@ export interface PtyOutput {
   hasMore: boolean;
   resetRequired: boolean;
   exit: ExitInfo | null;
+  session?: CreateResult & { cols: number; rows: number };
 }
 
 interface PtySession<Owner extends PtyOwner> {
@@ -259,7 +263,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
   }
 
   /** Non-consuming cursor: reconnecting readers cannot steal each other's output. */
-  read(id: string, cursor = 0, generation?: string): PtyOutput {
+  read(id: string, cursor = 0, generation?: string, includeSession = false): PtyOutput {
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('invalid terminal cursor');
     const session = this.sessions.get(id);
     if (!session) throw new Error(`terminal session not found: ${id}`);
@@ -275,7 +279,12 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       chunks.push({ ...chunk }); bytes += size; next = chunk.sequence;
     }
     return { generation: session.generation, chunks, cursor: next, hasMore: next < session.sequence,
-      resetRequired, exit: session.exit ? { ...session.exit } : null };
+      resetRequired, exit: session.exit ? { ...session.exit } : null,
+      ...(includeSession ? { session: {
+        shellId: session.resolved.id, shellDisplayName: session.resolved.displayName, pid: session.pty.pid,
+        cols: session.cols, rows: session.rows,
+      } } : {}),
+    };
   }
 
   /** Request termination without discarding retained output and the eventual exit receipt. */
@@ -398,9 +407,9 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
   }
 
   /** 真正关闭 PTY + 移出 Map。已经 exit 的也走一遍清理（idempotent）。 */
-  dispose(id: string): void {
+  dispose(id: string, generation?: string): void {
     const session = this.sessions.get(id);
-    if (!session) return;
+    if (!session || (generation !== undefined && session.generation !== generation)) return;
     this.sessions.delete(id);
     session.active = false;
     try {
@@ -535,10 +544,12 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       exitDisposer: { dispose() {} },
     };
 
-    const emitData = (chunk: string) => {
+    const emitData = (chunk: string, sequence?: number) => {
       if (!session.active) return;
       if (!session.owner.isDestroyed()) {
-        this.sink.emitData(session.owner, { id: session.id, chunk });
+        this.sink.emitData(session.owner, { id: session.id, chunk,
+          ...(sequence !== undefined ? { generation: session.generation, sequence } : {}),
+        });
       }
     };
     session.dataDisposer = pty.onData(opts.retainOutput ? (chunk: string) => {
@@ -554,12 +565,12 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
         while (session.outputBytes > OUTPUT_BYTES || session.output.length > OUTPUT_CHUNKS) {
           session.outputBytes -= Buffer.byteLength(session.output.shift()!.data);
         }
+        emitData(data, session.sequence);
       }
       // node-pty 在 utf8 模式下已经按 UTF-8 边界切，再走 decoder 主要是对 Buffer
       // 兜底（极端情况下出现 surrogate pair 跨 chunk）。这里 chunk 是 string，
       // 直接转发即可，decoder.write 仅在某些异常路径上有意义。
-      emitData(chunk);
-    } : emitData);
+    } : (chunk: string) => emitData(chunk));
 
     session.exitDisposer = pty.onExit(({ exitCode, signal }) => {
       if (!session.active) return;
@@ -579,7 +590,9 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
         safe: { id: session.id, code: exitInfo.code, signal: exitInfo.signal },
       });
       if (!session.owner.isDestroyed()) {
-        this.sink.emitExit(session.owner, { id: session.id, exit: exitInfo });
+        this.sink.emitExit(session.owner, { id: session.id, exit: exitInfo,
+          ...(session.retainOutput ? { generation: session.generation } : {}),
+        });
       }
     });
 
@@ -625,8 +638,8 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
  * 因为非空 LC_CTYPE 会覆盖 LANG。非空 LC_ALL 通常表示用户主动指定，保留其
  * 语义；调用方通过 opts.env 传入的显式覆盖也在本函数之后生效。
  */
-function ensureMacTerminalUtf8Locale(
-  env: Record<string, string>,
+export function ensureMacTerminalUtf8Locale(
+  env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
 ): void {
   if (platform !== 'darwin' || env.LC_ALL?.trim()) return;

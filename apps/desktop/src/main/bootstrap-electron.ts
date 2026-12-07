@@ -562,6 +562,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
+import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
@@ -1651,6 +1652,20 @@ function installHostClientMode(): boolean {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
     }
   });
+  const hostTerminalClient = registerHostTerminalClient({
+    client: hostClient,
+    ipcMain,
+    owner: projectWindowOwnerStamp,
+    assertTrusted: assertTrustedAppRendererEvent,
+    isTrustedWindow: sender => isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender)),
+  });
+  const hostTerminalLifecycle = registerHostTerminalLifecycle({
+    client: hostClient,
+    instanceId: delegation.instanceId,
+    userDataDir: app.getPath('userData'),
+    onDesktopQuit: stop => app.once('before-quit', stop),
+    stopEvents: () => eventBridge(),
+  });
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
   const confirmationWindows = new WeakSet<BrowserWindow>();
   const dismissAllPluginConfirmations = () => {
@@ -2027,12 +2042,17 @@ function installHostClientMode(): boolean {
           void ghostsSync?.refresh().catch(() => undefined);
           void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);
         }
+        await hostTerminalLifecycle.replay(signal);
       }
     },
     onConnectionState: (state) => {
       const wasConnected = hostConnectionState?.status === 'connected';
+      const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
+      if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
+        hostTerminalClient.recover();
+      }
       if (state.status !== 'connected') {
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
@@ -2165,6 +2185,12 @@ function installHostClientMode(): boolean {
         }
       }
     },
+    onTerminalData: (payload, ownerStamp) => {
+      if (!isAppSessionBoundaryPending()) hostTerminalClient.forward('terminal:data', payload, ownerStamp);
+    },
+    onTerminalExit: (payload, ownerStamp) => {
+      if (!isAppSessionBoundaryPending()) hostTerminalClient.forward('terminal:exit', payload, ownerStamp);
+    },
     onInputProjection: (payload) => sendToAllWindows('maker:input:projection', payload),
     onScheduleEvent: (event, ownerStamp) => {
       // Compare against the Host's authoritative stamp (projectWindowOwnerStamp in
@@ -2251,7 +2277,6 @@ function installHostClientMode(): boolean {
   ipcMain.on('host-client:retry', (event) => {
     if (isTrustedAppRendererEvent(event)) eventBridge.reconnect();
   });
-  app.once('before-quit', () => eventBridge());
   return true;
 }
 
@@ -12334,7 +12359,7 @@ app.on('ready', async () => {
   //     与内嵌形态"收起侧栏不杀终端"语义一致;主窗重挂终端后会幂等 re-attach 接管。
   //   - 主窗销毁(app 退出)→ fallback 解析不到活 webContents,PtyManager 回落 dispose,
   //     无需在这里手动 wire shutdown 钩子。
-  registerTerminalHandlers({
+  if (!hostClientMode) registerTerminalHandlers({
     getFallbackOwner: () =>
       mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef.webContents : null,
   });

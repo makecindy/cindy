@@ -724,12 +724,14 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         });
         return applyDraftRouteTaskEffort(applied, selection.effort, routeTaskEffortOnChange);
       }
-      const applied = selectMerged({
+      const concreteSelection = {
         ...selection,
         providerId: hit.candidate.providerId,
         modelId: hit.candidate.model,
         ...(hit.candidate.agentDeviceId ? { deviceId: hit.candidate.agentDeviceId } : { deviceId: undefined }),
-      });
+      };
+      if (pluginEngines.onSelectMerged) return pluginEngines.onSelectMerged(concreteSelection, hit.route.id);
+      const applied = selectMerged(concreteSelection);
       return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute, selection.effort);
     };
     return {

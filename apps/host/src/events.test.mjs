@@ -135,3 +135,48 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
 
   await reader.cancel();
 });
+
+test('native terminal SSE only replays and streams the requested owner', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const instanceId = 'fixture-host-terminal-events';
+  const server = createHostServer({
+    token: TOKEN, instanceId, events, probe: () => ({}),
+    requiresNativeOwnerEvent: event => event.type === 'terminal_data',
+    readSessionOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 3 }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = {
+    authorization: `Bearer ${TOKEN}`,
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': 'owner-a',
+    'x-cindy-host-owner-generation': '3',
+  };
+  const old = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'old', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 } });
+  const current = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  const response = await fetch(`${base}/events?since=0`, { headers });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder(); let text = '';
+  while (!text.includes('current')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    text += decoder.decode(value, { stream: true });
+  }
+  assert.equal(text.includes('"chunk":"old"'), false);
+  assert.equal(text.includes('"chunk":"current"'), true);
+  assert.ok(text.includes(`id: ${old.seq}\ndata: {"type":"host_event_hidden","seq":${old.seq}}`));
+  assert.equal(text.includes(`id: ${current.seq}`), true);
+  events.publish({ type: 'terminal_data', id: 'tab', chunk: 'live-old', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 } });
+  const liveCurrent = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'live-current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  while (!text.includes('live-current')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    text += decoder.decode(value, { stream: true });
+  }
+  assert.equal(text.includes('"chunk":"live-old"'), false);
+  assert.equal(text.includes('"chunk":"live-current"'), true);
+  assert.equal(text.includes(`id: ${liveCurrent.seq}`), true);
+  await reader.cancel();
+});
