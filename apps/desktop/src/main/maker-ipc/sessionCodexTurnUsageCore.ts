@@ -86,25 +86,28 @@ function priceReferenceChildSegments(
   providerId: string,
   pricingModel: string,
   segments: readonly TurnUsageSegment[],
-): RegionalMoney | null {
-  if (isByokProviderId(providerId)) return priceByokSegments(pricing, providerId, pricingModel, segments);
+): { money: RegionalMoney; perModelCost: NonNullable<TurnUsageDetails['perModelCost']> } | null {
   if (!segments.length) return null;
   const groups = new Map<string, TurnUsageSegment[]>();
   for (const segment of segments) {
-    const model = normalizeModelIdForPricing(segment.model ?? pricingModel);
+    const model = segment.model ?? pricingModel;
     const group = groups.get(model) ?? [];
     group.push(segment);
     groups.set(model, group);
   }
   const amounts: RegionalMoney[] = [];
+  const perModelCost: NonNullable<TurnUsageDetails['perModelCost']> = [];
   for (const [model, group] of groups) {
-    const price = getModelPriceQuote(pricing, providerId, model, 'codex');
-    const money = computePriceQuoteTurnMoney(sumTurnUsageSegments(group), price, group);
+    const money = isByokProviderId(providerId)
+      ? priceByokSegments(pricing, providerId, pricingModel, group)
+      : computePriceQuoteTurnMoney(sumTurnUsageSegments(group),
+          getModelPriceQuote(pricing, providerId, normalizeModelIdForPricing(model), 'codex'), group);
     if (!money) return null;
     amounts.push(money);
+    perModelCost.push({ model, money });
   }
   const summed = sumMoneyByCurrency(amounts);
-  return summed.length === 1 ? summed[0] : null;
+  return summed.length === 1 ? { money: summed[0], perModelCost } : null;
 }
 
 interface ReferenceChildTurn {
@@ -147,21 +150,45 @@ function recordReferenceChildTurn(session: Session, state: ReferenceChildTurn, r
   const settled = state.settled;
   if (!settled) return state.write;
   state.write = state.write.catch(() => undefined).then(async () => {
-    const childMoney = state.segments.length
+    const childPrice = state.segments.length
       ? priceReferenceChildSegments(settled.pricing, settled.providerId, settled.pricingModel, state.segments)
       : null;
+    const childMoney = childPrice?.money;
     const estimatedAmounts = childMoney
       ? sumMoneyByCurrency([...settled.estimatedAmounts, childMoney])
       : settled.estimatedAmounts;
     const money = estimatedAmounts.find(amount => amount.currency === settled.mainMoney.currency)
       ?? settled.mainMoney;
+    let details = settled.details;
+    if (childPrice && details) {
+      const childTokens = sumTurnUsageSegments(state.segments);
+      const billing = { providerId: details.providerId, providerName: details.providerName,
+        billingSource: details.billingSource };
+      details = buildTurnUsageDetails({
+        ...details,
+        inputTokens: details.inputTokens + childTokens.inputTokens,
+        outputTokens: details.outputTokens + childTokens.outputTokens,
+        cacheReadTokens: details.cacheReadTokens + childTokens.cacheReadTokens,
+        cacheCreateTokens: details.cacheCreateTokens + childTokens.cacheCreateTokens,
+        perModelTokens: [
+          ...(details.perModelTokens ?? [{ ...billing, model: details.model ?? settled.pricingModel,
+            inputTokens: details.inputTokens, outputTokens: details.outputTokens,
+            cacheReadTokens: details.cacheReadTokens, cacheCreateTokens: details.cacheCreateTokens }]),
+          ...state.segments.map(segment => ({ ...billing, model: segment.model ?? settled.pricingModel,
+            inputTokens: segment.inputTokens, outputTokens: segment.outputTokens,
+            cacheReadTokens: segment.cacheReadTokens, cacheCreateTokens: segment.cacheCreateTokens })),
+        ],
+        perModelCost: [...(details.perModelCost ?? []),
+          ...childPrice.perModelCost.map(row => ({ ...billing, ...row }))],
+      });
+    }
     const changedScheduleId = await recordSchedulerTurnCost({
       sessionId: session.id,
       clientId: settled.clientId,
       money,
       estimatedAmounts,
       ...(requireMessage ? { requireMessage: true as const } : {}),
-      turnUsageDetails: settled.details,
+      turnUsageDetails: details,
       turnOrigin: settled.turnOrigin,
     });
     if (changedScheduleId) broadcastSchedulerChanged(changedScheduleId);

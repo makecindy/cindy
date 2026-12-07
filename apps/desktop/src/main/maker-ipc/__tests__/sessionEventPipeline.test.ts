@@ -3983,6 +3983,13 @@ describe('usage through the production event pipeline', () => {
       await microtasks();
       expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
       expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details).toMatchObject({ inputTokens: 400, outputTokens: 60, cacheReadTokens: 60,
+        totalTokens: 520, perModelTokens: [{ model: 'served-model', inputTokens: 400,
+          outputTokens: 60, cacheReadTokens: 60 }] });
+      expect(details?.perModelCost).toHaveLength(1);
+      expect(details?.perModelCost?.[0]).toMatchObject({ model: 'served-model',
+        money: { amount: 0.000526 }, providerId, billingSource: 'provider' });
       expect(effects.fn('recordModelTurnUsage').mock.calls
         .filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(2);
     } finally { await h.dispose(); }
@@ -4001,10 +4008,10 @@ describe('usage through the production event pipeline', () => {
         ? { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
             approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
         : undefined);
-    const emitChild = (id: string, rootTurnId = 'root-turn', model = requestModel) => {
+    const emitChild = (id: string, rootTurnId = 'root-turn', model = requestModel, responseModel = 'served-model') => {
       h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true, rootTurnId, usage: {
         execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50,
-        segments: [{ ...segment, id, model: 'served-model', requestModel: model,
+        segments: [{ ...segment, id, model: responseModel, requestModel: model,
           inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
       } }));
     };
@@ -4031,6 +4038,8 @@ describe('usage through the production event pipeline', () => {
       expect(calls).toHaveLength(2);
       expect(calls[1]?.[0]).toMatchObject({ clientId: 'assistant-row', requireMessage: true });
       expect(calls[1]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      expect(calls[1]?.[0]?.turnUsageDetails).toMatchObject({ totalTokens: 520,
+        perModelCost: [{ model: 'served-model', money: { amount: 0.000526 } }] });
       emitChild('codex-child:1:3');
       await microtasks();
       expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(2);
@@ -4050,7 +4059,29 @@ describe('usage through the production event pipeline', () => {
       await microtasks();
       expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
       expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000911, 9);
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details).toMatchObject({ totalTokens: 910, perModelCost: [{ model: 'served-model' }] });
+      expect(details?.perModelCost?.[0]?.money.amount).toBeCloseTo(0.000911, 9);
       expect(effects.fn('recordModelTurnUsage').mock.calls.filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(3);
+    } finally { await h.dispose(); }
+  });
+
+  it('keeps another child response model in separate token and cost rows', async () => {
+    const h = harness();
+    const { emitChild, emitDone, requestModel } = byokChildTurn(h);
+    try {
+      emitChild('codex-child:1:2', 'root-turn', requestModel, 'other-served-model');
+      emitDone();
+      await microtasks();
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details?.perModelTokens).toMatchObject([
+        { model: 'served-model', inputTokens: 100 },
+        { model: 'other-served-model', inputTokens: 300 },
+      ]);
+      expect(details?.perModelCost).toMatchObject([
+        { model: 'served-model', money: { amount: 0.000141 } },
+        { model: 'other-served-model', money: { amount: 0.000385 } },
+      ]);
     } finally { await h.dispose(); }
   });
 
@@ -4064,6 +4095,9 @@ describe('usage through the production event pipeline', () => {
       await microtasks();
       expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
       expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000141, 9);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails).toMatchObject({
+        totalTokens: 130, perModelCost: [{ model: 'served-model', money: { amount: 0.000141 } }],
+      });
     } finally { await h.dispose(); }
   });
 
