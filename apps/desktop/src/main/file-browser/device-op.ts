@@ -36,7 +36,7 @@ import path from 'node:path';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 import { ipcMain } from 'electron';
-import { eq, isNotNull, and } from 'drizzle-orm';
+import { eq, inArray, isNotNull, and } from 'drizzle-orm';
 import {
   isDirectoryArchiveAllowed,
   listAllFiles,
@@ -212,13 +212,25 @@ async function resolveWorkdirExecution(
   const isLocalDir = localProbe.allowed;
   const normalizedWorkdir = normalizeWorkingDirForStorage(workdir);
   if (!normalizedWorkdir) return { kind: 'local' };
+  const expandedWorkdir =
+    localProbe.allowed && localProbe.workingDir
+      ? normalizeWorkingDirForStorage(localProbe.workingDir)
+      : null;
+  const lookupDirs =
+    expandedWorkdir && expandedWorkdir !== normalizedWorkdir
+      ? [normalizedWorkdir, expandedWorkdir]
+      : [normalizedWorkdir];
   let sshHosts: string[] = [];
   try {
     const db = getDbClient().drizzle;
+    const workdirCondition =
+      lookupDirs.length === 1
+        ? eq(sessions.workingDir, normalizedWorkdir)
+        : inArray(sessions.workingDir, lookupDirs);
     const rows = await db
       .selectDistinct({ remoteHostId: sessions.remoteHostId })
       .from(sessions)
-      .where(and(eq(sessions.workingDir, normalizedWorkdir), isNotNull(sessions.remoteHostId)));
+      .where(and(workdirCondition, isNotNull(sessions.remoteHostId)));
     sshHosts = rows.map((r) => r.remoteHostId).filter((h): h is string => !!h);
   } catch (err) {
     log.warn('workdir execution lookup failed', { error: String(err) });
@@ -460,7 +472,10 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       ? { kind: 'ssh', hostId: sharedTaskEndpoint.remoteHostId }
       : { kind: 'local' }
     : await resolveWorkdirExecution(args.workdir, guardResult);
-  const workdir = args.workdir;
+  const workdir =
+    exec.kind === 'local' && guardResult.allowed && guardResult.workingDir
+      ? guardResult.workingDir
+      : args.workdir;
 
   if (exec.kind === 'unavailable') {
     const rejection = remoteWorkingDirRejectionToIpcError(exec.reason);
@@ -888,6 +903,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
  */
 interface LocalWatchHandle {
   manager: WorkdirWatchManager;
+  watchDir: string;
   ownerStamp?: PushOwnerStamp;
 }
 
@@ -1002,24 +1018,27 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
   // not the eventual delivery time, defines the data boundary.
   const ownerStamp = getSafeDataOwnerPushStamp();
   if (exec.kind === 'local') {
+    const watchDir =
+      guardResult.allowed && guardResult.workingDir ? guardResult.workingDir : workdir;
     let localWatch = localWatchHandles.get(workdir);
     if (!localWatch) {
       const manager = new WorkdirWatchManager((event) => {
         if (!fsWatchDesired.has(workdir)) return;
-        pushToTopicSubscribers(FILE_BROWSER_EVENT_CHANNEL, event, ownerStamp);
+        const payload = watchDir === workdir ? event : { ...event, workdir };
+        pushToTopicSubscribers(FILE_BROWSER_EVENT_CHANNEL, payload, ownerStamp);
       });
-      localWatch = { manager, ownerStamp };
+      localWatch = { manager, watchDir, ownerStamp };
       localWatchHandles.set(workdir, localWatch);
     }
     const activeLocalWatch = localWatch;
     try {
-      await activeLocalWatch.manager.start(workdir, { hideMetaFiles: true });
+      await activeLocalWatch.manager.start(activeLocalWatch.watchDir, { hideMetaFiles: true });
       if (
         !isFsWatchStartCurrent(workdir, token) ||
         localWatchHandles.get(workdir) !== activeLocalWatch ||
         !isOwnerStampCurrent(activeLocalWatch.ownerStamp)
       ) {
-        activeLocalWatch.manager.stop(workdir);
+        activeLocalWatch.manager.stop(activeLocalWatch.watchDir);
         if (localWatchHandles.get(workdir) === activeLocalWatch) {
           localWatchHandles.delete(workdir);
         }
@@ -1027,13 +1046,16 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
         return;
       }
       localWatchWorkdirs.add(workdir);
-      log.info('device fs-watch started (local)', { workdir });
+      log.info('device fs-watch started (local)', { workdir: activeLocalWatch.watchDir });
     } catch (err) {
       localWatchWorkdirs.delete(workdir);
       if (localWatchHandles.get(workdir) === activeLocalWatch) {
         localWatchHandles.delete(workdir);
       }
-      log.warn('device fs-watch start failed', { workdir, error: String(err) });
+      log.warn('device fs-watch start failed', {
+        workdir: activeLocalWatch.watchDir,
+        error: String(err),
+      });
     }
     return;
   }
@@ -1148,7 +1170,7 @@ function onFsWatchReleased(workdir: string): void {
   if (localWatchWorkdirs.has(workdir) || !fsWatchStarting.has(workdir)) {
     if (localWatch) {
       localWatchHandles.delete(workdir);
-      localWatch.manager.stop(workdir);
+      localWatch.manager.stop(localWatch.watchDir);
     }
   }
   if (localWatchWorkdirs.delete(workdir)) {

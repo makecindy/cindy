@@ -1,5 +1,8 @@
+import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
+import type { BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
@@ -470,29 +473,65 @@ export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | nul
   };
 }
 
+export const COMMAND_CODE_WINDOW_LABELS = {
+  fiveHour: 'providerAccountUsage.kimi.limit_5h',
+  weekly: 'providerAccountUsage.kimi.limit_7d',
+  monthly: 'providerAccountUsage.kimi.limit_month_total',
+} as const;
+
 /** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
 export function buildCommandCodeUsageCard(
   snapshot: CommandCodeUsageSnapshot | null,
   t: TFunction,
+  nowMs: number,
+  locale?: string,
 ): UsageCardAccount {
-  const labels = {
-    fiveHour: 'providerAccountUsage.kimi.limit_5h',
-    weekly: 'providerAccountUsage.kimi.limit_7d',
-    monthly: 'providerAccountUsage.kimi.limit_month_total',
-  } as const;
-  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+  const activeWindows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  const windows: UsageCardWindow[] = activeWindows.map(window => ({
     key: window.id,
-    title: t(labels[window.id]),
+    title: t(COMMAND_CODE_WINDOW_LABELS[window.id]),
     showRemaining: true,
     window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
     paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
-  })) ?? [];
+  }));
+  const monthly = activeWindows.find(window => window.id === 'monthly');
+  const details: string[] = [];
+  if (snapshot && monthly && snapshot.monthlyCreditsGranted !== null && snapshot.monthlyCreditsGranted > 0) {
+    const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+    details.push(t('providerAccountUsage.commandCode.creditsLine', {
+      remaining: format.format(snapshot.monthlyCredits),
+      total: format.format(snapshot.monthlyCreditsGranted),
+    }));
+  }
   return {
     title: 'Command Code',
+    details,
     planLabel: snapshot?.planId ? snapshot.planId.toUpperCase() : undefined,
     windows,
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildQianfanPersonalUsageCard(snapshot: QianfanPersonalUsageSnapshot | null, t: TFunction, locale?: string): UsageCardAccount {
+  const current = snapshot && snapshot.expiresAt > Date.now() ? snapshot : null;
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  return {
+    title: t('providerAccountUsage.qianfan.title'),
+    windows: current ? [{
+      key: 'qianfan-personal',
+      title: t('providerAccountUsage.kimi.limit_month_total'),
+      showRemaining: true,
+      window: { utilization: 100 * (current.used / current.total), resetsAt: null },
+    }] : [],
+    updatedAt: current?.fetchedAt,
+    details: current
+      ? [t(current.unit === 'credits' ? 'providerAccountUsage.mimo.creditsLine' : 'providerAccountUsage.qianfan.tokensLine', {
+          remaining: number.format(current.total - current.used), total: number.format(current.total),
+        }), t('providerAccountUsage.mimo.expiresAt', { at: date.format(current.expiresAt) })]
+      : undefined,
+    emptyText: current ? undefined : t('quotaCard.waiting'),
   };
 }
 
@@ -508,6 +547,29 @@ export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnap
     }] : [],
     updatedAt: current?.fetchedAt,
     emptyText: current ? undefined : t('quotaCard.waiting'),
+  };
+}
+
+export function buildBailianCodingUsageCard(snapshot: BailianCodingUsageSnapshot | null, t: TFunction, locale: string, now = Date.now()): UsageCardAccount {
+  const labels = {
+    per5Hour: 'providerAccountUsage.kimi.limit_5h',
+    perWeek: 'providerAccountUsage.kimi.limit_7d',
+    perBillMonth: 'providerAccountUsage.kimi.limit_month_total',
+  } as const;
+  const format = new Intl.NumberFormat(locale);
+  const current = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > now) ?? [];
+  return {
+    title: 'Bailian Coding Plan',
+    planLabel: snapshot?.level ?? undefined,
+    windows: current.map(window => ({
+      key: window.id,
+      title: t(labels[window.id]),
+      showRemaining: true,
+      window: { utilization: 100 * (1 - window.remaining / window.total), resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    details: current.map(window => `${t(labels[window.id])} · ${format.format(window.remaining)} / ${format.format(window.total)}`),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: current.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
 
@@ -575,6 +637,36 @@ function formatPlanPeriodEndAt(
 }
 
 /** 小米 MiMo Token Plan 套餐配额卡：展示整周期余量、剩余 credits 与恢复/到期时间。 */
+export function buildCopilotUsageCard(snapshot: CopilotUsageSnapshot | null, t: TFunction, now: number, locale?: string): UsageCardAccount {
+  const active = currentCopilotUsage(snapshot, now);
+  const details: string[] = [];
+  if (active?.unit && (active.used !== null || active.remaining !== null)) {
+    const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
+    const unit = t(`providerAccountUsage.copilot.${active.unit}`);
+    if (active.used !== null) details.push(t('providerAccountUsage.copilot.used', { value: number.format(active.used), unit }));
+    if (active.remaining !== null) details.push(t('providerAccountUsage.copilot.remaining', { value: number.format(active.remaining), unit }));
+  } else if (active?.state === 'shared') {
+    details.push(t(active.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared'));
+  } else if (active?.state === 'unlimited') {
+    details.push(t('providerAccountUsage.copilot.unlimited'));
+  }
+  const reset = formatQuotaResetAt(active?.resetsAt == null ? null : active.resetsAt / 1000, now, locale);
+  if (reset) details.push(t('providerAccountUsage.mimo.resetsAt', { at: reset }));
+  return {
+    title: 'GitHub Copilot',
+    planLabel: snapshot?.plan.replace(/[_-]/g, ' '),
+    updatedAt: snapshot?.fetchedAt,
+    details,
+    windows: active?.percentRemaining == null ? [] : [{
+      key: 'copilot-period',
+      title: t('providerAccountUsage.mimo.period'),
+      showRemaining: true,
+      window: { utilization: 100 - active.percentRemaining, resetsAt: active.resetsAt === null ? null : active.resetsAt / 1000 },
+    }],
+    emptyText: details.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
 export function buildMimoTokenPlanUsageCard(
   snapshot: MimoTokenPlanUsageSnapshot | null,
   t: TFunction,

@@ -659,6 +659,67 @@ describe('session list get / put', () => {
     );
   });
 
+  it('冷启动快照保留合法 projectAliases.icons 与 settingsVersion，并剥离非法图标与编辑能力字段', async () => {
+    const validBlob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    await handleMirrorCachePutSessionList(cache, [
+      {
+        deviceId: 'dev-1',
+        deviceName: 'Mac',
+        projectAliases: {
+          platform: 'darwin',
+          aliases: [{ projectKey: 'local:/repo', alias: 'Team' }],
+          icons: {
+            'local:/repo': validBlob,
+            'local:/emoji': '🚀',
+            'local:/invalid-data': 'data:image/png;base64,AAAA',
+            'local:/invalid-hash': 'cindy-media://blobs/not-a-hash.png',
+            'local:/non-string': 123,
+          },
+          settingsVersion: 2,
+          settingsSupported: true,
+          ownerStamp: 'owner-secret',
+        },
+        sessions: [{ id: 's1', status: 'active', title: 'Keep me' }],
+      },
+      {
+        deviceId: 'dev-2',
+        deviceName: 'Linux',
+        projectAliases: {
+          platform: 'linux',
+          aliases: [],
+          settingsVersion: 0,
+        },
+        sessions: [{ id: 's2', status: 'active', title: 'No version' }],
+      },
+    ]);
+
+    expect(cache.writeSessionList).toHaveBeenCalledWith(
+      [
+        {
+          deviceId: 'dev-1',
+          deviceName: 'Mac',
+          projectAliases: {
+            platform: 'darwin',
+            aliases: [{ projectKey: 'local:/repo', alias: 'Team' }],
+            icons: {
+              'local:/repo': validBlob,
+              'local:/emoji': '🚀',
+            },
+            settingsVersion: 2,
+          },
+          sessions: [{ id: 's1', status: 'active', title: 'Keep me' }],
+        },
+        {
+          deviceId: 'dev-2',
+          deviceName: 'Linux',
+          sessions: [{ id: 's2', status: 'active', title: 'No version' }],
+        },
+      ],
+      undefined,
+      undefined,
+    );
+  });
+
   it('列表账号代际只接受非负整数,opaque token 验证后才还原内部 root', async () => {
     const devices = [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [] }];
     const { ownerToken } = await handleMirrorCacheGetSessionList(cache);

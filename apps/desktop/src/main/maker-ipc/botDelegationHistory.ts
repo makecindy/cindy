@@ -134,8 +134,8 @@ export async function listBotDelegationHistory(callerSessionId: string): Promise
 }
 
 /** Children this teammate started as V1 background tasks; they stay "opened by this teammate". */
-export async function listBotDelegationChildIds(botId: string): Promise<string[]> {
-  const rows = await getDbClient().drizzle
+export async function listBotDelegationChildIds(botId: string, client = getDbClient()): Promise<string[]> {
+  const rows = await client.drizzle
     .select({ childSessionId: botDelegations.childSessionId })
     .from(botDelegations)
     .where(and(eq(botDelegations.requestingBotId, botId), isNotNull(botDelegations.childSessionId)));

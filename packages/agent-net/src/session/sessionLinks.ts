@@ -376,9 +376,16 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     }
     const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
     const deadline = performance.now() + waitMs;
+    let connectTriggered = false;
     while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
       // 连上了、过了宽限期仍没有会话：是没有会话层的 Agent-Net 旧版，不再等。
       if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+      // 对端已在 V1 上签名证明开着 Agent-Net，但本机尚未与它建立 Agent-Net 连接（例如弱网重连退避中或更高 deviceId 正在等对方拨号）：
+      // 主动触发一次非阻塞 connectSession（唤醒中转重连并拨号），仍严格共享同一 deadline，不拉长旧版回落耗时。
+      if (!connectTriggered && this.options.connect && this.options.connectedAt?.(dst) == null) {
+        connectTriggered = true;
+        try { void this.options.connect(dst).catch(() => false); } catch { /* Best-effort session wake. */ }
+      }
       await this.awaitSession(dst, Math.min(100, deadline - performance.now()));
       options?.preSend?.();
     }
@@ -1260,7 +1267,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   /**
    * 交给 onPeerStreamAccepted 的流标识：每个会话一个，会话换了（对端重启、连接换了）就变，同一会话里重开链路不变，和 Device Link
-   * 对端的传输流一样。共享任务据此推进来源代次（index.ts sharedHostStreams）；原来固定一个值时，主人电脑重启后的新推送会被界面当成旧的丢掉。
+   * 对端的传输流一样。共享任务据此推进来源代次（index.ts sharedHostStreams）；原来固定一个值时，所有者电脑重启后的新推送会被界面当成旧的丢掉。
    */
   private streamIdFor(session: SessionHandle): string {
     let id = this.streamIds.get(session);

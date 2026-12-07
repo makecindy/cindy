@@ -95,6 +95,7 @@ import {
   PoolQuotaSummaryBanner,
   SubscriptionCapacityStrip,
 } from './SubscriptionCapacityStrip';
+import { useProvidersPageApi } from './providersPageApi';
 
 function SubscriptionAccountNameInput({
   initialName,
@@ -246,6 +247,7 @@ export function SubscriptionAccountsSection({
   expectAccounts?: boolean;
   openAiAccounts?: readonly OpenAiGroupAccount[];
 }) {
+  const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const directoryHintId = useId();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
@@ -277,7 +279,7 @@ export function SubscriptionAccountsSection({
     const current = ++epoch.current;
     setRefreshing(true);
     try {
-      const next = await window.electronAPI.subscriptionAccounts.command({
+      const next = await pageApi.subscriptionAccounts.command({
         action: 'read',
         providerId,
         ...(plugin && retryStatus ? { retryStatus } : {}),
@@ -310,6 +312,7 @@ export function SubscriptionAccountsSection({
     }
   }, [providerId, cache, plugin]);
   const retryNotice = useRef<string | null>(null);
+  const statusReadOnly = plugin && view?.pluginEngine?.statusReadOnly === true;
   // An account sent to the browser to verify: coming back to Cindy checks it again right away.
   const verifying = useRef<string | null>(null);
   const retry = (target: true | string) => {
@@ -319,7 +322,7 @@ export function SubscriptionAccountsSection({
   useEffect(() => {
     void refresh();
     // Change notifications name the account pool (kind), shared by every provider of that kind.
-    const unsubscribe = window.electronAPI.subscriptionAccounts.onChanged((event) => {
+    const unsubscribe = pageApi.subscriptionAccounts.onChanged((event) => {
       if (engineKey ? pluginEngineKeyOf(event.providerId) === engineKey && event.providerId.startsWith('acp-plugin:')
         : event.providerId === kind) void refresh();
     });
@@ -339,7 +342,7 @@ export function SubscriptionAccountsSection({
       window.removeEventListener('focus', focus);
       window.clearInterval(timer);
       if (login.current)
-        void window.electronAPI.subscriptionAccounts
+        void pageApi.subscriptionAccounts
           .command({ action: 'cancel', providerId, loginKey: login.current })
           .catch(() => {});
     };
@@ -363,7 +366,7 @@ export function SubscriptionAccountsSection({
     if (command.action === 'add' || command.action === 'login' || command.action === 'token-login')
       login.current = command.loginKey;
     try {
-      await window.electronAPI.subscriptionAccounts.command(command);
+      await pageApi.subscriptionAccounts.command(command);
       await refresh();
     } catch (error) {
       const key = subscriptionAccountErrorKey(error);
@@ -376,7 +379,7 @@ export function SubscriptionAccountsSection({
     }
   };
   const openDirectory = async (directory: string) => {
-    const result = await window.electronAPI.openPath(directory);
+    const result = await pageApi.openPath(directory);
     if (shouldShowOpenPathError(result)) toast.error(t('subscriptionAccounts.openDirectoryFailed'));
   };
   const renameAccount = async (account: SubscriptionAccountView, currentName: string) => {
@@ -413,7 +416,7 @@ export function SubscriptionAccountsSection({
     activeTests.current.add(key);
     setTesting(new Set(activeTests.current));
     try {
-      const result = await window.electronAPI.providerGroup.command({ action: 'account-test', providerId, accountId: connectionId, agent });
+      const result = await pageApi.providerGroup.command({ action: 'account-test', providerId, accountId: connectionId, agent });
       if (!result.ok) toast.error(t(openAiGroupFailureKey(result.code)));
     } catch {
       toast.error(t('subscriptionAccounts.failed'));
@@ -431,7 +434,7 @@ export function SubscriptionAccountsSection({
       disabled={busy && !login.current}
       onClick={() => {
         if (login.current)
-          void window.electronAPI.subscriptionAccounts
+          void pageApi.subscriptionAccounts
             .command({ action: 'cancel', providerId, loginKey: login.current })
             .catch(() => toast.error(t('subscriptionAccounts.failed')));
         else void signInFields(t('subscriptionAccounts.add')).then((fields) => {
@@ -631,6 +634,8 @@ export function SubscriptionAccountsSection({
                   ? t('subscriptionAccounts.longLivedToken.mismatchStatus')
                   : account.paused
                   ? t('providerGroup.member.status.paused')
+                  : statusReadOnly && account.status === 'unavailable'
+                  ? t('subscriptionAccounts.statusUnconfirmed')
                   : account.status === 'ready'
                     ? account.running > 0
                       ? running
@@ -809,15 +814,15 @@ export function SubscriptionAccountsSection({
                                   size="sm"
                                   aria-label={t('subscriptionAccounts.verifyAccountAria', { name })}
                                   onClick={() => {
-                                    verifying.current = account.id;
-                                    void window.electronAPI.openExternal(account.verificationUrl!);
+                                    if (!statusReadOnly) verifying.current = account.id;
+                                    void pageApi.openExternal(account.verificationUrl!);
                                   }}
                                 >
                                   {t('subscriptionAccounts.verifyAccount')}
                                 </Button>
                               </Tip>
                             )}
-                            {account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
+                            {!statusReadOnly && account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
                                 loading={refreshing && retrying.current === account.id} disabled={refreshing || busy} onClick={() => void retry(account.id)}>
                                 {t('commonUi.retry')}

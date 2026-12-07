@@ -12,6 +12,7 @@ import type { ProviderShareInsights } from '../../shared/providerShareInsights';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 
 // Account generations are driven explicitly below; no full auth host is needed.
@@ -97,6 +98,60 @@ afterEach(() => {
 });
 
 describe('provider weekly quota identity and windows', () => {
+  it('does not attribute Copilot quota to a provider rail with a proxy route', async () => {
+    reads.codex.mockReturnValue({ snapshot: null });
+    const copilot = provider('copilot-mixed-rail', { source: 'user', access: { kind: 'api' },
+      auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' } } });
+    const fetchProviderAccountUsage = vi.fn().mockResolvedValue({ status: 'ready', stale: false, snapshot: {
+      kind: 'copilot-quota', plan: 'business', state: 'personal', unit: 'credits', hasQuota: true,
+      used: 30, remaining: 70, percentRemaining: 70, resetsAt: null, fetchedAt: Date.now(),
+    } });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(<UnifiedModelRail items={[{ kind: 'provider', providerId: copilot.id }]} active={{ kind: 'all' }}
+        providers={[copilot]} providerLabel={() => 'Copilot'} onSelect={() => {}} providerUsage={{ deviceId: 'self-a' }} />);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalled();
+      expect(view.container.querySelector('[data-weekly-remaining="70"]')).toBeNull();
+      const official = { ...copilot, routing: { pi: copilot.routing.pi } };
+      view.rerender(<UnifiedModelRail items={[{ kind: 'provider', providerId: official.id }]} active={{ kind: 'all' }}
+        providers={[official]} providerLabel={() => 'Copilot'} onSelect={() => {}} providerUsage={{ deviceId: 'self-a' }} />);
+      await act(async () => {});
+      expect(view.container.querySelector('[data-weekly-remaining="70"]')).not.toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('shows the limiting monthly Coding Plan window in the model rail', async () => {
+    const now = Date.now();
+    reads.codex.mockReturnValue({ snapshot: null });
+    const coding = provider('bailian-coding-picker', {
+      source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { codex: {
+        upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+        authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding',
+      } },
+    });
+    const fetchProviderAccountUsage = vi.fn().mockResolvedValue({
+      status: 'ready', stale: false,
+      snapshot: { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now, windows: [
+        { id: 'per5Hour', remaining: 60, total: 100, resetsAt: now + 3_600_000 },
+        { id: 'perWeek', remaining: 800, total: 1000, resetsAt: null },
+        { id: 'perBillMonth', remaining: 30, total: 1000, resetsAt: null },
+      ] },
+    });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(<UnifiedModelRail items={[{ kind: 'provider', providerId: coding.id }]} active={{ kind: 'all' }}
+        providers={[coding]} providerLabel={() => 'Bailian'} onSelect={() => {}} providerUsage={{ deviceId: 'self-a' }} />);
+      await act(async () => {});
+      expect(view.container.querySelector('[data-weekly-remaining="3"]')).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Unit/jsdom: the IPC snapshot reaches both picker surfaces, without treating
   // a monthly reset as a week or borrowing the local account on a remote device.
   it('shows Bailian Personal monthly quota in the source details and rail only while current and local', async () => {
@@ -309,8 +364,8 @@ describe('provider weekly quota identity and windows', () => {
       wrapper: ({ children }) => <ModelPickerAccountProvider enabled providerIds={['anthropic']} deviceId={null}>{children}</ModelPickerAccountProvider>,
     });
     await act(async () => {});
-    expect(result.current?.weightedPool).toMatchObject({ measuredMemberCount: oneLogin ? 1 : 2, usableNowPercent: oneLogin ? 25 : 50 });
-    expect(result.current?.members.map((member) => member.remaining)).toEqual(oneLogin ? [25, 25] : [100, 100, 0]);
+    expect(result.current?.weightedPool).toMatchObject({ measuredMemberCount: oneLogin ? 1 : 2, usableNowPercent: oneLogin ? 100 : 50 });
+    expect(result.current?.members.map((member) => member.remaining)).toEqual(oneLogin ? [100, 100] : [100, 100, 0]);
   });
 
   // Retaining a snapshot is allowed only within its scope. Existing rail tests
@@ -353,12 +408,12 @@ describe('provider weekly quota identity and windows', () => {
     await act(async () => { resolve(pool); resolveRemote?.({ ...pool, configured: false }); });
   });
 
-  // Approved picker contract / unit (updated 2026-12-05): single accounts and all-blocked
-  // pools show usableNow (`min(cycle, 5h)`) with upper dual-layer cycleRemaining on the rail,
-  // while multi-account pools with any runnable account stay on cycle remaining (78%).
+  // Approved picker contract / unit (updated 2026-12-06): healthy accounts stay on cycle remaining
+  // (78%) without a dashed upper layer (while <=10% 5h keeps the low warning dot/note); only 5h=0%
+  // blocked single accounts and all-blocked pools drop to 0% with upper dual-layer cycleRemaining.
   it.each([
-    { name: 'single low', used: [92], expected: '8%', cycle: '78', warning: 'quotaFiveHourRemaining', railDot: true, limited: false },
-    { name: 'legacy single low', used: [92], expected: '8%', cycle: '78', warning: 'quotaFiveHourRemaining', legacy: true, railDot: true, limited: false },
+    { name: 'single low', used: [92], expected: '78%', cycle: null, warning: 'quotaFiveHourRemaining', railDot: true, limited: false },
+    { name: 'legacy single low', used: [92], expected: '78%', cycle: null, warning: 'quotaFiveHourRemaining', legacy: true, railDot: true, limited: false },
     { name: 'single exhausted', used: [100], expected: '0%', cycle: '78', warning: 'quotaRecoverIn', railDot: false, limited: true },
     { name: 'partial pool', used: [100, 20], expected: '78%', cycle: null, warning: null, railDot: false, limited: false },
     { name: 'all exhausted', used: [100, 100], expected: '0%', cycle: '78', warning: 'quotaRecoverIn', railDot: false, limited: true },
@@ -480,7 +535,7 @@ describe('provider weekly quota identity and windows', () => {
     );
     await act(async () => {});
     const label = view.container.querySelector('[data-pool-quota-summary]')?.getAttribute('aria-label') ?? '';
-    expect(label).toContain('5%');
+    expect(label).toContain('60%');
     expect(label.includes('subscriptionAccounts.quotaResetSoon')).toBe(soon);
   });
 
@@ -680,6 +735,58 @@ describe('provider weekly quota identity and windows', () => {
 });
 
 describe('provider rail weekly remaining bars', () => {
+  it.each([true, false])('keeps the GLM tier after the short window resets (weekly window: %s)', async hasWeekly => {
+    vi.useFakeTimers();
+    const now = Date.UTC(2026, 8, 12);
+    vi.setSystemTime(now);
+    const glm = provider('zhipu-coding-plan-cn', {
+      auth: { method: 'apiKey' },
+      access: { kind: 'api' },
+      routing: { 'claude-code': { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' } },
+    });
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'zhipu-coding-plan-quota', level: 'max', noPlan: false, fetchedAt: now,
+        fiveHour: { usedPercent: 100, resetsAt: now + 2_000 },
+        weekly: hasWeekly ? { usedPercent: 30, resetsAt: null } : null,
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const { container } = render(
+        <UnifiedModelRail
+          items={[{ kind: 'provider', providerId: glm.id }]}
+          active={{ kind: 'all' }}
+          providers={[glm]}
+          providerLabel={() => 'GLM'}
+          onSelect={() => {}}
+          providerUsage={{ deviceId: null }}
+        />,
+      );
+      await act(async () => {});
+      const button = screen.getByRole('button', { name: 'GLM' });
+      const bar = () => container.querySelector('[data-weekly-remaining]');
+      expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
+      expect(bar()?.getAttribute('data-cycle-remaining')).toBe(hasWeekly ? '70' : null);
+      expect(button.getAttribute('aria-description')).toContain('MAX');
+      expect(button.getAttribute('aria-description')).toContain('剩余 0% · 2todaySpend.unit.second');
+      if (hasWeekly) expect(button.getAttribute('aria-description')).toContain('每周 · 剩余 70%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      if (hasWeekly) {
+        expect(bar()?.getAttribute('data-weekly-remaining')).toBe('70');
+        expect(bar()?.hasAttribute('data-cycle-remaining')).toBe(false);
+      } else {
+        expect(bar()).toBeNull();
+      }
+      expect(button.getAttribute('aria-description')).toContain('MAX');
+      expect(button.getAttribute('aria-description')).not.toContain('剩余 0%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['openai', 'anthropic', 'xai', 'independent'])(
     'shows %s account identity without quota and updates it with the directory',
     async (id) => {
@@ -786,8 +893,9 @@ describe('provider rail weekly remaining bars', () => {
   });
   it('uses Claude account weekly quota and hides expired xAI quota', () => {
     reads.codex.mockReturnValue({ snapshot: null });
+    let fiveHourUsed = 95;
     reads.claude.mockImplementation((enabled) =>
-      enabled ? { fiveHour: { utilization: 95 }, sevenDay: { utilization: 40 } } : null,
+      enabled ? { fiveHour: { utilization: fiveHourUsed }, sevenDay: { utilization: 40 } } : null,
     );
     let expired = false;
     reads.xai.mockImplementation((enabled) =>
@@ -809,13 +917,20 @@ describe('provider rail weekly remaining bars', () => {
       providerUsage: { deviceId: null },
     };
     const { container, rerender } = render(<UnifiedModelRail {...props} />);
+    // Healthy 5h (5% left) stays on weekly 60% with no dashed cycle layer.
     expect(
       [...container.querySelectorAll('[data-weekly-remaining]')].map((el) =>
         el.getAttribute('data-weekly-remaining'),
       ),
-    ).toEqual(['5', '4']);
+    ).toEqual(['60', '4']);
     expect(
-      container.querySelector('[data-weekly-remaining="5"]')?.getAttribute('data-cycle-remaining'),
+      container.querySelector('[data-weekly-remaining="60"]')?.getAttribute('data-cycle-remaining'),
+    ).toBeNull();
+    // Exhausted 5h (0% left) switches to 0% with upper cycleRemaining=60.
+    fiveHourUsed = 100;
+    rerender(<UnifiedModelRail {...props} />);
+    expect(
+      container.querySelector('[data-weekly-remaining="0"]')?.getAttribute('data-cycle-remaining'),
     ).toBe('60');
     expired = true;
     rerender(<UnifiedModelRail {...props} />);
@@ -1121,11 +1236,11 @@ describe('shared provider rail weekly quota', () => {
     const view = insight();
     const windows = view.quota!.accounts[0].windows;
     windows[0] = { ...windows[0], remainingPercent: 80, resetsAt: now + weeklyMs };
-    windows.push({ kind: 'session', label: null, remainingPercent: 25, resetsAt: now + shortMs, windowMinutes: 300 });
+    windows.push({ kind: 'session', label: null, remainingPercent: 0, resetsAt: now + shortMs, windowMinutes: 300 });
     command.mockResolvedValue(view);
     const rail = render(<Rail />);
     await act(async () => {});
-    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('25');
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
     expect(bar()?.getAttribute('data-cycle-remaining')).toBe('80');
     expect(screen.getByRole('button', { name: 'OpenAI · 来自 Alice 的分享' }).getAttribute('aria-description')).not.toContain('每周');
 

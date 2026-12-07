@@ -20,9 +20,17 @@ export interface BotGroupOutboxStoredEntry {
   editHold?: { operationId: string; revision: number };
   /** Retained until the source tombstone and reference release have completed. */
   editSource?: BotGroupOutboxEditSource;
+  /** A same-ID replacement committed before its obsolete media refs were removed. */
+  mediaCleanupPending?: true;
+  /** Host admitted a send, but has not committed its receipt or refusal. */
+  deliveryPending?: true;
   /** Immutable operation identity, retained even after editSource cleanup. */
   enqueueSource?: BotGroupOutboxEditSource;
   [key: string]: unknown;
+}
+/** Embedded Desktop could adopt a row on read. Only an enqueue records user submission. */
+export function isExplicitBotGroupOutboxSubmission(row: Pick<BotGroupOutboxStoredEntry, 'coordinated' | 'enqueueOperationId'>): boolean {
+  return row.coordinated === true && typeof row.enqueueOperationId === 'string' && row.enqueueOperationId.length > 0;
 }
 export type BotGroupOutboxStorageRequest = {
   owner: BotGroupOutboxOwner;
@@ -61,6 +69,8 @@ export interface BotGroupOutboxCommandResult extends BotGroupOutboxChanged {
   execution?: BotGroupOutboxExecution;
   accepted?: true;
   unchanged?: boolean;
+  /** Host-owned legacy rows remain visible but require an explicit user submit. */
+  legacyNeedsExplicitSubmit?: boolean;
   removed?: Array<{ groupId: string; clientId: string }>;
 }
 

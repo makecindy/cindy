@@ -103,7 +103,12 @@ import type { GroupHistoryAccessScope } from '../im/shared/groupHistoryAccess.js
 import type { GroupContextAssembly } from '../im/shared/groupWindowCore.js';
 import { buildHistoryMediaNote } from '../im/shared/replyContext.js';
 import { hookReplyTarget } from '../im/shared/autoReviewReferences.js';
-import { overloadFailureNotice, quotaFailureNoticePrefix } from '../im/shared/turnRetryNotice.js';
+import {
+  overloadFailureNotice,
+  quotaFailureNoticePrefix,
+  REMOTE_AGENT_LOGGABLE_ERROR_REASONS,
+  remoteAgentFailureLogReason,
+} from '../im/shared/turnRetryNotice.js';
 import { imText } from '../im/shared/imText.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
@@ -510,7 +515,7 @@ export interface HookDispatcherDeps {
    */
   telegramCommandMenus?: () => TelegramCommandMenu[];
   /**
-   * 可选: 解析官方共享 Bot 某条群 lane 当前已确认绑定的主人显示名(用于本端直发群聊消息署名)。
+   * 可选: 解析官方共享 Bot 某条群 lane 当前已确认绑定的用户显示名(用于本端直发群聊消息署名)。
    * 省略或未匹配到已确认绑定时返回 null，安全降级为不拼署名。
    */
   resolveOwnerDisplayName?: (connectionId: string, externalKey: string) => string | null;
@@ -632,6 +637,7 @@ const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
   ['remote_agent_lost', 'remote_agent_lost'],
   ['remote_agent_closed', 'remote_agent_closed'],
   ['app-server-force-retired', 'app-server-force-retired'],
+  ...Array.from(REMOTE_AGENT_LOGGABLE_ERROR_REASONS, (reason): [string, string] => [reason, reason]),
 ]);
 
 const CODEX_RECONNECT_STALLED_MESSAGE_RE =
@@ -656,6 +662,8 @@ function hookFailureReasonForLog(
   if (CODEX_RECONNECT_STALLED_MESSAGE_RE.test(message)) return 'codex_reconnect_stalled';
   if (UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE.test(message)) return 'upstream_response_idle_timeout';
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return 'session_closed_mid_turn';
+  const remoteReason = remoteAgentFailureLogReason(message);
+  if (remoteReason) return remoteReason;
   if (!message.startsWith(HOOK_ROUTE_UNAVAILABLE_PREFIX)) return 'unclassified';
   return message.replace(/\s+/g, ' ').slice(0, 300);
 }
@@ -1889,7 +1897,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (!isCurrentGeneration(entry.accountGeneration)) return;
     if (Date.now() > entry.expiresAt) return;
     // 本模块正跑这个 session 的 hook turn / 已有在观察的续跑: 那一轮才是这条消息线
-    // 的主人, 不能被另一条意图顶掉。
+    // 的用户, 不能被另一条意图顶掉。
     if (running.has(sessionId) || activeContinuations.has(sessionId)) return;
     if (!supportsReopen(entry.connectionId)) return;
     // 刻意**不**动 pendingReopens: 记账要留到渠道消息真被改写才作废(见它的注释)。
@@ -2653,7 +2661,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       externalKey: payload.externalKey,
     };
     if (config.companionBotId) {
-      // 交给伙伴的只接来源与这条连接同一渠道的派发(官方机器人只派主人本人的消息到这台电脑)。
+      // 交给伙伴的只接来源与这条连接同一渠道的派发(官方机器人只派用户本人的消息到这台电脑)。
       const provider = connectionId.split(':').at(-1) ?? '';
       if (!COMPANION_PROVIDERS.has(provider) || payload.source?.im !== provider || !deps.resolveCompanionTarget) {
         return { reject: 'disabled' };
@@ -3590,7 +3598,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         entry.cancelAbort?.abort();
       }
       // ack 的待补发与可回落表随账号走 —— 换账号后它们指向的连接与消息都不再
-      // 属于当前主人, 留着既补不出去也是一份只涨不落的内存。
+      // 属于当前用户, 留着既补不出去也是一份只涨不落的内存。
       ackReactions.reset();
       // 续跑记账与在观察的续跑轮都属于上一个账号, 一并清掉(记账里带
       // accountGeneration 只是第二道防线, 表本身不该跨账号留存)。

@@ -3,7 +3,7 @@ import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
-import { completePrecreatedWorktreeRecovery } from '@/session/completePrecreatedWorktreeRecovery';
+import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
 import { recentTaskKey } from '@/session/recentTasks';
 import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 import { readComposerEntry } from '@/session/composerMorph';
@@ -48,6 +48,7 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import {
   clearQrAddAccountSession,
   startQrAddAccountSession,
@@ -115,10 +116,7 @@ import { useStartupEndpointGate } from '@/config/useStartupEndpointGate';
 import { IS_OTA_SELFHOST } from '@/config/env';
 import { hasLiveNewSessionCreation } from '@/session/newSessionCreation';
 import { isExactRemoteSessionClaimed } from '@/session/newSessionWorktree';
-import {
-  isPrecreatedWorktreeRegistrationInFlight,
-  recoverPendingPrecreatedWorktrees,
-} from '@/session/precreatedWorktreeRecovery';
+import { isPrecreatedWorktreeRegistrationInFlight } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
 // 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
 import '@/session/modelDisplayNameCache';
@@ -279,10 +277,12 @@ function NavigationGate() {
         segments[0] !== 'qr-scan'
       ))
     ) {
+      dismissStackToRoot(router);
       router.replace('/login');
       return;
     }
     if (auth.isAuthenticated && inAuthGroup) {
+      dismissStackToRoot(router);
       if (pendingSharedTaskInvitation) router.replace('/shared-session');
       else if (pendingRelayJoin) router.replace('/relay-join');
       else router.replace('/');
@@ -449,7 +449,7 @@ function PrecreatedWorktreeRecoveryBridge() {
         inFlightRef.current = null;
       }
     }
-    const run = recoverPendingPrecreatedWorktrees(accountId, {
+    const run = recoverUnownedPrecreatedWorktrees(accountId, {
       openLink,
       discardPrecreated: (deviceId, input) => invoke(
         deviceId,
@@ -457,7 +457,6 @@ function PrecreatedWorktreeRecoveryBridge() {
         [input],
       ),
       cancelPrecreated: (deviceId, input) => invoke(deviceId, 'worktree:cancel-precreated', [input]),
-      onDiscarded: completePrecreatedWorktreeRecovery,
       isSessionClaimed: (deviceId, sessionId) => isExactRemoteSessionClaimed(
         sessionId,
         (id) => invoke(deviceId, 'local-db:sessions:get', [id]),

@@ -2330,7 +2330,7 @@ export function buildRenderItems(
       // intermediate-file suppression for paths produced by deferred tools too.
       for (const message of slice) {
         if (message.role !== 'tool_use') continue;
-        const descriptor = describeToolUse(message.toolName ?? '', message.toolInput);
+        const descriptor = describeToolUse(message.toolName ?? '', message.toolInput, message);
         for (const path of sourcePathCandidatesFromDescriptor(descriptor)) {
           generatedByPath.delete(pathKey(resolveToolFilePath(path, workingDir)));
         }

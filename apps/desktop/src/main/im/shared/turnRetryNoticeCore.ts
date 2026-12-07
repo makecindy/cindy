@@ -21,12 +21,15 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
  *
  * 保留过载和限流的专属文案。其他明确的重试事件共用自动重试进度，不外发供应商原文。
  *
- * 文案走 imText(`imBot.text.shared.*`), 跟随主人的 Cindy 界面语言, 发送时现取。
+ * 文案走 imText(`imBot.text.shared.*`), 跟随用户的 Cindy 界面语言, 发送时现取。
  */
 
 import {
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
+  localizeUnavailableModelGroup,
+  localizeSubscriptionAccountError,
+  parseAgentErrorCode,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -42,6 +45,7 @@ import {
 } from '@cindy/maker-core';
 
 import { isQuotaExhaustedErrorMessage } from '../../../shared/providerErrors.js';
+import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits.js';
 import type { createImText } from './imTextCore.js';
 
 /** IM 失败说明只定位当前 bot / 任务 / 路由，并给当前任务的恢复动作。 */
@@ -50,10 +54,98 @@ export interface QuotaFailureNoticeOptions {
   modelLabel?: string;
   taskLabel?: string;
   botLabel?: string;
+  /** 远端电脑的已缓存展示名（不含 share ID 或占位符），用于离线/拒访提示定位目标机器。 */
+  deviceLabel?: string | null;
   surface: 'personal' | 'official';
   /** 只有个人富卡渠道的 /model 改当前任务；官方的 /model 改目录默认。 */
   supportsModelCommand?: boolean;
+  /** 支持 /new 直接在当前聊天开启新任务（使用默认路由，跳过已离线的旧远端绑定）。 */
+  supportsNewCommand?: boolean;
 }
+
+/**
+ * 明确已收录于全 13 语言 `chat.remoteError.<CODE>` 的远端/设备互联/插件引擎错误码白名单。
+ * 绝不为未知未来错误码拼出裸 `chat.remoteError.UNKNOWN` 键名。
+ */
+const LOCALIZABLE_REMOTE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'REMOTE_AGENT_OFFLINE',
+  'REMOTE_AGENT_TIMEOUT',
+  'REMOTE_AGENT_UNRESPONSIVE',
+  'REMOTE_AGENT_ACCESS_DENIED',
+  'REMOTE_AGENT_UNAVAILABLE',
+  'REMOTE_AGENT_LINK_BUSY',
+  'REMOTE_AGENT_PEER_TOO_OLD',
+  'REMOTE_AGENT_EXPIRED',
+  'REMOTE_AGENT_NOT_FOUND',
+  'REMOTE_AGENT_BUSY',
+  'REMOTE_AGENT_DEVICE_LIMIT',
+  'REMOTE_AGENT_TOTAL_LIMIT',
+  'REMOTE_AGENT_UNSUPPORTED',
+  'REMOTE_AGENT_RESUME_UNAVAILABLE',
+  'REMOTE_AGENT_RESUME_REJECTED',
+  'REMOTE_AGENT_INVALID',
+  'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+  'REMOTE_AGENT_FORK_FAILED',
+  'REMOTE_AGENT_SHARE_PAUSED',
+  'REMOTE_AGENT_SHARE_REMOVED',
+  'REMOTE_AGENT_SHARE_UNAVAILABLE',
+  'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
+  'REMOTE_AGENT_GROUP_USAGE_LIMIT',
+  'REMOTE_AGENT_GROUP_UNAVAILABLE',
+  'REMOTE_AGENT_GROUP_FULL',
+  'REMOTE_DAEMON_CLOSED',
+  'REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED',
+  'REMOTE_COMPAT_MODE_UNSUPPORTED',
+  'REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE',
+  'REMOTE_LOCAL_ONLY_PROVIDER',
+  'REMOTE_HOST_PROXY_FORWARD_UNAVAILABLE',
+  'REMOTE_MODEL_SWITCH_ROUTE_CHANGE',
+  'REMOTE_NATIVE_OAUTH_UNAVAILABLE',
+  'REMOTE_PI_CONTEXT_PROFILE_UNAVAILABLE',
+  'REMOTE_PROVIDER_UNSUPPORTED',
+  'REMOTE_PROVIDER_UPDATING',
+  'REMOTE_WORKDIR_UNAVAILABLE',
+  'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE',
+  'DEVICE_LINK_BUSY',
+  'DEVICE_LINK_CONTROL_DISABLED',
+  'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+  'DEVICE_LINK_MEDIA_ACCESS_DENIED',
+  'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
+  'PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED',
+  'MODEL_SELECTION_UNAVAILABLE',
+  'SUBSCRIPTION_ACCOUNTS_FULL',
+]);
+
+/** 适合在 IM 卡片里附带当前来源/任务定位与换模型（或 /new）指引的远端路由故障。 */
+const REMOTE_AGENT_ROUTE_SWITCH_CODES: ReadonlySet<string> = new Set([
+  'REMOTE_AGENT_OFFLINE',
+  'REMOTE_AGENT_ACCESS_DENIED',
+  'REMOTE_AGENT_UNRESPONSIVE',
+  'REMOTE_AGENT_PEER_TOO_OLD',
+  'REMOTE_AGENT_UNAVAILABLE',
+  'REMOTE_AGENT_UNSUPPORTED',
+  'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+  'REMOTE_AGENT_SHARE_PAUSED',
+  'REMOTE_AGENT_SHARE_REMOVED',
+  'REMOTE_AGENT_SHARE_UNAVAILABLE',
+  'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
+  'REMOTE_AGENT_GROUP_UNAVAILABLE',
+  'REMOTE_AGENT_GROUP_FULL',
+  'REMOTE_AGENT_RESUME_UNAVAILABLE',
+  'REMOTE_AGENT_RESUME_REJECTED',
+  'DEVICE_LINK_CONTROL_DISABLED',
+  'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
+  'PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED',
+]);
+
+/** 与 hook-control dispatcher 共用的远端故障结构化日志白名单（小写稳定标签，不含用户内容或主机路径）。 */
+export const REMOTE_AGENT_LOGGABLE_ERROR_REASONS: ReadonlySet<string> = new Set(
+  Array.from(LOCALIZABLE_REMOTE_ERROR_CODES, (code) => code.toLowerCase()),
+);
 
 function terminalErrorRecord(data: unknown): {
   message: string;
@@ -105,8 +197,37 @@ export function isQuotaExhaustionFailure(data: unknown): boolean {
   return isQuotaExhaustedErrorMessage(e.message);
 }
 
+/** 从终态或启动期错误里提取已收录的远端/设备互联/插件引擎结构化错误码（统一走共享解析器，不手写正则）。 */
+export function extractRemoteAgentErrorCode(data: unknown): string | null {
+  if (data === null || data === undefined) return null;
+  const { message } = terminalErrorRecord(data);
+  if (!message) return null;
+  const limitKey = remoteAgentLimitErrorKey(message);
+  if (limitKey) {
+    const code = limitKey.slice('chat.remoteError.'.length);
+    return LOCALIZABLE_REMOTE_ERROR_CODES.has(code) ? code : null;
+  }
+  const parsed = parseAgentErrorCode(message);
+  if (!parsed || !LOCALIZABLE_REMOTE_ERROR_CODES.has(parsed.code)) return null;
+  return parsed.code;
+}
+
+/** 是否为已知的可本地化远端/设备互联/插件引擎错误（包含被 IPC / LAZY_CREATE_FAILED 包装的诊断文本）。 */
+export function isRemoteAgentFailure(data: unknown): boolean {
+  return extractRemoteAgentErrorCode(data) !== null;
+}
+
+/** 对应的结构化日志分类标签（如 `remote_agent_offline`），避免 hook 主日志落为 `unclassified`。 */
+export function remoteAgentFailureLogReason(data: unknown): string | null {
+  const code = extractRemoteAgentErrorCode(data);
+  return code ? code.toLowerCase() : null;
+}
+
 /** Localize the existing turn decisions using this host’s locale. */
-export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) {
+export function createTurnRetryNotices(
+  imText: ReturnType<typeof createImText>,
+  getLocale: () => string | undefined,
+) {
   /**
    * Auto 档「自动审批不可用」-> 渠道说明。
    *
@@ -269,6 +390,22 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     return imText('imBot.text.shared.openAiReconnect');
   }
 
+  /**
+   * 脱敏本地化订阅账号启动/限额错误（如 `[SUBSCRIPTION_ACCOUNT_LIMITED]\nresetAtMs=...`）。
+   * 复用 maker-shared 单一解析逻辑与 `chat.subscriptionAccountError.*` 词库：只输出受控文案
+   * 与格式化后的未来重置时间，不透传原始错误正文、账号标识或凭据。
+   */
+  function subscriptionAccountErrorNotice(data: unknown): string | null {
+    if (data === null || data === undefined) return null;
+    const message = data instanceof Error ? data.message : terminalErrorRecord(data).message;
+    if (!message) return null;
+    return localizeSubscriptionAccountError(
+      message,
+      (key, vars) => imText(key, vars),
+      getLocale(),
+    );
+  }
+
   function quotaRecoveryHint(options: QuotaFailureNoticeOptions): string {
     return options.surface === 'personal' && options.supportsModelCommand
       ? imText('imBot.text.shared.quota.recoveryModelCommand')
@@ -313,6 +450,54 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     ].join('\n');
   }
 
+  function remoteAgentRecoveryHint(options: QuotaFailureNoticeOptions): string {
+    if (options.surface === 'personal' && options.supportsModelCommand) {
+      return imText('imBot.text.shared.remoteAgent.recoveryModelCommand');
+    }
+    if (options.surface === 'official' && options.supportsNewCommand) {
+      return imText('imBot.text.shared.remoteAgent.recoveryOpenTaskOrNew');
+    }
+    return imText('imBot.text.shared.remoteAgent.recoveryOpenTask');
+  }
+
+  function remoteAgentFailureNotice(
+    data: unknown,
+    options?: QuotaFailureNoticeOptions,
+  ): string | null {
+    const code = extractRemoteAgentErrorCode(data);
+    if (!code) return null;
+    const { message } = terminalErrorRecord(data);
+    const display = (value: string | null | undefined): string =>
+      redactSensitiveText(value?.replace(/\s+/g, ' ').trim() ?? '').slice(0, 100);
+    const device = display(options?.deviceLabel);
+    const unavailableGroup =
+      code === 'MODEL_SELECTION_UNAVAILABLE'
+        ? localizeUnavailableModelGroup(message, (key, vars) => imText(key, vars))
+        : null;
+    const headline = unavailableGroup
+      ?? (code === 'REMOTE_AGENT_OFFLINE' && device
+        ? imText('imBot.text.shared.remoteAgent.offlineNamed', { device })
+        : code === 'REMOTE_AGENT_ACCESS_DENIED' && device
+          ? imText('imBot.text.shared.remoteAgent.accessDeniedNamed', { device })
+          : code === 'REMOTE_AGENT_UNRESPONSIVE' && device
+            ? imText('imBot.text.shared.remoteAgent.unresponsiveNamed', { device })
+            : imText(`chat.remoteError.${code}`));
+    if (!options || !REMOTE_AGENT_ROUTE_SWITCH_CODES.has(code)) {
+      return headline;
+    }
+    const bot = display(options.botLabel) || imText(options.surface === 'official'
+      ? 'imBot.text.shared.quota.officialBot'
+      : 'imBot.text.shared.quota.personalBot');
+    return [
+      headline,
+      options.modelLabel
+        ? imText('imBot.text.shared.quota.sourceWithModel', { bot, model: display(options.modelLabel) })
+        : imText('imBot.text.shared.quota.source', { bot }),
+      ...(options.taskLabel ? [imText('imBot.text.shared.quota.task', { task: display(options.taskLabel) })] : []),
+      remoteAgentRecoveryHint(options),
+    ].join('\n');
+  }
+
   /**
    * 终态 error 事件的 data -> 渠道要展示的失败文案: 已知 reason 与过载类使用可操作说明,
    * 其它错误沿用上游原文。额度指引须由 IM 调用方显式传入入口选项，避免定时任务的
@@ -352,7 +537,9 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     return (
       toolLoopFailureNotice(data) ??
       overloadFailureNotice(message, errorStatus, codexErrorInfo) ??
+      (options ? subscriptionAccountErrorNotice(data) : null) ??
       (options ? quotaFailureNotice(data, options) : null) ??
+      remoteAgentFailureNotice(data, options) ??
       (data && typeof data === 'object' && 'reason' in data
         && (data.reason === 'UPSTREAM_OVERLOADED' || data.reason === 'acp-overloaded')
         ? imText('imBot.text.shared.retry.overloadFailed')
@@ -368,7 +555,9 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     overloadFailureNotice,
     quotaFailureNoticePrefix,
     openAiSubscriptionReconnectNotice,
+    subscriptionAccountErrorNotice,
     quotaFailureNotice,
+    remoteAgentFailureNotice,
     terminalErrorText,
   };
 }

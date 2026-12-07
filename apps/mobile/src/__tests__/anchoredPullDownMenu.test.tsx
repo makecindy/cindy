@@ -327,4 +327,33 @@ describe("Android anchored pull-down menu", () => {
     expect(q("[data-modal]")).toBeNull();
     expect(onAction).not.toHaveBeenCalled();
   });
+
+  it("keeps an expanded keepPresented menu open while disabled toggles on and ignores clicks until re-enabled", () => {
+    const onAction = vi.fn();
+    const draw = (disabled: boolean) =>
+      act(() => {
+        root.render(
+          createElement(AnchoredPullDownMenu, {
+            actions,
+            disabled,
+            onAction,
+            testID: "trigger",
+            children: createElement("span", { accessibilityLabel: "Quick" }, "Quick"),
+          }),
+        );
+      });
+    draw(false);
+    click('[data-testid="trigger"]');
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(true);
+    // Popup stays mounted and open while parent is busy/disabled.
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(false);
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(2);
+  });
 });

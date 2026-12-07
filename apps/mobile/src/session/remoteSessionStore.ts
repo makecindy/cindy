@@ -1,3 +1,4 @@
+import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
 import { isMobileOverloadError } from './chatErrorExplain';
@@ -57,6 +58,7 @@ import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inpu
 import { sortPendingInteractions } from '@/session/interactionModel';
 import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts } from '@/session/interactionDraftStore';
 import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
+import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
   createLatestWriteGuard,
   createPendingWriteTracker,
@@ -1862,8 +1864,8 @@ const SESSION_METADATA_FIELDS = new Set([
   'snoozedAt',
   'inboxHandledAt',
   'imAttached',
+  'taskMove',
   'imChannel',
-  'lastUserTurnFromAutomation',
   'tags',
   'hasDraft',
   'hasPausedQueue',
@@ -2467,11 +2469,29 @@ function preferCompleteMessage(existing: RemoteMessage | undefined, incoming: Re
   if (!existing) return incoming;
   const incomingTruncated = incoming.agentMeta?.remoteContentTruncated === true;
   const existingTruncated = existing.agentMeta?.remoteContentTruncated === true;
-  if (!incomingTruncated || existingTruncated) return incoming;
+  if (!incomingTruncated) return incoming;
+  const winner = existingTruncated ? incoming : existing;
+  const other = existingTruncated ? existing : incoming;
+  let content = winner.content;
+  if (winner.role === 'tool_use' && other.role === 'tool_use' && isRecord(content) && isRecord(other.content)) {
+    const primary = { acp: readAcpToolPresentation(content), mcpToolName: readString(content, 'mcpToolName') ?? undefined };
+    const secondary = { acp: readAcpToolPresentation(other.content), mcpToolName: readString(other.content, 'mcpToolName') ?? undefined };
+    const merged = mergeTruncatedToolPresentation(primary, secondary);
+    if (merged.mcpToolName && !primary.mcpToolName) content = { ...content, mcpToolName: merged.mcpToolName };
+    else if (merged.acp && merged.acp !== primary.acp) {
+      content = {
+        ...content,
+        ...(merged.acp.kind ? { acpKind: merged.acp.kind } : {}),
+        ...(merged.acp.path !== primary.acp?.path ? { acpLocations: other.content.acpLocations } : {}),
+      };
+    }
+  }
+  if (existingTruncated) return content === incoming.content ? incoming : { ...incoming, content };
   // Keep the complete payload, but do not throw away newer authoritative metadata
   // (for example an Agent/Task terminal state patched after the original push).
   return {
     ...existing,
+    content,
     createdAt: incoming.createdAt,
     agentMeta: {
       ...(existing.agentMeta ?? {}),
@@ -5466,6 +5486,7 @@ export const remoteSessionStore = {
     if (channel === 'maker:new-maker-draft:changed') {
       const enabled = readPushedNewMakerWorktreeEnabled(payload);
       if (enabled !== null) this.setNewMakerWorktreePreference(deviceId, enabled);
+      applyNewSessionHostModelGroupPush(deviceId, payload);
       return;
     }
     if (channel === 'maker:new-maker-worktree-branch:changed') {
@@ -6652,6 +6673,22 @@ export const remoteSessionStore = {
 
   isSessionRunning(sessionId: string, deviceId?: string): boolean {
     return sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources) && sessionRunning.get(sessionId) === true;
+  },
+
+  /** A history page can carry old streaming metadata. Only a live text event
+   * owns the current stream pointer, and turn completion releases it. */
+  isCurrentReplyStreaming(sessionId: string, since?: number): boolean {
+    const clientId = streamingAssistantClientIds.get(sessionId);
+    if (!clientId) return false;
+    const rows = messages.get(sessionId) ?? emptyMessages;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.role === 'user' || (since !== undefined && Date.parse(row.createdAt) < since)) break;
+      if (row.clientId === clientId || row.id === clientId) {
+        return row.agentMeta?.isStreaming === true && isPendingLiveAssistantMessage(sessionId, row);
+      }
+    }
+    return false;
   },
 
   getSessionRunStatus(sessionId: string): RemoteSessionRunStatus {

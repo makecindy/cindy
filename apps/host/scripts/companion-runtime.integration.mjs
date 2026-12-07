@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -21,6 +22,7 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
+import { botProjectMemoryReview } from '../../desktop/src/main/maker-ipc/botProjectMode.ts';
 import { botProfileDir } from '../../desktop/src/main/maker-ipc/botProfileFolder.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
@@ -150,6 +152,10 @@ export async function exerciseHostCompanion(t, ready) {
   const unavailable = { config: { ...automation, id: 'remote-route', name: 'Unsupported route',
     agentDeviceId: 'other-device', model: 'fixture-model' }, paused: false };
   preferences.set(unavailableKey, { key: unavailableKey, value: unavailable, revision: 1 });
+  const retired = botProjectMemoryReview({ botId: actor.externalId, displayName: actor.name,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, title: '{{name}} · Review memory' });
+  const retiredKey = `companion.automation.v1:${retired.id}`;
+  preferences.set(retiredKey, { key: retiredKey, value: { config: retired, paused: false }, revision: 1 });
   preferences.set('companion.project-rules.v1', {
     key: 'companion.project-rules.v1', value: { content: 'Project fixture rules\n' }, revision: 1,
   });
@@ -435,6 +441,7 @@ export async function exerciseHostCompanion(t, ready) {
     unsentInput: { clientId: entry.item.clientId, generation: entry.generation, action },
   }];
   let afterRuntimeClosed;
+  const retiredTaskStates = [];
   const createAssembly = () => createHostCompanionAssembly({
     facts: () => ({ owner: activeOwnerScopeKey(), device: 'node-fixture', endpoint, realm: 'cn',
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: true, authenticated: current,
@@ -455,7 +462,7 @@ export async function exerciseHostCompanion(t, ready) {
       validateTaskModel: async () => true, memory: () => null, remoteControlEnabled: () => true,
       insertHistory: persistMessage, onSessionCreated() {},
       deleteProjectSchedules: scheduler.deleteCompanionProjectSchedules,
-      onRetiredTasksChanged() {},
+      onRetiredTasksChanged(states) { retiredTaskStates.push(...states); },
       onProjectAliasesChanged: () => hub.publish({ type: 'project_aliases_changed' }),
       projectIo: createCompanionProjectIo({
         async prepareProject(id, check) {
@@ -597,6 +604,13 @@ export async function exerciseHostCompanion(t, ready) {
   // P3-3 / integration: a real take-over rejects a remote model route but keeps the
   // source definition. Read the resulting reason and Host limitation through the
   // same authenticated resource detail call as Desktop buddy settings.
+  const ledgerFile = createHash('sha256').update(`${endpoint}\nfixture-owner`).digest('hex') + '.json';
+  const ledger = createCompanionCloudState({ filePath: ownerScopedUserDataPath('companion-cloud', ledgerFile) });
+  assert.deepEqual(ledger.bot(actor.externalId)?.automationRestoreIssues, {
+    [unavailableKey]: 'agent-location', [retiredKey]: 'retired-review',
+  });
+  assert.deepEqual(runtime.projectAutomationRestoreIssues(actor.externalId), { [unavailableKey]: 'agent-location' },
+    'the Host settings snapshot excludes the internal retirement result before counting and labeling issues');
   const settings = await invoke(REMOTE_RESOURCE_GET_CHANNEL, [{
     ref: { collectionId: 'teammates', kind: 'bot', id: actor.externalId },
     client: { protocolVersion: 1, primitives: ['markdown'], locale: 'zh-CN' },
@@ -1030,10 +1044,19 @@ export async function exerciseHostCompanion(t, ready) {
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const assertClean = async (id, fixture) => {
+  // #16278 / #10688: a companion that was never used leaves a blank task behind,
+  // which is soft-deleted as source='bot' rather than archived as desktop history.
+  const blankTask = { status: 'deleted', source: 'bot' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
-    assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'archived', source: 'desktop' });
+    assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
+    await until(() => retiredTaskStates.some(state => state.id === fixture.taskId), 'retired task was not announced');
+    assert.deepEqual(
+      retiredTaskStates.find(state => state.id === fixture.taskId),
+      { id: fixture.taskId, ...expectedTask },
+      'retired-task announcement must carry each task\'s committed state and source',
+    );
     const { items } = await loadAgentInputQueueSnapshotState(fixture.taskId);
     assert.equal(items.filter(item => !item.unsentGeneration).length, 0, 'archiving leaves no runnable input');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM schedules WHERE id=?').get(fixture.scheduleId).count, 0);
@@ -1198,7 +1221,7 @@ export async function exerciseHostCompanion(t, ready) {
       slowDeletionPlan = undefined;
       await run;
     }
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {
@@ -1220,7 +1243,7 @@ export async function exerciseHostCompanion(t, ready) {
     entry.invalidate();
     assembly.refresh();
     runtime = assembly.runtime();
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   // #14116, cloud-companions §3, integration: the real merge disables its

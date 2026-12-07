@@ -66,6 +66,7 @@ import { hostStartFailureMessageKeys } from '../../../shared/hostStartFailure';
 import {
   ACCOUNT_LIST,
   DRAG_BAR_HEIGHT,
+  ERROR_TEXT,
   LOADING_RING,
   LOGIN_COLORS,
   LOGIN_DELETION_BUBBLE,
@@ -176,6 +177,11 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     !credentialStoreFailed &&
     (errorCode === 'RATE_LIMITED' ||
       (loginState?.step === 'error' && loginState.code === 'RATE_LIMITED'));
+  const subagentBoundaryBlocked =
+    !credentialStoreFailed &&
+    !rateLimited &&
+    (errorCode === 'SUBAGENT_BOUNDARY_BLOCKED' ||
+      (loginState?.step === 'error' && loginState.code === 'SUBAGENT_BOUNDARY_BLOCKED'));
   const handoff = useLoginHandoff();
   const isAddAccount = intent !== 'sign-in';
   const canLeaveProviderLoad =
@@ -822,6 +828,16 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
               </LoginErrorText>
             )}
           </form>
+          {loginState.canRetrySavedLogin && !isAddAccount && !identifierFormatError && !errorMessage && (
+            <LoginTextLink
+              top={ERROR_TEXT.y}
+              disabled={isLoading || localModePending}
+              onClick={reset}
+              testId="login-retry-saved-login"
+            >
+              {t('login.retry')}
+            </LoginTextLink>
+          )}
           {/* 「跳过登录」= 面板内文字按钮(新稿 705:1068 容器 680×60 @y430,取代旧游客
               圆钮;LoginSkipEntry ≠ LoginTextLink,见该组件注释):接既有 local mode
               链路,过协议门(2026-07-29 拍板)。槽位在 error_text(380..430)之下、
@@ -1400,7 +1416,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
         ),
       };
     }
-    if (loginState?.step === 'error' || credentialStoreFailed || rateLimited) {
+    if (loginState?.step === 'error' || credentialStoreFailed || rateLimited || subagentBoundaryBlocked) {
       const httpStatus = loginState?.step === 'error' && loginState.code === 'INVALID_RESPONSE'
         ? loginState.httpStatus : undefined;
       const networkResponseFailed = Number.isInteger(httpStatus) && httpStatus! >= 400 && httpStatus! <= 599;
@@ -1411,7 +1427,9 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       const ownershipMismatch =
         !credentialStoreFailed &&
         !rateLimited &&
+        !subagentBoundaryBlocked &&
         (loginState?.step === 'error' ? loginState.code : errorCode) === 'LOGIN_OWNERSHIP_MISMATCH';
+      const showHelpDialogAction = credentialStoreFailed || rateLimited || subagentBoundaryBlocked;
       const returnFromError = () => {
         if (localModePendingRef.current) return;
         if (isAddAccount && onClose) {
@@ -1439,14 +1457,18 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
               title={t(
                 credentialStoreFailed
                   ? 'credentialStore.dialog.title'
-                  : ownershipMismatch
-                    ? 'login.ownershipMismatch.title'
-                    : 'login.unavailable',
+                  : subagentBoundaryBlocked
+                    ? 'login.subagentBoundary.title'
+                    : ownershipMismatch
+                      ? 'login.ownershipMismatch.title'
+                      : 'login.unavailable',
               )}
               subtitle={
                 ownershipMismatch
                   ? t('login.errors.LOGIN_OWNERSHIP_MISMATCH')
-                  : rateLimited
+                  : subagentBoundaryBlocked
+                    ? t('login.subagentBoundary.subtitle')
+                    : rateLimited
                   ? typeof retryAt === 'number' &&
                     Number.isFinite(retryAt) &&
                     Math.abs(retryAt) <= 8.64e15
@@ -1459,27 +1481,33 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
                     : t(credentialStoreFailed ? 'login.savedLoginPreserved' : 'login.errors.fallback')
               }
             />
-            {(credentialStoreFailed || rateLimited) && (
+            {showHelpDialogAction && (
               <LoginTextLink
                 disabled={isLoading}
                 onClick={resumeForm ? returnFromError : reset}
                 testId="login-credential-recheck"
               >
-                {t(resumeForm ? 'login.back' : 'credentialStore.recheck')}
+                {t(
+                  resumeForm
+                    ? 'login.back'
+                    : subagentBoundaryBlocked
+                      ? 'login.retry'
+                      : 'credentialStore.recheck',
+                )}
               </LoginTextLink>
             )}
             <LoginPrimaryButton
               disabled={isLoading}
               loading={isLoading}
               onClick={
-                credentialStoreFailed || rateLimited ? () => setCredentialHelpOpen(true) : reset
+                showHelpDialogAction ? () => setCredentialHelpOpen(true) : reset
               }
               testId="login-error-retry"
             >
               {isLoading
                 ? t('login.working')
                 : t(
-                    credentialStoreFailed || rateLimited
+                    showHelpDialogAction
                       ? 'credentialStore.banner.viewHelp'
                       : ownershipMismatch
                         ? 'login.ownershipMismatch.switchAccount'
@@ -1492,9 +1520,11 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
                   `login.errors.${
                     credentialStoreFailed
                       ? 'CREDENTIAL_STORE_UNAVAILABLE'
-                      : loginState?.step === 'error'
-                        ? loginState.code
-                        : errorCode
+                      : subagentBoundaryBlocked
+                        ? 'SUBAGENT_BOUNDARY_BLOCKED'
+                        : loginState?.step === 'error'
+                          ? loginState.code
+                          : errorCode
                   }`,
                   {
                     defaultValue: t('login.errors.fallback'),
@@ -1635,9 +1665,15 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
         {node}
       </LoginStage>
       <CredentialStoreHelpDialog
-        open={credentialHelpOpen && (credentialStoreFailed || rateLimited)}
+        open={credentialHelpOpen && (credentialStoreFailed || rateLimited || subagentBoundaryBlocked)}
         onOpenChange={setCredentialHelpOpen}
-        reason={rateLimited ? 'rate-limit' : 'credentials'}
+        reason={
+          rateLimited
+            ? 'rate-limit'
+            : subagentBoundaryBlocked
+              ? 'subagent-boundary'
+              : 'credentials'
+        }
       />
       {/* 注销状态提示气泡(figma 678:1075「注销状态」组件集):浮层——不占文档流、
           不推挤下方内容,z-30 盖过 stage 全部内容(低于拖拽条 z-40 与协议弹窗 z-50);

@@ -6,6 +6,9 @@ import { modelNeedsReselection } from './modelReselection';
  * replace its content. Android retains the existing layered SheetSurface flow.
  * Selected-model options apply live; other models retain their remembered options.
  */
+import {
+  NATIVE_SHEET_DISMISS_FALLBACK_MS,
+} from './nativeModalPresentation';
 import { UnifiedModelPickerSheet, type UnifiedMobilePickerOptions } from './UnifiedModelPickerSheet';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -122,11 +125,35 @@ export interface ModelPickerSheetProps {
   testID?: string;
 }
 
+const CLOSED_UNMOUNT_FALLBACK_MS = NATIVE_SHEET_DISMISS_FALLBACK_MS + 100;
+
 export function ModelPickerSheet(props: ModelPickerSheetProps) {
   if (props.unified && !props.providersUnsupported) return <UnifiedModelPickerSheet {...props} unified={props.unified} />;
   return <LegacyModelPickerSheet {...props} />;
 }
-function LegacyModelPickerSheet({
+
+function LegacyModelPickerSheet(props: ModelPickerSheetProps) {
+  const [mounted, setMounted] = useState(props.visible);
+  if (props.visible && !mounted) setMounted(true);
+  const visibleRef = useRef(props.visible);
+  visibleRef.current = props.visible;
+  const onClosedRef = useRef(props.onClosed);
+  onClosedRef.current = props.onClosed;
+  useEffect(() => {
+    if (props.visible || !mounted) return;
+    const timer = setTimeout(() => {
+      if (!visibleRef.current) setMounted(false);
+    }, CLOSED_UNMOUNT_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [props.visible, mounted]);
+  const handleClosed = useCallback(() => {
+    if (!visibleRef.current) setMounted(false);
+    onClosedRef.current?.();
+  }, []);
+  if (!props.visible && !mounted) return null;
+  return <LegacyModelPickerSheetBody {...props} onClosed={handleClosed} />;
+}
+function LegacyModelPickerSheetBody({
   visible,
   title,
   onClose,
@@ -535,24 +562,30 @@ function LegacyModelPickerSheet({
       onRequestClose={handleRequestClose}
       visible={visible}
     >
-      <SheetSurface
-        bottomInset={insets.bottom}
-        heights={heights}
-        onClose={onClose}
-        onSnapChange={handlePrimarySnapChange}
-        pinnedTop={primaryPinnedTop}
-        scrollRef={scrollRef}
-        snap={primarySnap}
-        testID={testID}
-        title={title ?? t('models.picker.title')}
+      <View
+        accessibilityElementsHidden={view.kind !== 'models'}
+        importantForAccessibility={view.kind !== 'models' ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={view.kind !== 'models' ? 'none' : 'auto'}
       >
-        {permissionRow}
-        {noResults ? (
-          <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
-        ) : (
-          modelList
-        )}
-      </SheetSurface>
+        <SheetSurface
+          bottomInset={insets.bottom}
+          heights={heights}
+          onClose={onClose}
+          onSnapChange={handlePrimarySnapChange}
+          pinnedTop={primaryPinnedTop}
+          scrollRef={scrollRef}
+          snap={primarySnap}
+          testID={testID}
+          title={title ?? t('models.picker.title')}
+        >
+          {permissionRow}
+          {noResults ? (
+            <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
+          ) : (
+            modelList
+          )}
+        </SheetSurface>
+      </View>
       {view.kind !== 'models' ? (
         <Animated.View
           style={[styles.secondaryLayer, { transform: [{ translateY: secondaryTranslate }] }]}

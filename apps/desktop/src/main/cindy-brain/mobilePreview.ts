@@ -87,7 +87,7 @@ export class MobilePluginPreview {
   }
 }
 
-const directAgent = new Agent();
+const directAgent = new Agent({ allowH2: false });
 const directFetch: typeof fetch = (url, init) =>
   undiciFetch(String(url), { ...init, dispatcher: directAgent } as Parameters<
     typeof undiciFetch

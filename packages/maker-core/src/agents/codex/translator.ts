@@ -25,6 +25,7 @@ import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared
 
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
@@ -34,6 +35,7 @@ import {
   stableStandaloneModelStopTokenBoundary,
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
+import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -161,6 +163,8 @@ export interface CodexRuntimeState {
   pendingWebSearchInput: Map<string, WebSearchInput>;
   /** 已 emit 的 Web Search 输入，用于判断 completed 是否带来权威参数更新。 */
   emittedWebSearchInput: Map<string, WebSearchInput>;
+  /** 已 emit 的 sleep 等待时长，用于判断 updated / completed 是否补齐或更新时长。 */
+  emittedSleepDurationMs: Map<string, number | undefined>;
   /** Bounded fallback map of child threadId -> human subagent name for collab:* target resolution. */
   subagentNamesByThreadId: Map<string, string>;
   /** Bounded fallback set of currently active child threadIds for empty-receiver collab:wait calls. */
@@ -211,6 +215,7 @@ export function newCodexRuntimeState(): CodexRuntimeState {
     emittedToolUse: new Set(),
     pendingWebSearchInput: new Map(),
     emittedWebSearchInput: new Map(),
+    emittedSleepDurationMs: new Map(),
     subagentNamesByThreadId: new Map(),
     activeSubagentThreadIds: new Set(),
     lastAuthErrorKey: null,
@@ -471,6 +476,7 @@ const CODEX_GENERATION_PAUSE_ITEM_TYPES: ReadonlySet<string> = new Set([
   'imageGeneration',
   'imageView',
   'contextCompaction',
+  'sleep',
 ]);
 // App-server v2 reports fileChange only after the patch is complete. With no
 // matching start event it is an output notification, not a pairable timing
@@ -594,14 +600,26 @@ type ItemPhase = 'started' | 'updated' | 'completed';
 // Host-executed tool results prove the preceding response was accepted. Built-in
 // search/image items can complete inside the still-open SSE response and do not.
 const SAMPLING_ACCEPTED_TOOL_TYPES = new Set([
-  'commandExecution', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'fileChange',
+  'commandExecution', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'fileChange', 'sleep',
 ]);
+
+function isStreamEndedBeforeResponseCompleted(message: string): boolean {
+  for (const line of message.split(/[\r\n\u2028\u2029]/)) {
+    const start = /stream ended before/i.exec(line);
+    if (start && /response\.completed/i.test(line.slice(start.index + start[0].length))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function isSamplingStreamFailure(error: CodexErrorInput | null | undefined): boolean {
   const tag = codexErrorInfoTag(error?.codexErrorInfo);
+  const message = error?.message ?? '';
   return tag === 'responseStreamDisconnected' ||
     tag === 'responseTooManyFailedAttempts' ||
-    /stream disconnected|retrying sampling request|stream ended before.*response\.completed/i.test(error?.message ?? '');
+    /stream disconnected|retrying sampling request/i.test(message) ||
+    isStreamEndedBeforeResponseCompleted(message);
 }
 
 function samplingSegment(rt: CodexRuntimeState, threadId: string, turnId: string) {
@@ -742,6 +760,9 @@ export function translateItemNotification(
     case 'subAgentActivity':
       handleSubAgentActivity(phase, item as unknown as SubAgentActivityItem, queue, ctx);
       return;
+    case 'sleep':
+      handleSleep(phase, item as unknown as SleepItem, queue, ctx);
+      return;
     // 以下 v2 item 类型故意不消费 (无 UI 对应概念, 不是 bug):
     //   userMessage:  SDK echo 用户输入, claude-code translator 也只挑 tool_result 包装的
     //   hookPrompt:   codex 用户配置 hook 注入的 prompt, UI 不展示
@@ -750,9 +771,6 @@ export function translateItemNotification(
     case 'hookPrompt':
     case 'enteredReviewMode':
     case 'exitedReviewMode':
-    //   sleep:        codex 的 clock.sleep 长等待通知（轮询工具自带），无 UI 概念；
-    //                 落 default 会每条约一条 unhandled warning，长任务刷满日志
-    case 'sleep':
       return;
     default:
       ctx.log.warn('unhandled item type', { phase, itemType });
@@ -799,6 +817,7 @@ export function translateOmittedItem(
     ctx.rt.reasoningSpeedParts,
     ctx.rt.pendingWebSearchInput,
     ctx.rt.emittedWebSearchInput,
+    ctx.rt.emittedSleepDurationMs,
   ]) {
     byItem.delete(id);
   }
@@ -1053,6 +1072,13 @@ export function classifyCodexError(
     errorInfoTag === 'misalignmentPolicyViolation' ||
     isProviderSafetyRefusalError(message) ||
     isProviderSafetyRefusalError(additionalDetails);
+  const refusalCategory = isSafetyRefusal
+    ? (errorInfoTag === 'cyberPolicy'
+        ? 'cyber'
+        : errorInfoTag === 'misalignmentPolicyViolation'
+          ? 'misalignment_policy_violation'
+          : (extractProviderSafetyRefusalCategory(message) ?? extractProviderSafetyRefusalCategory(additionalDetails)))
+    : undefined;
   const overload = isSafetyRefusal
     ? null
     : parseOverloadError(message, signals.errorStatus, errorInfoTag);
@@ -1104,6 +1130,7 @@ export function classifyCodexError(
       ...(usageLimit ? { usageLimit: true } : {}),
       ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
       ...(reason ? { reason } : {}),
+      ...(refusalCategory ? { refusalCategory } : {}),
     },
   };
 }
@@ -1490,6 +1517,14 @@ interface ImageViewItem {
   path: string;
 }
 
+// v2.rs ThreadItem::Sleep { id, durationMs } — Codex clock.sleep 等待步骤。
+interface SleepItem {
+  type: 'sleep';
+  id: string;
+  durationMs?: number | null;
+  duration_ms?: number | null;
+}
+
 // result may contain bare Base64 even when savedPath is also present (Codex 0.159.2).
 interface ImageGenerationItem {
   type: 'imageGeneration';
@@ -1518,7 +1553,6 @@ interface ContextCompactionItem {
 // 属性区 = 「非引号非花括号字符 或 双引号串」的序列:双引号串内允许出现 { } ,
 // 且支持反斜杠转义(\" 表示文件名里的引号)——路径含花括号 / 引号都不会让标记
 // 匹配失败而把内部语法漏给用户。
-const CODEX_FILE_CITATION_RE = /:codex-file-citation\{((?:[^"{}]|"(?:[^"\\]|\\.)*")*)\}/g;
 const CODEX_FILE_CITATION_OPEN = ':codex-file-citation{';
 
 /**
@@ -1539,10 +1573,62 @@ function inlineCodePath(path: string): string {
 
 export function normalizeCodexFileCitations(text: string): string {
   if (!text.includes(CODEX_FILE_CITATION_OPEN)) return text;
-  return text.replace(CODEX_FILE_CITATION_RE, (_all, attrs: string) => {
-    const path = extractCitationPath(attrs);
-    return path ? inlineCodePath(path) : '';
-  });
+  // Memoize (index, inQuote) states known not to reach a closing `}` so nested
+  // malformed `:codex-file-citation{"` sequences cannot trigger quadratic rescans.
+  const dead = new Uint8Array(text.length);
+  const scanClose = (start: number): number => {
+    let inQuote = false;
+    for (let i = start; i < text.length; i += 1) {
+      const mask = inQuote ? 2 : 1;
+      if (dead[i]! & mask) return -1;
+      const ch = text[i]!;
+      if (inQuote && ch === '\\') {
+        if (i + 1 >= text.length || text[i + 1] === '\n' || text[i + 1] === '\r') return -1;
+        i += 1;
+      } else if (ch === '"') {
+        inQuote = !inQuote;
+      } else if (!inQuote && ch === '}') {
+        return i;
+      } else if (!inQuote && ch === '{') {
+        return -1;
+      }
+    }
+    return -1;
+  };
+  const markDead = (start: number): void => {
+    let inQuote = false;
+    for (let i = start; i < text.length; i += 1) {
+      const mask = inQuote ? 2 : 1;
+      if (dead[i]! & mask) return;
+      dead[i] = dead[i]! | mask;
+      const ch = text[i]!;
+      if (inQuote && ch === '\\') {
+        if (i + 1 >= text.length || text[i + 1] === '\n' || text[i + 1] === '\r') return;
+        i += 1;
+      } else if (ch === '"') {
+        inQuote = !inQuote;
+      } else if (!inQuote && (ch === '}' || ch === '{')) {
+        return;
+      }
+    }
+  };
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = text.indexOf(CODEX_FILE_CITATION_OPEN, from);
+    if (open === -1) return out + text.slice(from);
+    const attrsStart = open + CODEX_FILE_CITATION_OPEN.length;
+    const close = scanClose(attrsStart);
+    if (close === -1) {
+      markDead(attrsStart);
+      out += text.slice(from, attrsStart);
+      from = attrsStart;
+    } else {
+      const path = extractCitationPath(text.slice(attrsStart, close));
+      out += text.slice(from, open) + (path ? inlineCodePath(path) : '');
+      from = close + 1;
+    }
+  }
 }
 
 /**
@@ -3006,6 +3092,72 @@ function handleImageView(
       processMedia: [{ kind: 'image', path: item.path } satisfies NativeToolMedia] } });
   queue.push({ type: 'tool_result', source: 'codex',
     data: { toolUseIds: [item.id], summary: 'done' } });
+}
+
+function sleepItemDurationMs(item: SleepItem): number | undefined {
+  const raw = item.durationMs ?? item.duration_ms;
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+    ? raw
+    : undefined;
+}
+
+/**
+ * Codex clock.sleep 等待步骤:started/updated 发出 tool_use 供 UI/任务胶囊展示当前正在等待，
+ * 后续阶段若首次带出或更新 durationMs 则沿用同一 toolUseId 原位刷新，completed 补齐 tool_result 收口。
+ */
+function handleSleep(
+  phase: ItemPhase,
+  item: SleepItem,
+  queue: AsyncQueue<AgentEvent>,
+  ctx: CodexTranslateContext,
+): void {
+  const durationMs = sleepItemDurationMs(item);
+  const input = durationMs !== undefined ? { durationMs } : {};
+  if (phase === 'started' || phase === 'updated') {
+    if (!ctx.rt.emittedToolUse.has(item.id)) {
+      ctx.rt.emittedToolUse.add(item.id);
+      ctx.rt.emittedSleepDurationMs.set(item.id, durationMs);
+      queue.push({
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: item.id, toolName: 'sleep', input },
+      });
+      return;
+    }
+    if (durationMs !== undefined && ctx.rt.emittedSleepDurationMs.get(item.id) !== durationMs) {
+      ctx.rt.emittedSleepDurationMs.set(item.id, durationMs);
+      queue.push({
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: item.id, toolName: 'sleep', input },
+      });
+    }
+    return;
+  }
+
+  const toolUseEmitted = ctx.rt.emittedToolUse.delete(item.id);
+  const prevDurationMs = ctx.rt.emittedSleepDurationMs.get(item.id);
+  ctx.rt.emittedSleepDurationMs.delete(item.id);
+  const effectiveDurationMs = durationMs ?? prevDurationMs;
+  const effectiveInput = effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {};
+  if (!toolUseEmitted || (effectiveDurationMs !== undefined && effectiveDurationMs !== prevDurationMs)) {
+    queue.push({
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolUseId: item.id, toolName: 'sleep', input: effectiveInput },
+    });
+  }
+  const summary = effectiveDurationMs !== undefined ? formatWaitDuration(effectiveDurationMs) : 'done';
+  queue.push({
+    type: 'tool_result_full',
+    source: 'codex',
+    data: { toolUseId: item.id, fullText: '', isError: false },
+  });
+  queue.push({
+    type: 'tool_result',
+    source: 'codex',
+    data: { toolUseIds: [item.id], summary },
+  });
 }
 
 // ── imageGeneration → image event (kind='generation') ────────────────────────

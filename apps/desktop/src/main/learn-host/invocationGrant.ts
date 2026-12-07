@@ -1,6 +1,8 @@
 import type { StartSkillLearningParams } from '@cindy/mcps';
 import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 
+import { isIpcError } from '../../shared/ipc-errors.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
 import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import {
   isDbClientNotReadyError,
@@ -96,6 +98,7 @@ function matchesInvocation(
 export function createLearnInvocationGrantConsumer(
   readLatestUserInvocation: ReadLatestUserInvocation,
   consumeUserInvocation: ConsumeUserInvocation,
+  shouldPropagateError?: (error: unknown) => boolean,
 ): (
   request: StartSkillLearningParams,
   sessionInstanceId: string | undefined,
@@ -105,6 +108,7 @@ export function createLearnInvocationGrantConsumer(
     try {
       latest = await readLatestUserInvocation(request.callerSessionId);
     } catch (error) {
+      if (shouldPropagateError?.(error)) throw error;
       return {
         ok: false,
         errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' : 'INTERNAL',
@@ -157,6 +161,7 @@ export function createLearnInvocationGrantConsumer(
         sessionInstanceId,
       );
     } catch (error) {
+      if (shouldPropagateError?.(error)) throw error;
       return {
         ok: false,
         errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' : 'INTERNAL',
@@ -193,12 +198,9 @@ function parseLearnInvocationGrant(agentMeta: string | null): CindyLearnInvocati
 }
 
 async function readLatestUserInvocation(
+  dbClient: DbClient,
   sessionId: string,
 ): Promise<LatestUserInvocation | null> {
-  const dbClient = tryGetDbClient();
-  if (!dbClient) {
-    throw Object.assign(new Error('DbClient not ready'), { code: 'HOST_NOT_READY' });
-  }
   const [row] = await dbClient.drizzle
     .select({ id: messages.id, content: messages.content, agentMeta: messages.agentMeta })
     .from(messages)
@@ -228,14 +230,12 @@ async function readLatestUserInvocation(
 }
 
 async function consumeUserInvocation(
+  dbClient: DbClient,
   sessionId: string,
   messageId: string,
   sessionInstanceId: string,
+  beforeCommit?: () => void,
 ): Promise<boolean> {
-  const dbClient = tryGetDbClient();
-  if (!dbClient) {
-    throw Object.assign(new Error('DbClient not ready'), { code: 'HOST_NOT_READY' });
-  }
   // Claim the exact persisted user message with one compare-and-update. Keeping
   // the marker in agent_meta makes the one-shot grant survive app restarts;
   // JSON object metadata is preserved, while malformed/non-object metadata
@@ -258,11 +258,31 @@ async function consumeUserInvocation(
         AND json_extract(agent_meta, '$.cindyLearnInvocation.sessionInstanceId') = ?
         AND json_type(agent_meta, '$.cindyLearnInvocation.resolvedSkillPath') = 'text'`,
     [messageId, sessionId, sessionInstanceId],
+    beforeCommit,
   );
   return result.changes === 1;
 }
 
+function getLearnDatabase(): DbClient {
+  const dbClient = tryGetDbClient();
+  if (!dbClient) throw Object.assign(new Error('DbClient not ready'), { code: 'HOST_NOT_READY' });
+  return dbClient;
+}
+
 export const consumeLearnInvocationGrant = createLearnInvocationGrantConsumer(
-  readLatestUserInvocation,
-  consumeUserInvocation,
+  sessionId => readLatestUserInvocation(getLearnDatabase(), sessionId),
+  (...args) => consumeUserInvocation(getLearnDatabase(), ...args),
 );
+
+/** Use the captured account database, with a fresh authority check at the SQL commit. */
+export function bindLearnInvocationGrantConsumer(dbClient: DbClient, assertCurrent: () => void) {
+  return createLearnInvocationGrantConsumer(
+    sessionId => {
+      assertCurrent();
+      return readLatestUserInvocation(dbClient, sessionId);
+    },
+    (sessionId, messageId, instanceId) =>
+      consumeUserInvocation(dbClient, sessionId, messageId, instanceId, assertCurrent),
+    error => isIpcError(error) && (error.code === 'OWNER_CHANGED' || error.code === 'PRECONDITION_FAILED'),
+  );
+}

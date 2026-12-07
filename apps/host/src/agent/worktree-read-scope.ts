@@ -6,7 +6,7 @@
  * targets against the current owner's local sessions (working directory, project root, bound
  * worktree) and refuse everything else before touching the filesystem.
  */
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -125,6 +125,22 @@ export async function resolveOwnedDirectory(
   return null;
 }
 
+export async function resolveMissingOwnedLeaf(candidate: string, scope: OwnerWorktreeScope): Promise<string | null> {
+  if (!path.isAbsolute(candidate)) return null;
+  const requested = path.resolve(candidate);
+  const parent = await resolveOwnedDirectory(path.dirname(requested), scope);
+  if (!parent) return null;
+  scope.signal?.throwIfAborted();
+  const leaf = path.join(parent, path.basename(requested));
+  try {
+    await runBoundedWorkdirOperation(leaf, 'owner-worktree-lstat:' + leaf, 5_000, () => lstat(leaf));
+    return null;
+  } catch (error) {
+    scope.signal?.throwIfAborted();
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? leaf : null;
+  }
+}
+
 /**
  * Directories an active task of this owner is using right now. Archived and deleted tasks do not
  * protect a worktree; unknown status does (fail-closed, matching the desktop cleanup port).
@@ -143,20 +159,23 @@ export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: s
   return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
+/** Wire shape of the locked v1 Host worktree read channels (`worktree:get-for-session` / `worktree:list-all`). */
+export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings'>;
+
 /** The wire shape, so a record from another writer cannot leak extra keys through this channel. */
 const WORKTREE_META_KEYS = [
   'sessionId', 'name', 'path', 'baseRepo', 'branch', 'sourceBranch', 'createdAt', 'generation',
   'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'multibox', 'multiboxEnv',
   'pendingSessionTransfer', 'ownerStamp',
-] as const;
+] as const satisfies readonly (keyof HostWorktreeMeta)[];
 
-function wireWorktreeMeta(meta: WorktreeMeta): WorktreeMeta {
+function wireWorktreeMeta(meta: WorktreeMeta): HostWorktreeMeta {
   const copy: Record<string, unknown> = {};
   for (const key of WORKTREE_META_KEYS) {
     const value = (meta as unknown as Record<string, unknown>)[key];
     if (value !== undefined) copy[key] = value;
   }
-  return copy as unknown as WorktreeMeta;
+  return copy as unknown as HostWorktreeMeta;
 }
 
 /**
@@ -170,14 +189,14 @@ export function projectWorktreeRegistry(
   entries: readonly WorktreeMeta[],
   scope: OwnerWorktreeScope,
   currentOwner: OwnerStampLike,
-): WorktreeMeta[] {
-  const ownerId = currentOwner.dataOwnerId;
-  if (!ownerId) return [];
-  return entries.filter((meta) => {
-    if (!meta || typeof meta !== 'object') return false;
-    if (typeof meta.sessionId !== 'string' || typeof meta.path !== 'string') return false;
-    const stamp = (meta as { ownerStamp?: OwnerStampLike }).ownerStamp;
-    if (stamp !== undefined) return stamp?.dataOwnerId === ownerId;
-    return scope.sessions.has(meta.sessionId);
-  }).map(wireWorktreeMeta);
+): HostWorktreeMeta[] {
+  return entries.filter(meta => ownsWorktreeMeta(meta, scope, currentOwner)).map(wireWorktreeMeta);
+}
+
+export function ownsWorktreeMeta(meta: WorktreeMeta, scope: OwnerWorktreeScope, owner: OwnerStampLike): boolean {
+  const ownerId = owner.dataOwnerId;
+  if (!ownerId || !meta || typeof meta !== 'object') return false;
+  if (typeof meta.sessionId !== 'string' || typeof meta.path !== 'string') return false;
+  const stamp = meta.ownerStamp;
+  return stamp !== undefined ? stamp?.dataOwnerId === ownerId : scope.sessions.has(meta.sessionId);
 }

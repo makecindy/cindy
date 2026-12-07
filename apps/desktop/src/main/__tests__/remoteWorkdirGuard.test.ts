@@ -9,6 +9,7 @@
  * 这里锁住:目录放行、文件/不存在路径拒、空路径拒、
  * 断线探测不阻塞事件循环且在业务超时内收敛。
  */
+import path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -34,6 +35,8 @@ vi.mock('../../shared/workingDir', () => ({
 }));
 import {
   checkRemoteWorkingDir,
+  createRemoteWorkingDirGuard,
+  expandLocalHomeWorkingDir,
   isRemoteWorkingDirAllowed,
   probeRemoteDirectory,
 } from '../device-link/remote-workdir-guard.js';
@@ -153,5 +156,79 @@ describe('isRemoteWorkingDirAllowed', () => {
         },
       }),
     ).resolves.toEqual({ allowed: false, reason: 'unavailable' });
+  });
+
+  // 回归测试：本机 ~ / ~/ / ~\ 路径展开（跨 POSIX/Windows，防 ~//etc 跳出主目录，不误改 ~other 或普通相对路径）。
+  it.each([
+    { label: 'POSIX ~', raw: '~', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice' },
+    { label: 'POSIX ~/', raw: '~/', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice' },
+    { label: 'POSIX ~/.dotfiles', raw: '~/.dotfiles', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/.dotfiles' },
+    { label: 'POSIX ~//etc stays under home', raw: '~//etc', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/etc' },
+    { label: 'Windows ~\\repo', raw: '~\\repo', homeDir: 'C:\\Users\\alice', pathApi: path.win32, expected: 'C:\\Users\\alice\\repo' },
+    { label: 'Windows ~/repo', raw: '~/repo', homeDir: 'C:\\Users\\alice', pathApi: path.win32, expected: 'C:\\Users\\alice\\repo' },
+    { label: 'other user ~bob/proj untouched', raw: '~bob/proj', homeDir: '/Users/alice', pathApi: path.posix, expected: '~bob/proj' },
+    { label: 'relative path untouched', raw: 'sub/dir', homeDir: '/Users/alice', pathApi: path.posix, expected: 'sub/dir' },
+    { label: 'control char path untouched', raw: '~/bad\0dir', homeDir: '/Users/alice', pathApi: path.posix, expected: '~/bad\0dir' },
+  ])('expandLocalHomeWorkingDir: $label', ({ raw, homeDir, pathApi, expected }) => {
+    expect(expandLocalHomeWorkingDir(raw, { homeDir, pathApi })).toBe(expected);
+  });
+
+  it('checkRemoteWorkingDir 展开本机 ~/ 路径探测并回传绝对 workingDir，普通绝对路径不额外附带 workingDir', async () => {
+    h.setStat(asDir);
+    await expect(
+      checkRemoteWorkingDir('~/.dotfiles', {
+        stat: h.statSpy,
+        homeDir: '/Users/alice',
+        pathApi: path.posix,
+      }),
+    ).resolves.toEqual({
+      allowed: true,
+      source: 'filesystem',
+      workingDir: '/Users/alice/.dotfiles',
+    });
+    expect(h.statSpy).toHaveBeenCalledWith('/Users/alice/.dotfiles');
+
+    h.statSpy.mockClear();
+    await expect(
+      checkRemoteWorkingDir('/Users/alice/.dotfiles', {
+        stat: h.statSpy,
+        homeDir: '/Users/alice',
+        pathApi: path.posix,
+      }),
+    ).resolves.toEqual({
+      allowed: true,
+      source: 'filesystem',
+    });
+  });
+
+  // Unit: implicit maker:create-session with ~/repo must check expanded absolute path for SSH ownership ambiguity while preserving explicit SSH requests.
+  it('createRemoteWorkingDirGuard 隐式端点用展开后绝对路径反查 SSH 归属防歧义，显式 SSH 仍保留原始 ~', async () => {
+    h.setStat(asDir);
+    const findSshHosts = vi.fn(async (dir: string) =>
+      dir === '/Users/alice/repo' ? ['host-a'] : [],
+    );
+    const probeSshWorkingDirectory = vi.fn(async (_hostId: string, dir: string) => dir);
+    const guard = createRemoteWorkingDirGuard(
+      { findSshHosts, probeSshWorkingDirectory },
+      { stat: h.statSpy, homeDir: '/Users/alice', pathApi: path.posix },
+    );
+
+    await expect(
+      guard('~/repo', { channel: 'maker:create-session' }),
+    ).resolves.toEqual({ allowed: false, reason: 'ambiguous' });
+    expect(findSshHosts).toHaveBeenCalledWith('/Users/alice/repo');
+    expect(probeSshWorkingDirectory).not.toHaveBeenCalled();
+
+    findSshHosts.mockClear();
+    await expect(
+      guard('~/repo', { channel: 'maker:create-session', remoteHostId: 'host-a' }),
+    ).resolves.toEqual({
+      allowed: true,
+      source: 'ssh',
+      remoteHostId: 'host-a',
+      workingDir: '~/repo',
+    });
+    expect(findSshHosts).not.toHaveBeenCalled();
+    expect(probeSshWorkingDirectory).toHaveBeenCalledWith('host-a', '~/repo');
   });
 });

@@ -12,6 +12,7 @@ import {
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
+  isPluginMarketInstallEntry,
   type PluginMarketSnapshot,
 } from '../../shared/pluginMarket.js';
 import {
@@ -28,6 +29,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
+import { pluginMarketServerIconCache } from './serverIconCacheHost.js';
 import {
   getPluginMarketService as service,
   type PluginIdleUpgradeRuntimeConfig,
@@ -342,10 +344,6 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
   });
-  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
-  });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);
     return preparePluginShare(pluginId, options);
@@ -414,6 +412,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
               expectedInstalledApproval?: unknown;
               expectedManifest?: unknown;
               allowSourceReplacement?: unknown;
+              installSource?: unknown;
             })
           : null;
       const expectedReleaseId = requireString(obj?.expectedReleaseId, 'expectedReleaseId');
@@ -451,6 +450,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
             expectedReleaseId,
             ...(expectedInstalledApproval !== undefined ? { expectedInstalledApproval } : {}),
             ...(expectedManifest !== undefined ? { expectedManifest } : {}),
+            ...(isPluginMarketInstallEntry(obj?.installSource) ? { installSource: obj.installSource } : {}),
             allowSourceReplacement,
           },
           // 首装与扩权更新的确认框投给发起安装的这个窗口。
@@ -559,5 +559,23 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   ipcMain.handle('plugin-market:git-preflight', (event) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().gitPreflight());
+  });
+  ipcMain.handle('plugin-market:cached-server-icon', (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(payload);
+    const sha256 = requireString(body.sha256, 'sha256');
+    const variant = body.variant === 'thumb' || body.variant === 'full' ? body.variant : null;
+    const url = body.url === undefined || body.url === null
+      ? null
+      : requireString(body.url, 'url');
+    if (!/^[0-9a-f]{64}$/.test(sha256) || !variant || (url !== null && url.length > 2048)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin market server icon request');
+    }
+    return pluginMarketServerIconCache.resolve({
+      sha256,
+      variant,
+      url,
+      fetch: body.fetch === true,
+    });
   });
 }

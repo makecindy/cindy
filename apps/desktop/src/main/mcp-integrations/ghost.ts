@@ -10,6 +10,9 @@ import type { HostPermissionRequester } from '../cindy-brain/ghostInstallConsent
 
 import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
+import type { PrepareAgentPluginUninstall } from '../cindy-brain/agentPluginUninstall.js';
+import type { PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
+import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
@@ -167,6 +170,8 @@ import * as ledger from '../cindy-media/ledger.js';
 import { chatAttachmentOrigin } from '../cindy-media/attachmentGrantGate.js';
 
 import { ghostSetupInteractionSessionId } from './ghostSetupInteractionSurface.js';
+import { isUnattendedTurn } from './unattendedTurn.js';
+import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 
 import { createForgeIconConverter } from './forgeIconConversion.js';
 
@@ -175,6 +180,7 @@ import {
 } from './codexBuiltinToolPolicy.js';
 
 import { connectGithubSignInResult } from '../git-context/githubConnection.js';
+import { canUseGithubHostCredentials } from '../cindy-brain/GhostManager.js';
 
 import { createLogger } from '../logger.js';
 
@@ -258,6 +264,7 @@ export interface GhostGatewayPorts {
   getGhostManager: typeof import('../cindy-brain/index.js').getGhostManager;
   observeLoadedPluginVersion?: typeof import('../cindy-brain/index.js').observeLoadedPluginVersion;
   executeAgentPluginOperation?: typeof import('../cindy-brain/index.js').executeAgentPluginOperation;
+  prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
@@ -281,6 +288,7 @@ export interface GhostGatewayPorts {
   t: typeof import('../i18n.desktop.js').t;
   openGithubSignIn: typeof import('../git-context/githubSetupIpc.js').openGithubSignIn;
   readGithubConnection: typeof import('../git-context/githubSetupIpc.js').readGithubConnection;
+  startGithubDeviceFlow: typeof import('../git-context/githubSetupIpc.js').startGithubDeviceFlow;
 }
 
 /** Internal binding for settings calls from an already verified local task. */
@@ -293,7 +301,7 @@ interface LocalSettingsToolCall {
 
 /** Shared plugin discovery, authorization and tool execution. The launchers supply
  * their real platform services; all consent, identity and grant rules stay here. */
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection" | "startGithubDeviceFlow";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
@@ -2182,6 +2190,34 @@ function getCindyGhostsMcpDeps(
         : undefined);
     });
   };
+  const uninstallPlugin: NonNullable<CindyGhostsMcpDeps['uninstallPlugin']> = ({ device, ...target }, signal) =>
+    runDeviceOperation(device, true, signal, async (remote, assertCurrent, label, targetId, context) => {
+      const requestPermission = hostDeps.requestHostPermission;
+      if (!requestPermission) return { ok: false, errorCode: 'CONFIRMATION_UNAVAILABLE' };
+      const confirm = async (installation: PluginUninstallConfirmation, confirmationSignal?: AbortSignal) => {
+        assertCurrent();
+        const deviceLabel = label === targetId ? targetId : `${label.replace(/[\r\n]+/g, ' ')} (${targetId})`;
+        const timeout = AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS);
+        const decision = await requestPermission(context.sessionId!, context.sessionInstanceId!, {
+          kind: 'permission', requestId: randomUUID(), toolName: 'ghost_plugin_uninstall',
+          input: { ...installation, device: targetId },
+          title: t('settings.ghosts.remote.uninstallOn')
+            .replace('{{device}}', () => deviceLabel)
+            .replace('{{name}}', () => `${installation.instance_id} (${installation.installed_version})`),
+          description: t('settings.ghosts.uninstallConfirm.description'),
+          metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+        }, confirmationSignal ? AbortSignal.any([confirmationSignal, timeout]) : timeout);
+        assertCurrent();
+        return !timeout.aborted && decision?.kind === 'permission' && decision.behavior === 'allow';
+      };
+      if (remote) return remote.uninstall(target, (remoteSignal, installation) =>
+        installation ? confirm(installation, remoteSignal) : Promise.resolve(false));
+      const prepared = ports.prepareAgentPluginUninstall!(target, assertCurrent);
+      if (!prepared.ok) return prepared;
+      if (!await confirm(prepared.target, signal)) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+      await prepared.commit(assertCurrent);
+      return { ok: true, status: 'uninstalled', ...prepared.target };
+    });
   const BUILTIN_MCP_SERVER_HINTS = new Map<string, string>([
     ['cindy', 'Built-in MCP server `cindy` is the plugin gateway itself (ghost_list / ghost_info / ghost_call), not an installed plugin. For Cindy host controls (worktree, session title, send_to_session), call built-in MCP server `cindy_helper` directly instead of ghost_info / ghost_market_search.'],
     ['cindy-helper', 'Built-in MCP server `cindy_helper` is a Cindy host toolset, not an installed plugin. Call `cindy_helper` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2247,14 +2283,17 @@ function getCindyGhostsMcpDeps(
           return remote.update(request, installConsentPrompt(undefined, resolveSessionContext(), target, signal));
         }),
     } : {}),
-    ...(pluginDevices && ports.executeAgentPluginOperation ? {
+    ...(pluginDevices && ports.prepareAgentPluginUninstall && !pageCall ? { uninstallPlugin } : {}),
+    ...(pluginDevices && (ports.executeAgentPluginOperation || ports.prepareAgentPluginUninstall) ? {
       pluginOperationReceipt: (device: string, operationId: string, signal?: AbortSignal) =>
         runDeviceOperation(device, false, signal, async remote => remote
           ? remote.inspectOperation(operationId)
           : { ok: false, errorCode: 'REMOTE_DEVICE_REQUIRED' }),
+    } : {}),
+    ...(pluginDevices && ports.executeAgentPluginOperation ? {
       pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
       pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
-    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
+    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost'> : {}),
     onGhostToolResult(receipt) {
       if (sessionCtx?.agentKind !== 'claude-code') return;
       const ctx = resolveSessionContext();
@@ -2347,37 +2386,38 @@ function getCindyGhostsMcpDeps(
     },
     connectAccount: async (target, signal) => {
       const context = resolveSessionContext();
+      const ownerKey = activeOwnerScopeKey();
+      // The requesting turn's sender evidence, captured before any await (see deviceFlowDenial).
+      const laneIds = { sessionId: context?.sessionId, sessionInstanceId: context?.sessionInstanceId };
+      const originLane = readChannelToolScope(laneIds);
+      const originSurface = ghostSetupInteractionSessionId(context);
       // Persistent owner-chat cards outlive this turn and render on Desktop.
       // Only the verified teammate owner session may bypass the headless waiter
       // guard; ordinary/guest sessions still need an interactive turn surface.
       const botAuthorizationSession = !!context?.sessionId && await isBotAuthorizationSession(context.sessionId);
-      const sessionId = botAuthorizationSession ? context!.sessionId : ghostSetupInteractionSessionId(context);
-      if (!sessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
+      const desktopSessionId = botAuthorizationSession ? context!.sessionId : ghostSetupInteractionSessionId(context);
+      const allowHeadlessGithubDeviceFlow =
+        !desktopSessionId
+        && target.kind === 'plugin'
+        && Boolean(context?.sessionId && !isUnattendedTurn(context.sessionId) && ports.readGithubConnection && ports.startGithubDeviceFlow);
+      if (!desktopSessionId && !allowHeadlessGithubDeviceFlow) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
       if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
       // The persistent teammate service retains its own session/policy checks.
       // Ordinary tasks use the same setup gate as ghost_call, without dispatching
       // a business tool or granting files merely to obtain a connection card.
-      if (target.kind === 'host' || botAuthorizationSession) {
+      if (target.kind === 'host') {
+        if (!desktopSessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
         if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
         const service = getBotAuthorizationService();
         if (!service) return { ok: false, errorCode: 'HOST_NOT_READY' };
-        if (target.kind === 'host') return service.request(sessionId, target);
-        const visible = classifyGhostVisibility(
-          target.id, context?.workingDir ?? null, ghostVisibilityDeps, target.namespace,
-        );
-        if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
-        return service.request(sessionId, {
-          kind: 'plugin',
-          id: visible.ghost.manifest.id,
-          ...(visible.ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(visible.ghost)),
-          ...(target.reauthorize ? { reauthorize: true } : {}),
-        });
+        return service.request(desktopSessionId, target);
       }
       const workingDir = context?.workingDir ?? null;
       const visible = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps,
         target.kind === 'plugin' ? target.namespace : undefined);
       if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
-      if (target.id === 'cindy-github' && connectGhostGithubAccount) {
+      const sessionId = desktopSessionId;
+      if (sessionId && !botAuthorizationSession && target.id === 'cindy-github' && connectGhostGithubAccount) {
         const result = await connectGhostGithubAccount({ sessionId, signal,
           ...(target.reauthorize ? { reauthorize: true } : {}),
           assertCurrent: () => {
@@ -2392,13 +2432,73 @@ function getCindyGhostsMcpDeps(
       const assessment = getGhostSetupAssessment(instanceId);
       const ghCliSecret = visible.ghost.manifest.network?.secrets?.find((secret) => secret.source === 'gh-cli');
       if (assessment.state === 'ready' && assessment.groups.length === 0 && ghCliSecret) {
-        // gh-cli plugins sign in through this computer's GitHub login, which Cindy owns; the fallback
-        // token checked is the one this plugin's own requests would use.
-        return connectGithubSignInResult(target.id, target.reauthorize === true, {
-          readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
-          openSignIn: requireService('openGithubSignIn'),
+        if (!canUseGithubHostCredentials(visible.ghost)) return { ok: false, errorCode: 'SETUP_REQUIRED' };
+        const approvalToken = ghostInstallApprovalToken(visible.ghost.approval);
+        const preferDeviceFlow = botAuthorizationSession || !desktopSessionId || !ports.openGithubSignIn;
+        if (preferDeviceFlow && (!context?.sessionId || isUnattendedTurn(context.sessionId) || !ports.startGithubDeviceFlow)) {
+          return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
+        }
+        // Whoever enters a device code picks this computer's gh account, so only the channel-verified
+        // user in a private chat (or a Desktop surface) may start one or receive its code, and only
+        // while the requesting turn is still current. Plugin approval is not the sender's authority,
+        // and a headless turn without a verified sender has none.
+        const deviceFlowDenial = (): string | null => {
+          if (readChannelToolScope(laneIds) !== originLane || ghostSetupInteractionSessionId(context) !== originSurface) {
+            return 'OWNER_INPUT_REQUIRED';
+          }
+          if (!originLane) return originSurface ? null : 'OWNER_INPUT_REQUIRED';
+          if (!originLane.requesterIsOwner) return 'OWNER_INPUT_REQUIRED';
+          return originLane.chatKind === 'direct' ? null : 'PRIVATE_CHAT_REQUIRED';
+        };
+        let deviceFlowDenied: string | null = null;
+        let deviceFlowStarted = false;
+        const isCurrent = async () => {
+          if (botAuthorizationSession && !(await isBotAuthorizationSession(sessionId!))) return false;
+          if (deviceFlowStarted && deviceFlowDenial()) return false;
+          if (signal?.aborted || ownerKey !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return false;
+          const current = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps, target.namespace);
+          return current.ok && installedGhostStoragePart(current.ghost) === instanceId
+            && canUseGithubHostCredentials(current.ghost)
+            && ghostInstallApprovalToken(current.ghost.approval) === approvalToken;
+        };
+        if (!(await isCurrent())) return { ok: false, errorCode: 'SETUP_CANCELLED' };
+        const scope = new AbortController();
+        const deviceSignal = signal ? AbortSignal.any([signal, scope.signal]) : scope.signal;
+        try {
+          const result = await connectGithubSignInResult(target.id, target.reauthorize === true, {
+            readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
+            openSignIn: async (options) => (await isCurrent()) && ports.openGithubSignIn?.(options) === true,
+            // A Desktop dialog that could not open is no sender evidence; only a verified chat lane may fall back.
+            ...(ports.startGithubDeviceFlow && (preferDeviceFlow || originLane) ? { startDeviceFlow: async (options) => {
+              if (!(await isCurrent())) return { status: 'cancelled' };
+              deviceFlowDenied = deviceFlowDenial();
+              if (deviceFlowDenied) return { status: 'cancelled' };
+              deviceFlowStarted = true;
+              return ports.startGithubDeviceFlow!(options, deviceSignal);
+            } } : {}),
+            preferDeviceFlow,
+            ...(target.organization ? { organization: target.organization } : {}),
+          });
+          if (deviceFlowDenied) return { ok: false, errorCode: deviceFlowDenied };
+          if (await isCurrent()) return result;
+          scope.abort();
+          return { ok: false, errorCode: 'SETUP_CANCELLED' };
+        } catch (error) {
+          scope.abort();
+          throw error;
+        }
+      }
+      if (botAuthorizationSession && sessionId) {
+        const service = getBotAuthorizationService();
+        if (!service) return { ok: false, errorCode: 'HOST_NOT_READY' };
+        return service.request(sessionId, {
+          kind: 'plugin',
+          id: visible.ghost.manifest.id,
+          ...(visible.ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(visible.ghost)),
+          ...(target.reauthorize ? { reauthorize: true } : {}),
         });
       }
+      if (!sessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
       if (assessment.state === 'ready' && assessment.groups.length === 0) {
         // gh-cli and other Host-derived sources deliberately have no synchronous
         // setup requirement. An empty assessment is not proof of platform login.

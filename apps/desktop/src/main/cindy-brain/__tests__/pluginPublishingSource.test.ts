@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PluginInstanceRecord, PluginInstanceReceiptFact } from '../pluginInstanceRegistry';
 import type { PluginMarketInstallationRecord } from '../../plugin-market/ledger';
-import { projectPluginPublishingSource } from '../pluginPublishingSource';
+import { projectPluginPublishingSource, projectPluginDefaultSidebarPlacement } from '../pluginPublishingSource';
 
 const record: PluginInstanceRecord = { instanceKey: '_root__example', contentRelId: '_ns/_root/example',
   ghostId: 'example', namespace: null, namespaceState: 'confirmed', source: 'manual', pluginId: null,
@@ -57,4 +57,24 @@ it('projects display source from the current receipt and exact installation ledg
   expect(project(org, orgReceipt, { kind: 'found', record: orgMarket })).toEqual({ kind: 'organization', namespace: 'acme' });
   expect(project(org, { ...orgReceipt, installOrigin: 'manual' }, { kind: 'found', record: orgMarket })).toEqual({ kind: 'local' });
   expect(project({ ...record, source: 'legacy' }, receipt, { kind: 'absent' })).toEqual({ kind: 'unknown' });
+});
+
+// Host projection / unit: only verified organization default installs can change placement.
+// Existing provenance tests do not exercise placement or account opt-outs. Minimal input:
+// one confirmed org receipt + matching market ledger; timings in delivery report.
+it('defaults only verified, subscribed organization installations to the top level', () => {
+  const org = { ...record, source: 'market' as const, namespace: 'acme', pluginId: market.pluginId };
+  const fact = { ...receipt, namespace: 'acme' };
+  const row = { ...market, namespace: 'acme', scope: 'organization' as const, organizationId: 'org', defaultInstall: true };
+  const project = (r: PluginInstanceRecord = org, f: PluginInstanceReceiptFact = fact, m: PluginMarketInstallationRecord = row, suppressed = false) =>
+    projectPluginDefaultSidebarPlacement(r, f, { kind: 'found', record: m }, () => suppressed);
+  expect(project()).toBe('top');
+  expect(project(org, fact, row, true)).toBeUndefined();
+  expect(project(org, fact, { ...row, defaultInstall: false })).toBeUndefined();
+  expect(project({ ...org, active: false })).toBeUndefined();
+  expect(project({ ...org, source: 'manual' })).toBeUndefined();
+  expect(project(org, { ...fact, packageSha256: 'other' })).toBeUndefined();
+  expect(project(org, fact, { ...row, source: 'local-market' })).toBeUndefined();
+  expect(projectPluginDefaultSidebarPlacement({ ...org, namespace: null }, receipt,
+    { kind: 'found', record: { ...market, defaultInstall: true } }, () => false)).toBeUndefined();
 });

@@ -8,12 +8,14 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cind
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import type { PrStatusKind, PrStatusResult } from '@cindy/maker-shared';
 import { getGhostCard, listGhostSpawnCallIds, upsertGhostCard, type GhostCardRecord } from './cardStoreDb.js';
+import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
 import { remoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
-import { isValidGhostId } from '../../shared/ghost.js';
+import { GHOST_ICON_MAX_DATA_URL_BYTES, isValidGhostId } from '../../shared/ghost.js';
 import { createPluginLogicalIdentity, findInstalledGhostByIdentity, findInstalledGhostByInstanceId, isGhostInstanceId } from '../../shared/pluginIdentity.js';
+import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { parseMailAttachmentUpload, type MailAttachmentUpload } from './mailAttachmentUpload.js';
 
 const COLLECTION = 'plugin-results';
@@ -914,7 +916,10 @@ export function notifyGhostCardRemoteChanged(sessionId: string | null, callId: s
 export async function persistGhostCardWithRemoteChange(row: GhostCardRow): Promise<void> {
   const scope = captureDataOwnerBroadcastScope();
   await upsertGhostCard(row);
-  if (isDataOwnerBroadcastScopeCurrent(scope)) notifyGhostCardRemoteChanged(row.sessionId, row.callId);
+  if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
+  notifyGhostCardRemoteChanged(row.sessionId, row.callId);
+  // 卡片指向某条 PR 就登记到所属任务(顶栏 PR 标签、卡片实时状态都靠这份关联);不阻塞出卡。
+  trackCardPrRefs(row);
 }
 
 
@@ -941,8 +946,9 @@ export function createPluginIdentityRemoteProvider(deps: {
       if (!valid()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Plugin not found');
       const identity = deps.readIdentity(ids[1]);
       if (!identity) throw new RemoteResourceRegistryError('NOT_FOUND', 'Plugin not found');
-      const icon = identity.iconDataUrl;
-      const blocks: RemoteResourceBlock[] = icon && icon.length <= 256_000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(icon)
+      const icon = await compactIconDataUrlForRemote(identity.iconDataUrl);
+      if (!valid()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Plugin not found');
+      const blocks: RemoteResourceBlock[] = icon && icon.length <= GHOST_ICON_MAX_DATA_URL_BYTES && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(icon)
         ? [{ id: 'icon', primitive: 'image', fallbackMarkdown: '', data: { url: icon } }] : [];
       return { ref: request.ref, display: { title: identity.name }, links: [], blocks,
         revision: createHash('sha256').update(JSON.stringify([identity.name, blocks])).digest('hex') };

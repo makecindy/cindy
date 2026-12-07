@@ -16,7 +16,17 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import { ProviderAccountUsageModule } from '../components/settings/ProviderAccountUsageModule';
+
+it('does not show a Copilot quota card while disconnected or suspended', () => {
+  const provider = { id: 'copilot-test', source: 'user', connected: false, auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } } as ProviderView;
+  const view = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(view.container.textContent).toBe('');
+  view.rerender(<ProviderAccountUsageModule provider={{ ...provider, connected: true, suspended: true }} />);
+  expect(view.container.textContent).toBe('');
+});
 
 const {
   providersState,
@@ -319,13 +329,19 @@ it('keeps the manual refresh action after the first OpenCode Go quota snapshot',
 // - Bug 依据：PR #14976 当前 head 的 review #4774910172。
 // - 现有覆盖缺口：现有设置页 stale 提示只覆盖 Kimi/OpenCodeGo/Command Code。
 // - 最小失败输入与 tier：Bailian ready + stale 快照；unit。
-it('marks a retained Bailian quota snapshot as stale in provider settings', async () => {
+it.each(['personal', 'coding'] as const)('marks retained Bailian %s quota as stale in provider settings', async (plan) => {
+  const coding = plan === 'coding';
+  const preset = coding ? 'aliyun-bailian-coding' : 'aliyun-bailian-token-plan-cn';
   (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
     maker: {
       fetchProviderAccountUsage: vi.fn(async () => ({
         status: 'ready',
         stale: true,
-        snapshot: { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+        bailianCodingBinding: coding ? { state: 'confirmed' } : undefined,
+        snapshot: coding
+          ? { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: Date.now(),
+              windows: [{ id: 'perWeek', remaining: 63, total: 100, resetsAt: null }] }
+          : { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
       })),
       onBailianQuotaChanged: vi.fn(() => () => undefined),
       setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
@@ -333,17 +349,17 @@ it('marks a retained Bailian quota snapshot as stale in provider settings', asyn
   } as unknown as typeof window.electronAPI;
 
   render(<ProviderAccountUsageModule provider={{
-    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    id: 'stale-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
     routing: { codex: {
-      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      upstream: coding ? 'https://coding.dashscope.aliyuncs.com/v1' : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: preset, usagePresetId: preset,
       authStrategy: 'api-key-header',
     } },
   } as ProviderView} />);
 
   const status = await screen.findByTestId('quota-status');
   expect(status.textContent).toContain('providerAccountUsage.kimi.stale');
-  expect(screen.getByTestId('quota-window')).toBeTruthy();
+  expect(screen.getByTestId('quota-window').textContent).toContain('63%');
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
 });
 
@@ -372,6 +388,41 @@ it('explains that Bailian must be connected without blaming the model API key', 
 
   expect(await screen.findByText('providerAccountUsage.bailian.error.no-credentials')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.connect' })).toBeTruthy();
+});
+
+// Unit/jsdom: Settings renders monthly quota and credit details from the same snapshot.
+it('shows Command Code monthly credits only when the provider reports the grant', async () => {
+  const provider = {
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  const now = Date.now();
+  const weekly = { id: 'weekly', usedPercent: 53, resetsAt: null };
+  const monthly = { id: 'monthly', usedPercent: 25, resetsAt: now + 86_400_000 };
+  const fetchProviderAccountUsage = vi.fn();
+  const ready = {
+    status: 'ready', stale: false, snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 75, monthlyCreditsGranted: 100, windows: [weekly, monthly],
+    },
+  };
+  fetchProviderAccountUsage.mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const known = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('75%')).toBeTruthy();
+  expect(screen.getByText('GOAT')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.commandCode.creditsLine')).toBeTruthy();
+  known.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValue({
+    ...ready, snapshot: { ...ready.snapshot, monthlyCreditsGranted: null, windows: [weekly] },
+  });
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('47%')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
 });
 
 // 测试价值

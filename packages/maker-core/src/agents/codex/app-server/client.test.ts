@@ -219,6 +219,35 @@ describe('detectAuthInvalidationReason', () => {
   });
 });
 
+describe('AppServerClient incoming envelopes', () => {
+  it('skips non-object JSON and keeps pending requests and notifications working', async () => {
+    const transport = new FakeTransport();
+    const warn = vi.fn();
+    const recording: Logger = { ...logger, warn, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    const onNotification = vi.fn();
+    client.onNotification('thread/started', onNotification);
+    client.start();
+    try {
+      const response = client.request('model/list');
+      void response.catch(() => {}); // Keep cleanup safe if an earlier assertion fails.
+      const request = JSON.parse(transport.lines[0]!);
+      for (const line of ['42', 'null', 'true', '"private banner"', '[]', '[{"id":1,"result":{}}]']) {
+        expect(() => transport.emitLine(line)).not.toThrow();
+      }
+      expect(warn.mock.calls).toEqual(Array.from({ length: 6 }, () => ['invalid incoming message envelope']));
+      expect(onNotification).not.toHaveBeenCalled();
+
+      transport.emitLine({ id: request.id, result: { data: [] } });
+      transport.emitLine({ method: 'thread/started', params: { threadId: 'thread-1' } });
+      await expect(response).resolves.toEqual({ data: [] });
+      expect(onNotification).toHaveBeenCalledWith({ threadId: 'thread-1' });
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 // Log redaction: the timing trace line carries thread and response ids. It exists only for
 // the speed display and must never reach Cindy's logs, while other stderr stays logged as
 // before. Unit tier through the client's stderr entry point. The plain fixture alone

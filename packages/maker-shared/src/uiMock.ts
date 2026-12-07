@@ -74,7 +74,7 @@ export interface UiMockProject {
 }
 
 export type UiMockMessage =
-  | { role: 'user'; text: string }
+  | { role: 'user'; text: string; content?: unknown; agentMeta?: Record<string, unknown> }
   | { role: 'assistant'; text: string }
   | { role: 'thinking'; text: string }
   | { role: 'error'; text: string; reason?: string; silentStopFailureCause?: string }
@@ -164,6 +164,88 @@ const TABLE_SELECTION_ANSWER = [
 export const UI_MOCK_TASKS: readonly UiMockTask[] = [
   ...UI_MOCK_SHOWCASE_TASKS,
   UI_MOCK_BIDI_TASK,
+  {
+    id: 'ui-mock-my-questions',
+    title: '登录页白屏排查 · 我的提问',
+    project: 'cindy-demo',
+    agentKind: 'codex', model: 'gpt-6-astra', effort: 'medium',
+    status: 'active', source: 'desktop', minutesAgo: 0,
+    pinned: true,
+    messages: [
+      ...[
+        '能复现登录页的白屏吗？',
+        '先核对浏览器控制台和网络请求。',
+        '记录一下用户第一次发现问题的时间。',
+        '旧版本也会发生吗？',
+        '把错误堆栈和相关文件整理成列表。',
+        '检查冷启动和从后台恢复的差异。',
+        '把重现频率分机型记录一下。',
+        '这一轮只做排查，不要改代码。',
+      ].flatMap((text): UiMockMessage[] => [
+        { role: 'user', text },
+        { role: 'assistant', text: '已按要求记录，保留完整的复现步骤与排查结果。' },
+      ]),
+      ...[
+        '当网络很慢时，页面会不会先白一下？',
+        '先别改代码，把复现步骤和可疑的提交整理成清单发我，我下午和前端同学对一下。请分别列出 Android 和 iOS 的情况，以及窄屏和横屏的验证结果。',
+        '第二个提交是谁的？',
+        '检查登录成功后的跳转。',
+        '不要调整没有问题的布局。',
+        '再确认一次深色模式。',
+        '把回归范围缩到最小。',
+      ].flatMap((text): UiMockMessage[] => [
+        { role: 'user', text },
+        { role: 'assistant', text: '已核对。登录流程仍然保持一致，下一步继续确认异常处理。' },
+      ]),
+      { role: 'user', text: 'Worker 回报：已完成桌面侧回归，不应列入我的提问。',
+        content: { orcaSource: 'worker', content: '已完成桌面侧回归，不应列入我的提问。' },
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'developer' } } },
+      { role: 'assistant', text: '收到 Worker 的回报。' },
+      { role: 'user', text: '', content: { text: '', images: [], files: [{ name: '登录页排查记录.md', path: '/Users/demo/Projects/cindy-demo/登录页排查记录.md' }] } },
+      { role: 'assistant', text: '这份附件记录了登录页面的复现步骤。' },
+      { role: 'user', text: '检查截图中的按钮和输入框是否对齐。' },
+      { role: 'assistant', text: '输入框在小屏设备上需要再检查一次。' },
+      { role: 'user', text: '', content: { text: '', files: [], images: [{ originalName: '白屏截图.png', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+tm4YAAAAASUVORK5CYII=', mimeType: 'image/png' }] } },
+      { role: 'assistant', text: '收到截图。' },
+      { role: 'user', text: '定时检查登录页稳定性。', agentMeta: { origin: { kind: 'scheduler', scheduleId: 'mock-login-check', scheduleName: '登录页巡检' } } },
+      { role: 'assistant', text: '巡检已完成。' },
+      { role: 'user', text: '插件来信：这条不是本人提问。',
+        agentMeta: { sourcePlugin: { pluginId: 'demo-review', name: 'Demo Review' } } },
+      { role: 'assistant', text: '已收到插件结果。' },
+      ...[
+        '那就让它开个 PR，描述里写清楚复现步骤和验证结果。',
+        '评审说防抖时间太长会让动画卡一下，你怎么看？',
+        '按 50ms 改吧。',
+        'Android 那边有没有类似问题？顺便检查 WebView 的启动顺序。',
+        '最后把所有改动和未验证的地方汇总一下。',
+      ].flatMap((text): UiMockMessage[] => [
+        { role: 'user', text },
+        { role: 'assistant', text: '收到。已经整理好复现条件与验证结果，保留原有功能。' },
+      ]),
+    ],
+  },
+  {
+    id: 'ui-mock-questions-mixed', title: '另一个混合提问任务', project: 'cindy-demo',
+    agentKind: 'codex', model: 'gpt-6-astra', effort: 'medium', status: 'active', source: 'desktop', minutesAgo: 1,
+    messages: [
+      { role: 'user', text: '检查首页布局。' },
+      { role: 'assistant', text: '已检查。' },
+      { role: 'user', text: '插件报告首页加载正常。', agentMeta: { sourcePlugin: { pluginId: 'demo-review', name: 'Demo Review' } } },
+      { role: 'assistant', text: '收到。' },
+      { role: 'user', text: '汇总一下。' },
+      { role: 'assistant', text: '已汇总。' },
+    ],
+  },
+  {
+    id: 'ui-mock-questions-own', title: '只有本人提问的任务', project: 'cindy-demo',
+    agentKind: 'codex', model: 'gpt-6-astra', effort: 'medium', status: 'active', source: 'desktop', minutesAgo: 2,
+    messages: [
+      { role: 'user', text: '看一下登录页。' },
+      { role: 'assistant', text: '已检查。' },
+      { role: 'user', text: '把结果整理成清单。' },
+      { role: 'assistant', text: '已整理。' },
+    ],
+  },
   {
     id: 'ui-mock-silent-stop',
     title: '空响应续跑暂停',
@@ -668,7 +750,7 @@ function taskMessageRows(task: UiMockTask, endsAt: number): UiMockMessageRow[] {
   task.messages.forEach((message, index) => {
     switch (message.role) {
       case 'user':
-        push('user', { text: message.text, images: [], files: [] });
+        push('user', message.content ?? { text: message.text, images: [], files: [] }, null, message.agentMeta);
         break;
       case 'assistant':
         push('assistant', message.text);

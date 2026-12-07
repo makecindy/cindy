@@ -12,6 +12,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { replay, type CaptureLine } from '../../../../../scripts/token-speed-replay.js';
+import { llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 
 import {
@@ -1224,6 +1225,26 @@ describe('translateErrorNotification', () => {
       expect(classifyCodexError({ message: other }).reason).not.toBe('output-limit');
     }
     expect(classifyCodexError({ message, codexErrorInfo: 'contextWindowExceeded' }).reason).toBe('context-overflow');
+  });
+
+  it('classifies structured llama.cpp rejections and preserves the measured prompt in Codex errors', () => {
+    const error = { type: 'exceed_context_size_error', n_prompt_tokens: 41007, n_ctx: 40960 };
+    const raw = JSON.stringify({ error });
+    const quoted = JSON.stringify({ error: { ...error, message: 'detail "with quotes", url: {placeholder}' } });
+    const wrap = (body: string) => `unexpected status 400 Bad Request: ${body}, url: http://localhost/v1/responses`;
+    const nested = JSON.stringify({ error: { code: 'upstream_error', message: raw } });
+    for (const message of [raw, wrap(raw), nested, wrap(nested), wrap(quoted)]) {
+      const classified = classifyCodexError({ message });
+      expect(classified.reason).toBe('context-overflow');
+      expect(llamaContextSizeRejection(classified.message)).toEqual({ promptTokens: 41007, contextWindow: 40960 });
+    }
+    for (const message of [wrap(raw.slice(0, -1)), wrap(JSON.stringify({ request: error })),
+      wrap(JSON.stringify({ error: { ...error, type: 'invalid_request_error' } })),
+      wrap('unrelated text') + raw]) {
+      const classified = classifyCodexError({ message });
+      expect(classified.reason).not.toBe('context-overflow');
+      expect(llamaContextSizeRejection(classified.message)).toBeUndefined();
+    }
   });
 
   it('classifyCodexError 把 contextWindowExceeded 与 overload 映射成稳定 reason', () => {
@@ -3599,12 +3620,22 @@ describe('classifyCodexError safety refusal and 0.156 error tags', () => {
       usageLimit: true,
     });
   });
+
+  it('attaches refusalCategory when classifying a provider safety refusal envelope', () => {
+    const classified = classifyCodexError({
+      message: "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+    });
+    expect(classified.reason).toBe('provider-safety-refusal');
+    expect(classified.data).toMatchObject({
+      reason: 'provider-safety-refusal',
+      refusalCategory: 'reasoning_extraction',
+    });
+  });
 });
 describe('translateItemNotification clock.sleep', () => {
-  // #11022: 长等待 / 轮询的长任务里 codex 会连续发 clock.sleep 通知(item type 为 `sleep`)。
-  // 它没有正文、也没有可展示的进度, 走 default 只会在日志里刷出成百上千条
-  // unhandled item type 警告, 把真正的故障行埋掉。
-  it('treats clock.sleep items as intentional silence, and still warns on a genuinely unknown type', async () => {
+  // Codex native `clock.sleep` items surface as visible wait steps (tool_use + tool_result)
+  // without spurious unhandled-item warnings, while unknown item types still warn.
+  it('emits paired tool_use/tool_result events for clock.sleep and still warns on unknown types', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
     const warnings: Array<{ message: string; data?: unknown }> = [];
@@ -3618,12 +3649,123 @@ describe('translateItemNotification clock.sleep', () => {
       },
     };
 
-    for (const phase of ['started', 'completed'] as const) {
-      translateItemNotification(phase, { threadId: 't1', turnId: 'turn-a',
-        item: { type: 'sleep', id: `sleep-${phase}` } } as never, q, ctx);
-    }
+    translateItemNotification('started', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-1', durationMs: 45_000 },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-1', durationMs: 45_000 },
+    } as never, q, ctx);
+    // Completed without a prior started phase still emits a paired tool_use before tool_result.
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-2' },
+    } as never, q, ctx);
+    // Updated-first sleep surfaces immediately; later duration refreshes the same toolUseId in-place.
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    translateItemNotification('updated', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3', durationMs: 30_000 },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-3' },
+    } as never, q, ctx);
+    // Bare started followed by duration arriving only on completed refreshes tool_use before tool_result.
+    translateItemNotification('started', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4' },
+    } as never, q, ctx);
+    translateItemNotification('completed', {
+      threadId: 't1',
+      turnId: 'turn-a',
+      item: { type: 'sleep', id: 'sleep-4', durationMs: 15_000 },
+    } as never, q, ctx);
+
     expect(warnings).toEqual([]);
-    expect(await collect(q)).toEqual([]);
+    expect(await collect(q)).toEqual([
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-1', toolName: 'sleep', input: { durationMs: 45_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-1', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-1'], summary: '45s' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-2', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-2', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-2'], summary: 'done' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', toolName: 'sleep', input: { durationMs: 30_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-3', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-3'], summary: '30s' },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: {} },
+      },
+      {
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', toolName: 'sleep', input: { durationMs: 15_000 } },
+      },
+      {
+        type: 'tool_result_full',
+        source: 'codex',
+        data: { toolUseId: 'sleep-4', fullText: '', isError: false },
+      },
+      {
+        type: 'tool_result',
+        source: 'codex',
+        data: { toolUseIds: ['sleep-4'], summary: '15s' },
+      },
+    ]);
 
     // 声明 sleep 不能变成「静音一切未知类型」: 真未知的 item 仍要留警告。
     translateItemNotification('started', { threadId: 't1', turnId: 'turn-a',

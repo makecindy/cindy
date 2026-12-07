@@ -167,6 +167,7 @@ vi.mock('@/state/deviceLinkModelMirror', () => ({
 }));
 
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 const requestProviderModelsAutoRefresh = vi.fn(async () => ({ ok: true as const }));
@@ -408,3 +409,38 @@ it.each(['https://apply.example.test/22', undefined])(
     }
   },
 );
+
+
+// Production hook and picker, with the preload request substituted. A daemon or
+// connection refusal must tell the user what to fix on the SSH host. Tier: unit (jsdom).
+describe.each([true, false])('SSH model picker hints (unified = %s)', (unifiedPanel) => {
+  it.each([
+    ['REMOTE_CODEX_NOT_INSTALLED', 'codexNotInstalled'],
+    ['REMOTE_CODEX_INCOMPATIBLE', 'codexIncompatible'],
+    ['REMOTE_CODEX_NOT_SIGNED_IN', 'codexNotSignedIn'],
+    ['REMOTE_CODEX_DAEMON_UNAVAILABLE', 'codexDaemonUnavailable'],
+    ['SSH_HOST_UNVERIFIED', 'sshTrustRequired'],
+    ['SSH_HOST_KEY_MISMATCH', 'sshTrustRequired'],
+    ['SSH_PASSPHRASE_REQUIRED', 'sshPassphraseRequired'],
+  ])('shows the translated next step for %s', async (code, messageKey) => {
+    const listCodexModels = vi.fn().mockRejectedValue(new Error(`[${code}] Remote failure`));
+    Object.assign(window.electronAPI, { remoteSsh: { listCodexModels, onStatusChanged: () => () => {} } });
+    function SshPicker() {
+      const sshCodex = useSshCodexProviders('fixture');
+      return (
+        <ModelSelector purpose="chat" remoteAgent={undefined} modelId="codex/gpt-5.5" vendorKey="codex" effort="high"
+          onModelChange={vi.fn()} onEffortChange={vi.fn()} sshCodex={sshCodex} unifiedPanel={unifiedPanel} />
+      );
+    }
+    try {
+      render(<SshPicker />);
+      await openDropdown();
+      const notice = within(screen.getByTestId('model-options-popover')).getByRole('alert');
+      expect(notice.textContent).toContain(`settings.remote.startSession.${messageKey}`);
+      expect(within(notice).getByRole('button', { name: 'newChat.modelSelector.retryRemoteModels' })).toBeTruthy();
+      expect(listCodexModels).toHaveBeenCalledWith('fixture');
+    } finally {
+      cleanup();
+    }
+  });
+});

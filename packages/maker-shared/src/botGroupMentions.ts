@@ -20,7 +20,7 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
-  /** Alternate full names (not short aliases), e.g. 「伙伴名 (主人)」 from earlier messages. */
+  /** Alternate full names (not short aliases), e.g. 「伙伴名 (所属用户)」 from earlier messages. */
   aliases?: readonly string[];
 }
 
@@ -436,16 +436,69 @@ export function botGroupMentionRanges(text: string, rawLabel: string): { start: 
   return ranges;
 }
 
-/** Localized broadcast mention labels the composer can insert, plus common typed forms. */
-export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
+/** Localized broadcast mention labels the composer can insert on either client. */
+const BOT_GROUP_LOCALIZED_BROADCAST_LABELS = [
   '所有人', '所有伙伴', '所有夥伴', '诸人', '诸同伴', '众人', '諸人', '諸同伴', '眾人',
   '全員', 'すべての仲間', '모두', '모든 동반자', 'Everyone', 'All buddies',
   'Alle', 'Alle Freunde', 'Todos', 'Todos los amigos', 'Todos os amigos',
   'Tout le monde', 'Tous les amis', 'Semua orang', 'Semua Rekan',
-  'all', 'all bots', 'bots',
+] as const;
+
+/** Localized broadcast labels and common typed forms used when stripping task titles. */
+export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
+  ...BOT_GROUP_LOCALIZED_BROADCAST_LABELS, 'all', 'all bots', 'bots',
+] as const;
+
+// Keep sent broadcasts intact across reader locales and the Buddy rename.
+// The Desktop timeline and identity resolver recognize these complete labels.
+export const BOT_GROUP_BOT_BROADCAST_LABELS = [
+  '所有伙伴', '所有夥伴', 'すべての仲間', '모든 동반자', 'All buddies',
+  'Alle Freunde', 'Tous les amis', 'Todos los amigos', 'Todos os amigos', '诸同伴', '諸同伴',
+  'All teammates', '모든 동료', 'Alle Teammitglieder', 'Tous les coéquipiers',
+  'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚', 'bots',
+] as const;
+
+/** The longest-match renderers may recognize these even when no member has that name. */
+export const BOT_GROUP_RENDERED_BROADCAST_LABELS = [
+  ...BOT_GROUP_LOCALIZED_BROADCAST_LABELS, ...BOT_GROUP_BOT_BROADCAST_LABELS,
 ] as const;
 
 const LEADING_MENTION_SEPARATORS = /^[\s,，:：、]+/;
+/**
+ * Mention-terminating characters when checking a single known label without the full member roster:
+ * whitespace or clear mention-terminating punctuation, never letters/digits or name-joining marks
+ * (`_`, `-`, `.`, `/`, `(`), so prefix namesakes like `@小满满` or `@Alice2` are not misclassified.
+ */
+const SINGLE_MENTION_BOUNDARY = /^[\s,，:：、;；!！?？。~～—–]/;
+
+/** True when `text` already opens with `@<label>` (or full-width `＠<label>`) at a safe boundary. */
+export function hasLeadingBotGroupMention(text: string, rawLabel: string): boolean {
+  const label = rawLabel.trim();
+  if (!label) return false;
+  const trimmed = text.trimStart();
+  if (!(trimmed.startsWith('@') || trimmed.startsWith('＠')) || !trimmed.startsWith(label, 1)) return false;
+  const after = trimmed.slice(1 + label.length);
+  return after.length === 0 || SINGLE_MENTION_BOUNDARY.test(after);
+}
+
+/** Prepend `@<label> ` or normalize an existing leading mention for display.
+ * Longer labels of other members or broadcasts take precedence, as in the display parser.
+ */
+export function prependBotGroupMention(text: string, rawLabel: string, competingLabels: readonly string[] = []): string {
+  const label = rawLabel.trim();
+  if (!label) return text;
+  if (hasLeadingBotGroupMention(text, label)) {
+    const normalized = text.replace(/^(\s*)＠/, '$1@');
+    const leading = normalized.trimStart();
+    const longer = competingLabels.some(raw => {
+      const other = raw.trim();
+      return other.length > label.length && leading.startsWith(`@${other}`)
+        && endsAtBoundary(other, leading[other.length + 1]);
+    });
+    if (!longer) return normalized;
+  }
+  return text ? `@${label} ${text}` : `@${label}`;
+}
 
 /**
  * Strip leading `@member` / broadcast mentions from a group message before using it as a

@@ -1,6 +1,6 @@
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { PluginMarketService } from './service.js';
-import { type PluginMarketItem } from '../../shared/pluginMarket.js';
+import { catalogItem } from './agentCatalogItem.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -37,18 +37,6 @@ export interface PluginMarketAgentDeps {
     release(): void;
     ownerGeneration: number;
     consentPrompt(publisher: string | null): GhostInstallConsentPrompt;
-  };
-}
-
-export function catalogItem(item: PluginMarketItem, installed: InstalledState) {
-  return {
-    plugin_id: item.pluginId, ghost_id: item.ghostId, ...deliveryNamespaceFields(item), release_id: item.releaseId,
-    name: item.name, description: item.description, author: item.author,
-    version: item.version, scope: item.scope,
-    source: item.sourceType, marketplace: item.sourceMarketName,
-    install_state: item.installState,
-    installed: installed.exists,
-    availability: installed.exists ? installed.errorCode ?? 'available' : 'not-installed',
   };
 }
 
@@ -127,7 +115,8 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
             ...(previous ? { expectedInstalledApproval: ghostInstallApprovalToken(previous.approval) } : {}),
             allowSourceReplacement: false,
           },
-          { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent },
+          { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent,
+            installSource: 'agent_recommendation' },
         );
         const loadedVersion = previous ? await deps.loadedVersion?.(result.ghost, () => {
           try { authority.assertCurrent(); return true; } catch { return false; }

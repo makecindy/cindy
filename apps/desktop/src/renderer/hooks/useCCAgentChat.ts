@@ -1,4 +1,5 @@
 import { type OutputLimitDetails } from '@cindy/maker-shared';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 /**
  * useCCAgentChat — thin subscription layer over `makerChatStore`.
  * ---------------------------------------------------------------------------
@@ -219,6 +220,7 @@ interface UseCCAgentChatReturn {
   errorRetryText: string | null;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
   /** live 终态错误绑定的持久化 error 行 clientId;无则没有 persist 续跑依据。 */
   errorPersistId: string | null;
@@ -873,7 +875,7 @@ export function useCCAgentChat(
     // 路径。与 makerChatStore.hasBackgroundAgentWork 的远程豁免同口径。
     (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
     (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
-    (pendingQueueLength > 0 && !lightState.queuePaused);
+    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState));
 
   const setQueueExpanded = useCallback(
     (expanded: boolean) => {
@@ -1002,6 +1004,7 @@ export function useCCAgentChat(
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
+    worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
     errorPersistId: lightState.errorPersistId,
     disposedErrorPersistId: lightState.disposedErrorPersistId,

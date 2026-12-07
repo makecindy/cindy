@@ -80,6 +80,7 @@ vi.mock('electron', () => ({
     }
   },
   app: { isPackaged: false },
+  ipcMain: { on: vi.fn(), handle: vi.fn() },
   nativeTheme: { shouldUseDarkColors: false },
   screen: {},
   shell: {},
@@ -111,9 +112,11 @@ vi.mock('../window-theme-mode-store.js', () => ({
 }));
 
 import {
+  __resetSecondaryWindowsForTests,
   findSecondaryWindowForGroupChat,
   findSecondaryWindowForSession,
   openSessionInNewWindow,
+  registerSecondaryWindowIpc,
   updateSecondaryWindowVisibleSessions,
 } from '../secondary-windows';
 import { sidebarWindowExpansion } from '../sidebarWindowExpansion';
@@ -143,6 +146,18 @@ afterEach(() => {
 });
 
 describe('session window link targets', () => {
+  it('binds the configured foreground input observer to the new app window', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
+    const bindForegroundInput = vi.fn();
+    registerSecondaryWindowIpc({ bindForegroundInput });
+    try {
+      openSessionInNewWindow('task', null);
+      expect(bindForegroundInput).toHaveBeenCalledExactlyOnceWith(mocks.createdWindows[0]);
+    } finally {
+      __resetSecondaryWindowsForTests();
+    }
+  });
+
   it('encodes remote device and message anchors into the development window URL', () => {
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
     openSessionInNewWindow('task/1', null, 'remote-device', undefined, 'message/1?x=2&y=3');

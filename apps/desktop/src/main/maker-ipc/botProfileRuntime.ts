@@ -6,7 +6,7 @@ import {
 } from '../../shared/botGroupChat.js';
 import type { GroupBotSettings } from '../../shared/groupBotSettings.js';
 import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammateGuide.js';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -140,8 +140,8 @@ export interface BotProfileRuntimeDeps {
   /**
    * 这个伙伴绑定了哪些平台的机器人(Telegram / 飞书), 来自 bot-im-connections 记录(不含凭证)。
    *
-   * 主人私聊进的是伙伴主任务, 它与桌面共用、不带专线的 `telegramChatId` / `feishuChatId`;
-   * 没有这份清单, 主任务上就挂不上 `cindy_telegram_bot` / `cindy_feishu_bot`, 主人在私聊里
+   * 本人私聊进的是伙伴主任务, 它与桌面共用、不带专线的 `telegramChatId` / `feishuChatId`;
+   * 没有这份清单, 主任务上就挂不上 `cindy_telegram_bot` / `cindy_feishu_bot`, 用户在私聊里
    * 让伙伴发投票 / 发文件时它只能说「没有这组工具」。远端会话同样适用: 出站走的是本机连接。
    */
   listBotImChannels?: (input: { botId: string }) => readonly BotImChannel[];
@@ -529,7 +529,7 @@ export async function hydrateBotProfileRuntime(
 ): Promise<BotProfileRuntimeSnapshot | null> {
   if (!opts.id) return null;
   const db = getDbClient().drizzle;
-  const [row] = await db
+  let [row] = await db
     .select({
       botId: botSessionLinks.botId,
       role: botSessionLinks.role,
@@ -538,22 +538,51 @@ export async function hydrateBotProfileRuntime(
     })
     .from(botSessionLinks)
     .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .where(and(eq(botSessionLinks.sessionId, opts.id), eq(sessions.source, 'bot')))
+    .where(and(
+      eq(botSessionLinks.sessionId, opts.id),
+      or(eq(sessions.source, 'bot'), eq(botSessionLinks.role, 'collab')),
+    ))
     .limit(1);
-  // Group lanes, IM channel lanes and private-chat topics are long-lived like the
-  // canonical Chat and share its Profile/Home. Channel lanes and topics are
-  // full-profile lanes (not chat-only).
-  if (!row || !['canonical', 'delegation', 'group', 'channel', 'thread', 'routine'].includes(row.role)) return null;
+  let syntheticPendingCollab = false;
+  // First-turn bootstrap of a newly created companion Worker: the sessions row is
+  // persisted inside bootstrapSession before bot_session_links can reference it, so
+  // vendorOptions.collabBotId carries the validated botId for initial hydration.
+  if (!row && typeof opts.vendorOptions?.collabBotId === 'string' && opts.vendorOptions.collabBotId.trim()) {
+    const collabBotId = opts.vendorOptions.collabBotId.trim();
+    const [pendingProfile] = await db
+      .select({ id: botProfiles.id, status: botProfiles.status, currentVersion: botProfiles.currentVersion })
+      .from(botProfiles)
+      .where(eq(botProfiles.id, collabBotId))
+      .limit(1);
+    if (pendingProfile && pendingProfile.status === 'active') {
+      syntheticPendingCollab = true;
+      row = {
+        botId: pendingProfile.id,
+        role: 'collab',
+        routeKey: null,
+        profileVersion: pendingProfile.currentVersion,
+      };
+    }
+  }
+  // Group lanes, IM channel lanes, private-chat topics, and Orca collaboration
+  // roles (`collab`) share the teammate's Profile/Home/Memory/Skills.
+  if (!row || !['canonical', 'delegation', 'group', 'channel', 'thread', 'routine', 'collab'].includes(row.role)) return null;
   // A private-chat topic is the owner's own conversation, so it carries the main
   // Chat's owner-private abilities (cindy-bots-runtime.md「私聊话题」).
+  const isCollabLane = row.role === 'collab';
+  const collabOrcaRole = opts.orcaRole
+    ?? (opts.vendorOptions?.orcaRole === 'lead' || opts.vendorOptions?.orcaRole === 'worker'
+      ? opts.vendorOptions.orcaRole
+      : undefined);
   const privateChat = row.role === 'canonical' || row.role === 'thread';
-  const ownerChat = privateChat || row.role === 'routine';
+  const ownerChat = privateChat || row.role === 'routine' || isCollabLane;
   const [profile] = await db
     .select()
     .from(botProfiles)
     .where(eq(botProfiles.id, row.botId))
     .limit(1);
   if (!profile) return null;
+  if (isCollabLane && profile.status !== 'active') throw new Error('Companion is not active');
   const [version] = await db
     .select()
     .from(botProfileVersions)
@@ -698,9 +727,15 @@ export async function hydrateBotProfileRuntime(
     mcpMode = 'inherit';
     toolsetMode = 'inherit';
   }
-  const memoryEngineEnabled = !restrictedGuest && !projectMode && config.memory !== false;
-  opts.makerMemoryEnabled = restrictedGuest ? false : (projectMode ? config.memory !== false : memoryEngineEnabled);
-  if (restrictedGuest) {
+  // A regular member's lane with tools (auto / same-as-owner tier) still answers someone other than
+  // the owner: the teammate's memory reaches it only when the owner allowed group members to read it.
+  // An explicit member mask is the owner's own per-member grant and keeps its memory as before.
+  const guestMemoryDenied = (guestPolicy === 'auto' || guestPolicy === 'full')
+    && groupSettings?.allowGuestMemory !== true;
+  const memoryLocked = restrictedGuest || guestMemoryDenied;
+  const memoryEngineEnabled = !memoryLocked && !projectMode && config.memory !== false;
+  opts.makerMemoryEnabled = memoryLocked ? false : (projectMode ? config.memory !== false : memoryEngineEnabled);
+  if (memoryLocked) {
     opts.makerMemoryIndexSnapshot = '';
     delete opts.makerMemoryScopeKey;
   }
@@ -741,9 +776,9 @@ export async function hydrateBotProfileRuntime(
         memoryRef('bot', botMemoryScopeKey, 'read-write', botMemoryIndex),
         memoryRef('user', `profile:${row.botId}:v${row.profileVersion}`, 'read-only', userContextSource),
       ];
-  // Canonical Chats, private-chat topics, group lanes and IM channel lanes follow
+  // Canonical Chats, private-chat topics, group lanes, IM channel lanes, and collab roles follow
   // Profile updates; delegation children stay frozen.
-  const followsProfile = row.role === 'canonical' || row.role === 'thread' || row.role === 'routine' || row.role === 'group' || row.role === 'channel';
+  const followsProfile = row.role === 'canonical' || row.role === 'thread' || row.role === 'routine' || row.role === 'group' || row.role === 'channel' || isCollabLane;
   const [previousSnapshot] = await db
     .select({
       profileVersion: botRuntimeSnapshots.profileVersion,
@@ -977,12 +1012,12 @@ export async function hydrateBotProfileRuntime(
       runtimeConfiguredMcpServers.push(serverName);
     }
   }
-  // 主任务(主人私聊落点)与桌面共用, 不带专线的 chat 字段; 它靠「伙伴绑了哪些渠道」的标记
+  // 主任务(本人私聊落点)与桌面共用, 不带专线的 chat 字段; 它靠「伙伴绑了哪些渠道」的标记
   // 挂渠道工具 —— 写进 vendorOptions, 让各 harness 的 MCP 门禁(mcp-providers isEnabled /
   // codexEnvironment buildSessionMcpConfig / piEnvironment capabilityGated)按同一份标记放行。
   // 轮次内原生 API 的目标仍由逐轮租约决定, 无租约时 fail closed。飞书 send_*_to_user
   // 可在桌面/后台轮次由 feishuTransportRouting.ts 查询 canonical 归属, 经伙伴可用连接
-  // 通知已绑定主人; 伙伴连接不可用则拒绝发送, 不回落个人 bot, 也不授予轮次内 API 权限。
+  // 通知已绑定用户; 伙伴连接不可用则拒绝发送, 不回落个人 bot, 也不授予轮次内 API 权限。
   const boundImChannels: readonly BotImChannel[] =
     fullLane ? (deps.listBotImChannels?.({ botId: row.botId }) ?? [])
       // A scheduler may open this persisted lane before the chat provides vendor options.
@@ -994,7 +1029,7 @@ export async function hydrateBotProfileRuntime(
   // IM 专线(飞书连接交给伙伴后的群 / 话题)的渠道出站工具是这条专线回消息、回文件的
   // 载体, 不是伙伴的可选能力: 会话带飞书渠道 vendorOptions 时始终挂上, 伙伴显式收窄的
   // 工具集也不收掉它。只放行这一项, 不扩其它能力; 继承模式本来就包含它。
-  // 主任务同理: 伙伴绑了飞书机器人, 主人私聊里就该能直接发消息 / 发文件 / 调 Open API。
+  // 主任务同理: 伙伴绑了飞书机器人, 本人私聊里就该能直接发消息 / 发文件 / 调 Open API。
   if (
     (row.role === 'channel' && typeof opts.vendorOptions?.feishuChatId === 'string')
     || boundImChannels.includes('feishu')
@@ -1018,7 +1053,7 @@ export async function hydrateBotProfileRuntime(
   // Telegram 专线同理: cindy_telegram_bot 是这条专线在 Telegram 里发媒体 / 投票 / 表情、下载
   // 对方文件的载体, 不是伙伴可选能力; 会话带 Telegram 渠道 vendorOptions 时始终进 allowlist。
   // 它不映射到工具集(无插件 id), 所以只动 MCP allowlist。能不能动哪个 chat 由逐轮作用域判定。
-  // 主任务同理: 伙伴绑了 Telegram 机器人, 主人私聊里就该能直接发投票 / 媒体 / 调 Bot API。
+  // 主任务同理: 伙伴绑了 Telegram 机器人, 本人私聊里就该能直接发投票 / 媒体 / 调 Bot API。
   if (
     (row.role === 'channel' && typeof opts.vendorOptions?.telegramChatId === 'string')
     || boundImChannels.includes('telegram')
@@ -1029,6 +1064,29 @@ export async function hydrateBotProfileRuntime(
       && mcpCatalog.some((item) => item.name === imServer && item.available !== false)
     ) {
       runtimeConfiguredMcpServers.push(imServer);
+    }
+  }
+  if (isCollabLane) {
+    disabledToolsets = disabledToolsets.filter((id) => id !== 'collab');
+    if (
+      !runtimeConfiguredToolsets.includes('collab')
+      && toolsetCatalog.some((item) => item.id === 'collab' && item.available !== false)
+    ) {
+      runtimeConfiguredToolsets.push('collab');
+    }
+    if (
+      collabOrcaRole === 'lead'
+      && !runtimeConfiguredMcpServers.includes('cindy_orca')
+      && mcpCatalog.some((item) => item.name === 'cindy_orca' && item.available !== false)
+    ) {
+      runtimeConfiguredMcpServers.push('cindy_orca');
+    }
+    if (
+      collabOrcaRole === 'worker'
+      && !runtimeConfiguredMcpServers.includes('orca_worker_bridge')
+      && mcpCatalog.some((item) => item.name === 'orca_worker_bridge' && item.available !== false)
+    ) {
+      runtimeConfiguredMcpServers.push('orca_worker_bridge');
     }
   }
   if ((row.role === 'channel' && typeof opts.vendorOptions?.imessageChatId === 'string')
@@ -1064,8 +1122,8 @@ export async function hydrateBotProfileRuntime(
     botCreationEnabled: fullLane && helperAvailable,
     // Skill management is available before the first Skill exists. An empty
     // index must not hide the instructions for learning the first reusable method.
-    // IM 专线与主任务是同一个伙伴: 群 / 话题里学到的做法同样该沉淀成它自己的技能, 否则主人在
-    // 群里让它「记成技能」只能听到「当前任务只读」。写入仍只认主人触发的轮次(botSkillService
+    // IM 专线与主任务是同一个伙伴: 群 / 话题里学到的做法同样该沉淀成它自己的技能, 否则用户在
+    // 群里让它「记成技能」只能听到「当前任务只读」。写入仍只认绑定用户触发的轮次(botSkillService
     // 按逐轮渠道作用域判定), 其他成员触发时工具会说明原因。
     ownSkillsEnabled: (fullLane || row.role === 'channel') && helperAvailable && !opts.remoteHostId,
     botModeEnabled: fullLane,
@@ -1121,8 +1179,9 @@ export async function hydrateBotProfileRuntime(
     名单,是纯粹的上下文浪费。查失败当作「没有队友」,绝不拦住会话启动。
   */
   const teammates =
-    promptCapabilities.botModeEnabled
-      && promptCapabilities.partnerActionsEnabled && deps.listTeammates
+    ((promptCapabilities.botModeEnabled && promptCapabilities.partnerActionsEnabled)
+      || (isCollabLane && collabOrcaRole === 'lead'))
+      && deps.listTeammates
       ? await deps.listTeammates({ excludeBotId: row.botId }).catch(() => [])
       : [];
   const promptInput: BotSystemPromptInput = {
@@ -1140,6 +1199,12 @@ export async function hydrateBotProfileRuntime(
     ...(projectContext ? { projectMode: true } : {}),
     ...(teammates.length > 0 ? { teammates } : {}),
     contextSections: [
+      ...(isCollabLane && collabOrcaRole === 'lead' ? [
+        `## Orca Collaboration Lead (${profile.displayName})\nYou lead this collaboration task as ${profile.displayName}. You can invite any teammate from your roster into this collaboration by passing their \`bot_id\` to \`create_worker\` or \`create_workers\` on server \`cindy_orca\` (they bring their own model, memory, skills, and capabilities), or create a temporary anonymous Worker without \`bot_id\`.`,
+      ] : []),
+      ...(isCollabLane && collabOrcaRole === 'worker' ? [
+        `## Orca Collaboration Worker (${profile.displayName})\nYou are joining this collaboration task as ${profile.displayName} with your own persona, memory, skills, and capabilities. Follow the Orca Worker rules when reporting to the Lead (\`send_to_lead\`), and answer naturally whenever the user talks to you directly in your pane.`,
+      ] : []),
       ...(groupInstructions ? [
         `## Group Instructions\nFollow these owner-configured rules for this group with highest priority:\n${groupInstructions}`,
       ] : []),
@@ -1158,7 +1223,7 @@ export async function hydrateBotProfileRuntime(
       ...(groupProjectLane && projectContext && opts.makerMemoryEnabled ? [
         `Use the current project's memory tools for group project decisions. For this teammate's own preferences and reusable experience, read or update the Markdown records in ${JSON.stringify(unlinkedTeammateProjectMemoryDir(workspaceDir))} with file tools. Read its README.md before maintaining it.`,
       ] : []),
-      ...(projectMode && config.memory === false ? [
+      ...(projectMode && (config.memory === false || guestMemoryDenied) ? [
         `Memory is disabled for this Cindy task. Do not read, search, save or maintain memories in ${JSON.stringify(path.join(workspaceDir, '.cindy', 'memory'))}, even when project instructions describe a memory route. This runtime setting overrides the project's memory instructions.`,
       ] : []),
       buildBotProfileContextPrompt(profile.displayName),
@@ -1355,7 +1420,7 @@ export async function hydrateBotProfileRuntime(
       }
     }
   }
-  if (options.persistSnapshot !== false) {
+  if (options.persistSnapshot !== false && !syntheticPendingCollab) {
     await getDbClient().tx('bots.prepareRuntime', {
       snapshot: {
         id: snapshotId,

@@ -403,6 +403,27 @@ describe('isQueuePausedWithPending', () => {
     ).toBe(false);
   });
 
+  it('is true when execution-pause holds visible pending messages even with queuePaused=false', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [queued('a')],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [],
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it('is false when there are pending messages but the queue is not paused (it is draining)', () => {
     expect(
       isQueuePausedWithPending(state({ queuePaused: false, pendingQueue: [queued('a')] })),

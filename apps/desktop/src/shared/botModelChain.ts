@@ -160,10 +160,12 @@ export function selectBotFallbackRoute(
   remoteHostId: string | null | undefined,
   readMergedAccount: (providerId: string) => string | undefined,
   eligibleForSchedule?: (candidate: BotModelRoute) => boolean,
+  unavailableDeviceId?: string,
 ) {
   const currentIndex = botModelRouteIndex(chain, current);
   if (eligibleForSchedule && currentIndex < 0) return { route: null, routeLocked: undefined };
   const usable = (candidate: BotModelRoute) => {
+    if (unavailableDeviceId && candidate.agentDeviceId === unavailableDeviceId) return false;
     if (eligibleForSchedule && !eligibleForSchedule(candidate)) return false;
     if (remoteHostId) return candidate.harness !== 'acp' && candidate.harness === current.harness;
     // A plugin or another device owns its provider namespace. Placement here describes local accounts.

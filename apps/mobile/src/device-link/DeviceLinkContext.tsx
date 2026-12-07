@@ -7,6 +7,7 @@ import { findRemoteHistoryView } from '@/session/remoteHistoryView';
 import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
+  resetControlledPluginEnginesBackoff,
   setMobileAppForegroundForPluginEngines,
 } from '@/session/pluginEngines';
 import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgroundConnection';
@@ -19,6 +20,11 @@ import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAck
 import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { receiveHostTaskActivity } from '../widgets/foregroundTaskActivity';
 import { AppState, Platform } from 'react-native';
+import {
+  getEffectiveAppState,
+  reconcileForegroundStateFromNative,
+  subscribeAppForegroundState,
+} from '@/platform/appForegroundState';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { dispatchCredentialSwitchOutcome } from '@/session/credentialSwitchOutcome';
 import { mobileRuntimeIdentity } from '@/debug/mobileRuntimeIdentity';
@@ -60,6 +66,7 @@ import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   FILE_BROWSER_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
+  PLUGIN_COLLECTION,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
@@ -108,8 +115,8 @@ import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldU
   mobileAgentNetShouldProbeLegacyPeer, mobileAgentNetPrefersPrimary, verifyMobileAgentNetTransportProof,
   connectMobileAgentNetSessionPeer, mobileAgentNetPeerConnectedAt, mobileAgentNetPeerRoute, mobileAgentNetPeerState, mobileAgentNetRelayStalled,
   mobileAgentNetSession, notifyMobileAgentNetNetworkChanged, useMobileAgentNetSessions,
-  clearMobileAgentNetIdentityRefusal } from './agentNetRuntime';
-import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
+  clearMobileAgentNetIdentityRefusal, isMobileAgentNetDirectoryPending, subscribeMobileAgentNetDirectory } from './agentNetRuntime';
+import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
 import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
@@ -148,6 +155,11 @@ import {
 } from '@/session/agentCapabilitiesCache';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { evictComposerPaletteCacheForDevice, resetComposerPaletteCache } from '@/session/composerPaletteCache';
+import {
+  evictComposerPluginCacheForDevice,
+  invalidateComposerPluginCatalogCache,
+  resetComposerPluginConnection,
+} from '@/session/remoteComposerPlugins';
 import {
   evictPluginResultCardCacheForDevice,
   invalidatePluginResourceCache,
@@ -253,7 +265,11 @@ import {
   updatePresenceAvailability,
 } from '@/device-link/presenceRecovery';
 import { createOfflineMirrorWipeQueue } from '@/device-link/offlineMirrorWipeQueue';
-import { createAgentNetPeerReconnectWaits, isAgentNetPeerReconnecting } from '@/device-link/agentNetPeerReconnect';
+import { AGENT_NET_PEER_RECONNECT_WAIT_MS, createAgentNetPeerReconnectWaits, isAgentNetPeerReconnecting } from '@/device-link/agentNetPeerReconnect';
+import {
+  createMobileAgentNetSessionUpgradeController,
+  type MobileAgentNetSessionUpgradeController,
+} from '@/device-link/agentNetSessionUpgrade';
 import {
   bridgeLatestMessagePage,
   listMessagesWithPayloadRetry,
@@ -268,6 +284,28 @@ import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
+
+const UNKNOWN_IP_CHECK_MIN_INTERVAL_MS = 1_000;
+
+/**
+ * Normalizes OS local interface IPs into a deterministic signature for route-change detection.
+ * Used when iOS `expo-network` reports `UNKNOWN` (e.g. active VPN/TUN) across Wi-Fi ↔ cellular switches.
+ */
+function normalizeLocalIpSignature(raw: readonly string[] | null | undefined): string | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const ip = typeof item === 'string' ? item.trim().split('%')[0] : '';
+    if (!ip || seen.has(ip)) continue;
+    if (isIpv4Literal(ip)) {
+      if (ip === '0.0.0.0' || ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
+      seen.add(ip);
+    } else if (ip.includes(':') && isUsableIpv6Candidate(ip)) {
+      seen.add(ip);
+    }
+  }
+  return seen.size > 0 ? [...seen].sort().join(',') : null;
+}
 
 export interface DeviceLinkConnectionState {
   status: DeviceLinkStatus;
@@ -320,6 +358,8 @@ export interface DeviceLinkContextValue {
   /** Current remote ACK identity; null until every requested topic is confirmed. */
   getSubscriptionIdentity?(deviceId: string, topics: readonly Topic[]): number | null;
   lastPresenceSnapshot: PresenceSnapshot | null;
+  /** Coalesced per-device snapshots from the most recent presence flush (no dropped devices within a burst). */
+  lastPresenceBatch?: readonly PresenceSnapshot[];
   /** 当前 relay 连接代内的逐设备 availability；null = 本代尚无权威 verdict。 */
   getPresenceAvailability(deviceId: string): boolean | null;
   /** 逐设备的可用性/重连代次：忽略其它设备 presence、直连/中继切路径与在线态 busy/改名抖动。 */
@@ -626,6 +666,27 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   // 官方中转 ↔ 自建中转切换时,与换账号走同一条重建连接的路径(见下方 client effect 依赖)。
   const relayRouteGeneration = useSelfHostedRelayRouteGeneration();
   const agentNetPreferences = useMobileAgentNetPreferences();
+  useEffect(() => {
+    if (agentNetPreferences.ready) return;
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 500;
+    const hydrate = () => {
+      void waitForMobileAgentNetPreferences().catch(() => {
+        if (cancelled || getMobileAgentNetPreferences().ready) return;
+        if (retryDelay === 500) {
+          mobileDebugLog('warn', 'device-link', 'Agent-Net preferences unreadable; retrying');
+        }
+        retry = setTimeout(hydrate, retryDelay);
+        retryDelay = Math.min(30_000, retryDelay * 2);
+      });
+    };
+    hydrate();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
+  }, [agentNetPreferences.ready]);
   const [directBridge] = useState(() => createDirectRuntimeBridge());
   const sharedTaskApi = useSharedTaskApi();
   const currentDataOwnerIdRef = useRef<string | null>(auth.user?.id ?? null);
@@ -640,6 +701,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
    * of that connection for a peer on its session, so identity checks and per-connection epochs use this one.
    */
   const routedRef = useRef<RoutedDeviceLinkClient | null>(null);
+  const sessionUpgradeRef = useRef<MobileAgentNetSessionUpgradeController | null>(null);
   const readConnectionsRef = useRef<ReadDeviceConnections | null>(null);
   const getDeviceConnections = useCallback<ReadDeviceConnections>(
     ids => readConnectionsRef.current?.(ids) ?? NO_DEVICE_CONNECTIONS, [],
@@ -719,13 +781,28 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     new Map<string, PresenceUnavailableVerdict>(),
   );
   // Offline only because this phone's Agent-Net connection to it dropped and is being redialed (agentNetPeerReconnect.ts).
+  const reconnectingPeersRef = useRef(new Map<string, number>());
   const isPeerReconnecting = useCallback((deviceId: string) => isAgentNetPeerReconnecting({
     deviceId,
     available: presenceAvailableByDeviceRef.current.get(deviceId),
     verdict: presenceUnavailableVerdictsRef.current.get(deviceId)?.kind,
     revoked: revokedDevicesStore.has(deviceId),
-    agentNetPeer: mobileAgentNetPeerState(deviceId),
+    agentNetPeer: isMobileAgentNetDirectoryPending()
+      ? reconnectingPeersRef.current.has(deviceId) ? 'online' : null
+      : mobileAgentNetPeerState(deviceId),
   }), []);
+  // Shared task peers have no account-level presence stream; treat them optimistically (null)
+  // before handshake settles, and only report false after explicit offline/host-close evidence.
+  const sharedTaskOfflinePeersRef = useRef(new Set<string>());
+  const syncReconnectingPeer = useCallback((deviceId: string): boolean => {
+    const wasReconnecting = reconnectingPeersRef.current.has(deviceId);
+    const nextReconnecting = isPeerReconnecting(deviceId);
+    if (nextReconnecting && !wasReconnecting) reconnectingPeersRef.current.set(deviceId, performance.now() + AGENT_NET_PEER_RECONNECT_WAIT_MS);
+    if (!nextReconnecting) reconnectingPeersRef.current.delete(deviceId);
+    return wasReconnecting !== nextReconnecting;
+  }, [isPeerReconnecting]);
+  const peerReconnectRemainingMs = useCallback((deviceId: string) =>
+    (reconnectingPeersRef.current.get(deviceId) ?? 0) - performance.now(), []);
   const [peerReconnectWaits] = useState(createAgentNetPeerReconnectWaits);
   const presenceWipeTimerDeps = useMemo(() => ({
     ...basePresenceWipeTimerDeps,
@@ -771,10 +848,79 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const [connectionIssue, setConnectionIssue] = useState<DeviceLinkConnectionIssue | null>(null);
   const [presenceVersion, setPresenceVersion] = useState(0);
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
-  const bumpAvailabilityVersion = useCallback(() => {
-    setPresenceVersion((version) => version + 1);
-    setAvailabilityVersion((version) => version + 1);
+  const [lastPresenceSnapshot, setLastPresenceSnapshot] = useState<PresenceSnapshot | null>(null);
+  const [lastPresenceBatch, setLastPresenceBatch] = useState<readonly PresenceSnapshot[]>([]);
+  const providerMountedRef = useRef(true);
+  useEffect(() => {
+    providerMountedRef.current = true;
+    return () => {
+      providerMountedRef.current = false;
+    };
   }, []);
+  const pendingPresenceBatchRef = useRef<{
+    bumpPresence: boolean;
+    bumpAvailability: boolean;
+    snapshots: Map<string, PresenceSnapshot>;
+    scheduled: boolean;
+    epoch: number;
+  }>({
+    bumpPresence: false,
+    bumpAvailability: false,
+    snapshots: new Map(),
+    scheduled: false,
+    epoch: 0,
+  });
+  const queuePresencePublish = useCallback((update: {
+    bumpPresence?: boolean;
+    bumpAvailability?: boolean;
+    snapshot?: PresenceSnapshot;
+  }) => {
+    const pending = pendingPresenceBatchRef.current;
+    if (update.bumpPresence || update.bumpAvailability) pending.bumpPresence = true;
+    if (update.bumpAvailability) pending.bumpAvailability = true;
+    if (update.snapshot) {
+      pending.snapshots.delete(update.snapshot.deviceId);
+      pending.snapshots.set(update.snapshot.deviceId, update.snapshot);
+    }
+    if (pending.scheduled) return;
+    pending.scheduled = true;
+    const scheduledEpoch = pending.epoch;
+    queueMicrotask(() => {
+      if (!providerMountedRef.current || pending.epoch !== scheduledEpoch) return;
+      pending.scheduled = false;
+      const bumpPresence = pending.bumpPresence;
+      const bumpAvailability = pending.bumpAvailability;
+      const snapshots = pending.snapshots.size > 0 ? Array.from(pending.snapshots.values()) : null;
+      pending.bumpPresence = false;
+      pending.bumpAvailability = false;
+      pending.snapshots.clear();
+      if (bumpPresence) setPresenceVersion((version) => version + 1);
+      if (bumpAvailability) setAvailabilityVersion((version) => version + 1);
+      if (snapshots) {
+        setLastPresenceBatch(snapshots);
+        setLastPresenceSnapshot(snapshots[snapshots.length - 1]);
+      }
+    });
+  }, []);
+  const bumpAvailabilityVersion = useCallback(() => {
+    queuePresencePublish({ bumpAvailability: true });
+  }, [queuePresencePublish]);
+  useEffect(() => subscribeMobileAgentNetDirectory(() => {
+    let changed = false;
+    for (const [deviceId, available] of presenceAvailableByDeviceRef.current) {
+      if (available === false && syncReconnectingPeer(deviceId)) changed = true;
+    }
+    if (changed) bumpAvailabilityVersion();
+    peerReconnectWaits.notify();
+  }), [bumpAvailabilityVersion, peerReconnectWaits, syncReconnectingPeer]);
+  const noteSharedTaskPeerOffline = useCallback((client: PeerLinks, deviceId: string, err: unknown) => {
+    if (clientRef.current !== client || !isSharedTaskPeer(deviceId)) return;
+    if ((err as { code?: unknown } | null)?.code !== 'DEVICE_OFFLINE') return;
+    if (!sharedTaskOfflinePeersRef.current.has(deviceId)) {
+      sharedTaskOfflinePeersRef.current.add(deviceId);
+      bumpAvailabilityVersion();
+    }
+  }, [bumpAvailabilityVersion]);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   // status callback 中先同步推进 ref，再触发 rehydrate；React state 的下一次 render
   // 才会把同一代暴露给页面。这样全局补齐与页面首开使用完全相同的 single-flight key。
@@ -789,7 +935,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return source && source !== client ? scopedEpochsRef.current.get(source)
       ?? (source === client?.crossAccountConnection() ? crossAccountEpochRef.current : 0) : connectionEpochRef.current;
   }, []);
-  const [lastPresenceSnapshot, setLastPresenceSnapshot] = useState<PresenceSnapshot | null>(null);
   const accountGenerationRef = useRef<number | null>(null);
   const [rosterVersion, setRosterVersion] = useState(0);
   const [providerShareCatalogVersions, setProviderShareCatalogVersions] = useState<Record<string, number>>({});
@@ -905,12 +1050,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // Auth owns disk card cleanup on an actual sign-out or account switch;
     // this also runs before cold-start identity restoration.
     resetTaskTagCatalogCache();
+    const pendingPresence = pendingPresenceBatchRef.current;
+    pendingPresence.epoch += 1;
+    pendingPresence.bumpPresence = false;
+    pendingPresence.bumpAvailability = false;
+    pendingPresence.snapshots.clear();
+    pendingPresence.scheduled = false;
+    setLastPresenceBatch([]);
     setLastPresenceSnapshot(null);
     setProviderShareCatalogVersions({});
     resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
-    bumpAvailabilityVersion();
+    reconnectingPeersRef.current.clear();
+    sharedTaskOfflinePeersRef.current.clear();
+    setPresenceVersion((version) => version + 1);
+    setAvailabilityVersion((version) => version + 1);
     setRosterVersion((version) => version + 1);
-  }, [bumpAvailabilityVersion, rosterContinuity]);
+  }, [rosterContinuity]);
 
   /**
    * availability 放在 ref 里供 transport 同步读取；每次真实的三态变化也必须发布给
@@ -968,7 +1123,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         || connectionEpochFor(deviceId) !== connectionEpoch
         || backgroundReleaseGenerationRef.current !== releaseGeneration
         || backgroundReleaseInFlightRef.current
-        || AppState.currentState !== 'active'
+        || getEffectiveAppState() !== 'active'
         || !canUsePeerData(client, deviceId)
         || revokedDevicesStore.has(deviceId)
         || client.isOutboundExplicitlyClosed(deviceId)
@@ -988,14 +1143,18 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       presenceAvailabilityEpochsRef.current,
       remoteResponseEvidenceEpochs,
       deviceId,
-      () => sendOpenLinkWithAccessHandling(client, deviceId, allowProbe, checkAvailability, pendingReplyRecovery),
+      () => sendOpenLinkWithAccessHandling(client, deviceId, allowProbe, checkAvailability, pendingReplyRecovery)
+        .catch((err) => {
+          noteSharedTaskPeerOffline(client, deviceId, err);
+          throw err;
+        }),
       { retainSuccessful: true, refreshSettled },
     );
     if (previous && previous !== tracked) refreshedOpenLinksRef.current.set(previous, tracked);
     ownRequest = tracked;
     if (!presendRecovery) explicitOpenLinksRef.current.add(tracked);
     return tracked;
-  }, [connectionEpochFor]);
+  }, [connectionEpochFor, noteSharedTaskPeerOffline]);
 
   /** The device's current handshake is this one, or only a refresh of it. */
   const isCurrentOpenLink = useCallback((deviceId: string, tracked: object) => {
@@ -1230,8 +1389,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     );
     if (!plan) return { retry: false };
 
-    // 只失效当前 peer 的旧成功快照和瞬时链路失败，避免 A 的恢复改变 B 的节流状态。
-    invalidateScheduleIndexesAfterLinkRecovery(targetDeviceId);
     const result = await rehydrateDeviceLinkPeer(plan, {
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
@@ -1273,13 +1430,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       createDeviceSendCohort: (deviceId) => createDeviceSendCohort(deviceId),
       openLink: (deviceId) => sendOpenLinkOnce(client, deviceId),
       subscribe: (deviceId, topics) => sendTrackedSubscribe(client, deviceId, topics),
-      requestSessionsReseed: (deviceId) => remoteSessionStore.requestReseed(deviceId),
+      requestSessionsReseed: (deviceId) => {
+        invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+        remoteSessionStore.requestReseed(deviceId);
+      },
       onDeviceReachable: (deviceId) => {
         // 重连后没有全量 presence；目标端真实应答足以收口上一代遗留清理，
         // 但不伪造 available=true，仍服从之后到达的权威 presence。
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
         remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
         invalidateOfflineScheduleIndexFailureFor(deviceId);
+        // 仅在目标 peer 真正恢复可达后（且受每设备恢复冷却窗节流）失效该 peer 的旧成功快照，
+        // 避免弱网下失败重连退避循环在对端尚未恢复时反复清缓存并引发全量重拉。
+        invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+        if (sharedTaskOfflinePeersRef.current.delete(deviceId) && isSharedTaskPeer(deviceId)) {
+          bumpAvailabilityVersion();
+        }
       },
       onDeviceRemoteDisabled: (deviceId) => {
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
@@ -1293,6 +1459,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             deviceId,
           ),
         });
+        if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
         presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
         clearDeviceResponsivenessTrackingFor(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
@@ -1305,6 +1472,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           // Logical peers have no same-account presence entry. Preserve the
           // existing bounded peer retry instead of waiting for an impossible
           // physical-presence transition. Never restart the shared relay.
+          sharedTaskOfflinePeersRef.current.add(deviceId);
           remoteSubscribedTopicsRef.current.delete(deviceId);
           clearDeviceResponsivenessTrackingFor(deviceId);
           markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId);
@@ -1321,6 +1489,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             deviceId,
           ),
         });
+        if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
         presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
         clearDeviceResponsivenessTrackingFor(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
@@ -1480,6 +1649,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       resetPresenceAvailabilityEpochs(remoteResponseEvidenceEpochs);
       presencePendingRecoveryDeviceIdsRef.current.clear();
       presenceUnavailableVerdictsRef.current.clear();
+      reconnectingPeersRef.current.clear();
+      sharedTaskOfflinePeersRef.current.clear();
       backgroundReleaseInFlightRef.current = false;
       setStatus('stopped');
       setSharedTaskAvailable(undefined);
@@ -1502,6 +1673,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       registryRef.current.clear();
       remoteSubscribedTopicsRef.current.clear();
       forcedPeerRecoveryIntentRef.current.clear();
+    }
+
+    // Wait for Agent-Net preferences hydration from AsyncStorage before instantiating the client.
+    // Otherwise cold start builds a throwaway client with ready=false and tears it down ~50ms later.
+    if (!agentNetPreferences.ready) {
+      return;
     }
 
     // 新账号/新 client 必须从空的 peer 生命周期表开始；旧连接迟到的恢复结果
@@ -1549,20 +1726,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // Desktop 版本都支持的 link-open，不增加 wire/capability 要求。
       peerFailurePolicy: 'isolate-peer',
       backoffOfflineLinkOpen: true,
-      // 手机弱网(切基站 / 弱 WiFi)下 TCP 半开假活远比桌面常见,收紧心跳把
-      // 半开检测从默认 ~60s(20s×3 tick)压到 ~20s(10s×2 tick);检测到即
-      // fail 全部 pending invoke,不让用户操作干等 30s 请求超时。仅手机端
-      // opt-in 覆盖,桌面端默认曲线不变。
+      // 手机弱网(切基站 / 弱 WiFi)下 TCP 半开假活远比桌面常见,正常网络下保持
+      // 快速半开检测(~20s = 10s×2 tick),检测到即 fail 全部 pending invoke,不让用户
+      // 干等 30s 请求超时。高 RTT(>500ms)或大包分片持续入站时,由 DeviceLinkClient
+      // 按 weakNet* 上限自适应放宽心跳容错(最多 4 miss / 50s)与默认请求超时(30s),
+      // 减少航班/卫星等高延迟弱网下的无谓自杀重连;仅手机端 opt-in,桌面端默认不变。
       timing: {
         pingIntervalMs: 10_000,
         pongMissLimit: 1,
+        weakNetPongMissLimit: 4,
         getTokenTimeoutMs: 10_000,
         handshakeTimeoutMs: 12_000,
-        // 请求超时收紧到 15s(默认 30s):被控端卡死时 30s 才失败让用户干等半分钟,
-        // 也把熔断器凑齐「连续超时」信号的时间拖长一倍。长执行通道(desktop-cmd:run /
-        // worktree:create / schedule 等)在 sendInvoke 按 invokeTimeouts 解析规则单独放宽,
-        // 与桌面控制端同一张协议契约表,不受此默认值影响。
+        // 正常网络保持 15s(默认 30s):被控端卡死时不让用户干等半分钟,也避免熔断器
+        // 信号拉长一倍;长执行通道按 invokeTimeouts 单独放宽。高 RTT(>500ms)或大包
+        // 分片入站期间自动放宽到 30s(仍在被控端默认 orphan/outbox 预算内)。
         requestTimeoutMs: 15_000,
+        weakNetRequestTimeoutMs: 30_000,
       },
     };
     const legacyOptions: DeviceLinkClientOptions = {
@@ -1590,7 +1769,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       authorizationScheme: () => (getActiveSelfHostedRelay() ? 'CindyRelay' : 'Bearer'),
       // 自建中转的设备签名(docs/self-hosted-relay-plan.md §16);官方中转返回 null。
-      // 收到的消息在分发前核对主人签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
+      // 收到的消息在分发前核对拥有者签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
       frameAuth: currentSelfHostedRelayFrameAuth,
       transportCapabilities: () => isMobileAgentNetActive() ? ['agent-net-node-v2'] : [],
       transportAttestation: mobileAgentNetTransportProof,
@@ -1657,8 +1836,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // Agent-Net sessions (docs/agent-net-session-plan.md §10, stage 4), as the Desktop and Node Host assemble them: with a
     // computer that also runs the session layer, links, requests, results and pushes go on the session instead of Device Link
     // frames; with Agent-Net off or an older computer every call goes to the routed client unchanged. The phone only controls.
+    let disposed = false;
     let facade: PeerLinks | null = null;
     let recoverPeerOnNewSession: ((deviceId: string) => void) | null = null;
+    let sessionUpgrade: MobileAgentNetSessionUpgradeController | null = null;
     const sessionLinks: AgentNetSessionLinks | null = !agentNetEnabled ? null : new AgentNetSessionLinks({
       session: mobileAgentNetSession,
       connectionEpoch: (deviceId): number => (facade ?? routed).connectionFor(deviceId).getConnectionEpoch(),
@@ -1673,16 +1854,87 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // The link to it broke with its previous session and a new one is here: recover it as after a Device Link transport reset.
       reopenLink: (deviceId) => recoverPeerOnNewSession?.(deviceId),
       // File connections on the session end with it (the computer has no idle timer for them).
-      onSessionClosed: (deviceId) => resetMobilePeer(deviceId),
+      onSessionClosed: (deviceId) => {
+        resetMobilePeer(deviceId);
+        if (!isScopedPeer(deviceId)) sessionUpgrade?.noteSessionClosed(deviceId);
+      },
       log: mobileDeviceLinkLogger,
     });
-    useMobileAgentNetSessions(sessionLinks ? { laneFor: agentNetSessionLane, handlers: (deviceId) => sessionLinks.handlers(deviceId) } : null);
-    const client: PeerLinks = sessionLinks ? (facade = routeSessionPeers(routed, sessionLinks, mobileDeviceLinkLogger)) : routed;
+    useMobileAgentNetSessions(sessionLinks ? {
+      laneFor: agentNetSessionLane,
+      handlers: (deviceId) => {
+        const handlers = sessionLinks.handlers(deviceId);
+        queueMicrotask(() => {
+          if (!disposed && !isScopedPeer(deviceId) && mobileAgentNetSession(deviceId)) {
+            sessionUpgrade?.noteSessionReady(deviceId);
+          }
+        });
+        return handlers;
+      },
+    } : null);
+    const client: PeerLinks = sessionLinks ? (facade = routeSessionPeers(routed, sessionLinks, mobileDeviceLinkLogger, {
+      onSessionHandoff: (peer) => {
+        sessionUpgrade?.noteUpgraded(peer);
+        mobileDebugLog('info', 'device-link', 'agent-net session handoff complete', {
+          scoped: isScopedPeer(peer),
+        });
+        if (!disposed && client === clientRef.current && !backgroundReleaseInFlightRef.current) {
+          const plan = registryRef.current.snapshotDevice(peer);
+          if (plan && plan.topics.length > 0) {
+            remoteSubscribedTopicsRef.current.delete(peer);
+            void sendTrackedSubscribe(client, peer, plan.topics).catch(() => undefined);
+          }
+          queuePresencePublish({ bumpPresence: true });
+        }
+      },
+    })) : routed;
+    if (sessionLinks) {
+      sessionUpgrade = createMobileAgentNetSessionUpgradeController({
+        isForeground: () => getEffectiveAppState() === 'active' && !backgroundReleaseInFlightRef.current,
+        isEligiblePeer: (peer) => !disposed
+          && client === clientRef.current
+          && scopeCurrent()
+          && !isScopedPeer(peer)
+          && isMobileAgentNetActive()
+          && !revokedDevicesStore.has(peer)
+          && !unresponsiveDevicesStore.has(peer)
+          && !rehydrateSuppressedDeviceIds.has(peer)
+          && !client.isOutboundExplicitlyClosed(peer)
+          && presenceAvailableByDeviceRef.current.get(peer) !== false,
+        isOnSession: (peer) => sessionLinks.ownsOutbound(peer),
+        isSessionAvailable: (peer) => sessionLinks.available(peer),
+        hasOldDeviceLink: (peer) => routed.isLinkReady(peer) || routed.needsLinkRecovery(peer),
+        isOldDeviceLinkDrained: (peer) => routed.getReliableSendQueueDepth(peer) === 0 && !routed.hasPendingRequestsTo(peer),
+        getCloseEpoch: (peer) => userCloseEpochsRef.current.get(peer) ?? 0,
+        upgradeLink: (peer) => sendOpenLinkOnce(client, peer, false, true).request.then(() => undefined),
+        log: mobileDeviceLinkLogger,
+      });
+      sessionUpgradeRef.current = sessionUpgrade;
+    }
+    const offSessionUpgradeProgress = sessionUpgrade
+      ? routed.onPeerSendProgress((peer) => {
+        if (!isScopedPeer(peer)) sessionUpgrade?.notePeerDrained(peer);
+      })
+      : () => {};
+    const offSessionUpgradeAccepted = sessionUpgrade && sessionLinks
+      ? routed.onPeerStreamAccepted((peer) => {
+        if (!isScopedPeer(peer) && sessionLinks.available(peer) && !sessionLinks.ownsOutbound(peer)) {
+          sessionUpgrade?.noteSessionReady(peer);
+        }
+      })
+      : () => {};
     // File bytes go on the session only when this call to the computer really does (outboundOnSession): with a Device Link link
     // still alive to it the bytes stay on WebRTC rather than going block by block over Device Link.
     const offFileStreams = sessionLinks
       ? installPeerStreamTransport((deviceId) => !isScopedPeer(deviceId) && outboundOnSession(routed, sessionLinks, deviceId)) : () => {};
     meterDeviceLinkInvokes(client);
+    // Stop this client immediately if an authenticated owner is cleared (logout or switch),
+    // before React cleanup runs, so in-flight createWebSocket rejections see stopped=true.
+    const offOwnerChange = subscribeMobileAuthOwner(() => {
+      if (clientOwner.accountKey !== '' && !getMobileAuthOwner().accountKey) {
+        client.stop();
+      }
+    });
     clientRef.current = client;
     routedRef.current = routed;
     readConnectionsRef.current = ids => readDeviceConnections(
@@ -1721,15 +1973,28 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       () => connectionEpochRef.current,
     );
     recoveryDiagnostics.set(client, diagnostics);
-    if (AppState.currentState === 'active') diagnostics.foreground();
+    if (getEffectiveAppState() === 'active') diagnostics.foreground();
     let networkPathChanged = false;
     let lastConnectedNetworkType: string | undefined;
+    let lastLocalIpSignature: string | undefined;
+    let localIpCheckRevision = 0;
+    let lastUnknownIpCheckAt = -Infinity;
+    let pendingLocalIpTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingLocalIpTriggerRecovery = false;
+    const clearPendingLocalIpCheck = () => {
+      if (pendingLocalIpTimer !== undefined) {
+        clearTimeout(pendingLocalIpTimer);
+        pendingLocalIpTimer = undefined;
+      }
+      pendingLocalIpTriggerRecovery = false;
+    };
     const recoverNetwork = (urgent: boolean) => {
       const replaceOldPath = networkPathChanged;
       networkPathChanged = false;
       // Agent-Net connections send from the new address now and gather candidates again (the Desktop's network watcher does the same);
       // on a route change its relay connection is replaced too, as Device Link's below.
       if (agentNetEnabled && (urgent || replaceOldPath)) notifyMobileAgentNetNetworkChanged({ routeChanged: replaceOldPath });
+      if (replaceOldPath) sessionUpgrade?.noteNetworkChanged();
       // Only this phone's established connection used the lost route. Keep
       // handshakes and congestion backoff on their existing recovery path.
       if (replaceOldPath && client.getStatus() === 'online') {
@@ -1740,6 +2005,45 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       } else {
         client.notifyNetworkChanged({ urgent });
       }
+    };
+    const inspectLocalIpRoute = (options: { triggerRecovery: boolean; force?: boolean; now?: number }) => {
+      if (!MobileAgentNetEngine.supportsLocalIpAddresses()) return;
+      const now = options.now ?? Date.now();
+      const elapsed = now - lastUnknownIpCheckAt;
+      if (!options.force && elapsed < UNKNOWN_IP_CHECK_MIN_INTERVAL_MS) {
+        // Coalesce rapid UNKNOWN notifications into one trailing check instead of dropping
+        // a real Wi-Fi <-> cellular switch that lands within 1 s of an earlier check.
+        pendingLocalIpTriggerRecovery = pendingLocalIpTriggerRecovery || options.triggerRecovery;
+        if (pendingLocalIpTimer === undefined) {
+          pendingLocalIpTimer = setTimeout(() => {
+            pendingLocalIpTimer = undefined;
+            const shouldRecover = pendingLocalIpTriggerRecovery;
+            pendingLocalIpTriggerRecovery = false;
+            if (!disposed) inspectLocalIpRoute({ triggerRecovery: shouldRecover, force: true });
+          }, Math.max(0, UNKNOWN_IP_CHECK_MIN_INTERVAL_MS - elapsed));
+        }
+        return;
+      }
+      const shouldRecover = options.triggerRecovery || pendingLocalIpTriggerRecovery;
+      clearPendingLocalIpCheck();
+      lastUnknownIpCheckAt = now;
+      const revision = ++localIpCheckRevision;
+      void MobileAgentNetEngine.localIpAddresses().then((ips) => {
+        if (disposed || revision !== localIpCheckRevision) return;
+        const signature = normalizeLocalIpSignature(ips);
+        if (!signature) return;
+        const changed = lastLocalIpSignature !== undefined && lastLocalIpSignature !== signature;
+        lastLocalIpSignature = signature;
+        if (!changed || !shouldRecover) return;
+        networkPathChanged = true;
+        const effectiveAppState = getEffectiveAppState();
+        mobileDebugLog('info', 'device-link', 'network route changed via local ip', {
+          appState: AppState.currentState,
+          ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
+          addresses: ips?.length ?? 0,
+        });
+        if (effectiveAppState === 'active') recoverNetwork(true);
+      }).catch(() => { /* Keep existing route evidence when native interface lookup fails. */ });
     };
     const offIssue = client.onConnectionIssue(setConnectionIssue);
     const offCrossAccountIssue = client.onSeparateCrossAccountIssue((issue) => {
@@ -1756,6 +2060,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     ])].filter((deviceId) => routed.connectionFor(deviceId) === connection);
     // This phone lost its route to a peer; that is not a verdict about the peer.
     const invalidatePeerWithoutRoute = (deviceId: string) => {
+      sessionUpgrade?.cancelPeer(deviceId);
       catalogRefresh.suspend(deviceId);
       invalidatePeerLinkState(deviceId, openLinkInFlightRef.current,
         remoteSubscribedTopicsRef.current, noteSessionLiveStreamsInterrupted);
@@ -1794,17 +2099,21 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         const stalePeers = new Set([
           ...registryRef.current.deviceIds(),
           ...presenceAvailableByDeviceRef.current.keys(),
+          ...sharedTaskOfflinePeersRef.current,
           ...rehydrateSuppressedDeviceIds,
         ]);
         for (const deviceId of stalePeers) {
           if (!isSharedTaskPeer(deviceId) || routed.connectionFor(deviceId) !== routed.crossAccountConnection()) continue;
+          const hadSharedOffline = sharedTaskOfflinePeersRef.current.delete(deviceId);
           markPresenceAvailabilityEpoch(presenceAvailabilityEpochsRef.current, deviceId);
+          const hadStoredAvailability = presenceAvailableByDeviceRef.current.has(deviceId);
           publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => {
             if (availabilityByDevice.get(deviceId) === false) {
               presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
             }
             availabilityByDevice.delete(deviceId);
           });
+          if (hadSharedOffline && !hadStoredAvailability) bumpAvailabilityVersion();
           presenceUnavailableVerdictsRef.current.delete(deviceId);
           lastDeliveredPresenceByDevice.delete(deviceId);
           rehydrateSuppressedDeviceIds.delete(deviceId);
@@ -1828,6 +2137,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       if (next !== 'online') { invalidateConnectionPeers(connection); return; }
       restorePendingReplyLinks(client, false, connection);
       for (const deviceId of connectionPeerIds(connection)) {
+        sharedTaskOfflinePeersRef.current.delete(deviceId);
         presenceAvailableByDeviceRef.current.delete(deviceId); presenceUnavailableVerdictsRef.current.delete(deviceId);
         lastDeliveredPresenceByDevice.delete(deviceId);
         rehydrateSuppressedDeviceIds.delete(deviceId);
@@ -1844,6 +2154,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       // A new authenticated connection already supersedes any retained old path.
       networkPathChanged = false;
+      clearPendingLocalIpCheck();
+      lastLocalIpSignature = undefined;
+      inspectLocalIpRoute({ triggerRecovery: false, force: true });
       // presence 是当前在线控制端收到的 delta,server 不会在 hello-ack 后重放
       // 全量快照。进入新连接代际先丢弃旧 verdict:后台期间若设备从 unavailable
       // 恢复,旧 false 不能永久挡住本轮 rehydrate。上一代仍 pending 的镜像清理
@@ -1856,6 +2169,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       );
       for (const deviceId of [...lastDeliveredPresenceByDevice.keys()]) {
         if (routed.connectionFor(deviceId) === routed) lastDeliveredPresenceByDevice.delete(deviceId);
+      }
+      for (const deviceId of reconnectingPeersRef.current.keys()) {
+        if (routed.connectionFor(deviceId) === routed) reconnectingPeersRef.current.delete(deviceId);
+      }
+      for (const deviceId of [...sharedTaskOfflinePeersRef.current]) {
+        if (routed.connectionFor(deviceId) === routed) {
+          sharedTaskOfflinePeersRef.current.delete(deviceId);
+          bumpAvailabilityVersion();
+        }
       }
       // 新连接代际 = 世界重置:永久关闭抑制不跨代际(断线期间对方状态未知,
       // 新代按乐观补齐;若对方仍拒绝,入站永久 link-close 会重新建立抑制)。
@@ -1893,6 +2215,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       connectionEpochRef.current = ++nextDeviceLinkConnectionEpoch;
       setConnectionEpoch(connectionEpochRef.current);
+      resetControlledPluginEnginesBackoff();
       restorePendingReplyLinks(client, false, routed);
       for (const deviceId of connectionPeerIds(routed)) {
         resetRemoteProjectOrderPushFence(deviceId);
@@ -1968,12 +2291,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // 持续在线期间的 busy 翻转与心跳 lastSeenAt 推进不作废已接受的 link,也不触发全量 manifest/roster 重探。
       if (availabilityChanged) {
         if (!retained || explicitControlOff) openLinkInFlightRef.current.delete(snap.deviceId);
-        bumpAvailabilityVersion();
-      }
-      const previousDelivered = lastDeliveredPresenceByDevice.get(snap.deviceId);
-      if (availabilityChanged || !previousDelivered || !presenceSnapshotMateriallyEqual(previousDelivered, effectiveSnap)) {
-        lastDeliveredPresenceByDevice.set(snap.deviceId, effectiveSnap);
-        setLastPresenceSnapshot(effectiveSnap);
       }
       if (presence.available) {
         presenceUnavailableVerdictsRef.current.delete(snap.deviceId);
@@ -1987,6 +2304,19 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             remoteResponseEvidenceEpochs,
             snap.deviceId,
           ),
+        });
+      }
+      const reconnectingChanged = syncReconnectingPeer(snap.deviceId);
+      const effectiveAvailabilityChanged = availabilityChanged || reconnectingChanged;
+      const previousDelivered = lastDeliveredPresenceByDevice.get(snap.deviceId);
+      const shouldDeliverSnapshot = availabilityChanged || !previousDelivered || !presenceSnapshotMateriallyEqual(previousDelivered, effectiveSnap);
+      if (shouldDeliverSnapshot) {
+        lastDeliveredPresenceByDevice.set(snap.deviceId, effectiveSnap);
+      }
+      if (effectiveAvailabilityChanged || shouldDeliverSnapshot) {
+        queuePresencePublish({
+          bumpAvailability: effectiveAvailabilityChanged,
+          snapshot: shouldDeliverSnapshot ? effectiveSnap : undefined,
         });
       }
       const wipeTimers = presenceWipeTimersRef.current;
@@ -2037,6 +2367,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // 解除点只有:transport-timeout / 新连接代际 / 显式 openLink 成功
       // (见 linkClose.ts 的具名 lift 入口)。
       if (presence.recovered) {
+        resetControlledPluginEnginesBackoff(snap.deviceId);
         if (!getCachedDeviceProviders(snap.deviceId)
           && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
           catalogRefresh.notify(snap.deviceId);
@@ -2046,7 +2377,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     };
     const offPresence = client.onPresenceChanged((snap) => applyPresence(snap, 'ws'));
     const offPeerPath = client.onPeerPathChanged(({ deviceId, path }) => {
-      setPresenceVersion(version => version + 1);
+      queuePresencePublish({ bumpPresence: true });
       if (path !== 'relay') return;
       if (!retainedOfflinePeers.has(deviceId)) {
         if (canUsePeerData(client, deviceId)) return;
@@ -2099,8 +2430,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
+        sessionUpgrade?.cancelPeer(deviceId);
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
         peerReconnectWaits.notify(deviceId);
+        sharedTaskOfflinePeersRef.current.delete(deviceId);
+        if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
         if (isSharedTaskPeer(deviceId)) {
           markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId);
           bumpAvailabilityVersion();
@@ -2115,7 +2449,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
-        if (isSharedTaskPeer(deviceId)) bumpAvailabilityVersion();
+        if (isSharedTaskPeer(deviceId)) {
+          if (reason === 'shutdown' || reason === 'toggle-off' || reason === 'user') {
+            sharedTaskOfflinePeersRef.current.add(deviceId);
+          }
+          bumpAvailabilityVersion();
+        }
         if (reason === 'transport-timeout') catalogRefresh.suspend(deviceId);
         else catalogRefresh.cancel(deviceId);
         resetRemoteProjectOrderPushFence(deviceId);
@@ -2169,6 +2508,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           if (shouldRecover) void rehydrate(deviceId);
           else catalogRefresh.wake(deviceId);
         } else {
+          sessionUpgrade?.cancelPeer(deviceId);
           forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         }
       },
@@ -2223,6 +2563,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       );
       const shouldRecover = requestForcedPeerRecovery(client, deviceId);
       markRemoteResponseEvidence(deviceId);
+      sharedTaskOfflinePeersRef.current.delete(deviceId);
       publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
         reconcileAvailabilityAfterInboundFrame(
           availabilityByDevice,
@@ -2231,6 +2572,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           deviceId,
         )
       ));
+      if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
       clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
       if (shouldRecover) void rehydrate(deviceId);
       return shouldRecover;
@@ -2238,12 +2580,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     client.start();
 
     const offResponseEvidence = subscribeRemoteResponseEvidence((deviceId) => {
-      if (client === clientRef.current && isSharedTaskPeer(deviceId)) bumpAvailabilityVersion();
+      if (client === clientRef.current && isSharedTaskPeer(deviceId)) {
+        sharedTaskOfflinePeersRef.current.delete(deviceId);
+        bumpAvailabilityVersion();
+      }
       const currentEpoch = capturePresenceAvailabilityEpoch(
         remoteResponseEvidenceEpochs,
         deviceId,
       );
-      if (!publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+      const reconciled = publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
         reconcileOfflineVerdictAfterResponse(
           availabilityByDevice,
           presencePendingRecoveryDeviceIdsRef.current,
@@ -2251,7 +2596,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           deviceId,
           currentEpoch,
         )
-      ))) {
+      ));
+      if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
+      if (!reconciled) {
         return;
       }
 
@@ -2296,7 +2643,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       return releases;
     };
     const backgroundConnection = createBackgroundConnection({
-      isBackground: () => AppState.currentState === 'background',
+      isBackground: () => getEffectiveAppState() === 'background',
       releaseTopics: releaseHeavyTopics,
       pendingTransitions: () => [...backgroundTransitions.current],
       // 同一 client 的结果缓存跨后台保留；通知动作的 hold / reconnect 逻辑沿用主干。
@@ -2316,12 +2663,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       report: (event) => mobileDebugLog('debug', 'device-link', 'background lifecycle', event),
     });
     backgroundConnectionRef.current = backgroundConnection;
-    if (AppState.currentState) {
-      noteAppLifecycleState(AppState.currentState);
-      setMobileAppForegroundForPluginEngines(AppState.currentState === 'active');
+    const initialAppState = getEffectiveAppState();
+    if (initialAppState) {
+      noteAppLifecycleState(initialAppState);
+      setMobileAppForegroundForPluginEngines(initialAppState === 'active');
     }
     let refreshNetworkState = () => {};
-    const sub = AppState.addEventListener('change', (next) => {
+    const sub = subscribeAppForegroundState((next) => {
       // 先于下面的恢复动作记账:回前台后 rehydrate 新发的请求属于新生命周期。
       noteAppLifecycleState(next);
       setMobileAppForegroundForPluginEngines(next === 'active');
@@ -2338,6 +2686,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         // A short background stay can preserve a socket whose route changed.
         // Replace a known old path; otherwise probe without the hint cooldown.
         if (client.getStatus() === 'online') recoverNetwork(true);
+        if (sessionUpgrade && sessionLinks) {
+          sessionUpgrade.noteForeground();
+          for (const snap of routed.getPeerLinkSnapshots()) {
+            if (!isScopedPeer(snap.deviceId) && sessionLinks.available(snap.deviceId) && !sessionLinks.ownsOutbound(snap.deviceId)) {
+              sessionUpgrade.noteSessionReady(snap.deviceId);
+            }
+          }
+        }
         // A short background stay retains successful handshakes on the same relay.
         // Refresh those once per return, while sharing pending opens and repeated active hints.
         restorePendingReplyLinks(client, resumingFromBackground);
@@ -2352,12 +2708,16 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
         }
       }
-      if (next === 'background') enterBackground();
+      if (next === 'background') {
+        enterBackground();
+        void reconcileForegroundStateFromNative('appstate-background', { force: true });
+      }
     });
     function enterBackground() {
       diagnostics.background();
       backgroundReleaseInFlightRef.current = true;
       backgroundReleaseGenerationRef.current += 1;
+      sessionUpgrade?.noteBackground();
       peerReconnectWaits.notify();
       suspendRemoteProjectAliases();
       markPluginResultCardCacheStaleForDevice();
@@ -2374,11 +2734,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // 通知按钮会让 App 直接在后台启动,这时不会再收到「进入后台」事件。照后台处理:不订阅、
     // 不恢复，宽限后断开(有按钮操作在进行时由它保持到做完)，否则连接会一直留在后台，
     // 电脑还会以为手机在看任务而压掉推送。回到前台时由上面的 active 分支照常恢复。
-    if (AppState.currentState === 'background') enterBackground();
+    if (getEffectiveAppState() === 'background') {
+      enterBackground();
+      void reconcileForegroundStateFromNative('device-link-init', { force: true });
+    }
 
     // Loaded inside the authenticated lifecycle; old native builds keep their
     // existing heartbeat fallback if the optional runtime module is unavailable.
-    let disposed = false;
     let networkSubscription: { remove(): void } | undefined;
     let previousNetwork: NetworkState | undefined;
     let lastNetworkHandledAt = -Infinity;
@@ -2399,7 +2761,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         // iOS NWPathMonitor frequently emits identical CELLULAR/WIFI path hints every few
         // seconds on signal/tower jitter. Suppress burst duplicates while still letting real
         // transitions, explicit foreground checks, and slow periodic hints through.
+        // When VPN/TUN causes iOS to report UNKNOWN for both Wi-Fi and cellular, still inspect
+        // local interface IPs (throttled) so real Wi-Fi ↔ 5G route switches are not swallowed.
         if (sameAsPrevious && !explicit && now - lastNetworkHandledAt < IDENTICAL_PASSIVE_NETWORK_COOLDOWN_MS) {
+          if (network.type === 'UNKNOWN' && network.isConnected === true && network.isInternetReachable !== false) {
+            inspectLocalIpRoute({ triggerRecovery: true, now });
+          }
           return;
         }
         lastNetworkHandledAt = now;
@@ -2409,11 +2776,26 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           resetDeviceResponsivenessTracking();
         }
         previousNetwork = network;
-        mobileDebugLog('debug', 'device-link', 'network path notification', { type: network.type, connected: network.isConnected, reachable: network.isInternetReachable, appState: AppState.currentState, urgent });
+        const effectiveAppState = getEffectiveAppState();
+        mobileDebugLog('debug', 'device-link', 'network path notification', {
+          type: network.type,
+          connected: network.isConnected,
+          reachable: network.isInternetReachable,
+          appState: AppState.currentState,
+          ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
+          urgent,
+        });
+        if (effectiveAppState === 'background' && network.isConnected === true) {
+          void reconcileForegroundStateFromNative('network-path');
+        }
         // Native lookup failures can report UNKNOWN with isConnected=false.
         // They neither prove route loss nor consume an earlier confirmed loss.
+        // Connected UNKNOWN on iOS (VPN/TUN) uses local interface IP changes as route evidence.
         if (!network.type || network.type === 'UNKNOWN') {
-          if (AppState.currentState === 'active') client.notifyNetworkChanged({ urgent });
+          if (effectiveAppState === 'active') client.notifyNetworkChanged({ urgent });
+          if (network.type === 'UNKNOWN' && network.isConnected === true && network.isInternetReachable !== false) {
+            inspectLocalIpRoute({ triggerRecovery: true, force: explicit, now });
+          }
           return;
         }
         // Reachability/capability notifications alone are not route changes:
@@ -2424,8 +2806,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             networkPathChanged = true;
           }
           lastConnectedNetworkType = network.type;
+          if (network.isInternetReachable !== false) {
+            inspectLocalIpRoute({ triggerRecovery: false, force: true, now });
+          }
         }
-        if (AppState.currentState !== 'active' || network.isConnected === false) return;
+        if (effectiveAppState !== 'active' || network.isConnected === false) return;
         recoverNetwork(urgent);
       };
       networkSubscription = addNetworkStateListener((network) => onNetworkState(network, false));
@@ -2443,6 +2828,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
     return () => {
       disposed = true;
+      clearPendingLocalIpCheck();
       diagnostics.background();
       recoveryDiagnostics.delete(client);
       networkSubscription?.remove();
@@ -2464,7 +2850,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       offCrossAccountStatus();
       offCrossAccountIssue();
       offIssue();
+      offOwnerChange();
       client.stop();
+      offSessionUpgradeProgress();
+      offSessionUpgradeAccepted();
+      sessionUpgrade?.dispose();
+      if (sessionUpgradeRef.current === sessionUpgrade) sessionUpgradeRef.current = null;
       useMobileAgentNetSessions(null);
       offFileStreams();
       if (routedRef.current === routed) {
@@ -2484,6 +2875,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       resetPresenceAvailabilityEpochs(remoteResponseEvidenceEpochs);
       presencePendingRecoveryDeviceIdsRef.current.clear();
       presenceUnavailableVerdictsRef.current.clear();
+      reconnectingPeersRef.current.clear();
+      sharedTaskOfflinePeersRef.current.clear();
       backgroundReleaseInFlightRef.current = false;
       if (clientRef.current === client) clientRef.current = null;
       peerReconnectWaits.notify();
@@ -2494,6 +2887,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     auth.getAccessToken,
     auth.isAuthenticated,
     relayRouteGeneration,
+    agentNetPreferences.ready,
     agentNetPreferences.generation,
     clearPerAccountDeviceLinkState,
     clearOnePresenceWipeTimer,
@@ -2501,11 +2895,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     presenceWipeTimerDeps,
     peerReconnectWaits,
     publishPresenceAvailabilityMutation,
+    queuePresencePublish,
+    syncReconnectingPeer,
     rehydrateWithClient,
     restorePendingReplyLinks,
     requestForcedPeerRecovery,
     readDeviceList,
     refreshProjectAliasesForClient,
+    sendOpenLinkOnce,
+    sendTrackedSubscribe,
   ]);
 
   // A request for a computer whose Agent-Net connection just dropped waits (bounded) for the socket's redial instead of
@@ -2514,19 +2912,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const waitForReconnectingPeer = useCallback((deviceId: string) => {
     const client = clientRef.current;
     if (!client || !isPeerReconnecting(deviceId)) return;
+    syncReconnectingPeer(deviceId);
+    const remainingMs = peerReconnectRemainingMs(deviceId);
+    if (remainingMs <= 0) return;
     const owner = getMobileAuthOwner();
     const releaseGeneration = backgroundReleaseGenerationRef.current;
     const closeEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
     const current = () => clientRef.current === client && isMobileAuthOwnerCurrent(owner)
       && backgroundReleaseGenerationRef.current === releaseGeneration && !backgroundReleaseInFlightRef.current;
     const wasClosed = () => (userCloseEpochsRef.current.get(deviceId) ?? 0) !== closeEpoch;
-    const ready = peerReconnectWaits.wait(deviceId, () => current() && !wasClosed() && isPeerReconnecting(deviceId));
+    const ready = peerReconnectWaits.wait(deviceId, () => current() && !wasClosed() && isPeerReconnecting(deviceId), remainingMs);
     const assertCurrent = () => {
       if (!current()) throw new DeviceLinkError('NOT_CONNECTED', 'link changed while the computer was reconnecting');
       if (wasClosed()) throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while the computer was reconnecting');
     };
     return { ready, assertCurrent };
-  }, [isPeerReconnecting, peerReconnectWaits]);
+  }, [isPeerReconnecting, peerReconnectRemainingMs, peerReconnectWaits, syncReconnectingPeer]);
   // Signing out or switching accounts ends every wait at once; the waiter then finds its owner gone and fails NOT_CONNECTED.
   useEffect(() => subscribeMobileAuthOwner(() => peerReconnectWaits.notify()), [peerReconnectWaits]);
 
@@ -2563,7 +2964,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
   const recoverWaitingPeer = useCallback(async (deviceId: string): Promise<boolean> => {
     const client = clientRef.current;
-    if (!client || AppState.currentState !== 'active' || !canUsePeerData(client, deviceId)
+    if (!client || getEffectiveAppState() !== 'active' || !canUsePeerData(client, deviceId)
       || isScopedPeer(deviceId) || revokedDevicesStore.has(deviceId)
       || presenceAvailableByDeviceRef.current.get(deviceId) !== true
       || rehydrateSuppressedDeviceIds.has(deviceId)
@@ -2590,6 +2991,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const getUserCloseEpoch = useCallback((deviceId: string) => userCloseEpochsRef.current.get(deviceId) ?? 0, []);
   const closeLink = useCallback((deviceId: string) => {
     userCloseEpochsRef.current.set(deviceId, (userCloseEpochsRef.current.get(deviceId) ?? 0) + 1);
+    sessionUpgradeRef.current?.cancelPeer(deviceId);
     for (const listener of userCloseListeners.current.get(deviceId) ?? []) listener();
     resetMobilePeer(deviceId);
     registryRef.current.untrackOpenLink(deviceId);
@@ -2672,6 +3074,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
           return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
             preSend: check, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten, viaTransport,
+          }).catch((err) => {
+            noteSharedTaskPeerOffline(client, deviceId, err);
+            throw err;
           });
         },
         opts?.legacyHistoryConfirmation,
@@ -2697,7 +3102,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           assertCurrent,
         }) as T;
       }
-      const result = isLowPriorityRead(channel)
+      const result = isLowPriorityRead(channel, args)
         // A caller's own preSend or write receipt belongs to its own read, so it must not share one.
         ? await lowPriorityReadGateFor(client).run(
           opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), send,
@@ -2714,7 +3119,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       evidence.failed();
       throw error;
     }
-  }, [refreshProjectAliasesForClient, sendOpenLinkOnce, recoverLinkBeforeSend, isCurrentOpenLink, waitForReconnectingPeer]);
+  }, [refreshProjectAliasesForClient, sendOpenLinkOnce, recoverLinkBeforeSend, isCurrentOpenLink, waitForReconnectingPeer, noteSharedTaskPeerOffline]);
 
   const subscribe = useCallback(async (owner: string, deviceId: string, topics: string[]) => {
     topics = sharedTaskTopics(deviceId, topics);
@@ -2756,10 +3161,21 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     });
   }, [connectionEpochFor]);
 
-  const getPresenceAvailability = useCallback((deviceId: string): boolean | null => (
-    isSharedTaskPeer(deviceId) ? clientRef.current?.isLinkReady(deviceId) ?? false
-      : presenceAvailableByDeviceRef.current.get(deviceId) ?? null
-  ), []);
+  const getPresenceAvailability = useCallback((deviceId: string): boolean | null => {
+    if (isSharedTaskPeer(deviceId)) {
+      if (clientRef.current?.isLinkReady(deviceId)) return true;
+      if (
+        presenceAvailableByDeviceRef.current.get(deviceId) === false
+        || sharedTaskOfflinePeersRef.current.has(deviceId)
+      ) {
+        return false;
+      }
+      return null;
+    }
+    const available = presenceAvailableByDeviceRef.current.get(deviceId) ?? null;
+    if (available === false && isPeerReconnecting(deviceId)) return null;
+    return available;
+  }, [isPeerReconnecting]);
 
   const getDevicePresenceEpoch = useCallback((deviceId: string): number => (
     capturePresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId)
@@ -2847,6 +3263,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     rosterVersion,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
+    lastPresenceBatch,
   }), [
     actionsValue,
     recoveringDeviceIds,
@@ -2855,6 +3272,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     rosterVersion,
     providerShareCatalogVersions,
     lastPresenceSnapshot,
+    lastPresenceBatch,
     presenceVersion,
     availabilityVersion,
     status,
@@ -3029,6 +3447,9 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     const payload = parseRemoteResourceChangedPayload(push.payload);
     if (!payload) return;
     invalidatePluginResourceCache(env.src, payload);
+    if (payload.collectionId === PLUGIN_COLLECTION) {
+      invalidateComposerPluginCatalogCache(env.src);
+    }
     for (const listener of remoteResourceChangedListeners) listener(env.src, payload);
     return;
   }
@@ -3576,6 +3997,7 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
     evictDeviceModelMeta(deviceId);
     markAgentCapabilitiesStaleForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
+    resetComposerPluginConnection(deviceId);
     markPluginResultCardCacheStaleForDevice(deviceId);
   }
   remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
@@ -3598,6 +4020,7 @@ function wipeUnavailableDeviceMirror(deviceId: string): void {
   // 否则模型 / 权限 / plan 支持度会先按旧能力渲染并接受点击。
   evictAgentCapabilitiesForDevice(deviceId);
   evictComposerPaletteCacheForDevice(deviceId);
+  evictComposerPluginCacheForDevice(deviceId);
   evictPluginResultCardCacheForDevice(deviceId);
 }
 

@@ -1,3 +1,4 @@
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
@@ -58,6 +59,7 @@ import {
   type MessageReadingPosition,
 } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
+import { PlanStepLight } from './PlanStepLight';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -407,11 +409,14 @@ import {
 } from '@/session/remoteMedia';
 import {
   attachmentImageDisplaySize,
+  attachmentTileLayout,
   mediaThumbnailPhase,
   shouldAutoResolveMediaThumbnail,
   type AttachmentImageIntrinsicSize,
   type MediaThumbnailResolveState,
 } from '@/session/mediaThumbnail';
+import { AttachmentImageFrame, AttachmentImageRow } from '@/session/AttachmentImageRow';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type {
   MobileMediaPlayerKind,
@@ -501,6 +506,7 @@ import { i18n } from '@/i18n';
 import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
+import { useMinuteNow } from '@/utils/useMinuteNow';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
@@ -3583,11 +3589,13 @@ export function MessageRenderer({
 const RenderItemView = memo(function RenderItemView({
   item,
   groupTimestamp,
+  readingSurface,
   actions,
   focused = false,
 }: {
   item: MobileMessageRenderItem | MobileWorkChildItem;
   groupTimestamp?: number;
+  readingSurface?: ViewStyle;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused?: boolean;
 }) {
@@ -3733,25 +3741,23 @@ const RenderItemView = memo(function RenderItemView({
             onOpenImage={actions.onOpenPayload}
             screenWidth={actions.screenWidth}
             viewerDeviceId={actions.viewerDeviceId}
-            renderImage={(uri, sourceUri, onError) => uri ? (
+            renderImage={(uri, sourceUri, onError, tileHeight) => uri ? (
               <PendingAttachmentImage key={sourceUri ?? uri}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })}
+                tileHeight={tileHeight}
                 uri={uri}
                 sourceUri={sourceUri ?? uri}
                 onError={onError}
               />
             ) : (
-              <View style={[styles.attachmentImagePending, {
-                width: buildMessageContentLayout({ screenWidth: actions.screenWidth }).attachmentImageMaxWidth,
-                height: buildMessageContentLayout({ screenWidth: actions.screenWidth }).attachmentImageMaxHeight,
-              }]} />
+              <MessageImagePlaceholder style={attachmentTileLayout(null, tileHeight).frame} />
             )}
             renderFile={(name, index) => (
               <FileChip key={`${name}:${index}`} name={name} presentationOnly
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
             renderText={(text, index, longMessage) => (
-              // 排队/待发送正文仍是可读内容:待答 ask 卡锁住输入框时,主人要能长按
+              // 排队/待发送正文仍是可读内容:待答 ask 卡锁住输入框时,用户要能长按
               // 选中并复制刚排队的话,再粘到自定义答案里。发送锁不能降级为阅读锁。
               // 长正文展开后沿用完成态同款有界保护:普通任务回退可选中的 RN Text,
               // 伙伴用有界文本分组保留部分选字,避免巨型 iOS UITextView 展开后空白。
@@ -3816,7 +3822,7 @@ const RenderItemView = memo(function RenderItemView({
       aligned
     );
   return (
-    <View style={focused ? styles.focusedItem : undefined} testID={focused ? 'message.focusedItem' : undefined}>
+    <View style={focused ? styles.focusedItem : readingSurface} testID={focused ? 'message.focusedItem' : undefined}>
       {groupTimestamp !== undefined ? (
         <CompanionTimeGroupStamp timestamp={groupTimestamp} />
       ) : null}
@@ -3836,6 +3842,9 @@ const RenderListItemView = memo(function RenderListItemView({
   focused: boolean;
   companionTurnContinuation: boolean;
 }) {
+  // Only the list cell paints it. Expanded work groups recursively render items
+  // inside that cell; their cards and the focused-row material keep their own fills.
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = focused || isViewable;
   // 本项(含 work_group / subagent 内层)点开的 payload 都带上顶层 key 作来源:
@@ -3851,7 +3860,7 @@ const RenderListItemView = memo(function RenderListItemView({
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
     <TableDocumentRow rowKey={item.key}>
-      <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
+      <RenderItemView actions={itemActions} readingSurface={readingSurface} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
@@ -4105,7 +4114,7 @@ function MessageBubble({
 }) {
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const { user: viewer } = useAuth();
-  const { selected: wallpaper } = useWallpaper();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const styles = useMessageReadingStyles();
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
@@ -4236,9 +4245,9 @@ function MessageBubble({
   });
   const canCopy = showCompletedActionBar && copyText.trim().length > 0;
   const canSelectVisibleText = canUseCompletedActions && copyText.trim().length > 0;
-  const relativeTime = showCompletedActionBar ? formatMessageRelativeTime(item.message.createdAt) : '';
   // Locale-independent (fixed yyyy-MM-dd HH:mm:ss), so the timestamp alone is the key.
   const absoluteTime = useMemo(() => formatMessageAbsoluteTime(item.message.createdAt), [item.message.createdAt]);
+  const hasRelativeTime = showCompletedActionBar && !!absoluteTime;
   const costParts = showCompletedActionBar && item.message.kind === 'assistant' && item.message.turnMoney
     ? messageCostParts(item.message.turnMoney, item.message.source.agentMeta?.turnUsageDetails)
     : null;
@@ -4371,11 +4380,11 @@ function MessageBubble({
     canEdit,
     canFork,
     hasMoreActions: messageMenu.length > 0,
-    hasTime: !!relativeTime,
+    hasTime: hasRelativeTime,
     // 金额与 token 回退占同一格,任一有值就保留该位置。
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canEdit, canFork, isStreamingAssistant, isUser, messageMenu.length, relativeTime, turnCost, turnTokens]);
+  }), [canCopy, canEdit, canFork, hasRelativeTime, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
   const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
   const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
@@ -4507,15 +4516,13 @@ function MessageBubble({
     setActionSheetOpen(true);
   }, [actionBusy, messageMenu, mode, selectMenuAction, t]);
   // 时间只展示发送时间；消息锚点复制移入语义明确的 More 菜单。
-  const timeText = relativeTime ? (
-    <Text
+  const timeText = hasRelativeTime ? (
+    <MessageRelativeTimeText
       accessibilityLabel={absoluteTime ? t('message.renderer.sentTime', { time: absoluteTime }) : undefined}
+      createdAt={item.message.createdAt}
       key="time"
       style={styles.messageActionMeta}
-      testID="message.timeText"
-    >
-      {relativeTime}
-    </Text>
+    />
   ) : null;
   const costText = turnCost ? (
     <MessageUsageCost key="cost" label={turnCost} style={styles.messageActionMeta}
@@ -4538,6 +4545,7 @@ function MessageBubble({
   // 纯图片消息(无正文)不再渲染空气泡背景。
   const attachmentStripNode = item.message.attachments?.length ? (
     <AttachmentStrip
+      imageRow={item.message.role === 'user'}
       align={isUser && !isBotLetter ? 'right' : 'left'}
       attachments={item.message.attachments}
       messageKey={item.message.key}
@@ -4575,7 +4583,7 @@ function MessageBubble({
         actions.companionTurnContinuation && !isUser && item.message.kind === 'assistant' && styles.companionContinuedAnswer,
         actions.intermediateProcess && { paddingVertical: 0 },
         hookSource && styles.hookSourceBubble,
-        (isUser || hookSource) && wallpaper !== 'none' && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode) },
+        (isUser || hookSource) && wallpaper !== 'none' && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
         ownBubbleColors && { backgroundColor: ownBubbleColors.background, borderColor: ownBubbleColors.border },
       ]}
       testID={isUser ? 'message.userBubble' : 'message.agentBubble'}
@@ -5427,6 +5435,19 @@ function ProjectedToolInputButton({
   );
 }
 
+function MessageRelativeTimeText({ accessibilityLabel, createdAt, style }: {
+  accessibilityLabel?: string;
+  createdAt: string;
+  style: StyleProp<TextStyle>;
+}) {
+  useMinuteNow();
+  return (
+    <Text accessibilityLabel={accessibilityLabel} style={style} testID="message.timeText">
+      {formatMessageRelativeTime(createdAt)}
+    </Text>
+  );
+}
+
 function TodoCard({
   animated,
   item,
@@ -5526,15 +5547,8 @@ function TodoStatusIcon({
       <CircleCheck color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
     );
   }
-  if (status === 'in_progress' && animated) {
-    return (
-      <CompactActivityIndicator color={colors.textPrimary} size={iconSize.lg} />
-    );
-  }
   if (status === 'in_progress') {
-    return (
-      <CircleDashed color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
-    );
+    return <PlanStepLight animated={animated} color={colors.textPrimary} />;
   }
   return (
     <Circle color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
@@ -6635,7 +6649,7 @@ function MobileSystemCard({
   type: NonNullable<NormalizedRemoteMessage['systemCardType']>;
 }) {
   const styles = useThemedStyles(makeStyles);
-  if (type === 'compact' || type === 'goal-complete' || type === 'goal-resumed' || type === 'context-rebuild') {
+  if (type === 'compact' || type === 'goal-complete' || type === 'goal-resumed' || type === 'context-rebuild' || type === 'task-move') {
     return <MobileBoundaryNotice type={type} data={data} />;
   }
   // agent-switch 走专用「分隔线 + 药丸」渲染(对齐桌面),不落通用盒子卡片。
@@ -8009,6 +8023,7 @@ export function AttachmentStrip({
   imageReloadKeys,
   onResolveRemoteMedia,
   usePreviewState = useRecyclingState,
+  imageRow = false,
 }: {
   attachments: readonly NormalizedAttachment[];
   messageKey: string;
@@ -8025,6 +8040,11 @@ export function AttachmentStrip({
   imageReloadKeys?: readonly number[];
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
   usePreviewState?: MediaPreviewStateHook;
+  /**
+   * Images as one row of equal-height tiles (the task message layout, same as Desktop
+   * UserMessage). Other callers retain their attachment layout.
+   */
+  imageRow?: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   // 订阅本地缩略兜底版本:hydrate / 新注册落盘后,已渲染的 cindy-oss-attach:// 气泡
@@ -8035,31 +8055,38 @@ export function AttachmentStrip({
     svgAttachmentForDisplay(attachment, fileContext?.workdir, messageKey, fileContext?.remoteHostId, fileContext?.sessionId),
   ));
   const alignStyle = align === 'right' ? styles.attachmentStripRight : styles.attachmentStripLeft;
+  const tileHeight = imageRow && imageAttachments.length > 0 ? userImageTileHeight(imageAttachments.length) : undefined;
+  const imageNodes = imageAttachments.map((item, index) => (
+    <MediaPreview
+      key={`${item.kind}:${item.cacheKey ?? item.uri ?? item.name}:${index}:${imageReloadKeys?.[index] ?? 0}`}
+      label={item.name}
+      layout={layout}
+      media={{
+        kind: 'image',
+        url: item.uri ?? '',
+        previewable: item.previewable,
+        ...(item.cacheKey ? { cacheKey: item.cacheKey } : {}),
+      }}
+      localPreview={clientId ? getImagePreview?.(clientId, index, item.name, undefined, item.sha256, item.uri) : undefined}
+      onOpen={onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
+      onResolveRemoteMedia={onResolveRemoteMedia}
+      onImageError={onImageError ? () => onImageError(index) : undefined}
+      variant="attachment"
+      tileHeight={tileHeight}
+      usePreviewState={usePreviewState}
+    />
+  ));
 
   return (
     <View style={[styles.attachmentStrip, alignStyle, { gap: layout.attachmentGap }]}>
-      {/* 图片附件对齐桌面版:逐张竖排(不换行拼贴),各自按原始宽高比 contain。
+      {/* 图片附件对齐桌面版 UserImageStrip:一行等高磁贴,行高按张数 176/132/104pt,宽度随比例
+          夹在 0.7–2.4(长图顶部裁、横幅居中裁、小图在底色框里按原尺寸居中),放不下时横向滑动、
+          不换行;加载前后行高不变。群聊(imageRow=false)仍逐张一行,与桌面群聊一致。
           overlay:本机上传的图在被控端物化改写前 url 仍是 cindy-oss-attach://,本地
           兜底命中时替换成 file:// 直接渲染(payload 同源替换,点开查看器同图)。 */}
-      {imageAttachments.map((item, index) => (
-        <MediaPreview
-          key={`${item.kind}:${item.cacheKey ?? item.uri ?? item.name}:${index}:${imageReloadKeys?.[index] ?? 0}`}
-          label={item.name}
-          layout={layout}
-          media={{
-            kind: 'image',
-            url: item.uri ?? '',
-            previewable: item.previewable,
-            ...(item.cacheKey ? { cacheKey: item.cacheKey } : {}),
-          }}
-          localPreview={clientId ? getImagePreview?.(clientId, index, item.name, undefined, item.sha256, item.uri) : undefined}
-          onOpen={onOpen ? () => onOpen(buildAttachmentPayload(applySentAttachmentThumbOverlay(item))) : undefined}
-          onResolveRemoteMedia={onResolveRemoteMedia}
-          onImageError={onImageError ? () => onImageError(index) : undefined}
-          variant="attachment"
-          usePreviewState={usePreviewState}
-        />
-      ))}
+      {tileHeight !== undefined ? (
+        <AttachmentImageRow align={align} tileHeight={tileHeight}>{imageNodes}</AttachmentImageRow>
+      ) : imageNodes}
       {fileAttachments.length > 0 ? (
         <View style={[
           styles.attachmentFileColumn,
@@ -8221,9 +8248,10 @@ function rememberAttachmentIntrinsicSize(size: AttachmentImageIntrinsicSize, ...
 
 // 相册候选仍可能是 ph://，必须由 expo-image 加载；只复用正式附件的布局，
 // 不把本地相册地址声明为 RN Image / 远端查看器可直接预览的媒体。
-function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize, usePreviewState = useRecyclingState }: {
+function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize, tileHeight, usePreviewState = useRecyclingState }: {
   layout: MessageContentLayout; uri: string; sourceUri?: string; onError?: () => void;
   onSize?: (size: AttachmentImageIntrinsicSize) => void;
+  tileHeight?: number;
   usePreviewState?: MediaPreviewStateHook;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -8235,15 +8263,17 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
     if (!intrinsicSize) return;
     rememberAttachmentIntrinsicSize(intrinsicSize, sourceUri, uri);
   }, [intrinsicSize, sourceUri, uri]);
-  const displaySize = attachmentImageDisplaySize(
+  const tile = tileHeight ? attachmentTileLayout(intrinsicSize, tileHeight) : undefined;
+  const displaySize = tile?.image ?? attachmentImageDisplaySize(
     intrinsicSize, layout.attachmentImageMaxWidth, layout.attachmentImageMaxHeight,
   );
   return (
-    <View style={styles.attachmentImageWrap}>
+    <AttachmentImageFrame tile={tile}>
       <MessageLoadingImage
         source={{ uri }}
         recyclingKey={uri}
-        contentFit="contain"
+        contentFit={tile?.contentFit ?? 'contain'}
+        contentPosition={tile?.contentPosition}
         onError={onError}
         onLoad={({ source: { width, height } }) => {
           if (!(width > 0 && height > 0)) return;
@@ -8251,9 +8281,10 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
           setIntrinsicSize({ width, height });
           onSize?.({ width, height });
         }}
-        style={[styles.attachmentImage, displaySize]}
+        squareCorners={!!tile}
+        style={displaySize}
       />
-    </View>
+    </AttachmentImageFrame>
   );
 }
 
@@ -8266,8 +8297,7 @@ function PendingAttachmentImage({ layout, uri, sourceUri = uri, onError, onSize,
  *
  * variant(对齐桌面版 ChatImageView 的两档):
  *   - 'card'      :工具产出媒体,固定小帧 cover 裁切;
- *   - 'attachment':用户消息图片附件,按原始宽高比 contain 进 max 框(桌面
- *     user-attached 同款 280×180 语义),圆角、无边框、无文件名。
+ *   - 'attachment': 用户消息传 tileHeight 采用等高磁贴，其余附件按原始比例 contain。
  */
 function MediaPreview({
   layout,
@@ -8281,6 +8311,7 @@ function MediaPreview({
   variant = 'card',
   presentationOnly = false,
   localPreview,
+  tileHeight,
   usePreviewState = useRecyclingState,
 }: {
   layout: MessageContentLayout;
@@ -8294,6 +8325,7 @@ function MediaPreview({
   variant?: 'card' | 'attachment';
   presentationOnly?: boolean;
   localPreview?: SentMessageImagePreview;
+  tileHeight?: number;
   usePreviewState?: MediaPreviewStateHook;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -8425,7 +8457,7 @@ function MediaPreview({
       <MessageContentOpenButton presentationOnly={presentationOnly}
         accessibilityLabel={`${preview.actionLabel} ${preview.title}`} onPress={onOpen}
         style={styles.attachmentImageWrap} testID="message.mediaPreviewButton">
-        <PendingAttachmentImage key={localPreview?.uri ?? localUri} layout={layout}
+        <PendingAttachmentImage key={localPreview?.uri ?? localUri} layout={layout} tileHeight={tileHeight}
           uri={localUri} sourceUri={localPreview?.uri ?? localUri}
           usePreviewState={usePreviewState}
           onSize={setIntrinsicSize}
@@ -8435,41 +8467,45 @@ function MediaPreview({
   }
 
   if (variant === 'attachment' && media.kind === 'image') {
-    const displaySize = attachmentImageDisplaySize(
+    const tile = tileHeight ? attachmentTileLayout(intrinsicSize, tileHeight) : undefined;
+    const displaySize = tile?.frame ?? attachmentImageDisplaySize(
       intrinsicSize,
       layout.attachmentImageMaxWidth,
       layout.attachmentImageMaxHeight,
     );
     return (
       <MessageContentOpenButton
-      presentationOnly={presentationOnly}
+        presentationOnly={presentationOnly}
         accessibilityLabel={`${preview.actionLabel} ${preview.title}`}
         onPress={onOpen}
         style={styles.attachmentImageWrap}
         testID="message.mediaPreviewButton"
       >
-        {phase.kind === 'fallback' ? (
-          // 取件失败保持附件帧尺寸(不回落小卡片帧造成 reflow);点开查看器可重试。
-          <View
-            style={[styles.attachmentImagePending, styles.attachmentImageFallback, displaySize]}
-            testID="message.mediaThumbFallback"
-          >
-            <Text style={styles.mediaKind}>{preview.meta[0] ?? payloadMediaKindLabel(media.kind)}</Text>
-            <Text style={styles.mediaHint} numberOfLines={2}>{fallbackDetail}</Text>
-          </View>
-        ) : thumbUri ? (
-          <MessageLoadingImage
-            // 尺寸未知时先 contain 进最大框，解码后收敛到真实比例。
-            contentFit="contain"
-            recyclingKey={media.cacheKey ?? thumbUri}
-            source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
-            onLoad={handleImageLoad}
-            onError={handleImageError}
-            style={[styles.attachmentImage, displaySize]}
-          />
-        ) : (
-          <MessageImagePlaceholder style={displaySize} />
-        )}
+        <AttachmentImageFrame tile={tile}>
+          {phase.kind === 'fallback' ? (
+            // 取件失败保持附件帧尺寸(不回落小卡片帧造成 reflow);点开查看器可重试。
+            <View
+              style={[styles.attachmentImagePending, styles.attachmentImageFallback, displaySize]}
+              testID="message.mediaThumbFallback"
+            >
+              <Text style={styles.mediaKind}>{preview.meta[0] ?? payloadMediaKindLabel(media.kind)}</Text>
+              <Text style={styles.mediaHint} numberOfLines={2}>{fallbackDetail}</Text>
+            </View>
+          ) : thumbUri ? (
+            <MessageLoadingImage
+              contentFit={tile?.contentFit ?? 'contain'}
+              contentPosition={tile?.contentPosition}
+              recyclingKey={media.cacheKey ?? thumbUri}
+              source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}
+              onLoad={handleImageLoad}
+              onError={handleImageError}
+              squareCorners={!!tile}
+              style={tile?.image ?? displaySize}
+            />
+          ) : (
+            <MessageImagePlaceholder style={displaySize} />
+          )}
+        </AttachmentImageFrame>
       </MessageContentOpenButton>
     );
   }
@@ -10789,7 +10825,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   attachmentFileColumn: { gap: spacing.xs, maxWidth: '100%' },
   attachmentFileColumnRight: { alignItems: 'flex-end' },
   attachmentImageWrap: { borderRadius: radius.container, overflow: 'hidden' },
-  attachmentImage: { borderRadius: radius.container },
   attachmentImagePending: { backgroundColor: colors.surfaceChip, borderRadius: radius.container },
   attachmentImageFallback: {
     alignItems: 'center',

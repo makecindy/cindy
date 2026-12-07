@@ -37,6 +37,7 @@
  */
 
 import path from 'node:path';
+import { isIpcError } from '../../shared/ipc-errors.js';
 
 import { ipcMain, BrowserWindow, app } from 'electron';
 
@@ -68,6 +69,10 @@ import {
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
 import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
+import {
+  authorizeSavedCindyGroupSchedule,
+  type GroupServiceGetter,
+} from '../scheduler-host/cindyGroupDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
@@ -86,7 +91,8 @@ import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import { createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
+import { createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
+import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 import {
   resolveBoundSessionGenerationRoute,
   shouldResolveBoundSessionGenerationRoute,
@@ -314,11 +320,30 @@ export async function pauseScheduleClearingUnread(scheduleId: string): Promise<S
   return pauseSchedule(withScheduler, operationEvents, scheduleId);
 }
 
+/** The registered create and delete operations: same checks as the Automations page and remote callers. */
+let scheduleOperations: ReturnType<typeof createScheduleOperations> | null = null;
+let restoreMovedSchedule: ((input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1]) => Promise<Schedule>) | null = null;
+function scheduleOperation<K extends typeof MAKER_INVOKE.SCHEDULE_CREATE | typeof MAKER_INVOKE.SCHEDULE_DELETE>(key: K) {
+  if (!scheduleOperations) throwIpcError('INTERNAL', 'schedule handlers are not registered');
+  return scheduleOperations[key];
+}
+
 /** The scheduler calls of the teammate settings pages; the same instance the Automations page uses. */
 export const scheduleHostAccess = {
   list: () => withScheduler(({ scheduler }) => scheduler.list()),
   inflight: (scheduleId: string) => withScheduler(({ scheduler }) => Promise.resolve(scheduler.getInflightCount(scheduleId))),
   resume: (scheduleId: string) => withScheduler(({ scheduler }) => scheduler.resume(scheduleId)),
+  /**
+   * Creates an automation through the registered operation. Inside a device-link request it gets
+   * the remote checks (paths must exist here); never authorizes external delivery.
+   */
+  create: (input: CreateScheduleInput) =>
+    scheduleOperation(MAKER_INVOKE.SCHEDULE_CREATE)(input) as Promise<Schedule>,
+  restoreMoved: (input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1]) => {
+    if (!restoreMovedSchedule) throwIpcError('INTERNAL', 'schedule handlers are not registered');
+    return restoreMovedSchedule(input, move);
+  },
+  delete: (scheduleId: string) => scheduleOperation(MAKER_INVOKE.SCHEDULE_DELETE)(scheduleId),
 };
 
 function listAllTemplates(): ScheduleTemplate[] {
@@ -372,7 +397,11 @@ function buildCreateScheduleInput(
  * 调用,因此需要每次先 removeHandler;新 API handler 不依赖 scheduler 实例闭包,
  * scheduler 切换通过 setSchedulerReady 喂入,handler 本身永远不需要重注册。
  */
-export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
+export function registerScheduleHandlers(
+  getMaker?: () => Maker | null,
+  getGroupService: GroupServiceGetter = () => null,
+  listGroupRooms: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'] = async () => [],
+): void {
   log.info('registering maker:schedule:* IPC handlers (boot-eager, awaiting readiness)');
 
   const resolveSessionWorkDir = async (sessionId: string): Promise<string | undefined> => {
@@ -397,17 +426,44 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     },
   };
 
-  for (const [channel, handler] of Object.entries(createScheduleOperations({
-    withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps, ...operationEvents,
-  }))) {
+  const scheduleContext = { withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps };
+  scheduleOperations = createScheduleOperations({ ...scheduleContext, ...operationEvents });
+  const moveContext = { ...scheduleContext, captureRequestGuard: captureScheduledOwnerGuard };
+  restoreMovedSchedule = (input, move) => createSchedule(moveContext, input, move);
+  for (const [channel, handler] of Object.entries(scheduleOperations)) {
     ipcMain.handle(channel, async (_event, ...args: unknown[]) => {
       const run = () => Reflect.apply(handler, undefined, args);
       if (channel === MAKER_INVOKE.SCHEDULE_CREATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
         const owner = captureDataOwnerBroadcastScope();
         const saved = await run() as Schedule;
         // Changing another field on an old automation is not consent to begin external delivery.
-        if (saved?.targetSessionId && isDataOwnerBroadcastScopeCurrent(owner)) await authorizeSavedSchedule(saved, 'desktop');
+        if (saved && isDataOwnerBroadcastScopeCurrent(owner)) {
+          if (saved.targetSessionId) await authorizeSavedSchedule(saved, 'desktop');
+          if (saved.groupDelivery || saved.targetSessionId) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
+        }
         return saved;
+      }
+      if (channel === MAKER_INVOKE.SCHEDULE_UPDATE && !isDeviceLinkInvoke()) {
+        const started = performance.now();
+        try {
+          const patch = args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
+          const requestedGroupDelivery =
+            patch && Object.prototype.hasOwnProperty.call(patch, 'groupDelivery') && patch.groupDelivery;
+          const owner = requestedGroupDelivery && isTrustedAppRendererEvent(_event)
+            ? captureDataOwnerBroadcastScope() : undefined;
+          const saved = await run() as Schedule;
+          if (saved && owner && isDataOwnerBroadcastScopeCurrent(owner)) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
+          log.info(channel, { outcome: 'resolved', durationMs: Math.round(performance.now() - started) });
+          return saved;
+        } catch (error) {
+          log.warn(channel, { outcome: 'rejected', durationMs: Math.round(performance.now() - started),
+            code: isIpcError(error) ? error.code : 'UNKNOWN' });
+          throw error;
+        }
       }
       return run();
     });
@@ -427,6 +483,19 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
       return feishuDeliveryPreview(schedule);
     });
   });
+
+  const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({
+    withScheduler, getService: getGroupService, listRooms: listGroupRooms,
+    broadcast: broadcastSchedulerEvent,
+  });
+  for (const [channel, handler] of Object.entries(groupDeliveryUi)) {
+    ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+      if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(event)) {
+        throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
+      }
+      return Reflect.apply(handler, undefined, args);
+    });
+  }
 
   // 表单「AI 生成」:按用户自然语言描述生成前置检查脚本(utility model 单次生成,
   // 带供应商回退链),落盘后返回可直接填入的命令。修改流传 currentCommand,

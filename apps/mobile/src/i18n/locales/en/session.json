@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "Question navigation",
+    "current": "Current",
+    "loadEarlier": "Load earlier questions",
+    "loading": "Loading…",
+    "count_one": "{{count}} question",
+    "count_other": "{{count}} questions",
+    "attachments_one": "{{count}} attachment",
+    "attachments_other": "{{count}} attachments",
+    "all": "All",
+    "mine": "Mine",
+    "showAll": "Show all questions",
+    "onlyMine": "Show only my questions"
+  },
   "githubPrs": {
     "status": {
       "open": "Open",
       "draft": "Draft",
       "merged": "Merged",
       "closed": "Closed"
+    },
+    "details": {
+      "comments": "Comments",
+      "unresolvedCount": "{{count}} unresolved",
+      "approvals": "Approvals",
+      "approved": "Approved",
+      "changesRequested": "Changes requested",
+      "reviewRequired": "Review required",
+      "running": "Running",
+      "queued": "Queued",
+      "openProvider": "Open in {{provider}}",
+      "checks": "Checks",
+      "passed": "Passed",
+      "failed": "Failed",
+      "skipped": "Skipped or neutral"
     },
     "statusUnavailable": "Status not loaded yet",
     "title": "Manage PR Links",
@@ -344,6 +373,8 @@
     "createFailedNotice": "Session creation failed: {{message}}",
     "backToEdit": "Back to Edit",
     "retry": "Retry",
+    "changeModel": "Change Model",
+    "useProjectFolder": "Use Project Folder",
     "firstMessageNotSent": "The first message wasn't sent; its content has been restored to the input box.",
     "attachmentsNotCarriedBack": "{{count}} attachment(s) couldn't be brought back. Add them again.",
     "pendingAttachmentsNotCarriedBack": "Attachments still being selected or uploaded couldn't be brought back. Add them again.",
@@ -422,7 +453,9 @@
       "preparing": "Preparing…",
       "failed": "Switch failed",
       "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
-    }
+    },
+    "taskMoved": "This task now continues on {{name}}. This copy is read-only.",
+    "taskMoving": "Moving to {{name}}… It takes no new messages until the move ends."
   },
   "shareImage": {
     "title": "Share Conversation",
@@ -762,7 +795,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "The selected model is no longer available from its provider. Check the connection in Settings or choose another available model.",
     "MODEL_CATALOG_UNCONFIRMED": "The model list could not be confirmed. Your selected model has been kept. Refresh the model list and try again.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Message not sent. Cindy couldn’t confirm the safety record in time.",
-    "HARNESS_SWITCH_NOT_READY": "The Harness switch is not ready. Check the error details and retry after the Harness is ready.",
+    "HARNESS_SWITCH_NOT_READY": "The Harness switch is not ready yet. Try again in a moment.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "The available accounts for this model have reached their usage limit. Switch models or continue when the quota resets.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "No computer in the computer group can run this task right now. They may be offline, paused, cooling down, or missing this model. Check the group on this provider’s Remote & Sharing page on the computer.",
     "REMOTE_DAEMON_CLOSED": "The remote connection dropped, possibly during an update. This turn has ended. Send the message again.",
@@ -1035,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
+    "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
     "textPendingSnapshot": "This session's worktree “{{name}}” has an unapplied change snapshot.",
     "restoreAction": "Restore worktree",
     "applySnapshotAction": "Apply changes",
