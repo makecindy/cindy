@@ -22,6 +22,11 @@ import { findDeviceCode } from './deviceCode.js';
 export interface ExtractedStep {
   /** Everything readable on the step; the Host keeps it to act and to detect changes. */
   controls: ScreenControl[];
+  /** Form ownership is Host-only. An enclosing frame stops the ancestor lookup. */
+  formOwners?: Map<string, string>;
+  actionsCapped?: true;
+  /** Set only when the submit action has a verified form owner. */
+  plannedAction?: { id: string; fp: string; owner: string };
   /**
    * What the owner is asked for: the text fields to type into and any error
    * about them. Empty when the step has nothing to type; buttons, pick lists,
@@ -83,7 +88,7 @@ const SIGN_IN_ACCOUNTS = new Set<InputHandoffContentType>(['username', 'email'])
 const LOGIN_WORDS = /\b(?:sign ?in|log ?in|log ?on)\b|登录|登入|登陆/i;
 const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth\d*|passport|accounts?)(?=$|[./_-])/i;
 const PRIMARY_LABEL =
-  /^(next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed|下一步|继续|登录|登入|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)\b/i;
+  /^(next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed|下一步|继续|登录|登入|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)(?=$|\b)/i;
 
 const clip = (text: string) =>
   text.replace(/\s+/g, ' ').trim().slice(0, INPUT_HANDOFF_LABEL_MAX_CHARS);
@@ -402,7 +407,11 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     }
     if (node.role === 'AXStaticText' && node.alert) {
       const text = textOf(node);
-      if (text) controls.push({ id: id(), kind: 'note', tone: 'error', text });
+      if (text) {
+        const controlId = id();
+        controls.push({ id: controlId, kind: 'note', tone: 'error', text });
+        refs.set(controlId, node.ref);
+      }
     }
   });
 
@@ -486,10 +495,20 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
       signIn: signIn || (!!snapshot.truncated && /^https?:/i.test(topWeb?.url ?? '')),
     });
   }
+  const boundaries = snapshot.nodes.filter((node) => node.role === 'AXWebArea' || (node.role === 'AXGroup' && node.subrole === 'AXLandmarkForm'))
+    .sort((a, b) => b.ref.length - a.ref.length);
+  const formOwners = new Map<string, string>();
+  for (const [id, ref] of refs) {
+    const owner = boundaries.find((node) => isWithin(ref, node.ref));
+    if (owner?.subrole === 'AXLandmarkForm') formOwners.set(id, owner.ref);
+  }
   const capped = capControls(controls, bindings);
   const deviceCode = findDeviceCode(inScope, capped.some((control) => control.kind === 'text'));
   return {
     controls: capped,
+    // A dropped button could make two actions look unique. Keep that uncertainty.
+    ...(formOwners.size ? { formOwners } : {}),
+    ...(controls.length !== capped.length ? { actionsCapped: true as const } : {}),
     shown: deviceCode ? [] : ownerControls(capped),
     bindings,
     source,
@@ -596,7 +615,25 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
       ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
     } });
   }
-  if (used.size !== fields.length || !fields.length) return false;
+  if (!used.size) return false;
+  const owners = new Set([...used].map(id => step.formOwners?.get(id)));
+  if (owners.size !== 1) return false;
+  const [owner] = owners;
+  const partial = used.size !== fields.length;
+  if (!owner && (partial || step.formOwners?.size)) return false;
+  // A complete plan on a single form keeps the existing primary-button and Return behaviour.
+  const otherAction = step.controls.some(control => control.kind === 'button' && !control.link &&
+    step.formOwners?.get(control.id) !== owner);
+  if (owner && (partial || otherAction || step.actionsCapped)) {
+    if (step.actionsCapped) return false;
+    if (fields.some(field => !used.has(field.id) && step.formOwners?.get(field.id) === owner)) return false;
+    const actions = step.controls.filter(control => control.kind === 'button' && !control.link &&
+      step.formOwners?.get(control.id) === owner && PRIMARY_LABEL.exec(control.label)?.[0] === control.label);
+    if (actions.length !== 1) return false;
+    const action = step.bindings.get(actions[0].id);
+    if (action?.kind !== 'press') return false;
+    step.plannedAction = { id: actions[0].id, fp: action.fp, owner };
+  }
   const first = step.controls.findIndex((c) => used.has(c.id));
   step.controls = step.controls.filter((c) => !used.has(c.id));
   step.controls.splice(first, 0, ...replacements.map((r) => r.control));
@@ -604,7 +641,8 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
-  step.shown = ownerControls(step.controls);
+  step.shown = ownerControls(step.controls).filter(control => control.kind === 'text'
+    ? used.has(control.id) : !partial || step.formOwners?.get(control.id) === owner);
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;

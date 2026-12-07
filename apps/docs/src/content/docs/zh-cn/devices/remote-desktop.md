@@ -8,6 +8,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/input-handoff/stepExtractor.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "docs/faq.md"
 verified: 2026-12-02
 verifiedRevision: 61d72d02296c6431f4d56a21b88f98e76ebb6292
@@ -19,3 +21,7 @@ verifiedRevision: 61d72d02296c6431f4d56a21b88f98e76ebb6292
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
+
+## 在另一台电脑上处理登录代输入
+
+如果卡片列出用户名和密码，可以直接填写。如果卡片显示窗口截图，可在提供实时画面入口时打开画面，点击目标输入框，使用自己电脑上的粘贴快捷键输入纯文本。单窗口画面会把文字送到该窗口，不会同步对方电脑的剪贴板。

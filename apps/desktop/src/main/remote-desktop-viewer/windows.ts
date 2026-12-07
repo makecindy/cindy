@@ -395,6 +395,15 @@ export class RemoteDesktopViewerWindows {
         win.webContents.on('render-process-gone', retire);
         win.on('closed', retire);
         win.webContents.on('before-input-event', (event, input) => {
+          // The captured keyboard ignores native menu shortcuts, including Edit > Paste.
+          // Deliver the local paste gesture to the viewer's focused input without clipboard sync.
+          if (entry.inputCaptured && connection.active && connection.target?.handoff &&
+              input.type === 'keyDown' && input.code === 'KeyV' && !input.alt &&
+              (process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta)) {
+            event.preventDefault();
+            if (!input.isAutoRepeat) win.webContents.paste();
+            return;
+          }
           if (
             !entry.inputCaptured &&
             input.type === 'keyDown' &&

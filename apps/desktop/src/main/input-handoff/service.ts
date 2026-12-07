@@ -172,6 +172,8 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
     `ended_by=${result.reason}`,
     `steps=${result.steps}`,
     ...(result.failure ? [`failure=${result.failure}`] : []),
+    ...(result.lastCard ? [`last_card=${result.lastCard}`] : []),
+    ...(result.fieldPlan ? [`field_plan=${result.fieldPlan}`] : []),
     ...(result.finalApp ? [`app=${JSON.stringify(result.finalApp)}`] : []),
     ...(result.finalWindow ? [`window=${JSON.stringify(result.finalWindow)}`] : []),
     ...(result.finalOrigin ? [`origin=${result.finalOrigin}`] : []),

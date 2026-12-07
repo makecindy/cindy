@@ -169,7 +169,7 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
           ok: false,
           action: request.action,
           errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST',
-          message: 'The owner just entered a password on this page through Cindy. Script evaluation, network and console reads are paused here until the tab leaves this page. Use snapshot or screenshot, or navigate on.',
+          message: 'Cindy is protecting this page for private input. Script evaluation, network and console reads are paused here until the tab leaves this page. Use snapshot or screenshot, or navigate on.',
           data: { reason: 'secret_entered' },
         };
       }

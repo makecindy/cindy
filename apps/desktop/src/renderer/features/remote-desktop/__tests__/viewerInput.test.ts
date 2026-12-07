@@ -242,6 +242,33 @@ it.each([
   expect(stage.style.cursor).toBe('default');
 });
 
+it.each([true, false])('pastes through focused window text input with local Mac keyboard = %s', macKeyboard => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, handoffWindow: true, macKeyboard });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  const key = new KeyboardEvent('keydown', { code: 'KeyV', metaKey: macKeyboard, ctrlKey: !macKeyboard,
+    bubbles: true, cancelable: true });
+  input.dispatchEvent(key);
+  expect(key.defaultPrevented).toBe(false);
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', { value: { getData: (type: string) => type === 'text/plain' ? 'fixture value' : '' } });
+  input.dispatchEvent(paste);
+  expect(paste.defaultPrevented).toBe(true);
+  vi.advanceTimersByTime(34);
+  expect(events().filter(event => event.kind === 'key' || event.kind === 'text')).toEqual([
+    { kind: 'text', text: 'fixture value' },
+  ]);
+  expect(messages.some(message => message.type === 'clipboardIntent')).toBe(false);
+  viewer.receive({ type: 'control', enabled: false });
+  messages = [];
+  input.dispatchEvent(paste);
+  vi.advanceTimersByTime(34);
+  expect(events()).toEqual([]);
+});
+
 it.each(['control', 'meta'])(
   'forwards %s clipboard shortcuts to the remote computer as ordinary keys',
   (modifier) => {

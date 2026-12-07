@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { InputHandoffSnapshot } from '@cindy/device-link';
 import { isHumanDesktopInputActive } from '../../remote-desktop/inputOwnership.js';
 import type { HandoffDriver } from '../macDriver.js';
@@ -117,6 +120,102 @@ function answer(step: InputHandoffSnapshot) {
 }
 
 describe('代输入 secrets', () => {
+  // Remote card entry and native action dispatch on two independent, synthetic AX forms.
+  it.each(['unique', 'single form', 'duplicate label', 'second submit', 'no form boundary', 'cross form'])(
+    'binds a planned login separately from the newsletter: %s', async (mode) => {
+      const page = loginPage();
+      const html = readFileSync(resolve(__dirname, '../../../../scripts/fixtures/input-handoff/login-newsletter.html'), 'utf8');
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const [login, newsletter] = Array.from(doc.forms);
+      if (mode === 'single form') {
+        newsletter.remove();
+        login.querySelector('button')!.textContent = 'Sign in to continue';
+      }
+      if (mode === 'duplicate label') newsletter.querySelector('label')!.firstChild!.textContent = 'Username ';
+      if (mode === 'second submit') login.appendChild(doc.createElement('button')).textContent = 'Continue';
+      if (mode === 'cross form') newsletter.appendChild(login.querySelectorAll('label')[1]);
+      const submitted: string[] = [];
+      doc.addEventListener('submit', event => {
+        event.preventDefault();
+        submitted.push((event.target as HTMLFormElement).getAttribute('aria-label')!);
+      });
+      const targets = new Map<string, Element>();
+      const read = page.driver.snapshot;
+      page.driver.snapshot = async (...args) => {
+        const raw = await read(...args);
+        if ('error' in raw) return raw;
+        raw.nodes = [raw.nodes[0]];
+        for (const [index, form] of Array.from(doc.forms).entries()) {
+          const ref = '0.' + index;
+          raw.nodes.push(node(ref, 'AXGroup', mode === 'no form boundary' ? {} : { subrole: 'AXLandmarkForm' }));
+          for (const [offset, element] of Array.from(form.elements).entries()) {
+            const place = ref + '.' + offset;
+            targets.set(place, element);
+            const field = element.tagName === 'INPUT';
+            raw.nodes.push(node(place, field ? 'AXTextField' : 'AXButton', {
+              title: (field ? element.closest('label') : element)?.textContent?.trim(),
+              secure: element.getAttribute('type') === 'password',
+              frame: [10, index * 800 + offset * 30, 120, 20],
+            }));
+          }
+        }
+        return raw;
+      };
+      const act = page.driver.act;
+      page.driver.act = async request => {
+        const element = targets.get(request.ref)!;
+        if (request.kind === 'press') (element as HTMLButtonElement).click();
+        if (request.kind === 'text') (element as HTMLInputElement).value = request.value!;
+        return act(request);
+      };
+      page.driver.capture = async () => ({
+        jpeg: Buffer.from('fixture'), width: 800, height: 600, area: [0, 0, 800, 600], windowFrame: [0, 0, 800, 600],
+      });
+      const { session, latest } = start(page.driver, undefined, [
+        { label: 'Account', contentType: 'username', targets: [{ label: 'Username' }] },
+        { label: 'Password', contentType: 'password', targets: [{ label: 'Password' }] },
+      ]);
+      try {
+        await session.start();
+        if (mode !== 'unique' && mode !== 'single form') {
+          expect(latest().picture).toBe(true);
+          expect(page.acts).toEqual([]);
+          expect(submitted).toEqual([]);
+          return;
+        }
+        expect(latest().picture).toBeUndefined();
+        expect(latest().controls).toMatchObject([{ label: 'Account' }, { label: 'Password' }]);
+        await session.submit(answer(latest()), { deviceId: 'other-desktop' });
+        expect(page.acts.map(({ ref, kind }) => [ref, kind])).toEqual([
+          ['0.0.0', 'text'], ['0.0.1', 'text'], ['0.0.2', 'press'],
+        ]);
+        expect(submitted).toEqual(['Fixture sign in']);
+        expect(newsletter.querySelector('input')!.value).toBe('');
+      } finally {
+        session.cancel();
+      }
+    },
+  );
+
+  it('reports a picture and an unmatched plan after an unanswered timeout', async () => {
+    vi.useFakeTimers();
+    const page = loginPage();
+    page.driver.capture = async () => ({
+      jpeg: Buffer.from('fixture'), width: 800, height: 600, area: [0, 0, 800, 600], windowFrame: [0, 0, 800, 600],
+    });
+    const { session, finished } = start(page.driver, undefined, [
+      { label: 'Account', contentType: 'username', targets: [{ label: 'Absent' }] },
+    ]);
+    try {
+      await session.start();
+      vi.advanceTimersByTime(600_000);
+      expect(finished).toMatchObject([{ status: 'expired', steps: 0, failure: 'timeout', lastCard: 'picture', fieldPlan: 'unmatched' }]);
+    } finally {
+      session.cancel();
+      vi.useRealTimers();
+    }
+  });
+
   // Unit/security: rejecting a form or field plan must not discard its known URL.
   // Exercise the actual page-read taint before capture and after picture typing.
   it.each(['capacity', 'truncated', 'plan-mismatch', 'plan-ambiguous'])('protects the page when %s forces picture input', async (reason) => {

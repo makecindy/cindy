@@ -77,6 +77,8 @@ export interface HandoffResult {
   reason: HandoffEndReason;
   steps: number;
   failure?: InputHandoffFailure;
+  lastCard?: 'none' | 'fields' | 'picture' | 'qr' | 'device_code' | 'window';
+  fieldPlan?: 'matched' | 'unmatched' | 'unchecked';
   finalApp?: string;
   finalWindow?: string;
   finalOrigin?: string;
@@ -321,6 +323,8 @@ export class InputHandoffSession {
   private signInMode = false;
   private fieldPlanSurface: string | undefined;
   private fieldPlanRetired = false;
+  private fieldPlanMatch: NonNullable<HandoffResult['fieldPlan']> = 'unchecked';
+  private lastCard: NonNullable<HandoffResult['lastCard']> = 'none';
   /** The owner has been asked something, so a screen with nothing to ask means they finished it. */
   private asked = false;
   /** The last step that asked the owner for something: shown again while the agent's completion hint is pending. */
@@ -734,7 +738,13 @@ export class InputHandoffSession {
   private publish(phase: InputHandoffPhase): void {
     this.phase = phase;
     this.revision++;
-    this.options.publish(this.snapshot());
+    const snapshot = this.snapshot();
+    if (phase === 'ready') {
+      this.lastCard = snapshot.qr ? 'qr' : snapshot.picture ? 'picture' : snapshot.deviceCode ? 'device_code'
+        : snapshot.directSignIn && !snapshot.preferRemoteForm ? 'window'
+        : snapshot.controls.some(control => control.kind === 'text') ? 'fields' : 'none';
+    }
+    this.options.publish(snapshot);
   }
 
   /** The owner types a password straight into this page: the agent's page reads pause there, as after a form. */
@@ -1364,6 +1374,7 @@ export class InputHandoffSession {
       status,
       reason,
       steps: this.submissions,
+      ...(failure ? { lastCard: this.lastCard, ...(this.options.fields ? { fieldPlan: this.fieldPlanMatch } : {}) } : {}),
       ...(failure ? { failure } : {}),
       ...(this.target ? { finalApp: this.target.app } : {}),
       ...(this.target?.window.title ? { finalWindow: this.target.window.title.slice(0, 200) } : {}),
@@ -1460,7 +1471,9 @@ export class InputHandoffSession {
     if (this.options.fields && !this.fieldPlanRetired && step.shown.length) {
       const surface = JSON.stringify([raw.pid, raw.window.title, step.url]);
       this.fieldPlanSurface ??= surface;
-      if (surface === this.fieldPlanSurface && applyFieldPlan(step, this.options.fields)) {
+      const matched = surface === this.fieldPlanSurface && applyFieldPlan(step, this.options.fields);
+      this.fieldPlanMatch = matched ? 'matched' : 'unmatched';
+      if (matched) {
         // Keep the same logical fields through validation errors and repeated reads.
       } else if (this.submissions === 0 && !this.directSignInOffered()) {
         // Rejecting the plan must not discard the page's verified source or
@@ -1562,7 +1575,7 @@ export class InputHandoffSession {
     if (this.ended || !this.target) return false;
     const request = { pid: this.target.pid, window: this.target.window, ref: binding.ref, fp: binding.fp, kind, ...(value !== undefined ? { value } : {}), ...(allowFocusAdvance ? { allowFocusAdvance: true } : {}) };
     let result: NativeActResult = await this.options.driver.act(request);
-    if (!('ok' in result && result.ok) && 'error' in result && result.error === 'stale') {
+    if (!this.step?.plannedAction && !('ok' in result && result.ok) && 'error' in result && result.error === 'stale') {
       // The screen re-rendered; find the same element by identity and retry once.
       const fresh = await this.options.driver.snapshot(this.target.pid, this.target.window);
       if ('error' in fresh) return false;
@@ -1607,15 +1620,26 @@ export class InputHandoffSession {
     const raw = await this.options.driver.snapshot(this.target.pid, this.target.window);
     if ('error' in raw) return false;
     type FieldTarget = { ref: string; identity: string; secure: boolean; nativeSecure?: boolean };
-    const fields = (candidate: ExtractedStep) => [...candidate.bindings.values()].flatMap<FieldTarget>(binding =>
-      binding.kind !== 'text' ? [] : (binding.segments ?? [binding]),
-    );
+    const fields = (candidate: ExtractedStep) => {
+      const bindings = candidate.plannedAction
+        ? candidate.shown.map(control => candidate.bindings.get(control.id))
+        : [...candidate.bindings.values()];
+      return bindings.flatMap<FieldTarget>(binding => binding?.kind !== 'text' ? [] : (binding.segments ?? [binding]));
+    };
     const identity = (field: FieldTarget) =>
       JSON.stringify([field.identity, field.nativeSecure ?? field.secure]);
     const expected = fields(step);
     // Typing into an earlier field moves the focus off a hidden code field found focused: it is still this step's.
     const current = extractStep(raw, new Set(step.hiddenFields ?? []));
     if (raw.window.title !== this.target.window.title || current.source.origin !== step.source.origin || current.url !== step.url) return 'origin_changed';
+    if (step.plannedAction) {
+      if (!this.options.fields || !applyFieldPlan(current, this.options.fields) ||
+        current.plannedAction?.fp !== step.plannedAction.fp || current.plannedAction.owner !== step.plannedAction.owner) return false;
+      const original = step.bindings.get(step.plannedAction.id);
+      const fresh = current.bindings.get(current.plannedAction.id);
+      if (original?.kind !== 'press' || fresh?.kind !== 'press') return false;
+      original.ref = fresh.ref;
+    }
     const actual = fields(current);
     const byIdentity = new Map(actual.map(field => [identity(field), field]));
     if (expected.length !== actual.length || byIdentity.size !== actual.length ||
@@ -1683,6 +1707,14 @@ export class InputHandoffSession {
       return !!next && !actionable(next) && !this.pageUnknown(next);
     }
     // The owner only typed; confirm with the page's own main button, as they would, else Return.
+    if (step.plannedAction) {
+      const action = step.bindings.get(step.plannedAction.id);
+      // A stale target must not be rediscovered by fingerprint in a different form.
+      if (action?.kind !== 'press' || !this.target || this.ended) return false;
+      const result = await this.options.driver.act({ pid: this.target.pid, window: this.target.window,
+        ref: action.ref, fp: action.fp, kind: 'press' });
+      return result.ok === true;
+    }
     const primary = step.controls.find((control) => control.kind === 'button' && control.primary);
     const button = primary && step.bindings.get(primary.id);
     if (button?.kind === 'press') return this.pressSettled(button);

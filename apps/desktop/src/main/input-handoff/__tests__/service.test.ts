@@ -379,6 +379,12 @@ describe('代输入 continuation for the agent', () => {
     await vi.waitFor(() => expect(h.continuedRoutes).toEqual([asked]));
   });
 
+  it('includes the last card and field-plan outcome in a timeout receipt', () => {
+    const text = buildInputHandoffContinuation({ status: 'expired', reason: 'timeout', steps: 0, failure: 'timeout',
+      lastCard: 'picture', fieldPlan: 'unmatched' });
+    expect(text).toContain('steps=0 failure=timeout last_card=picture field_plan=unmatched');
+  });
+
   it('asks the owner to unlock a locked computer instead of retrying on its own', () => {
     const text = buildInputHandoffContinuation({ status: 'failed', reason: 'failure', steps: 0, failure: 'screen_locked' });
     expect(text).toContain('failure=screen_locked');

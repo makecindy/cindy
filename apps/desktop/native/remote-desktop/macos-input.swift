@@ -611,6 +611,10 @@ func handoffNode(_ element: AXUIElement, ref: String, depth: Int, inAlert: Bool)
   guard let role = handoffString(element, kAXRoleAttribute) else { return nil }
   let subrole = handoffString(element, kAXSubroleAttribute)
   let alertGroup = subrole == "AXApplicationAlert" || subrole == "AXApplicationAlertDialog"
+  // Preserve semantic form boundaries even when the group itself has no bounds.
+  if role == "AXGroup", subrole == "AXLandmarkForm" {
+    return ["ref": ref, "role": role, "subrole": "AXLandmarkForm", "depth": depth, "fp": ""]
+  }
   guard handoffInteresting.contains(role) || alertGroup else { return nil }
   var node: [String: Any] = ["ref": ref, "role": role, "depth": depth, "fp": handoffFingerprint(element)]
   if let subrole = subrole { node["subrole"] = subrole }

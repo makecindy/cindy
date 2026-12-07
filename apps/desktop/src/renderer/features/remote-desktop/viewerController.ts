@@ -565,6 +565,7 @@ export class DesktopViewerController {
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
         // Only the controlled computer's own copy/paste modifier is a clipboard shortcut.
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
+        handoffWindow: !!lease.window,
       });
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
       // On a device screen the mouse is a finger and typing goes to the device;

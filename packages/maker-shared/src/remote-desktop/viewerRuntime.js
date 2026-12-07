@@ -174,6 +174,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     mode = "pointer",
     control = false,
     macKeyboard = false,
+    handoffWindow = false,
     pc = null,
     dc = null,
     seq = 0,
@@ -253,7 +254,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function commitKeyboard() {
     if (!keyboardEnabled || !control || composing) return;
-    const text = keyboardInput.value.replace(keyboardSentinel, "");
+    sendKeyboardText(keyboardInput.value.replace(keyboardSentinel, ""));
+    resetKeyboard();
+  }
+  function sendKeyboardText(text) {
     if (text) {
       // Text packets have a UTF-16 budget; never split a surrogate pair.
       let chunk = "";
@@ -267,8 +271,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (chunk) queue({ kind: "text", text: chunk });
       flush();
     }
-    resetKeyboard();
   }
+  listen(keyboardInput, "paste", (event) => {
+    if (!handoffWindow) return;
+    event.preventDefault();
+    if (!keyboardEnabled || !control || composing || document.activeElement !== keyboardInput) return;
+    releaseKey(macKeyboard ? "MetaLeft" : "ControlLeft", true);
+    sendKeyboardText(event.clipboardData?.getData("text/plain") ?? "");
+  });
   listen(keyboardInput, "compositionstart", () => {
     composing = true;
   });
@@ -1851,10 +1861,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         (keyboardEnabled && ["Backspace", "Enter"].includes(e.code)))
     )
       return;
+    // For a confined window, paste into the focused local textarea. Its normal
+    // input handler sends only the typed text through the active input lease.
+    if (handoffWindow && e.code === "KeyV" && !e.altKey &&
+        (macKeyboard ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
+      if (!control || !keyboardEnabled || e.repeat) e.preventDefault();
+      return;
+    }
     if (control && validKeys.has(normalizedKey(e.code))) {
       e.preventDefault();
       const code = normalizedKey(e.code);
-      clipboardShortcut(e, code);
+      if (!handoffWindow) clipboardShortcut(e, code);
       pressKey(code);
     }
   });
@@ -2758,6 +2775,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         seq = 0;
         epoch = message.epoch;
         macKeyboard = config.desktop && message.macKeyboard === true;
+        handoffWindow = config.desktop && message.handoffWindow === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         inputGateUntil = 0;

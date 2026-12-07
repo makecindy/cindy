@@ -84,6 +84,7 @@ vi.mock('../../resource-usage-window/window', () => ({
       isDestroyed: () => destroyed,
       send: vi.fn(),
       setIgnoreMenuShortcuts: vi.fn(),
+      paste: vi.fn(),
     });
     Object.assign(window, {
       webContents: contents,
@@ -279,6 +280,27 @@ it('routes native close and the close shortcut to confirmation without ending th
   expect(call(REMOTE_VIEWER.STATE, win).active).toBe(true);
   expect(win.isVisible()).toBe(true);
 });
+it('delivers the local paste gesture only to a captured handoff window', () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows(value => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A', handoff: 'req-1' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  const paste = () => win.webContents.emit('before-input-event', { preventDefault: vi.fn() },
+    { type: 'keyDown', code: 'KeyV', meta: process.platform === 'darwin', control: process.platform !== 'darwin' });
+  paste();
+  expect(win.webContents.paste).not.toHaveBeenCalled();
+  call(REMOTE_VIEWER.INPUT_FOCUS, win, generation, true);
+  paste();
+  expect(win.webContents.paste).toHaveBeenCalledOnce();
+  win.emit('blur');
+  paste();
+  expect(win.webContents.paste).toHaveBeenCalledOnce();
+});
+
 it('lets the focused remote keyboard own Cmd/Ctrl+W until focus is released', () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);
