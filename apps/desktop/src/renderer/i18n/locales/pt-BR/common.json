@@ -12655,6 +12655,7 @@
       "restart": "Reiniciar",
       "shellNotFound": "Shell não encontrado: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
+      "restoreFailed": "Não foi possível restaurar a saída do terminal.",
       "remoteUnavailableTitle": "Indisponível para sessões remotas",
       "remoteUnavailableDescription": "O terminal está disponível no momento apenas para sessões em execução neste dispositivo."
     },
@@ -23781,7 +23782,8 @@
       "remoteDirLabel": "Pasta em {{device}}",
       "remoteDirChat": "Conversa",
       "remoteDirPath": "Especificar pasta",
-      "remoteDirChatHint": "Crie uma sessão de conversa em {{device}} sem vinculá-la a um projeto.",
+      "remoteDirChatHint": "O Worker usará um novo diretório próprio em {{device}}, sem alterar nenhum projeto.",
+      "remoteDirProjectHint": "O Worker fará alterações diretamente em {{project}} em {{device}}. Ainda não é possível criar uma nova worktree para o Worker em outro computador.",
       "remoteDirPathHint": "Verificado em {{device}}. Se não existir, a criação falhará; uma pasta neste computador nunca será usada no lugar.",
       "remoteDirInvalid": "Insira um caminho absoluto em {{device}}.",
       "errors": {

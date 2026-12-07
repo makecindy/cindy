@@ -12489,6 +12489,7 @@
       "restart": "重启",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "无法启动终端：{{detail}}",
+      "restoreFailed": "未能恢复终端输出。",
       "remoteUnavailableTitle": "远程任务暂不可用",
       "remoteUnavailableDescription": "终端目前仅适用于在此设备上运行的任务。"
     },
@@ -23388,7 +23389,8 @@
       "remoteDirLabel": "{{device}} 上的工作目录",
       "remoteDirChat": "对话",
       "remoteDirPath": "指定目录",
-      "remoteDirChatHint": "在 {{device}} 上创建对话任务，不绑定项目。",
+      "remoteDirChatHint": "Worker 会在 {{device}} 上用一个自己的新目录工作，不改动任何项目。",
+      "remoteDirProjectHint": "将直接在 {{device}} 的 {{project}} 里修改。其他电脑上暂不支持为 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上检查；不存在时报错，不会换成这台电脑的目录。",
       "remoteDirInvalid": "请输入 {{device}} 上的绝对路径。",
       "errors": {

@@ -2,8 +2,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/features/cc-agent/sidebar/ProjectIcon', () => ({ ProjectIcon: () => null }));
-vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({ useProjectInfo: () => undefined }));
+const projectIcon = vi.hoisted(() => vi.fn((_props: { automaticEnabled?: boolean; projectName?: string; value?: string | null }) => null));
+const useProjectInfo = vi.hoisted(() => vi.fn(() => undefined));
+vi.mock('@/features/cc-agent/sidebar/ProjectIcon', () => ({ ProjectIcon: projectIcon }));
+vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({ useProjectInfo }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/recentWorkdirsStore', () => ({ recentWorkdirsStore: { remove: vi.fn() } }));
@@ -407,4 +409,25 @@ describe('FolderPickerPopover wheel routing', () => {
     fireEvent.wheel(heading, { deltaY: 24, cancelable: false });
     expect(list.scrollTop).toBe(24);
   });
+});
+
+it('uses local monograms without project info reads and always offers search for the Worker picker', () => {
+  projectIcon.mockClear();
+  useProjectInfo.mockClear();
+  const props = { open: true, onOpenChange: vi.fn(), onSelect: vi.fn(), projectOptions: manyProjects.slice(0, 2) };
+  const view = render(<FolderPickerPopover {...props} staticProjectIcons alwaysShowProjectSearch>
+    <button type="button">trigger</button>
+  </FolderPickerPopover>);
+  expect(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: SEARCH })).toBeTruthy();
+  expect(projectIcon).toHaveBeenCalledWith(expect.objectContaining({ projectName: 'cindy', value: null, automaticEnabled: false }), undefined);
+  expect(useProjectInfo).not.toHaveBeenCalled();
+
+  view.rerender(<FolderPickerPopover {...props}>
+    <button type="button">trigger</button>
+  </FolderPickerPopover>);
+  expect(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })).toBeTruthy();
+  expect(projectIcon).toHaveBeenCalled();
+  expect(useProjectInfo).toHaveBeenCalled();
+  expect(screen.queryByRole('textbox', { name: SEARCH })).toBeNull();
 });

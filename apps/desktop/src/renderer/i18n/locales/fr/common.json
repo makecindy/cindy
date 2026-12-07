@@ -12655,6 +12655,7 @@
       "restart": "Redémarrer",
       "shellNotFound": "Shell introuvable : {{detail}}",
       "spawnFailed": "Impossible de démarrer le terminal : {{detail}}",
+      "restoreFailed": "Impossible de restaurer la sortie du terminal.",
       "remoteUnavailableTitle": "Indisponible pour les sessions à distance",
       "remoteUnavailableDescription": "Le terminal n'est actuellement disponible que pour les sessions exécutées sur cet appareil."
     },
@@ -23781,7 +23782,8 @@
       "remoteDirLabel": "Dossier sur {{device}}",
       "remoteDirChat": "Conversation",
       "remoteDirPath": "Indiquer un dossier",
-      "remoteDirChatHint": "Créer une session de conversation sur {{device}} sans la lier à un projet.",
+      "remoteDirChatHint": "Le Worker utilisera un nouveau dossier à lui sur {{device}}, sans modifier de projet.",
+      "remoteDirProjectHint": "Le Worker modifiera directement {{project}} sur {{device}}. La création d’un nouveau worktree pour le Worker sur un autre ordinateur n’est pas encore prise en charge.",
       "remoteDirPathHint": "Vérifié sur {{device}}. S'il n'existe pas, la création échoue ; un dossier de cet ordinateur n'est jamais utilisé à la place.",
       "remoteDirInvalid": "Saisissez un chemin absolu sur {{device}}.",
       "errors": {

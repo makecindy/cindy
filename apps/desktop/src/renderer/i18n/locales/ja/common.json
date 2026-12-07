@@ -12489,6 +12489,7 @@
       "restart": "再起動",
       "shellNotFound": "シェルが見つかりません: {{detail}}",
       "spawnFailed": "ターミナルを起動できません: {{detail}}",
+      "restoreFailed": "ターミナルの出力を復元できませんでした。",
       "remoteUnavailableTitle": "リモートセッションでは利用できません",
       "remoteUnavailableDescription": "ターミナルは現在、このデバイスでローカル実行されるセッションでのみ利用できます。"
     },
@@ -23388,7 +23389,8 @@
       "remoteDirLabel": "{{device}} 上の作業フォルダー",
       "remoteDirChat": "チャット",
       "remoteDirPath": "フォルダーを指定",
-      "remoteDirChatHint": "{{device}} 上でプロジェクトに紐づけないチャットのセッションを作成します。",
+      "remoteDirChatHint": "Worker は {{device}} 上の専用の新しいフォルダーで作業し、どのプロジェクトも変更しません。",
+      "remoteDirProjectHint": "{{device}} 上の {{project}} を直接変更します。他のコンピューターで Worker 用の worktree を新規作成することはまだできません。",
       "remoteDirPathHint": "{{device}} 上で確認します。存在しない場合はエラーになり、このコンピューターのフォルダーに置き換えることはありません。",
       "remoteDirInvalid": "{{device}} 上の絶対パスを入力してください。",
       "errors": {

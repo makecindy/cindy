@@ -414,8 +414,11 @@ export function createHostServer(input) {
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
-        const result = await service(url.pathname, body, { caller, trustedNativeClient });
-        send(response, result.status, result.body);
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient });
+        if (!response.writableEnded && !response.destroyed) {
+          const result = routed.finalizeReply?.() ?? routed;
+          send(response, result.status, result.body);
+        }
         return;
       }
 
