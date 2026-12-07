@@ -410,11 +410,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           && owner.canEnterApp && current.canEnterApp && matchesHostIpcOwnerStamp(owner, current);
       };
       return async () => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || document?.signal.aborted) return;
         try {
           await attempt(entry, args, owner, document, instance ?? undefined,
             attemptedInstance => attemptedInstance === instanceId && isCurrent());
         } catch (error) {
+          if (document?.signal.aborted) return;
           if (error instanceof ReattachNeeded && connection === connectionGeneration) forgetFailedWrite(error);
           throw error;
         }
@@ -493,6 +494,7 @@ export function registerHostIpcProxies(input: {
     if (entry.ipcKind === 'event') {
       input.ipcMain.removeAllListeners?.(entry.channel);
       let chain = Promise.resolve();
+      let latestFocus: AbortController | undefined;
       input.ipcMain.on!(entry.channel, (event, ...args) => {
         try {
           admit(event);
@@ -501,7 +503,14 @@ export function registerHostIpcProxies(input: {
         }
         input.observeEvent?.(entry.channel, event, args);
         const { id, abort } = currentDocument(event.sender);
-        const send = input.proxy.captureEvent(entry, args, { id, signal: abort.signal });
+        let signal = abort.signal;
+        if (signal.aborted) return;
+        if (entry.channel === 'ghosts:session-focused') {
+          latestFocus?.abort();
+          latestFocus = new AbortController();
+          signal = AbortSignal.any([signal, latestFocus.signal]);
+        }
+        const send = input.proxy.captureEvent(entry, args, { id, signal });
         chain = chain.then(send).catch(() => undefined);
       });
       registered.push(entry.channel);

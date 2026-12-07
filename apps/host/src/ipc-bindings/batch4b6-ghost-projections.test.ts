@@ -4,7 +4,7 @@
  * delivery. A reply paused after the route returns must not cross an owner boundary.
  */
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -16,7 +16,7 @@ import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__t
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
-import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -60,6 +60,8 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
   let reply: (() => Promise<void>) | undefined;
   let cancelled = Promise.withResolvers<void>();
   let drained = Promise.withResolvers<void>();
+  let pausedFocus: unknown;
+  const receivedFocus: unknown[] = [];
   const assertWritable = () => { if (held) throw holdError('Fixture profile hold'); };
 
   const client = { drizzle: {
@@ -139,7 +141,11 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
       ...route,
       async handle(request: Parameters<typeof route.handle>[0]) {
         const onCancel = () => cancelled.resolve();
-        if (request.channel === focus) request.signal?.addEventListener('abort', onCancel, { once: true });
+        const isFocus = request.channel === focus;
+        const session = isFocus ? request.body?.args?.[0] : undefined;
+        const paused = isFocus && session === pausedFocus;
+        if (isFocus) receivedFocus.push(session);
+        if (paused) request.signal?.addEventListener('abort', onCancel, { once: true });
         try {
           const result = await route.handle(request);
           const pause = reply;
@@ -148,7 +154,7 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
           return result;
         } finally {
           request.signal?.removeEventListener('abort', onCancel);
-          if (request.channel === focus) drained.resolve();
+          if (paused) drained.resolve();
         }
       },
     },
@@ -169,11 +175,12 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
     },
   });
   return {
-    published, statuses, profileDir,
+    published, statuses, profileDir, proxy, receivedFocus,
     invoke(channel: string, args: unknown[] = [], signal = new AbortController().signal) {
       return proxy.invoke(findHostIpcEntry(channel)!, args, { id: 'fixture-document', signal });
     },
-    pauseDiscovery() {
+    pauseDiscovery(session = 'task') {
+      pausedFocus = session;
       const gate = latch(t);
       discovery = gate.pause;
       cancelled = Promise.withResolvers<void>();
@@ -218,6 +225,54 @@ test('closing the document during focus discovery cancels delivery and permits a
   await f.invoke(focus, ['task']);
   assert.deepEqual(f.published, ['task']);
 });
+
+function windowFocus(proxy: ReturnType<typeof createHostIpcProxy>) {
+  type RegisterEvent = NonNullable<Parameters<typeof registerHostIpcProxies>[0]['ipcMain']['on']>;
+  type Listener = Parameters<RegisterEvent>[1];
+  type Event = Parameters<Listener>[0];
+  const sender = new EventEmitter() as unknown as Event['sender'];
+  let listener!: Listener;
+  let request!: { signal: AbortSignal; done: Promise<void> };
+  registerHostIpcProxies({
+    entries: [findHostIpcEntry(focus)!],
+    ipcMain: { handle() {}, removeHandler() {}, on(_channel, handler) { listener = handler; } },
+    admit: { 'trusted-app-renderer'() {}, 'trusted-main-shell-renderer'() {} },
+    proxy: {
+      ...proxy,
+      captureEvent(entry, args, document) {
+        const send = proxy.captureEvent(entry, args, document);
+        const done = Promise.withResolvers<void>();
+        request = { signal: document!.signal, done: done.promise };
+        return async () => { try { await send(); } finally { done.resolve(); } };
+      },
+    },
+  });
+  return (value: string | null) => {
+    listener({ sender } as Event, value);
+    return request;
+  };
+}
+
+for (const next of [[null], ['task-b'], ['task-b', null]] as const) {
+  test('window supersedes a pending focus with ' + next.map(String).join(' → '), { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    const report = windowFocus(f.proxy);
+    const gate = f.pauseDiscovery('task-a');
+    const a = report('task-a');
+    await gate.started;
+    const reports = next.map(report);
+    const final = next.at(-1)!;
+    assert.equal(a.signal.aborted, true, 'the new focus invalidates the old request at capture');
+    await gate.cancelled;
+    await Promise.all([a.done, ...reports.map(request => request.done)]);
+    assert.deepEqual(f.receivedFocus, ['task-a', final], 'the latest focus reaches Host before discovery resumes');
+    assert.deepEqual(f.published, final === null ? [] : [final]);
+    gate.release();
+    await gate.drained;
+    assert.deepEqual(f.published, final === null ? [] : [final]);
+    assert.equal(f.statuses.at(-1)?.status, 200);
+  });
+}
 
 for (const boundary of ['hold', 'db', 'owner'] as const) test('focus discovery drops a report across ' + boundary,
   { timeout: 10_000 }, async t => {
