@@ -33,7 +33,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import type { RemoteHost, ExecStreamHandle } from '@cindy/maker-remote-ssh';
-import { REMOTE_INSTALL_ROOT } from '@cindy/maker-remote-ssh';
+import { PINNED_CODEX_RELEASE_VERSION, REMOTE_INSTALL_ROOT } from '@cindy/maker-remote-ssh';
 import { createIpcError } from '../../shared/ipc-errors.js';
 
 // ws lib doesn't export Receiver / Sender from its main entry — they live as
@@ -177,7 +177,11 @@ function readDaemonSocket(raw: string): string | undefined {
 }
 
 /** Capability probe for the managed installation. It never starts the daemon. */
-export async function probeSshCodexDaemon(remoteHost: RemoteHost, assertCurrent: () => void): Promise<string> {
+export async function probeSshCodexDaemon(
+  remoteHost: Pick<RemoteHost, 'exec'>,
+  assertCurrent: () => void,
+  requireDefiniteStop = false,
+): Promise<string> {
   const run = (args: string[]) => {
     assertCurrent();
     return remoteHost.exec(codexCommand(REMOTE_INSTALL_ROOT, args, false), {
@@ -192,6 +196,10 @@ export async function probeSshCodexDaemon(remoteHost: RemoteHost, assertCurrent:
   }
   const version = await run(['app-server', 'daemon', 'version']);
   assertCurrent();
+  if (requireDefiniteStop && (version.exitCode == null || version.signal || version.truncated
+      || ![0, 1].includes(version.exitCode))) {
+    throw createIpcError('SSH_EXEC_FAILED', 'Could not verify the remote Codex daemon status');
+  }
   if (version.exitCode === 0 && !version.truncated) {
     try {
       const socket = readDaemonSocket(version.stdout);
@@ -200,6 +208,32 @@ export async function probeSshCodexDaemon(remoteHost: RemoteHost, assertCurrent:
     throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex daemon returned an incompatible status');
   }
   throw createIpcError('REMOTE_CODEX_DAEMON_UNAVAILABLE', 'The SSH Codex daemon is not ready');
+}
+
+/** The separate prepare action sends this script only after SSH acknowledges the channel. */
+export function startSshCodexDaemonIfStopped(remote: Pick<RemoteHost, 'exec'>) {
+  const command = (args: string[]) => codexCommand(REMOTE_INSTALL_ROOT, args, false);
+  return remote.exec('bash -s --', {
+    input: `set -u
+INSTALL_ROOT="${REMOTE_INSTALL_ROOT}"
+LOCK="$INSTALL_ROOT/.codex-daemon-prepare"
+umask 077
+mkdir "$LOCK" 2>/dev/null || exit 73
+trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+V="$(${command(['--version'])} 2>/dev/null)" || exit 76
+[ "${'$'}{V##* }" = ${shellQuote(PINNED_CODEX_RELEASE_VERSION)} ] || exit 76
+${command(['app-server', 'daemon', 'version'])} >/dev/null 2>&1
+case $? in
+  0) exit 0 ;;
+  1) ;;
+  *) exit 74 ;;
+esac
+# An unresponsive socket is ambiguous. Never deliberately restart a running daemon.
+[ ! -S "$INSTALL_ROOT/codex-home/app-server-control/app-server-control.sock" ] || exit 74
+${command(['app-server', 'daemon', 'bootstrap', '--remote-control'])} || exit 75
+`,
+    timeoutMs: 30_000, maxOutputBytes: 128 * 1024, label: 'codex-daemon-prepare',
+  });
 }
 
 /** Standard WebSocket GUID — appended to client key for Accept hash check. */

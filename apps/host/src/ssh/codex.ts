@@ -11,6 +11,7 @@ import { createRemoteAgentFileOps } from '../../../desktop/src/main/maker-host/r
 import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 import { remoteCodexProvider } from '../../../desktop/src/main/maker-host/ssh-codex-models.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { createHostCodexDaemonPreparation } from './codex-daemon.js';
 import type { createHostSshPool } from './pool.js';
 
 type Pool = ReturnType<typeof createHostSshPool>;
@@ -37,9 +38,56 @@ export function createHostSshCodex(pool: Pool) {
     });
   }
 
+  // A short-lived session used for account verification and optional catalog reads.
+  async function withSignedInDaemon<T>(
+    host: RemoteHost, socketPath: string, assertCurrent: () => void, signal: AbortSignal | undefined,
+    consume: (request: <R>(method: string, params: unknown) => Promise<R>) => Promise<T>,
+  ): Promise<T> {
+    const client = new CodexAppServerClient({
+      createTransport: () => transport(host, assertCurrent, socketPath, quiet), logger: quiet,
+    });
+    const close = () => { void client.close(); };
+    let initializing = true;
+    signal?.addEventListener('abort', close, { once: true });
+    try {
+      assertCurrent();
+      client.start();
+      const deadline = Date.now() + 12_000;
+      const request = <R>(method: string, params: unknown): Promise<R> => {
+        assertCurrent();
+        const timeoutMs = deadline - Date.now();
+        if (timeoutMs <= 0) throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex daemon check timed out; try again');
+        return client.request<R>(method, params, { timeoutMs });
+      };
+      await request('initialize', { clientInfo: { name: 'cindy', version: '0.0.0' } });
+      initializing = false;
+      const status = await request<{ account?: { type?: string } | null }>('account/read', { refreshToken: false });
+      assertCurrent();
+      if (status?.account === null || status?.account?.type === 'apiKey') {
+        throw createIpcError('REMOTE_CODEX_NOT_SIGNED_IN', 'Sign in to Codex on the SSH host');
+      }
+      if (status?.account?.type !== 'chatgpt') {
+        throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex daemon returned an incompatible account status');
+      }
+      return await consume(request);
+    } catch (error) {
+      assertCurrent();
+      if (isIpcError(error)) throw error;
+      if (error instanceof AppServerResponseError && error.code === -32601) {
+        throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex daemon does not support account or catalog reads');
+      }
+      if (initializing) throw createIpcError('REMOTE_CODEX_DAEMON_UNAVAILABLE', 'The SSH Codex daemon is not ready');
+      throw createIpcError('SSH_EXEC_FAILED', 'Could not read from the SSH Codex daemon; reconnect and try again');
+    } finally {
+      signal?.removeEventListener('abort', close);
+      await client.close();
+    }
+  }
+
   return {
-    /** A distinct, short-lived app-server client, with no task or local Codex auth state attached. */
-    async listProviders(id: string, signal?: AbortSignal) {
+    prepareDaemon: createHostCodexDaemonPreparation(pool, (host, socketPath, check, signal) =>
+      withSignedInDaemon(host, socketPath, check, signal, async () => {})),
+    async listProviders(id: string, signal?: AbortSignal): Promise<ProviderView[]> {
       const check = pool.captureAdmission();
       signal?.throwIfAborted();
       const host = await pool.connectForCatalog(id, signal);
@@ -52,56 +100,24 @@ export function createHostSshCodex(pool: Pool) {
           throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
         }
       };
-      let client: CodexAppServerClient | undefined;
-      let providers: ProviderView[];
-      let initializing = false;
-      const close = () => { void client?.close(); };
       try {
         const socketPath = await probeSshCodexDaemon(host, assertCurrent);
-        assertCurrent();
-        client = new CodexAppServerClient({
-          createTransport: () => transport(host, assertCurrent, socketPath, quiet), logger: quiet,
+        const providers = await withSignedInDaemon(host, socketPath, assertCurrent, signal, async request => {
+          const models = await listCodexModels(cursor =>
+            request<CodexModelListResponse>('model/list', { cursor, limit: 100, includeHidden: false }));
+          const provider = remoteCodexProvider(models);
+          if (!provider.models.codex?.length) throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex returned no selectable models');
+          return [provider];
         });
-        signal?.addEventListener('abort', close, { once: true });
-        client.start();
-        const deadline = Date.now() + 12_000;
-        const request = <T>(method: string, params: unknown): Promise<T> => {
-          assertCurrent();
-          const timeoutMs = deadline - Date.now();
-          if (timeoutMs <= 0) throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex catalog timed out; try again');
-          return client!.request<T>(method, params, { timeoutMs });
-        };
-        initializing = true;
-        await request('initialize', { clientInfo: { name: 'cindy', version: '0.0.0' } });
-        initializing = false;
-        const status = await request<{ account?: { type?: string } | null }>('account/read', { refreshToken: false });
         assertCurrent();
-        if (status?.account === null || status?.account?.type === 'apiKey') {
-          throw createIpcError('REMOTE_CODEX_NOT_SIGNED_IN', 'Sign in to Codex on the SSH host');
-        }
-        if (status?.account?.type !== 'chatgpt') {
-          throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex daemon returned an incompatible account status');
-        }
-        const models = await listCodexModels(cursor =>
-          request<CodexModelListResponse>('model/list', { cursor, limit: 100, includeHidden: false }));
-        assertCurrent();
-        const provider = remoteCodexProvider(models);
-        if (!provider.models.codex?.length) throw createIpcError('SSH_EXEC_FAILED', 'SSH Codex returned no selectable models');
-        providers = [provider];
+        return providers;
       } catch (error) {
         assertCurrent();
         if (isIpcError(error)) throw error;
-        if (error instanceof AppServerResponseError && error.code === -32601) {
-          throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex daemon does not support catalog reads');
-        }
-        if (initializing) throw createIpcError('REMOTE_CODEX_DAEMON_UNAVAILABLE', 'The SSH Codex daemon is not ready');
         throw createIpcError('SSH_EXEC_FAILED', 'Could not read the SSH Codex catalog; reconnect and try again');
       } finally {
-        signal?.removeEventListener('abort', close);
-        try { await client?.close(); } finally { stop(); }
+        stop();
       }
-      assertCurrent();
-      return providers;
     },
     async prepareRemote(id: string) {
       const { host, check } = ready(id);

@@ -51,20 +51,23 @@ test('the registry answers each claimed channel with its own captured scope and 
     for (const channel of inline.replyChannels) assert.equal(typeof scopes(channel), 'function', channel);
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
-    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store', 'maker:remote-ssh:install-agent',
+    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store',
       'skillhub:delete-published', 'skillhub:set-published-visibility']);
 });
 
-test('the production manifest registers only the SSH install reply and tracks its runtime identity', () => {
+test('the production manifest registers SSH install and prepare replies and tracks their runtime identity', () => {
   let runtime = Object.create(null);
   const ctx = testAssemblyContext({ remoteSsh: { getSshRuntime: () => runtime } });
   const scopes = createHostReplyScopes(ctx);
-  const scope = scopes('maker:remote-ssh:install-agent');
-  assert.ok(scope);
-  assert.equal(scope(), true);
+  const install = scopes('maker:remote-ssh:install-agent');
+  const prepare = scopes('maker:remote-ssh:prepare-codex-daemon');
+  assert.ok(install && prepare);
+  assert.equal(install(), true);
+  assert.equal(prepare(), true);
   assert.equal(scopes('maker:remote-ssh:connect'), undefined);
   runtime = Object.create(null);
-  assert.equal(scope(), false);
+  assert.equal(install(), false);
+  assert.equal(prepare(), false);
 });
 
 test('every git-github channel is registered with the GitHub family scope', () => {
@@ -72,7 +75,7 @@ test('every git-github channel is registered with the GitHub family scope', () =
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
   assert.equal(github.replyChannels?.length, 11);
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['git-github', 'im-bindings']);
+    ['git-github', 'im-bindings', 'remote-ssh']);
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {

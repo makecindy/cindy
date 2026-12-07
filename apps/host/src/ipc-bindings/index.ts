@@ -1,4 +1,3 @@
-import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } from './remote-ssh.js';
 /**
  * Host handlers for the registered desktop IPC channels
  * (`@cindy/maker-shared/host-ipc-registry`), one file per registry family.
@@ -200,7 +199,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...PLUGIN_AUTHOR_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...PROVIDER_CATALOG_RESULT_FIELDS,
-  ...REMOTE_SSH_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
 };
@@ -252,7 +250,6 @@ export type HostIpcBindingsDeps =
   & PluginAuthorIpcDeps
   & PluginMarketIpcDeps
   & ProviderCatalogIpcDeps
-  & RemoteSshDeps
   & SkillhubIpcDeps
   & SubscriptionPoolQuotaIpcDeps;
 
@@ -297,7 +294,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'plugin-author': pluginAuthorIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
     'provider-catalog': providerCatalogIpcBindings(deps),
-    'remote-ssh': remoteSshIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),
   };
 }
