@@ -39,10 +39,9 @@ it('offers only real online hosts advertising create, including a host with an e
   await render();
   expect(result.targets.map(host => host.deviceId)).toEqual(['old', 'new']);
   expect(result.createTargets).toEqual([{ deviceId: 'new', deviceName: 'another computer (1)' }]);
-  expect(h.link.invoke).toHaveBeenCalledTimes(2); // No extra capability probe or mutation.
+  expect(h.link.invoke).toHaveBeenCalledTimes(2);
   expect(result.authoritative).toBe(true);
   h.list.isOnline.mockReturnValue(false); await render(); expect(result.createTargets).toEqual([]);
-  // Offline cached shards no longer raise refresh errors, but are still not authoritative.
   expect(result.authoritative).toBe(false);
 });
 it('does not treat initial offline discovery as authoritative; recovers on connection', async () => {
@@ -138,11 +137,9 @@ it('exposes only computers whose manifest advertises group chats, keeping them t
   h.link.invoke.mockImplementation(async (deviceId) => manifest(deviceId === 'new'));
   await render();
   expect(result.groupTargets).toEqual([{ deviceId: 'new', deviceName: 'another computer (1)' }]);
-  // A transient manifest failure keeps the computer's groups; an older desktop never gains them.
   h.link.invoke.mockImplementation(async (deviceId) => { if (deviceId === 'new') throw new Error('timeout'); return manifest(false); });
   h.link.connectionEpoch++; await render();
   expect(result.groupTargets.map((host) => host.deviceId)).toEqual(['new']);
-  // A computer that answers without the collection drops it.
   h.link.invoke.mockImplementation(async () => manifest(false));
   h.link.connectionEpoch++; await render();
   expect(result.groupTargets).toEqual([]);
@@ -250,12 +247,10 @@ it('ignores relay/direct path presenceVersion bumps when availabilityVersion is 
   await render();
   expect(h.link.readDeviceList).toHaveBeenCalledTimes(1);
   expect(h.link.invoke).toHaveBeenCalledTimes(2);
-  // Path switch bumps presenceVersion without changing availabilityVersion.
   h.link.presenceVersion += 1;
   await render();
   expect(h.link.readDeviceList).toHaveBeenCalledTimes(1);
   expect(h.link.invoke).toHaveBeenCalledTimes(2);
-  // Actual availability change triggers manifest re-discovery.
   h.link.availabilityVersion += 1;
   await render();
   expect(h.link.readDeviceList).toHaveBeenCalledTimes(2);
@@ -292,8 +287,6 @@ it('keeps every cached roster host in the list targets while a partial home mani
     ? { protocolVersion: 1, collections: [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope' }] }
     : new Promise(resolve => { finish = resolve; }));
   await render();
-  // The real list reader may persist a successful old-host shard now. It must
-  // still receive the new host as a target so it cannot prune its cached rows.
   expect(result.targets.map(host => host.deviceId)).toEqual(['old', 'new']);
   expect(result.items).toEqual(rows);
   await act(async () => finish({ protocolVersion: 1, collections: [] }));
@@ -334,7 +327,6 @@ it('reuses validated healthy hosts on Home focus return when one sibling manifes
   expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
   expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
 
-  // Leaving and returning to Home inside REMOTE_DISPLAY_REUSE_MS must re-check only the failed host.
   await render(false);
   await act(async () => vi.advanceTimersByTimeAsync(2_000));
   await render(true);
@@ -345,7 +337,6 @@ it('reuses validated healthy hosts on Home focus return when one sibling manifes
   expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
   expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
 
-  // Manual visible refresh still queries every host.
   await act(async () => { void result.refresh(); });
   await act(async () => vi.advanceTimersByTimeAsync(7750));
   expect(h.link.invoke.mock.calls.filter(([device]) => device === 'old')).toHaveLength(oldCallsAfterFirst + 1);

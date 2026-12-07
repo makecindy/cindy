@@ -19,7 +19,6 @@ const lamps = {
   studio: { running: false, dotTone: 'done' },
 };
 
-/** Main task list header: one list by default, device labels after switching the view. */
 export default {
   name: 'sidebar-device-view',
   entry: './fixture.tsx',
@@ -40,7 +39,6 @@ export default {
     'src/renderer/features/device-link/remoteProjectsStore': {
       partial: `export const getSessionDeviceId = () => ${data}.taskDevice;`,
     },
-    // Selection lives in memory so a label click repaints like the real store.
     'src/renderer/features/device-link/useMachineSwitcher': {
       partial: `import { useSyncExternalStore as __sync } from 'react';
 const __subs = new Set(); let __selection;
@@ -142,7 +140,6 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
         .getByRole('radio', { name: await ui.t('ccAgent.sidebar.deviceView.devices') })
         .click();
       await labels.waitFor();
-      // The open task lives on Mac Studio, so the device view lands there.
       assert.equal(
         await labels.getByRole('button', { name: 'Mac Studio' }).getAttribute('aria-pressed'),
         'true',
@@ -176,7 +173,6 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
       return;
     }
 
-    // many: local + first two devices stay, the selected overflow device takes the last slot.
     assert.deepEqual(await labels.getByRole('button').allTextContents(), [
       local,
       'MacBook Pro',

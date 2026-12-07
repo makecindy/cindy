@@ -38,7 +38,6 @@ const template: ScheduleTemplate = {
   id: 'review-template',
   name: 'Review Template',
   description: 'Open a prefilled automation form',
-  // 必须是 TEMPLATE_CATEGORIES 里存在的分类,否则 TemplateGallery 不渲染该卡片。
   category: 'dev-automation',
   source: 'builtin',
   prompt: 'Check open pull requests',
@@ -57,8 +56,6 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, values?: Record<string, unknown>) =>
       values?.count != null ? `${key}:${String(values.count)}` : key,
-    // useTemplates 走 i18n.getResource 做模板本地化；fixture id 不在 locale 里，
-    // 返回 undefined 让模板原文直通。
     i18n: { language: 'en', getResource: () => undefined },
   }),
 }));
@@ -135,6 +132,7 @@ vi.mock('@/features/scheduler/hooks/useDeleteScheduleWithSessions', () => ({
 
 vi.mock('@/features/scheduler/hooks/useScheduleUnreadRunCounts', () => ({
   useScheduleUnreadRunCounts: () => new Map(),
+  useMultiDeviceScheduleUnreadRunCounts: () => new Map(),
 }));
 
 vi.mock('@/features/scheduler/hooks/useSessionReferences', () => ({
@@ -162,9 +160,6 @@ vi.mock('@/hooks/useAgentCapabilities', () => ({
           efforts: ['medium', 'high'],
           defaultEffort: 'medium',
         },
-        // 第二个模型专供「所见即所存」那条用例:它需要一个**不等于 fallback**
-        // (claude-sonnet-4-6)、又确实在可用目录里的模型 —— 否则要么测不出问题,
-        // 要么被 isExplicitScheduleModelUnavailable 拦在提交前。
         {
           id: 'claude-opus-4-9',
           displayName: 'Claude Opus 4.9',
@@ -190,7 +185,6 @@ vi.mock('@/state/newMakerDraft', () => ({
   getDraft: () => ({ lastByVendor: {}, modelChosenByVendor: {} }),
 }));
 
-/** 新建任务默认(第三级回退)从这份已连接来源里挑:唯一可用的 claude-code 模型。 */
 const DEFAULT_CLAUDE_PROVIDER = {
   id: 'xd', name: 'Cindy', source: 'builtin', connected: true, agents: ['claude-code'],
   auth: { method: 'oauth' }, access: { kind: 'managed' },
@@ -256,8 +250,6 @@ beforeEach(() => {
         create: createSchedule,
         update: vi.fn(),
         runNow: vi.fn(),
-        // SchedulerPage 通过 useRunNowBusyGuard 订阅 schedule 事件(派发即释放 runNow busy)。
-        // 返回一个 no-op 退订函数即可。
         onEvent: vi.fn(() => vi.fn()),
         webhookReceiver: vi.fn(async () => 'unavailable'),
       },
@@ -301,7 +293,6 @@ describe('Scheduler template entry', () => {
         recurring: true,
         agentKind: 'claude-code',
         model: 'claude-sonnet-4-6',
-        // 新建任务默认的来源与模型成对落库,runner 不再把空来源重新解析成别的来源。
         providerId: 'xd',
         notify: { desktop: true, feishu: false, wecomGroup: false },
       }),
@@ -324,20 +315,13 @@ describe('Scheduler template entry', () => {
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
     expect(screen.getByDisplayValue('Codex 重置提醒')).toBeTruthy();
     expect(screen.getByDisplayValue('检查本机 Codex 重置时间,快到了就提醒我。')).toBeTruthy();
-    // 插件永远不能直接建任务:落库只发生在用户点保存之后。
     expect(createSchedule).not.toHaveBeenCalled();
-    // 一次性意图用完即清,重进自动化页不会再弹。
     expect(routerMocks.navigate).toHaveBeenCalledWith('/cc-agent/scheduled', {
       replace: true,
       state: null,
     });
   });
 
-  /**
-   * #1715 review Codex P2 的回归:表单已打开且用户改过内容时,新到的插件请求
-   * **绝不能静默 reset 掉它**(ScheduleFormDialog 的 reset effect 依赖 initialValues,
-   * 守卫只有 `if (!open) return`)。语义是"拒绝 + 提示",用户输入一个字都不能丢。
-   */
   it('表单已打开且已修改时,新的插件请求不覆盖用户输入,只提示', async () => {
     routerMocks.location.state = pluginScheduleNavigationState({
       kind: 'plugin-schedule-draft',
@@ -351,12 +335,10 @@ describe('Scheduler template entry', () => {
     const view = render(createElement(SchedulerPage));
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
 
-    // 用户在表单里改了名称 —— 这就是绝不能丢的内容。
     const nameInput = screen.getByDisplayValue('插件预填的名字');
     fireEvent.change(nameInput, { target: { value: '用户自己改的名字' } });
     expect(screen.getByDisplayValue('用户自己改的名字')).toBeTruthy();
 
-    // 第二个插件请求到来(不同 requestId,否则会被去重挡掉)。
     routerMocks.location.state = pluginScheduleNavigationState({
       kind: 'plugin-schedule-draft',
       requestId: 'plugin-req-second',
@@ -367,7 +349,6 @@ describe('Scheduler template entry', () => {
     });
     view.rerender(createElement(SchedulerPage));
 
-    // 用户输入原样保留,没有被第二次请求的预填顶掉。
     await waitFor(() =>
       expect(toastMocks.warning).toHaveBeenCalledWith(
         'scheduler.toast.pluginDraftIgnoredFormOpen',
@@ -379,27 +360,12 @@ describe('Scheduler template entry', () => {
     expect(createSchedule).not.toHaveBeenCalled();
   });
 
-  /**
-   * review #1715 的回归:**所见即所存**。
-   *
-   * 插件请求的任务是「用户不改模型、直接点保存」的高频路径(插件把内容都预填好了,
-   * 用户只是确认一下),所以模型默认值这条链路对它尤其值得钉死:一旦"显示的模型"与
-   * "落库的模型"漂移,用户就会以为在用 A、实际每次跑 B(2026-06 真踩过)。
-   *
-   * 本用例钉的是**端到端结果**而非某条实现路径:当前由 ScheduleFormDialog 的
-   * "form.model 为空时回填默认模型" effect 保证;将来若有人改成从 intent 直接给值,
-   * 或反过来删掉那个 effect,只要最终"显示 === 落库"成立就仍然通过 —— 用户可见的
-   * 正确性才是契约。
-   *
-   * 这里刻意把「记忆的模型」设成**不同于 fallback**(claude-sonnet-4-6)的值,
-   * 否则两者恰好相等时这个 bug 根本测不出来。
-   */
   it('插件请求:用户不碰模型 chip 直接保存,存下的模型与表单显示的一致', async () => {
     const REMEMBERED = 'claude-opus-4-9';
     const provider = structuredClone(DEFAULT_CLAUDE_PROVIDER);
     provider.models['claude-code']!.push({ ...provider.models['claude-code']![0], id: REMEMBERED });
     modelFixtures.providers = [provider];
-    expect(REMEMBERED).not.toBe('claude-sonnet-4-6'); // 必须区别于 fallback,否则测不出问题
+    expect(REMEMBERED).not.toBe('claude-sonnet-4-6');
     localStorageData.set(
       'xdt:scheduleFormPrefs:v1',
       JSON.stringify({
@@ -426,15 +392,12 @@ describe('Scheduler template entry', () => {
     render(createElement(SchedulerPage));
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
 
-    // 表单显示的就是记忆值(不是空、也不是 fallback)。
     expect(screen.getByTestId('model-value').textContent).toBe(REMEMBERED);
 
-    // 用户什么都不改,直接保存。
     fireEvent.click(
       screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }),
     );
 
-    // 存下去的模型 === 表单上显示的那个,不省略、不回退。
     await waitFor(() => expect(createSchedule).toHaveBeenCalled());
     expect(createSchedule).toHaveBeenCalledWith(
       expect.objectContaining({ model: REMEMBERED, agentKind: 'claude-code' }),
@@ -469,7 +432,6 @@ describe('editing legacy bound automations', () => {
       open: true, onOpenChange: vi.fn(), initial, onSubmit,
     }));
 
-    // Exercise the current-row Fast callback only: no model-row selection is emitted.
     fireEvent.click(screen.getByRole('button', { name: 'Toggle Fast' }));
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
 
@@ -481,9 +443,6 @@ describe('editing legacy bound automations', () => {
   });
 });
 
-// P1 found in full-client acceptance: a template without model must resolve its
-// default after catalog loading. Prior coverage had only ready catalogs.
-// Unit/jsdom: real dialog/template effects; no duplicate implementation.
 it.each([
   {providerId:'xd',agentKind:'claude-code' as const,expected:'claude-sonnet-4-6'},
   {providerId:'missing-source',agentKind:'claude-code' as const,expected:''},

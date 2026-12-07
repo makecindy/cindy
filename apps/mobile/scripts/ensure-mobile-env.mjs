@@ -4,9 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { mobileClientBundleEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
 
 export const MOBILE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-// 2026-07 端点清单重构后收缩:dev 业务端点初值来自仓内 config/endpoint.json
-// (env.ts __DEV__ require;显式 EXPO_PUBLIC_* env 仍可覆写但不再是必填),
-// .env 只需构建身份 + 清单自举基址(EXPO_PUBLIC_ENDPOINTS_CDN=1 测线上清单时用)。
 export const REQUIRED_MOBILE_ENV_KEYS = [
   'EXPO_PUBLIC_CINDY_AUTH_REGION',
   'EXPO_PUBLIC_ENDPOINT_MANIFEST_BASE_URL',
@@ -54,10 +51,6 @@ export function ensureMobileEnv({
   };
 
   for (const key of REQUIRED_MOBILE_ENV_KEYS) {
-    // .env 已有用户真实值(非 example placeholder)时直接保留,不要求 defaults 提供该 key
-    // (eas.json 只带少数 key,其余 base URL 在私有端点配置里;.env 齐备时不会读私有配置)。
-    // 显式选择 region(authRegion)时例外:region 切换必须覆写既有值走 upsert 的
-    // replaceExisting 路径,否则 --region=global 静默不生效(既有用例钉住此语义)。
     if (!authRegion && hasPreservedEnvValue(content, key, exampleValues[key])) continue;
     const value = defaults[key];
     if (!String(value ?? '').trim()) {

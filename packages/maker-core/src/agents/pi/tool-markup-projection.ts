@@ -1,6 +1,3 @@
-// Output projection based on zcinta0514's PR #6545 (Apache-2.0).
-// Pi owns execution. Only the complete assistant response supplies call evidence;
-// tool events (including concurrent child/old tools) never authorize text.
 import { SerializedToolCallEcho, reconcileToolCallMarkup, scanToolCallMarkup,
   UNEXECUTED_TOOL_MARKUP_MESSAGE, UNEXECUTED_TOOL_MARKUP_REASON,
   type StructuredToolCall } from '../shared/tool-call-markup.js';
@@ -33,12 +30,10 @@ export class PiToolMarkupProjection {
     this.beginSample(sink);
   }
   beginSample(sink: Sink): void {
-    // A missing message_end cannot justify discarding a previous partial reply.
     this.finish(sink, true);
     this.calls = [];
     this.callsComplete = false;
     this.preserve = false;
-    // Keep confirmed unresolved calls from earlier successful messages in this turn.
   }
   setMessage(content: unknown, preserve: boolean): void {
     this.preserve ||= preserve;
@@ -60,14 +55,11 @@ export class PiToolMarkupProjection {
   finish(sink: Sink, preserve = false): void {
     this.preserve ||= preserve;
     for (const stream of this.streams.values()) {
-      // Reasoning may consider then abandon a call; only output can fail the turn.
       const isOutput = stream.template.type === 'text';
       const result = this.preserve ? { text: stream.buffer.drain(), unexecuted: false }
         : stream.buffer.resolveReport(this.calls, isOutput);
       this.unexecuted ||= isOutput && result.unexecuted;
       const finalData = record(stream.final?.data);
-      // Pi full snapshots replace the streamed bubble; thinking finals also
-      // replace their block, but ordinary delta-only consumers still need tails.
       if (result.text && !(this.preserve && finalData.isFullText === true
         && typeof finalData.text === 'string' && finalData.text.endsWith(result.text))) {
         sink.push({ ...stream.template, data: { ...record(stream.template.data), text: result.text } });

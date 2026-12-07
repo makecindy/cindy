@@ -41,7 +41,6 @@ const items = [
 ];
 
 function page(input: PluginMarketQuery, enterprise: boolean): Promise<PluginMarketPage> {
-  // A second cursor page never settles, so the footer keeps the long-catalog state.
   if (input.cursor) return new Promise(() => {});
   const rows = items.filter(item => enterprise || item.scope !== 'organization').filter(item =>
     input.scope === 'public' ? item.scope === 'public' : input.scope === 'organization' ? item.scope === 'organization' : true);

@@ -1,9 +1,3 @@
-/**
- * assistantReplyHook.test.ts — 出口钩子应用编排单测(纯 DI,无 Electron)。
- * 覆盖:no-hook / 不合格 / 空文本快路径不动;allow 不改;rewrite 落库+广播;
- * render 落卡;pending 开→关恒成对;screen 抛错吞掉仍关 pending。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -138,8 +132,6 @@ describe('runAssistantReplyHook', () => {
   });
 });
 
-// An eligibility failure never reaches the renderer pending broadcast. The host
-// still has to release this exact message, without invalidating unrelated reads.
 it('isolates hook activity by owner, session and message and cleans up on error', async () => {
   const eligible = Promise.withResolvers<boolean>();
   const { deps } = makeDeps({ isEligible: () => eligible.promise });

@@ -90,7 +90,7 @@ describe('shouldShowComposerPromptRecommendation', () => {
 
   it('所有配置为发送的 Enter 快捷键都与点击按钮走同一条发送链', () => {
     const editorEnterStart = CHAT_INPUT_SOURCE.indexOf(
-      '// Resolve the configurable send shortcut after structured list handling.',
+      'const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {',
     );
     const editorEnterEnd = CHAT_INPUT_SOURCE.indexOf('return false;\n      },', editorEnterStart);
     const editorEnterBlock = CHAT_INPUT_SOURCE.slice(editorEnterStart, editorEnterEnd);
@@ -129,7 +129,7 @@ describe('shouldShowComposerPromptRecommendation', () => {
 
   it('session 切换的 workingDir 水合不会消费目标 session 的缓存推荐', () => {
     const hydrationAt = CHAT_INPUT_SOURCE.indexOf('setWorkingDir(initialWorkingDir ?? null);');
-    const nextEditorSection = CHAT_INPUT_SOURCE.indexOf('// ── Tiptap editor', hydrationAt);
+    const nextEditorSection = CHAT_INPUT_SOURCE.indexOf('const editor = useEditor({', hydrationAt);
     const hydrationEffect = CHAT_INPUT_SOURCE.slice(hydrationAt, nextEditorSection);
 
     expect(hydrationAt).toBeGreaterThanOrEqual(0);

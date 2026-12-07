@@ -24,34 +24,24 @@ const parser = unified().use(remarkParse).use(remarkGfm);
 const MAX_BYTES = 100 * 1024 * 1024;
 const unavailable = () => new Error('ATTACHMENT_UNAVAILABLE');
 
-// Local Markdown line locators follow sharedTaskFileReferences/markdownTarget.
-// Query-based URLs carry an explicit path; do not rewrite its literal filename.
 function withoutLineLocator(value: string): string {
   return value.includes('?') ? value : value.replace(/(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L\d+)?)$/, '');
 }
 
-// Match local references, not arbitrary URI schemes or in-message anchors.
 function isFileTarget(value: string): boolean {
   if (!value || /^[#?]/.test(value)) return false;
   value = withoutLineLocator(value);
   if (/^(?:file|xdt-file|sandbox):/i.test(value) || /^[A-Za-z]:[\\/]/.test(value)) return true;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)) return false;
-  // Match the renderer's local-path shape; `about` is navigation, while
-  // `./README`, `documents/report.pdf` and `report.pdf` are explicit files.
   return /[\\/]/.test(value) || /\.[a-z0-9]{1,10}(\?.*)?$/i.test(value);
 }
 
-/** Only actual Markdown file links are deliveries; code, images and remote URLs are not. */
 export function replyFileLinks(text: string) {
-  // The reported reply HTML-escaped the angle brackets around paths with spaces.
-  // Recover only these file links in prose, never examples inside code or HTML.
   const escaped: Array<{ start: number; end: number; text: string }> = [];
   visit(parser.parse(text), 'text', node => {
     const start = node.position?.start.offset, end = node.position?.end.offset;
     if (start === undefined || end === undefined) return;
     const raw = text.slice(start, end);
-    // The closing label delimiter can follow a separate image AST node.
-    // Definitions with escaped space-containing targets are text until reparsed.
     const normalized = raw.replace(/(\]\(|(?:^|\n)[ \t]{0,3}\[[^\]\n]+\]:[ \t]*)&lt;([^\n]*?)&gt;/g,
       (match, before, target) => isFileTarget(target) ? `${before}<${target}>` : match);
     if (normalized !== raw) escaped.push({ start, end, text: normalized });
@@ -73,16 +63,12 @@ export function replyFileLinks(text: string) {
     if (!target || !isFileTarget(target.url)) return;
     const start = node.position?.start.offset, end = node.position?.end.offset;
     const first = node.children[0]?.position?.start.offset, last = node.children.at(-1)?.position?.end.offset;
-    // Keep nested image markup as the label for the later image-delivery pass;
-    // the outer explicit file target still needs its own attachment.
     if (start === undefined || end === undefined || first === undefined || last === undefined) return;
     links.push({ url: target.url, start, end, label: text.slice(first, last) });
     if (node.type === 'linkReference') usedDefinitions.add(node.identifier);
   });
   const edits = links.map(link => ({ start: link.start, end: link.end, text: link.label }));
   for (const identifier of usedDefinitions) {
-    // The image pass decides from authorized bytes whether a shared target is
-    // an image or a file-only preview. Keep its definition until then.
     if (imageDefinitions.has(identifier)) continue;
     const node = definitions.get(identifier)!;
     if (node.position?.start.offset !== undefined && node.position.end.offset !== undefined)
@@ -91,7 +77,6 @@ export function replyFileLinks(text: string) {
   let deliveredText = text;
   for (const edit of edits.sort((a, b) => b.start - a.start))
     deliveredText = deliveredText.slice(0, edit.start) + edit.text + deliveredText.slice(edit.end);
-  // Image preparation sees deliveredText, so both attachment kinds use its offsets.
   const positionedLinks = links.map(link => ({ ...link, outputStart: link.start + edits
     .filter(edit => edit.end <= link.start)
     .reduce((delta, edit) => delta + edit.text.length - (edit.end - edit.start), 0) }));
@@ -112,7 +97,6 @@ function localPath(url: string, workDir: string): string {
       value = decoded;
     } else if (/^xdt-file:/i.test(url)) {
       const parsed = new URL(url);
-      // A remote reference must never be interpreted as a path on this machine.
       if (parsed.searchParams.has('remoteHostId') || parsed.username || parsed.password) throw unavailable();
       if (parsed.searchParams.has('path')) {
         if (!['', 'local', 'open'].includes(parsed.hostname)) throw unavailable();
@@ -121,9 +105,6 @@ function localPath(url: string, workDir: string): string {
       } else {
         try { value = fileURLToPath(url.replace(/^xdt-file:/i, 'file:')); }
         catch (error) {
-          // Legacy hostless direct paths may contain an unencoded percent sign.
-          // Match the existing decode-once-or-literal contract, without turning
-          // a rejected host/network URL into a local path.
           if (!(error instanceof URIError) || !/^xdt-file:\/\/\//i.test(url)) throw error;
           value = url.slice('xdt-file://'.length).split(/[?#]/, 1)[0]!;
           if (process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(value)) value = value.slice(1);
@@ -133,20 +114,17 @@ function localPath(url: string, workDir: string): string {
       try { value = fileURLToPath(url); }
       catch (error) {
         if (!(error instanceof URIError) || !['', 'localhost'].includes(new URL(url).hostname)) throw error;
-        // Match the existing literal-percent compatibility without admitting remote hosts.
         const literal = /^file:(?:\/\/(?:localhost)?)?(\/[^?#]*)/i.exec(url)?.[1];
         if (!literal) throw error;
         value = literal;
         if (process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(value)) value = value.slice(1);
       }
     } else {
-      // Match ordinary Markdown lookup without decoding protocol/query paths twice.
       const decoded = safeDecodeHrefForLookup(url);
       if (decoded === null) throw unavailable();
       value = decoded;
     }
   } catch { throw unavailable(); }
-  // Never resolve a network/device path, including on another host platform.
   if (isNetworkOrDevicePath(value) || value.includes('\0')) throw unavailable();
   if (/^[A-Za-z]:/.test(value) && process.platform !== 'win32') throw unavailable();
   return path.resolve(workDir, value);
@@ -157,7 +135,6 @@ function isMissingPath(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-// For missing descendants, the nearest existing ancestor must still resolve in scope.
 function withinCanonicalRoot(root: string, target: string): boolean {
   return target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
@@ -179,7 +156,6 @@ async function verifyUnavailablePath(source: string, root: string, within = isPa
   throw unavailable();
 }
 
-/** One descriptor, bounded reads and inode checks keep a symlink swap from exporting another file. */
 export async function readReplyFile(source: string, root: string, assertCurrent: () => void, relativeImage = false): Promise<Buffer> {
   const within = relativeImage ? withinCanonicalRoot : isPathWithin;
   assertCurrent();
@@ -187,8 +163,6 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   const real = await fs.realpath(source);
   if (!within(root, real)) throw unavailable();
   const expected = await fs.stat(real, { bigint: true });
-  // A hard link can point to an inode also named outside this task directory.
-  // realpath cannot prove that all of its other names are in scope.
   if (expected.isDirectory() || (expected.isFile() && expected.nlink === 1n && expected.size === 0n)) throw new ReplyFileUnavailable();
   if (expected.nlink !== 1n) throw unavailable();
   const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -209,8 +183,6 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
     const after = await handle.stat({ bigint: true });
     if (after.nlink === 0n || (after.nlink === 1n && after.size === 0n)) {
       assertCurrent();
-      // A removed name may already refer to a replacement. Never treat a
-      // replacement or a changed link as an ordinary empty file.
       const named = await fs.lstat(source, { bigint: true }).catch(error => {
         if (isMissingPath(error)) throw new ReplyFileUnavailable();
         throw error;
@@ -225,7 +197,6 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   } finally { await handle.close(); }
 }
 
-/** Files stay outside the media store; the existing group uploader receives authorized bytes. */
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
   fallbackMessageClientId?: string | null, omitOutsideWorkingDir = false, originalWorkingDir?: string | null) {
   const snapshot = getCurrentDbClientSnapshot();
@@ -236,8 +207,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, fallbackMessageClientId),
         eq(messages.role, 'assistant'), isNull(messages.rewindAt))).limit(1);
     if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
-    // The existing search projection flattens newlines. Only file delivery needs the
-    // original Markdown; scheduling and replies without file links keep their old input.
     markdown = row ? visibleMessageText('assistant', row.content, { preserveWhitespace: true }) : text;
   }
   const parsed = replyFileLinks(markdown);
@@ -287,12 +256,10 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   let omittedFiles = 0;
   let unavailableFiles = 0;
   const imagesByUrl = new Map(relativeImages.map(image => [image.url, image.mime]));
-  // Classify image previews first even when an earlier download link names the same inode.
   for (const link of [...relativeImages, ...parsed.links]) {
     const imageMime = imagesByUrl.get(link.url);
     const within = imageMime ? withinCanonicalRoot : isPathWithin;
     const source = localPath(link.url, imageMime ? root : scope.workingDir!);
-    // /tmp can alias /private/tmp; normalize the trusted workdir prefix without following the file.
     const lexicalRoot = path.resolve(scope.workingDir!);
     let canonicalSource: string;
     if (imageMime) {
@@ -303,13 +270,9 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       }
       canonicalSource = source;
     } else if (!isPathWithin(lexicalRoot, source) && !isPathWithin(root, source)) {
-      // Case aliases depend on the actual volume. Only an existing canonical
-      // target within this task can override the lexical precheck.
       if (!isPathWithin(lexicalRoot.toLowerCase(), source.toLowerCase())
         && !isPathWithin(root.toLowerCase(), source.toLowerCase())) {
         if (!omitOutsideWorkingDir) throw unavailable();
-        // An explicit outside reference is not a deliverable file. Keep its
-        // label in parsed.text, but never inspect or read this path.
         assertCurrent();
         omittedFiles++;
         continue;
@@ -318,9 +281,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       assertCurrent();
       if (!isPathWithin(root, canonicalSource)) throw unavailable();
     } else canonicalSource = isPathWithin(root, source) ? source : path.resolve(root, path.relative(lexicalRoot, source));
-    // Use the actual volume's inode identity (including case-insensitive APFS),
-    // not a platform-wide casing assumption. Never follow the named symlink;
-    // full realpath/descriptor containment is still enforced before reading.
     let identity = canonicalSource;
     let singleFile = false;
     let symbolic = false;
@@ -332,7 +292,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       symbolic = stat.isSymbolicLink();
       unusable = stat.isDirectory() || (singleFile && stat.size === 0n);
     } catch (error) {
-      // Preserve deferred missing-file failure and the shared count limit.
       if (!isMissingPath(error)) throw error;
       unusable = true;
     }
@@ -343,7 +302,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       unavailableFiles++;
       continue;
     }
-    // Metadata only: bytes still require the live authority and descriptor checks below.
     let candidate: string | undefined;
     if (singleFile || symbolic) {
       try { candidate = await fs.realpath(canonicalSource); }
@@ -359,8 +317,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     assertCurrent();
     if (imageMime && candidate && !within(root, candidate)) throw unavailable();
     if (symbolic && candidate && within(root, candidate)) {
-      // Both existing readers accept in-root symlinks. Reconcile only a real,
-      // ordinary single-link target; an escape or hard link must retain its reader.
       const target = await fs.lstat(candidate, { bigint: true }).catch(() => undefined);
       assertCurrent();
       singleFile = !!target?.isFile() && target.nlink === 1n && target.ino !== 0n;
@@ -372,8 +328,6 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       continue;
     }
     const realSource = singleFile && candidate && within(root, candidate) ? candidate : undefined;
-    // Only potential rendered-image aliases defer counting to the validated
-    // image merger. Independent files still fail at the existing limit here.
     if (!realSource || !imageSources.has(realSource)) {
       if (fileCount >= BOT_GROUP_ATTACHMENTS_MAX) throw unavailable();
       fileCount++;

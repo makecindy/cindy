@@ -3,11 +3,13 @@ import type { ThemeMode } from './tokens';
 import type { ImagePickerAsset } from 'expo-image-picker';
 
 export function supportsAppWallpaper(platform: string) {
+  return platform === 'ios' || platform === 'android';
+}
+
+export function supportsCompanionWallpaper(platform: string) {
   return platform === 'ios';
 }
 
-// The focal point keeps the subject in view as a full-width landscape scene
-// is cropped for a portrait phone viewport.
 export const wallpaperSources = {
   'cindy-whisper': {
     focus: 0.67,
@@ -47,12 +49,17 @@ export type CustomWallpaperFile = {
   id: string; width: number; height: number; video: 'mp4' | 'mov' | 'm4v' | null;
 };
 export type CustomWallpaper = CustomWallpaperFile & { imageUri: string; videoUri: string | null };
-export type WallpaperChoice = { selected: WallpaperId; dynamic: boolean; custom: CustomWallpaper | null };
-/**
- * Per-buddy wallpaper entry persisted locally on this phone.
- * `selected === null` means the buddy follows the app wallpaper (while still
- * optionally retaining an imported custom photo/video until explicitly removed).
- */
+export type WallpaperAppearance = {
+  visibility: number | null;
+  blur: number;
+};
+export const defaultWallpaperAppearance: WallpaperAppearance = { visibility: null, blur: 0 };
+
+export function wallpaperVisibility(visibility: number | null, mode: ThemeMode) {
+  return visibility ?? (mode === 'dark' ? 16 : 22);
+}
+
+export type WallpaperChoice = { appearance?: WallpaperAppearance; selected: WallpaperId; dynamic: boolean; custom: CustomWallpaper | null };
 export type CompanionWallpaperEntry = {
   selected: WallpaperId | null;
   dynamic: boolean;
@@ -68,12 +75,6 @@ export function isValidCompanionWallpaperKey(key: unknown): key is string {
   return typeof key === 'string' && COMPANION_KEY_PATTERN.test(key) && !FORBIDDEN_KEYS.has(key);
 }
 
-/**
- * Stable device-local wallpaper key for a buddy (matches Desktop's key semantics):
- * - Cloud buddies use `botId` so moving the buddy to another computer keeps its wallpaper.
- * - Non-cloud buddies on a desktop host use `remote:<deviceId>:<botId>` so built-in
- *   `cindy-default` on different computers never collide.
- */
 export function companionWallpaperKey(
   botId: string,
   deviceId?: string | null,
@@ -117,6 +118,7 @@ export function resolveEffectiveWallpaperChoice(
 }
 
 export interface WallpaperContextValue extends WallpaperChoice {
+  setAppearance: (change: Partial<WallpaperAppearance>) => Promise<void>;
   select: (id: WallpaperId, dynamic?: boolean) => Promise<void>;
   importCustom: (asset: ImagePickerAsset) => Promise<void>;
   removeCustom: () => Promise<void>;
@@ -126,14 +128,13 @@ const noopAsync = async (): Promise<void> => undefined;
 
 const defaultContextValue: WallpaperContextValue = {
   ...defaultWallpaper,
+  setAppearance: noopAsync,
   select: noopAsync,
   importCustom: noopAsync,
   removeCustom: noopAsync,
 };
 
-/** Effective wallpaper for the active window/screen (buddy override when inside a buddy, otherwise app wallpaper). */
 export const WallpaperContext = createContext<WallpaperContextValue>(defaultContextValue);
-/** App-wide global wallpaper (used by App Settings and the standalone Home screen). */
 export const AppWallpaperContext = createContext<WallpaperContextValue>(defaultContextValue);
 
 export interface CompanionWallpaperStateValue {
@@ -168,10 +169,11 @@ export const CompanionWallpaperActionsContext = createContext<CompanionWallpaper
   clearCompanion: noopAsync,
 });
 
-export const useWallpaper = () => useContext(WallpaperContext);
+export type WallpaperScope = 'app' | 'effective';
+export const useWallpaper = (scope: WallpaperScope = 'effective') =>
+  useContext(scope === 'app' ? AppWallpaperContext : WallpaperContext);
 export const useAppWallpaper = () => useContext(AppWallpaperContext);
 
-/** Summary for Buddy Settings home row (safe to call outside WallpaperProvider). */
 export function useCompanionWallpaperSummary(companionKey: string | null): {
   customized: boolean;
   selected: WallpaperId | null;
@@ -182,7 +184,6 @@ export function useCompanionWallpaperSummary(companionKey: string | null): {
   return { customized, selected: customized ? entry!.selected : null };
 }
 
-/** Controller for editing a specific buddy's independent wallpaper. */
 export function useCompanionWallpaper(companionKey: string | null) {
   const { appChoice, companions } = useContext(CompanionWallpaperStateContext);
   const actions = useContext(CompanionWallpaperActionsContext);
@@ -227,7 +228,6 @@ export function useCompanionWallpaper(companionKey: string | null) {
   );
 }
 
-/** Bind a buddy's wallpaper while the calling component is mounted (non-router contexts / tests). */
 export function useBindCompanionWallpaper(companionKey: string | null): void {
   const { pushActiveCompanion, removeActiveCompanion } = useContext(CompanionWallpaperActionsContext);
   const tokenRef = useRef<symbol | null>(null);
@@ -252,8 +252,20 @@ export function useClearCompanionWallpaper(): (companionKey: string | null) => P
   );
 }
 
-// Desktop's in-page surfaces tint the canvas at 72% in Light and 64% in Dark.
-// Only the fill is translucent. The mobile surface tokens are six-digit hex.
-export function wallpaperRaisedFill(surface: string, mode: ThemeMode) {
-  return surface + (mode === 'dark' ? 'A3' : 'B8');
+function textSurfaceFill(surface: string, visible: number, maxArtwork: number, minimumAlpha: number) {
+  const alpha = Math.max(minimumAlpha, visible > maxArtwork ? Math.ceil(255 * (1 - maxArtwork / visible)) : 0);
+  return surface + alpha.toString(16).padStart(2, '0').toUpperCase();
+}
+
+export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
+  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 6, 0);
+}
+
+export function wallpaperReadingSurface(selected: WallpaperId, surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
+  return selected === 'none' || appearance?.visibility === 0
+    ? undefined : { backgroundColor: wallpaperReadingFill(surface, mode, appearance) };
+}
+
+export function wallpaperRaisedFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
+  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 1, mode === 'dark' ? 0xA3 : 0xB8);
 }

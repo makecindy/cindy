@@ -1,11 +1,4 @@
 import { createHostService } from './service.mjs';
-/**
- * Loopback HTTP API for the host.
- *
- * Every response is JSON. The listener is bound to 127.0.0.1 by the caller; this
- * module never decides exposure. Read endpoints require the profile bearer token
- * so another local account cannot read task data through a stray request.
- */
 
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
@@ -15,12 +8,12 @@ import path from 'node:path';
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
-import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
+import { HOST_IM_STATUS_INVALIDATED, isImBindingReadChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, hostIpcPath, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -38,7 +31,6 @@ function send(response, status, body, extraHeaders = {}) {
  *   probe: () => Promise<unknown> | unknown,
  * }} deps
  */
-/** Cookie auth for the bundled web client; the bearer stays the CLI path. */
 function isWebAuthorized(request, deps) {
   if (isAuthorized(request.headers.authorization, deps.token)) return true;
   return deps.webAuth.accepts(request.headers.cookie);
@@ -57,7 +49,6 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
 };
 
-/** Serve the prebuilt renderer and inject the host shim before the app entry. */
 function serveWebApp(request, response, deps, urlPath) {
   const root = deps.webDir;
   const relative = urlPath === '/' ? '/index.html' : urlPath;
@@ -69,7 +60,6 @@ function serveWebApp(request, response, deps, urlPath) {
   }
   let body = fs.readFileSync(file);
   if (relative === '/index.html') {
-    // The shim must run before the app module: it defines window.electronAPI.
     const boot = JSON.stringify(typeof deps.bootValues === 'function' ? deps.bootValues() : (deps.bootValues ?? {})).replace(/</g, '\\u003c');
     const html = body.toString('utf8')
       .replace(/<head([^>]*)>/, `<head$1><script>window.__cindyBoot=${boot};</script><script src="/shim.js"></script>`);
@@ -89,20 +79,19 @@ function serveWebApp(request, response, deps, urlPath) {
 export function createHostServer(input) {
   const deps = { ...input, webAuth: input.webAuth ?? createWebAuth() };
   const service = input.service ?? createHostService(deps);
-  // One compilation per Host, shared by concurrent page loads. A failed build
-  // may be retried after its source/dependency is repaired.
   let shimBuild;
   let stopping = false;
   let ownerPaused = false;
+  let ownerDrainGeneration = 0;
   let activeRequests = 0;
   const drainWaiters = new Set();
   const ownerRequests = new Set();
   let logoutFlight;
   let authDrain;
+  const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
   const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => deps.releaseAuthCaller?.(caller));
   const log = deps.serverLog ?? createLogger('host-server');
-  // Only the step and the error's code or name: a message can carry account or sign-in details.
   const signOutStep = (step, run) => {
     const warn = (error) => {
       const code = typeof error?.code === 'string' ? error.code : (error instanceof Error ? error.name : typeof error);
@@ -113,16 +102,8 @@ export function createHostServer(input) {
   };
   const logout = () => {
     if (logoutFlight) return logoutFlight;
-    // The owner boundary's stop comes first (agent/owner-boundary.ts): a turn that fails on the
-    // teardown below is an interruption, not an ended turn with an error row. Once begun, the boundary
-    // must reach dispose: whatever fails before it, deps.logout() still runs (its runOwnerBoundary
-    // disposes the stopped input runtime, which rebuilds it) and the stop is released.
+    ownerDrainGeneration++;
     const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
-    // Revoke browser streams immediately and drain existing database callers before the owner runtime
-    // closes. Concurrent sign-out clicks share a result. As in runOwnerBoundary, each step runs whatever
-    // the one before it did: a failed revoke must not leave the platform client open, nor a sign-in in
-    // progress that completes after the sign-out. A step that fails is not the logout's failure: the user
-    // still signs out, and the logout's own result (or error) is what the caller gets.
     const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
     const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
     logoutFlight = Promise.all([revoked, closed])
@@ -133,6 +114,7 @@ export function createHostServer(input) {
   };
   const server = createServer(async (request, response) => {
     activeRequests++;
+    const ingressOwnerDrain = ownerDrainGeneration;
     let finishOwnerRequest;
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -147,9 +129,6 @@ export function createHostServer(input) {
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('x-frame-options', 'DENY');
       if (!isLoopbackRequest(request)) { send(response, 403, { error: 'origin_not_allowed' }); return; }
-      // An updating Desktop reconnects to the *same* backend. Do not execute a
-      // stale client's writes after another Host reuses its address. Existing
-      // clients without the optional header retain the original recovery path.
       const expectedInstance = request.headers['x-cindy-host-instance'];
       if (expectedInstance !== undefined) {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
@@ -160,9 +139,6 @@ export function createHostServer(input) {
       if (request.method === 'POST' && url.pathname === '/control/attachment') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         const health = await deps.probe();
-        // Optional routes this build offers beyond the attachment contract. A desktop
-        // that sees none keeps its own handlers instead of proxying a route the Host
-        // does not have (older Hosts answer 404 to the mirror and composer routes).
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
@@ -171,7 +147,6 @@ export function createHostServer(input) {
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
-        // Mismatches were rejected above; the manifest additionally requires the pin.
         if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
         if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
         send(response, 200, deps.ipcRoute.manifest());
@@ -210,8 +185,6 @@ export function createHostServer(input) {
             });
             return;
           }
-          // Why, when the Host can say it (coexistence plan A: its start was refused because a desktop
-          // uses this profile): a reason code and a sentence for the window. Older clients read only `error`.
           send(response, 409, { error: 'owner_runtime_unavailable', ...(deps.ownerUnavailableReason?.() ?? {}) }); return;
         }
         const completion = new Promise(resolve => { finishOwnerRequest = resolve; });
@@ -242,7 +215,6 @@ export function createHostServer(input) {
         if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
         const control = deps[`${provider}Control`];
         if (!control) { send(response, 404, { error: 'not_found' }); return; }
-        // IM credentials are only accepted from the authenticated local CLI or Main, never a web origin.
         if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
         if (clientCall && !isTrustedNativeClient()) { send(response, 403, { error: 'PERMISSION_DENIED' }); return; }
         const ingress = clientCall ? deps.readOwnerStamp?.() : null;
@@ -252,7 +224,7 @@ export function createHostServer(input) {
           && expected.ownerGeneration === ingress.ownerGeneration);
         const ownerAdmissionFailure = () => {
           if (clientCall && !matchesOwner(deps.readOwnerStamp?.())) return 'owner_scope_changed';
-          if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) return 'owner_runtime_unavailable';
+          if (ownerRequestUnavailable()) return 'owner_runtime_unavailable';
           return null;
         };
         const rejectUnavailableOwner = () => {
@@ -291,7 +263,6 @@ export function createHostServer(input) {
           send(response, 200, result);
         } catch (error) {
           if (clientCall && rejectUnavailableOwner()) return;
-          // Only fixed codes leave this credential ingress.
           const code = parseTypedError(error)?.code;
           const status = code ? typedErrorStatus(code) : null;
           send(response, status ?? 500, { error: status ? code : `${provider}_request_failed` });
@@ -318,7 +289,6 @@ export function createHostServer(input) {
       }
       if (request.method === 'POST' && url.pathname === '/web/session') {
         const body = await readJson(request);
-        // Logout can begin while a request body is arriving.
         if (ownerPaused || logoutFlight) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
         const session = deps.webAuth.exchange(body.code);
         if (!session) { send(response, 401, { error: 'pairing_expired' }); return; }
@@ -333,8 +303,6 @@ export function createHostServer(input) {
         return;
       }
 
-      // Resolve the bundle per request: a desktop build can remove and rebuild it
-      // while the host keeps running, and a restart should not be required.
       const webRoot = typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir;
       if (webRoot && (request.method === 'GET' || request.method === 'HEAD')
         && (url.pathname === '/' || url.pathname === '/shim.js' || url.pathname.startsWith('/assets/'))) {
@@ -359,7 +327,6 @@ export function createHostServer(input) {
         if (!isWebAuthorized(request, deps)) {
           send(response, 401, { error: 'unauthorized' }); return;
         }
-        // A 1 MiB Skill body can expand to six times its size in JSON escapes.
         const skillEdit = url.pathname === hostIpcPath('skillhub:write-file') && isTrustedNativeClient();
         const body = await readJson(request, skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
         if (url.pathname === '/api/auth/logout') {
@@ -371,10 +338,12 @@ export function createHostServer(input) {
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
         if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
-          const documentFromUntrusted = expectedInstance !== undefined
-            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined && !isTrustedNativeClient();
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
+          const imBindingRead = isImBindingReadChannel(channel);
+          const trustedNativeClient = isTrustedNativeClient();
+          const documentFromUntrusted = (imBindingRead || (expectedInstance !== undefined
+            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined)) && !trustedNativeClient;
           if (nativeUninstallDrain && body?.args?.[0]?.phase !== 'settle') {
             send(response, 409, { error: 'owner_runtime_unavailable' });
             return;
@@ -384,23 +353,32 @@ export function createHostServer(input) {
           const onClose = () => { if (!response.writableEnded) controller.abort(); };
           request.once('aborted', onAborted);
           response.once('close', onClose);
-          // Re-check after wiring listeners in case the client disconnected while
-          // readJson() was settling (do not inspect request.destroyed, which Node
-          // sets true after normal POST body completion).
           if (request.aborted || response.destroyed || response.closed) controller.abort();
-          let routed;
           try {
-            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal, trustedNativeClient: isTrustedNativeClient() });
+            const routed = await deps.ipcRoute.handle({
+              channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
+              signal: controller.signal, trustedNativeClient,
+              ...(imBindingRead && trustedNativeClient && {
+                ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
+              }),
+            });
+            const finalizeReply = routed.prepareReply && !response.destroyed && await routed.prepareReply();
+            if (!response.writableEnded && !response.destroyed) {
+              const result = finalizeReply ? finalizeReply() : routed;
+              send(response, result.status, result.body);
+            }
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
           }
-          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
-        const result = await service(url.pathname, body, { caller, trustedNativeClient });
-        send(response, result.status, result.body);
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient });
+        if (!response.writableEnded && !response.destroyed) {
+          const result = routed.finalizeReply?.() ?? routed;
+          send(response, result.status, result.body);
+        }
         return;
       }
 
@@ -422,8 +400,6 @@ export function createHostServer(input) {
         const requestedOwner = request.headers['x-cindy-host-owner'];
         const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
         const writeEvent = (event, live = false) => {
-          // Preserve the shared cursor sequence without disclosing a private channel or payload.
-          // SkillHub local-state pushes stay visible to web clients but never carry the owner stamp.
           const owner = event.ownerStamp;
           const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true;
           const current = privateEvent && native ? deps.readSessionOwnerStamp?.() : undefined;
@@ -440,7 +416,8 @@ export function createHostServer(input) {
             !matchesCurrent || !matchesSubscription
           );
           const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
-            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'))
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
+              || event.channel === SKILLHUB_PUBLISH_PROGRESS))
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;
@@ -472,14 +449,7 @@ export function createHostServer(input) {
           && isTrustedNativeClient() ? deps.events.subscribeNativeProgress?.(event => {
             if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES
               || !isTrustedNativeClient()) return;
-            // Only installation progress belongs on this subscription; other native events never
-            // ride it into a window.
             if (!event?.progress || typeof event.progress !== 'object') return;
-            // Installation progress carries the initiating owner and is written here, not in the
-            // replayable stream. Compare it with the Host's authoritative owner on every frame: a
-            // switch or hold must not hand the previous account's skill names and paths to a new
-            // owner's connection, and a connection that subscribed for another owner gets nothing.
-            // A connection without an owner subscription has no claim to the event either.
             const current = deps.readSessionOwnerStamp?.();
             const stamp = event.ownerStamp;
             if (!current?.dataOwnerId || typeof requestedOwner !== 'string'
@@ -496,9 +466,6 @@ export function createHostServer(input) {
           writeEvent(event, true);
           response.flush?.();
         });
-        // Confirmations go to one authenticated controller and never enter the
-        // replay buffer. Disconnect cancels its pending answers; replay cannot
-        // resurrect an old permission dialog.
         const confirmationCaller = deps.webAuth.caller?.(request.headers.cookie)
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1' ? deps.connectController?.(confirmationCaller, event => {
@@ -529,7 +496,6 @@ export function createHostServer(input) {
           return;
         }
         const health = await deps.probe();
-        // Plugin identities are local diagnostics. Browser pairing does not grant this read.
         const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
@@ -589,10 +555,6 @@ export function createHostServer(input) {
         response.end();
         return;
       }
-      // A typed error whose code is in the shared table answers with its status and code
-      // (typed-error.mjs, as the IPC route). The message stays the whole `[CODE] message`: the web
-      // client reads the code from the response text (apps/web/shim.js requestHost). Anything else
-      // stays the 500 below.
       const typed = parseTypedError(error);
       const status = typed ? typedErrorStatus(typed.code) : null;
       if (typed && status !== null) { send(response, status, { error: typed.code, message: `[${typed.code}] ${typed.message}`, ...(typed.reason && { reason: typed.reason }) }); return; }
@@ -608,7 +570,6 @@ export function createHostServer(input) {
   });
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
-    // Native-client channel: no web cookie, cross-origin caller, or unpinned Host.
     if (request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
       || !isLoopbackRequest(request) || request.headers.origin
       || !isAuthorized(request.headers.authorization, deps.token)
@@ -622,11 +583,8 @@ export function createHostServer(input) {
     });
   });
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
-  // Stop accepting new work first. The caller closes SSE connections after the
-  // queue and runtime have drained; they do not keep database requests in flight.
   const stopAccepting = async (nativeHandoff) => {
     stopping = true;
-    // Reject queued and in-flight platform calls before HTTP drains them.
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
     try {
@@ -637,7 +595,10 @@ export function createHostServer(input) {
       await Promise.all([cancelPendingAuth(), drained]);
     }
   };
-  const freezeOwnerRequests = () => { ownerPaused = true; };
+  const freezeOwnerRequests = () => {
+    if (!ownerPaused) ownerDrainGeneration++;
+    ownerPaused = true;
+  };
   const pauseOwnerRequests = () => {
     freezeOwnerRequests();
     deps.platformClient?.()?.close();
@@ -653,7 +614,6 @@ export function createHostServer(input) {
   return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
 }
 
-/** Bound request memory before parsing; aborted requests must not hang forever. */
 async function readJson(request, limit = 1024 * 1024) {
   const chunks = [];
   let size = 0;

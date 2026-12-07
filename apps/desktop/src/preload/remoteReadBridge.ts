@@ -9,11 +9,6 @@ const missingHandlerReads = new Set([
   'maker:git-safety:get', 'model-groups:get',
 ]);
 
-// `maker:model-context-limit:get` 在 `registerMakerIpcsAfterSplash` 才注册：
-// 只记远端 `REMOTE_INVOKE_ALLOWLIST` 明确拒绝，不记冷启动期间的 `NOT_FOUND` 缺 handler。
-// 下列周期读取（侧栏 PR 徽标与顶栏分支 60–90 秒、远程任务状态栏后台模式 15 秒，另加聚焦）在 Cindy Host 上
-// 没有 handler：Host 按建链前定好的注册表答 `channel '<channel>' not allowed remotely`，旧桌面由 allowlist 答同一句。
-// `local-db:sessions:get-many` 不在此列：Host 按请求形态放行，数组请求被拒是改走逐条读取的兼容信号。
 const optionalReads = new Set([
   ...missingHandlerReads,
   'maker:model-context-limit:get',
@@ -96,7 +91,6 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
     return peer;
   }
 
-  // Presence can arrive before the first read or openLink call.
   observe();
 
   return {

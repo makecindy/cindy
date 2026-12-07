@@ -1,11 +1,3 @@
-/**
- * Regression: API-key models omitted native Ultra/Fast capabilities.
- * Production entry: CodexAgent.refreshLocalModels + startSession; asserts both
- * discovery and the emitted Responses request, beyond mocked protocol coverage.
- * Minimal input: Sol/Terra, Ultra, Fast, private HOME and loopback Responses.
- * Integration tier: real child process/socket; no accounts or paid inference.
- * Standalone duration: 1.31s with Codex 0.166.0 (2026-11-06).
- */
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -112,9 +104,6 @@ it.skipIf(!binaryPath).each([
       await consume;
       expect(requests).toHaveLength(1);
       expect(handle.getEffort?.()).toBe('ultra');
-      // Native Ultra activates proactive delegation and resolves its HTTP effort
-      // through the model's multi_agent_reasoning_effort.
-      // https://github.com/openai/codex/blob/rust-v0.159.2/codex-rs/protocol/src/openai_models/reasoning_effort.rs
       expect(JSON.stringify(requests[0]!.input)).toContain('Proactive multi-agent delegation is active.');
       expect(JSON.stringify(requests[0]!.input)).not.toContain('Any earlier instruction enabling proactive multi-agent delegation');
       expect(requests[0]).toMatchObject({ model: modelId, reasoning: { effort: expectedEffort }, service_tier: 'priority' });

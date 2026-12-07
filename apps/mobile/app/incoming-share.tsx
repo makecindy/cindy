@@ -150,7 +150,6 @@ function IncomingShareGroupTile({
   );
 }
 
-/** A destination chooser, not a second sending pipeline. Nothing is sent by selecting a row. */
 export default function IncomingShareScreen() {
   const unassignedBatches = useUnassignedIncomingShareBatches();
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
@@ -338,8 +337,6 @@ export default function IncomingShareScreen() {
 
   const [leaving, setLeaving] = useState(false);
   const [releaseError, setReleaseError] = useState(false);
-  // Explicit cancel releases this screen's batch before popping. Guard against
-  // discarding a different queued share if the mailbox advances during removal.
   const cancelReleasedRef = useRef(false);
   useEffect(() => {
     if (focused) {
@@ -365,11 +362,7 @@ export default function IncomingShareScreen() {
     }
   };
 
-  // Removing the chooser during a handoff retains the batch for its composer.
-  // Header/gesture cancellation releases owned copies through the native tombstone.
   usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
-    // repeat releases this screen's prevention before replaying the action.
-    // The batch deliberately survives handoff or a failed native cancellation.
     setLeaving(true);
     leaveIncomingShareChooser(
       isChooserClosing() ? null : (activeBatch?.id ?? null),
@@ -611,7 +604,6 @@ export default function IncomingShareScreen() {
                   if (!selectedDevice) return;
                   const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
                   const state = navigation.getState?.();
-                  // Match POP_TO's nearest active route, not an earlier draft on another computer.
                   let existingNewRoute;
                   if (state) {
                     for (let index = state.index; index >= 0; index -= 1) {
@@ -622,8 +614,6 @@ export default function IncomingShareScreen() {
                     }
                   }
                   const existingParams = existingNewRoute?.params as Record<string, string | undefined> | undefined;
-                  // Preserve existing params on an already-open /sessions/new route:
-                  // StackRouter POP_TO without merge replaces params with {}.
                   const nextRoute = existingNewRoute && !explicitDevice
                     ? existingParams && Object.keys(existingParams).length > 0
                       ? { pathname: '/sessions/new' as const, params: existingParams }

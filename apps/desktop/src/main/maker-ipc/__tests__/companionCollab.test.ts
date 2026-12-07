@@ -1,10 +1,3 @@
-/**
- * Test intent:
- * - Production entry points: `applyBotRuntimeToolPolicy`, `registerOrcaTeamUiHandlers`
- *   (`SESSION_ENABLE_ORCA` and `WORKER_CREATE`).
- * - Verifies companion-backed Orca Lead/Worker sessions preserve collaboration MCP/toolsets,
- *   link/rollback `leadBotId`, and forward `botId` without altering ordinary anonymous Orca behavior.
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { applyBotRuntimeToolPolicy } from '../../maker-host/botRuntimeToolPolicy.js';
@@ -22,7 +15,7 @@ import {
   forgetCollabLeadSourceSession,
   formatCompanionCollabEntryMessage,
   formatCompanionSourceExcerpt,
-  getCollabLeadSourceSession,
+  readCollabLeadSourceExcerpt,
   rememberCollabLeadSourceSession,
 } from '../companionCollabContext.js';
 import { buildUiAssignmentInitialTask } from '../orcaUiAssignment.js';
@@ -216,10 +209,16 @@ describe('companion collaboration integration', () => {
     expect(assignment).toContain('Origin conversation');
     expect(assignment).toContain('番茄钟');
 
-    rememberCollabLeadSourceSession('lead-ctx-1', 'cindy-main-1');
-    expect(getCollabLeadSourceSession('lead-ctx-1')).toBe('cindy-main-1');
+    rememberCollabLeadSourceSession('lead-ctx-1', 'cindy-main-1', 1_000);
+    const reads: unknown[] = [];
+    const readNewestFirst = async (query: unknown) => {
+      reads.push(query);
+      return ['third', 'second', 'first'];
+    };
+    await expect(readCollabLeadSourceExcerpt('lead-ctx-1', 50, 'asc', readNewestFirst)).resolves.toEqual(['first', 'second', 'third']);
+    expect(reads).toEqual([{ sessionId: 'cindy-main-1', toMs: 1_000, limit: 12 }]);
     forgetCollabLeadSourceSession('lead-ctx-1');
-    expect(getCollabLeadSourceSession('lead-ctx-1')).toBeUndefined();
+    await expect(readCollabLeadSourceExcerpt('lead-ctx-1', 50, 'desc', readNewestFirst)).resolves.toBeUndefined();
 
     const handlers = new Map<string, (...args: unknown[]) => unknown>();
     const registry: IpcHandlerRegistry = {
@@ -276,7 +275,6 @@ describe('companion collaboration integration', () => {
     );
     expect(clearOnRollback).not.toHaveBeenCalled();
 
-    // Explicit carrySourceContext: false skips context preparation
     prepareCompanionCollabContext.mockClear();
     await enableHandler({}, 'lead-ctx-2', {
       workerAgent: 'codex',
@@ -289,7 +287,6 @@ describe('companion collaboration integration', () => {
     });
     expect(prepareCompanionCollabContext).not.toHaveBeenCalled();
 
-    // Rollback invokes clearOnRollback when enableOrca throws
     enableOrca.mockRejectedValueOnce(new Error('boom'));
     await expect(
       enableHandler({}, 'lead-ctx-3', {

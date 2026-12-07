@@ -1,22 +1,15 @@
-/** Local resource policy only; neither provider execution concurrency nor a wire limit. */
 export const DIRECT_LINK_MAX_PEERS = 16;
-/** Initial desktop ceiling verified by direct-link-smoke --capacity; Mobile stays at 16. */
 export const DIRECT_LINK_DESKTOP_MAX_PEERS = 64;
 export const DIRECT_LINK_DESKTOP_RESERVED_PEERS = 8;
 export const DIRECT_LINK_IDLE_MS = 5 * 60_000;
-/** Idle timeout under capacity pressure for provider-share peers after real workload traffic. */
 export const DIRECT_LINK_SHARE_IDLE_MS = 60_000;
-/** Shorter idle grace under pressure for provider-share peers that only opened a link / pulled catalog metadata. */
 export const DIRECT_LINK_SHARE_STANDBY_IDLE_MS = 15_000;
 const MAX_WAITERS = 256;
 export type DirectPeerKind = 'device' | 'share';
 export interface DirectIdleReclaimCandidate {
   kind: DirectPeerKind;
-  /** Lower priority is reclaimed first (e.g. standby catalog-only share before post-workload share). */
   priority: number;
-  /** Last activity timestamp (ms); older channels are reclaimed first within the same priority. */
   touched: number;
-  /** Synchronously retire this idle channel and release its slot. Returns true when released. */
   reclaim(): boolean;
 }
 export type DirectIdleReclaimer = (
@@ -26,10 +19,6 @@ export class DirectCapacityError extends Error {
   constructor(readonly code: 'DIRECT_CAPACITY_FULL' | 'DIRECT_QUEUE_FULL' = 'DIRECT_CAPACITY_FULL') { super(code); }
 }
 
-/** Shared by all clients using one native runtime (including cross-region clients).
- * FIFO per class, alternating classes. Reservations are deliberately not borrowed:
- * capacity for a new group link must not require evicting a healthy share channel.
- */
 export class DirectCapacityPool {
   private readonly active = new Map<string, DirectPeerKind>();
   private readonly waiting = new Map<() => void, DirectPeerKind>();
@@ -58,7 +47,6 @@ export class DirectCapacityPool {
   hasAvailable(kind: DirectPeerKind): boolean {
     return this.available(kind);
   }
-  /** Retire an idle channel only when its slot can actually serve a waiting class. */
   needsSlotFrom(kind: DirectPeerKind): boolean {
     const counts = this.snapshot();
     return [...this.waiting.values()].some(waiting => !this.available(waiting, counts)
@@ -68,8 +56,6 @@ export class DirectCapacityPool {
     this.reclaimers.add(reclaimer);
     return () => { this.reclaimers.delete(reclaimer); };
   }
-  /** Synchronously retire at most one eligible idle channel across clients sharing this pool
-   * so `waitingKind` can acquire a slot without waiting for periodic idle sweeps. */
   reclaimFor(waitingKind: DirectPeerKind): boolean {
     if (this.reclaiming) return false;
     const counts = this.snapshot();
@@ -117,7 +103,6 @@ export class DirectCapacityPool {
     this.scheduled = true;
     void Promise.resolve().then(() => {
       this.scheduled = false;
-      // Process each candidate at most once per wake, even if it queues itself again.
       const candidates = new Map(this.waiting);
       while (candidates.size) {
         const entries = [...candidates];

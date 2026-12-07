@@ -1,19 +1,4 @@
-/**
- * 自建中转的设备签名:让中转(哪怕所在服务器被人控制)无法冒充你的设备发消息。
- *
- * - 每台设备有自己的 Ed25519 签名密钥;所有者电脑用「用户密钥」给每台设备签发证书
- *   (中转 ID + 设备 ID + 设备公钥)。所有者公钥随加入链接 / 二维码交给新设备,不经中转。
- * - 加入时新设备用链接里的一次性配对秘密(同样不经中转)对自己的公钥做 HMAC,所有者电脑核对后
- *   才签发证书:中转换不掉新设备的公钥。
- * - 经中转转发的每条对端消息都带 `auth`:时间戳 + 双方启动标识 + 递增计数 + 签名,签名覆盖
- *   中转 ID、收发设备、类型、请求 ID 与完整内容。收到方核对证书、签名、时间与计数,任一不符即丢弃。
- *
- * 本模块不依赖任何加密库:Desktop 注入 node:crypto,Mobile 注入 @noble。方案见
- * docs/self-hosted-relay-plan.md §16。
- */
-
 export const RELAY_CERT_VERSION = 1;
-/** 时间戳允许的误差:设备时钟差太多时消息会被拒绝。 */
 export const RELAY_FRAME_MAX_SKEW_MS = 10 * 60 * 1000;
 
 const CERT_CONTEXT = 'cindy-relay-cert/1';
@@ -23,7 +8,6 @@ const KEY_32_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const SIGNATURE_PATTERN = /^[A-Za-z0-9_-]{86}$/;
 const BOOT_PATTERN = /^[A-Za-z0-9_-]{16,32}$/;
 const MAX_ID_LENGTH = 256;
-/** 仅自建中转使用，客户端验签后直接消费，不进入业务分发或远控授权。 */
 export const RELAY_AUTH_CHANNEL = 'device-link:relay-auth';
 
 export function relayAuthHandshake(frame: RelaySignableFrame): 'request' | 'response' | null {
@@ -38,14 +22,11 @@ export function relayAuthHandshake(frame: RelaySignableFrame): 'request' | 'resp
 export interface RelayAuthCrypto {
   sha256(data: Uint8Array): Uint8Array;
   hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array;
-  /** 由 32 字节私钥种子推出公钥。 */
   ed25519PublicKey(seed: Uint8Array): Uint8Array;
   ed25519Sign(seed: Uint8Array, message: Uint8Array): Uint8Array;
   ed25519Verify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean;
-  /** 帧专用验签可复用当前证书的公钥对象。每帧仍须独立验签。 */
   ed25519VerifyFrame?: RelayAuthCrypto['ed25519Verify'];
   randomBytes(size: number): Uint8Array;
-  /** 可选的原生 UTF-8 编码(Node 的 Buffer 更快);缺省用纯 JS 实现。 */
   utf8?(text: string): Uint8Array;
 }
 
@@ -55,28 +36,19 @@ export interface RelayDeviceCert {
   v: typeof RELAY_CERT_VERSION;
   relayId: string;
   deviceId: string;
-  /** Ed25519 公钥,base64url(32 字节)。 */
   publicKey: string;
   role: RelayDeviceRole;
   issuedAt: number;
-  /** 用户密钥对以上字段的签名,base64url(64 字节)。 */
   signature: string;
 }
 
 export interface RelayFrameAuth {
-  /** 发送时刻(毫秒)。 */
   t: number;
-  /** 本次启动的随机标识。 */
   b: string;
-  /** 接收端本次启动挑战；仅认证挑战请求允许为空。 */
   r: string;
-  /** 本次启动内严格递增的计数。 */
   c: number;
-  /** 签名,base64url。 */
   s: string;
 }
-
-// ─── 编码 ────────────────────────────────────────────────────────────────────
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const ALPHABET_INDEX = new Int16Array(128).fill(-1);
@@ -112,7 +84,6 @@ export function decodeBase64Url(value: string): Uint8Array | null {
       out[index++] = (acc >> bits) & 0xff;
     }
   }
-  // 拒绝非规范编码(末尾多余的位不为 0),保证同一字节串只有一种写法。
   if ((acc & ((1 << bits) - 1)) !== 0) return null;
   return out;
 }
@@ -152,10 +123,7 @@ function isShortId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
 }
 
-// ─── 密钥 ────────────────────────────────────────────────────────────────────
-
 export interface RelaySigningKey {
-  /** 32 字节私钥种子,base64url。只存安全存储。 */
   seed: string;
   publicKey: string;
 }
@@ -174,14 +142,10 @@ export function isRelayPublicKey(value: unknown): value is string {
   return typeof value === 'string' && KEY_32_PATTERN.test(value) && decodeBase64Url(value) !== null;
 }
 
-/** 一次性配对秘密:只写进加入链接,不发给中转。 */
 export function createRelayPairSecret(crypto: RelayAuthCrypto): string {
   return encodeBase64Url(crypto.randomBytes(32));
 }
 
-// ─── 加入时的公钥绑定 ─────────────────────────────────────────────────────────
-
-/** 新设备证明「这把公钥是拿着加入链接的那台设备生成的」。 */
 export function computeRelayPairProof(
   crypto: RelayAuthCrypto,
   pairSecret: string,
@@ -209,8 +173,6 @@ export function verifyRelayPairProof(
   }
   return constantTimeEqual(actual, expected);
 }
-
-// ─── 设备证书 ────────────────────────────────────────────────────────────────
 
 function certMessage(crypto: RelayAuthCrypto, cert: Omit<RelayDeviceCert, 'signature' | 'v'>): Uint8Array {
   return encodeText(
@@ -243,7 +205,6 @@ export function issueRelayDeviceCert(
   };
 }
 
-/** 形状正确时返回证书对象;不校验签名(中转只做这一步)。 */
 export function parseRelayDeviceCert(value: unknown): RelayDeviceCert | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
@@ -271,7 +232,6 @@ export function parseRelayDeviceCert(value: unknown): RelayDeviceCert | null {
   };
 }
 
-/** 用所有者公钥核对证书;不属于这个中转或签名不对时返回 null。 */
 export function verifyRelayDeviceCert(
   crypto: RelayAuthCrypto,
   ownerPublicKey: string,
@@ -290,9 +250,6 @@ export function verifyRelayDeviceCert(
   }
 }
 
-// ─── 消息签名 ────────────────────────────────────────────────────────────────
-
-/** 经中转转发的帧里参与签名的字段(与 wire envelope 同名)。 */
 export interface RelaySignableFrame {
   kind: string;
   id?: string;
@@ -320,14 +277,10 @@ interface BootWindow {
 export interface RelayFrameAuthenticatorOptions {
   crypto: RelayAuthCrypto;
   relayId: string;
-  /** 本机在这个中转上的设备 ID(证书里的 deviceId)。 */
   deviceId: string;
-  /** 本机签名密钥种子。 */
   seed: string;
-  /** 加入时从链接取得(或本机即用户)的所有者公钥;所有证书都用它核对。 */
   ownerPublicKey: string;
   now?: () => number;
-  /** 收到不认识的设备发来的消息时调用,宿主据此刷新证书列表。 */
   onUnknownSigner?: (deviceId: string) => void;
 }
 
@@ -360,7 +313,6 @@ export class RelayFrameAuthenticator {
     this.bootId = encodeBase64Url(options.crypto.randomBytes(12));
   }
 
-  /** 用所有者公钥逐个核对后替换证书列表;返回被拒绝的数量。 */
   setCertificates(certs: readonly unknown[]): { accepted: number; rejected: number } {
     const next = new Map<string, { publicKey: Uint8Array; cert: RelayDeviceCert }>();
     let rejected = 0;
@@ -400,13 +352,11 @@ export class RelayFrameAuthenticator {
     return { t, b: this.bootId, r, c, s: encodeBase64Url(this.crypto.ed25519Sign(this.seed, digest)) };
   }
 
-  /** 入参是刚解析出的 wire 帧(任意形状),字段类型在这里逐个核对。 */
   verify(frame: Readonly<Record<string, unknown>>): RelayFrameVerdict {
     const src = frame.src;
     const kind = frame.kind;
     const id = frame.id;
     if (!isShortId(src) || typeof kind !== 'string' || (id !== undefined && typeof id !== 'string')) return 'malformed';
-    // 自建中转上没有跨账号范围的帧;出现即视为伪造。
     if (frame.sharedTask !== undefined || frame.providerShare !== undefined) return 'unsigned';
     const auth = frame.auth as Partial<RelayFrameAuth> | undefined;
     if (!auth || typeof auth !== 'object') return 'unsigned';
@@ -452,7 +402,6 @@ export class RelayFrameAuthenticator {
     }
     if (!valid) return 'bad-signature';
     const handshake = relayAuthHandshake({ kind, id: typeof id === 'string' ? id : undefined, payload: frame.payload });
-    // 只有已验签的专用认证请求可引导挑战；普通建链、查询、推送和写操作一律绑定接收端。
     if (handshake !== 'request' && auth.r !== this.bootId) {
       this.peerBoots.delete(src);
       return 'wrong-session';
@@ -466,7 +415,6 @@ export class RelayFrameAuthenticator {
     return 'ok';
   }
 
-  /** 一次启动的最后一条消息也过期后,它的计数窗口就不再需要:之后的重放都会因过期被拒。 */
   private sweep(now: number): void {
     this.verifiedSinceSweep = 0;
     for (const [src, boots] of this.windows) {

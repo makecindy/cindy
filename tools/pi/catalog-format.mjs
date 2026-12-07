@@ -1,9 +1,5 @@
 import { piSupportedEfforts } from "../../packages/model-providers/src/piThinkingLevels.mjs";
 
-// Copilot rejects Astra on /chat/completions (makecindy/cindy#9863).
-// Correct this exact source route on both bundle imports and online refreshes;
-// nativeApi describes model identity and is not a general execution override.
-// Responses adapter metadata: earendil-works/pi#9253 (generate-models.ts).
 function correctCopilotAstraApi(row) {
   return row.provider === 'github-copilot' && row.id === 'gpt-6-astra' &&
     row.baseUrl === 'https://api.individual.githubcopilot.com' && row.api === 'openai-completions'
@@ -12,16 +8,11 @@ function correctCopilotAstraApi(row) {
         thinkingLevelMap: {
           off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
         },
-        // Chat compatibility flags must not survive a change of adapter.
         compat: { supportsOpenAIGrammarTools: true },
       }
     : row;
 }
 
-// #10269 verified this exact Copilot route with Argon's IDE Chat configuration.
-// Reuse the source adapter instead of maintaining a second set of versioned
-// headers. Capacity, pricing, modalities and reasoning remain unknown. A future
-// upstream Carbon declaration is authoritative, including a different API.
 function withCopilotCarbon(models) {
   if (models.some(row => row?.id === 'gemini-4-carbon')) return models;
   const shared = models.find(row => row?.provider === 'github-copilot' &&
@@ -34,12 +25,8 @@ function withCopilotCarbon(models) {
   }];
 }
 
-/** Pi is an import source. Persist Cindy's public field names, with transport-specific data
- * confined to execution.pi. Never copy credentials or arbitrary headers into a public catalog. */
 export function toCindyProviderModel(row) {
   row = correctCopilotAstraApi(row);
-  // Pi 1.7.0, earendil-works/pi#12110. Correct the stale Chat records when
-  // importing older bundles, including the Carbon fallback synthesized above.
   if (row.provider === 'github-copilot' && row.baseUrl === 'https://api.individual.githubcopilot.com' &&
       row.api === 'openai-completions' && row.compat?.supportsReasoningEffort === false &&
       ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-carbon', 'kimi-k3'].includes(row.id)) {
@@ -48,9 +35,6 @@ export function toCindyProviderModel(row) {
       thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: kimi ? null : 'medium',
         high: 'high', xhigh: null, max: kimi ? 'max' : null } };
   }
-  // Exact known routes only: Gemini 3.8 Flash rejects minimal. Keep the correction
-  // in the import path so both online refreshes and bundle imports retain it.
-  // https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash
   const gemini38Ids = {
     google: "gemini-3.8-flash",
     "google-vertex": "gemini-3.8-flash",
@@ -67,9 +51,6 @@ export function toCindyProviderModel(row) {
       thinkingLevelMap: { ...row.thinkingLevelMap, minimal: null },
     };
   }
-  // MiMo's high is Pi's internal enabled level, not a user-facing intensity.
-  // Keep its native map intact; both online refresh and bundled import use this
-  // correction. https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/text-generation/deep-thinking
   const mimoEndpoints = {
     xiaomi: 'https://api.xiaomimimo.com/v1',
     'xiaomi-token-plan-cn': 'https://token-plan-cn.xiaomimimo.com/v1',
@@ -114,10 +95,6 @@ export function toCindyProviderModel(row) {
         value >= 0,
     ),
   );
-  // Cerebras bills cached tokens at the standard input rate (FAQ checked 2026-11-13):
-  // https://inference-docs.cerebras.ai/capabilities/prompt-caching.md
-  // Correct the known stale Pi tariff on fresh imports and refreshes alike;
-  // a different channel or a newer tariff must remain authoritative.
   if (provider === 'cerebras' && id === 'gpt-oss-120b' &&
       baseUrl === 'https://api.cerebras.ai/v1' && api === 'openai-completions' &&
       cost.input === 0.35 && cost.output === 0.75 && cost.cacheRead === 0) {
@@ -140,7 +117,6 @@ export function toCindyProviderModel(row) {
       .filter(key => typeof row[key] === "boolean").map(key => [key, row[key]])),
     ...(['anthropic-messages', 'openai-responses', 'openai-completions', 'google-generative-ai'].includes(row.nativeApi)
       ? { nativeApi: row.nativeApi } : {}),
-    // Preserve a supported explicit default; otherwise use Cindy's generic preference.
     ...(typeof row.reasoning === "boolean" ? { defaultEffort: row.defaultEffort === null ? null : efforts.includes(row.defaultEffort)
       ? row.defaultEffort
       : (["medium", "high", "low", "xhigh", "max", "minimal", "ultra"].find(
@@ -182,16 +158,11 @@ export function toCindyCatalog(providers, generatedAt, { previous, onError, inco
                 const old = prior.get(row?.id);
                 const sameConnection = old?.upstream === (row.baseUrl ?? '') && old?.execution.pi.api === row.api;
                 const adapterDefaults = sameConnection ? old.execution.pi : {};
-                // Convert after filling missing adapter fields, so efforts and
-                // the request mapping stay consistent. Explicit {} replaces.
                 const next = toCindyProviderModel({ ...adapterDefaults, ...row,
                   ...Object.fromEntries(['headers', 'thinkingLevelMap', 'compat', 'samplingParams']
                     .filter(key => row[key] === undefined && adapterDefaults[key] !== undefined)
                     .map(key => [key, adapterDefaults[key]])),
                 });
-                // Last-good channel metadata is valid only for the same route.
-                // A moved model remains imported; shared model defaults are
-                // resolved separately rather than copied from the old channel.
                 converted.set(next.id, sameConnection ? { ...old, ...next } : next);
               } catch (error) {
                 if (!onError) throw error;

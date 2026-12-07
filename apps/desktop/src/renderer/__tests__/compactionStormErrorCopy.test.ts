@@ -1,18 +1,3 @@
-/**
- * compactionStormErrorCopy.test.ts
- * ---------------------------------------------------------------------------
- * 压缩风暴熔断的两条 reason 与其本地化文案。
- *
- * 背景(Codex review):ErrorBanner / ErrorMessageCard 拿 reason 查 i18n key 后
- * **完全覆盖** maker-core 合成的 message(`displayError = key ? t(key) : error`)。
- * 所以 maker-core 那边"没有切换证据就不猜原因"的兜底 message 在 UI 上根本看不到 ——
- * 只要两种情形共用一个 reason,没切过模型(或 A→B→A 已切回)的用户照样会读到
- * 「本任务中途切换过模型…切回原模型可以继续」这种无从执行的指令。
- *
- * #6455 / DESIGN.md §11.1: 通用错误缺少原因证据，不得归因固定前缀或承诺新任务恢复。
- * 通过生产 reason 映射和 i18next 翻译入口覆盖所有语言，保留切模型分支对照。
- */
-
 import { describe, it, expect } from 'vitest';
 import { createInstance } from 'i18next';
 
@@ -32,9 +17,6 @@ import lzhHant from '@/i18n/locales/zh-Hant-x-lzh/common.json';
 import lzhHans from '@/i18n/locales/zh-Hans-x-lzh/common.json';
 import { SUPPORTED_LOCALES } from '../../shared/locale';
 
-// 与 packages/maker-core/src/agents/codex/compaction-storm.ts 的常量一致。
-// 这里刻意写字面量而不是 import:renderer 不依赖 maker-core,而 reason 是跨进程的
-// wire 值 —— 字面量对不上就说明有一侧改了没同步,正是要拦的事。
 const REASON_GENERIC = 'codex_compaction_not_converging';
 const REASON_MODEL_SWITCH = 'codex_compaction_not_converging_model_switch';
 
@@ -53,7 +35,6 @@ void translator.init({
   defaultNS: 'common',
 });
 
-/** 断言切模型的措辞 —— 通用文案里出现任何一个都是在无证据地指认原因。 */
 const SWITCH_CLAIMS: Record<string, readonly string[]> = {
   en: ['switched model', 'Switch back', 'previous model'],
   'zh-CN': ['切换过模型', '切回原模型', '切换前'],
@@ -70,7 +51,6 @@ const SWITCH_CLAIMS: Record<string, readonly string[]> = {
   'zh-Hans-x-lzh': ['易过模型', '易回原模型'],
 };
 
-// Each row checks uncertainty and rejects the old causal claim / recovery instruction.
 const GENERIC_EVIDENCE: Record<string, readonly [string, string, string]> = {
   en: ['not been determined', 'tool definitions', 'new task'],
   'zh-CN': ['尚未确定', '工具定义', '新开'],
@@ -105,7 +85,6 @@ describe('压缩风暴熔断的 reason → 文案映射', () => {
     const modelSwitch = ERROR_REASON_I18N_KEYS[REASON_MODEL_SWITCH];
     expect(generic).toBeTruthy();
     expect(modelSwitch).toBeTruthy();
-    // 共用一个 key 等于没拆 —— 那正是这次要修的问题。
     expect(generic).not.toBe(modelSwitch);
   });
 
