@@ -857,4 +857,87 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     resolveOldQ({ ok: true, arg: 'q-leader' });
     await expect(qLeader).resolves.toEqual({ ok: true, arg: 'q-leader' });
   });
+
+  it('ignores a late self-echo PEER_LINK_CLOSED arriving after closeLink resolves without swallowing foreign closes', async () => {
+    const events = new EventEmitter();
+    let capturedCloseToken: string | undefined;
+    let resolvePostCloseLeader!: (value: unknown) => void;
+    let resolveAfterEchoLeader!: (value: unknown) => void;
+    let resolveAfterRejectLeader!: (value: unknown) => void;
+    let failNextClose = false;
+
+    const invoke = vi.fn(async (method: string, payload: { deviceId: string; closeToken?: string; args?: unknown[] }) => {
+      if (method === DEVICE_LINK_INVOKE.CLOSE_LINK) {
+        capturedCloseToken = payload.closeToken;
+        if (failNextClose) {
+          failNextClose = false;
+          throw new Error('[PERMISSION_DENIED] closeLink rejected');
+        }
+        // Simulate Electron separate Mojo pipes: invoke(CLOSE_LINK) resolves BEFORE webContents.send delivers the echo.
+        return { ok: true };
+      }
+      if (payload.args?.[0] === 'post-close-leader') {
+        return new Promise((resolve) => { resolvePostCloseLeader = resolve; });
+      }
+      if (payload.args?.[0] === 'after-echo-leader') {
+        return new Promise((resolve) => { resolveAfterEchoLeader = resolve; });
+      }
+      if (payload.args?.[0] === 'after-reject-leader') {
+        return new Promise((resolve) => { resolveAfterRejectLeader = resolve; });
+      }
+      return { ok: true, arg: payload.args?.[0] };
+    });
+
+    const bridge = createRemoteReadBridge({ invoke, on: events.on.bind(events) });
+
+    // 1. closeLink resolves before its matching PEER_LINK_CLOSED push arrives.
+    await bridge.closeLink('peer-late-echo');
+    expect(capturedCloseToken).toBeTruthy();
+
+    // 2. Caller legitimately starts new concurrent reads after closeLink resolved.
+    const postLeader = bridge.invoke('peer-late-echo', history, ['post-close-leader']);
+    const postFollower = bridge.invoke('peer-late-echo', history, ['post-close-follower']);
+
+    // 3. The late self-echo arrives on the push pipe: must NOT cancel the new post-close follower.
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeToken: capturedCloseToken });
+    resolvePostCloseLeader({ ok: true, arg: 'post-close-leader' });
+    await expect(postLeader).resolves.toEqual({ ok: true, arg: 'post-close-leader' });
+    await expect(postFollower).resolves.toEqual({ ok: true, arg: 'post-close-follower' });
+
+    // 4. Subsequent foreign PEER_LINK_CLOSED (no closeToken) must still cancel queued followers immediately.
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'peer-late-echo' });
+    const afterLeader = bridge.invoke('peer-late-echo', history, ['after-echo-leader']);
+    const afterFollower = bridge.invoke('peer-late-echo', history, ['after-echo-follower']);
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo' });
+    await expect(afterFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    resolveAfterEchoLeader({ ok: true, arg: 'after-echo-leader' });
+    await expect(afterLeader).resolves.toEqual({ ok: true, arg: 'after-echo-leader' });
+
+    // 5. Even while an unmatched own closeToken is still awaiting its push echo, a foreign PEER_LINK_CLOSED
+    //    from another window (different closeToken) must NOT be swallowed and must cancel queued followers.
+    await bridge.closeLink('peer-foreign-while-unmatched');
+    let resolveForeignRaceLeader!: (value: unknown) => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveForeignRaceLeader = resolve; }));
+    const foreignRaceLeader = bridge.invoke('peer-foreign-while-unmatched', history, ['foreign-race-leader']);
+    const foreignRaceFollower = bridge.invoke('peer-foreign-while-unmatched', history, ['foreign-race-follower']);
+    events.emit(
+      DEVICE_LINK_PUSH.PEER_LINK_CLOSED,
+      {},
+      { deviceId: 'peer-foreign-while-unmatched', closeToken: 'other-window:c:1' },
+    );
+    await expect(foreignRaceFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    resolveForeignRaceLeader({ ok: true, arg: 'foreign-race-leader' });
+    await expect(foreignRaceLeader).resolves.toEqual({ ok: true, arg: 'foreign-race-leader' });
+
+    // 6. If CLOSE_LINK throws, its token is evicted immediately so neither pending nor unmatched tokens linger.
+    failNextClose = true;
+    await expect(bridge.closeLink('peer-late-echo')).rejects.toThrow('[PERMISSION_DENIED]');
+    const rejectedCloseToken = capturedCloseToken;
+    const afterRejectLeader = bridge.invoke('peer-late-echo', history, ['after-reject-leader']);
+    const afterRejectFollower = bridge.invoke('peer-late-echo', history, ['after-reject-follower']);
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-late-echo', closeToken: rejectedCloseToken });
+    await expect(afterRejectFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    resolveAfterRejectLeader({ ok: true, arg: 'after-reject-leader' });
+    await expect(afterRejectLeader).resolves.toEqual({ ok: true, arg: 'after-reject-leader' });
+  });
 });

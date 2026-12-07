@@ -4,6 +4,7 @@ import { DEVICE_LINK_INVOKE, DEVICE_LINK_PUSH } from '../shared/deviceLinkIpc';
 import { extractRemoteOptionalReadMiss } from '../shared/ipcError';
 
 const MAX_CACHED_PEERS = 256;
+const MAX_UNMATCHED_OWN_CLOSE_TOKENS = 256;
 
 const missingHandlerReads = new Set([
   'maker:remote-resources:list', 'local-db:history:query',
@@ -120,6 +121,11 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
   const activeWaiters = new Map<string, Set<Waiter>>();
   const activeOpenLinks = new Map<string, Set<OpenLinkEntry>>();
   const pendingLocalCloseTokens = new Map<string, Set<string>>();
+  // Bounded LRU of our own CLOSE_LINK tokens whose webContents.send echo has not yet arrived.
+  // Electron delivers invoke replies and webContents.send pushes on separate Mojo pipes, so our own
+  // echo may arrive after closeLink() resolves; matching exact tokens avoids cancelling post-close
+  // reads without ever swallowing foreign PEER_LINK_CLOSED broadcasts from other windows or main.
+  const unmatchedOwnCloseTokens = new Map<string, string>();
   const bridgeId =
     typeof globalThis.crypto?.randomUUID === 'function'
       ? globalThis.crypto.randomUUID()
@@ -128,10 +134,10 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
   let probeSeq = 0;
   let closeSeq = 0;
 
-  function setLru<V>(cache: Map<string, V>, key: string, value: V): void {
+  function setLru<V>(cache: Map<string, V>, key: string, value: V, maxEntries = MAX_CACHED_PEERS): void {
     if (cache.has(key)) {
       cache.delete(key);
-    } else if (cache.size >= MAX_CACHED_PEERS) {
+    } else if (cache.size >= maxEntries) {
       cache.delete(cache.keys().next().value!);
     }
     cache.set(key, value);
@@ -404,14 +410,17 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
     ipc.on(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, (_event, payload) => {
       const key = normalizeDeviceId(payload?.deviceId);
       if (!key) return;
+      const closeToken = typeof payload?.closeToken === 'string' ? payload.closeToken : undefined;
+      if (closeToken && unmatchedOwnCloseTokens.get(closeToken) === key) {
+        unmatchedOwnCloseTokens.delete(closeToken);
+        removeFromDeviceSet(pendingLocalCloseTokens, key, closeToken);
+        return;
+      }
       const pending = pendingLocalCloseTokens.get(key);
       if (pending && pending.size > 0) {
-        // Main -> renderer IPC is FIFO: any PEER_LINK_CLOSED arriving before our own pending
-        // closeToken echo occurred in Main strictly before our local closeLink (which already
-        // cancelled all pre-close waiters synchronously) and must not cancel post-close reads.
-        if (typeof payload?.closeToken === 'string' && pending.has(payload.closeToken)) {
-          removeFromDeviceSet(pendingLocalCloseTokens, key, payload.closeToken);
-        }
+        // Main -> renderer push IPC is FIFO: any non-matching PEER_LINK_CLOSED arriving while
+        // our own CLOSE_LINK RPC is still in flight occurred strictly before our local closeLink
+        // (which already cancelled all pre-close waiters synchronously) and must not cancel post-close reads.
         return;
       }
       cancelWaitersForDevice(
@@ -549,10 +558,23 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
       forgetPeer(key);
       const closeToken = `${bridgeId}:c:${++closeSeq}`;
       addToDeviceSet(pendingLocalCloseTokens, key, closeToken);
-      const result = ipc.invoke(DEVICE_LINK_INVOKE.CLOSE_LINK, { deviceId, closeToken });
-      return Promise.resolve(result).finally(() => {
+      setLru(unmatchedOwnCloseTokens, closeToken, key, MAX_UNMATCHED_OWN_CLOSE_TOKENS);
+      let result: Promise<unknown>;
+      try {
+        result = ipc.invoke(DEVICE_LINK_INVOKE.CLOSE_LINK, { deviceId, closeToken });
+      } catch (error) {
+        unmatchedOwnCloseTokens.delete(closeToken);
         removeFromDeviceSet(pendingLocalCloseTokens, key, closeToken);
-      }) as Promise<{ ok: true }>;
+        return Promise.reject(error);
+      }
+      return Promise.resolve(result)
+        .catch((error) => {
+          unmatchedOwnCloseTokens.delete(closeToken);
+          throw error;
+        })
+        .finally(() => {
+          removeFromDeviceSet(pendingLocalCloseTokens, key, closeToken);
+        }) as Promise<{ ok: true }>;
     },
     async invoke(
       deviceId: string,
