@@ -36,6 +36,42 @@ it('keeps the desktop-only channel restriction in the client', () => {
   expect(revoke).not.toHaveBeenCalled();
 });
 
+it('does not carry a failed revoke into the next session', async () => {
+  const revoke = vi.fn().mockRejectedValue(new Error('Unsupported capability'));
+  vi.stubGlobal('electronAPI', { hostClientMode: true, binding: { revoke } });
+  const { rerender } = render(<TakeoverMask sessionId="first" channel="discord" userId={null} />);
+  await act(async () => fireEvent.click(screen.getByRole('button')));
+  expect(screen.getByText('newChat.takeoverMask.revokeUnavailable')).toBeTruthy();
+
+  rerender(<TakeoverMask sessionId="second" channel="discord" userId={null} unavailable />);
+  rerender(<TakeoverMask sessionId="second" channel="discord" userId={null} />);
+  expect(screen.getByText('newChat.takeoverMask.subtitle')).toBeTruthy();
+});
+
+it('keeps revokes independent when the session changes during a pending request', async () => {
+  const firstReply = Promise.withResolvers<never>();
+  const secondReply = Promise.withResolvers<{ ok: boolean }>();
+  const revoke = vi.fn().mockReturnValueOnce(firstReply.promise).mockReturnValueOnce(secondReply.promise);
+  vi.stubGlobal('electronAPI', { hostClientMode: true, binding: { revoke } });
+  const { rerender } = render(<TakeoverMask sessionId="first" channel="discord" userId={null} />);
+  fireEvent.click(screen.getByRole('button'));
+  expect(screen.getByRole<HTMLButtonElement>('button').disabled).toBe(true);
+
+  rerender(<TakeoverMask sessionId="second" channel="discord" userId={null} unavailable />);
+  expect(screen.queryByRole('button')).toBeNull();
+  rerender(<TakeoverMask sessionId="second" channel="discord" userId={null} />);
+  const secondButton = screen.getByRole<HTMLButtonElement>('button');
+  expect(secondButton.disabled).toBe(false);
+  fireEvent.click(secondButton);
+  expect(revoke.mock.calls).toEqual([['first'], ['second']]);
+
+  await act(async () => firstReply.reject(new Error('Unsupported capability')));
+  expect(secondButton.disabled).toBe(true);
+  expect(screen.getByText('newChat.takeoverMask.subtitle')).toBeTruthy();
+  await act(async () => secondReply.resolve({ ok: true }));
+  expect(secondButton.disabled).toBe(false);
+});
+
 it('refreshes after alreadyDetached when the window missed the binding event', async () => {
   const confirmed = Promise.withResolvers<{ attached: boolean }>();
   const resolveSession = vi.fn()

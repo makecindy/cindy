@@ -22,7 +22,11 @@ function maskUserId(userId: string | null, fallback: string): string {
   return `…${userId.slice(-6)}`;
 }
 
-export function TakeoverMask({ sessionId, channel, userId, displayName, unavailable, onAlreadyDetached }: TakeoverMaskProps) {
+export function TakeoverMask(props: TakeoverMaskProps) {
+  return <SessionTakeoverMask key={props.sessionId} {...props} />;
+}
+
+function SessionTakeoverMask({ sessionId, channel, userId, displayName, unavailable, onAlreadyDetached }: TakeoverMaskProps) {
   const { t } = useTranslation();
   const [revoking, setRevoking] = useState(false);
   const [revokeUnavailable, setRevokeUnavailable] = useState(false);
