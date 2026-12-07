@@ -9,9 +9,9 @@ import type { ReceivedSnapshot } from './providerShareStore';
 export interface ProviderShareSource {
   received: ReceivedSnapshot;
   command: Window['electronAPI']['providerShare']['command'];
-  /** Shows the shares only: no guest changes, nor this computer's note on them. */
+  /** Shows the shares only: no guest changes unless `allows` lists them, nor this computer's note. */
   readOnly?: boolean;
-  /** Whether the device runs leaving or trust changes; absent runs both. */
+  /** Whether the device runs leaving or trust changes; absent follows `readOnly`. */
   allows?: (action: 'leave' | 'set-credential-consent') => boolean;
 }
 

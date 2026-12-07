@@ -361,7 +361,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
                   : STATUS_LABEL_KEY[status],
               )}
             </span>
-            {source?.allows?.('leave') !== false && <Button
+            {(source?.allows?.('leave') ?? !source?.readOnly) && <Button
               variant="secondary"
               size="md"
               loading={leaving}
@@ -405,7 +405,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
         <div className="ml-auto flex shrink-0 items-center">
           <Switch
             checked={credentialConsent.skip === true}
-            disabled={source?.allows?.('set-credential-consent') === false || credentialConsent.skip === null || credentialConsent.saving}
+            disabled={!(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
             aria-label={t('providerShare.received.credentialConsent.ariaLabel', {
               name: share.owner.displayName,
               provider: share.providerLabel,

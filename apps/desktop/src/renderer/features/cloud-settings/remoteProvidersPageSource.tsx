@@ -91,7 +91,8 @@ const FEATURE_OPS: Partial<Record<ProvidersPageFeature, readonly CloudProviderSe
   accountUsage: ['account-usage'],
   shareReceived: ['share'],
   modelSettings: ['visibility-set', 'visibility-reset', 'model-disable'],
-  modelPanel: ['model-call'],
+  // The panel saves effort and protocol edits besides its own calls.
+  modelPanel: ['model-call', 'effort', 'model-edit'],
   // Read over the instance's own usage call, as the previous page did.
   deviceCredit: [],
 };
@@ -771,8 +772,8 @@ function remoteShareSource(
 ): ProviderShareSource {
   return {
     received,
-    // A device that runs no guest change gets the read-only view, as before writes were offered.
-    readOnly: !shareActions.includes('leave') && !shareActions.includes('set-credential-consent'),
+    // The note on a share is this computer's; the instance's guest changes follow `allows`.
+    readOnly: true,
     allows: (action) => shareActions.includes(action),
     command: (async (command: ShareCommand) => {
       if (command.action === 'received' || !shareActions.includes(command.action))

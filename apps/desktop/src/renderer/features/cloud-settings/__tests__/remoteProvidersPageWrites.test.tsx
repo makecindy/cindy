@@ -349,10 +349,17 @@ describe('remote providers page capabilities', () => {
     expect(['pickerHide', 'resetName', 'shareJoin', 'cindyCredit'].filter((feature) => can(feature as never))).toEqual([]);
   });
 
+  it.each(['effort', 'model-edit'])('keeps the model panel closed when the instance cannot save %s', async (missing) => {
+    mount({ supportedOps: [...CLOUD_PROVIDER_SETTINGS_OPS].filter((op) => op !== missing) });
+    await ready();
+    expect(captured.page!.can('modelPanel' as never)).toBe(false);
+  });
+
   it('leaves the share actions the instance does not list', async () => {
     mount();
     await ready();
     expect(captured.share!.allows!('leave')).toBe(true);
-    expect(captured.share!.readOnly).toBe(false);
+    // The note on a share is this computer's and stays off another device's page.
+    expect(captured.share!.readOnly).toBe(true);
   });
 });
