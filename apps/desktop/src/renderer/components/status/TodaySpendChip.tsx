@@ -795,8 +795,6 @@ function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.
       )}
     </span>
   ));
-  // 分隔线必须与后随段组成不可拆分的 flex item：展开标签容器是 flex-wrap，
-  // 分隔线若为独立 item，窄容器下会独占一行（与 PluginEngineUsageChip 同一模式）。
   return segments.map((seg, i) => (
     <span key={i} className="inline-flex min-h-5 shrink-0 items-center whitespace-nowrap">
       {i > 0 && (
@@ -1650,18 +1648,12 @@ export function TodaySpendChip({
       </span>
     );
   });
-  // 收起态摘要用哪一段额度: 有告警(crit 优先于 warn)就取告警的那一段, 没有就留
-  // 最近的一个窗口。索引与 windowSegments 一一对应(都按 chipWindows 的顺序渲染)。
   const alertingWindowIndex = (() => {
     const crit = chipWindows.findIndex((window) => !window.resetPending && window.level === 'crit');
     return crit >= 0 ? crit : chipWindows.findIndex((window) => !window.resetPending && window.level === 'warn');
   })();
 
   const chipRef = React.useRef<HTMLDivElement | null>(null);
-  // 跨窗口同步收起会直接卸载持有焦点的收起按钮，浏览器把焦点静默丢到 body——
-  // 直点路径有 handleUsageCollapse 的显式归还，同步路径绕过它。只在「真从展开
-  // 转收起」且焦点悬空在 body 时把焦点还给触发器；排除首次挂载（默认就是收起）
-  // 与直点路径（触发器已持有焦点）。
   const prevCollapsedRef = React.useRef(collapsed);
   const collapseControlOwnedFocusRef = React.useRef(false);
   React.useEffect(() => {
@@ -1671,15 +1663,10 @@ export function TodaySpendChip({
     const controlOwnedFocus = collapseControlOwnedFocusRef.current;
     collapseControlOwnedFocusRef.current = false;
     if (!controlOwnedFocus || document.activeElement !== document.body) return;
-    // 与 handleUsageCollapse 同一守卫：裸 focus() 会走触发器 onFocus，立即重开
-    // 浮层并刷新额度——同步收起后归还焦点不得顺带把详情卡片再弹出来。
     quotaPopoverRestoringFocusRef.current = true;
     quotaPopoverFocusTakenRef.current = true;
     quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
     quotaPopoverRestoringFocusRef.current = false;
-    // 同步路径没有 close 兜底去消费所有权标志（直点路径走
-    // closeQuotaPopoverImmediately → restoreQuotaPopoverFocus）；这里直接清掉，
-    // 否则之后触发器失焦到 body 时宽限定时器会把它当成「卡片仍持有焦点」抢回。
     quotaPopoverFocusTakenRef.current = false;
   }, [collapsed]);
   const celebrationProvider = JSON.stringify([
@@ -2077,8 +2064,6 @@ export function TodaySpendChip({
     labelNode = chipSegments.length
       ? renderSegmentedLabel(chipSegments)
       : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
-    // 收起态摘要：身份标签不是用量/告警段 —— 展开展示身份+用量，收起只保留第一个
-    // 用量/告警段；仅剩身份段（没有可读用量）时才回退标签本身。
     summaryNode = (apiKeyLabel && chipSegments.length > 1 ? chipSegments[1] : chipSegments[0]) ?? null;
   }
 
@@ -2152,10 +2137,6 @@ export function TodaySpendChip({
   const handleUsageCollapse = () => {
     quotaPopoverPointerInsideRef.current = false;
     quotaPopoverFocusInsideRef.current = false;
-    // 先写焦点所有权再显式交还触发器，最后才关浮层：close 内部的 restore 会把所有权
-    // 消费掉（PluginEngineUsageChip 同款顺序）。反过来先关后写会留下悬空的 true——
-    // 浮层已关、没人再清它，之后失焦到 body 时宽限定时器会误判卡片失去焦点把焦点
-    // 抢回 chip。
     quotaPopoverRestoringFocusRef.current = true;
     quotaPopoverFocusTakenRef.current = true;
     quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
@@ -2183,8 +2164,6 @@ export function TodaySpendChip({
       ref={chipRef}
       className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 min-w-0 max-w-full' : 'min-h-7 min-w-0 max-w-full')}
       onMouseEnter={(event) => {
-        // 从行外直接指到收起按钮只是要隐藏详情，不是查看额度：不开读取。
-        // 经触发器/标签进入行、以及触发器的键盘 focus 刷新路径保持不变。
         if (collapseControlRef.current?.contains(event.target as Node)) return;
         refreshCodexRateLimits();
       }}
@@ -2232,10 +2211,6 @@ export function TodaySpendChip({
             <UsageChipLabel collapsed={!expanded} label={labelNode} summary={summaryNode} />
           </button>
         </PopoverTrigger>
-        {/* 浮层挂到触发器紧跟其后的宿主：DOM 顺序 = 视觉顺序；收起按钮必须排在
-            浮层宿主之后 —— Tab 从卡片向前接力按 DOM 顺序走（focusTraversal），
-            按钮在卡前会被跳过，只能反向 Tab 或先关卡才能到（#14774 Codex
-            follow-up）。宿主 display:contents、卡片浮动，视觉顺序不变。 */}
         <div ref={setQuotaPopoverPortalHost} className="contents" />
         {!collapsed ? (
           <Tip text={t('quotaCard.collapseDetails')}>
@@ -2270,8 +2245,6 @@ export function TodaySpendChip({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (quotaPopoverOpenSourceRef.current !== 'focus') return;
-            // 收起态不把焦点搬进卡片：焦点留在触发器上，Enter/Space 才能触发 onClick
-            // 展开并记住偏好 —— 收起态的展开入口只有这一个，焦点进卡后就再也回不来。
             if (collapsed) return;
             const dashboardButton = quotaPopoverDashboardButtonRef.current;
             const focusTarget =

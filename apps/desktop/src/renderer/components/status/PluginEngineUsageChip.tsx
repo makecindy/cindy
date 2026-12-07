@@ -457,9 +457,6 @@ export function PluginEngineUsageChip({
   }, [taskSessionId, sessionUsage, sessionTokenTotal]);
 
   const chipRef = useRef<HTMLDivElement | null>(null);
-  // 跨窗口同步收起会直接卸载持有焦点的收起按钮，焦点被静默丢到 body。只在「真
-  // 从展开转收起」且焦点悬空在 body 时把焦点还给触发器；排除首次挂载与直点路径
-  // （handleUsageCollapse 已显式归还触发器）。与 TodaySpendChip 同一把尺子。
   const prevCollapsedRef = useRef(collapsed);
   const collapseControlOwnedFocusRef = useRef(false);
   useEffect(() => {
@@ -469,15 +466,10 @@ export function PluginEngineUsageChip({
     const controlOwnedFocus = collapseControlOwnedFocusRef.current;
     collapseControlOwnedFocusRef.current = false;
     if (!controlOwnedFocus || document.activeElement !== document.body) return;
-    // 与 handleUsageCollapse 同一守卫：裸 focus() 会走触发器 onFocus，立即重开
-    // 浮层——同步收起后归还焦点不得顺带把详情卡片再弹出来。
     restoringFocusRef.current = true;
     focusTakenRef.current = true;
     triggerRef.current?.focus({ preventScroll: true });
     restoringFocusRef.current = false;
-    // 同步路径没有 close 兜底去消费所有权标志（直点路径走 closeImmediately →
-    // restore）；这里直接清掉，否则之后触发器失焦到 body 时宽限定时器会把它
-    // 当成「卡片仍持有焦点」抢回。与 TodaySpendChip 同一把尺子。
     focusTakenRef.current = false;
   }, [collapsed]);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -565,14 +557,11 @@ export function PluginEngineUsageChip({
       : balanceSegments.length > 0
         ? balanceSegments
         : [t('quotaCard.resetPending')];
-  // 收起态摘要与任务额度 chip 同一把尺子：告警窗口优先(crit 优先于 warn)，没有告警
-  // 才留最近的一段。收起只压缩信息量，不把额度预警藏到悬停之后(#15000)。
   const alertingWindowIndex = (() => {
     const crit = chipWindows.findIndex((window) => !window.resetPending && window.level === 'crit');
     return crit >= 0 ? crit : chipWindows.findIndex((window) => !window.resetPending && window.level === 'warn');
   })();
   const collapsedSummary = mixed
-    // 混合余额的「快过期」提示同样要留在收起态里，不能只剩一个百分比。
     ? (chipSegments.length > 1 ? renderSegmentedLabel(chipSegments) : chipSegments[0])
     : alertingWindowIndex >= 0
       ? windowSegments[alertingWindowIndex]
@@ -693,9 +682,6 @@ export function PluginEngineUsageChip({
               summary={collapsedSummary} />
           </button>
         </PopoverTrigger>
-        {/* 收起按钮排在浮层宿主之后：Tab 从卡片向前接力按 DOM 顺序走，按钮在卡前
-            会被跳过（与 TodaySpendChip 同一修正）。宿主 display:contents、卡片浮动，
-            视觉顺序不变。 */}
         <div ref={setPopoverPortalHost} className="contents" />
         {collapseControl}
         <PopoverContent
@@ -717,7 +703,6 @@ export function PluginEngineUsageChip({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (openSourceRef.current !== 'focus') return;
-            // 收起态不搬焦点：焦点留在触发器上，Enter/Space 才能展开并记住偏好。
             if (collapsed) return;
             const focusTarget = contentRef.current?.querySelector<HTMLElement>('[role=region]');
             focusTarget?.focus({ preventScroll: true });

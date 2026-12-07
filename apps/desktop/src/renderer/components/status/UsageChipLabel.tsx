@@ -8,7 +8,6 @@ interface UsageChipLabelProps {
   summary: ReactNode;
 }
 
-/** Non-interactive label; callers own the separate details and collapse controls. */
 export function UsageChipLabel({ collapsed, label, summary }: UsageChipLabelProps) {
   const { t } = useTranslation();
   return (

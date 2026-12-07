@@ -279,7 +279,6 @@ function openCardFromHover() {
 
 beforeEach(() => {
   __resetUsageChipCollapsedForTests();
-  // Existing detail-card cases keep the expanded view; the compact default has its own case.
   localStorage.setItem('usageChip.collapsed', 'false');
   const history = new QuotaFullCelebrations();
   vi.spyOn(quotaFullCelebrations, 'observe').mockImplementation(history.observe.bind(history));
@@ -378,9 +377,6 @@ it.each([
   expect(total.textContent).toContain('$3.00');
 });
 
-// #14690 / unit: the production chip must default to a compact label, persist explicit
-// expansion, and show details on hover without changing the saved collapse preference.
-// Existing coverage asserted expanded labels only; it did not exercise collapse state.
 it('collapses usage by default and persists only an explicit display choice', () => {
   localStorage.clear();
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -418,10 +414,6 @@ it('collapses usage by default and persists only an explicit display choice', ()
   expect(localStorage.getItem('usageChip.collapsed')).toBe('true');
 });
 
-// #14774 Codex follow-up / unit: a renderer-local failed write must not mask a
-// later successful preference write from another window. The smallest failing
-// sequence is local setItem failure, external value change, then a storage event;
-// assert the production chip syncs and that the adopted value survives remount.
 it('storage event replaces a failed-write fallback with the shared preference', () => {
   localStorage.clear();
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -438,8 +430,6 @@ it('storage event replaces a failed-write fallback with the shared preference', 
 
   setItem.mockRestore();
   localStorage.setItem('usageChip.collapsed', 'false');
-  // 生产序列：另一窗口的写入伴随携带可比较 revision 的 REV 事件；值事件在
-  // 本窗口有更晚选择时不再单独生效（#14774 Codex follow-up）。
   fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
   fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 5}-cafe1-1` }));
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
@@ -449,11 +439,6 @@ it('storage event replaces a failed-write fallback with the shared preference', 
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
-// #14774 Codex follow-up / unit: the storage adoption must not depend on a mounted
-// chip. Smallest failing sequence: a renderer-local write fails, every chip unmounts
-// (session view left), another window persists a new value while no hook effect is
-// listening, then a chip remounts — the initializer must consult the shared value,
-// not the stale failed-write fallback.
 it('remounted chip adopts a preference written while unmounted', () => {
   localStorage.clear();
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -477,14 +462,6 @@ it('remounted chip adopts a preference written while unmounted', () => {
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
-// #14774 Codex follow-up / unit: a recovered write that stores the same value as the
-// persisted one fires no cross-window storage event (WebStorage skips same-value
-// writes), so the other renderer keeps its failed-write fallback forever. Smallest
-// failing sequence: persisted 'true', both renderers fall back to expanded, the
-// secondary recovers and collapses — same-value write. Observable contract: the
-// successful write must append an always-changing revision mutation (the only
-// cross-window-visible signal), and the other renderer must adopt the shared value
-// through the existing storage-event path when that revision event lands.
 it('recovered same-value write still reaches the other window', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -498,15 +475,12 @@ it('recovered same-value write still reaches the other window', () => {
   failedWrite.mockRestore();
   view.unmount();
 
-  // Remount still serves the stale fallback (expanded) while storage says 'true'.
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   const writes = vi.spyOn(Storage.prototype, 'setItem');
   act(() => fireEvent.click(screen.getByTestId('task-usage-collapse')));
   expect(writes).toHaveBeenCalledWith('usageChip.collapsed.rev', expect.any(String));
   writes.mockRestore();
 
-  // The other window receives the revision event and adopts the shared value;
-  // the event carries the revision the writer just persisted.
   fireEvent(window, new StorageEvent('storage', {
     key: 'usageChip.collapsed.rev',
     newValue: localStorage.getItem('usageChip.collapsed.rev') ?? '',
@@ -515,12 +489,6 @@ it('recovered same-value write still reaches the other window', () => {
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 });
 
-// #14774 Codex follow-up（"Reject delayed persistence signals after newer
-// choices"）/ unit：A 窗口先写入、随后才做出相反选择且 setItem 失败的 B 窗口，
-// 会先收到 A 排队的旧信号。旧值事件/旧 REV 事件都不得清掉 B 更新的失败写入
-// 回退、不得把 state 拉回旧持久化值（否则 A 已采纳 B 的 memory 广播时双窗口
-// 分叉，且 B 重挂载保留错值）；真正更新的外部写入仍照常生效。最小失败输入 =
-// 回退后先派发 t 更早的 REV 事件（旧行为立即翻回旧值转红）。
 it('ignores delayed storage revisions older than a newer failed-write choice', () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -535,26 +503,18 @@ it('ignores delayed storage revisions older than a newer failed-write choice', (
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
   setItem.mockRestore();
 
-  // A 窗口更早的 persisted 'false'：值事件 + 携带更早 revision 的 REV 事件此刻
-  // 才迟到到达。两者都必须被拒绝。
   fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: 'false' }));
   fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: '1-aaa0-1' }));
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 
-  // 重挂载仍保持本窗口的选择（失败写入回退），不是旧持久化的展开态。
   view.unmount();
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 
-  // 真正更新的外部写入（revision 更晚）照常解除回退并同步到共享值。
   fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: `${Date.now() + 10}-cafe1-9` }));
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
-// 同一竞态的 BroadcastChannel 路径（jsdom 没有 BroadcastChannel，经生产入口
-// `__receiveExternalPreferenceSignalForTests` 注入与 channel 派发等价的信号）：
-// 排队的裸 'persisted' 与旧版本 memory 信号被拒，更新的 memory 信号被采纳且
-// 作为失败写入回退跨重挂载保留。
 it('rejects delayed channel signals and adopts newer memory signals by revision', () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -568,14 +528,11 @@ it('rejects delayed channel signals and adopts newer memory signals by revision'
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
   setItem.mockRestore();
 
-  // A 窗口排队的旧信号此刻才到：裸 'persisted'（旧窗口无版本）与旧版本
-  // memory（展开）都不得覆盖本窗口更新的收起选择。
   act(() => __receiveExternalPreferenceSignalForTests('persisted'));
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
   act(() => __receiveExternalPreferenceSignalForTests({ type: 'memory', value: false, revision: { t: 1, w: 'aaa0', c: 1 } }));
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
 
-  // 更新的 memory 广播被采纳：展开，且 canPersist=false 的回退链路保持到重挂载。
   act(() => __receiveExternalPreferenceSignalForTests({ type: 'memory', value: false, revision: { t: Date.now() + 10, w: 'cafe1', c: 2 } }));
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
   view.unmount();
@@ -583,12 +540,6 @@ it('rejects delayed channel signals and adopts newer memory signals by revision'
   expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
 });
 
-// #14774 Codex follow-up / unit: a synchronized collapse from another window unmounts
-// the focused collapse button — focus silently drops to body. The direct-click path
-// restores focus in handleUsageCollapse, but the storage-driven path bypasses it.
-// Smallest failing sequence: expanded chip with the collapse control focused, an
-// external write + storage event flips collapsed; the keyboard user must find focus
-// on the surviving trigger, not on body.
 it('同步收起后焦点落在触发器而不是 body', () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -603,11 +554,7 @@ it('同步收起后焦点落在触发器而不是 body', () => {
   });
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
   expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
-  // The synchronized transfer must reuse the restoring-focus guard: focusing the
-  // trigger back must not reopen the details card (handleUsageCollapse semantics).
   expect(screen.queryByTestId('quota-hover-card')).toBeNull();
-  // A later expansion creates a new button; the removed button's ownership must
-  // not survive and steal focus on a second synchronized collapse.
   act(() => {
     localStorage.setItem('usageChip.collapsed', 'false');
     fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
@@ -621,8 +568,6 @@ it('同步收起后焦点落在触发器而不是 body', () => {
   expect(document.activeElement).toBe(document.body);
 });
 
-// A synchronized collapse must not steal focus if the user had already moved away
-// from the collapse control to non-focusable composer space in this renderer.
 it('同步收起不抢回已离开收起按钮的焦点', () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -640,7 +585,6 @@ it('同步收起不抢回已离开收起按钮的焦点', () => {
   expect(document.activeElement).toBe(document.body);
 });
 
-// Unit regression #14774: keyboard collapse must leave focus on the surviving trigger.
 it('restores keyboard focus to the trigger when collapsing', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
@@ -650,30 +594,17 @@ it('restores keyboard focus to the trigger when collapsing', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
-// #14774 Codex 12:48Z finding / unit: the restoration focus (direct click and the
-// cross-window synchronized collapse alike) dispatches focus through the row's
-// onFocusCapture with target === trigger. Capture runs BEFORE the trigger's bubble
-// guard, so an unguarded capture refresh starts a native quota read for a collapse
-// the user made to see LESS. Smallest failing input: focus on the collapse control
-// (so the restore actually moves focus onto the trigger), collapse — directly and
-// via a storage event — and count the refreshes.
 it('收起归还焦点（直点与同步）不触发额度刷新，真实聚焦仍刷新', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   const trigger = screen.getByTestId('task-usage-trigger');
-  // Direct path: focus sits on the collapse control, clicking collapses and
-  // programmatically hands focus to the trigger.
   const collapseButton = screen.getByTestId('task-usage-collapse');
   collapseButton.focus();
   await act(async () => { fireEvent.click(collapseButton); });
   expect(document.activeElement).toBe(trigger);
   expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
 
-  // Synchronized path: a peer window re-expands, this window focuses the fresh
-  // collapse control, then the peer collapses again. Peer writes carry both the
-  // value and a newer revision (bare value events are rejected by the gate), so
-  // replay the same storage-event pair the production flow delivers.
   const expandRev = `${Date.now() + 10}-peer0001-1`;
   await act(async () => {
     localStorage.setItem('usageChip.collapsed', 'false');
@@ -691,16 +622,11 @@ it('收起归还焦点（直点与同步）不触发额度刷新，真实聚焦�
   expect(document.activeElement).toBe(trigger);
   expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
 
-  // Contrast: a genuine keyboard focus on the trigger still starts the read —
-  // the guard must not mute the real focus path.
   act(() => { trigger.blur(); });
   trigger.focus();
   expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
 });
 
-// Same finding, unsupported quota source: the Claude subscription chip has no Codex
-// quota to refresh (the hook is disabled), so the restoration must not issue the
-// shared read call at all — not even the no-op it would collapse into.
 it('不读 Codex 额度的形态在收起归还焦点时不发起全局额度读取', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   renderClaudeSubscriptionChip();
@@ -711,12 +637,6 @@ it('不读 Codex 额度的形态在收起归还焦点时不发起全局额度读
   expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
 });
 
-// #14774 Codex follow-up / unit: the synchronized focus transfer has no popover close
-// to consume the focus-ownership flag the way the direct path does (close →
-// restoreQuotaPopoverFocus). Smallest failing sequence: synchronized collapse restores
-// the trigger, the user blurs it to body (non-focusable composer space), the blur
-// grace timer fires — a stale flag would treat body as popover-owned focus and steal
-// focus back into the chip. It must stay on body, same contract as the direct path.
 it('同步收起归还焦点后失焦到 body 不再把焦点抢回 chip', () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -734,10 +654,6 @@ it('同步收起归还焦点后失焦到 body 不再把焦点抢回 chip', () =>
   expect(document.activeElement).not.toBe(trigger);
 });
 
-// #14774 复审 / unit：收起按钮把焦点显式交还触发器后不得留下悬空的 focus 所有权
-// 标志——浮层已关，没有内容卸载路径再去清它；用户随后点进非可聚焦的空白处（焦点
-// 掉到 body），失焦宽限定时器会误判「卡片失去已接管焦点」并把焦点抢回 chip。
-// 最小失败输入：展开态 → 焦点在触发器 → 点收起 → 触发器失焦掉到 body → 推进宽限时间。
 it('收起后失焦到 body 不再把焦点抢回 chip', async () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
@@ -750,9 +666,6 @@ it('收起后失焦到 body 不再把焦点抢回 chip', async () => {
   expect(document.activeElement).not.toBe(trigger);
 });
 
-// Unit regression #15000: the compact summary must keep the quota warning visible.
-// Collapsing compresses the label, it must not hide the total-week alarm behind a
-// healthy short-window number that only the hover card reveals.
 it('收起时优先显示额度告警窗口，而不是健康的短周期数字', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = {
@@ -774,8 +687,6 @@ it('收起时优先显示额度告警窗口，而不是健康的短周期数字'
   expect(trigger.textContent).not.toContain('75%');
 });
 
-// Unit regression #15000: a rejected request keeps its own status in the compact
-// summary, next to the quota window that still needs attention.
 it('收起时请求被拒仍显示暂时受限与告警窗口', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = {
@@ -792,8 +703,6 @@ it('收起时请求被拒仍显示暂时受限与告警窗口', () => {
   expect(trigger.querySelector('[class*="error-fg"]')?.textContent).toBe('暂时受限');
 });
 
-// Unit regression #15000: without an alarm the compact summary stays the short
-// nearest window, so the normal state does not crowd the composer.
 it('收起且没有告警时只留最近的一段短摘要', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = {
@@ -807,10 +716,6 @@ it('收起且没有告警时只留最近的一段短摘要', () => {
   expect(trigger.textContent).not.toContain('周限');
 });
 
-// #14774 Codex follow-up / unit: a just-expired short window may retain a stale
-// crit/warn level during reset-pending, but its percentage is hidden as “resetting”.
-// The collapsed summary must rank only live windows so it cannot hide the longer alarm.
-// Smallest failing input: 5h at 0% reset 30s ago + weekly at 15% remaining.
 it('收起态告警排序忽略重置中的旧短周期水位', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   vi.useFakeTimers();
@@ -827,10 +732,6 @@ it('收起态告警排序忽略重置中的旧短周期水位', () => {
   expect(trigger.textContent).not.toContain('重置中');
 });
 
-// Codex review follow-up / unit: a Copilot org snapshot with the shared pool
-// exhausted carries no percentage window, so its status text only reaches the
-// expanded label while the compact summary fell through to the task-cost segment —
-// hiding 「组织共享配额不可用」. The exhausted status must rank as a collapsed alert.
 it('收起时 Copilot 组织共享配额不可用不被任务金额遮蔽', async () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = null;
@@ -861,11 +762,6 @@ it('收起时 Copilot 组织共享配额不可用不被任务金额遮蔽', asyn
   expect(trigger.textContent).not.toContain('本任务');
 });
 
-// Codex review follow-up / unit: the codex-api branch prepends the provider
-// identity label (「OpenAI API」/「API Key」) before the usage segments, and the
-// compact summary selected index 0 — showing only the identity. The collapsed
-// summary must skip the identity prefix and select the first usage/alert segment;
-// the expanded label keeps the identity segment.
 it('收起时 Codex API 形态优先显示用量段而不是身份标签', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = null;
@@ -885,11 +781,6 @@ it('收起时 Codex API 形态优先显示用量段而不是身份标签', () =>
   expect(trigger.textContent).not.toContain('OpenAI API');
 });
 
-// Codex review follow-up / unit: an API-key provider that also carries a provider
-// account-usage form (DeepSeek official route) ranks the identity label before the
-// task spend in the collapsed fallback: while the balance read is loading or
-// unavailable, a session with recorded spend showed only 「API Key」. Usage must win;
-// the identity segment is the last-resort fallback only.
 it('收起时账户形态加载中的 API-key 供应商优先显示任务金额而不是身份标签', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = null;
@@ -901,7 +792,6 @@ it('收起时账户形态加载中的 API-key 供应商优先显示任务金额�
     },
     models: { codex: [{ id: 'deepseek-model', name: 'model', contextWindow: 128_000, efforts: [], defaultEffort: null }] },
   } as unknown as ProviderView];
-  // 余额读取悬而不决（加载中）→ 没有余额段可显示。
   mocks.fetchProviderAccountUsage.mockReturnValue(new Promise(() => {}));
   mocks.sessionUsage = {
     actualMoney: null,
@@ -914,10 +804,6 @@ it('收起时账户形态加载中的 API-key 供应商优先显示任务金额�
   expect(trigger.textContent).not.toContain('API Key');
 });
 
-// Codex review follow-up / unit: the chip row refreshes Codex quota on mouse enter,
-// but entering the row straight onto the collapse button only ever means "hide the
-// details" — that hover must not start a read. Hovering via the trigger keeps its
-// existing refresh.
 it('悬停收起按钮不开额度读取，经触发器悬停仍刷新', () => {
   localStorage.setItem('usageChip.collapsed', 'false');
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
@@ -929,11 +815,6 @@ it('悬停收起按钮不开额度读取，经触发器悬停仍刷新', () => {
   expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
 });
 
-// #14774 Codex follow-up / unit: the expanded label is a flex-wrap container; a
-// divider left as its own flex item can occupy a line alone when the status bar is
-// narrow. The divider must live inside the same atomic span as its following
-// segment (the pattern PluginEngineUsageChip already uses). Smallest failing
-// input = expanded non-Claude chip with a window segment plus the task segment.
 it('展开标签的分隔线与后随段同属一个不可拆分项', () => {
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
   mocks.sessionUsage = {
@@ -945,11 +826,9 @@ it('展开标签的分隔线与后随段同属一个不可拆分项', () => {
   const trigger = screen.getByTestId('task-usage-trigger');
   expect(trigger.textContent).toContain('5h 剩余 84%');
   expect(trigger.textContent).toContain('本任务');
-  // 展开态 UsageChipLabel：[Gauge 图标, flex-wrap 标签 span]；先守住选择器假设。
   const label = screen.getByTestId('task-usage-label');
   const wrap = label.children[1] as HTMLElement;
   expect(wrap.className).toContain('flex-wrap');
-  // 分隔线若是容器的直接子元素，就是独立 flex item，窄容器下会独占一行。
   const loose = Array.from(wrap.children).filter((el) => el.getAttribute('aria-hidden') === 'true');
   expect(loose).toHaveLength(0);
   const dividers = wrap.querySelectorAll('span[aria-hidden="true"]');
@@ -960,24 +839,15 @@ it('展开标签的分隔线与后随段同属一个不可拆分项', () => {
   });
 });
 
-// #14774 Codex follow-up（"Keep the collapse button in forward tab order"）
-// / unit：展开态收起按钮必须排在浮层宿主之后——Tab 从卡片向前接力按 DOM 顺序
-// 走（focusTraversal），按钮在卡前会被跳过，只能反向 Tab 或先关卡才能到。
-// 最小失败输入 = 展开芯片打开卡片后比较文档序（jsdom 不算布局，但 Tab 接力
-// 用的就是文档序）。
 it('展开态收起按钮排在浮层之后，Tab 从卡片前进可达', () => {
   mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
   render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
   const { trigger, card } = openCardFromHover();
   const collapse = screen.getByTestId('task-usage-collapse');
-  // PRECEDING：卡片在收起按钮之前 ⇒ 前进 Tab 从卡片先到收起按钮。
   expect(Boolean(collapse.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING)).toBe(true);
-  // 守住 chip 行内序：触发器仍在收起按钮之前。
   expect(Boolean(trigger.compareDocumentPosition(collapse) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 });
 
-// #14774 Codex follow-up / unit: collapsed Claude status must retain the compact
-// 20px row contract; only the expanded wrapping label is allowed to grow to 28px.
 it('Claude 收起态保持紧凑行高', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = {
@@ -992,11 +862,6 @@ it('Claude 收起态保持紧凑行高', () => {
   expect(rowClasses).not.toContain('min-h-7');
 });
 
-// #14774 Codex follow-up / unit: in the real session footer the collapsed chip
-// shares one shrinkable flex row with the context ring; a shrink-0 row keeps its
-// content width and pushes the sibling control out of the viewport instead of
-// ellipsizing its own summary. jsdom computes no flex layout, so the observable
-// contract is the row's class set: it must yield width (min-w-0), never lock it.
 it('收起态额度行让出宽度给同行控件', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = {
@@ -1011,9 +876,6 @@ it('收起态额度行让出宽度给同行控件', () => {
   expect(rowClasses).not.toContain('shrink-0');
 });
 
-// Unit regression #15000: a collapsed chip must stay keyboard-reachable. Moving
-// focus into the card on focus leaves Enter/Space with no way to persist the
-// expansion, because the collapsed trigger is the only control that expands it.
 it('收起态键盘聚焦时焦点留在触发器上，点击可展开并记住偏好', () => {
   localStorage.setItem('usageChip.collapsed', 'true');
   mocks.claudeSnapshot = {
@@ -1031,8 +893,6 @@ it('收起态键盘聚焦时焦点留在触发器上，点击可展开并记住�
   expect(trigger.textContent).toContain('周限');
 });
 
-// Unit regression #14774: the collapsed summary keeps the quota/balance-first choice
-// even when the same provider also shows an API Key segment.
 it('summarizes the account balance instead of the API Key segment when collapsed', async () => {
   localStorage.clear();
   mocks.providers = [{
@@ -1062,8 +922,6 @@ it('summarizes the account balance instead of the API Key segment when collapsed
   expect(trigger.textContent).toContain('API Key');
 });
 
-// Unit regression for #14774: storage failure must not discard the in-memory
-// choice and remount a stale reader; both chips share the custom event.
 function UnavailableStorageChip() {
   const [retry, setRetry] = useState(0);
   return <>
@@ -1082,7 +940,6 @@ it('keeps a storage-unavailable expansion across chip remounts', async () => {
     fireEvent.click(trigger());
     expect(trigger().textContent).not.toContain('展开用量明细');
     fireEvent.click(screen.getByRole('button', { name: '切换账号' }));
-    // 重挂载后仍读得到本会话的选择：写不进 localStorage 时不能退回默认收起。
     expect(trigger().textContent).not.toContain('展开用量明细');
   } finally {
     setItem.mockRestore();
@@ -1090,8 +947,6 @@ it('keeps a storage-unavailable expansion across chip remounts', async () => {
   }
 });
 
-// PR #7031: replace the brittle three-route source regex with actual navigation.
-// Unit/jsdom: each selected provider has its own observable URL; gateway stays local.
 it.each<{
   vendorKey: 'cc' | 'codex' | 'pi';
   providerId: string;
@@ -2701,7 +2556,6 @@ describe('TodaySpendChip mixed balance', () => {
     expect(members.textContent).toContain('4%');
   });
 
-  // #15000 同类：收起态也要保留路由级「快过期」提示，不能只剩一个百分比。
   it('收起态保留路由的快过期提示', () => {
     localStorage.setItem('usageChip.collapsed', 'true');
     mocks.claudeSnapshot = exhausted;

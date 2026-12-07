@@ -29,7 +29,6 @@ export default {
   },
   async ready(page) {
     await page.getByTestId('task-usage-trigger').waitFor();
-    // 收起态摘要按告警优先, 首屏可能只显示总周限(24%), 不一定有 75%。
     await page.waitForFunction(() => /%/.test(
       document.querySelector('[data-testid="task-usage-trigger"]')?.textContent ?? '',
     ));
@@ -43,11 +42,9 @@ export default {
       const compact = (await trigger.textContent()) ?? '';
       const taskPrefix = (await ui.t('todaySpend.codex.sessionValueLabel', { cost: '' })).trim();
       if (ui.case === 'collapsed-normal') {
-        // 正常态: 只留一段短摘要(最近的窗口), 不挤占输入区。
         assert.ok(compact.includes('75%'), `compact label keeps the nearest quota: ${compact}`);
         assert.equal(compact.includes(totalWeekly), false);
       } else {
-        // 告警态: 未悬停的底栏就要能认出总周额度预警(24%)。
         assert.ok(compact.includes(totalWeekly), `compact label keeps the total-week alarm: ${compact}`);
         assert.ok(compact.includes('24%'), `compact label keeps the remaining percent: ${compact}`);
       }

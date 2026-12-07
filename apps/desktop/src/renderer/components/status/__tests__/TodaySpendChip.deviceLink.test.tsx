@@ -229,7 +229,6 @@ function renderRemoteChip(providerId: string | null) {
 }
 
 beforeEach(() => {
-  // Existing remote-label cases assert the expanded view.
   localStorage.setItem('usageChip.collapsed', 'false');
   vi.useFakeTimers();
   mocks.codexAuthInjection = null;
@@ -1078,8 +1077,6 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
     expect(mocks.localCodexReadKinds.every((kind) => kind !== 'codex')).toBe(true);
   });
 
-  // Unit regression for #14774: default collapse must not hide the only usage
-  // fallback after labelNode gains token/empty-state content.
   it.each([500, null])('收起时保留最终回退内容（sessionTokens=%s）', (tokens) => {
     mocks.sessionTokens = tokens;
     localStorage.setItem('usageChip.collapsed', 'true');

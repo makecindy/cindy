@@ -22,7 +22,6 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-  // Existing label-parity cases assert the expanded view.
   localStorage.setItem('usageChip.collapsed', 'false');
 });
 
@@ -105,7 +104,7 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.queryByRole('button')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS + 1); });
-    expect(screen.getByRole('button').textContent).toContain('73%');
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('73%');
     await act(async () => { await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS * 2); });
     expect(invoke.mock.calls).toEqual(Array(2).fill(['computer-a', 'maker:get-plugin-engine-usage', ['agy:agy', { sessionId: 'project-task' }]]));
   });
@@ -462,9 +461,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('0%');
   });
 
-  // #14690 / unit: the real plugin chip must honor the same compact preference and
-  // expose every window on hover without persisting an expansion. Existing parity
-  // cases covered expanded labels only, so they could not catch a collapsed popover.
   it('shows all quota windows on hover while the shared chip preference stays collapsed', async () => {
     localStorage.clear();
     vi.useFakeTimers();
@@ -505,8 +501,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(localStorage.getItem('usageChip.collapsed')).toBeNull();
   });
 
-  // #15000 / unit: the compact plugin chip summary follows the same rule as the task
-  // chip — an alarming window must be readable before hover, not only inside the card.
   it('收起时优先显示告警窗口而不是最近的一段', async () => {
     localStorage.setItem('usageChip.collapsed', 'true');
     vi.useFakeTimers();
@@ -540,9 +534,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).not.toContain('剩余 80%');
   });
 
-  // #14774 Codex follow-up / unit: reset-pending suppresses a stale exhausted
-  // percentage, so that old level must also be excluded from collapsed alert ranking.
-  // Smallest failing input: pending 5h window at 0% + active weekly window at 20%.
   it('收起态告警排序忽略重置中的旧短周期水位', async () => {
     localStorage.setItem('usageChip.collapsed', 'true');
     vi.useFakeTimers();
@@ -570,10 +561,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).not.toContain('重置中');
   });
 
-  // #14774 Codex follow-up / unit: the plugin chip shares the footer flex row with
-  // the context ring; a collapsed shrink-0 row keeps its content width and pushes
-  // the sibling out of the viewport instead of ellipsizing its own summary. jsdom
-  // computes no flex layout, so the observable contract is the row's class set.
   it('收起态额度行让出宽度给同行控件', async () => {
     localStorage.setItem('usageChip.collapsed', 'true');
     vi.useFakeTimers();
@@ -601,10 +588,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(rowClasses).not.toContain('shrink-0');
   });
 
-  // #14774 Codex follow-up / unit: same contract as the task chip — a synchronized
-  // collapse from another window unmounts the focused collapse control and focus
-  // silently drops to body; the keyboard user must find focus on the surviving
-  // trigger, not on body.
   it('同步收起后焦点落在触发器而不是 body', async () => {
     localStorage.setItem('usageChip.collapsed', 'false');
     vi.useFakeTimers();
@@ -636,10 +619,7 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     });
     expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
     expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
-    // The synchronized transfer must reuse the restoring-focus guard: focusing the
-    // trigger back must not reopen the details card (handleUsageCollapse semantics).
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
-    // The removed button must not retain focus ownership across re-expansion.
     act(() => {
       localStorage.setItem('usageChip.collapsed', 'false');
       fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed' }));
@@ -653,9 +633,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  // Same stale-flag contract as the task chip: the synchronized transfer has no
-  // close path to consume the focus-ownership flag, so a later blur to body plus
-  // the grace timer must not steal focus back into the chip.
   it('同步收起归还焦点后失焦到 body 不再把焦点抢回 chip', async () => {
     localStorage.setItem('usageChip.collapsed', 'false');
     vi.useFakeTimers();
@@ -690,8 +667,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(document.activeElement).not.toBe(trigger);
   });
 
-  // A synchronized collapse must not steal focus if the user had already moved away
-  // from the collapse control to non-focusable composer space in this renderer.
   it('同步收起不抢回已离开收起按钮的焦点', async () => {
     localStorage.setItem('usageChip.collapsed', 'false');
     vi.useFakeTimers();
@@ -726,11 +701,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  // #14774 复审 / unit: 展开态 trigger 必须接受同一 flex 行的剩余宽度并让额度分段换行，
-  // 否则多窗口 + 窄输入框（或长语言）时行溢出到上下文指示器或视口外。
-  // 最小失败输入：展开偏好 + 两个额度窗口 + 同行带折叠按钮的窄容器。
-  // jsdom 不计算 flex 布局，宽度约束以类名为可观察契约（与 TodaySpendChip 的 Claude
-  // 展开分支同一套 min-w-0 / max-w-full / flex-wrap 约定）。
   it('展开态 trigger 接受剩余宽度并允许额度分段换行', async () => {
     localStorage.setItem('usageChip.collapsed', 'false');
     vi.useFakeTimers();
@@ -765,7 +735,6 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(classes).toContain('max-w-full');
     expect(classes).toContain('flex-wrap');
     expect(classes).not.toContain('shrink-0');
-    // 外层行同样不能是固定高度，换行后的第二段要可见。
     const row = trigger.closest('div');
     const rowClasses = row?.className.split(/\s+/) ?? [];
     expect(rowClasses).toContain('min-w-0');
