@@ -596,6 +596,25 @@ describe('durable chat history', () => {
     });
   });
 
+  // Unit, PR #15099 Codex P2: a root and its reply are in the snapshot without reply-count aggregates.
+  // Editing the root must invalidate retained thread pages even if its latest reply is unchanged.
+  it('invalidates retained thread pages after editing a root with a live reply in the snapshot', async () => {
+    const f = fixture();
+    const cache = f.open();
+    const root = f.message('8');
+    const reply = { ...f.message('9'), threadRootId: root.id };
+    f.api.mockResolvedValueOnce({ room: { id: 'room', kind: 'group' }, messages: [reply, root], cursor: '10' });
+    await cache.snapshot('room');
+
+    await cache.receive('room', {
+      cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message(root.id, 2) } }],
+    }, '10');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '11',
+      historicalTailCursor: '11',
+    });
+  });
+
   it('bounds /changes catch-up to maxCatchUpPages before falling back to a fresh snapshot bootstrap', async () => {
     const f = fixture();
     let gen = 0;

@@ -11,7 +11,7 @@ export interface ChatHistorySnapshot {
   members?: Array<{ id: string; state: string }>;
   /** Cursor of the latest thread-relevant mutation that may not survive in the 100-message snapshot window. */
   historicalMutationCursor?: string;
-  /** Cursor of the latest reply edit/deletion or out-of-window edit (revalidates retained older pages). */
+  /** Cursor of the latest thread edit, reply deletion or out-of-window edit (revalidates retained older pages). */
   historicalTailCursor?: string;
   /** Recently deleted top-level message IDs (bounded) so paginated server thread lists immediately evict deleted roots. */
   deletedRootIds?: string[];
@@ -32,7 +32,7 @@ export interface ChatHistoryState {
   staleLookups?: string[];
   /** Cursor of the latest thread-relevant mutation that may not survive in the 100-message snapshot window. */
   historicalMutationCursor?: string;
-  /** Cursor of the latest reply edit/deletion or out-of-window edit (revalidates retained older pages). */
+  /** Cursor of the latest thread edit, reply deletion or out-of-window edit (revalidates retained older pages). */
   historicalTailCursor?: string;
   /** Recently deleted top-level message IDs (bounded). */
   deletedRootIds?: string[];
@@ -239,8 +239,12 @@ export function createChatHistory(input: {
             } else {
               state.deletedRootIds = [...(state.deletedRootIds ?? []).filter(id => id !== message.id), message.id].slice(-100);
             }
-          } else if (change.type === 'message.updated' && (!inSnapshotWindow || message.threadRootId)) {
-            // A live reply can belong to a retained server thread page whose aggregate needs re-reading.
+          } else if (change.type === 'message.updated' && (
+            !inSnapshotWindow || message.threadRootId
+            // A root in the recent window also has its newer visible replies there.
+            || state.snapshot.messages.some(reply =>
+              reply.threadRootId === message.id && !(state.messages[reply.id] ?? reply).deleted)
+          )) {
             state.historicalMutationCursor = batch.cursor;
             state.historicalTailCursor = batch.cursor;
           } else if (change.type === 'message.created' && message.threadRootId) {
