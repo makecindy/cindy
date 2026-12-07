@@ -10,9 +10,11 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { TFunction } from 'i18next';
 import { Monitor, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
+import { earliestExpiringPerAccount, windowsRemainingPercent } from '@cindy/maker-shared/mixed-balance';
 import {
   computeWeightedQuotaPool,
+  memberRecoveryTargetPercent,
+  poolRecoveryTargetPercent,
   type QuotaPoolMemberInput,
   type QuotaPoolWindow,
   type WeightedQuotaPoolResult,
@@ -764,7 +766,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
         const member = poolMemberForShare(shareMemberId, candidate.providerId, label, account, scopedModel ? [scopedModel] : []);
-        const shareLeft = tightestRemainingPercent(member.windows.map((window) => window.remainingPercent));
+        const shareLeft = windowsRemainingPercent(member.windows);
         const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
@@ -896,7 +898,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         references.set(key, {
           id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
           name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
-          detail: [t('modelGroups.kinds.byProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
+          detail: [t('modelGroups.settings.routeTypeProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
           ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
         });
         referenceTargets.set(id, { owner, ...(child ? { child } : {}) });
@@ -1271,7 +1273,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
                 id: `#${index}`,
                 name: t('providerShare.insights.account', { number: index + 1 }),
                 windows,
-                left: tightestRemainingPercent(windows.map((window) => window.remainingPercent)),
+                left: windowsRemainingPercent(windows),
               };
             })
             .filter((row) => row.left != null);
@@ -1388,12 +1390,15 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         windows: rows.map((row) => {
           const memberId = nodeId('account', `${candidate.providerId}\u0000${row.account.id}`);
           const poolMember = scopedMemberById.get(memberId);
+          const memberRecovery = row.left === 0 && poolMember && poolMember.lockedByShortPercent > 0
+            ? memberRecoveryTargetPercent(poolMember, now)
+            : null;
           return {
             key: row.account.id,
             title: row.name,
             showRemaining: true,
             window: { utilization: 100 - row.left! },
-            ...(poolMember?.cycleRemainingPercent != null ? { cycleRemainingPercent: poolMember.cycleRemainingPercent } : {}),
+            ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
             ...(scopedLocalPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
               ? { sharePercent: poolMember.sharePercent }
               : {}),
@@ -1528,9 +1533,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         return sum > 0 ? Math.min(100, Math.round(sum)) : null;
       };
       const childCycleRemaining = (childId: string, childLeft: number): number | null => {
+        if (childLeft > 0) return null;
         const childPool = all.get(childId)?.poolSummary ?? settledPool.get(childId) ?? null;
-        if (!childPool?.shortThrottled || childPool.cycleRemainingPercent == null) return null;
-        return childPool.cycleRemainingPercent > childLeft + 1 ? childPool.cycleRemainingPercent : null;
+        const target = poolRecoveryTargetPercent(childPool, now);
+        return target !== null && target > childLeft + 1 ? target : null;
       };
       node.usageCard = {
         title,

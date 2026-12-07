@@ -16,7 +16,7 @@
  * only be stripped, because adding one the client cannot decode would break it.
  */
 import { parseTransportPayload, type Envelope } from '@cindy/device-link';
-import type { ControllerProfile } from './profiles';
+import { resolveNetworkProfile, type ControllerProfile, type NetworkProfileId } from './profiles';
 
 export interface CapabilitySwitches {
   extraCaps: string[];
@@ -99,6 +99,11 @@ export function stripTransferFields(text: string, fields: readonly string[]): st
  *   TRANSFER_BASELINE_PMD_CONTROLLER=0     the controllers' ws clients do not offer it (e.g. an iPhone socket)
  *   TRANSFER_BASELINE_REALISTIC_ROWS=1     task-list rows fill every sessions column with per-row values
  *                                          and carry tags (fixture.ts), instead of the sparse default rows
+ *   TRANSFER_BASELINE_NETWORK=inflight-weak  shape v1–v4 stages with the named network profile (default: loopback;
+ *                                            v5 weak-net stages always shape with inflight-weak)
+ *   TRANSFER_BASELINE_NETWORK_TIME_SCALE=0.02  override LinkShaper wall-clock compression in (0, 1]
+ *   TRANSFER_BASELINE_RICH_FIXTURES=1      enable rich non-empty channel fixtures on v1–v4 hosts as well
+ *                                          (v5 weak-net stages always enable them)
  *
  * Unset PMD variables pass no option, so the ws default applies exactly as in production.
  */
@@ -107,6 +112,18 @@ export interface HarnessSwitches {
   pmdHost: 'default' | 'off';
   pmdController: 'default' | 'off';
   realisticRows: boolean;
+  network: NetworkProfileId;
+  networkTimeScale: number | null;
+  richFixtures: boolean;
+}
+
+function readOptionalTimeScale(raw: string | undefined): number | null {
+  if (!raw || !raw.trim()) return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1) {
+    throw new Error(`TRANSFER_BASELINE_NETWORK_TIME_SCALE must be in (0, 1], got "${raw}"`);
+  }
+  return parsed;
 }
 
 export function readHarnessSwitches(env: NodeJS.ProcessEnv = process.env): HarnessSwitches {
@@ -115,6 +132,9 @@ export function readHarnessSwitches(env: NodeJS.ProcessEnv = process.env): Harne
     pmdHost: env.TRANSFER_BASELINE_PMD_HOST === '0' ? 'off' : 'default',
     pmdController: env.TRANSFER_BASELINE_PMD_CONTROLLER === '0' ? 'off' : 'default',
     realisticRows: env.TRANSFER_BASELINE_REALISTIC_ROWS === '1',
+    network: resolveNetworkProfile(env.TRANSFER_BASELINE_NETWORK?.trim() || undefined).id,
+    networkTimeScale: readOptionalTimeScale(env.TRANSFER_BASELINE_NETWORK_TIME_SCALE),
+    richFixtures: env.TRANSFER_BASELINE_RICH_FIXTURES === '1',
   };
 }
 

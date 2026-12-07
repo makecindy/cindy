@@ -5,6 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getUserDataDir } from '../../userDataPath';
+import { atomicWriteFileSync } from '../../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowSync } from '../../utils/readBoundedFile.js';
 import { RegistryError, type StoredInstall, type StoredManifest } from './types.js';
 import * as manifestIO from './manifestIO.js';
 import { sanitizeSkillName } from './derivations.js';
@@ -23,10 +25,10 @@ function backupPath(skillName: string): string {
   return path.join(backupRoot(), `${sanitizeSkillName(skillName)}.json`);
 }
 
-async function writeManifestWithBackup(skillName: string, manifest: StoredManifest, check?: () => void): Promise<void> {
+async function writeManifestWithBackup(skillName: string, manifest: StoredManifest, check?: () => void, checkBackup = check): Promise<void> {
   if (check) {
     manifestIO.writeGuardedManifest(manifestIO.manifestPath(skillName), manifest, check);
-    try { manifestIO.writeGuardedManifest(backupPath(skillName), manifest, check); }
+    try { manifestIO.writeGuardedManifest(backupPath(skillName), manifest, checkBackup ?? check); }
     catch (err) { log.warn('Could not update compatibility registry backup:', err); }
     return;
   }
@@ -142,7 +144,7 @@ async function listBackupSkillNames(): Promise<string[]> {
   return names;
 }
 
-type RegistryReadOptions = { strict?: boolean; check?: () => void };
+type RegistryReadOptions = { strict?: boolean; check?: () => void; expected?: unknown };
 
 async function readManifestWithBackup(skillName: string, readOnly = false, { strict = false, check }: RegistryReadOptions = {}): Promise<StoredManifest | null> {
   check?.();
@@ -177,12 +179,13 @@ export async function addInstall(
   entry: StoredInstall,
   options: RegistryReadOptions = {},
 ): Promise<void> {
-  const { check, strict } = options;
+  const { check, strict, expected } = options;
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
     const existing = await readManifestWithBackup(skillName, !!strict, options);
     if (strict && existing?.installs[normalizedPath]) {
+      if (expected === null) return;
       throw new RegistryError('REGISTRY_IO_FAILED', 'Install changed while preparing the registry update');
     }
     let manifest: StoredManifest;
@@ -202,6 +205,7 @@ export async function addInstall(
       };
     }
     await writeManifestWithBackup(skillName, manifest, check);
+    return true;
   });
 }
 
@@ -214,11 +218,11 @@ export async function updateInstall(
   installPath: string,
   partial: Partial<Pick<StoredInstall, 'version' | 'folderHash' | 'updatedAt' | 'authorId' | 'origin' | 'autoSynced' | 'catalogScope'>>,
   options: RegistryReadOptions = {},
-): Promise<void> {
-  const { check, strict } = options;
+): Promise<boolean> {
+  const { check, strict, expected } = options;
   const normalizedPath = path.normalize(installPath);
 
-  await withLock(skillName, async () => {
+  return withLock(skillName, async () => {
     const existing = await readManifestWithBackup(skillName, !!strict, options);
     if (!existing || !existing.installs[normalizedPath]) {
       throw new RegistryError(
@@ -227,6 +231,7 @@ export async function updateInstall(
       );
     }
     const previous = existing.installs[normalizedPath];
+    if (expected !== undefined && JSON.stringify(previous) !== JSON.stringify(expected)) return false;
     const updated: StoredManifest = {
       ...existing,
       installs: {
@@ -235,6 +240,40 @@ export async function updateInstall(
       },
     };
     await writeManifestWithBackup(skillName, updated, check);
+    return true;
+  });
+}
+
+export async function commitPublishedInstall(
+  skillName: string,
+  installPath: string,
+  entry: StoredInstall & { origin: 'published' },
+  expected: unknown,
+  options: { checkScope: () => void; checkSource: () => void; repairOnly: boolean; receiptAuthorId: string },
+  prepareLocal: () => Promise<() => void>,
+): Promise<void> {
+  const { checkScope, checkSource, repairOnly, receiptAuthorId } = options;
+  const normalizedPath = path.normalize(installPath);
+  await withLock(skillName, async () => {
+    const existing = await readManifestWithBackup(skillName, true, { strict: true, check: checkScope });
+    const previous = existing?.installs[normalizedPath];
+    const alreadyPublished = previous?.origin === entry.origin && previous.version === entry.version
+      && (previous.authorId === entry.authorId || previous.authorId === receiptAuthorId) && previous.folderHash === entry.folderHash
+      && (!Object.hasOwn(entry, 'catalogScope') || previous.catalogScope === entry.catalogScope);
+    if (!alreadyPublished && (repairOnly || JSON.stringify(previous ?? null) !== JSON.stringify(expected ?? null))) return;
+    if (!alreadyPublished) checkSource();
+    const applyLocal = await prepareLocal();
+    if (!alreadyPublished) {
+      await writeManifestWithBackup(skillName, {
+        schemaVersion: 1, skillName,
+        installs: {
+          ...existing?.installs,
+          [normalizedPath]: { ...previous, ...entry, installedAt: previous?.installedAt ?? entry.installedAt, catalogScopeMigrated: true },
+        },
+      }, checkSource, checkScope);
+    }
+    checkScope();
+    applyLocal();
   });
 }
 
@@ -246,12 +285,12 @@ export async function updateInstall(
 export async function removeInstall(
   skillName: string,
   installPath: string,
-  condition?: { expected: StoredInstall; canMutate: () => boolean; shouldRemove: () => boolean },
+  condition?: { expected: StoredInstall; canMutate: () => boolean; shouldRemove: () => boolean; guarded?: boolean },
 ): Promise<void> {
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName);
+    const existing = await readManifestWithBackup(skillName, condition?.guarded);
     if (condition) {
       if (!condition.canMutate()) throw new Error('Skill mutation context changed');
       if (JSON.stringify(existing?.installs[normalizedPath]) !== JSON.stringify(condition.expected) || !condition.shouldRemove()) return;
@@ -263,7 +302,26 @@ export async function removeInstall(
     const installs = { ...existing.installs };
     delete installs[normalizedPath];
 
-    if (Object.keys(installs).length === 0) {
+    if (condition?.guarded) {
+      const files = [backupPath(skillName), manifestIO.manifestPath(skillName)];
+      for (const file of files) {
+        for (const target of [path.dirname(path.dirname(file)), path.dirname(file), file, file + '.bak']) {
+          if (fs.lstatSync(target, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink()) {
+            throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry path');
+          }
+        }
+      }
+      for (const file of files) {
+        if (!condition.canMutate() || !condition.shouldRemove()) throw new Error('Skill mutation context changed');
+        if (Object.keys(installs).length) atomicWriteFileSync(file, JSON.stringify({ ...existing, installs }, null, 2));
+        else {
+          for (const target of [file + '.bak', file]) {
+            try { fs.unlinkSync(target); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+          }
+        }
+      }
+    } else if (Object.keys(installs).length === 0) {
       // 最后一条 → 删整个文件
       await unlinkManifestWithBackup(skillName);
     } else {
@@ -347,17 +405,75 @@ export async function updateCatalogScopeForSkill(
   skillName: string,
   catalogScope: StoredInstall['catalogScope'],
   previousCatalogScope: StoredInstall['catalogScope'],
+  options: RegistryReadOptions & { authorIds?: readonly string[] } = {},
 ): Promise<void> {
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName);
+    const existing = await readManifestWithBackup(skillName, !!options.strict, options);
     if (!existing) return;
     const updatedAt = Math.floor(Date.now() / 1000);
     let changed = false;
     const installs = Object.fromEntries(Object.entries(existing.installs).map(([installPath, entry]) => {
-      if (entry.catalogScope !== previousCatalogScope) return [installPath, entry];
+      if (entry.catalogScope !== previousCatalogScope || (options.authorIds && !options.authorIds.includes(entry.authorId))) return [installPath, entry];
       changed = true;
       return [installPath, { ...entry, catalogScope, updatedAt }];
     }));
-    if (changed) await writeManifestWithBackup(skillName, { ...existing, installs });
+    if (changed) await writeManifestWithBackup(skillName, { ...existing, installs }, options.check);
+  });
+}
+
+/** Guarded transaction writes must preserve all existing installs, even when
+ * the main manifest is missing and the previous writer left a backup. */
+export async function commitGuardedInstall(
+  skillName: string,
+  installPath: string,
+  check: () => void,
+  prepare: (previous: StoredInstall | undefined, registryPath: string) => StoredInstall,
+  alternates: readonly string[] = [],
+): Promise<void> {
+  await withLock(skillName, async () => {
+    check();
+    const main = manifestIO.manifestPath(skillName);
+    const backup = backupPath(skillName);
+    for (const file of [main, backup]) {
+      for (const dir of [path.dirname(path.dirname(file)), path.dirname(file)]) {
+        const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+        if (stat && !stat.isDirectory()) throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry directory');
+      }
+      for (const entry of [file, file + '.bak']) {
+        const stat = fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false });
+        if (stat && !stat.isFile()) throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry file');
+      }
+    }
+    let raw: string | undefined;
+    for (const file of [main, main + '.bak', backup, backup + '.bak']) {
+      try {
+        const bytes = readBoundedFileNoFollowSync(file, 8 * 1024 * 1024);
+        if (!bytes) throw new RegistryError('REGISTRY_CORRUPTED', 'Unverified Skill registry');
+        raw = bytes.toString('utf8');
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    const previous = raw ? JSON.parse(raw) as StoredManifest : undefined;
+    if (raw !== undefined && (previous?.schemaVersion !== 1 || previous.skillName !== skillName
+      || !previous.installs || typeof previous.installs !== 'object' || Array.isArray(previous.installs))) {
+      throw new RegistryError('REGISTRY_CORRUPTED', 'Invalid Skill install registry');
+    }
+    const matches = [...new Set([installPath, ...alternates])]
+      .filter(key => previous && Object.hasOwn(previous.installs, key));
+    if (matches.length > 1) throw new RegistryError('REGISTRY_IO_FAILED', 'Ambiguous Skill install registry keys');
+    const registryPath = matches[0] ?? installPath;
+    const entry = previous?.installs[registryPath];
+    const migrated = entry && migrateStoredManifest({
+      schemaVersion: 1, skillName, installs: { [registryPath]: entry },
+    }).manifest.installs[registryPath];
+    const next = prepare(migrated, registryPath);
+    const installs = { ...previous?.installs, [registryPath]: { ...next, catalogScopeMigrated: true } };
+    const json = JSON.stringify({ schemaVersion: 1, skillName, installs });
+    for (const file of [main, backup]) {
+      check();
+      atomicWriteFileSync(file, json, { durable: true });
+    }
   });
 }

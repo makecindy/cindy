@@ -127,6 +127,7 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
   const push = useGuardedPush();
   const { user } = useAuth();
   const { status, getPresenceAvailability } = useDeviceLink();
+  const online = status === 'online' && getPresenceAvailability(deviceId) !== false;
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const userId = user?.id ?? '';
@@ -155,7 +156,7 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
         {({ pressed }) => (
           <View style={[styles.traceAction, pressed && mobileInteractionStyles.pressed]}>
             {peer ? <RemoteCompanionAvatar avatar={peer.display.avatar} deviceId={deviceId} name={peerName}
-              online={status === 'online' && getPresenceAvailability(deviceId) !== false} size={TRACE_AVATAR_SIZE} framed /> : null}
+              online={online} size={TRACE_AVATAR_SIZE} framed /> : null}
             <Text numberOfLines={1} style={[styles.note, styles.traceLabel]}>
               {t(meta.direction === 'sent' ? 'devices.companions.sentTo' : 'devices.companions.receivedFrom', { name: peerName })}
             </Text>
@@ -187,7 +188,7 @@ export function CompanionTaskCard({
   const push = useGuardedPush();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const { value, online, error, refresh } = useRemoteCompanionQuery<BotDelegationListResult>(
+  const { value, online, hostOffline, error, refresh } = useRemoteCompanionQuery<BotDelegationListResult>(
     deviceId,
     'maker:bot-delegations:list',
     [parentSessionId],
@@ -327,7 +328,7 @@ export function CompanionTaskCard({
           <TriangleAlert size={iconSize.xs} color={colors.textTertiary} style={styles.traceIcon} />
           <Text style={[styles.note, styles.tertiary, styles.traceLabel]}>{t('devices.companions.stale')}</Text>
         </View>
-      ) : !online ? (
+      ) : hostOffline ? (
         <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text>
       ) : null}
       {row?.lastError && (row.status === 'failed' || row.status === 'timed-out') ? (

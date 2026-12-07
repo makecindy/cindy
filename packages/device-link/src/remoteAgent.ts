@@ -187,6 +187,7 @@ export type RemoteAgentRequest =
   | { op: 'company-reporting-challenge'; runId: string }
   | { op: 'company-reporting-grant'; runId: string; grant: string }
   /** Same-account native history transfer. The host validates commands before accessing storage. */
+  | { op: 'worker-archive'; sessionId: string; runId?: string }
   | { op: 'native-history'; sessionId: string; command: unknown }
   /** G→O: durable task location only; every use still needs a fresh allocation. */
   | { op: 'direct-locate'; sessionId: string }
@@ -582,6 +583,10 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
   switch (v.op) {
     case 'caps':
       return { op: 'caps' };
+    case 'worker-archive':
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
+      if (v.runId === undefined) return { op: 'worker-archive', sessionId: v.sessionId };
+      return { op: 'worker-archive', sessionId: v.sessionId, runId: id(v.runId) };
     case 'native-history': {
       if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
       return { op: 'native-history', sessionId: v.sessionId as string, command: record(v.command) };

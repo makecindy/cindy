@@ -76,6 +76,10 @@ import {
   isolatedBotProfile,
 } from '../base-agent.js';
 import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
+import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
 import { snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import type { AgentCredentialMode } from '../../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
@@ -149,6 +153,7 @@ import {
   type AutoReviewDecision,
 } from '../shared/auto-review-decision.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
+import { CONTEXT_OVERFLOW_REASON, llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { UsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
@@ -651,6 +656,13 @@ function localReviewHostKey(sessionId: string): string {
 
 function isLocalReviewHostKey(key: string): boolean {
   return key.startsWith(LOCAL_REVIEW_HOST_PREFIX);
+}
+
+function isLocalMemorySessionHostKey(key: string): boolean {
+  return !key.startsWith('remote:') &&
+    !isLocalControlPlaneHostKey(key) &&
+    !isLocalForkHostKey(key) &&
+    !isLocalReviewHostKey(key);
 }
 
 /** Explicit custom windows need a static catalog, so each such session gets its own app-server. */
@@ -2170,7 +2182,8 @@ export class CodexAgent extends BaseAgent {
    *  - host 重建/dispose: server 重启会丢内存 enablement, 清掉对应 key 让下次 ensure 再 push
    *  - setMemory 后立即 RPC 同步所有 live host; 无 live host 时在下一次 startSession ensure 时补齐
    */
-  private memoryOverridePushedByHost = new Map<string, boolean | undefined>();
+  private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
+  private guardedMemoryDispatches = new WeakMap<AppServerHost, object>();
   constructor(deps: AgentDeps) {
     super(deps);
     this.capabilities = this.buildCapabilities(CAPABILITIES);
@@ -4213,6 +4226,13 @@ assertRouteCurrent();
     }
     const usageTracker = new UsageTracker();
     const translatorRt: CodexRuntimeState = newCodexRuntimeState();
+    const recordRejectedContext = (reason: unknown, message: unknown): boolean => {
+      if (reason !== CONTEXT_OVERFLOW_REASON || typeof message !== 'string') return false;
+      const measured = llamaContextSizeRejection(message);
+      if (!measured) return false;
+      usageTracker.markContextOverflow(measured);
+      return true;
+    };
     const liveUsageSnapshot = () => {
       const speed = codexSpeedSnapshot(translatorRt);
       return attachLiveGeneration({ ...usageTracker.snapshot(), requestUsage: usageTracker.getRequestMetering() }, {
@@ -6283,7 +6303,10 @@ assertRouteCurrent();
         [`mcp_servers.${client.mcpName ?? 'client'}.default_tools_approval_mode`]: 'approve',
       };
       if (hosted) return readHostedMcpConfig();
-      const config = host.getSessionMcpConfig(opts.sessionInstanceId, { vendorOptions: vo });
+      const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
+        vendorOptions: vo,
+        workingDir: opts.workingDir,
+      });
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
         && typeof config['mcp_servers.cindy_helper.url'] !== 'string') {
         throw new Error('Remote Codex Bot tools are not ready. Retry after the active remote task finishes.');
@@ -7938,7 +7961,7 @@ assertRouteCurrent();
         throw error;
       }
     }
-    const developerInstructions = buildCodexDeveloperInstructions({
+    const developerInstructionParts = {
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
       ghostRosterPrompt,
@@ -7956,7 +7979,38 @@ assertRouteCurrent();
       botProfileContextPrompt: reviewMode ? undefined : opts.botProfileContextPrompt,
       botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
       userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
-    });
+    };
+    const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
+    const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
+      const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
+        const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
+        if (!match || config?.[`mcp_servers.${match[1]}.enabled`] === false) return [];
+        return [match[1]];
+      });
+      log.info('session startup context footprint', {
+        ...buildStartupContextFootprint({
+          engine: 'codex',
+          sessionMode: deriveContextSessionMode({
+            reviewMode,
+            remoteHostId: opts.remoteHostId,
+            isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+            hostedGuest,
+          }),
+          mcpServerNames,
+          systemBlocks: {
+            answerDelivery: developerInstructionParts.answerDeliveryPrompt,
+            botProfile: developerInstructionParts.botProfilePrompt,
+            botProfileContext: developerInstructionParts.botProfileContextPrompt,
+            botUserProfile: developerInstructionParts.botUserProfilePrompt,
+            ghostRoster: developerInstructionParts.ghostRosterPrompt,
+            hostSystem: developerInstructionParts.runtimeSystemPrompt,
+            makerMemoryIndex: developerInstructionParts.makerMemoryIndex,
+            makerMemoryRules: developerInstructionParts.makerMemoryRules,
+            userPrompt: developerInstructionParts.userPrompt,
+          },
+        }),
+        });
+    };
     const useProxyChannel = isCodexProxyChannelReady();
     let threadId!: string;
     let sessionRolloutPath: string | undefined;
@@ -8157,6 +8211,7 @@ assertRouteCurrent();
         mutableCatalogModel = resp.model;
       }
       hostedThreadModelCatalog = params.config?.model_catalog_json;
+      logStartupContextFootprint(params.config);
       await captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
@@ -8425,6 +8480,7 @@ assertRouteCurrent();
         }
         threadId = resp.thread.id;
         hostedThreadModelCatalog = params.config?.model_catalog_json;
+        logStartupContextFootprint(params.config);
         await captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
@@ -12909,6 +12965,9 @@ assertRouteCurrent();
             },
             source: 'codex',
           });
+          if (turn.status === 'failed' && recordRejectedContext(classified.reason, classified.message)) {
+            eventQueue.push({ type: 'status', data: { status: 'Done', ...liveUsageSnapshot(), isRunning: false }, source: 'codex' });
+          }
         } else if (turn.status === 'failed') {
           // failed turn 缺 error detail 时也必须推 terminal error —— 否则 renderer
           // 的 state.error 不置位, running→stopped 的通知链路把这次失败当正常完成
@@ -14175,6 +14234,8 @@ assertRouteCurrent();
           // the true latest request context size while turn totals match `delta`.
           // Root foreground segments settle at turn boundary (`done`, terminal `error`,
           // or non-done flush) rather than emitting an extra event per intermediate frame.
+          const hadRequestThisTurn = usageTracker.getCacheStats().turn.apiCalls > 0;
+          const previousContextTokens = usageTracker.snapshot().contextTokens;
           for (const seg of acceptedSegments) {
             usageTracker.ingestApiCallUsage(seg);
           }
@@ -14188,7 +14249,11 @@ assertRouteCurrent();
           }
           // The tool can run for minutes with no further delta to flush this settlement, and a
           // request's own reading must not wait for the next request's events (at most one a request).
-          if (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading)) pushStatus(lastStatusText);
+          // A new request can consume a large tool result without producing a speed sample.
+          // Publish its context once while this turn is active, even if no text delta follows.
+          const contextChanged = isTurnInFlight && currentTurnId === params.turnId
+            && hadRequestThisTurn && totalInput > 0 && totalInput !== previousContextTokens;
+          if (contextChanged || (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading))) pushStatus(lastStatusText);
           else maybePushUsageRefresh();
           // Maker Memory flush 观察 (A 轻版: 只打日志). makerMemoryEnabled 关时 controller 为 null。
           if (memoryFlushController) {
@@ -14965,6 +15030,8 @@ assertRouteCurrent();
           ...eventQueue,
           push(ev: AgentEvent): boolean {
             if (ev.type === 'error' && isTerminalAgentErrorEvent(ev)) {
+              const data = ev.data as { reason?: unknown; message?: unknown };
+              recordRejectedContext(data?.reason, data?.message);
               const unsettledUsage = takeUnsettledTurnUsage(effectiveParams.turnId || currentTurnId || undefined);
               if (unsettledUsage && ev.data && typeof ev.data === 'object') {
                 return eventQueue.push({
@@ -17799,6 +17866,20 @@ assertRouteCurrent();
   // 控制走 experimentalFeature/enablement/set (in-memory 进程级 + 自动热重载所有 live thread),
   // 不写 config.toml 文件; 数据落 <CODEX_HOME>/memories/ + state_*.sqlite。
 
+  /** Read acknowledged local session state without starting or contacting an app-server. */
+  readAppliedMemoryStatus(): MemoryStatus | null {
+    let enabled: boolean | undefined;
+    for (const [key, host] of this.hosts) {
+      if (!host.activeSubscriptions || !isLocalMemorySessionHostKey(key)) continue;
+      const applied = this.memoryOverridePushedByHost.get(key);
+      if (!applied || applied.process !== host.writerCandidate || (enabled !== undefined && enabled !== applied.enabled)) {
+        return null;
+      }
+      enabled = applied.enabled;
+    }
+    return enabled === undefined ? null : { enabled, source: 'host-runtime' };
+  }
+
   async getMemoryStatus(): Promise<MemoryStatus> {
     // config/read 返回的 effective config 已经把 in-memory enablement 合并进去了
     // (config_processor.rs:99-110), 所以 setMemory 后立刻 read 也能看到新值
@@ -17835,7 +17916,10 @@ assertRouteCurrent();
     }
   }
 
-  async setMemory(enabled: boolean): Promise<MemorySetResult> {
+  async setMemory(enabled: boolean, options?: {
+    changedHostsOnly?: boolean;
+    beforeDispatch?: () => void;
+  }): Promise<MemorySetResult> {
     const log = this.deps.logger.child('codex/setMemory');
     log.info('setMemory ▶', { from: this.memoryOverride, to: enabled });
     this.memoryOverride = enabled;
@@ -17843,13 +17927,12 @@ assertRouteCurrent();
     if (this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return { effective: 'next-session' };
     // 立即 push, 让所有 live thread 通过 server 端 reload_user_config 拿到新值
     try {
-      const localSessionHosts = Array.from(this.hosts.entries()).filter(
-        ([key]) =>
-          !key.startsWith('remote:') &&
-          !isLocalControlPlaneHostKey(key) &&
-          !isLocalForkHostKey(key) &&
-          !isLocalReviewHostKey(key),
-      );
+      const localSessionHosts = Array.from(this.hosts.entries()).filter(([key, host]) => {
+        if (!isLocalMemorySessionHostKey(key)) return false;
+        if (!options?.changedHostsOnly) return true;
+        const applied = this.memoryOverridePushedByHost.get(key);
+        return applied?.enabled !== enabled || applied.process !== host.writerCandidate;
+      });
       if (localSessionHosts.length === 0) {
         log.info('setMemory ◀ no live app-server, will apply on next session');
         return { effective: 'next-session' };
@@ -17859,11 +17942,30 @@ assertRouteCurrent();
         // their native setting; model-list control-plane hosts have no live threads.
         const generation = this.hostGenerations.get(key);
         const release = this.acquireHostSessionBindingLease(key);
+        const ticket = {};
         try {
+          let dispatchedProcess: object | undefined;
+          const assertDispatch = options?.beforeDispatch;
           await host.request(Method.ExperimentalFeatureEnablementSet, {
             enablement: { memories: enabled },
-          });
-          this.memoryOverridePushedByHost.set(key, enabled);
+          }, { beforeDispatch: process => {
+            if (assertDispatch) {
+              assertDispatch();
+              if (this.hosts.get(key) !== host || this.hostGenerations.get(key) !== generation) {
+                throw new Error('Codex memory target changed before dispatch');
+              }
+              this.guardedMemoryDispatches.set(host, ticket);
+              this.memoryOverridePushedByHost.delete(key);
+            }
+            dispatchedProcess = process;
+          } });
+          const process = host.writerCandidate;
+          // Every acknowledgement belongs to the client that received the RPC.
+          if (process && process === dispatchedProcess && (!assertDispatch || (
+              this.guardedMemoryDispatches.get(host) === ticket
+              && this.hosts.get(key) === host && this.hostGenerations.get(key) === generation))) {
+            this.memoryOverridePushedByHost.set(key, { enabled, process });
+          }
           return key;
         } finally {
           if (this.hostGenerations.get(key) === generation) release();
@@ -17875,11 +17977,11 @@ assertRouteCurrent();
       if (err instanceof AgentNotAuthenticatedError) {
         // 未授权 → host 起不来, 但 memoryOverride 已记下, 等下次 ensure (startSession 触发) 再 push
         log.warn('setMemory: not authenticated, deferring push to next session');
-        this.memoryOverridePushedByHost.clear();
+        if (!options?.beforeDispatch) this.memoryOverridePushedByHost.clear();
         return { effective: 'next-session' };
       }
       // server 端 RPC 失败 → 把 push flag 重置, 下次 ensure 再试
-      this.memoryOverridePushedByHost.clear();
+      if (!options?.beforeDispatch) this.memoryOverridePushedByHost.clear();
       throw err;
     }
   }
@@ -17914,11 +18016,16 @@ assertRouteCurrent();
   ): Promise<void> {
     const targetValue = forcedValue ?? this.memoryOverride;
     if (targetValue === undefined) return; // 没设 override 不动 server, 让 server 走自带配置
-    if (this.memoryOverridePushedByHost.get(key) === targetValue) return; // 已 push 同值, no-op
+    const applied = this.memoryOverridePushedByHost.get(key);
+    if (applied?.enabled === targetValue && applied.process === host.writerCandidate) return;
+    let dispatchedProcess: object | undefined;
     await host.request(Method.ExperimentalFeatureEnablementSet, {
       enablement: { memories: targetValue },
-    });
-    this.memoryOverridePushedByHost.set(key, targetValue);
+    }, { beforeDispatch: process => { dispatchedProcess = process; } });
+    const process = host.writerCandidate;
+    if (process && process === dispatchedProcess) {
+      this.memoryOverridePushedByHost.set(key, { enabled: targetValue, process });
+    }
     this.deps.logger.info('codex: memoryOverride pushed to app-server', {
       memories: targetValue,
     });

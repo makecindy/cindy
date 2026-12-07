@@ -16,21 +16,17 @@
 import { EventEmitter } from 'node:events';
 
 import { RemoteHost, type ConnectOpts, type RemoteHostDeps, type StatusListener } from './RemoteHost.js';
-import { FileHostKeyStore, type HostKeyStore } from './hostKeys.js';
+import type { HostKeyStore } from './hostKeys.js';
 import { effectiveAuthenticationFingerprint } from './sshAuthentication.js';
 import type { HostConfig, HostSnapshot } from './types.js';
 
 export interface ConnectionPoolDeps {
   logger: RemoteHostDeps['logger'];
-  /**
-   * Path to the maker-owned known-hosts store (JSON) used for host key TOFU.
-   * A FileHostKeyStore is built from it and shared across all hosts. When
-   * neither this nor `hostKeys` is provided, connects fail closed — no host
-   * key verification means we refuse rather than trust any presented key.
-   */
-  knownHostsPath?: string;
-  /** Pre-built store; overrides `knownHostsPath` (mainly for tests). */
+  /** Shared trust store with the caller's file lock. Connects fail closed when absent. */
   hostKeys?: HostKeyStore;
+  captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
+  requestPassphrase?: RemoteHostDeps['requestPassphrase'];
+  captureReconnectTarget?: RemoteHostDeps['captureReconnectTarget'];
   formatHostKeyError?: RemoteHostDeps['formatHostKeyError'];
   formatAgentUnavailableError?: RemoteHostDeps['formatAgentUnavailableError'];
 }
@@ -39,12 +35,9 @@ export class ConnectionPool {
   private hosts = new Map<string, RemoteHost>();
   private events = new EventEmitter();
   private readonly deps: ConnectionPoolDeps;
-  private readonly hostKeys?: HostKeyStore;
 
   constructor(deps: ConnectionPoolDeps) {
     this.deps = deps;
-    this.hostKeys =
-      deps.hostKeys ?? (deps.knownHostsPath ? new FileHostKeyStore(deps.knownHostsPath) : undefined);
   }
 
   /**
@@ -148,7 +141,10 @@ export class ConnectionPool {
   private register(cfg: HostConfig): RemoteHost {
     const host = new RemoteHost(cfg, {
       logger: this.deps.logger,
-      hostKeys: this.hostKeys,
+      hostKeys: this.deps.hostKeys,
+      captureDialAdmission: this.deps.captureDialAdmission,
+      requestPassphrase: this.deps.requestPassphrase,
+      captureReconnectTarget: this.deps.captureReconnectTarget,
       formatHostKeyError: this.deps.formatHostKeyError,
       formatAgentUnavailableError: this.deps.formatAgentUnavailableError,
     });
@@ -164,7 +160,7 @@ export class ConnectionPool {
   }
 }
 
-function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
+export function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
   return left.hostname !== right.hostname
     || left.port !== right.port
     || left.user !== right.user

@@ -16,6 +16,7 @@ import {
 } from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
+import { hasRecordedRecovery } from './recycleRecordCore';
 import { sameWorktreeFiles } from './recoveryArchiveIO';
 import { restoreRecoveryPorts } from './restoreRecoveryPorts';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
@@ -65,12 +66,9 @@ async function indexIsRestorable(
   } catch { return false; }
 }
 
-type RecycleRecord = NonNullable<Awaited<ReturnType<typeof readRecycleRecord>>>;
+export { hasRecordedRecovery } from './recycleRecordCore';
 
-/** Recovery evidence is complete: older snapshots without untracked files also need their archive. */
-export function hasRecordedRecovery(record: RecycleRecord | null | undefined): record is RecycleRecord {
-  return Boolean(record?.snapshot && (record.archive || record.snapshot.untracked));
-}
+type RecycleRecord = NonNullable<Awaited<ReturnType<typeof readRecycleRecord>>>;
 
 /** The worktree holds the snapshot's content again; nothing can restore from it a second time. */
 async function releaseRestoredSnapshot(record: RecycleRecord): Promise<void> {

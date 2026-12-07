@@ -7269,6 +7269,416 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  // Unit, 12-06 incident: continuous valid relay traffic masked the missing
+  // pong. Use the real client with a fake socket and a fixed heartbeat clock.
+  it.each([30_000, undefined])('checks overdue pongs independently of other traffic (timeout=%s)', async pongTimeoutMs => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    const h = makeHarness({
+      timing: { pingIntervalMs: 15_000, pongTimeoutMs },
+      logger: { debug() {}, info() {}, warn, error() {} },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const first = h.current();
+      first.ack();
+      const activity = setInterval(() => {
+        first.push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+          payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' } });
+      }, 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(44_999);
+        expect(first.terminated).toBe(false);
+        expect(first.sent.filter(frame => frame.kind === 'ping')).toHaveLength(2);
+        const pending = pongTimeoutMs === undefined ? null
+          : expect(h.client.invoke('dev-b', { channel: 'maker:send', args: ['fixture'] }))
+            .rejects.toMatchObject({ code: 'NOT_CONNECTED', inFlight: true });
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        if (pongTimeoutMs === undefined) {
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(first.terminated).toBe(false);
+          expect(h.sockets).toHaveLength(1);
+        } else {
+          expect(first.terminated).toBe(true);
+          expect(h.sockets).toHaveLength(1);
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('heartbeat slow'));
+          await vi.advanceTimersByTimeAsync(5);
+          expect(h.sockets).toHaveLength(2);
+          h.current().ack();
+          expect(h.current().sent.filter(frame => frame.kind === 'invoke')).toHaveLength(0);
+          first.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+          first.emit('close', 1006);
+          expect(h.client.getStatus()).toBe('online');
+          expect(h.client.getRelayRttMs()).toBeNull();
+        }
+      } finally { clearInterval(activity); }
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: two pings can overlap on a healthy weak link. In-order replies
+  // just under the deadline must advance it to the next ping.
+  it('keeps the socket when each overlapping pong arrives within its deadline', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(44_999);
+      for (let i = 0; i < 4; i++) {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+        expect(h.client.getRelayRttMs()).toBe(29_999);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(ws.terminated).toBe(false);
+      }
+      expect(h.sockets).toHaveLength(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: prolonged loss on replacement sockets must not produce a reconnect
+  // storm. Drive the online-time floor, cap, and subsequent healthy reset.
+  it('lengthens the slow-pong online floor and resets after ten healthy minutes', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    const expectSlowReconnect = async (onlineMs: number) => {
+      const ws = h.current();
+      ws.ack();
+      const activity = setInterval(() => ws.push({
+        v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' },
+      }), 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(onlineMs - 1);
+        expect(ws.terminated).toBe(false);
+        expect(h.client.getStatus()).toBe('online');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ws.terminated).toBe(true);
+        await vi.advanceTimersByTimeAsync(5);
+        expect(h.current()).not.toBe(ws);
+      } finally { clearInterval(activity); }
+    };
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      for (const onlineMs of [45_000, 45_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]) {
+        await expectSlowReconnect(onlineMs);
+      }
+      const healthy = h.current();
+      const write = healthy.send.bind(healthy);
+      healthy.send = data => {
+        write(data);
+        if (healthy.sent.at(-1)?.kind === 'ping') healthy.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      };
+      healthy.ack();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(healthy.terminated).toBe(false);
+      healthy.send = write;
+      const activity = setInterval(() => healthy.push({
+        v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' },
+      }), 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(healthy.terminated).toBe(true);
+        await vi.advanceTimersByTimeAsync(5);
+      } finally { clearInterval(activity); }
+      await expectSlowReconnect(45_000);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: sleep interrupts an unanswered ping. Neither its deadline nor an
+  // old socket callback may age or acknowledge the resumed socket's ping.
+  it('starts fresh pong deadlines after system sleep', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const asleep = h.current();
+      asleep.ack();
+      await vi.advanceTimersByTimeAsync(40_000);
+      h.client.suspendConnectionsForSystemSleep();
+      expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
+      vi.setSystemTime(Date.now() + 3600_000);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(h.sockets).toHaveLength(1);
+
+      h.client.restartConnections('system-resume');
+      await vi.advanceTimersByTimeAsync(0);
+      const awake = h.current();
+      awake.ack();
+      await vi.advanceTimersByTimeAsync(15_000);
+      asleep.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(h.client.getRelayRttMs()).toBeNull();
+      expect(awake.terminated).toBe(false);
+      awake.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(29_999);
+      // Fast-network / weak-network adaptive heartbeat and request timeout coverage.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(awake.terminated).toBe(false);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient 心跳循环（startHeartbeat）、入站分片接收（ingestTransportEnvelope）
+  //   与默认请求超时（invoke / effectiveRequestTimeoutMs）。模拟移动端配置（10s ping / 1 miss base / 4 weakNet /
+  //   15s→30s weakNet timeout）：
+  //   1) 正常低 RTT（30ms）保持 20s 快速断链检出与 15s 默认超时；
+  //   2) 观测到高 RTT（>1000ms）或大包多片持续入站时，自适应放宽至 50s 心跳容错与 30s 默认超时，
+  //      大包持续分片续命不断链，但彻底黑洞仍在有界 50s 内可靠重连，RTT 回落 30ms 后自动收紧回 20s/15s。
+  // - Bug／规则依据：航班弱网（RTT 929–1174ms）移动端固定 10s/1-miss/15s 导致 91 次误断连风暴（中位间隔 29s）。
+  // - 现有覆盖缺口：此前仅测试固定 pongMissLimit 与固定 requestTimeoutMs，无高 RTT / 分片流式自适应与黑洞有界回归。
+  // - 最小失败输入：1,100ms pong RTT + 30s 延迟 pong（此前 20s 即误断）、22s 慢 invoke（此前 15s 超时）与 50s 真黑洞。
+  // - tier：unit（假时钟，<30ms）。
+  it('widens mobile heartbeat and default request timeout under high RTT or active multi-segment streaming, keeps blackholes bounded, and tightens on fast links', async () => {
+    vi.useFakeTimers();
+    const mobileTiming = {
+      pingIntervalMs: 10_000,
+      pongMissLimit: 1,
+      weakNetPongMissLimit: 4,
+      requestTimeoutMs: 15_000,
+      weakNetRequestTimeoutMs: 30_000,
+      transportRetryIntervalMs: 60_000,
+    };
+    const fast = makeHarness({ timing: mobileTiming });
+    const weak = makeHarness({ timing: mobileTiming });
+    try {
+      // 1) Fast link (30ms RTT): retains 15s request timeout and 20s half-open detection.
+      fast.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const fastWs = fast.current();
+      fastWs.ack();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30);
+      fastWs.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(fast.client.getRelayRttMs()).toBe(30);
+      const fastReq = fast.client.invoke('dev-b', { channel: 'maker:fast-check', args: [] });
+      const fastReqRejected = expect(fastReq).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await fastReqRejected;
+      // Total silence from last pong (30ms): 20s idle budget terminates on next tick past 20s.
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fastWs.terminated).toBe(true);
+
+      // 2) Flight weak link (1,100ms RTT): widens heartbeat to 4 misses (50s) and default invoke to 30s.
+      weak.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const weakWs = weak.current();
+      weakWs.ack();
+      const linked = establishInboundReliableLink(weak, 'flight-stream', 1, 'dev-b');
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(1_100);
+      weakWs.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(weak.client.getRelayRttMs()).toBe(1_100);
+
+      // Default invoke survives 28s (would time out at 15s on fast link) while a multi-segment
+      // reply streams across heartbeat intervals: each segment refreshes lastInboundAt.
+      const slowInvoke = weak.client.invoke('dev-b', { channel: 'maker:flight-read', args: [] });
+      const slowFrame = weakWs.sent.filter((e) => e.kind === 'invoke' && e.dst === 'dev-b').at(-1)!;
+      const slowMeta = parseTransportPayload(slowFrame.payload)!.meta;
+      // Acknowledge the outbound invoke frame from dev-b (as a real host does upon ingest).
+      weakWs.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'dev-b',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: slowMeta.streamId, ackSeq: slowMeta.seq },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(weakWs.terminated).toBe(false);
+      const bigReply = encodeReliableFrames({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: slowFrame.id,
+        src: 'dev-b',
+        dst: 'dev-self',
+        payload: { ok: true, result: 'x'.repeat(200 * 1024) },
+      }, 'flight-stream', 1);
+      expect(bigReply.length).toBeGreaterThan(1);
+      weakWs.push(bigReply[0]!);
+      // 12s later (28s since pong, >20s old kill limit; 28s total invoke elapsed <30s weak-net limit):
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(weakWs.terminated).toBe(false);
+      for (const part of bigReply.slice(1)) weakWs.push(part);
+      await expect(slowInvoke).resolves.toMatchObject({ ok: true });
+
+      // Multi-segment streaming push keeps the connection alive past 50s without a single pong.
+      const streamingPush = encodeReliableFrames({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'dev-b',
+        dst: 'dev-self',
+        payload: { channel: 'maker:event', payload: { body: 'y'.repeat(400 * 1024) } },
+      }, 'flight-stream', 2);
+      expect(streamingPush.length).toBeGreaterThanOrEqual(3);
+      for (const part of streamingPush) {
+        weakWs.push(part);
+        await vi.advanceTimersByTimeAsync(18_000);
+        expect(weakWs.terminated).toBe(false);
+      }
+
+      // 3) True blackhole after high RTT: still terminates deterministically at the bounded 50s cap
+      // (already 18s silent after the last segment above -> stays alive through 49.999s total idle,
+      // then closes on the first tick past 50s).
+      await vi.advanceTimersByTimeAsync(31_999);
+      expect(weakWs.terminated).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(weakWs.terminated).toBe(true);
+      expect(weak.client.getStatus()).toBe('connecting');
+
+      // 4) Once RTT recovers back to 30ms on the reconnected link, timeout tightens back to 15s / 20s.
+      await vi.advanceTimersByTimeAsync(100);
+      const recoveredWs = weak.current();
+      expect(recoveredWs).not.toBe(weakWs);
+      recoveredWs.ack();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30);
+      recoveredWs.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(weak.client.getRelayRttMs()).toBe(30);
+      const tightenedReq = weak.client.invoke('dev-c', { channel: 'maker:fast-again', args: [] });
+      const tightenedRejected = expect(tightenedReq).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await tightenedRejected;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(recoveredWs.terminated).toBe(true);
+    } finally {
+      fast.client.stop();
+      weak.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.updateSlowPongWatchdog（pongTimeoutMs=30_000）。
+  //   在观测到高 RTT（1,100ms）或大包多片正在重组时，pongTimeoutMs 自适应放宽（最高 2× = 60s），
+  //   避免大包流式传输期间误触发 heartbeat slow 重连，同时彻底无 pong 仍在 60s 有界上限内强制重连。
+  // - Bug／规则依据：PR-6 高 RTT / 大包流式心跳容错，兼容 #16143 慢 pong 看门狗。
+  // - 现有覆盖缺口：此前 pongTimeoutMs 用例仅测未测得 RTT 时的固定 30s 阈值。
+  // - 最小失败输入：1,100ms 首轮 pong 确认高 RTT 后，后续 pong 在 45s 才到（不误断），完全无 pong 于 60s 断开。
+  // - tier：unit（假时钟，<20ms）。
+  it('adaptively widens pongTimeoutMs under observed high RTT while keeping slow-pong detection bounded', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      // First ping at 15s answered in 1,100ms (>1,000ms severe RTT threshold -> 2x pongTimeoutMs = 60s).
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(1_100);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(1_100);
+
+      // Next ping fires at t=30s. Keep presence arriving every 5s; pong is delayed 45s (past 30s base,
+      // inside adaptive 60s window). Must stay online, then boundedly reconnect if a later ping goes
+      // unanswered for the full 60s window.
+      const activity = setInterval(() => {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+          payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' } });
+      }, 5_000);
+      try {
+        // Advance to t=30s (ping sent at 30s) + 45s = 75s total (oldest pending ping age = 45s).
+        await vi.advanceTimersByTimeAsync(58_900);
+        expect(ws.terminated).toBe(false);
+        // Remaining 15s reaches the bounded 60s slow-pong ceiling -> forces reconnect.
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(ws.terminated).toBe(true);
+      } finally { clearInterval(activity); }
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('keeps the granted pong deadline after relay reassembly completes (pong arrives: %s)', async (answers) => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 13_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      const linked = establishInboundReliableLink(h, 'pong-stream');
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+      await vi.advanceTimersByTimeAsync(13_749);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(750);
+      const fragments = encodeReliableFrames({
+        v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', dst: 'dev-self',
+        payload: { channel: 'maker:event', payload: 'x'.repeat(200 * 1024) },
+      }, 'pong-stream', 1);
+      expect(fragments.length).toBeGreaterThan(1);
+      await vi.advanceTimersByTimeAsync(47_250);
+      ws.push(fragments[0]!);
+      await vi.advanceTimersByTimeAsync(15_000);
+      for (const fragment of fragments.slice(1)) ws.push(fragment);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(ws.terminated).toBe(false);
+      if (answers) ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.terminated).toBe(!answers);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('scopes weak-net timing to the measured relay and the destination with recent fragment progress', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: {
+      pingIntervalMs: 10_000, pongMissLimit: 1, weakNetPongMissLimit: 4,
+      requestTimeoutMs: 15_000, weakNetRequestTimeoutMs: 30_000,
+    } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      const linked = Promise.all([
+        establishInboundReliableLink(h, 'slow-peer', 1, 'dev-slow'),
+        establishInboundReliableLink(h, 'stalled-stream'),
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+      h.client['peerTransport'].get('dev-slow')!.rtt.srttMs = 1_100;
+      expect(h.client['effectivePongMissLimit']()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10_029);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(30);
+
+      const fragments = encodeReliableFrames({
+        v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', dst: 'dev-self',
+        payload: { channel: 'maker:event', payload: 'x'.repeat(200 * 1024) },
+      }, 'stalled-stream', 1);
+      expect(fragments.length).toBeGreaterThan(1);
+      ws.push(fragments[0]!);
+      expect(h.client['effectivePongMissLimit']()).toBe(2);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-b')).toBe(30_000);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-slow')).toBe(30_000);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-other')).toBe(15_000);
+      await vi.advanceTimersByTimeAsync(19_000);
+      ws.push(fragments[0]!);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.client['effectivePongMissLimit']()).toBe(1);
+      expect(h.client['effectiveRequestTimeoutMs']('dev-b')).toBe(15_000);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ws.terminated).toBe(true);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([1, 9, 11, 19])('last valid frame at %sms receives the full heartbeat idle budget', async (offset) => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 10, pongMissLimit: 1 } });
@@ -11876,7 +12286,16 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   });
 
-  it('retries an eligible small request while a large head frame is cooling down', async () => {
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.sendInvokeResult + retryPending（有序 relay 管道）。
+  //   队头大消息处于按字节 pacing 的合法等待期内时，排在其后的同 relay 路径小消息不得提前进入
+  //   attempt 1 -> 2 抢跑重传；队头冷却到期后正常恢复重传，队头提前被 ACK 后尾帧立即成为新队头重试。
+  // - Bug／规则依据：航班弱网实测 47.1% 重传风暴（1,011/2,145 attempt > 1），根因是有序 relay 上
+  //   队头大包冷却期仍放行后续小帧抢跑重传，加剧 TCP 队头阻塞与 16 槽窗口堵塞。
+  // - 现有覆盖缺口：原用例反向断言了「队头冷却 2s 时尾帧提前重传」，未覆盖有序 relay 抑制与到期/ACK 解禁。
+  // - 最小失败输入：200 KiB relay 队头 + 2 条小消息在 t=2s..25.999s 期间的定时重传。
+  // - tier：unit（假时钟，<20ms）。
+  it('suppresses premature tail retransmits on an ordered relay while a large head is cooling down, then resumes when head expires or ACKs', async () => {
     await withFakeTimers(async (h, advance) => {
       h.client.sendInvokeResult('dev-b', 'slow-page', { ok: true, result: 'x'.repeat(200 * 1024) });
       h.client.sendInvokeResult('dev-b', 'small-request', { ok: true, result: 'ok' });
@@ -11884,12 +12303,118 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       const seqs = [...sendsBySeq(ws).keys()].sort((a, b) => a - b);
       expect(seqs).toHaveLength(2);
 
-      // The large head waits for its byte-based interval (~26s), but the
-      // small tail is eligible on the first retry tick and must not be starved.
+      // While the large relay head is inside its byte-paced cooldown (~26s),
+      // the small tail already queued behind it on the same ordered TCP/WS pipe
+      // must NOT jump ahead into attempt 2.
       await advance(2_000);
-      expect(retriedSeqs(sendsBySeq(ws))).toEqual([seqs[1]]);
+      expect(retriedSeqs(sendsBySeq(ws))).toEqual([]);
+      await advance(23_999);
+      expect(retriedSeqs(sendsBySeq(ws))).toEqual([]);
+
+      // A newly admitted small frame still sends its initial attempt (0 -> 1),
+      // while remaining suppressed from jumping to attempt 2 before head is due.
+      h.client.sendInvokeResult('dev-b', 'small-new', { ok: true, result: 'new' });
+      const allSeqs = [...sendsBySeq(ws).keys()].sort((a, b) => a - b);
+      expect(allSeqs).toHaveLength(3);
+      expect(sendsBySeq(ws).get(allSeqs[2])).toBe(1);
+
+      // Once the large head itself reaches its byte-paced cooldown (26s), normal
+      // bounded retry proceeds without deadlock.
+      await advance(1);
+      expect(retriedSeqs(sendsBySeq(ws))).toEqual([seqs[0], seqs[1]]);
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
   }, 10_000);
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.handleTransportAck + updateDeliveryEstimate + retryPending。
+  //   慢链路首个 200 KiB 大回包在 26s 触发 attempt 2 后于 35s 收到 ACK，仍能保守学习到真实慢带宽，
+  //   使下一条 200 KiB 大回包获得 >35s 的交付冷却，在首轮（attempt 1）完成零重传交付。
+  // - Bug／规则依据：航班 16–38 KB/s 慢网下首个大包重传后估速器永不更新，导致后续大包持续重复重传。
+  // - 现有覆盖缺口：此前 client.test.ts 仅测试 attempts === 1 的大包估速学习，未覆盖 attempts > 1 场景。
+  // - 最小失败输入：首条 200 KiB 在 35s 确认（触发 attempt 2），紧接发送第二条 200 KiB 验证 35s 内不重传。
+  // - tier：unit（假时钟，<30ms）。
+  it('learns slow delivery bandwidth even after a large response needed a retransmit so the next large response avoids duplicating', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      h.client.sendInvokeResult('dev-b', 'slow-1', { ok: true, result: 'x'.repeat(200 * 1024) });
+      const first = ws.sent.find((env) => env.id === 'slow-1')!;
+      const firstMeta = parseTransportPayload(first.payload)!.meta;
+
+      // Default size-only pacing retries at 26s; slow ~5.8 KiB/s flight link delivers ACK at 35s.
+      await advance(26_000);
+      expect(sendsBySeq(ws).get(firstMeta.seq)).toBe(2);
+      await advance(9_000);
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'dev-b',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: firstMeta.streamId, ackSeq: firstMeta.seq },
+        },
+      });
+      expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+
+      // Next 200 KiB response must use the conservatively learned ~5.8 KiB/s rate (~52s cooldown)
+      // instead of falling back to 26s default pacing and duplicating again.
+      h.client.sendInvokeResult('dev-b', 'slow-2', { ok: true, result: 'y'.repeat(200 * 1024) });
+      const second = ws.sent.find((env) => env.id === 'slow-2')!;
+      const secondMeta = parseTransportPayload(second.payload)!.meta;
+      await advance(36_000);
+      expect(sendsBySeq(ws).get(secondMeta.seq)).toBe(1);
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'dev-b',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: secondMeta.streamId, ackSeq: secondMeta.seq },
+        },
+      });
+      expect(h.client.getReliableSendQueueDepth('dev-b')).toBe(0);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.attachDirectPath + sendInvokeResult + retryPending。
+  //   队头在 relay 上处于大包冷却期时，经直连发出的后续帧不属于同一有序 relay 管道，仍按直连快超时
+  //   检测并及时撤下失效直连（detachDirectPath），不因有序 relay 队头保护而死锁。
+  // - Bug／规则依据：PR-6 有序 relay 队头保护边界（直连/乱序路径不受抑制）。
+  // - 现有覆盖缺口：此前无用例验证「relay 大队头冷却 + 后续直连帧」组合路径的直连超时切换。
+  // - 最小失败输入：200 KiB relay 队头先发出，挂载直连后发小帧，推进 2s 确认直连按 ack-timeout 撤下。
+  // - tier：unit（假时钟，<20ms）。
+  it('does not suppress direct-path ack-timeout fallback behind a cooling large relay head', async () => {
+    await withFakeTimers(async (h, advance) => {
+      const ws = h.current();
+      h.client.sendInvokeResult('dev-b', 'relay-head', { ok: true, result: 'x'.repeat(200 * 1024) });
+      const headSeq = parseTransportPayload(ws.sent.find((env) => env.id === 'relay-head')!.payload)!.meta.seq;
+
+      const peer = h.client['peerTransport'].get('dev-b')!;
+      const directSent: string[] = [];
+      const directClosed = vi.fn();
+      const clientWithMigration = h.client as unknown as { moveRelayPendingToDirect(dst: string): number };
+      const migration = vi.spyOn(clientWithMigration, 'moveRelayPendingToDirect').mockReturnValueOnce(0);
+      h.client.attachDirectPath('dev-b', {
+        send: (data: string) => { directSent.push(data); },
+        close: directClosed,
+      });
+      migration.mockRestore();
+      h.client.sendInvokeResult('dev-b', 'direct-tail', { ok: true, result: 'small' });
+      expect(h.client.getPeerPath('dev-b')).toBe('direct');
+      expect(directSent.map((text) => JSON.parse(text).id)).toEqual(['direct-tail']);
+      expect([...peer.pending.values()].map(({ envelope, sent, path }) => [envelope.id, sent, path])).toEqual([
+        ['relay-head', true, 'relay'],
+        ['direct-tail', true, 'direct'],
+      ]);
+
+      // Direct path must still detach promptly at transportRetryIntervalMs (2s) without
+      // waiting for the 26s relay byte-paced cooldown.
+      await advance(2_000);
+      expect(h.client.getPeerPath('dev-b')).toBe('relay');
+      expect(directClosed).toHaveBeenCalled();
+      expect(sendsBySeq(ws).get(headSeq)).toBe(1);
+    }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000 });
+  });
 
   it('a small tail cannot reset a slow large head after 35s without ACK or disturb another peer', async () => {
     await withFakeTimers(async (h, advance) => {
@@ -11982,13 +12507,26 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       h.client.sendInvokeResult('dev-b', 'small-request', { ok: true, result: 'ok' });
       const ws = h.current();
       const seqs = [...sendsBySeq(ws).keys()].sort((a, b) => a - b);
+      // While the large relay head is cooling down (<26s), the small tail stays at attempt 1.
       await advance(25_999);
       expect(resets).not.toHaveBeenCalled();
       expect(sendsBySeq(ws).get(seqs[0])).toBe(1);
-      expect(sendsBySeq(ws).get(seqs[1])).toBe(transportMaxRetryAttempts);
-      await advance(30_001);
-      expect(resets).toHaveBeenCalledTimes(1);
-      expect(resets.mock.calls[0][0]).toMatchObject({ deviceId: 'dev-b', seq: seqs[0] });
+      expect(sendsBySeq(ws).get(seqs[1])).toBe(1);
+      // Once head reaches its 26s cooldown, retry limit 1 resets head immediately while
+      // retry limit 2 allows one bounded attempt before exhausting at 52s.
+      await advance(1);
+      if (transportMaxRetryAttempts === 1) {
+        expect(resets).toHaveBeenCalledTimes(1);
+        expect(resets.mock.calls[0][0]).toMatchObject({ deviceId: 'dev-b', seq: seqs[0] });
+        expect(sendsBySeq(ws).get(seqs[1])).toBe(1);
+      } else {
+        expect(resets).not.toHaveBeenCalled();
+        expect(sendsBySeq(ws).get(seqs[0])).toBe(2);
+        expect(sendsBySeq(ws).get(seqs[1])).toBe(2);
+        await advance(30_000);
+        expect(resets).toHaveBeenCalledTimes(1);
+        expect(resets.mock.calls[0][0]).toMatchObject({ deviceId: 'dev-b', seq: seqs[0] });
+      }
       expect(ws.closed).toBeNull();
     }, { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000, transportMaxRetryAttempts });
   });
@@ -12112,8 +12650,9 @@ describe('定时重发的单趟预算(TRANSPORT_RETRY_PASS_BUDGET)', () => {
       const ws = h.current();
       const seqs = [...sendsBySeq(ws).keys()].sort((a, b) => a - b);
       await advance(5_000);
-      // 队头仍受分片预算约束；小消息不会因队头冷却而饥饿。
-      expect(retriedSeqs(sendsBySeq(ws))).toEqual(seqs);
+      // 队头冷却期间后续同 relay 帧不再抢跑重传；5s 到期时队头自身已超预算(4 > 2)，
+      // 本趟只发它一条，后面的一条都不带。
+      expect(retriedSeqs(sendsBySeq(ws))).toEqual([seqs[0]]);
     }, {
       pingIntervalMs: 600_000,
       transportRetryIntervalMs: 200,

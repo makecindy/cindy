@@ -222,10 +222,15 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
     }
   };
 
-  const chatName = (chat: ImChatSettingsView) =>
-    chat.kind === 'dm'
-      ? t(`${K}.dm.name`)
-      : chat.name ?? t(chat.kind === 'channel' ? `${K}.unnamedChannel` : `${K}.unnamed`, { id: chat.chatId.slice(-6) });
+  const chatName = (chat: ImChatSettingsView) => {
+    if (chat.kind === 'dm') return t(`${K}.dm.name`);
+    if (chat.name) return chat.name;
+    const id = chat.chatId.slice(-6);
+    if (channel === 'wecom') {
+      return t('chat.userMessage.sourceIds.group', { id: chat.chatId.length > 6 ? `…${id}` : id });
+    }
+    return t(chat.kind === 'channel' ? `${K}.unnamedChannel` : `${K}.unnamed`, { id });
+  };
 
   const all = list?.chats ?? [];
   const dm = all.find((chat) => chat.kind === 'dm') ?? null;

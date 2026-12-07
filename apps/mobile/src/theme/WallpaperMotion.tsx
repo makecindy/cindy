@@ -16,7 +16,7 @@ function Loop({ source }: { source: number | string }) {
   });
   const { status } = useEvent(player, 'statusChange', { status: player.status });
   return <VideoView player={player} nativeControls={false} allowsVideoFrameAnalysis={false}
-    contentFit="fill" onFirstFrameRender={() => setReady(true)}
+    surfaceType="textureView" contentFit="cover" onFirstFrameRender={() => setReady(true)}
     style={{ position: 'absolute', width: '100%', height: '100%', opacity: ready && status !== 'error' ? 1 : 0 }} />;
 }
 

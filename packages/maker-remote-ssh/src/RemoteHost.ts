@@ -37,9 +37,13 @@ export interface RemoteHostDeps {
   /**
    * Persisted trusted host-key fingerprints (TOFU). When omitted, connects
    * fail closed — we refuse rather than silently trust an unverified key.
-   * ConnectionPool injects one built from its `knownHostsPath`.
+   * ConnectionPool injects the caller's shared store.
    */
   hostKeys?: HostKeyStore;
+  /** Host runtime policy, checked for every new connection including retries. */
+  captureDialAdmission?: () => () => void;
+  requestPassphrase?: (config: HostConfig, signal: AbortSignal) => Promise<string | null>;
+  captureReconnectTarget?: (config: HostConfig) => Promise<() => void>;
   /** Localized host-key diagnostics; the standalone package defaults to English. */
   formatHostKeyError?: (details: HostKeyErrorDetails) => string;
   /** Local SSH key-agent diagnostics, shared by status rows and connect errors. */
@@ -80,9 +84,13 @@ const KEEPALIVE_COUNT_MAX = 3;
 const MAX_RECONNECT_ATTEMPTS = 5;
 const RECONNECT_BASE_DELAY_MS = 1_000;
 
+type HostKeyCandidate = { key: string; expected: string | null; fingerprint: string };
+
 /** Per-call policy. Default keeps existing explicit-connection TOFU behavior. */
 export interface ConnectOpts {
   allowFirstTrust?: boolean;
+  signal?: AbortSignal;
+  confirmHostKey?: (candidate: HostKeyCandidate, isCurrent: () => boolean, signal: AbortSignal) => Promise<boolean>;
 }
 
 function unverifiedHostError(): Error {
@@ -614,6 +622,7 @@ export class RemoteHost {
   private connectionEpoch = 0;
   /** The currently running connect attempt, including reconnect attempts. */
   private inFlightConnect: Promise<void> | null = null;
+  private attemptAbort: AbortController | null = null;
   /** Shared trust re-check for concurrent connect() calls on a ready host. */
   private inFlightReadyCheck: {
     epoch: number;
@@ -661,11 +670,18 @@ export class RemoteHost {
   /** 'tcp connection' 是按 client 实例挂的, 每次 doConnect 新建 client 都要重挂。 */
   private forwardListenerClient: Client | null = null;
 
+  private readonly captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
+  private readonly requestPassphrase?: RemoteHostDeps['requestPassphrase'];
+  private readonly captureReconnectTarget?: RemoteHostDeps['captureReconnectTarget'];
+
   constructor(config: HostConfig, deps: RemoteHostDeps) {
     this.id = config.id;
     this.cfg = config;
     this.log = deps.logger;
     this.hostKeys = deps.hostKeys;
+    this.captureDialAdmission = deps.captureDialAdmission;
+    this.requestPassphrase = deps.requestPassphrase;
+    this.captureReconnectTarget = deps.captureReconnectTarget;
     this.formatHostKeyError = deps.formatHostKeyError;
     this.formatAgentUnavailableError = deps.formatAgentUnavailableError;
   }
@@ -765,7 +781,16 @@ export class RemoteHost {
     this.networkRecoveryArmed = false;
     this.readySinceConnect = false;
     this.reconnectAttempts = 0;
-    await this.startConnectAttempt(options.allowFirstTrust !== false);
+    await this.startConnectAttempt(options);
+  }
+
+  /** Check a borrower's trust without tearing down or reconnecting this client. */
+  async assertReadyHostKeyCurrent(): Promise<void> {
+    const epoch = this.connectionEpoch;
+    if (this.getStatus() !== 'ready') throw cancelledError();
+    const trusted = this.verifiedHostKey && await this.isVerifiedHostKeyCurrent();
+    if (this.disposed || this.connectionEpoch !== epoch || this.getStatus() !== 'ready') throw cancelledError();
+    if (!trusted) throw unverifiedHostError();
   }
 
   /**
@@ -802,6 +827,7 @@ export class RemoteHost {
     this.userDisconnected = true;
     this.networkRecoveryArmed = false;
     this.connectionEpoch += 1;
+    this.attemptAbort?.abort(cancelledError());
     this.verifiedHostKey = null;
     this.clearReconnectTimer();
     this.markForwardsDisarmed();
@@ -1439,6 +1465,7 @@ export class RemoteHost {
     isCurrentAttempt: () => boolean,
     trust: { allowFirstTrust: boolean; trustedOnFirstUse: boolean },
     strict = false,
+    confirm?: (candidate: HostKeyCandidate, isCurrent: () => boolean) => Promise<boolean>,
   ): Promise<boolean> {
     // A cancelled client must not even touch the shared TOFU store. In
     // particular, updateConfig() may already have published a new endpoint
@@ -1478,6 +1505,11 @@ export class RemoteHost {
 
     const decision = decideHostKey(stored, presented);
     if (decision === 'match') {
+      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
+      return true;
+    }
+    if (confirm && (!strict || stored !== null) && await confirm({ key: storeKey, expected: stored, fingerprint: presented }, isCurrentAttempt)) {
+      if (!isCurrentAttempt()) return false;
       this.verifiedHostKey = { key: storeKey, fingerprint: presented };
       return true;
     }
@@ -1552,7 +1584,7 @@ export class RemoteHost {
           return { kind: 'current' as const };
         }
         this.teardownClientForReverify();
-        const attempt = this.startConnectAttempt(options.allowFirstTrust !== false);
+        const attempt = this.startConnectAttempt(options);
         void attempt.catch(() => undefined);
         return { kind: 'reconnect' as const, attempt, trust: this.connectionTrust };
       })();
@@ -1647,7 +1679,10 @@ export class RemoteHost {
       `Connection refused.${recovery}`;
   }
 
-  private async doConnect(): Promise<void> {
+  private async doConnect(options: ConnectOpts | undefined, signal: AbortSignal): Promise<void> {
+    const assertDial = this.captureDialAdmission?.();
+    const assertAdmitted = () => { signal.throwIfAborted(); assertDial?.(); };
+    assertAdmitted();
     const trust = this.connectionTrust;
     const attemptEpoch = ++this.connectionEpoch;
     const isCurrentAttempt = (): boolean => !this.disposed && attemptEpoch === this.connectionEpoch;
@@ -1679,8 +1714,20 @@ export class RemoteHost {
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
+    let assertReconnectCurrent: (() => void) | undefined;
     try {
-      auth = await resolveAuth(attemptConfig);
+      if (!options && this.captureReconnectTarget) {
+        assertReconnectCurrent = await this.captureReconnectTarget(attemptConfig);
+        if (!isCurrentAttempt()) throw cancelledError();
+        assertAdmitted();
+      }
+      auth = await resolveAuth(attemptConfig, assertDial ? async () => {
+        assertAdmitted();
+        const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
+        assertAdmitted();
+        if (!isCurrentAttempt()) throw cancelledError();
+        return passphrase ?? null;
+      } : undefined);
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
@@ -1705,6 +1752,8 @@ export class RemoteHost {
     // fully-resolved endpoint may participate in TOFU identity calculation.
     // A Cindy-managed HostKeyAlias names the pinned key instead of the address
     // (the address of one of the person's own devices may change).
+    try { assertAdmitted(); }
+    catch (error) { this.setStatus('failed'); throw error; }
     const attemptHostKeyId = hostKeyId(
       attemptConfig.hostname,
       attemptConfig.port,
@@ -1713,22 +1762,31 @@ export class RemoteHost {
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
     const client = new Client();
     this.client = client;
+    const handshake = new AbortController();
+    let accepted = false;
+    const canVerify = () => {
+      if (!isCurrentAttempt() || this.client !== client) return false;
+      if (accepted) return true; // A ready connection belongs to the pool, including later SSH rekeys.
+      try { assertAdmitted(); return true; } catch { return false; }
+    };
 
     const connectConfig: ConnectConfig = {
       host: attemptConfig.hostname,
       port: attemptConfig.port,
       username: attemptConfig.user,
-      readyTimeout: READY_TIMEOUT_MS,
+      readyTimeout: options?.confirmHostKey ? 120_000 : READY_TIMEOUT_MS,
       keepaliveInterval: KEEPALIVE_INTERVAL_MS,
       keepaliveCountMax: KEEPALIVE_COUNT_MAX,
       // TOFU host key check — without this ssh2 trusts any presented key (MITM).
       hostVerifier: (hostKey: Buffer, verify: (valid: boolean) => void): void => {
-        if (!isCurrentAttempt()) {
+        if (!canVerify()) {
           verify(false);
           return;
         }
-        void this.verifyHostKey(hostKey, attemptHostKeyId, isCurrentAttempt, trust, strictHostKey).then(
-          (valid) => verify(isCurrentAttempt() ? valid : false),
+        const confirm = !accepted && options?.confirmHostKey;
+        void this.verifyHostKey(hostKey, attemptHostKeyId, canVerify, trust, strictHostKey,
+          confirm ? (candidate, isCurrent) => confirm(candidate, isCurrent, handshake.signal) : undefined).then(
+          (valid) => verify(canVerify() && valid),
           () => verify(false),
         );
       },
@@ -1744,19 +1802,23 @@ export class RemoteHost {
       auth: auth.label,
     });
 
+    let detachAbort: (() => void) | undefined;
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       let agentError: Error | undefined;
 
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        handshake.abort();
+        if (isCurrentAttempt()) void this.disconnect();
+        reject(cancelledError());
+      };
       const onReady = () => {
         if (settled) return;
-        if (!isCurrentAttempt()) {
-          settled = true;
-          try { client.end(); } catch { /* stale client is already closing */ }
-          reject(cancelledError());
-          return;
-        }
+        if (!canVerify()) { onAbort(); return; }
         settled = true;
+        accepted = true;
         this.lastError = undefined;
         this.lastAuthFailure = undefined;
         this.lastAuthLabel = auth.label;
@@ -1771,7 +1833,8 @@ export class RemoteHost {
         resolve();
       };
 
-      const onError = (err: Error) => {
+      const onError = (err: Error, refusedBeforeDial = false) => {
+        handshake.abort();
         if (!isCurrentAttempt()) {
           if (!settled) {
             settled = true;
@@ -1819,6 +1882,10 @@ export class RemoteHost {
         this.log.warn('ssh connect failed', { id: this.id, error: err.message, ...connectFailureHint(err) });
         // Reject with the friendly message so IPC layer's toast also gets
         // the actionable copy (it pulls from `.message`).
+        if (refusedBeforeDial) {
+          reject(err);
+          return;
+        }
         const rejectErr = agentError ?? this.hostKeyRejection() ?? new Error(this.lastError);
         // Preserve original for tests / debugging that key off message text.
         (rejectErr as Error & { cause?: unknown }).cause = err;
@@ -1826,6 +1893,7 @@ export class RemoteHost {
       };
 
       const onClose = () => {
+        handshake.abort();
         if (!isCurrentAttempt()) {
           if (!settled) {
             settled = true;
@@ -1861,28 +1929,40 @@ export class RemoteHost {
       client.on('ready', onReady);
       client.on('error', onError);
       client.on('close', onClose);
+      signal.addEventListener('abort', onAbort, { once: true });
+      detachAbort = () => signal.removeEventListener('abort', onAbort);
 
+      let refusedBeforeDial = true;
       try {
+        assertReconnectCurrent?.();
+        assertAdmitted();
+        refusedBeforeDial = false;
         client.connect(connectConfig);
       } catch (err) {
-        onError(err as Error);
+        // Preserve a typed refusal so the scheduler does not retry it.
+        onError(err as Error, refusedBeforeDial);
+      } finally {
+        delete auth.passphrase;
+        delete connectConfig.passphrase;
       }
-    });
+    }).finally(() => detachAbort?.());
   }
 
   /** Start and register a connect attempt so concurrent callers can join it. */
-  private startConnectAttempt(allowFirstTrust = this.connectionTrust.allowFirstTrust): Promise<void> {
+  private startConnectAttempt(options?: ConnectOpts): Promise<void> {
+    const allowFirstTrust = !this.captureDialAdmission
+      && (options ? options.allowFirstTrust !== false : this.connectionTrust.allowFirstTrust);
     this.connectionTrust = { allowFirstTrust, trustedOnFirstUse: false };
-    const attempt = this.doConnect();
+    const abort = new AbortController();
+    this.attemptAbort = abort;
+    const signal = options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
+    const attempt = this.doConnect(options, signal);
     this.inFlightConnect = attempt;
-    void attempt.then(
-      () => {
-        if (this.inFlightConnect === attempt) this.inFlightConnect = null;
-      },
-      () => {
-        if (this.inFlightConnect === attempt) this.inFlightConnect = null;
-      },
-    );
+    const clear = () => {
+      if (this.inFlightConnect === attempt) this.inFlightConnect = null;
+      if (this.attemptAbort === abort) this.attemptAbort = null;
+    };
+    void attempt.then(clear, clear);
     return attempt;
   }
 
@@ -1946,6 +2026,12 @@ export class RemoteHost {
         // doConnect already set status=failed and recorded lastError.
         // If we still have attempts left, schedule again.
         if (this.userDisconnected || this.hostKeyError) return;
+        const code = (err as { code?: unknown } | null)?.code;
+        if (this.captureDialAdmission && (code === 'PRECONDITION_FAILED' || code === 'OWNER_CHANGED'
+          || code === 'SSH_PASSPHRASE_REQUIRED')) {
+          this.setStatus('failed');
+          return;
+        }
         if (this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
           this.scheduleReconnect();
         } else if (!(this.lastError && isAuthFailure(this.lastError))) {

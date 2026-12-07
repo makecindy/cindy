@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { ASYNC_QUESTION_ANSWER, type AgentEvent, type AgentSessionHandle, type SendOptions } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, type AgentEvent, type AgentSessionHandle, type SendOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteAgentPoller } from '../controller/poller';
@@ -28,6 +28,7 @@ import {
   type HostMemorySnapshot,
   type IdleResidentReclaimPolicy,
 } from '../host/idleReclaimPolicy';
+import { createOrcaRemoteWorkerHost } from '../../maker-ipc/orcaRemoteWorkerHost';
 import * as runTunnel from '../host/tunnel';
 
 /** 协议层 id 是 36 位 UUID 形态。 */
@@ -429,7 +430,8 @@ describe('idle reclaim by the provider', () => {
     return handle;
   }
 
-  async function openBusy(minutes: number, busy: Busy, kind: 'claude-code' | 'codex' | 'pi' = 'claude-code') {
+  async function openBusy(minutes: number, busy: Busy, kind: 'claude-code' | 'codex' | 'pi' = 'claude-code',
+    isOwnerCurrent = () => true, firstRunId = RUN_1) {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let handle!: ReturnType<typeof busyHandle>;
     const started = whenStarted();
@@ -437,10 +439,10 @@ describe('idle reclaim by the provider', () => {
       readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: minutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => { handle = busyHandle(input, busy); started.resolve(); return handle; },
-      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent, runsRoot,
       now: () => clock,
     });
-    await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: kind, payload: { json: openPayload('task-1') } });
+    await host.handle('controller-1', { op: 'open', runId: firstRunId, agentKind: kind, payload: { json: openPayload('task-1') } });
     await started.promise;
     await settle();
     let cursor = 0;
@@ -449,7 +451,7 @@ describe('idle reclaim by the provider', () => {
     const pass = async (ms: number, hold = false) => {
       clock += ms;
       const result = await host.handle('controller-1', {
-        op: 'poll', runs: [{ runId: RUN_1, cursor, ...(hold ? { hold: true } : {}) }], waitMs: 0,
+        op: 'poll', runs: [{ runId: firstRunId, cursor, ...(hold ? { hold: true } : {}) }], waitMs: 0,
       }) as { runs: Array<{ cursor: number; data?: string }> };
       const entry = result.runs[0];
       if (entry) {
@@ -461,6 +463,337 @@ describe('idle reclaim by the provider', () => {
     };
     return { host, handle: () => handle, pass, rows, cursor: () => cursor };
   }
+
+  // #16159: only the same-account controller can close the pinned idle native run.
+  it.each([true, false])('returns a Worker stop receipt only after native close (failure=%s)', async failure => {
+    const busy = { turn: true, background: 0, wake: 0 };
+    const { host, handle, pass } = await openBusy(0, busy);
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    const stop = { ...target, runId: RUN_1 };
+    const close = vi.spyOn(handle(), 'close');
+    try {
+      await expect(host.handle('foreign', target)).rejects.toThrow();
+      await expect(host.handle('controller-1', target)).rejects.toThrow(/busy/);
+      await expect(host.handle('controller-1', stop)).rejects.toThrow(/busy/);
+      busy.turn = false;
+      await expect(host.handle('controller-1', target)).resolves.toEqual({ sessionId: 'task-1', runId: RUN_1 });
+      await expect(host.handle('controller-1', { ...stop, runId: RUN_2 })).rejects.toThrow();
+      expect(close).not.toHaveBeenCalled();
+      if (failure) close.mockRejectedValueOnce(new Error('process still running'));
+      if (failure) {
+        await expect(host.handle('controller-1', stop)).rejects.toThrow(/unconfirmed/);
+        await expect(host.handle('controller-1', stop)).rejects.toThrow(/unconfirmed/);
+      } else {
+        const receipt = { sessionId: 'task-1', runId: RUN_1, runtimeClosed: true };
+        await expect(host.handle('controller-1', stop)).resolves.toEqual(receipt);
+        await pass(65_000);
+        await expect(host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }))
+          .resolves.toMatchObject({ runs: [{ missing: true }] });
+        await expect(host.handle('controller-1', stop)).resolves.toEqual(receipt);
+      }
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally { await host.dispose(); }
+  });
+
+  // #16159: exercise stream expiry and a new, successfully closed generation.
+  // Restarting with the same isolated disk also drops the entire receipt cache.
+  it.each([false, true])('retains an unconfirmed Worker after sweep and reopen (restart=%s)', async restart => {
+    const busy = { turn: false, background: 0, wake: 0 };
+    let fixture = await openBusy(0, busy);
+    const controller = 'controller-1';
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    try {
+      vi.spyOn(fixture.handle(), 'close').mockRejectedValueOnce(new Error('process still running'));
+      await expect(fixture.host.handle(controller, { ...target, runId: RUN_1 })).rejects.toThrow(/unconfirmed/);
+      await fixture.pass(65_000);
+      await expect(fixture.host.handle(controller, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }))
+        .resolves.toMatchObject({ runs: [{ missing: true }] });
+
+      if (restart) {
+        await fixture.host.dispose();
+        fixture = await openBusy(0, busy, 'claude-code', () => true, RUN_2);
+      } else {
+        const first = fixture.handle();
+        await fixture.host.handle(controller, { op: 'open', runId: RUN_2, agentKind: 'claude-code',
+          payload: { json: openPayload('task-1') } });
+        await vi.waitFor(() => expect(fixture.handle()).not.toBe(first));
+        await settle();
+      }
+      const close = vi.spyOn(fixture.handle(), 'close');
+      await expect(fixture.host.handle(controller, { ...target, runId: RUN_2 })).rejects.toThrow(/unconfirmed/);
+      expect(close).not.toHaveBeenCalled();
+      await fixture.host.handle(controller, { op: 'close', runId: RUN_2, mode: 'close', reason: 'navigation' });
+      expect(close).toHaveBeenCalledTimes(1);
+      await expect(fixture.host.handle(controller, target)).rejects.toThrow(/unconfirmed/);
+      await expect(fixture.host.handle(controller, { ...target, runId: RUN_2 })).rejects.toThrow(/unconfirmed/);
+    } finally { await fixture.host.dispose(); }
+  });
+
+  // After failover to B the execution host still needs a read-only answer
+  // from A. Use the real provider dispatcher on both sides of that check.
+  it.each(['startup', 'startup-unprobed', 'provider', 'capacity'])('archives on B only after provider A settles its new startup (%s)', async refusal => {
+    const sessionId = 'task-1';
+    const controller = 'execution-device';
+    const probe = { op: 'worker-archive', sessionId };
+    const entered = whenStarted(), resume = whenStarted();
+    let blockAdmission = false;
+    let owner = 'owner';
+    const startA = vi.fn(async (input: HostedStartInput) => {
+      if (blockAdmission) throw new AgentNotAuthenticatedError('claude-code');
+      return busyHandle(input, { turn: false, background: 0, wake: 0 });
+    });
+    const a = createRemoteAgentHost({
+      runsRoot: path.join(runsRoot, 'a'), isAgentAvailable: () => true, isControllerAuthorized: id => id === controller,
+      captureOwner: () => owner, isOwnerCurrent: value => value === owner, startHosted: startA,
+      providerAccess: { resolve: async () => {
+        if (blockAdmission) { entered.resolve(); await resume.promise; }
+        return blockAdmission && refusal === 'provider' ? null : 'provider';
+      }, isAllowed: () => true },
+      readLimits: () => ({ total: blockAdmission && refusal === 'capacity' ? 0 : 16, perDevice: 16 }),
+    });
+    const b = await openBusy(0, { turn: false, background: 0, wake: 0 });
+    const save = vi.fn(async () => {});
+    const execution = createOrcaRemoteWorkerHost({
+      getCaller: () => ({ controllerDeviceId: 'lead' }),
+      readSession: async () => ({ status: 'active', workingDir: '/', model: 'm', agentKind: 'claude-code', agentDeviceId: 'B',
+        orcaRemoteLead: { leadDeviceId: 'lead', leadDeviceName: '', leadSessionId: 'lead-1', leadTitle: '', workerLabel: 'w', previousProviderDevices: ['A'] } }),
+      openSession: async () => { throw new Error('unused'); }, writeRemoteLead: save,
+      withSessionLock: (_id, task) => task(), now: () => clock, closeRuntime: async () => {},
+      previousProviderReceipt: () => a.handle(controller, probe),
+      providerArchive: (_device, id, runId) => b.host.handle('controller-1', { op: 'worker-archive', sessionId: id, runId }),
+    });
+    const open = (id: string) => a.handle(controller, { op: 'open', runId: id, agentKind: 'claude-code', payload: { json: openPayload(sessionId) } });
+    let admission: Promise<unknown> | undefined;
+    try {
+      await open(RUN_1);
+      await vi.waitFor(async () => { await expect(a.handle(controller, { ...probe, runId: RUN_1 })).resolves.toMatchObject({ runtimeClosed: true }); });
+      await open(RUN_1);
+      expect(startA).toHaveBeenCalledTimes(1);
+      await expect(a.handle('foreign', { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload(sessionId) } })).rejects.toThrow();
+      await expect(a.handle(controller, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: {} } })).rejects.toThrow();
+      await expect(a.handle(controller, probe)).resolves.toMatchObject({ runtimeClosed: true, runId: RUN_1 });
+      const pinned = await execution.archive({ sessionId, prepare: true });
+      blockAdmission = true;
+      admission = open(RUN_2);
+      await entered.promise;
+      if (refusal !== 'startup-unprobed') {
+        await expect(execution.archive(pinned)).rejects.toThrow(/starting/);
+        expect(save).not.toHaveBeenCalled();
+      }
+      resume.resolve();
+      if (refusal.startsWith('startup')) await admission;
+      else await expect(admission).rejects.toThrow();
+      await vi.waitFor(async () => { await expect(a.handle(controller, probe)).resolves.toEqual({ sessionId, runId: RUN_2, startupEnded: true }); });
+      await expect(execution.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+      expect(save).toHaveBeenCalledOnce();
+      expect(startA).toHaveBeenCalledTimes(refusal.startsWith('startup') ? 2 : 1);
+      owner = 'another-owner';
+      await expect(a.handle(controller, probe)).rejects.toThrow(/cannot be confirmed/);
+    } finally { resume.resolve(); await admission?.catch(() => undefined); await a.dispose(); await b.host.dispose(); }
+  });
+
+  it.each([false, true])('records an initial denied open without replacing an overlapping admission (replacement=%s)', async replace => {
+    const entered = whenStarted(), resume = whenStarted(), started = whenStarted();
+    let first = true;
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      providerAccess: { resolve: async () => {
+        if (!first) return 'provider';
+        first = false;
+        entered.resolve();
+        await resume.promise;
+        return null;
+      }, isAllowed: () => true },
+      startHosted: async input => { started.resolve(); return busyHandle(input, { turn: true, wake: 0, background: 0 }); },
+    });
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const open = (id: string) => host.handle('controller', { op: 'open', agentKind: 'claude-code', runId: id, payload: { json: openPayload(probe.sessionId) } });
+    const rejected = expect(open(RUN_1)).rejects.toThrow(/provider/);
+    try {
+      await entered.promise;
+      if (replace) { await open(RUN_2); await started.promise; }
+      resume.resolve();
+      await rejected;
+      if (replace) {
+        await expect(host.handle('controller', { ...probe, runId: RUN_1 })).rejects.toThrow(/cannot be confirmed/);
+        await vi.waitFor(async () => { await expect(host.handle('controller', probe)).rejects.toThrow(/busy/); });
+      } else {
+        await expect(host.handle('controller', probe)).resolves.toEqual({ sessionId: probe.sessionId, runId: RUN_1, startupEnded: true });
+        await open(RUN_1);
+        await started.promise;
+        await vi.waitFor(async () => { await expect(host.handle('controller', probe)).rejects.toThrow(/busy/); });
+      }
+    } finally { resume.resolve(); await host.dispose(); }
+  });
+
+  // The executor archives with the prepared runId; a delayed open replay must not restart that Worker afterwards.
+  it('confirms the archive of a denied open and seals it against a replayed open', async () => {
+    let first = true, starts = 0;
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      providerAccess: { resolve: async () => {
+        if (!first) return 'provider';
+        first = false;
+        return null;
+      }, isAllowed: () => true },
+      startHosted: async input => { starts++; return busyHandle(input, { turn: true, wake: 0, background: 0 }); },
+    });
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const open = () => host.handle('controller', { op: 'open', agentKind: 'claude-code', runId: RUN_1, payload: { json: openPayload(probe.sessionId) } });
+    try {
+      await expect(open()).rejects.toThrow(/provider/);
+      await expect(host.handle('controller', { ...probe, runId: RUN_1 })).resolves.toEqual({ sessionId: probe.sessionId, runId: RUN_1, startupEnded: true });
+      await expect(open()).resolves.toEqual({});
+      await expect(host.handle('controller', probe)).resolves.toEqual({ sessionId: probe.sessionId, runId: RUN_1, startupEnded: true });
+      expect(starts).toBe(0);
+    } finally { await host.dispose(); }
+  });
+
+  it.each(['success', 'failure', 'active', 'race'])('settles native EOF through the instance close (%s)', async outcome => {
+    const consuming = whenStarted(), eof = whenStarted(), closing = whenStarted(), release = whenStarted();
+    const close = vi.fn(async () => {
+      closing.resolve();
+      await release.promise;
+      if (outcome === 'failure') throw new Error('still alive');
+    });
+    const host = createRemoteAgentHost({
+      runsRoot, isControllerAuthorized: () => true, isAgentAvailable: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async input => ({
+        ...idleHandle(input), close, isTurnRunning: () => outcome === 'active',
+        events: async function* () { consuming.resolve(); await eof.promise; },
+      }),
+    });
+    const target = { op: 'worker-archive', sessionId: 'task-1', runId: RUN_1 };
+    try {
+      await host.handle('controller', { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload(target.sessionId) } });
+      await consuming.promise;
+      const explicit = outcome === 'race' ? host.handle('controller', target) : undefined;
+      if (explicit) await closing.promise;
+      eof.resolve();
+      release.resolve();
+      if (explicit) await explicit;
+      if (outcome === 'active') {
+        await vi.waitFor(async () => { await expect(host.handle('controller', target)).rejects.toThrow(/unconfirmed/); });
+        expect(close).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+        if (outcome === 'failure') await expect(host.handle('controller', target)).rejects.toThrow(/unconfirmed/);
+        else await vi.waitFor(async () => { await expect(host.handle('controller', target)).resolves.toMatchObject({ runtimeClosed: true }); });
+      }
+    } finally { eof.resolve(); release.resolve(); await host.dispose(); }
+  });
+
+  it('keeps a live successor current when cleanup of the previous startup arrives late', async () => {
+    const cleanup = whenStarted(), failed = whenStarted(), ready = whenStarted();
+    let first = true;
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async input => {
+        if (first) {
+          first = false;
+          failed.resolve();
+          throw new AgentStartupCleanupPendingError('retiring', { cause: new Error(), whenStopped: cleanup.promise });
+        }
+        ready.resolve();
+        return busyHandle(input, { turn: false, background: 0, wake: 0 });
+      },
+    });
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    const open = (id: string) => host.handle('controller', { op: 'open', runId: id, agentKind: 'claude-code', payload: { json: openPayload(target.sessionId) } });
+    try {
+      await open(RUN_1);
+      await failed.promise;
+      await open(RUN_2);
+      await ready.promise;
+      await expect(host.handle('controller', target)).rejects.toThrow(/unconfirmed/);
+      cleanup.resolve();
+      await vi.waitFor(async () => {
+        await expect(host.handle('controller', target)).resolves.toEqual({ sessionId: target.sessionId, runId: RUN_2 });
+      });
+      await expect(host.handle('controller', { ...target, runId: RUN_1 })).rejects.toThrow(/cannot be confirmed/);
+    } finally { cleanup.resolve(); await host.dispose(); }
+  });
+
+  // A factory rejection can precede spawn, follow a confirmed teardown, or
+  // leave cleanup in flight. Exercise the receipts across a real host reopen.
+  it.each(['auth', 'stopped', 'released', 'pending', 'unknown'])('reopens after %s startup failure with adapter evidence', async kind => {
+    const entered = whenStarted();
+    const cleanup = whenStarted();
+    const cause = new Error('synthetic startup failure');
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async () => {
+        entered.resolve();
+        switch (kind) {
+          case 'auth': throw new AgentNotAuthenticatedError('claude-code');
+          case 'stopped': throw new AgentStartupStoppedError(cause);
+          case 'released': throw new AgentStartupResourcesReleasedError(cause);
+          case 'pending': throw new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: cleanup.promise });
+          default: throw cause;
+        }
+      },
+    });
+    const stop = { op: 'worker-archive', sessionId: 'task-1', runId: RUN_1 };
+    try {
+      await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload(stop.sessionId) } });
+      await entered.promise;
+      await expect(host.handle('controller-1', stop)).rejects.toThrow();
+    } finally { await host.dispose(); }
+    const replacement = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'claude-code', () => true, RUN_2);
+    const confirm = () => replacement.host.handle('controller-1', { ...stop, runId: RUN_2 });
+    try {
+      await expect(replacement.host.handle('controller-1', stop)).rejects.toThrow(/cannot be confirmed/);
+      if (kind === 'pending' || kind === 'unknown') await expect(confirm()).rejects.toThrow(/unconfirmed/);
+      if (kind === 'pending') cleanup.resolve();
+      if (kind !== 'unknown') await vi.waitFor(async () => {
+        await expect(confirm()).resolves.toMatchObject({ runtimeClosed: true, runId: RUN_2 });
+      });
+    } finally { cleanup.resolve(); await replacement.host.dispose(); }
+  });
+
+  it.each([false, true])('reconciles a cancelled native startup before restart (late close fails=%s)', async fails => {
+    const entered = whenStarted();
+    const release = whenStarted();
+    const lateClose = vi.fn(async () => { if (fails) throw new Error('still running'); });
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async input => {
+        entered.resolve();
+        await release.promise;
+        return { ...idleHandle(input), close: lateClose };
+      },
+    });
+    try {
+      await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await entered.promise;
+      await host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
+    } finally { release.resolve(); await host.dispose(); }
+    expect(lateClose).toHaveBeenCalledOnce();
+    const replacement = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'claude-code', () => true, RUN_2);
+    try {
+      const stop = replacement.host.handle('controller-1', { op: 'worker-archive', sessionId: 'task-1', runId: RUN_2 });
+      if (fails) await expect(stop).rejects.toThrow(/unconfirmed/);
+      else await expect(stop).resolves.toMatchObject({ runtimeClosed: true, runId: RUN_2 });
+    } finally { await replacement.host.dispose(); }
+  });
+
+  it('keeps the native Worker running when ownership changes during the idle probe', async () => {
+    let current = true;
+    const { host, handle } = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'codex', () => current);
+    const close = vi.spyOn(handle(), 'close');
+    handle().hasLiveBackgroundWork = async () => { current = false; return false; };
+    try {
+      await expect(host.handle('controller-1', { op: 'worker-archive', sessionId: 'task-1', runId: RUN_1 }))
+        .rejects.toThrow(/cannot be confirmed/);
+      expect(close).not.toHaveBeenCalled();
+    } finally { await host.dispose(); }
+  });
 
   // Unit regression: app shutdown used to mark even idle runs aborted. Read the
   // real shutdown stream, including the reason an older controller will see.
@@ -834,6 +1167,11 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
         if (entry.data) {
           const parsed = Buffer.from(entry.data, 'base64').toString().trim().split('\n').map(line => JSON.parse(line));
           rowsByRun.get(entry.runId)?.push(...parsed);
+          // The stream ends before durable stop bookkeeping settles. Join this
+          // already-closed run before advancing the cooldown's synthetic clock.
+          if (parsed.some(row => row.t === 'closed')) {
+            await host.handle('controller-1', { op: 'close', runId: entry.runId, mode: 'close', reason: 'navigation' });
+          }
         }
       }
     };

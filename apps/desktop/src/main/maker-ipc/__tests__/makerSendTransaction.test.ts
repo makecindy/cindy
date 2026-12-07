@@ -65,6 +65,7 @@ import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestion
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import {
+  attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
   restoreTrustedDesktopQueuedOrigin,
   stampTrustedDeviceLinkQueuedOrigin,
@@ -1160,6 +1161,19 @@ describe('MCP App message authorization', () => {
     expect(Object.getOwnPropertySymbols(vi.mocked(session.send).mock.calls[0][1]!))
       .not.toContain(MCP_APP_MESSAGE_GUARD);
     expect(JSON.stringify(vi.mocked(session.send).mock.calls[0][0])).not.toContain('MCP_APP_MESSAGE_GUARD');
+  });
+});
+
+describe('late task-link read guidance', () => {
+  it('adds only read guidance and leaves the wire unchanged without usable tools', () => {
+    const message = { type: 'user' as const, content: 'check cindy://session/task' };
+    const sessionReadHint = { agentKind: 'claude-code' as const, supportsRemote: true, supportsTaskDigest: true };
+
+    expect(attachSessionReferenceReadNoteToWireMessage(message, {})).toBe(message);
+    expect(attachSessionReferenceReadNoteToWireMessage(message, { sessionReadHint, disabled: true })).toBe(message);
+    const projected = JSON.stringify(attachSessionReferenceReadNoteToWireMessage(message, { sessionReadHint }));
+    expect(projected).toContain('get_task_digest');
+    expect(projected).not.toContain('SESSION_REFERENCE_DATA_V1');
   });
 });
 
@@ -2421,7 +2435,7 @@ describe('maker SEND transaction', () => {
       readAutoSnapshotEnabled: () => true,
       getSessionContext: () => new Promise(() => {}),
       detectRepoRoot: vi.fn(), createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {
       const vendor = vi.fn();
@@ -2454,7 +2468,7 @@ describe('maker SEND transaction', () => {
     const snapshots = new GitSnapshotCoordinator({
       snapshotTimeoutMs: 50, recordTurnAttempt: () => intent,
       readAutoSnapshotEnabled: () => true, getSessionContext: vi.fn(), detectRepoRoot: vi.fn(),
-      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(), oneShot: vi.fn(),
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
     try {
@@ -6372,6 +6386,7 @@ describe('session-agent-switch handoff injection', () => {
         effort: row.effort, fastMode: false }, hasRuntimeOverride: false }),
       apply: async () => { throw new Error('must not change companion defaults'); } });
     const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(row, patch); });
+    const updateRouteEffort = vi.fn(async () => true);
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => runtime, getSessionMeta: async () => row },
       agentSwitchPending: pending, agentSwitchDeps: {
@@ -6380,6 +6395,7 @@ describe('session-agent-switch handoff injection', () => {
       log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn() },
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       assertReviewSettingsUnlocked: vi.fn(), persistSessionFields: persist,
+      updateRouteEffort,
       updateScheduledPreference: vi.fn(), reconcileBotModelRoute: reconcile,
       broadcastSessionPatched: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(),
     } as unknown as Ports));
@@ -6391,6 +6407,12 @@ describe('session-agent-switch handoff injection', () => {
       expect(persist).not.toHaveBeenCalled();
       engine.availability = { state: 'available' };
       await selector(id, 'chosen', row.providerId, undefined, undefined, { source: 'user' });
+      expect(updateRouteEffort).not.toHaveBeenCalled();
+      await expect(selector(id, 'chosen', row.providerId, undefined,
+        { effort: 'high', fastMode: false, taskChoice: true }, { source: 'user' })).resolves.toMatchObject({ deferred: true });
+      expect(updateRouteEffort).toHaveBeenCalledExactlyOnceWith(id, 'high', expect.any(Function));
+      expect(persist).toHaveBeenCalledOnce();
+      expect(runtime.setModel).toHaveBeenCalledOnce();
       const { deps } = createDeps({ getSession: () => runtime, applyPendingAgentSwitch: id => reconcile(id, true) });
       await expect(createMakerSendTransaction(deps).sendToAgentAccepted(id, 'original input')).resolves.toMatchObject({ accepted: true });
       expect(row).toMatchObject({ model: 'chosen', providerId: engine.providerId, sdkSessionId: 'plugin-history' });

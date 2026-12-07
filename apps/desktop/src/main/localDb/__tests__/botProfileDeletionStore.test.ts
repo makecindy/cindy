@@ -101,13 +101,13 @@ describe('Bot profile deletion transaction', () => {
     const deletion = { botId: 'bot-1', sessionIds: [], keepTaskHistory: false };
     const tx = vi.fn(h.tx!);
     h.tx = tx;
-    let attempt!: Promise<unknown>;
+    let rejection!: Promise<void>;
     // Hold the real lock so the account switch occurs before deletion can write.
     await withDefaultBotProvisioningLock(path.join(h.root, 'owner-a'), () => {}, async () => {
-      attempt = commitBotProfileDeletion(deletion);
+      rejection = expect(commitBotProfileDeletion(deletion)).rejects.toThrow('Account changed');
       h.owner = 'owner-b';
     });
-    await expect(attempt).rejects.toThrow('Account changed');
+    await rejection;
     expect(tx).not.toHaveBeenCalled();
     for (const owner of ['owner-a', 'owner-b']) {
       await expect(fs.access(path.join(h.root, owner, 'bots', '.initial-companion'))).rejects.toThrow();

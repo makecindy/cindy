@@ -378,11 +378,13 @@ export function agentCapabilitiesForDevice(
   supportsOrcaWorkerPermissionMode?: boolean;
   supportsDeferredOrcaUiAssignment?: boolean;
   supportsOrcaWorkerUpdate?: boolean;
+  supportsOrcaWorkerProject?: boolean;
 }> {
   return invokeRemote(deviceId, 'maker:get-capabilities', [agentKind]) as Promise<{
     supportsOrcaWorkerPermissionMode?: boolean;
     supportsDeferredOrcaUiAssignment?: boolean;
     supportsOrcaWorkerUpdate?: boolean;
+    supportsOrcaWorkerProject?: boolean;
   }>;
 }
 
@@ -742,6 +744,7 @@ export async function stopSessionBackgroundTasksFor(sessionId: string): Promise<
  */
 export function estimatedSessionValueFor(sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }): Promise<{
   costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
+  recordedTaskTokens?: number;
   totalValueMoney?: import('../../shared/regionalMoney').RegionalMoney | null;
   totalValueUsd?: number;
   entries: Array<{
@@ -1016,6 +1019,7 @@ export interface RoutableOrcaWorkflows {
   endTeam: FullOrca['endTeam'];
   getCollaborationSettings: FullOrca['getCollaborationSettings'];
   listExecutionDevices: FullOrca['listExecutionDevices'];
+  projectContext: FullOrca['projectContext'];
 }
 
 /**
@@ -1068,6 +1072,7 @@ function remoteOrcaWorkflows(deviceId: string): RoutableOrcaWorkflows {
       'maker:collaboration-settings:get',
     ) as FullOrca['getCollaborationSettings'],
     listExecutionDevices: t('maker:orca:execution-devices') as FullOrca['listExecutionDevices'],
+    projectContext: t('maker:worker:project-context') as FullOrca['projectContext'],
   };
 }
 

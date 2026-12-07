@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "提问导航",
+    "current": "正在看",
+    "loadEarlier": "加载更早的提问",
+    "loading": "正在加载…",
+    "count_one": "{{count}} 条",
+    "count_other": "{{count}} 条",
+    "attachments_one": "{{count}} 件附件",
+    "attachments_other": "{{count}} 件附件",
+    "all": "全部",
+    "mine": "我的",
+    "showAll": "显示全部提问",
+    "onlyMine": "只看我的提问"
+  },
   "githubPrs": {
     "status": {
       "open": "开放中",
@@ -331,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此任务已移到 {{name}} 继续，这里只读。",
+    "taskMoving": "正在移到 {{name}}…移动结束前不接收新消息。",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",

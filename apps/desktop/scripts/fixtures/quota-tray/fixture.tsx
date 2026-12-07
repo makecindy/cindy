@@ -2,7 +2,8 @@ import { mountPage } from '../../ui-page/harness';
 import i18n from '../../../src/renderer/i18n';
 import { QuotaTray } from '../../../src/renderer/quota-tray-panel';
 import { buildMenubarView, type MenubarSourceInput, type MenubarUsageScopeInput, type MenubarUsageSliceInput } from '../../../src/main/menubar/snapshot';
-import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../../../src/main/menubar/logos';
+import type { MenubarRouteInput } from '../../../src/main/menubar/routing';
+import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS, providerLogo } from '../../../src/main/menubar/logos';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarView } from '../../../src/shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../../../src/shared/quotaPanelDesign';
 import { buildMenubarDevices } from '../../../src/main/menubar/devices';
@@ -181,8 +182,44 @@ mountPage({
           },
         );
       }
+      let routes: MenubarRouteInput[] | undefined;
+      if (ctx.case === 'routing') {
+        const sub = (id: string, providerId: string, family: 'claude' | 'codex' | 'plugin', brand: string, account: string, usedPercent: number, resetMs: number): MenubarSourceInput => ({
+          kind: 'subscription', id, providerId, family, logoSvg: providerLogo(providerId, brand),
+          brand, account, plan: 'Pro',
+          windows: [{ kind: 'week', usedPercent, resetsAtMs: now + resetMs, windowMinutes: 10080 }],
+          credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+        });
+        sources.splice(0, sources.length,
+          sub('grok-1', 'xai', 'plugin', 'Grok', 'lizi-grok', 17, 5 * 86400000 + 14 * 3600000),
+          sub('claude-1', 'anthropic', 'claude', 'Claude', 'lizi-1', 60, 6 * 3600000),
+          sub('claude-2', 'anthropic', 'claude', 'Claude', 'lizi-2', 75, 2 * 86400000),
+          sub('claude-3', 'anthropic', 'claude', 'Claude', 'lizi-3', 55, 3 * 86400000),
+          sub('claude-4', 'anthropic', 'claude', 'Claude', 'lizi-4', 82, 4 * 86400000),
+          sub('codex-1', 'openai', 'codex', 'Codex', 'mxm', 42, 4 * 86400000 + 20 * 3600000),
+          sub('codex-2', 'openai', 'codex', 'Codex', 'lco', 66, 5 * 86400000),
+          sub('gemini-1', 'google', 'plugin', 'Google Gemini', 'jiali', 92, 2 * 86400000 + 19 * 3600000),
+          sub('gemini-2', 'google', 'plugin', 'Google Gemini', 'dash', 90, 3 * 86400000),
+          sub('gemini-3', 'google', 'plugin', 'Google Gemini', 'guy', 94, 4 * 86400000),
+        );
+        const anthropicMember = { providerId: 'anthropic', name: 'Anthropic', logoSvg: familyLogo('claude') };
+        const openaiMember = { providerId: 'openai', name: 'OpenAI', logoSvg: familyLogo('codex') };
+        const googleMember = { providerId: 'google', name: 'Google Gemini', logoSvg: providerLogo('google', 'Google Gemini') };
+        routes = [
+          { kind: 'merged', id: 'merged:anthropic', name: 'Anthropic', members: [anthropicMember] },
+          { kind: 'merged', id: 'merged:openai', name: 'OpenAI', members: [openaiMember] },
+          { kind: 'merged', id: 'merged:google', name: 'Google Gemini', members: [googleMember] },
+          {
+            kind: 'custom', id: 'custom:daily', name: '日常主力',
+            sources: [
+              { model: { id: 'claude-opus-4-6', name: 'Opus 4.6' }, name: 'Anthropic', logoSvg: familyLogo('claude'), members: [anthropicMember] },
+              { model: { id: 'gpt-5.4', name: 'GPT-5.4' }, name: 'OpenAI', logoSvg: familyLogo('codex'), members: [openaiMember] },
+            ],
+          },
+        ];
+      }
       const view = buildMenubarView({
-        nowMs: now, locale: ctx.locale, moneySymbol: '¥', settings, sources, tasks: [],
+        nowMs: now, locale: ctx.locale, moneySymbol: '¥', settings, sources, routes, tasks: [],
         usage: { days, scopes: { all: scope, local: scope } }, updatedAtMs: now,
         harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: strings,
         t: (key, values) => i18n.t('menubar.' + key, values) as string,

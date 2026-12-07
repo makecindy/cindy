@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 import { useSettingsTarget, type SettingsTargetApi } from './settingsTarget';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -339,6 +339,7 @@ export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boo
   const translate = useRef(t);
   translate.current = t;
   const [persona, setPersona] = useState<{ botName: string; soul: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'failed'>('idle');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 去抖窗口内未落盘的最新编辑 — 卸载时 flush, 600ms 内关面板不丢内容。
@@ -346,12 +347,19 @@ export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boo
 
   useEffect(() => {
     let cancelled = false;
+    setPersona(null);
+    setLoadError(null);
     void api.telegramBot
       .getPersona()
       .then((value) => {
         if (!cancelled) setPersona(value);
       })
-      .catch(() => {});
+      .catch(error => {
+        if (cancelled) return;
+        if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+          setLoadError('logic.errors.remoteCapabilityUnavailable');
+        }
+      });
     return () => {
       cancelled = true;
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -363,7 +371,9 @@ export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boo
     };
   }, [api]);
 
-  if (!persona) return null;
+  if (!persona) return loadError
+    ? <p role="status" className="text-12 text-[var(--settings-section-desc)]">{t(loadError)}</p>
+    : null;
 
   const save = (next: { botName: string; soul: string }) => {
     setPersona(next);

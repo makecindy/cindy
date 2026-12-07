@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
+import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
+import { throwOrcaServiceFailure } from '../orcaServiceFailure';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 
 import {
   buildNoProviderMessage,
@@ -559,7 +562,7 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
   const prepare = vi.fn()
     .mockResolvedValueOnce({
       token: 'mg-token-1',
-      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: 'medium' },
     })
     .mockResolvedValueOnce({ token: 'mg-empty-token' });
   const { deps } = createDeps({
@@ -581,6 +584,7 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
     resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium', modelGroup: 'coding' },
   });
   expect(deps.getCreationSelection).not.toHaveBeenCalled();
+  expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'medium', taskEffort: true } }));
 
   const unavailable = await service.createWorker({
     leadSessionId: 'lead-1',
@@ -590,6 +594,19 @@ it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit
     useCreationPrefs: true,
   });
   expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+});
+
+it('uses the explicit route effort for a local Worker even with a fallback agent', async () => {
+  const prepare = vi.fn(async () => ({
+    token: 'group-receipt',
+    route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: 'medium' },
+  }));
+  const { deps } = createDeps({ modelGroupStart: { prepare } });
+  const result = await createOrcaWorkerCreationService(deps).createWorker({
+    leadSessionId: 'lead-1', role: 'developer', label: 'developer-1', agent: 'codex', modelGroup: 'coding', effort: 'medium',
+  });
+  expect(prepare).toHaveBeenCalledWith('coding', expect.objectContaining({ context: { effort: 'medium', taskEffort: true } }));
+  expect(result).toMatchObject({ ok: true, resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6', effort: 'medium' } });
 });
 
 function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
@@ -723,6 +740,33 @@ function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
   const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', permissionMode: 'bypassPermissions' }));
+
+  it('uses the selected companion route rather than temporary Worker preferences', async () => {
+    const admit = admitted();
+    const linkBotToCollabSession = vi.fn(async () => true);
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: admit,
+      linkBotToCollabSession,
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'dsh-pro',
+        providerId: PROVIDER, agentDeviceId: null,
+      })),
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+      useCreationPrefs: true,
+    })).resolves.toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'dsh-pro', providerId: PROVIDER } });
+    expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
+    expect(linkBotToCollabSession).toHaveBeenCalledWith('buddy', WORKER_SESSION_ID);
+  });
+
+  it('rejects companion creation when the host cannot bind companion identity', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
 
   it('starts the Worker on the plugin engine the host admitted, without the built-in catalog', async () => {
     const admit = admitted();
@@ -1053,7 +1097,12 @@ describe('Orca worker working directory', () => {
 
   it.each(['', ' ', 'relative/project', './project', 'a\0b'])('rejects invalid directory %j before creating anything', async (workingDir) => {
     const { deps, service } = createDeps();
-    expect(await service.createWorker({ ...params, workingDir })).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected invalid directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
@@ -1062,8 +1111,13 @@ describe('Orca worker working directory', () => {
 
   it.each(['missing directory', 'not a directory', 'collaboration disabled'])('does not fall back when resolution fails: %s', async (reason) => {
     const { deps, service } = createDeps({ resolveWorkerWorkingDir: vi.fn(async () => { throw new Error(reason); }) });
-    expect(await service.createWorker({ ...params, workingDir: path.resolve('candidate') }))
-      .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const workingDir = path.resolve('candidate');
+    const result = await service.createWorker({ ...params, workingDir });
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    if (result.ok) throw new Error('Expected unavailable directory rejection');
+    let ipcError: unknown;
+    try { throwOrcaServiceFailure(result); } catch (error) { ipcError = error; }
+    expect(remoteWorkerProjectFailure(ipcError, { workingDir })).toBe('directory');
     expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
     expect(deps.bootstrapSession).not.toHaveBeenCalled();
     expect(deps.dispatchWorkerTask).not.toHaveBeenCalled();
@@ -3623,7 +3677,7 @@ describe('local Worker worktree ownership', () => {
     expect(deps.createWorkerWorktree).not.toHaveBeenCalled();
   });
 
-  it.each(['Repository has no commits', 'Worktree source_branch must reference an existing commit'])('rejects an unavailable Git target before reservation: %s', async message => {
+  it.each(['Repository has no commits', ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing])('rejects an unavailable Git target before reservation: %s', async message => {
     const {deps, service} = createDeps({createWorkerWorktree: vi.fn(), discardWorkerWorktree: vi.fn(),
       resolveWorkerWorktreeSource: vi.fn(async () => {throw new Error(message);}),
     });
@@ -3654,7 +3708,7 @@ describe('local Worker worktree ownership', () => {
       expect(deps.discardWorkerWorktree).not.toHaveBeenCalled();
     } else {
       expect(result).toMatchObject({ok: false, errorCode: 'INVALID_PARAMS',
-        message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started'});
+        message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable});
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
       expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
       expect(deps.discardWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID);

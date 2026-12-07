@@ -35,6 +35,11 @@ import {
 } from '../remoteResources.js';
 
 describe('REMOTE_INVOKE_ALLOWLIST', () => {
+  it('admits Worker project context but not project labels', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-context')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-label')).toBe(false);
+  });
+
   it('allows the scoped same-account peer app update channel while keeping raw update IPCs forbidden', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(PEER_APP_UPDATE_CHANNEL)).toBe(true);
     for (const raw of ['update-check-now', 'update-get-status', 'update-auto-settings-set', 'relaunch-to-update']) {

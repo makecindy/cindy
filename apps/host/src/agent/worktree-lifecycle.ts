@@ -23,6 +23,7 @@ import {
   type BranchSyncReadOptions,
 } from '../../../desktop/src/main/worktree/branchSync.js';
 import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { detectCwdForHostRead } from '../../../desktop/src/main/worktree/detectCwd.js';
 import { inventoryWorktree as inventoryWorktreeDirect } from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
 import {
   getWorktreeRestoreStatus,
@@ -37,6 +38,8 @@ import { getDbClient, type CurrentDbClientSnapshot } from '../../../desktop/src/
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { eq } from 'drizzle-orm';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createWorktreeBrowseReads } from './worktree-browse.js';
+import { readHostWorktreeRestoreStatus } from './worktree-restore-status.js';
 import {
   projectWorktreeRegistry,
   readOwnerWorktreeScope,
@@ -47,8 +50,7 @@ export type HostBranchSyncReadOptions = ReadOnlyGitBudget & Required<Pick<Branch
 
 export function detectHostWorktreeForRead(cwd: string, options?: ReadOnlyGitBudget) {
   const budget = createReadOnlyGitBudget(options);
-  return detectCwd(cwd, {
-    repairSafeDirectory: false,
+  return detectCwdForHostRead(cwd, {
     signal: budget.signal,
     deadlineAtMs: budget.deadlineAtMs,
   });
@@ -157,6 +159,9 @@ export function createHostWorktreeLifecycle(
   };
 
   return {
+    browse: createWorktreeBrowseReads(profileDir),
+    restoreStatus: (sessionId: string, input: Parameters<typeof readHostWorktreeRestoreStatus>[2]) =>
+      readHostWorktreeRestoreStatus(profileDir, sessionId, input),
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
       const result = await detectCwd(cwd, options);
       return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };

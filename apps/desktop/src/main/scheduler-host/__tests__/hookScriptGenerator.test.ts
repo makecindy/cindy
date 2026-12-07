@@ -511,7 +511,9 @@ describe('installHookScript(统一安装通道:script/description 双模式 + �
       writeFileSync(path.join(skill(revision), 'decision'), revision === 'old' ? '0' : '2');
     }
     symlinkSync(skill('old'), projection, 'junction');
-    const literal = JSON.stringify(path.join(skill('old'), 'decision'));
+    const alias = path.join(dir, 'data-alias');
+    symlinkSync(path.dirname(state), alias, 'junction');
+    const literal = JSON.stringify(path.join(alias, path.relative(path.dirname(state), skill('old')), 'decision'));
     const script = [
       "import { readFileSync } from 'node:fs';",
       `// Original input: ${literal}`,

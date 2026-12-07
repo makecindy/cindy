@@ -4,8 +4,10 @@ import path from 'node:path';
 import { createComputerIdleReader, isKdeWaylandSession } from '../host-platform/kdeWaylandIdle.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
+import { createSharedPowerMonitorAdapter } from '../powerMonitorHub.js';
 import { createComputerRuntime } from './computer.js';
 export type { ComputerDriverInstallResult, ComputerDriverUpdateCheck, ComputerDriverAutoUpdateOutcome, ComputerDriverAutoUpdateRecord, ComputerDriverPermissionGrantResult, ComputerMcpDepsOptions, ActivityTimeoutOptions, CuaDriverReleaseAsset, ComputerDriverUpdateProgress } from './computer.js';
+const sharedPowerMonitor = createSharedPowerMonitorAdapter<'lock-screen' | 'unlock-screen'>();
 const idleReader = createComputerIdleReader(
   () => powerMonitor.getSystemIdleTime(),
   (): boolean => isDesktopScreenLocked(),
@@ -66,12 +68,8 @@ export const {
   // Read Electron's monitor at the original call sites, not during module
   // assembly (it may not be available before app readiness).
   powerMonitor: {
-    on: (event, listener) => event === 'lock-screen'
-      ? powerMonitor.on('lock-screen', listener)
-      : powerMonitor.on('unlock-screen', listener),
-    removeListener: (event, listener) => event === 'lock-screen'
-      ? powerMonitor.removeListener('lock-screen', listener)
-      : powerMonitor.removeListener('unlock-screen', listener),
+    on: (event, listener) => sharedPowerMonitor.on(event, listener),
+    removeListener: (event, listener) => sharedPowerMonitor.removeListener(event, listener),
     getSystemIdleTime: idleReader.sample,
     getSystemIdleState: threshold => powerMonitor.getSystemIdleState(threshold),
   },

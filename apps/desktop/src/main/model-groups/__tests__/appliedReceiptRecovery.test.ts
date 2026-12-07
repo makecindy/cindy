@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as schema from '../../localDb/schema';
-import { applyAgentSwitchToSessionRowWithPorts } from '../../localDb/agentSwitchRows';
+import { applyAgentSwitchToSessionRowWithPorts, persistProviderGroupRouteRow } from '../../localDb/agentSwitchRows';
 import {
   createSessionModelChoiceStore,
   finalizeAppliedSessionModelChoice,
@@ -93,7 +93,7 @@ beforeEach(() => {
   fx.file = path.join(dir, 'bindings.json');
   open();
   db.exec(
-    "CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,pending_model_choice TEXT,model TEXT,provider_id TEXT,agent_kind TEXT,agent_device_id TEXT,sdk_session_id TEXT,effort TEXT,fast_mode INTEGER,scheduled_model_baseline TEXT,permission_mode TEXT DEFAULT 'ask',updated_at INTEGER); INSERT INTO sessions(id,status,agent_kind,provider_id,model) VALUES('task','active','pi','a','A')",
+    "CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,pending_model_choice TEXT,model TEXT,provider_id TEXT,agent_kind TEXT,agent_device_id TEXT,orca_remote_lead TEXT,sdk_session_id TEXT,effort TEXT,fast_mode INTEGER,scheduled_model_baseline TEXT,permission_mode TEXT DEFAULT 'ask',updated_at INTEGER); INSERT INTO sessions(id,status,agent_kind,provider_id,model) VALUES('task','active','pi','a','A')",
   );
   db.close();
 });
@@ -102,6 +102,26 @@ afterEach(() => {
   if (db.open) db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+// #16159: the same commit that switches the route preserves previous providers
+// across restart, including repeated switches and a return to local execution.
+it('persists outstanding Worker providers with the route change', async () => {
+  open();
+  db.prepare("UPDATE sessions SET agent_device_id='A', orca_remote_lead=? WHERE id=?")
+    .run(JSON.stringify({ leadDeviceId: 'lead', leadSessionId: 'task', workerLabel: 'worker' }), sid);
+  // A may have accepted open before the acknowledgement was lost. The startup
+  // retry and its replay land B without going through a manual agent switch.
+  await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b' });
+  await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b2' });
+  const readPrevious = () => JSON.parse(db.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(sid) as string);
+  expect(readPrevious()).toMatchObject({ previousProviderDevices: ['A'] });
+  for (const device of ['A', null]) {
+    await applyAgentSwitchToSessionRowWithPorts(sid, { ...target, agentDeviceId: device }, rowPorts);
+  }
+  db.close();
+  open();
+  expect(readPrevious()).toMatchObject({ previousProviderDevices: ['A', 'B'] });
+});
+
 it.each([false, true])('preserves task effort after route commit, interruption=%s', async (interrupted) => {
   const { store, ports } = open();
   await store.write(sid, { kind: 'route', selection, options: { taskEffort: true, effort: 'high' } });

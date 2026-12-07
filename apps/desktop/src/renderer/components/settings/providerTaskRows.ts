@@ -1,7 +1,7 @@
 import { actualSourceIdForModel, effectiveSourceIdForModel, findCatalogModel, displayNameOfStoredModelId, type ProviderView, type ListedSourceRef } from '@cindy/model-providers';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../../shared/agentKindConversion';
 import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
-import type { PluginEngineView } from '../../../shared/pluginEngines';
+import { pluginEngineHostProviderIdFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { sessionProviderSource } from '../../../shared/sessionProviderSource';
@@ -63,10 +63,22 @@ export function attributeProviderTask(session: Session, index: ProviderTaskRoute
     source = share.providerId;
     if (!engine && catalog) modelName = findCatalogModel(catalog.find(item => item.id === source), route.model, dbToMakerAgentKind(route.agentKind))?.name;
   } else if (engine) {
-    const entry = index.engines.find(item => item.deviceId === deviceId && item.engine.providerId === explicit);
-    if (!entry) return null;
-    source = entry.engine.providerId;
-    modelName = entry.engine.models.find(model => model.id === route.model)?.displayName;
+    const hostProviderId = !deviceId ? pluginEngineHostProviderIdFromProviderId(explicit) : null;
+    if (hostProviderId) {
+      const available = catalog ?? [];
+      const provider = available.find(item => item.id === hostProviderId);
+      const alias = provider?.subscriptionPoolAlias ? provider.subscriptionPoolTarget ?? 'openai' : undefined;
+      const targetProvider = alias ? available.find(item => item.id === alias) ?? provider : provider;
+      modelName = findCatalogModel(targetProvider, route.model, 'pi')?.name
+        ?? findCatalogModel(targetProvider, route.model, 'codex')?.name
+        ?? findCatalogModel(targetProvider, route.model, 'claude-code')?.name;
+      source = alias ?? hostProviderId;
+    } else {
+      const entry = index.engines.find(item => item.deviceId === deviceId && item.engine.providerId === explicit);
+      if (!entry) return null;
+      source = entry.engine.providerId;
+      modelName = entry.engine.models.find(model => model.id === route.model)?.displayName;
+    }
   } else if (catalog || (deviceId && explicit)) {
     const available = catalog ?? [];
     const agent = dbToMakerAgentKind(route.agentKind);

@@ -53,6 +53,10 @@ import { claudeLongLivedTokenFile, claudeLongLivedTokenFileVersion } from './cli
 import { claudeMcpServerToolsReport, type ClaudeMcpServerStatusEntry } from './mcp-server-tools.js';
 import { callClaudeToolCatalog } from './native-tool-catalog.js';
 import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
+import {
   reportSubagentModelDiagnostics,
   resolveSubagentModelDefault,
   type ResolveSubagentModelDefaultResult,
@@ -1637,6 +1641,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     // 必须早于下面的 configuredWindows （窗口表在 buildQuery 之前就要用它，
     // 否则会撞 TDZ）。
     let mutableContextWindowBudget: number | null = opts.contextWindowBudget ?? null;
+    // A native account may execute on the built-in route for a different subscription pool.
+    // Window settings belong to the logical provider selected for this session.
+    const contextProviderFor = (provider: string | null | undefined) =>
+      (provider ?? null) === (opts.providerId ?? null)
+        ? nativeSubscriptionAccount?.contextProviderId ?? provider : provider;
+    const initialContextProvider = contextProviderFor(opts.providerId);
     const binaryPath = opts.remoteHostId ? undefined : this.deps.binaryPath;
     const providerRoutedModels = this.capabilities.availableModels.filter((model) =>
       isProviderRoutedModel(model.id),
@@ -1654,9 +1664,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       contextWindow: number;
       mirrorOneMillionSuffix: false;
     } | null => {
-      if (!opts.providerId) return null;
+      if (!initialContextProvider) return null;
       if (!opts.model.startsWith('claude-')) return null;
-      const verified = this.deps.resolveVerifiedContextWindow?.(opts.providerId, opts.model);
+      const verified = this.deps.resolveVerifiedContextWindow?.(initialContextProvider, opts.model);
       if (typeof verified !== 'number' || verified <= 0) return null;
       return {
         id: sdkModelFor(opts.model),
@@ -1669,8 +1679,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       const normalized = normalizeClaudeSubagentModel(exact);
       try {
         const resolveVerified = this.deps.resolveVerifiedContextWindow;
-        const verified = resolveVerified?.(opts.providerId ?? null, exact, Number.MAX_SAFE_INTEGER)
-          ?? (exact === normalized ? null : resolveVerified?.(opts.providerId ?? null, normalized, Number.MAX_SAFE_INTEGER));
+        const verified = resolveVerified?.(initialContextProvider ?? null, exact, Number.MAX_SAFE_INTEGER)
+          ?? (exact === normalized ? null : resolveVerified?.(initialContextProvider ?? null, normalized, Number.MAX_SAFE_INTEGER));
         if (typeof verified === 'number' && Number.isFinite(verified) && verified > 0) return verified;
       } catch {
         // Fall back to catalog metadata when route verification is unavailable.
@@ -1685,7 +1695,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 其余模型条目保持目录/上限口径。
         const limit = model === opts.model && mutableContextWindowBudget !== null
           ? mutableContextWindowBudget
-          : this.deps.resolveModelContextLimit?.(opts.providerId, model);
+          : this.deps.resolveModelContextLimit?.(initialContextProvider, model);
         return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
           ? [{
             id: model === opts.model ? sdkModel : toSdkModelString(model, resolveSubagentModelCapacity(model)),
@@ -1970,7 +1980,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       model = mutableModel,
       provider = mutableProviderId,
     ): number | undefined =>
-      this.deps.resolveModelCompactionPct?.(provider, model)
+      this.deps.resolveModelCompactionPct?.(contextProviderFor(provider), model)
         ?? this.deps.runtimeConfig.autoCompactThresholdPct;
     const autoCompactController =
       getAutoCompactThresholdPct() === undefined
@@ -3103,7 +3113,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (mutableContextWindowBudget !== null && Number.isFinite(mutableContextWindowBudget) && mutableContextWindowBudget > 0) {
         return mutableContextWindowBudget;
       }
-      const configured = this.deps.resolveModelContextLimit?.(providerId, model);
+      const source = contextProviderFor(providerId);
+      const configured = this.deps.resolveModelContextLimit?.(source, model);
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
 
       // 核实窗口按会话实际来源取。host 注入了 resolver 时,null = 不要收敛
@@ -3111,7 +3122,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       // 只有未注入 resolver 的路径(测试 / 无 host)才退回扁平目录。
       const resolveVerified = this.deps.resolveVerifiedContextWindow;
       if (resolveVerified) {
-        const verified = resolveVerified(providerId, model);
+        const verified = resolveVerified(source, model);
         return typeof verified === 'number' && verified > 0 ? verified : undefined;
       }
       const descriptor = this.capabilities.availableModels.find((item) => item.id === model);
@@ -4173,7 +4184,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             ? { toolGuards: remoteToolGuards }
             : {}),
           systemPrompt: (() => {
-            const appendText = buildClaudeSystemPromptAppend({
+            const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
@@ -4185,6 +4196,31 @@ export class ClaudeCodeAgent extends BaseAgent {
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
               userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+            };
+            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            this.deps.logger.info('session startup context footprint', {
+              ...buildStartupContextFootprint({
+                engine: 'claude-code',
+                sessionMode: deriveContextSessionMode({
+                  reviewMode,
+                  remoteHostId: opts.remoteHostId,
+                  isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+                  hostedGuest: hosted?.guest === true,
+                }),
+                systemBlocks: {
+                  answerDelivery: appendParts.answerDeliveryPrompt,
+                  botProfile: appendParts.botProfilePrompt,
+                  botProfileContext: appendParts.botProfileContextPrompt,
+                  botUserProfile: appendParts.botUserProfilePrompt,
+                  deviceHostedNote: appendParts.deviceHostedNote,
+                  ghostRoster: appendParts.ghostRosterPrompt,
+                  hostSystem: appendParts.hostSystemPrompt,
+                  makerMemoryIndex: appendParts.makerMemoryIndex,
+                  makerMemoryRules: appendParts.makerMemoryRules,
+                  userPrompt: appendParts.userPrompt,
+                },
+                mcpServerNames: Object.keys(remoteMcpServers ?? {}),
+              }),
             });
             return {
               type: 'preset' as const,
@@ -4793,7 +4829,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           //                                    每次 startSession 透传, 优先级最高)
           // 空段被 .filter 跳过 (.md 文件为空 / userPrompt 为空 = 不 append).
           systemPrompt: (() => {
-            const appendText = buildClaudeSystemPromptAppend({
+            const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
               ghostRosterPrompt,
@@ -4805,6 +4841,31 @@ export class ClaudeCodeAgent extends BaseAgent {
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
               userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
+            };
+            const appendText = buildClaudeSystemPromptAppend(appendParts);
+            this.deps.logger.info('session startup context footprint', {
+              ...buildStartupContextFootprint({
+                engine: 'claude-code',
+                sessionMode: deriveContextSessionMode({
+                  reviewMode,
+                  remoteHostId: opts.remoteHostId,
+                  isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+                  hostedGuest: hosted?.guest === true,
+                }),
+                systemBlocks: {
+                  answerDelivery: appendParts.answerDeliveryPrompt,
+                  botProfile: appendParts.botProfilePrompt,
+                  botProfileContext: appendParts.botProfileContextPrompt,
+                  botUserProfile: appendParts.botUserProfilePrompt,
+                  deviceHostedNote: appendParts.deviceHostedNote,
+                  ghostRoster: appendParts.ghostRosterPrompt,
+                  hostSystem: appendParts.hostSystemPrompt,
+                  makerMemoryIndex: appendParts.makerMemoryIndex,
+                  makerMemoryRules: appendParts.makerMemoryRules,
+                  userPrompt: appendParts.userPrompt,
+                },
+                mcpServerNames: Object.keys(mcpServers ?? {}),
+              }),
             });
             return {
               type: 'preset' as const,
@@ -5293,6 +5354,18 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (oldest !== undefined) bashCommandByToolUseId.delete(oldest);
       }
     }
+    // 最近结束的后台任务输出文件(按 taskId,有界):命令结束后任务登记即出表,任务卡与
+    // 后台任务面板仍要读得到它的最终输出。只记路径不读内容;超限丢最老的。
+    const endedBackgroundTaskOutputFiles = new Map<string, string>();
+    const ENDED_BACKGROUND_TASK_OUTPUT_LIMIT = 32;
+    function rememberEndedBackgroundTaskOutput(taskId: string, outputFile: string): void {
+      endedBackgroundTaskOutputFiles.delete(taskId);
+      endedBackgroundTaskOutputFiles.set(taskId, outputFile);
+      if (endedBackgroundTaskOutputFiles.size > ENDED_BACKGROUND_TASK_OUTPUT_LIMIT) {
+        const oldest = endedBackgroundTaskOutputFiles.keys().next().value;
+        if (oldest !== undefined) endedBackgroundTaskOutputFiles.delete(oldest);
+      }
+    }
     // SDK task progress can race behind its terminal notification. Once a task
     // is terminal within the current Query generation, a late running/progress
     // patch must not resurrect it into runningBackgroundTasks and manufacture
@@ -5648,6 +5721,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           pendingBashContinuationBehindTurn = turnInFlight;
           pendingBashContinuationUntil = turnInFlight ? 0 : performance.now() + WAKE_CONTRACT_GRACE_MS;
         }
+        const endedOutputFile =
+          typeof data?.outputFile === 'string' && data.outputFile ? data.outputFile : prev?.outputFile;
+        if (endedOutputFile) rememberEndedBackgroundTaskOutput(taskId, endedOutputFile);
         runningBackgroundTasks.delete(taskId);
         terminalBackgroundTaskIds.add(taskId);
         const claim = activeContinuationClaim();
@@ -8182,6 +8258,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(info.outputFile ? { outputFile: info.outputFile } : {}),
           ...(info.commandKind ? { backgroundCommandKind: info.commandKind } : {}),
         }));
+      },
+
+      findBackgroundTaskOutputFile(taskId: string) {
+        // 运行中的任务以登记为准;已结束的取最近结束记录(有界)。会话关闭后不再提供。
+        if (closed) return undefined;
+        return runningBackgroundTasks.get(taskId)?.outputFile ?? endedBackgroundTaskOutputFiles.get(taskId);
       },
 
       countPendingWakeContinuations() {

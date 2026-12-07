@@ -1,25 +1,24 @@
 /**
  * 会话引用解析器。
  *
- * renderer 只提交定位信息；main 从本地 SQLite 或已授权的在线 device-link
- * 设备读取权威历史。整次用户请求共享 20 条 / 约 8k token 的硬预算。
+ * 普通会话链接（无 `messageClientId`）只传递 sessionId，由模型按需调用
+ * `get_task_digest` / `get_chat_history` 读取；已在正文内联的消息芯片
+ * 同样不再重复注入。这里仅对未内联的原始 `?message=` 锚点读取那一条目标消息，
+ * 整次用户请求共享约 8k token 的硬预算。
  */
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
-import { DL_HISTORY_MESSAGES_CHANNEL } from '@cindy/device-link';
+import { and, eq, gt, inArray, isNull, type SQL } from 'drizzle-orm';
 import type { getSelfDeviceId, remoteInvoke } from '../device-link/index.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { messages, sessions } from '../localDb/schema.js';
-import { readLatestSessionTerminal } from '../localDb/sessionTerminal.js';
 import { messageToCamel } from '../localDb/mapper.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
-import { agentInputMessageReferenceKey } from '@cindy/maker-shared/agent-input-projection';
 import {
   MAX_SESSION_REFERENCES,
+  selectSessionRefsForHydration,
   serializeSessionReferencePayload,
   type AgentInputSessionRef,
   type AgentInputSessionReferenceContext,
   type AgentInputSessionReferenceMessage,
-  type AgentInputSessionReferenceTerminal,
 } from '../../shared/agentInputQueue.js';
 
 /** The cross-device reads (the desktop: device-link/index.ts), passed in by the caller. */
@@ -36,7 +35,6 @@ const MAX_REFERENCE_ID_LENGTH = 256;
 const MAX_REFERENCE_TITLE_LENGTH = 128;
 
 const ALLOWED_ROLES = ['user', 'assistant'] as const;
-const messageRowid = sql<number>`"messages"."rowid"`;
 
 export class SessionReferenceError extends Error {
   constructor(
@@ -113,103 +111,33 @@ function sliceTailToTokenBudget(text: string, budget: number): string {
   return `…${text.slice(text.length - low)}`;
 }
 
-function fitMessagesToTokenBudget(
-  raw: AgentInputSessionReferenceMessage[],
+function fitAnchorToTokenBudget(
+  anchor: AgentInputSessionReferenceMessage,
   tokenBudget: number,
-  anchorIndex?: number,
-  options?: { excludeAnchor?: boolean },
 ): {
   messages: AgentInputSessionReferenceMessage[];
   usedTokens: number;
   truncated: boolean;
-  /** Position of the anchor inside `messages`; -1 when it is not part of the quote. */
-  anchorPosition: number;
 } {
-  if (anchorIndex !== undefined && raw[anchorIndex]) {
-    const anchor = raw[anchorIndex];
-    const anchorTokens = estimateReferenceTokens(anchor.content);
-    // The anchor can already be delivered verbatim inside the user message. In
-    // that case the quote only carries the surrounding context, and the anchor
-    // body must not be paid for twice.
-    const excludeAnchor = options?.excludeAnchor === true;
-    if (!excludeAnchor && anchorTokens >= tokenBudget) {
-      const content = sliceTailToTokenBudget(anchor.content, tokenBudget);
-      return {
-        messages: content ? [{ ...anchor, content }] : [],
-        usedTokens: tokenBudget,
-        truncated: true,
-        anchorPosition: content ? 0 : -1,
-      };
-    }
-
-    let remaining = excludeAnchor ? tokenBudget : tokenBudget - anchorTokens;
-    const kept = new Map<number, AgentInputSessionReferenceMessage>();
-    if (!excludeAnchor) kept.set(anchorIndex, anchor);
-    let budgetExhausted = false;
-    let partialTruncation = false;
-    for (let distance = 1; kept.size < raw.length && !budgetExhausted; distance += 1) {
-      if (remaining === 0) break;
-      const candidates: number[] = [anchorIndex - distance, anchorIndex + distance];
-      let found = false;
-      for (const index of candidates) {
-        if (index === anchorIndex) continue;
-        const message = raw[index];
-        if (!message) continue;
-        found = true;
-        const tokens = estimateReferenceTokens(message.content);
-        if (tokens <= remaining) {
-          kept.set(index, message);
-          remaining -= tokens;
-        } else if (remaining > 0) {
-          const content = sliceTailToTokenBudget(message.content, remaining);
-          if (content) kept.set(index, { ...message, content });
-          partialTruncation = true;
-          remaining = 0;
-          budgetExhausted = true;
-          break;
-        }
-      }
-      if (!found) break;
-    }
-    const messages = [...kept.entries()].sort(([a], [b]) => a - b).map(([, message]) => message);
-    // The anchor was left out on purpose (it is already in the user message),
-    // so it does not count as a budget loss.
-    const available = raw.length - (excludeAnchor ? 1 : 0);
+  const anchorTokens = estimateReferenceTokens(anchor.content);
+  if (anchorTokens <= tokenBudget) {
     return {
-      messages,
-      usedTokens: tokenBudget - remaining,
-      truncated: partialTruncation || kept.size < available,
-      anchorPosition: excludeAnchor ? -1 : messages.indexOf(anchor),
+      messages: [anchor],
+      usedTokens: anchorTokens,
+      truncated: false,
     };
   }
-
-  const kept: AgentInputSessionReferenceMessage[] = [];
-  let remaining = tokenBudget;
-  let truncated = false;
-  for (let index = raw.length - 1; index >= 0; index--) {
-    const message = raw[index];
-    if (!message) continue;
-    const tokens = estimateReferenceTokens(message.content);
-    if (tokens <= remaining) {
-      kept.unshift(message);
-      remaining -= tokens;
-      continue;
-    }
-    if (remaining > 0) {
-      const content = sliceTailToTokenBudget(message.content, remaining);
-      if (content) kept.unshift({ ...message, content });
-      remaining = 0;
-    }
-    truncated = true;
-    break;
-  }
-  return { messages: kept, usedTokens: tokenBudget - remaining, truncated, anchorPosition: -1 };
+  const content = sliceTailToTokenBudget(anchor.content, tokenBudget);
+  return {
+    messages: content ? [{ ...anchor, content }] : [],
+    usedTokens: tokenBudget,
+    truncated: true,
+  };
 }
 
 /** Enforce the budget on the exact JSON that will be injected, including escaping and metadata. */
 function fitSerializedPayloadBudget(
   input: readonly AgentInputSessionReferenceContext[],
-  anchorPositions: readonly number[] = [],
 ): AgentInputSessionReferenceContext[] {
   const contexts = input.map((context) => ({
     ...context,
@@ -217,35 +145,14 @@ function fitSerializedPayloadBudget(
   }));
   let tokens = estimateReferenceTokens(serializeSessionReferencePayload(contexts));
   while (tokens > FINAL_REFERENCE_PAYLOAD_TOKENS) {
-    // The anchor is the message the user pointed at: it must not lose its head
-    // while other quoted content can still be shed.
     let targetContext: AgentInputSessionReferenceContext | undefined;
     let targetMessage: AgentInputSessionReferenceMessage | undefined;
-    for (let contextIndex = 0; contextIndex < contexts.length; contextIndex += 1) {
-      const context = contexts[contextIndex];
-      const anchorPosition = anchorPositions[contextIndex] ?? -1;
-      for (let messageIndex = 0; messageIndex < context.messages.length; messageIndex += 1) {
-        if (messageIndex === anchorPosition) continue;
-        const message = context.messages[messageIndex];
-        // A one-character body cannot shed more content; picking it would stall
-        // the loop and mask the anchor fallback below.
+    for (const context of contexts) {
+      for (const message of context.messages) {
         if (message.content.length <= 1) continue;
         if (!targetMessage || message.content.length > targetMessage.content.length) {
           targetContext = context;
           targetMessage = message;
-        }
-      }
-    }
-    if (!targetMessage) {
-      // No neighbor can shrink any further; trim the anchor rather than
-      // dropping the whole quote.
-      for (const context of contexts) {
-        for (const message of context.messages) {
-          if (message.content.length <= 1) continue;
-          if (!targetMessage || message.content.length > targetMessage.content.length) {
-            targetContext = context;
-            targetMessage = message;
-          }
         }
       }
     }
@@ -289,123 +196,10 @@ function toReferenceMessage(row: Record<string, unknown>): AgentInputSessionRefe
   };
 }
 
-async function readLocalRows(
-  ref: AgentInputSessionRef,
-  limit: number,
-  clearedAt: number | null,
-): Promise<{ rows: Record<string, unknown>[]; sourceTruncated: boolean }> {
-  const db = getDbClient().drizzle;
-  type LocalMessageRow = {
-    message: Parameters<typeof messageToCamel>[0];
-    rowid: number;
-  };
-  const visible: SQL<unknown>[] = [
-    eq(messages.sessionId, ref.sessionId),
-    isNull(messages.rewindAt),
-    inArray(messages.role, [...ALLOWED_ROLES]),
-  ];
-  if (clearedAt !== null) visible.push(gt(messages.createdAt, clearedAt));
-
-  const fetchWindow = async (
-    where: Array<SQL<unknown> | undefined>,
-    orderBy: SQL<unknown>[],
-    desired: number,
-  ): Promise<{ rows: LocalMessageRow[]; sourceTruncated: boolean }> => {
-    const rows: LocalMessageRow[] = [];
-    const batchSize = Math.max(1, desired + 1);
-    let offset = 0;
-    let sourceTruncated = false;
-    while (true) {
-      const page = await db
-        .select({ message: messages, rowid: messageRowid })
-        .from(messages)
-        .where(and(...where.filter((part): part is SQL<unknown> => part !== undefined)))
-        .orderBy(...orderBy)
-        .limit(batchSize)
-        .offset(offset);
-      rows.push(...(page as LocalMessageRow[]));
-      const visibleCount = rows.reduce((count, row) => (
-        count + (toReferenceMessage(messageToCamel(row.message) as unknown as Record<string, unknown>) ? 1 : 0)
-      ), 0);
-      if (visibleCount >= desired || page.length < batchSize) {
-        sourceTruncated = page.length === batchSize;
-        break;
-      }
-      offset += page.length;
-    }
-    return { rows, sourceTruncated };
-  };
-
-  if (!ref.messageClientId) {
-    const loaded = await fetchWindow(
-      visible,
-      [desc(messages.createdAt), desc(messageRowid)],
-      limit,
-    );
-    const mapped = loaded.rows
-      .map(({ message }) => messageToCamel(message) as unknown as Record<string, unknown>)
-      .filter((row) => toReferenceMessage(row) !== null);
-    return {
-      rows: mapped.slice(0, limit).reverse(),
-      sourceTruncated: loaded.sourceTruncated || mapped.length > limit,
-    };
-  }
-
-  const [anchor] = await db
-    .select({ message: messages, rowid: messageRowid })
-    .from(messages)
-    .where(and(...visible, eq(messages.clientId, ref.messageClientId)))
-    .limit(1);
-  if (!anchor) {
-    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到消息锚点 ${ref.messageClientId}`);
-  }
-  const beforeLimit = Math.floor((limit - 1) / 2);
-  const afterLimit = limit - beforeLimit - 1;
-  const before = await fetchWindow(
-    [
-      ...visible,
-      or(
-        lt(messages.createdAt, anchor.message.createdAt),
-        and(eq(messages.createdAt, anchor.message.createdAt), lt(messageRowid, anchor.rowid)),
-      ),
-    ],
-    [desc(messages.createdAt), desc(messageRowid)],
-    beforeLimit,
-  );
-  const after = await fetchWindow(
-    [
-      ...visible,
-      or(
-        gt(messages.createdAt, anchor.message.createdAt),
-        and(eq(messages.createdAt, anchor.message.createdAt), gt(messageRowid, anchor.rowid)),
-      ),
-    ],
-    [asc(messages.createdAt), asc(messageRowid)],
-    afterLimit,
-  );
-  const beforeRows = before.rows
-    .map(({ message }) => messageToCamel(message) as unknown as Record<string, unknown>)
-    .filter((row) => toReferenceMessage(row) !== null);
-  const afterRows = after.rows
-    .map(({ message }) => messageToCamel(message) as unknown as Record<string, unknown>)
-    .filter((row) => toReferenceMessage(row) !== null);
-  return {
-    rows: [
-      ...beforeRows.slice(0, beforeLimit).reverse(),
-      messageToCamel(anchor.message) as unknown as Record<string, unknown>,
-      ...afterRows.slice(0, afterLimit),
-    ],
-    sourceTruncated: before.sourceTruncated || after.sourceTruncated ||
-      beforeRows.length > beforeLimit || afterRows.length > afterLimit,
-  };
-}
-
-async function resolveLocal(
-  ref: AgentInputSessionRef,
-  messageLimit: number,
+async function resolveLocalAnchor(
+  ref: AgentInputSessionRef & { messageClientId: string },
   tokenBudget: number,
-  options?: { excludeAnchor?: boolean },
-): Promise<{ context: AgentInputSessionReferenceContext; usedTokens: number; anchorPosition: number }> {
+): Promise<{ context: AgentInputSessionReferenceContext; usedTokens: number }> {
   const db = getDbClient().drizzle;
   const [session] = await db
     .select({
@@ -416,54 +210,43 @@ async function resolveLocal(
     .from(sessions)
     .where(eq(sessions.id, ref.sessionId))
     .limit(1);
-  if (!session) throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到本机任务 ${ref.sessionId}`);
-  const loaded = await readLocalRows(ref, messageLimit, session.clearedAt ?? null);
-  // A recent local snapshot may legitimately end at a partial assistant
-  // message when the turn failed.  Preserve only a safe status marker; never
-  // inject the persisted error body into the quoted context.
-  let terminal: AgentInputSessionReferenceTerminal | undefined;
-  if (!ref.messageClientId) {
-    try {
-      terminal = await readLatestSessionTerminal(ref.sessionId, session.clearedAt ?? null);
-    } catch {
-      // Terminal status is diagnostic metadata; a transient read failure must
-      // not make an otherwise valid session reference fail closed.
-      terminal = undefined;
-    }
+  if (!session) {
+    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到本机任务 ${ref.sessionId}`);
   }
-  const mappedWithAnchor = loaded.rows
-    .map((row) => ({ message: toReferenceMessage(row), isAnchor: row.clientId === ref.messageClientId }))
-    .filter((entry): entry is { message: AgentInputSessionReferenceMessage; isAnchor: boolean } => entry.message !== null);
-  const mapped = mappedWithAnchor.map((entry) => entry.message);
-  if (mapped.length === 0) {
-    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `任务 ${ref.sessionId} 没有可引用的可见消息`);
-  }
-  const anchorIndex = ref.messageClientId
-    ? mappedWithAnchor.findIndex((entry) => entry.isAnchor)
-    : undefined;
-  if (ref.messageClientId && anchorIndex === -1) {
+  const clearedAt = session.clearedAt ?? null;
+  const visible: SQL<unknown>[] = [
+    eq(messages.sessionId, ref.sessionId),
+    eq(messages.clientId, ref.messageClientId),
+    isNull(messages.rewindAt),
+    inArray(messages.role, [...ALLOWED_ROLES]),
+  ];
+  if (clearedAt !== null) visible.push(gt(messages.createdAt, clearedAt));
+
+  const [anchorRow] = await db
+    .select()
+    .from(messages)
+    .where(and(...visible))
+    .limit(1);
+  const anchorMessage = anchorRow
+    ? toReferenceMessage(messageToCamel(anchorRow) as unknown as Record<string, unknown>)
+    : null;
+  if (!anchorMessage) {
     throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到消息锚点 ${ref.messageClientId}`);
   }
-  const excludeAnchor = options?.excludeAnchor === true && anchorIndex !== undefined;
-  let fitted = fitMessagesToTokenBudget(mapped, tokenBudget, anchorIndex, { excludeAnchor });
-  if (excludeAnchor && fitted.messages.length === 0) {
-    // An empty quote carries nothing: keep the anchor instead.
-    fitted = fitMessagesToTokenBudget(mapped, tokenBudget, anchorIndex);
-  }
+
+  const fitted = fitAnchorToTokenBudget(anchorMessage, tokenBudget);
   return {
     context: {
       sessionId: ref.sessionId,
       ...(session.title?.trim() ? { title: session.title.trim().slice(0, MAX_REFERENCE_TITLE_LENGTH) } : {}),
       source: 'local',
-      ...(ref.messageClientId ? { messageClientId: ref.messageClientId } : {}),
+      messageClientId: ref.messageClientId,
       messages: fitted.messages,
-      range: ref.messageClientId ? 'around-anchor' : 'recent',
+      range: 'around-anchor',
       messageCount: fitted.messages.length,
-      truncated: loaded.sourceTruncated || fitted.truncated,
-      ...(terminal ? { terminal } : {}),
+      truncated: fitted.truncated,
     },
     usedTokens: fitted.usedTokens,
-    anchorPosition: fitted.anchorPosition,
   };
 }
 
@@ -494,101 +277,6 @@ function remoteFailure(ref: AgentInputSessionRef, response: Awaited<ReturnType<t
   throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `无法读取任务 ${ref.sessionId}：${message}`);
 }
 
-interface RemoteHistoryCursor {
-  createdAt: number;
-  id: string;
-  rowid?: number;
-}
-
-interface RemoteHistoryPage {
-  items: Record<string, unknown>[];
-  hasMore: boolean;
-  nextCursor: RemoteHistoryCursor | null;
-  terminal: AgentInputSessionReferenceTerminal | undefined;
-}
-
-/** Rebuild the optional terminal marker from validated fields only (trust boundary). */
-function parseRemoteTerminal(value: unknown): AgentInputSessionReferenceTerminal | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (record.status !== 'error') return undefined;
-  return {
-    status: 'error',
-    ...(typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
-      ? { createdAt: record.createdAt }
-      : {}),
-  };
-}
-
-function parseRemoteHistoryPage(ref: AgentInputSessionRef, value: unknown): RemoteHistoryPage {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `来源设备返回了无效的对话记录`);
-  }
-  const page = value as Record<string, unknown>;
-  if (!Array.isArray(page.items) || typeof page.hasMore !== 'boolean') {
-    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `来源设备返回了无效的对话记录`);
-  }
-  return {
-    items: page.items.filter((row): row is Record<string, unknown> =>
-      !!row && typeof row === 'object' && !Array.isArray(row) && row.sessionId === ref.sessionId),
-    hasMore: page.hasMore,
-    terminal: parseRemoteTerminal(page.terminal),
-    nextCursor: page.nextCursor === null || page.nextCursor === undefined
-      ? null
-      : (() => {
-        if (
-          typeof page.nextCursor !== 'object' ||
-          Array.isArray(page.nextCursor)
-        ) {
-          throw new SessionReferenceError(
-            'SESSION_REFERENCE_NOT_FOUND',
-            `来源设备返回了无效的对话记录`,
-          );
-        }
-        const cursor = page.nextCursor as Record<string, unknown>;
-        if (
-          typeof cursor.createdAt !== 'number' ||
-          !Number.isFinite(cursor.createdAt) ||
-          typeof cursor.id !== 'string' ||
-          (cursor.rowid !== undefined &&
-            (typeof cursor.rowid !== 'number' || !Number.isInteger(cursor.rowid) || cursor.rowid < 1))
-        ) {
-          throw new SessionReferenceError(
-            'SESSION_REFERENCE_NOT_FOUND',
-            `来源设备返回了无效的对话记录`,
-          );
-        }
-        return {
-          createdAt: cursor.createdAt,
-          id: cursor.id,
-          ...(cursor.rowid !== undefined ? { rowid: cursor.rowid } : {}),
-        };
-      })(),
-  };
-}
-
-function remoteHistoryRequest(
-  ref: AgentInputSessionRef,
-  limit: number,
-  order: 'asc' | 'desc',
-  fromMs: number | null,
-  cursor: RemoteHistoryCursor | null = null,
-): Record<string, unknown> {
-  return {
-    sessionId: ref.sessionId,
-    workdir: null,
-    fromMs,
-    toMs: null,
-    agentKind: null,
-    roles: [...ALLOWED_ROLES],
-    includeRewound: false,
-    limit,
-    cursor,
-    order,
-    contentCharLimit: 8_000,
-  };
-}
-
 function remoteRowsWereTrimmed(rows: readonly Record<string, unknown>[]): boolean {
   return rows.some((row) => {
     const agentMeta = row.agentMeta;
@@ -599,64 +287,11 @@ function remoteRowsWereTrimmed(rows: readonly Record<string, unknown>[]): boolea
   });
 }
 
-async function readRemoteHistory(
-  { invokeRemote }: SessionReferenceRemotePorts,
-  ref: AgentInputSessionRef,
-  limit: number,
-  order: 'asc' | 'desc',
-  fromMs: number | null,
-  cursor: RemoteHistoryCursor | null = null,
-): Promise<{
-  items: Record<string, unknown>[];
-  sourceTruncated: boolean;
-  terminal: AgentInputSessionReferenceTerminal | undefined;
-}> {
-  const items: Record<string, unknown>[] = [];
-  let sourceTruncated = false;
-  // 被控端把 terminal 与页面在同一 handler 调用内算好,只有第一页的标记
-  // 与本次快照同源;后续翻页捎带的标记忽略。
-  let terminal: AgentInputSessionReferenceTerminal | undefined;
-  let firstPage = true;
-  const seenCursors = new Set<string>();
-  while (true) {
-    const response = await invokeRemote(ref.deviceId!, DL_HISTORY_MESSAGES_CHANNEL, [
-      remoteHistoryRequest(ref, Math.max(1, limit), order, fromMs, cursor),
-    ]);
-    if (response.ok !== true) remoteFailure(ref, response);
-    const page = parseRemoteHistoryPage(ref, response.result);
-    if (firstPage) {
-      terminal = page.terminal;
-      firstPage = false;
-    }
-    items.push(...page.items);
-    sourceTruncated ||= remoteRowsWereTrimmed(page.items);
-    const visibleCount = items.reduce((count, row) => count + (toReferenceMessage(row) ? 1 : 0), 0);
-    if (!page.hasMore || visibleCount >= limit || !page.nextCursor) {
-      sourceTruncated ||= page.hasMore;
-      break;
-    }
-    const cursorKey = JSON.stringify(page.nextCursor);
-    if (seenCursors.has(cursorKey)) {
-      sourceTruncated = true;
-      break;
-    }
-    seenCursors.add(cursorKey);
-    cursor = page.nextCursor;
-  }
-  return {
-    items,
-    sourceTruncated: sourceTruncated || (limit === 0 && items.length > 0),
-    terminal,
-  };
-}
-
-async function resolveRemote(
+async function resolveRemoteAnchor(
   remote: SessionReferenceRemotePorts,
-  ref: AgentInputSessionRef,
-  messageLimit: number,
+  ref: AgentInputSessionRef & { messageClientId: string },
   tokenBudget: number,
-  options?: { excludeAnchor?: boolean },
-): Promise<{ context: AgentInputSessionReferenceContext; usedTokens: number; anchorPosition: number }> {
+): Promise<{ context: AgentInputSessionReferenceContext; usedTokens: number }> {
   if (!ref.deviceId) {
     throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `任务 ${ref.sessionId} 没有在线来源设备`);
   }
@@ -675,78 +310,19 @@ async function resolveRemote(
   }
   const remoteSession = sessionResponse.result as Record<string, unknown>;
   const remoteClearedAt = timestampToMs(remoteSession.clearedAt);
-  const clearedAt = remoteClearedAt === undefined ? null : remoteClearedAt + 1;
-  let mapped: AgentInputSessionReferenceMessage[];
-  let anchorIndex: number | undefined;
-  let sourceTruncated = false;
-  // 终态标记由被控端与首个历史页在同一 handler 调用内算好(见
-  // readRemoteHistory),与消息快照天然同源;锚点路径不带终态(与本地一致)。
-  let terminal: AgentInputSessionReferenceTerminal | undefined;
+
+  let anchorRows: Record<string, unknown>[];
   try {
-    if (!ref.messageClientId) {
-      const page = await readRemoteHistory(remote, ref, messageLimit, 'desc', clearedAt);
-      terminal = page.terminal;
-      const visibleRows = page.items
-        .map(toReferenceMessage)
-        .filter((row): row is AgentInputSessionReferenceMessage => row !== null)
-        .reverse();
-      mapped = visibleRows.slice(-messageLimit);
-      sourceTruncated = page.sourceTruncated || visibleRows.length > messageLimit;
-    } else {
-      const anchorResponse = await remote.invokeRemote(ref.deviceId, 'local-db:messages:around-client-id', [
-        ref.sessionId,
-        ref.messageClientId,
-        { radius: 0, contentCharLimit: 8_000 },
-      ]);
-      if (anchorResponse.ok !== true) remoteFailure(ref, anchorResponse);
-      const anchorRows = Array.isArray(anchorResponse.result)
-        ? anchorResponse.result.filter((row): row is Record<string, unknown> =>
-            !!row && typeof row === 'object' && !Array.isArray(row) && row.sessionId === ref.sessionId)
-        : [];
-      const anchorRow = anchorRows.find((row) => row.clientId === ref.messageClientId);
-      const anchorMessage = anchorRow ? toReferenceMessage(anchorRow) : null;
-      const anchorId = anchorRow?.id;
-      const anchorRowid = typeof anchorRow?.rowid === 'number' && Number.isInteger(anchorRow.rowid) && anchorRow.rowid > 0
-        ? anchorRow.rowid
-        : undefined;
-      const anchorCreatedAt = timestampToMs(anchorRow?.createdAt);
-      if (!anchorMessage || typeof anchorId !== 'string' || anchorCreatedAt === undefined) {
-        throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到消息锚点 ${ref.messageClientId}`);
-      }
-      const beforeLimit = Math.floor((messageLimit - 1) / 2);
-      const afterLimit = messageLimit - beforeLimit - 1;
-      const readSide = async (
-        limit: number,
-        order: 'asc' | 'desc',
-      ): Promise<Pick<RemoteHistoryPage, 'items' | 'hasMore'>> => {
-        const page = await readRemoteHistory(remote, ref, limit, order, clearedAt, {
-          createdAt: anchorCreatedAt,
-          id: anchorId,
-          ...(anchorRowid !== undefined ? { rowid: anchorRowid } : {}),
-        });
-        return limit === 0
-          ? { items: [], hasMore: page.sourceTruncated }
-          : { items: page.items, hasMore: page.sourceTruncated };
-      };
-      const [before, after] = await Promise.all([
-        readSide(beforeLimit, 'desc'),
-        readSide(afterLimit, 'asc'),
-      ]);
-      const beforeMessages = before.items
-        .map(toReferenceMessage)
-        .filter((row): row is AgentInputSessionReferenceMessage => row !== null)
-        .reverse();
-      const afterMessages = after.items
-        .map(toReferenceMessage)
-        .filter((row): row is AgentInputSessionReferenceMessage => row !== null);
-      const fittedBeforeMessages = beforeLimit > 0 ? beforeMessages.slice(-beforeLimit) : [];
-      const fittedAfterMessages = afterMessages.slice(0, afterLimit);
-      mapped = [...fittedBeforeMessages, anchorMessage, ...fittedAfterMessages];
-      anchorIndex = fittedBeforeMessages.length;
-      sourceTruncated = before.hasMore || after.hasMore ||
-        beforeMessages.length > beforeLimit || afterMessages.length > afterLimit ||
-        remoteRowsWereTrimmed(anchorRows);
-    }
+    const anchorResponse = await remote.invokeRemote(ref.deviceId, 'local-db:messages:around-client-id', [
+      ref.sessionId,
+      ref.messageClientId,
+      { radius: 0, contentCharLimit: 8_000 },
+    ]);
+    if (anchorResponse.ok !== true) remoteFailure(ref, anchorResponse);
+    anchorRows = Array.isArray(anchorResponse.result)
+      ? anchorResponse.result.filter((row): row is Record<string, unknown> =>
+          !!row && typeof row === 'object' && !Array.isArray(row) && row.sessionId === ref.sessionId)
+      : [];
   } catch (error) {
     if (error instanceof SessionReferenceError) throw error;
     throw new SessionReferenceError(
@@ -754,15 +330,19 @@ async function resolveRemote(
       `来源设备 ${ref.deviceId} 离线或连接不可用：${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (mapped.length === 0) {
-    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `任务 ${ref.sessionId} 没有可引用的可见消息`);
+
+  const anchorRow = anchorRows.find((row) => row.clientId === ref.messageClientId);
+  const anchorMessage = anchorRow ? toReferenceMessage(anchorRow) : null;
+  const anchorCreatedAt = timestampToMs(anchorRow?.createdAt);
+  if (
+    !anchorMessage ||
+    (remoteClearedAt !== undefined && (anchorCreatedAt === undefined || anchorCreatedAt <= remoteClearedAt))
+  ) {
+    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到消息锚点 ${ref.messageClientId}`);
   }
-  const excludeAnchor = options?.excludeAnchor === true && anchorIndex !== undefined;
-  let fitted = fitMessagesToTokenBudget(mapped, tokenBudget, anchorIndex, { excludeAnchor });
-  if (excludeAnchor && fitted.messages.length === 0) {
-    // An empty quote carries nothing: keep the anchor instead.
-    fitted = fitMessagesToTokenBudget(mapped, tokenBudget, anchorIndex);
-  }
+
+  const sourceTruncated = remoteRowsWereTrimmed(anchorRows);
+  const fitted = fitAnchorToTokenBudget(anchorMessage, tokenBudget);
   return {
     context: {
       sessionId: ref.sessionId,
@@ -771,49 +351,43 @@ async function resolveRemote(
         : {}),
       source: 'device-link',
       deviceId: ref.deviceId,
-      ...(ref.messageClientId ? { messageClientId: ref.messageClientId } : {}),
+      messageClientId: ref.messageClientId,
       messages: fitted.messages,
-      range: ref.messageClientId ? 'around-anchor' : 'recent',
+      range: 'around-anchor',
       messageCount: fitted.messages.length,
       truncated: sourceTruncated || fitted.truncated,
-      ...(terminal ? { terminal } : {}),
     },
     usedTokens: fitted.usedTokens,
-    anchorPosition: fitted.anchorPosition,
   };
 }
 
-/** 解析全部引用；超出数量或共享预算时明确报错/标记，不静默丢引用。 */
+/**
+ * 解析未内联的原始 `?message=` 锚点引用（每个锚点仅注入目标单条消息）。
+ * 普通会话引用与已内联消息芯片直接跳过；超过 `MAX_SESSION_REFERENCES` 的锚点
+ * 仅解析前 8 条，不因数量超限拒绝整条消息。
+ */
 export async function resolveSessionReferencesWithPorts(
   remote: SessionReferenceRemotePorts,
   refs: readonly AgentInputSessionRef[] | undefined,
   options?: { inlineMessageKeys?: ReadonlySet<string> },
 ): Promise<AgentInputSessionReferenceContext[]> {
-  if (!refs || refs.length === 0) return [];
-  if (refs.length > MAX_SESSION_REFERENCES) {
-    throw new SessionReferenceError(
-      'SESSION_REFERENCE_INVALID',
-      `单条消息最多引用 ${MAX_SESSION_REFERENCES} 个任务，当前为 ${refs.length} 个`,
-    );
-  }
+  const selectedRefs = selectSessionRefsForHydration(refs, options?.inlineMessageKeys);
+  if (selectedRefs.length === 0) return [];
   const contexts: AgentInputSessionReferenceContext[] = [];
-  const anchorPositions: number[] = [];
-  let remainingMessages = MAX_REFERENCE_MESSAGES;
   let remainingTokens = MAX_REFERENCE_TOKENS;
-  for (let index = 0; index < refs.length; index++) {
-    const ref = refs[index];
-    if (!ref?.sessionId.trim()) {
+  for (let index = 0; index < selectedRefs.length; index++) {
+    const ref = selectedRefs[index] as AgentInputSessionRef & { messageClientId: string };
+    if (!ref.sessionId.trim()) {
       throw new SessionReferenceError('SESSION_REFERENCE_INVALID', '任务引用缺少 sessionId');
     }
     if (
       ref.sessionId.length > MAX_REFERENCE_ID_LENGTH ||
       (ref.deviceId?.length ?? 0) > MAX_REFERENCE_ID_LENGTH ||
-      (ref.messageClientId?.length ?? 0) > MAX_REFERENCE_ID_LENGTH
+      ref.messageClientId.length > MAX_REFERENCE_ID_LENGTH
     ) {
       throw new SessionReferenceError('SESSION_REFERENCE_INVALID', '任务引用标识过长');
     }
-    const refsLeft = refs.length - index;
-    const messageLimit = Math.max(1, Math.floor(remainingMessages / refsLeft));
+    const refsLeft = selectedRefs.length - index;
     const tokenBudget = Math.max(1, Math.floor(remainingTokens / refsLeft));
     // 深链是可复制的字符串:控制端生成的 `?device=` 链接可能被带回归属设备
     // 本机粘贴发送,此时 deviceId 指向本机自己——按本地会话解析,不能对自己
@@ -821,25 +395,11 @@ export async function resolveSessionReferencesWithPorts(
     const remoteDeviceId = ref.deviceId && ref.deviceId !== remote.getSelfDeviceId()
       ? ref.deviceId
       : undefined;
-    // The anchor is already delivered verbatim inside the user message when the
-    // composer inlined it; the quote then carries the surrounding context only.
-    const inlineAnchor = ref.messageClientId !== undefined
-      && options?.inlineMessageKeys?.has(
-        agentInputMessageReferenceKey(ref.sessionId, ref.messageClientId),
-      ) === true;
     const resolved = remoteDeviceId
-      ? await resolveRemote(
-        remote,
-        { ...ref, deviceId: remoteDeviceId },
-        messageLimit,
-        tokenBudget,
-        { excludeAnchor: inlineAnchor },
-      )
-      : await resolveLocal(ref, messageLimit, tokenBudget, { excludeAnchor: inlineAnchor });
+      ? await resolveRemoteAnchor(remote, { ...ref, deviceId: remoteDeviceId }, tokenBudget)
+      : await resolveLocalAnchor(ref, tokenBudget);
     contexts.push(resolved.context);
-    anchorPositions.push(resolved.anchorPosition);
-    remainingMessages -= resolved.context.messageCount;
     remainingTokens -= resolved.usedTokens;
   }
-  return fitSerializedPayloadBudget(contexts, anchorPositions);
+  return fitSerializedPayloadBudget(contexts);
 }

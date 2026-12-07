@@ -12,6 +12,7 @@ import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
+import { useWallpaper, WallpaperContext, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 
 const testThemeContext = createContext('light');
@@ -135,6 +136,7 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
 vi.mock('react-native', () => {
   const box = (tag: string) => ({ children, testID, accessibilityLabel, style, onLayout, onTouchStart, ref }: any) =>
     el(tag, { 'data-testid': testID, 'aria-label': accessibilityLabel,
+      'data-fill': Object.assign({}, ...[style].flat()).backgroundColor,
       onTouchStart, ref: (node: any) => {
         if (node) { node.nativeLayout = onLayout ? (event: any) => { h.placeCell.get(testID)?.(event.nativeEvent.layout.y); onLayout(event); } : undefined; node.measureInWindow = (callback: any) => callback(0, 62, 402, 812); }
         if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
@@ -328,6 +330,7 @@ vi.mock('@/session/BotGroupAvatars', () => {
   useBotGroupIdentities: () => identity,
 }; });
 vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, title, children) }));
+vi.mock('@/session/InteractionPanel', () => ({ InteractionPanel: () => null }));
 vi.mock('@/session/BotGroupSpeakerRow', () => ({
   BotGroupSpeakerRow: ({ identity, activity, sessionId, onStop, stopPending, footer, avatar }: any) => {
     const inspect = useContext(ProcessDisclosureViewport);
@@ -1088,8 +1091,13 @@ describe('group timeline', () => {
     const window = (width: number) => ({ width, height: 800, insets: { top: 59, right: 0, bottom: 34, left: 0 },
       regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false });
     h.chat = { pending: [], ...h.chat, state: { kind: 'ready', group: group() } };
-    const screen = (width: number) => act(async () => root.render(el(GeometryContext.Provider, { value: window(width) },
-      el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }))));
+    function GroupWithWallpaper() {
+      const wallpaper = useWallpaper();
+      return <WallpaperContext.Provider value={{ ...wallpaper, selected: 'custom', appearance: { visibility: 100, blur: 0 } }}>
+        <BotGroupChatScreen deviceId="mac" deviceName="Mac" groupId="g1" />
+      </WallpaperContext.Provider>;
+    }
+    const screen = (width: number) => act(async () => root.render(el(GeometryContext.Provider, { value: window(width) }, el(GroupWithWallpaper))));
     await screen(1000);
     expect(h.headerBlur.at(-1)).toBe(59 + CHAT_HEADER_MIN_HEIGHT);
     let header = byId('botGroup.header') as HTMLElement & { nativeLayout?: (event: unknown) => void };
@@ -1097,6 +1105,9 @@ describe('group timeline', () => {
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height: 59 + CHAT_HEADER_MIN_HEIGHT } } }));
     await screen(430);
     expect(h.headerBlur.at(-1)).toBe(72);
+    const native = h.screenOptions.findLast(options => options.headerShown && options.headerTransparent);
+    expect(native?.headerStyle.backgroundColor).toBe('transparent');
+    expect(native.headerBlurEffect).toBeUndefined();
   });
 
   // #8303, component/unit: Duo's side rail adds no horizontal navigation bar.
@@ -1125,7 +1136,11 @@ describe('group timeline', () => {
     h.insets = { top: 0, right: 59, bottom: 0, left: 0 };
     const geometry = { width: 1000, height: 800, insets: h.insets,
       regularWidth: true, regularHeight: true, barEdge: 'right' as const, regions: [], reservedRegionsSupported: false };
-    h.chat = { pending: [], ...h.chat, state: { kind: 'ready', group: group() }, online: content !== 'offline notice' };
+    h.chat = {
+      pending: [], ...h.chat, state: { kind: 'ready', group: group() },
+      online: content !== 'offline notice',
+      hostOffline: content === 'offline notice',
+    };
     const screen = () => act(async () => root.render(el(GeometryContext.Provider, { value: geometry },
       el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }))));
     await screen();
@@ -1138,7 +1153,7 @@ describe('group timeline', () => {
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(height);
     expect(h.scroll.scrollIndicatorInsets.top).toBe(height);
-    if (content === 'offline notice') { h.chat.online = true; await screen(); }
+    if (content === 'offline notice') { h.chat.online = true; h.chat.hostOffline = false; await screen(); }
     else await act(async () => shareSelectionStore.exit());
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height: CHAT_HEADER_MIN_HEIGHT } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(CHAT_HEADER_MIN_HEIGHT);
@@ -1729,6 +1744,41 @@ describe('group timeline', () => {
     expect(steps[0]?.textContent).toContain('groupChat.plan.stepSkipped');
     expect(steps[0]?.textContent).not.toContain('groupChat.plan.stepSpoken');
     expect(steps[1]?.textContent).toContain('groupChat.plan.stepExecuting');
+  });
+
+  // Both live lanes bypass the message renderer. The backing ends before the cell's scroll spacing.
+  it.each(['dark', 'light'] as const)('backs group timeline content over wallpaper in %s mode', async mode => {
+    const actual = await vi.importActual<typeof import('@/session/BotGroupSpeakerRow')>('@/session/BotGroupSpeakerRow');
+    const speaker = vi.spyOn(await import('@/session/BotGroupSpeakerRow'), 'BotGroupSpeakerRow').mockImplementation(actual.BotGroupSpeakerRow);
+    onTestFinished(() => { speaker.mockRestore(); });
+    h.retainListCells = true;
+    const data = group({ round: { status: 'running', canContinue: false, speakers: [
+      { botId: 'abu', sessionId: null, activity: 'reply', executionStatus: 'needs_input' },
+      { botId: 'mimi', sessionId: null, activity: 'planning' },
+    ] } });
+    h.chat = { ...h.chat, state: { kind: 'ready', group: data } };
+    const appearance = { visibility: 100, blur: 0 };
+    function Chat({ selected }: { selected: WallpaperId }) {
+      const wallpaper = useWallpaper();
+      return el(WallpaperContext.Provider, { value: { ...wallpaper, selected, appearance } },
+        el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }));
+    }
+    const fill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    for (const selected of ['custom', 'none'] as const) {
+      await act(async () => root.render(el(testThemeContext.Provider, { value: mode }, el(Chat, { selected }))));
+      const speakers = all('botGroup.speaking');
+      expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.waitingConfirm');
+      expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.speaking.planning');
+      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, byId('botGroup.message.userBubble')!]) {
+        const surface = row.closest(`[data-fill="${fill}"]`);
+        expect(Boolean(surface), row.getAttribute('data-testid') ?? '').toBe(selected !== 'none');
+        if (surface) {
+          expect(surface.parentElement?.closest(`[data-fill="${fill}"]`)).toBeNull();
+          expect(surface.querySelector(`[data-fill="${fill}"]`)).toBeNull();
+          expect(surface.closest('[style*="padding-bottom"]')).not.toBe(surface);
+        }
+      }
+    }
   });
 
   it('shows one row per speaker with its lane session', async () => {
@@ -3305,9 +3355,28 @@ describe('group settings', () => {
 });
 
 describe('offline computer', () => {
-  it('says the computer is offline instead of spinning, and disables actions on a loaded group', async () => {
+  it('keeps the back action on an uncached direct server group while the chat service is unreachable', async () => {
+    h.chat = { ...h.chat, server: true, online: false, hostOffline: false };
+    await render(null, 'loading');
+    expect(byId('botGroup.offline')?.textContent).toContain('groupChat.server.offline');
+    expect(byId('spinner')).toBeNull();
+    await click('botGroup.leave');
+    expect(h.leave).toHaveBeenCalledOnce();
+  });
+
+  it('says the computer is offline when confirmed offline, and stays optimistic for phone-side outages', async () => {
     vi.useFakeTimers();
-    h.chat = { pending: [], ...h.chat, online: false };
+    // Own-network outage / reconnecting: online=false but hostOffline=false stays optimistic.
+    h.chat = { pending: [], ...h.chat, online: false, hostOffline: false };
+    await render(null, 'loading');
+    expect(byId('botGroup.offline')).toBeNull();
+    expect(byId('spinner')).not.toBeNull();
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(byId('botGroup.offlineNote')).toBeNull();
+
+    // Confirmed remote computer offline: shows offline state instead of spinning and surfaces the delayed banner.
+    h.chat = { pending: [], ...h.chat, online: false, hostOffline: true };
     await render(null, 'loading');
     expect(byId('botGroup.offline')?.textContent).toContain('devices.resources.hostOffline');
     expect(byId('spinner')).toBeNull();
@@ -3352,11 +3421,9 @@ describe('direct server group presentation', () => {
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
   });
-  // Regression: server-backed groups keep canQueue=true even while merely viewing, so the top
-  // offline banner previously reused message.queue.waitingForNetwork ("Sends when you're back
-  // online") with no pending send. Unit via real BotGroupChatScreen; existing offline test only
-  // checked non-null banner presence for a computer-bridged group.
-  it('shows server connection copy in the top offline banner while keeping queue copy on pending rows', async () => {
+  // Direct server groups have no remote computer: phone/service drops stay optimistic
+  // without popping a top offline banner or labeling queued messages as waiting for network.
+  it('stays optimistic on direct server groups while keeping queued copy on pending rows', async () => {
     vi.useFakeTimers();
     const pendingRow = {
       accountId: 'acc',
@@ -3365,15 +3432,15 @@ describe('direct server group presentation', () => {
       state: 'queued' as const,
       chat: { roomId: 'g1', after: 2, input: { text: 'queued hi', mentions: [] } },
     };
-    h.chat = { pending: [], ...h.chat, server: true, online: false, canQueue: true };
+    h.chat = { pending: [], ...h.chat, server: true, online: false, hostOffline: false, canQueue: true };
     await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(byId('botGroup.offlineNote')).toBeNull();
     expect(h.row.editable).toBe(true);
     h.chat = { ...h.chat, pending: [pendingRow] };
     await render();
-    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
-    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.waitingForNetwork');
+    expect(byId('botGroup.offlineNote')).toBeNull();
+    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.queued');
     vi.useRealTimers();
   });
   // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
@@ -5187,6 +5254,606 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
   expect(h.push).toHaveBeenLastCalledWith({
     pathname: '/companions/groups/[groupId]',
     params: { groupId: 'g1', threadRootId: 'root-mention', messageId: 'm-mention' },
+  });
+});
+
+// Unit tier: when group.supportsGroupThreadIndex is true, Mobile thread sheet loads page 1 via
+// chat.listThreads without triggering backfillThreads, appends page 2 on Load more, and recovers
+// from a transient load-more failure via retry.
+it('paginates server-indexed threads in BotGroupThreadListSheet with Load more and retry', async () => {
+  const listThreads = vi.fn()
+    .mockResolvedValueOnce({
+      threads: [{
+        rootId: 'root-p1', rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+        rootText: 'First server thread', rootCreatedAt: Date.now() - 60_000,
+        replyCount: 2, following: false, participated: true,
+        unread: { count: 0, mentioned: false },
+        lastReply: { authorName: 'Me', text: 'Page 1 reply', createdAt: Date.now() - 30_000 },
+      }],
+      hasMore: true,
+      nextBefore: '120',
+    })
+    .mockRejectedValueOnce(new Error('RATE_LIMITED'))
+    .mockResolvedValueOnce({
+      threads: [{
+        rootId: 'root-p2', rootAuthorName: 'Bob', rootAuthorBotId: 'bob',
+        rootText: 'Second server thread', rootCreatedAt: Date.now() - 10 * 86_400_000,
+        replyCount: 5, following: true, participated: false,
+        unread: { count: 0, mentioned: false },
+        lastReply: { authorName: 'Bob', text: 'Page 2 reply', createdAt: Date.now() - 9 * 86_400_000 },
+      }],
+      hasMore: false,
+      nextBefore: null,
+    });
+  const backfillThreads = vi.fn();
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  h.chat.backfillThreads = backfillThreads;
+  await render(group({ serverBacked: true, supportsGroupThreadIndex: true, threads: [] }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(backfillThreads).not.toHaveBeenCalled();
+  expect(byId('botGroup.threadIndex.row.root-p1')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.loadMore')).not.toBeNull();
+
+  await click('botGroup.threadIndex.loadMore');
+  expect(byId('botGroup.threadIndex.loadMoreRetry')).not.toBeNull();
+
+  await click('botGroup.threadIndex.loadMoreRetry');
+  expect(byId('botGroup.threadIndex.row.root-p2')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.loadMore')).toBeNull();
+  expect(listThreads).toHaveBeenLastCalledWith({ scope: 'mine', before: '120', limit: 20 }, expect.anything());
+});
+
+// Unit, PR #15099 Codex Wave-6 (refresh server-indexed PR refs on in-place reply edits):
+// Existing mobile server-index test only covered pagination, not live invalidation when a reply's PR URL changes in place.
+// Minimal input: 1 server-indexed thread whose latest reply edits PR #10 -> PR #20 with identical replyCount and createdAt.
+it('refreshes server-indexed thread PR refs on mobile when a live reply is edited in place', async () => {
+  const now = Date.now();
+  const pr10 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 10, url: 'https://github.com/makecindy/cindy/pull/10' };
+  const pr20 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 20, url: 'https://github.com/makecindy/cindy/pull/20' };
+  const makeSummary = (pr: typeof pr10, text: string) => ({
+    rootId: 'root-pr-edit',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Release thread',
+    rootCreatedAt: now - 60_000,
+    replyCount: 1,
+    following: false,
+    participated: true,
+    unread: { count: 0, mentioned: false },
+    refs: [pr],
+    lastReplySeq: '10',
+    lastReply: { authorName: 'Bob', text, createdAt: now - 5_000 },
+  });
+  const listThreads = vi.fn()
+    .mockResolvedValueOnce({ threads: [makeSummary(pr10, 'See #10')], hasMore: false, nextBefore: null })
+    .mockResolvedValueOnce({ threads: [makeSummary(pr20, 'See #20')], hasMore: false, nextBefore: null });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threads: [makeSummary(pr10, 'See #10')],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.ref.pr.root-pr-edit')?.textContent).toContain('#10');
+
+  vi.useFakeTimers();
+  try {
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeSummary(pr20, 'See #20')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(2);
+    expect(byId('botGroup.threadIndex.ref.pr.root-pr-edit')?.textContent).toContain('#20');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Unit, PR #15099 Codex Wave-9 (pause mobile thread-index 429 retries in background, resume coalesced on foreground):
+// Existing mobile thread-index tests never toggled AppState while a 429 retry timer was pending.
+// Minimal input: open sheet -> live refresh 429 with 5s retryAt -> background past cooldown + live invalidation -> foreground.
+it('pauses mobile thread-index 429 retries while backgrounded and resumes with one coalesced refresh on foreground', async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.now();
+    const makeSummary = (replyCount: number, text: string) => ({
+      rootId: 'root-bg-retry',
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: text,
+      rootCreatedAt: now - 60_000,
+      replyCount,
+      following: false,
+      participated: true,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: String(10 + replyCount),
+      lastReply: { authorName: 'Bob', text: `Reply ${replyCount}`, createdAt: now - 5_000 + replyCount * 1000 },
+    });
+    const listThreads = vi.fn()
+      .mockResolvedValueOnce({ threads: [makeSummary(1, 'Initial topic')], hasMore: false, nextBefore: null })
+      .mockImplementationOnce(() => Promise.reject(Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 5_000 })))
+      .mockResolvedValueOnce({ threads: [makeSummary(3, 'Foreground updated topic')], hasMore: false, nextBefore: null });
+    h.chat.server = true;
+    h.chat.listThreads = listThreads;
+    h.appState = 'active';
+    await render(group({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeSummary(1, 'Initial topic')],
+    }), 'ready', undefined, '');
+
+    await click('botGroup.threadsButton');
+    expect(listThreads).toHaveBeenCalledTimes(1);
+
+    // Live update triggers debounced refresh -> 429 arms a 5s cooldown retry timer.
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeSummary(2, 'Initial topic')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(2);
+
+    // Move app to background before 429 cooldown expires: no retries may fire while backgrounded.
+    await act(async () => {
+      h.appState = 'background';
+      for (const listener of h.appStateListeners) listener('background');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeSummary(3, 'Foreground updated topic')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(2);
+
+    // Returning to active foreground fires exactly one coalesced refresh.
+    await act(async () => {
+      h.appState = 'active';
+      for (const listener of h.appStateListeners) listener('active');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(3);
+    expect(byId('botGroup.threadIndex.row.root-bg-retry')?.textContent).toContain('Foreground updated topic');
+  } finally {
+    h.appState = 'active';
+    vi.useRealTimers();
+  }
+});
+
+// Unit, PR #15099 Greptile + Codex P2 (reconcile read & follow state on mobile page-2 rows via threadReadSignature):
+// Existing mobile server-index tests did not cover cross-device read clearing or unfollowing for older paginated rows.
+// Minimal input: page 1 (seq 100) + page 2 unread row (seq 50) + page 2 followed-only row (seq 45) -> read & unfollow via threadReadSignature.
+it('reconciles cross-device read clears and unfollows on mobile page-2 threads via threadReadSignature', async () => {
+  const now = Date.now();
+  const headRow = {
+    rootId: 'root-m-p1',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Mobile page 1',
+    rootCreatedAt: now - 60_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '100',
+    lastReply: { authorName: 'Alice', text: 'Head reply', createdAt: now - 1_000 },
+  };
+  const page2Row = {
+    rootId: 'root-m-p2',
+    rootAuthorName: 'Bob',
+    rootAuthorBotId: 'bob',
+    rootText: 'Mobile page 2 unread',
+    rootCreatedAt: now - 120_000,
+    replyCount: 2,
+    following: true,
+    participated: true,
+    mentionedMe: true,
+    unread: { count: 2, mentioned: true, latest: 50 },
+    lastReplySeq: '50',
+    lastReply: { authorName: 'Bob', text: 'Old reply', createdAt: now - 30_000 },
+  };
+  const page2FollowOnlyRow = {
+    rootId: 'root-m-p2-follow',
+    rootAuthorName: 'Carol',
+    rootAuthorBotId: 'carol',
+    rootText: 'Mobile page 2 followed-only',
+    rootCreatedAt: now - 130_000,
+    replyCount: 2,
+    following: true,
+    participated: false,
+    mentionedMe: false,
+    unread: { count: 1, mentioned: false, latest: 45 },
+    lastReplySeq: '45',
+    lastReply: { authorName: 'Carol', text: 'Followed reply', createdAt: now - 40_000 },
+  };
+  const listThreads = vi.fn().mockImplementation((options?: { before?: string }) => {
+    if (options?.before === '100') return Promise.resolve({ threads: [page2Row, page2FollowOnlyRow], hasMore: false, nextBefore: null });
+    return Promise.resolve({ threads: [headRow], hasMore: true, nextBefore: '100' });
+  });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threadReadSignature: 'root-m-p2:40:1|root-m-p2-follow:40:1',
+    threads: [headRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  await click('botGroup.threadIndex.loadMore');
+  expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+
+  vi.useFakeTimers();
+  try {
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: 'root-m-p2:50:1|root-m-p2-follow:40:0',
+        threads: [headRow],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
+    expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).toBeNull();
+    expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('groupChat.thread.newReplies');
+
+    // Another device follows a historical thread below head page while Mine had reached hasMore: false -> resets pagination.
+    const newFollowRow = {
+      rootId: 'root-m-new-follow',
+      rootAuthorName: 'Dave',
+      rootAuthorBotId: 'dave',
+      rootText: 'Mobile newly followed historical',
+      rootCreatedAt: now - 110_000,
+      replyCount: 2,
+      following: true,
+      participated: false,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '70',
+      lastReply: { authorName: 'Dave', text: 'History reply', createdAt: now - 20_000 },
+    };
+    listThreads.mockImplementation((options?: { before?: string }) => {
+      if (options?.before === '100') return Promise.resolve({ threads: [newFollowRow, page2Row], hasMore: false, nextBefore: null });
+      return Promise.resolve({ threads: [headRow], hasMore: true, nextBefore: '100' });
+    });
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: 'root-m-p2:50:1|root-m-p2-follow:40:0|root-m-new-follow:70:1',
+        threads: [headRow],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(byId('botGroup.threadIndex.loadMore')).not.toBeNull();
+    await click('botGroup.threadIndex.loadMore');
+    expect(byId('botGroup.threadIndex.row.root-m-new-follow')).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Unit, PR #15099 Codex P2 (reset active search pagination on live updates so newly matching historical rows appear):
+// Existing mobile search/live tests did not paginate a search to hasMore=false before a live edit made an older thread match.
+// Minimal failing input: paginated search query='release' reaching hasMore=false + live head edit + page-2 edit match.
+it('resets active mobile search pagination on live updates so newly matching historical threads load', async () => {
+  const now = Date.now();
+  const makeRow = (rootId: string, rootText: string, lastReplySeq: string, lastText = 'reply') => ({
+    rootId,
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText,
+    rootCreatedAt: now - 10_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    mentionedMe: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq,
+    lastReply: { authorName: 'Alice', text: lastText, createdAt: now - 1_000 },
+  });
+  const headRow = makeRow('root-ms-head', 'Mobile release head', '100', 'v1');
+  const oldRow = makeRow('root-ms-old', 'Mobile release old', '50', 'old');
+  const editedRow = makeRow('root-ms-edited', 'Mobile release edited', '70', 'edited match');
+
+  let includeEdited = false;
+  const listThreads = vi.fn().mockImplementation((options?: { before?: string; query?: string }) => {
+    if (options?.query === 'release') {
+      if (options.before === '100') {
+        return Promise.resolve({
+          threads: includeEdited ? [editedRow, oldRow] : [oldRow],
+          hasMore: false,
+          nextBefore: null,
+        });
+      }
+      return Promise.resolve({ threads: [headRow], hasMore: true, nextBefore: '100' });
+    }
+    return Promise.resolve({ threads: [headRow], hasMore: false, nextBefore: null });
+  });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threads: [headRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.root-ms-head')).not.toBeNull();
+
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      h.inputs['botGroup.threadIndex.search'].onChangeText('release');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    await click('botGroup.threadIndex.loadMore');
+    expect(byId('botGroup.threadIndex.row.root-ms-old')).not.toBeNull();
+    expect(byId('botGroup.threadIndex.loadMore')).toBeNull();
+
+    includeEdited = true;
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeRow('root-ms-head', 'Mobile release head', '100', 'v2')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(byId('botGroup.threadIndex.loadMore')).not.toBeNull();
+    await click('botGroup.threadIndex.loadMore');
+    expect(byId('botGroup.threadIndex.row.root-ms-edited')).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Unit, PR #15099 Codex P2 (preserve earlier unread mentions after single-message read + bound mobile 429 live retries):
+// Existing mobile tests checked single 429 recovery and full-thread read, not partial mention-read or repeated 429 loops.
+// Minimal failing input: unfollowed row with lastMention in mentionReadIds while server unread.mentioned=true; 3+ consecutive 429s.
+it('preserves earlier unread mobile thread mentions and caps automatic 429 live retries', async () => {
+  const now = Date.now();
+  const serverRow = {
+    rootId: 'root-mob-mention',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Mobile unfollowed multi-mention',
+    rootCreatedAt: now - 10_000,
+    replyCount: 3,
+    following: false,
+    participated: false,
+    mentionedMe: true,
+    lastMention: { messageId: 'm-mob-latest', authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+    unread: { count: 1, mentioned: true, latest: 50 },
+    lastReplySeq: '50',
+    lastReply: { authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+  };
+  const liveRow = { ...serverRow, unread: { count: 0, mentioned: false } };
+
+  let rateLimitMode = false;
+  const listThreads = vi.fn().mockImplementation(() => {
+    if (rateLimitMode) {
+      return Promise.reject(Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 60_000 }));
+    }
+    return Promise.resolve({ threads: [serverRow], hasMore: false, nextBefore: null });
+  });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  h.appState = 'active';
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threadReadSignature: '#m-mob-latest',
+    threads: [liveRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.root-mob-mention')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.mentioned');
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+
+  vi.useFakeTimers();
+  try {
+    rateLimitMode = true;
+    const callsBefore429 = listThreads.mock.calls.length;
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-mob-latest',
+        threads: [{ ...liveRow, replyCount: 4 }],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+    }
+    expect(listThreads.mock.calls.length).toBe(callsBefore429 + 3);
+
+    // Fresh live invalidation resets retry budget and fetches once.
+    rateLimitMode = false;
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-mob-latest',
+        threads: [{ ...liveRow, replyCount: 5 }],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(listThreads.mock.calls.length).toBe(callsBefore429 + 4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Unit, PR #15099 Codex P2 (merge fresher live lastMention into server-indexed rows while head refresh is pending/429):
+// Existing live overlay tests checked unread/replyCount/refs updates, not lastMention.messageId focus navigation.
+// Minimal failing input: server row with older lastMention (seq 50) + live row with newer @me (seq 60) during 429 cooldown.
+it('navigates to fresher live lastMention while server thread-index refresh is rate-limited', async () => {
+  const now = Date.now();
+  const olderMentionServerRow = {
+    rootId: 'root-live-mention',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Topic with new live mention',
+    rootCreatedAt: now - 60_000,
+    replyCount: 2,
+    following: true,
+    participated: true,
+    mentionedMe: true,
+    lastMention: { messageId: 'm-50', authorName: 'Alice', text: '@Me older', createdAt: now - 20_000 },
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '50',
+    lastReply: { authorName: 'Alice', text: '@Me older', createdAt: now - 20_000 },
+  };
+  const firstMentionServerRow = {
+    rootId: 'root-first-mention',
+    rootAuthorName: 'Bob',
+    rootAuthorBotId: 'bob',
+    rootText: 'Topic getting first mention',
+    rootCreatedAt: now - 50_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    mentionedMe: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '40',
+    lastReply: { authorName: 'Bob', text: 'earlier reply', createdAt: now - 30_000 },
+  };
+  const listThreads = vi.fn()
+    .mockResolvedValueOnce({ threads: [olderMentionServerRow, firstMentionServerRow], hasMore: false, nextBefore: null })
+    .mockImplementation(() => Promise.reject(Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 60_000 })));
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  h.appState = 'active';
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threads: [olderMentionServerRow, firstMentionServerRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.root-live-mention')).not.toBeNull();
+
+  // Live snapshot delivers newer @me mentions while /threads refresh is rate-limited.
+  h.chat.state = {
+    kind: 'ready',
+    group: group({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [
+        {
+          ...olderMentionServerRow,
+          replyCount: 3,
+          unread: { count: 1, mentioned: true, latest: 60 },
+          lastMention: { messageId: 'm-60', authorName: 'Carol', text: '@Me newest', createdAt: now - 1_000 },
+          lastReplySeq: '60',
+          lastReply: { authorName: 'Carol', text: '@Me newest', createdAt: now - 1_000 },
+        },
+        {
+          ...firstMentionServerRow,
+          replyCount: 2,
+          mentionedMe: true,
+          unread: { count: 1, mentioned: true, latest: 61 },
+          lastMention: { messageId: 'm-61', authorName: 'Dave', text: '@Me first time', createdAt: now - 500 },
+          lastReplySeq: '61',
+          lastReply: { authorName: 'Dave', text: '@Me first time', createdAt: now - 500 },
+        },
+      ],
+    }),
+  };
+  await act(async () => {
+    root.render(el(testThemeContext.Provider, { value: h.themeMode },
+      el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+  });
+
+  await click('botGroup.threadIndex.row.root-live-mention');
+  expect(h.push).toHaveBeenLastCalledWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: 'root-live-mention', messageId: 'm-60' },
+  });
+
+  await click('botGroup.threadsButton');
+  await click('botGroup.threadIndex.row.root-first-mention');
+  expect(h.push).toHaveBeenLastCalledWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: 'root-first-mention', messageId: 'm-61' },
   });
 });
 

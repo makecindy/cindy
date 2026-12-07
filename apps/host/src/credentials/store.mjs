@@ -28,8 +28,8 @@ export class SafeStorageUnavailableError extends Error {
  * @property {(value: string) => string} encrypt
  * @property {(value: string) => string} decrypt
  * @property {(key: string) => string | null} read
- * @property {(key: string, value: string) => void} write
- * @property {(key: string) => void} remove
+ * @property {(key: string, value: string, assertCommit?: () => void) => void} write
+ * @property {(key: string, assertCommit?: () => void) => void} remove
  */
 
 /**
@@ -72,20 +72,25 @@ export async function createCredentialStore(options) {
         throw error;
       }
     },
-    write(recordKey, value) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    write(recordKey, value, assertCommit) {
       const file = recordPath(recordKey);
+      const encrypted = codec.encrypt(value);
+      assertCommit?.();
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const temporary = `${file}.tmp-${randomUUID()}`;
       try {
-        fs.writeFileSync(temporary, codec.encrypt(value), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        fs.writeFileSync(temporary, encrypted, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        assertCommit?.();
         fs.renameSync(temporary, file);
       } finally {
         fs.rmSync(temporary, { force: true });
       }
     },
-    remove(recordKey) {
+    remove(recordKey, assertCommit) {
+      const file = recordPath(recordKey);
+      assertCommit?.();
       try {
-        fs.unlinkSync(recordPath(recordKey));
+        fs.unlinkSync(file);
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;
       }

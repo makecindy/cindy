@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { cacheOutboxHistory, hasObservedOutboxHistory } from '@/session/outboxHistoryCache';
+import { cacheOutboxHistory, hasObservedOutboxHistory, observedOutboxHistory } from '@/session/outboxHistoryCache';
 import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheSessionMessagesIfCurrent, captureSessionMessageCacheWriteAuthority, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { remoteSessionStore, useSessionMessages } from '@/session/remoteSessionStore';
@@ -169,6 +169,26 @@ describe('outbox to offline history handoff', () => {
   it('does not leave a sent bubble forever after it ages out of the cached window', async () => {
     await opened([row('newer', 3)]);
     expect(await save()).toBe(true);
+  });
+  // Unit regression: aged-out handoff previously relied on the raw store still holding
+  // the sent row. After restart/eviction (`state.rows = []`), only the persisted host
+  // historyAnchor survives; it must settle aged-out rows while still holding newer ones.
+  it('settles an aged-out send after restart using its persisted historyAnchor when raw history is empty', async () => {
+    state.rows = [];
+    await opened([row('newer', 3)]);
+    const agedOutAnchor = { createdAt: row('sent', 2).createdAt, rowid: 2 };
+    const laggingAnchor = { createdAt: row('future', 5).createdAt, rowid: 5 };
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, laggingAnchor)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, agedOutAnchor)).toBe(true);
+    expect(await readHistoryDisk(historyDiskAuthority('d', 's'))).not.toBeNull();
+  });
+  it('extracts the host ordering anchor from observed history in store or mounted view', async () => {
+    state.rows = [];
+    const sent = row('sent', 2);
+    await opened([sent]);
+    expect(observedOutboxHistory('d', 's', 'sent')).toEqual({ createdAt: sent.createdAt, rowid: 2 });
+    expect(observedOutboxHistory('d', 's', 'missing')).toBe(false);
   });
   it('keeps a new send when older history was imported with larger rowids', async () => {
     await opened([{ ...row('imported', 1), rowid: 100 }]);
