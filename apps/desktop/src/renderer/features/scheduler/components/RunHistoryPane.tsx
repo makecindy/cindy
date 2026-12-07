@@ -97,6 +97,17 @@ export function RunHistoryPane({
   const [feishu, setFeishu] = useState<{ id: string; token?: string; name?: string; state: string } | null>(null);
   const [confirming, setConfirming] = useState(false);
   const deliveryApi = window.electronAPI?.maker?.schedule?.feishuDelivery;
+  const [cindyGroup, setCindyGroup] = useState<{
+    id: string;
+    token?: string;
+    name?: string;
+    senderName?: string;
+    sender?: 'assistant' | 'bot';
+    reason?: string;
+    state: string;
+  } | null>(null);
+  const [confirmingGroup, setConfirmingGroup] = useState(false);
+  const groupDeliveryApi = window.electronAPI?.maker?.schedule?.groupDelivery;
   useEffect(() => {
     if (!s.targetSessionId || !deliveryApi) { setFeishu(null); return; }
     let generation = 0;
@@ -113,6 +124,18 @@ export function RunHistoryPane({
     });
     return () => { generation++; off?.(); };
   }, [s.id, s.targetSessionId, s.updatedAt, deliveryApi]);
+  useEffect(() => {
+    if ((!s.targetSessionId && !s.groupDelivery) || !groupDeliveryApi) { setCindyGroup(null); return; }
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      void groupDeliveryApi(s.id)
+        .then(view => { if (request === generation) setCindyGroup(view && { ...view, id: s.id }); })
+        .catch(() => { if (request === generation) setCindyGroup(null); });
+    };
+    refresh();
+    return () => { generation++; };
+  }, [s.id, s.targetSessionId, s.groupDelivery, s.updatedAt, groupDeliveryApi]);
   const grantButton = typeof deliveryApi === 'function' && feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
     <Button type="button" variant="secondary" size="sm" disabled={confirming} onClick={async () => {
       setConfirming(true);
@@ -123,6 +146,33 @@ export function RunHistoryPane({
       finally { setConfirming(false); }
     }}>{t('scheduler.feishuConfirm', { name: feishu.name })}</Button>
   ) : null;
+  const groupGrantButton =
+    typeof groupDeliveryApi === 'function' &&
+    cindyGroup?.id === s.id &&
+    cindyGroup.state === 'confirm' &&
+    cindyGroup.name &&
+    cindyGroup.token ? (
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="h-auto max-w-full whitespace-normal py-1.5 text-left leading-snug"
+        disabled={confirmingGroup}
+        onClick={async () => {
+          setConfirmingGroup(true);
+          try {
+            const updated = await groupDeliveryApi(s.id, cindyGroup.token);
+            setCindyGroup(updated && { ...updated, id: s.id });
+          } catch {
+            toast.error(t('scheduler.groupConfirmChanged'));
+          } finally {
+            setConfirmingGroup(false);
+          }
+        }}
+      >
+        {t('scheduler.groupConfirm', { name: cindyGroup.name })}
+      </Button>
+    ) : null;
   const { confirm } = useConfirmDialog();
 
   // 历史 cell 上的 agent icon 应反映"这次 run 实际用的 agent"，而不是 schedule 当前选的。
@@ -298,101 +348,116 @@ export function RunHistoryPane({
   return (
     <section className="flex min-w-0 flex-1 flex-col">
       {/* Pane header */}
-      <header className="flex shrink-0 items-start justify-between gap-3 px-6 pt-4">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <h2 className="truncate text-lg font-medium text-[var(--msg-assistant-text)]">
-            {s.name}
-          </h2>
-          {feishu?.id === s.id && feishu.state !== 'authorized' && (
-            <div className="text-sm text-[var(--text-secondary)]">
-              {grantButton ?? t('scheduler.feishuUnavailable')}
-            </div>
-          )}
-          {s.expireAt != null && (
-            <p className="text-xs text-[var(--text-secondary)]">
-              {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-              {isExpired && s.expireAt <= Date.now() && <> · {t('scheduler.deadline.expired')}</>}
-            </p>
-          )}
-          <p className="truncate text-xs text-[var(--cmd-palette-item-meta)]" title={titleText}>
-            {cronText} · {agentText} ·{' '}
-            {dest.workingDir ? (
-              <button
-                type="button"
-                onClick={() => void handleOpenWorkingDir()}
-                title={dest.workingDir}
-                className={cn(
-                  // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
-                  'rounded text-[var(--cmd-palette-item-meta)] underline-offset-2 transition-colors',
-                  'hover:text-[var(--msg-assistant-text)] hover:underline',
-                )}
-              >
-                {dest.prefix}
-                {dest.workingDir ? projectLabel(dest.workingDir) : null}
-              </button>
-            ) : (
-              dest.prefix
+      <header className="flex shrink-0 flex-col gap-2 px-6 pt-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <h2 className="truncate text-lg font-medium text-[var(--msg-assistant-text)]">
+              {s.name}
+            </h2>
+            {cindyGroup?.id === s.id && cindyGroup.state === 'authorized' && cindyGroup.name && (
+              <p className="truncate text-xs text-[var(--text-secondary)]">
+                {t('scheduler.groupDeliveryBadge', {
+                  name: cindyGroup.name,
+                  sender: cindyGroup.senderName || 'Cindy',
+                })}
+              </p>
             )}
-          </p>
-          {s.status === 'active' && deferral && deferral.count > 0 && (
-            <p
-              className="truncate text-xs text-[var(--text-secondary)]"
-              title={
-                deferral.lastReason
-                  ? `${new Date(deferral.firstAt).toLocaleString(appI18n.language)} · ${t(`scheduler.deferral.${deferralReasonKey(deferral.lastReason)}`)}`
-                  : new Date(deferral.firstAt).toLocaleString(appI18n.language)
-              }
-            >
-              {t('scheduler.detail.deferredBanner', {
-                count: deferral.count,
-                reason: t(`scheduler.deferral.${deferralReasonKey(deferral.lastReason)}`),
-                since: new Date(deferral.firstAt).toLocaleTimeString(appI18n.language, {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }),
-              })}
+            {s.expireAt != null && (
+              <p className="text-xs text-[var(--text-secondary)]">
+                {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
+                {isExpired && s.expireAt <= Date.now() && <> · {t('scheduler.deadline.expired')}</>}
+              </p>
+            )}
+            <p className="truncate text-xs text-[var(--cmd-palette-item-meta)]" title={titleText}>
+              {cronText} · {agentText} ·{' '}
+              {dest.workingDir ? (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenWorkingDir()}
+                  title={dest.workingDir}
+                  className={cn(
+                    // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
+                    'rounded text-[var(--cmd-palette-item-meta)] underline-offset-2 transition-colors',
+                    'hover:text-[var(--msg-assistant-text)] hover:underline',
+                  )}
+                >
+                  {dest.prefix}
+                  {dest.workingDir ? projectLabel(dest.workingDir) : null}
+                </button>
+              ) : (
+                dest.prefix
+              )}
             </p>
-          )}
-        </div>
-        {/* 动作区：从「Run now pill + Edit 图标 + ⋯ 溢出菜单」改为一排带图标+文字的 pill，
-            语义直达（运行 / 编辑 / 启用·禁用 / 删除），少一次点击、不用猜图标含义。 */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <PillButton
-            // 直接调 onRunNow(=SchedulerPage.handleRunNow)——它自带同步防双击守卫,且 busy
-            // 释放走 'fired' 事件。不再包 wrap:wrap 会 await 整个 run 跑完才解 busy,
-            // 让本 pill(及同排其它 pill)在 run 期间一直卡在 disabled(同"行按钮卡死"根因)。
-            onClick={() => void onRunNow(s)}
-            // expired (含一次性已触发) 仍允许 Run now —— 引擎层 runNow 是 force-fire，
-            // 不修改 schedule 的 status/lastFiredAt/nextFireAt，跟 Once 语义不冲突。
-            // runNowBusy：派发窗口内(点击→'fired')由页面级传入禁用,防止双发;run 真正
-            // 开跑后即释放。busy 仍覆盖本 pane 的 pause/delete 等在途操作。
-            disabled={busy || runNowBusy}
-            icon={<Play size={12} strokeWidth={2.25} />}
-            label={t('scheduler.button.runNow')}
-          />
-          <PillButton
-            onClick={() => onEdit(s)}
-            disabled={busy}
-            icon={<Pencil size={12} strokeWidth={2} />}
-            label={t('scheduler.button.edit')}
-          />
-          <PillButton
-            onClick={() => void wrap(s.id, () => onTogglePause(s))}
-            disabled={busy || isExpired}
-            icon={
-              isPaused ? <Play size={12} strokeWidth={2} /> : <Pause size={12} strokeWidth={2} />
-            }
-            label={isPaused ? t('scheduler.button.enable') : t('scheduler.button.disable')}
-          />
-          {!isProjectSchedule && (
+            {s.status === 'active' && deferral && deferral.count > 0 && (
+              <p
+                className="truncate text-xs text-[var(--text-secondary)]"
+                title={
+                  deferral.lastReason
+                    ? `${new Date(deferral.firstAt).toLocaleString(appI18n.language)} · ${t(`scheduler.deferral.${deferralReasonKey(deferral.lastReason)}`)}`
+                    : new Date(deferral.firstAt).toLocaleString(appI18n.language)
+                }
+              >
+                {t('scheduler.detail.deferredBanner', {
+                  count: deferral.count,
+                  reason: t(`scheduler.deferral.${deferralReasonKey(deferral.lastReason)}`),
+                  since: new Date(deferral.firstAt).toLocaleTimeString(appI18n.language, {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }),
+                })}
+              </p>
+            )}
+          </div>
+          {/* 动作区：从「Run now pill + Edit 图标 + ⋯ 溢出菜单」改为一排带图标+文字的 pill，
+              语义直达（运行 / 编辑 / 启用·禁用 / 删除），少一次点击、不用猜图标含义。 */}
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <PillButton
-              onClick={() => void wrap(s.id, () => onDelete(s))}
-              disabled={busy}
-              icon={<Trash2 size={12} strokeWidth={2} />}
-              label={t('scheduler.button.delete')}
+              // 直接调 onRunNow(=SchedulerPage.handleRunNow)——它自带同步防双击守卫,且 busy
+              // 释放走 'fired' 事件。不再包 wrap:wrap 会 await 整个 run 跑完才解 busy,
+              // 让本 pill(及同排其它 pill)在 run 期间一直卡在 disabled(同"行按钮卡死"根因)。
+              onClick={() => void onRunNow(s)}
+              // expired (含一次性已触发) 仍允许 Run now —— 引擎层 runNow 是 force-fire，
+              // 不修改 schedule 的 status/lastFiredAt/nextFireAt，跟 Once 语义不冲突。
+              // runNowBusy：派发窗口内(点击→'fired')由页面级传入禁用,防止双发;run 真正
+              // 开跑后即释放。busy 仍覆盖本 pane 的 pause/delete 等在途操作。
+              disabled={busy || runNowBusy}
+              icon={<Play size={12} strokeWidth={2.25} />}
+              label={t('scheduler.button.runNow')}
             />
-          )}
+            <PillButton
+              onClick={() => onEdit(s)}
+              disabled={busy}
+              icon={<Pencil size={12} strokeWidth={2} />}
+              label={t('scheduler.button.edit')}
+            />
+            <PillButton
+              onClick={() => void wrap(s.id, () => onTogglePause(s))}
+              disabled={busy || isExpired}
+              icon={
+                isPaused ? <Play size={12} strokeWidth={2} /> : <Pause size={12} strokeWidth={2} />
+              }
+              label={isPaused ? t('scheduler.button.enable') : t('scheduler.button.disable')}
+            />
+            {!isProjectSchedule && (
+              <PillButton
+                onClick={() => void wrap(s.id, () => onDelete(s))}
+                disabled={busy}
+                icon={<Trash2 size={12} strokeWidth={2} />}
+                label={t('scheduler.button.delete')}
+              />
+            )}
+          </div>
         </div>
+        {feishu?.id === s.id && feishu.state !== 'authorized' && (
+          <div className="text-sm text-[var(--text-secondary)]">
+            {grantButton ?? t('scheduler.feishuUnavailable')}
+          </div>
+        )}
+        {cindyGroup?.id === s.id && cindyGroup.state !== 'authorized' && (
+          <div className="text-sm text-[var(--text-secondary)]">
+            {groupGrantButton ?? t('scheduler.groupUnavailable')}
+          </div>
+        )}
       </header>
 
       {/* 连接引导与执行结果一起滚动，较小窗口仍能看完密钥和测试步骤。 */}

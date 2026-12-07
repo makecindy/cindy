@@ -125,8 +125,9 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
+      permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    if (!row || row.scheduledModelBaseline) return null;
+    if (!row) return null;
     return {
       source: row.source,
       agentKind: row.agentKind,
@@ -139,6 +140,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      scheduledModelBaseline: row.scheduledModelBaseline,
+      permissionMode: row.permissionMode,
     };
   }
 

@@ -96,6 +96,29 @@ it('uses the existing bounded browsing batch for all sources while keeping searc
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ query: 'Tool', cursor: null, limit: 10, counts: false })));
 });
 
+it('combines category and publisher across cursor pages and keeps unclassified plugins accessible', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery) => ({
+    ...page(0, 3),
+    items: input.cursor ? [{ ...item(2), ghostId: 'new-art-tool', marketCategory: 'creative' }] : [
+      { ...item(0), ghostId: 'flux-draw', publisherKind: 'personal' as const }, item(1),
+    ],
+    nextCursor: input.cursor ? null : 'second',
+  }));
+  const { view } = fixture(load);
+  render(view('', true, 'official'));
+  await screen.findByText('Tool 1');
+  const categories = within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.categories.label' }));
+  fireEvent.click(categories.getByRole('radio', { name: 'settings.ghosts.page.categories.creative' }));
+  expect(screen.queryByText('Tool 0')).toBeNull();
+  expect(screen.queryByText('Tool 1')).toBeNull();
+  expect(screen.queryByText('settings.ghosts.page.emptyFiltered')).toBeNull();
+  act(() => intersections.forEach(show => show()));
+  await screen.findByText('Tool 2');
+  fireEvent.click(categories.getByRole('radio', { name: 'settings.ghosts.page.categories.other' }));
+  await screen.findByText('Tool 1');
+  expect(screen.queryByText('Tool 2')).toBeNull();
+});
+
 const sortLabel = 'settings.ghosts.page.marketSort.label';
 const serverSorts = [
   { key: 'updated', label: '最近更新', metric: { kind: 'date', label: '更新时间' } },

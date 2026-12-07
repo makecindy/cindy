@@ -59,6 +59,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import {
   describeToolUse,
   formatCollabToolResultText,
+  formatWaitDuration,
   normalizeDisplayCommand,
   piEditReplacements,
   type CommandIntent,
@@ -651,6 +652,12 @@ function formatInlineInput(toolName: string, inp: Record<string, unknown> | null
       const query = typeof inp.query === 'string' ? inp.query : '';
       return query;
     }
+    case 'sleep': {
+      const durationMs = inp.durationMs ?? inp.duration_ms;
+      return typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0
+        ? formatWaitDuration(durationMs)
+        : '';
+    }
     default:
       try {
         return JSON.stringify(inp, null, 2);
@@ -930,11 +937,13 @@ export function AgentActionRow({
     : t(
         intentAction
           ? verbLabelKeyForIntent(intentAction)
-          : isRawCommandFallback
-            ? 'chat.agentActionRow.verb.ranCommand'
-            : isFileChange
-              ? fileChangeVerbKey(descriptor)
-              : verbLabelKeyForRow(verbForTool(toolName, descriptor.kind === 'file' ? descriptor.action : descriptor.kind)),
+          : descriptor.kind === 'wait'
+            ? 'chat.agentActionRow.verb.waited'
+            : isRawCommandFallback
+              ? 'chat.agentActionRow.verb.ranCommand'
+              : isFileChange
+                ? fileChangeVerbKey(descriptor)
+                : verbLabelKeyForRow(verbForTool(toolName, descriptor.kind === 'file' ? descriptor.action : descriptor.kind)),
       );
   // 意识行动词固定"召唤意识"(与其它工具的 Ran/Read 语系并列)。
   const rowVerbLabel = ghostInfo ? t('chat.ghostCall.verb') : verbLabel;

@@ -180,12 +180,21 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     onUsageRefreshed: stamp => { usageRefreshEvents++; usageRefreshed.resolve(stamp); },
   } });
   const logs = [];
+  // The publication fixture exercises these routes with its own loopback Hub and OSS.
+  const publicationChannels = new Set([
+    'skillhub:cancel-publish', 'skillhub:delete-published', 'skillhub:publish',
+    'skillhub:set-published-visibility', 'skillhub:start-scan-poll', 'skillhub:stop-scan-poll',
+    'skillhub:unpublish-published', 'skillhub:update-published',
+  ]);
+  const lifecycleChannels = new Set(['skillhub:uninstall', 'skillhub:retry-uninstall-cleanup',
+    'skillhub:install', 'skillhub:cancel-install', 'skillhub:pick-destination', 'skillhub:pick-local', 'skillhub:import-local']);
+  const fixtureEntries = SKILLHUB_IPC.filter(entry => !publicationChannels.has(entry.channel) && !lifecycleChannels.has(entry.channel));
   const route = createHostIpcRoute({ instanceId: 'fixture-host', readOwnerStamp: () => owner,
     bindings, assertWritable, entries: SKILLHUB_IPC, log: event => logs.push(event) });
   const exercised = new Set();
   function invoke(name, args = [], caller = 'local-api:fixture', document = 'doc-a', signal) {
     const channel = 'skillhub:' + name;
-    const entry = SKILLHUB_IPC.find(item => item.channel === channel);
+    const entry = fixtureEntries.find(item => item.channel === channel);
     assert(entry, channel);
     exercised.add(channel);
     return route.handle({ channel, caller, headers: { [HOST_INSTANCE_HEADER]: 'fixture-host',
@@ -343,7 +352,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await call('set-enabled', toggle)).cindyEnabled, false);
   assert.equal((await call('scan', scan)).skills.find(skill => skill.name === 'fixture').cindyEnabled, false);
   // Renew the same path's grant while an actual filesystem read is paused.
-  await writeSnapshot(absolutePath, 'fixture');
+  await writeSnapshot(absolutePath, 'fixture', owner.dataOwnerId);
   for (const [channel, params] of [['get-folder-hash', selection], ['get-snapshot-diff', { ...selection, name: 'fixture' }], ['compare-published', selection]]) {
     const entered = Promise.withResolvers();
     const resume = Promise.withResolvers();
@@ -369,7 +378,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     ['get-snapshot-diff', { absolutePath: privateSkill.absolutePath, name: 'private' }],
     ['compare-published', { absolutePath: privateSkill.absolutePath, skillId: privateSkill.id }],
   ];
-  await writeSnapshot(privateSkill.absolutePath, 'private'); // Intentional fixture setup, before the hold fingerprint.
+  await writeSnapshot(privateSkill.absolutePath, 'private', owner.dataOwnerId); // Intentional fixture setup, before the hold fingerprint.
   const beforePluginReads = fileTree(root);
   assert.equal((await call(...privateRecordReads[0])).manifest[0].path, 'SKILL.md');
   assert.equal((await call(...privateRecordReads[1])).hasSnapshot, true);
@@ -786,7 +795,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await invoke('write-file', [{ filePath: mdPath, content: '' }])).body.error.code, 'PRECONDITION_FAILED');
   assert.equal((await invoke('rename-local', [{ ...selection, newName: 'other' }])).body.error.code, 'PRECONDITION_FAILED');
   assert.equal((await call('sync', { slugs: ['fixture'] })).availableUninstalledCount, 1);
-  assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel));
+  assert.deepEqual([...exercised].sort(), fixtureEntries.map(entry => entry.channel));
   assert.deepEqual(logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 

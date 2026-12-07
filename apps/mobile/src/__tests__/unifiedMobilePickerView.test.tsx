@@ -8,7 +8,7 @@ const virtualList = vi.hoisted(() => ({ scrollToOffset: vi.fn(), scrollToIndex: 
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 vi.mock('react-native', async () => {
   const { createElement: el, useImperativeHandle } = await import('react');
-  const View = ({ children, accessibilityElementsHidden, pointerEvents, accessibilityValue, accessibilityLabel }: any) => el('div', { 'aria-hidden': accessibilityElementsHidden, 'data-pointer-events': pointerEvents, 'data-quota': accessibilityValue?.now, 'aria-label': accessibilityLabel }, children);
+  const View = ({ children, accessibilityElementsHidden, pointerEvents, accessibilityValue, accessibilityLabel, testID }: any) => el('div', { 'aria-hidden': accessibilityElementsHidden, 'data-pointer-events': pointerEvents, 'data-quota': accessibilityValue?.now, 'aria-label': accessibilityLabel, 'data-testid': testID }, children);
   return {
     Platform: { OS: "android" },
     View, ScrollView: View,
@@ -18,6 +18,7 @@ vi.mock('react-native', async () => {
       data,
       renderItem,
       ListHeaderComponent,
+      ListFooterComponent,
       ListEmptyComponent,
       ...props
     }: any) => {
@@ -36,10 +37,12 @@ vi.mock('react-native', async () => {
               el("div", { key: item.key }, renderItem({ item, index })),
             )
           : ListEmptyComponent,
+        ListFooterComponent,
       );
     },
 
     Pressable: ({ children, onPress, disabled, accessibilityLabel, testID }: any) => el('button', { onClick: onPress, disabled, 'aria-label':accessibilityLabel, 'data-testid':testID }, children),
+    Keyboard: { dismiss: vi.fn() },
     StyleSheet: { create: (styles: any) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   };
@@ -54,7 +57,11 @@ vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ t
 vi.mock('react-i18next', async () => {
   const { picker } = await import('@/i18n/locales/zh-CN/models.json');
   return { useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string, options?: { count?: number }) =>
-    key === 'models.picker.otherModels' ? picker.otherModels.replace('{{count}}', String(options?.count)) : key }) };
+    key === 'models.picker.otherModels'
+      ? picker.otherModels.replace('{{count}}', String(options?.count))
+      : key === 'models.picker.hiddenModels'
+        ? picker.hiddenModels.replace('{{count}}', String(options?.count))
+        : key }) };
 });
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'zh-CN' } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-uuid' }));
@@ -65,7 +72,7 @@ vi.mock('@/session/mobileModelPreferences', () => ({ useMobileModelPreferences: 
   ready: true, favoritesReady: false, value: { favorites: [], engines: {} },
 }) }));
 vi.mock('lucide-react-native', () => ({
-  ...Object.fromEntries(['Clock3', 'Brain', 'Puzzle', 'SlidersHorizontal', 'Check', 'Zap', 'LayoutGrid', 'Search', 'X', 'ChevronDown', 'ChevronRight', 'ChevronsUpDown', 'CircleAlert', 'Sparkles'].map(key => [key, () => null])),
+  ...Object.fromEntries(['Clock3', 'Brain', 'Puzzle', 'SlidersHorizontal', 'Check', 'Zap', 'LayoutGrid', 'Search', 'X', 'ChevronDown', 'ChevronRight', 'ChevronUp', 'ChevronsUpDown', 'CircleAlert', 'Ellipsis', 'Sparkles', 'StarOff'].map(key => [key, () => null])),
   Star: ({ fill, color }: any) => createElement('span', { 'data-star-fill': fill, 'data-star-color': color }),
 }));
 vi.mock('react-native-svg', () => ({
@@ -78,9 +85,12 @@ vi.mock('@expo/ui/swift-ui', async () => {
   const Container = ({ children, modifiers, testID, initialScrollTargetId }: any) => createElement('div', {
     'data-testid': testID, 'data-modifiers': JSON.stringify(modifiers), 'data-initial-scroll': initialScrollTargetId,
     'aria-hidden': modifiers?.some((m:any) => m.accessibilityHidden === true),
+    'aria-label': modifiers?.find((m: any) => m.accessibilityLabel)?.accessibilityLabel,
   }, children);
   return {
-    ...Object.fromEntries(['Form', 'BottomSheet', 'Group', 'ZStack', 'Image', 'Spacer', 'HStack', 'Picker', 'ProgressView', 'RNHostView', 'VStack', 'Text', 'TextField', 'Toggle'].map(key => [key, Container])),
+    ...Object.fromEntries(['Form', 'BottomSheet', 'Group', 'ZStack', 'Spacer', 'HStack', 'Picker', 'ProgressView', 'RNHostView', 'VStack', 'Text', 'TextField', 'Toggle', 'ScrollView', 'Capsule', 'Divider', 'Section'].map(key => [key, Container])),
+    // SF Symbol：记下是哪个符号，用例靠它分清空心星和实心星。
+    Image: ({ systemName, testID }: any) => createElement('span', { 'data-testid': testID, 'data-symbol': systemName }),
     Menu: ({ label, children, testID, modifiers }: any) => createElement('div', {
       'data-testid': testID,
       'aria-label': modifiers?.find((m: any) => m.accessibilityLabel)?.accessibilityLabel,
@@ -90,16 +100,26 @@ vi.mock('@expo/ui/swift-ui', async () => {
   };
 });
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({...Object.fromEntries(
-  ['id', 'containerRelativeFrame', 'onGeometryChange'].map(key => [key, (value: any) => ({ [key]: value })]),
+  ['id', 'containerRelativeFrame', 'onGeometryChange', 'scrollPosition', 'scrollTargetLayout'].map(key => [key, (value: any) => ({ [key]: value ?? true })]),
 ), ...Object.fromEntries(
-  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit'].map(key => [key, (value: any) => ({ [key]: value })]),
-), shapes:{rectangle:()=>({}), capsule:()=>({}), roundedRectangle:(value: any)=>value}}));
+  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'onScrollPhaseChange', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit', 'accessibilityAddTraits', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'multilineTextAlignment', 'submitLabel'].map(key => [key, (value: any) => ({ [key]: value })]),
+), shapes:{rectangle:()=>({}), capsule:()=>({}), circle:()=>({}), roundedRectangle:(value: any)=>value}}));
 vi.mock('@expo/ui', () => ({Host:({children}:any)=>children}));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
-vi.mock('@/session/ComposerNativeSection', () => ({ ComposerNativeSection: ({ children, title, header }: any) => createElement('div', null, header ?? title, children) }));
+vi.mock('@/session/ComposerNativeSection', () => ({ ComposerNativeSection: ({ children, title, header, footer }: any) => createElement('div', null, header ?? title, children, footer) }));
 vi.mock('@/session/ComposerNativeRow', () => ({
-  ComposerNativeRow: ({ leading, title, subtitleContent, subtitle, quickMenu, testID, onPress }: any) =>
-    createElement('div', { 'data-testid': testID, onClick: onPress }, leading, title, subtitleContent ?? subtitle, quickMenu),
+  ComposerNativeRow: ({ leading, title, subtitleContent, subtitle, quickMenu, onOptions, optionsIcon, optionsLabel, testID, onPress }: any) =>
+    createElement(
+      'div',
+      { 'data-testid': testID, onClick: onPress },
+      leading,
+      title,
+      subtitleContent ?? subtitle,
+      quickMenu,
+      onOptions
+        ? createElement('button', { 'data-testid': `${testID}.options`, 'aria-label': optionsLabel, onClick: (event: any) => { event.stopPropagation?.(); onOptions(); } }, optionsIcon)
+        : null,
+    ),
 }));
 // 贴着控件弹出的菜单：记下每个菜单此刻的选项和回调(按 testID)，用例直接触发某一项；画出来的仍只有触发控件本身。
 const nativeMenus = vi.hoisted(() => ({ byId: new Map<string, { actions: any[]; onAction(id: string): void }>() }));
@@ -118,7 +138,7 @@ vi.mock('@/session/MobileProviderMark', () => {
   return { MobileModelIconMark: stub, MobileProviderMark: stub };
 });
 vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ children }: any) => children }));
-vi.mock('@/session/SheetSurface', () => ({ SheetSurface: ({ children, pinnedTop, onBack, backAccessibilityLabel, testID, renderScrollContent }: any) => createElement('section', null,
+vi.mock('@/session/SheetSurface', () => ({ SHEET_HORIZONTAL_PADDING: 20, SheetSurface: ({ children, pinnedTop, onBack, backAccessibilityLabel, testID, renderScrollContent }: any) => createElement('section', null,
   onBack ? createElement('button', {onClick:onBack, 'aria-label':backAccessibilityLabel ?? 'shared.back'}, 'Back') : null,
   pinnedTop, renderScrollContent ? renderScrollContent({ testID: `${testID}.scroll` }) : createElement('div', {'data-testid':`${testID}.scroll`}, children)) }));
 vi.mock('@/session/sessionAgentSwitch', () => ({ mobileAgentLabel: (agent: string) => agent }));
@@ -166,44 +186,42 @@ it('shows both available providers and two folded Studio models in the new-task 
   })));
   expect(host.textContent).toContain('Anthropic');
   expect(host.textContent).toContain('Sonnet 4.6');
-  await act(async () => host.querySelector<HTMLElement>('[data-testid="visualPicker.filter"]')!.click());
+  // 来源栏就在列表页上：点「全部」那一格，不用先进一页「来源」。
   await act(async () => host.querySelector<HTMLElement>('[data-testid="visualPicker.source.all"]')!.click());
   expect(host.textContent).toContain('Anthropic');
   expect(host.textContent).toContain('Sonnet 4.6');
   expect(host.textContent).toContain('OpenAI');
   expect(host.textContent).toContain('GPT-5.5');
   const disclosure = host.querySelector<HTMLElement>('[data-testid="visualPicker.otherModels"]')!;
-  expect(disclosure.textContent).toContain('其他模型（2）');
+  expect(disclosure.textContent).toContain('已隐藏（2）');
   expect(host.textContent).not.toContain('Studio Reasoning');
   await act(async () => disclosure.click());
   expect(host.textContent).toContain('Studio Reasoning');
   expect(host.textContent).toContain('Studio Code');
-
-  await act(async () => host.querySelector<HTMLElement>('[data-testid="visualPicker.quick.toggle"]')!.click());
-  const studio = Array.from(host.querySelectorAll<HTMLElement>('[data-testid^="visualPicker.model."]'))
-    .find(row => row.textContent?.includes('Studio Reasoning'))!;
-  await act(async () => studio.click());
-  const effort = host.querySelector('[data-testid="visualPicker.quick.effort"]');
-  for (const level of ['low', 'medium', 'high', 'max']) expect(effort?.textContent).toContain(`models.options.effortLevels.${level}`);
-  expect(host.querySelector('[data-testid="visualPicker.quick.fast"]')).not.toBeNull();
+  // No redundant two-step adjust mode: every adjustable row exposes rowQuick directly and single-tap selects.
+  expect(host.querySelector('[data-testid="visualPicker.quick.toggle"]')).toBeNull();
+  const studioQuick = host.querySelector<HTMLElement>('[data-testid*="studio-reasoning"][data-testid$=".quick"]');
+  expect(studioQuick).not.toBeNull();
 });
-// Unit: both native and virtualized lists expose the same inline controls and folded rows.
+// Unit: both native and virtualized lists expose folded rows and single-tap selection with inline rowQuick controls.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
-  'exposes the disclosure and applies inline settings from the model list on %s', async (_platform, Component) => {
-    const row = { key: 'studio', entry: { displayName: 'Studio Reasoning', modelId: 'studio-reasoning' },
-      config: { agent: 'codex', effort: 'medium', fast: true }, providerMark: {} };
-    const onToggle = vi.fn(), onApply = vi.fn();
+  'exposes the disclosure, rowQuick, and single-tap select from folded model rows on %s', async (_platform, Component) => {
+    const row = { key: 'studio', subtitle: 'Studio · Medium', entry: { displayName: 'Studio Reasoning', modelId: 'studio-reasoning' },
+      config: { agent: 'codex', effort: 'medium', fast: true }, effortLabel: 'Medium', providerMark: {} };
+    const onToggle = vi.fn(), onSelect = vi.fn(), onChange = vi.fn();
     await act(async () => root.render(createElement(Component, {
       visible: true, title: 'Models', testID: 'picker', query: '', filter: 'all', filters: [], groups: [],
       otherModels: { count: 1, expanded: true, groups: [{ key: 'folded', title: 'Studio', rows: [row] }], onToggle },
-      quick: { active: true, row, efforts: ['low', 'medium', 'high', 'max'], fastCapable: true, onApply },
+      onSelect,
+      rowQuick: { optionsOf: () => ({ efforts: ['low', 'medium', 'high', 'max'], speeds: ['standard', 'fast'] }), onChange },
     } as any)));
+    expect(host.querySelector('[data-testid="picker.quick.toggle"]')).toBeNull();
     expect(host.querySelector('[data-testid="picker.model.studio"]')).toBeTruthy();
-    expect(host.textContent).toContain('models.options.effortLevels.max');
+    expect(host.querySelector('[data-testid="picker.model.studio.quick"]')).toBeTruthy();
     await act(async () => (host.querySelector('[data-testid="picker.otherModels"]') as HTMLElement).click());
-    await act(async () => (host.querySelector('[data-testid="picker.quick.apply"]') as HTMLElement).click());
+    await act(async () => (host.querySelector('[data-testid="picker.model.studio"]') as HTMLElement).click());
     expect(onToggle).toHaveBeenCalledOnce();
-    expect(onApply).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledWith(row);
   },
 );
 // A pool is not one synthetic progress bar. Exercise both platform renderers,
@@ -213,14 +231,21 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     const members = [{ remaining: 34, label: 'first@example.test · 34%' },
       { remaining: 80, label: 'second@example.test · 80%' }, { label: 'unknown@example.test · —' }];
     await act(async () => root.render(createElement(Component, {
-      visible: true, testID: 'pool', title: 'Models', query: '', filter: 'all', groups: [],
+      visible: true, testID: 'pool', title: 'Models', query: '', filter: 'all',
+      groups: [{ key: 'account', title: 'Anthropic', rows: [] }],
       filters: [{ id: 'account', label: '3 accounts', providerMark: { name: 'Anthropic' },
-        quota: { label: members.map(member => member.label).join('\n'), members } }],
+        quota: { summary: '3 accounts', label: ['3 accounts', ...members.map(member => member.label)].join('\n'), members } }],
     } as any)));
-    await act(async () => (host.querySelector('button[aria-label="models.unified.source"]') as HTMLButtonElement).click());
-    expect([...host.querySelectorAll('[data-quota]')].map(node => node.getAttribute('data-quota'))).toEqual(['34','80']);
-    expect(host.querySelector('[data-quota="34"]')?.getAttribute('aria-label')).toBe('first@example.test · 34%');
-    expect(host.querySelector('[data-quota="80"]')?.getAttribute('aria-label')).toBe('second@example.test · 80%');
+    // 账号明细不再进一页「来源」：点分组标题上的额度，就地展开，每个账号一条进度条，没有数的账号只写字。
+    expect(host.querySelector('[data-testid="pool.group.account.quotaDetails"]')).toBeNull();
+    await act(async () => (host.querySelector('[data-testid="pool.group.account.quota"]') as HTMLButtonElement).click());
+    const details = host.querySelector('[data-testid="pool.group.account.quotaDetails"]')!;
+    for (const member of members) expect(details.textContent).toContain(member.label);
+    expect([...details.querySelectorAll('[data-testid^="pool.group.account.quota.member."]')].map(node => node.getAttribute('data-testid')))
+      .toEqual(['pool.group.account.quota.member.0', 'pool.group.account.quota.member.1']);
+    // 再点一下收起。
+    await act(async () => (host.querySelector('[data-testid="pool.group.account.quota"]') as HTMLButtonElement).click());
+    expect(host.querySelector('[data-testid="pool.group.account.quotaDetails"]')).toBeNull();
   },
 );
 it.each([null, '2d · 70%'])('keeps both account identities visible with quota %s', async quotaLabel => {
@@ -229,7 +254,7 @@ it.each([null, '2d · 70%'])('keeps both account identities visible with quota %
     config: { agent: 'codex' }, providerMark: {},
   }));
   await act(async () => root.render(createElement(UnifiedModelPickerView, {
-    visible: true, groups: [{ key: 'favorites', title: 'Favorites', rows }], filters: [],
+    visible: true, query: '', groups: [{ key: 'favorites', title: 'Favorites', rows }], filters: [],
   } as any)));
   for (const row of rows) expect(host.textContent).toContain(row.subtitle);
   if (quotaLabel) expect(host.textContent).toContain(quotaLabel);
@@ -252,21 +277,25 @@ it.each([
       options: { row: { ...row, favorite: favorite ? { uid: 'saved' } : undefined }, agents: ['codex'], isFavorite, canReset:true },
     } as any)));
   };
-  const fill = () => host.querySelector('[data-star-fill]')?.getAttribute('data-star-fill');
+  // 两端都画 Desktop 同一颗 lucide 星(实心 = 填上描边的颜色)，不用系统符号。
+  const filled = () => {
+    expect(host.querySelector('[data-symbol^="star"]')).toBeNull();
+    const star = host.querySelector('[data-star-fill]')!;
+    expect(star.getAttribute('data-star-color')).toBeTruthy();
+    return star.getAttribute('data-star-fill') === star.getAttribute('data-star-color');
+  };
   await render(false);
-  expect(fill()).toBe('none');
+  expect(filled()).toBe(false);
   expect(host.textContent).toContain('models.unified.favoriteConfiguration');
   await render(true);
-  const color = host.querySelector('[data-star-fill]')?.getAttribute('data-star-color');
-  expect(color).toBeTruthy();
-  expect(fill()).toBe(color);
+  expect(filled()).toBe(true);
   expect(host.textContent).toContain('models.unified.savedConfiguration');
   expect(host.textContent).toContain('models.unified.restoreRecommended');
   await render(false);
-  expect(fill()).toBe('none');
+  expect(filled()).toBe(false);
   expect(host.textContent).toContain('models.unified.favoriteConfiguration');
   await render(undefined, true);
-  expect(fill()).toBe(color);
+  expect(filled()).toBe(true);
   expect(host.textContent).toContain('models.unified.savedConfiguration');
 });
 
@@ -330,19 +359,14 @@ it.each([
     expect(virtualList.scrollToOffset).not.toHaveBeenCalled();
     expect(list.closest('[aria-hidden="true"]')).toBeNull();
   }
-  const sources = host.querySelector('button[aria-label="models.unified.source"]') as HTMLButtonElement;
-  await act(async () => sources.click());
-  expect(host.querySelector(`[data-testid="${hiddenListId}"]`)).toBe(list);
-  expect(list.closest('[aria-hidden="true"]')).not.toBeNull();
-  const back = host.querySelector('button[aria-label="models.picker.backToModels"], button[aria-label="shared.back"]') as HTMLButtonElement;
-  await act(async () => back.click());
-  expect(host.querySelector(`[data-testid="${listId}"]`)).toBe(list);
-  expect(list.scrollTop).toBe(960);
-  expect(list.closest('[aria-hidden="true"]')).toBeNull();
+  // 来源栏就在列表页上，没有单独的「来源」页可进。
+  expect(host.querySelector('[data-testid="modelSheet.source.provider"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="modelSheet.filter"]')).toBeNull();
 });
 
-// 规则：docs/product-rules/model-selector-unified.md §1.2「行尾强度标」(手机，2026-12-01)。Android 的行尾按钮：能调的行多一枚
-// 按钮，菜单里分「推理强度」「速度」两段、标出当前档与推荐档；点一项只回调改配置，不选中这一行。不能调的行没有按钮。
+// 规则：docs/product-rules/model-selector-unified.md §1.2「行尾强度标」(手机)。Android 的行尾只有一枚控件：能调的行是一枚胶囊，
+// 菜单里分「推理强度」「速度」两段、标出当前档与推荐档，最后一项进设置页；点档位只回调改配置，不选中这一行。
+// 不能调的行是一枚圆，直接进设置页，档位写在它左边。
 it('offers effort and speed in a menu at the row end on Android without selecting the row', async () => {
   nativeMenus.byId.clear();
   const row = (key: string) => ({
@@ -352,21 +376,23 @@ it('offers effort and speed in a menu at the row end on Android without selectin
   });
   const onSelect = vi.fn();
   const onChange = vi.fn();
+  const onOptions = vi.fn();
   await act(async () => root.render(createElement(UnifiedModelPickerView, {
     visible: true, testID: 'modelSheet', title: 'Models', query: '', filter: 'all',
     filters: [{ id: 'all', label: 'All' }], groups: [{ key: 'provider', title: 'Provider', rows: [row('adjustable'), row('fixed')] }],
-    onClose: vi.fn(), onSelect, onOptions: vi.fn(), busy: false,
+    onClose: vi.fn(), onSelect, onOptions, busy: false,
     rowQuick: {
       optionsOf: (item: any) => (item.key === 'adjustable'
-        ? { efforts: ['medium', 'high'], recommendedEffort: 'medium', speeds: ['standard', 'fast'] } : null),
+        ? { efforts: ['medium', 'high'], speeds: ['standard', 'fast'] } : null),
       onChange,
     },
   } as any)));
   expect(nativeMenus.byId.has('modelSheet.model.fixed.quickMenu')).toBe(false);
   const menu = nativeMenus.byId.get('modelSheet.model.adjustable.quickMenu')!;
-  expect(menu.actions.map((group: any) => [group.id, group.displayInline, group.subactions.map((item: any) => [item.id, item.state, item.subtitle])])).toEqual([
-    ['effort', true, [['effort:medium', 'on', 'models.unified.recommended'], ['effort:high', 'off', undefined]]],
+  expect(menu.actions.map((group: any) => [group.id, group.displayInline, group.subactions?.map((item: any) => [item.id, item.state, item.subtitle])])).toEqual([
+    ['effort', true, [['effort:medium', 'on', undefined], ['effort:high', 'off', undefined]]],
     ['speed', true, [['speed:standard', 'on', undefined], ['speed:fast', 'off', undefined]]],
+    ['more-settings', undefined, undefined],
   ]);
   await act(async () => menu.onAction('effort:high'));
   await act(async () => menu.onAction('speed:fast'));
@@ -375,11 +401,73 @@ it('offers effort and speed in a menu at the row end on Android without selectin
     ['adjustable', 'high', false], ['adjustable', 'medium', true],
   ]);
   expect(onSelect).not.toHaveBeenCalled();
-  // 行尾的胶囊已经写着档位：这一行的说明不再重复它(只剩来源)，引擎小标仍跟在名字后面；不能调的那一行照旧。
+  // 菜单最后一项进这个模型的设置页；不能调的行行尾那一枚直接进。两种都不选中这一行。
+  expect(onOptions).not.toHaveBeenCalled();
+  await act(async () => menu.onAction('more-settings'));
+  expect(onOptions.mock.calls.map(([item]) => item.key)).toEqual(['adjustable']);
+  expect(host.querySelector('[data-testid="modelSheet.model.adjustable.optionsButton"]')).toBeNull();
+  await act(async () => (host.querySelector('[data-testid="modelSheet.model.fixed.optionsButton"]') as HTMLElement).click());
+  expect(onOptions.mock.calls.map(([item]) => item.key)).toEqual(['adjustable', 'fixed']);
+  expect(onSelect).not.toHaveBeenCalled();
+  // 档位只写在行尾那一枚控件上：这一行的名字和说明里不重复它。
   const text = (key: string) => host.querySelector(`[data-testid="modelSheet.model.${key}"]`)?.textContent ?? '';
   expect(host.querySelector('[data-testid="modelSheet.model.adjustable.quick"]')?.textContent).toBe('models.options.effortLevels.medium');
+  expect(host.querySelector('[data-testid="modelSheet.model.fixed.optionsButton"]')?.textContent).toBe('models.options.effortLevels.medium');
   expect(text('adjustable')).not.toContain('models.options.effortLevels.medium');
-  expect(text('fixed')).toContain('models.options.effortLevels.medium');
+  expect(text('fixed')).not.toContain('models.options.effortLevels.medium');
+});
+
+it('omits the recommended effort suffix in iOS model and plugin-engine quick menus', async () => {
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    visible: true,
+    testID: 'modelSheet',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }],
+    groups: [{
+      key: 'provider',
+      title: 'Provider',
+      rows: [{
+        key: 'sonnet',
+        entry: { displayName: 'Sonnet 5.5', capabilities: { 'claude-code': { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' } } },
+        config: { agent: 'claude-code', providerId: 'p', modelId: 'sonnet', effort: 'high', fast: false },
+        effortLabel: 'models.options.effortLevels.high',
+        subtitle: '',
+        providerMark: {},
+      }],
+    }],
+    pluginEngines: {
+      groups: [{
+        key: 'plugin:gemini',
+        title: 'Gemini',
+        rows: [{
+          key: 'gemini-pro',
+          title: 'Gemini Pro',
+          efforts: ['low', 'medium', 'high'],
+          effort: 'high',
+          defaultEffort: 'medium',
+          effortLabel: 'models.options.effortLevels.high',
+          selected: false,
+          disabled: false,
+        }],
+      }],
+      onSelect: vi.fn(),
+      onQuickEffort: vi.fn(),
+    },
+    onClose: vi.fn(),
+    onSelect: vi.fn(),
+    onOptions: vi.fn(),
+    busy: false,
+    rowQuick: {
+      optionsOf: () => ({ efforts: ['low', 'medium', 'high'], speeds: ['standard', 'fast'] }),
+      onChange: vi.fn(),
+    },
+  } as any)));
+  const modelEffortMenu = host.querySelector('[data-testid="modelSheet.model.sonnet.quick.effort"]')!;
+  const pluginEffortMenu = host.querySelector('[data-testid="modelSheet.pluginEngine.gemini-pro.quick.effort"]')!;
+  expect(modelEffortMenu.textContent).not.toContain('models.unified.recommended');
+  expect(pluginEffortMenu.textContent).not.toContain('models.unified.recommended');
 });
 
 // Unit, 2026-11-18 decision. Each platform must render the reason supplied
@@ -387,7 +475,7 @@ it('offers effort and speed in a menu at the row end on Android without selectin
 it.each([
   ['Android', UnifiedModelPickerView],
   ['iOS', IosModelPickerView],
-] as const)('lists each other computer as its own source block on %s', async (_platform, Component) => {
+] as const)('lists each other computer as its own segment of the source rail on %s', async (_platform, Component) => {
   const remote = (deviceId: string, deviceName: string, providerLabel: string) => ({
     id: `remote:${deviceId}:${providerLabel}`,
     label: `${providerLabel} · ${deviceName}`,
@@ -402,23 +490,59 @@ it.each([
     remote('studio', 'Studio Mac', 'OpenRouter'),
   ];
   const onFilter = vi.fn();
-  await act(async () => root.render(createElement(Component, {
-    visible: true, testID: 'modelSheet', title: 'Models', query: '', filter: 'all', filters, groups: [], onFilter,
+  const render = (filter: string) => act(async () => root.render(createElement(Component, {
+    visible: true, testID: 'modelSheet', title: 'Models', query: '', filter, filters, groups: [], onFilter,
   } as any)));
-  const sourceButton = host.querySelector('button[aria-label="models.unified.source"]') as HTMLButtonElement;
-  await act(async () => sourceButton.click());
+  await render('all');
+  // 来源栏就在列表页上。每台电脑一段，段首写电脑名(各写一次)，本机的来源排在前面。
+  const tile = (id: string) => host.querySelector(`[data-testid="modelSheet.source.${id}"]`) as HTMLElement;
+  const ids = [...host.querySelectorAll('[data-testid^="modelSheet.source."]')].map(node => node.getAttribute('data-testid'));
+  expect(ids).toEqual(['all', 'account', 'remote:studio:Claude Sub', 'remote:studio:OpenRouter', 'remote:office:Codex Sub'].map(id => `modelSheet.source.${id}`));
   const text = host.textContent ?? '';
-  // 每台电脑一块,块标题是电脑名;块里的行只写供应商名。
-  expect(text).toContain('Studio Mac');
-  expect(text).toContain('Office PC');
-  expect(text.indexOf('Local Provider')).toBeLessThan(text.indexOf('Studio Mac'));
-  expect(text.indexOf('Studio Mac')).toBeLessThan(text.indexOf('Claude Sub'));
-  expect(text.indexOf('OpenRouter')).toBeLessThan(text.indexOf('Office PC'));
-  expect(text).not.toContain('Claude Sub · Studio Mac');
-  expect(host.querySelector('[data-testid="modelSheet.source.remote:studio:Claude Sub"]')?.textContent)
-    .toContain('Claude Sub on Home Mac is unavailable');
+  expect(text.split('Studio Mac')).toHaveLength(2);
+  expect(text.indexOf('Studio Mac')).toBeLessThan(text.indexOf('Office PC'));
+  // 没选中的格子只有图标；带电脑名的完整说法和「为什么用不了」读屏时念出来。
+  expect(tile('remote:studio:Claude Sub').textContent).toBe('');
+  expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub · Studio Mac');
+  expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub on Home Mac is unavailable');
   // 其他电脑的供应商图标带远程标记,本机的不带。
   expect(host.querySelectorAll('[data-remote-mark]')).toHaveLength(3);
+  // 点一格就换来源；选中后只反色，不出名字(完整说法留在读屏里，列表分组标题写来源名)。
+  await act(async () => tile('remote:studio:Claude Sub').click());
+  expect(onFilter).toHaveBeenCalledWith('remote:studio:Claude Sub');
+  await render('remote:studio:Claude Sub');
+  expect(tile('remote:studio:Claude Sub').textContent).toBe('');
+  expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub · Studio Mac');
+  expect(tile('account').textContent).toBe('');
+});
+
+it.each([
+  ['Android', UnifiedModelPickerView],
+  ['iOS', IosModelPickerView],
+] as const)('keeps selected top source icons name-free with their quota bar on %s', async (_platform, Component) => {
+  await act(async () => root.render(createElement(Component, {
+    visible: true,
+    testID: 'modelSheet',
+    title: 'Models',
+    query: '',
+    filter: 'anthropic',
+    filters: [
+      { id: 'all', label: 'All' },
+      {
+        id: 'anthropic',
+        label: 'Anthropic · 2 accounts',
+        providerMark: { name: 'Anthropic', logoKind: 'anthropic' },
+        quota: { remaining: 64, summary: '64%', label: 'Weekly · 64%' },
+      },
+    ],
+    groups: [],
+    onFilter: vi.fn(),
+  } as any)));
+  const selectedTile = host.querySelector('[data-testid="modelSheet.source.anthropic"]') as HTMLElement;
+  expect(selectedTile).not.toBeNull();
+  expect(selectedTile.textContent).toBe('');
+  expect(selectedTile.getAttribute('aria-label')).toContain('Anthropic · 2 accounts');
+  expect(selectedTile.querySelector('[data-testid="modelSheet.source.anthropic.quota"]')).not.toBeNull();
 });
 
 it.each([
@@ -502,8 +626,13 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(button.textContent).not.toContain('models.unified.quotaResetSoon');
     expect(button.textContent).not.toContain('Average');
     expect(button.textContent).toContain('57%');
+    expect(button.getAttribute('data-testid')).toBe('modelSheet.group.anthropic.quota');
+    // 点它就地展开账号明细(每个账号一条进度条)，不跳页、不换来源、不选模型。
     await act(async()=>button.click());
-    expect(host.querySelectorAll('[data-quota="80"]')).toHaveLength(1);
+    const details=host.querySelector('[data-testid="modelSheet.group.anthropic.quotaDetails"]')!;
+    expect(details.textContent).toContain('Account A 34%');
+    expect(details.textContent).toContain('Account B 80%');
+    expect(details.querySelectorAll('[data-testid^="modelSheet.group.anthropic.quota.member."]')).toHaveLength(2);
     expect(onSelect).not.toHaveBeenCalled();
     expect(onFilter).not.toHaveBeenCalled();
   },
@@ -543,14 +672,19 @@ it('locates a late selected model once per opening without snapping back on refr
 // Native boundary: the Form must receive a unique group + row target, even
 // when a favorite and provider entry share a model key. Native motion needs device verification.
 it('passes the first selected row target to the iOS form after late data', () => {
-  const row = { key: 'same-model', selected: true, entry: { displayName: 'Selected', capabilities: {} }, config: { agent: 'codex' } };
+  const row = { key: 'same-model', selected: true, entry: { displayName: 'Selected', capabilities: {} }, config: { agent: 'codex' }, providerMark: {} };
+  const filler = Array.from({ length: 4 }, (_, index) => ({ ...row, key: `filler-${index}`, selected: false }));
   const render = (groups: any[]) => act(() => root.render(createElement(IosModelPickerView, {
     visible: true, testID: 'picker', groups, filters: [], query: '',
   } as any)));
+  const target = () => host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll');
   render([]);
   expect(host.querySelector('[data-initial-scroll]')).toBeNull();
-  render([{ key: 'favorites', rows: [row] }, { key: 'provider', rows: [row] }]);
-  expect(host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll')).toBe('favorites:same-model');
+  render([{ key: 'favorites', title: 'Favorites', rows: [...filler, row] }, { key: 'provider', title: 'Provider', rows: [row] }]);
+  expect(target()).toBe('favorites:same-model');
+  // 选中的那一行本来就在头几行里：不滚，滚了反而把分组标题顶到固定的搜索框和来源栏下面。
+  render([{ key: 'favorites', title: 'Favorites', rows: [row] }, { key: 'provider', title: 'Provider', rows: [row] }]);
+  expect(target() ?? null).toBeNull();
 });
 
 // PR #10552 / review r4573357542: exercise the real view's native callback
@@ -683,11 +817,12 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// 2026-12-04 回归：混合分来源推理强度的自定义路由双端行尾展示「自定义」，菜单包含自定义复位项且不误选首档。
+// 2026-12-04 回归，2026-12-06 按电脑 #15763 改口径：各来源单独设档的自定义路由，行尾写路由默认档(不写「自定义」)，
+// 菜单最前面是勾着的「跟随路由」，不误选首档。
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
-  'renders custom effort option for mixed per-source custom routes on %s', async (_platform, Component) => {
+  'shows the route default and a follow-route option for mixed per-source custom routes on %s', async (platform, Component) => {
     const onEffortChange = vi.fn();
-    const onCustomSelect = vi.fn();
+    const onFollow = vi.fn();
     await act(async () => root.render(createElement(Component, {
       visible: true, testID: 'picker', query: '', filter: 'model-groups', groups: [], filters: [],
       modelGroups: {
@@ -696,15 +831,72 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
         quickEffort: {
           efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
           effort: '',
-          effortLabel: 'Custom',
-          customOption: { label: 'Custom', onSelect: onCustomSelect },
+          effortLabel: 'High',
+          recommendedEffort: 'high',
+          customOption: { label: 'Follow route', onSelect: onFollow },
           hint: 'This task only',
           onChange: onEffortChange,
         },
       },
     } as any)));
-    expect(host.querySelector('[data-testid="picker.modelGroup.expert.quick"]')).toBeTruthy();
-    expect(host.textContent).toContain('Custom');
+    expect(host.querySelector('[data-testid="picker.modelGroup.expert.quick"]')?.textContent).toContain('High');
+    expect(host.textContent).not.toContain('Custom');
+    if (platform === 'Android') {
+      const menu = nativeMenus.byId.get('picker.modelGroup.expert.quickMenu')!;
+      const levels = menu.actions[0].subactions;
+      expect(levels[0]).toMatchObject({ id: '__custom__', title: 'Follow route', state: 'on' });
+      expect(levels.filter((item: any) => item.state === 'on')).toHaveLength(1);
+    }
+  },
+);
+
+// 2026-12-06 用户要求：没选中的自定义路由行尾也有强度胶囊，写路由默认档；挑一档 = 选中它并只给这个任务定这一档，
+// 「跟随路由」= 选中它、不定档。没有 rowEffort 的入口(自动化、插件设置)仍只画收藏星，档位写在说明里。
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'puts a route-default effort chip on unselected custom routes on %s', async (platform, Component) => {
+    const onPick = vi.fn();
+    const onSelect = vi.fn();
+    const rows = [
+      { id: 'daily', title: 'Daily', subtitle: '2 sources · In order', selected: false, effort: 'medium', effortLabel: 'Medium' },
+      {
+        id: 'mixed', title: 'Mixed', subtitle: '2 sources · Auto', selected: false,
+        effort: 'high', effortLabel: 'High', followRouteLabel: 'Follow route',
+      },
+    ];
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'model-groups', groups: [], filters: [],
+      modelGroups: {
+        rows,
+        onSelect,
+        onToggleFavorite: vi.fn(),
+        rowEffort: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], hint: 'This task only', onPick },
+      },
+    } as any)));
+    expect(host.querySelector('[data-testid="picker.modelGroup.daily.quick"]')?.textContent).toContain('Medium');
+    expect(host.querySelector('[data-testid="picker.modelGroup.mixed.quick"]')?.textContent).toContain('High');
+    expect(host.querySelector('[data-testid="picker.modelGroup.daily.favorite"]')).toBeNull();
+    if (platform === 'Android') {
+      const daily = nativeMenus.byId.get('picker.modelGroup.daily.quickMenu')!;
+      expect(daily.actions[0].title).toContain('This task only');
+      const levels = daily.actions[0].subactions;
+      expect(levels.map((item: any) => item.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+      expect(levels.find((item: any) => item.id === 'medium')).toMatchObject({ state: 'on', subtitle: expect.any(String) });
+      await act(async () => daily.onAction('xhigh'));
+      expect(onPick).toHaveBeenLastCalledWith('daily', 'xhigh');
+      const mixed = nativeMenus.byId.get('picker.modelGroup.mixed.quickMenu')!;
+      expect(mixed.actions[0].subactions[0]).toMatchObject({ id: '__custom__', title: 'Follow route', state: 'on' });
+      await act(async () => mixed.onAction('__custom__'));
+      expect(onPick).toHaveBeenLastCalledWith('mixed', null);
+      await act(async () => mixed.onAction('high'));
+      expect(onPick).toHaveBeenLastCalledWith('mixed', 'high');
+      expect(onSelect).not.toHaveBeenCalled();
+    }
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'model-groups', groups: [], filters: [],
+      modelGroups: { rows, onSelect, onToggleFavorite: vi.fn() },
+    } as any)));
+    expect(host.querySelector('[data-testid="picker.modelGroup.daily.quick"]')).toBeNull();
+    expect(host.querySelector('[data-testid="picker.modelGroup.daily.favorite"]')).toBeTruthy();
   },
 );
 
@@ -835,7 +1027,9 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
       },
     } as any)));
 
-    expect(host.querySelectorAll('[data-quota]')).toHaveLength(0);
+    // 几组额度的引擎逐组写字，不画进度条；只有一组的引擎和内置供应商的分组标题一样，百分比前有一小条。
+    // (iOS 的条是原生画的、对读屏隐藏，这里只数得到 Android 的。)
+    expect([...host.querySelectorAll('[data-quota]')].map(node => node.getAttribute('data-quota'))).toEqual(_platform === 'Android' ? ['64'] : []);
     expect(host.textContent).toContain('Gemini');
     expect(host.textContent).toContain('57%');
     expect(host.textContent).toContain('Claude & GPT');
@@ -949,3 +1143,244 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(openaiBtn?.textContent).not.toContain('OpenAI');
   },
 );
+
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'renders fallbackOption, warningNotice, catalogDeviceLabel, custom route favorite toggle, and host-routed harnesses on %s',
+  async (_platform, Component) => {
+    const onFallback = vi.fn();
+    const onToggleRouteFav = vi.fn();
+    const onSelectHarness = vi.fn();
+    const baseRow = {
+      key: 'opus',
+      entry: { displayName: 'Opus 4.7', capabilities: { codex: { wireModelId: 'opus', efforts: ['medium'] } } },
+      config: { agent: 'codex', providerId: 'anthropic', modelId: 'opus', effort: 'medium', fast: false },
+      subtitle: 'Anthropic',
+      providerMark: {},
+    };
+    await act(async () => root.render(createElement(Component, {
+      visible: true,
+      testID: 'picker',
+      title: 'Models',
+      query: '',
+      filter: 'all',
+      filters: [{ id: 'all', label: 'All' }],
+      fallbackOption: { title: 'Follow default', subtitle: 'Now GPT-5.5', selected: false, onSelect: onFallback },
+      warningNotice: 'Saved source unavailable',
+      catalogDeviceLabel: 'Studio Mac',
+      groups: [{ key: 'anthropic', title: 'Anthropic', rows: [baseRow] }],
+      modelGroups: {
+        title: 'Smart Routes',
+        rows: [{
+          id: 'route-daily',
+          title: 'Daily Mix',
+          subtitle: 'OpenAI',
+          selected: false,
+          favorited: false,
+        }],
+        onSelect: vi.fn(),
+        onToggleFavorite: onToggleRouteFav,
+      },
+    } as any)));
+    expect(host.textContent).toContain('Saved source unavailable');
+    expect(host.textContent).toContain('Follow default');
+    expect(host.textContent).toContain('models.unified.catalogDevice');
+    const fallbackBtn = host.querySelector<HTMLElement>('[data-testid="picker.fallbackOption"]');
+    expect(fallbackBtn).toBeTruthy();
+    await act(async () => fallbackBtn!.click());
+    expect(onFallback).toHaveBeenCalledOnce();
+
+    const starBtn = host.querySelector<HTMLElement>('[data-testid="picker.modelGroup.route-daily.favorite"]');
+    expect(starBtn).toBeTruthy();
+    await act(async () => starBtn!.click());
+    expect(onToggleRouteFav).toHaveBeenCalledWith('route-daily');
+
+    // Options page -> Harness sub-page displays host-routed plugin harnesses.
+    await act(async () => root.render(createElement(Component, {
+      visible: true,
+      testID: 'picker',
+      title: 'Models',
+      query: '',
+      filter: 'all',
+      filters: [{ id: 'all', label: 'All' }],
+      groups: [{ key: 'anthropic', title: 'Anthropic', rows: [baseRow] }],
+      options: {
+        row: baseRow,
+        context: 'Anthropic · 200k',
+        agents: ['codex'],
+        hostRoutedHarnesses: [{
+          key: 'ohmy:harness',
+          providerId: 'acp-plugin:ohmy:harness@anthropic',
+          name: 'OhMy Harness',
+          selected: false,
+          onSelect: onSelectHarness,
+        }],
+        fastCapable: false,
+        isFavorite: false,
+        canReset: false,
+        onChange: vi.fn(),
+        onFavorite: vi.fn(),
+        onReset: vi.fn(),
+      },
+    } as any)));
+    const harnessRow = host.querySelector<HTMLElement>('[data-testid="picker.harness"]');
+    expect(harnessRow).toBeTruthy();
+    await act(async () => harnessRow!.click());
+    const pluginHarnessBtn = host.querySelector<HTMLElement>('[data-testid="picker.harness.plugin.ohmy:harness"]');
+    expect(pluginHarnessBtn).toBeTruthy();
+    await act(async () => pluginHarnessBtn!.click());
+    expect(onSelectHarness).toHaveBeenCalledOnce();
+  },
+);
+
+it('renders Android 3-tier speed in its own group with selected state, gates resetScopeHint on canReset, and keeps subTabs in detail view', async () => {
+  const row = {
+    key: 'gpt',
+    entry: {
+      displayName: 'GPT-5.4',
+      capabilities: {
+        codex: { wireModelId: 'gpt-5.4', efforts: ['medium', 'high'], supportsFastMode: true, supportsUltrafastMode: true },
+      },
+    },
+    config: { agent: 'codex', providerId: 'openai', modelId: 'gpt-5.4', effort: 'medium', fast: 'ultrafast' as const },
+    subtitle: 'OpenAI',
+    providerMark: {},
+  };
+  const baseProps = {
+    visible: true,
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }],
+    subTabs: { label: 'All', tabs: [{ key: 'all', label: 'All', symbol: 'all' }], active: 'all', onSelect: vi.fn() },
+    groups: [{ key: 'openai', title: 'OpenAI', rows: [row] }],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+    onBack: vi.fn(),
+  };
+  await act(async () => root.render(createElement(UnifiedModelPickerView, {
+    ...baseProps,
+    options: {
+      row, agents: ['codex'], fastCapable: true, isFavorite: false, canReset: false,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+  } as any)));
+  expect(host.textContent).toContain('models.options.speed.label');
+  expect(host.querySelector('[data-testid="picker.speed.ultrafast"]')).not.toBeNull();
+  expect(host.textContent).not.toContain('models.unified.resetScopeHint');
+  expect(host.querySelector('[data-testid="picker.subTabs"]')).not.toBeNull();
+
+  await act(async () => root.render(createElement(UnifiedModelPickerView, {
+    ...baseProps,
+    options: {
+      row, agents: ['codex'], fastCapable: true, isFavorite: false, canReset: true,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+  } as any)));
+  expect(host.textContent).toContain('models.unified.resetScopeHint');
+});
+
+it('does not exhaust Android initial scroll retries on premature content-size changes below the target offset', () => {
+  const picker = mountUnmeasuredModelTarget();
+  try {
+    expect(virtualList.scrollToIndex).toHaveBeenCalledTimes(1);
+    // Incremental layout heights below targetOffset (2400) must not burn retry attempts.
+    for (const h of [400, 800, 1200, 1600, 2000]) {
+      act(() => virtualList.props.onContentSizeChange(400, h));
+    }
+    expect(virtualList.scrollToIndex).toHaveBeenCalledTimes(1);
+    picker.measure();
+    act(() => virtualList.props.onContentSizeChange(400, 2600));
+    expect(picker.landed()).toBe(40);
+  } finally {
+    picker.cleanup();
+  }
+});
+
+it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on detail, and binds sourceRail scrollPosition', async () => {
+  const { Keyboard } = await import('react-native');
+  (Keyboard.dismiss as any).mockClear();
+  const makeRow = (i: number, selected = false) => ({
+    key: `m-${i}`, selected,
+    entry: { displayName: `Model ${i}`, capabilities: { codex: { wireModelId: `m-${i}`, efforts: [] } } },
+    config: { agent: 'codex', providerId: 'openai', modelId: `m-${i}`, effort: '', fast: false },
+    subtitle: 'OpenAI', providerMark: {},
+  });
+  const baseProps = {
+    visible: true,
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    filter: 'openai',
+    filters: [{ id: 'all', label: 'All' }, { id: 'openai', label: 'OpenAI' }],
+    groups: [{ key: 'openai', title: 'OpenAI', rows: [makeRow(0), makeRow(1), makeRow(2), makeRow(3)] }],
+    otherModels: {
+      count: 1,
+      expanded: true,
+      onToggle: vi.fn(),
+      groups: [{ key: 'other', title: 'Other', rows: [makeRow(4, true)] }],
+    },
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+  };
+  await act(async () => root.render(createElement(IosModelPickerView, baseProps as any)));
+  expect(host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll')).toBe('other:m-4');
+  // sourceRail attaches scrollPosition & scrollTargetLayout so selected source tile scrolls into view.
+  expect(host.innerHTML).toContain('scrollPosition');
+  expect(host.innerHTML).toContain('scrollTargetLayout');
+
+  // Entering detail view dismisses keyboard.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...baseProps,
+    options: {
+      row: makeRow(4, true), agents: ['codex'], fastCapable: false, isFavorite: false, canReset: false,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+    onBack: vi.fn(),
+  } as any)));
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
+
+  // Closing a visible picker dismisses keyboard once more.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...baseProps,
+    visible: false,
+  } as any)));
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(2);
+});
+
+it('does not dismiss the keyboard when iOS picker mounts hidden', async () => {
+  const { Keyboard } = await import('react-native');
+  (Keyboard.dismiss as any).mockClear();
+  const hiddenProps = {
+    visible: false,
+    testID: 'worker-picker',
+    title: 'Models',
+    query: '',
+    filter: 'all',
+    filters: [{ id: 'all', label: 'All' }],
+    groups: [],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+  };
+  await act(async () => root.render(createElement(IosModelPickerView, hiddenProps as any)));
+  expect(Keyboard.dismiss).not.toHaveBeenCalled();
+
+  // Staying hidden across subsequent renders (even with detail options present) still never dismisses keyboard.
+  await act(async () => root.render(createElement(IosModelPickerView, {
+    ...hiddenProps,
+    options: {
+      row: {
+        key: 'm-0', selected: true,
+        entry: { displayName: 'Model 0', capabilities: { codex: { wireModelId: 'm-0', efforts: [] } } },
+        config: { agent: 'codex', providerId: 'openai', modelId: 'm-0', effort: '', fast: false },
+        subtitle: 'OpenAI', providerMark: {},
+      },
+      agents: ['codex'], fastCapable: false, isFavorite: false, canReset: false,
+      onChange: vi.fn(), onFavorite: vi.fn(), onReset: vi.fn(),
+    },
+  } as any)));
+  expect(Keyboard.dismiss).not.toHaveBeenCalled();
+});

@@ -9,7 +9,9 @@ import path from 'node:path';
 
 import { createRequire } from 'node:module';
 
-import { readMemorySettings, createHostMemoryManager, attachAgentsToMakerMemory } from './memory.mjs';
+import { createHostMemoryManager, attachAgentsToMakerMemory } from './memory.ts';
+import { readHostMemorySettings } from './memory-settings.ts';
+import { commitHostMemorySettings } from './memory-settings.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
@@ -29,24 +31,15 @@ const require = createRequire(new URL('../../../desktop/package.json', import.me
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 
-/**
- * The toggle decides whether cindy_memory is registered at all, so a corrupt or
- * partial file must fall back to the defaults instead of disabling memory.
- */
-test('reads the owner memory settings, defaulting missing or corrupt fields', () => {
+test('runtime reads fail closed without a cloud migration receipt or with corrupt settings', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-settings-'));
   try {
     const file = path.join(root, 'memory-settings.json');
-    assert.deepEqual(readMemorySettings(root), { maker: true, claudeCode: true, codex: true, pi: true });
-
-    fs.writeFileSync(file, JSON.stringify({ maker: false }));
-    assert.deepEqual(readMemorySettings(root), { maker: false, claudeCode: true, codex: true, pi: true });
-
+    assert.equal(readHostMemorySettings(root, 'local-v1').maker, true);
+    assert.equal(readHostMemorySettings(root, 'cloud-fixture').maker, false);
     fs.writeFileSync(file, '{ not json');
-    assert.equal(readMemorySettings(root).maker, true);
-
-    fs.writeFileSync(file, JSON.stringify({ maker: 'yes' }));
-    assert.equal(readMemorySettings(root).maker, true, 'a non-boolean is ignored');
+    assert.equal(readHostMemorySettings(root, 'local-v1'), null);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{ not json');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -104,6 +97,11 @@ async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldRe
   t.after(async () => { clearCurrentDbClient(); await database.dispose(); });
   opened.db.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task-memory','desktop','active',1,1);`);
 
+  await commitHostMemorySettings({
+    ownerRoot: ownerScopedUserDataPath(), ownerId, change: { kind: 'migrate', legacyValue: null },
+    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
+  });
   const memory = bindHostProfileServices(queue).memory({ userDataDir: root, ownerId, review: makeReview?.(root) });
   const { manager } = memory;
   t.after(() => manager.dispose());

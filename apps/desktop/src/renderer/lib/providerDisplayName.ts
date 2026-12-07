@@ -26,6 +26,7 @@ export function providerDisplayName(provider: Pick<ProviderView, 'id' | 'name' |
   const name = provider.id === 'xd' && !provider.name?.startsWith('Cindy AI · ') && key
     ? t(key)
     : provider.name || (key ? t(key) : provider.id);
+  if (provider.id === 'gemini') return `${name} · ${t('settings.providers.imagesOnly')}`;
   return provider.subscriptionPoolAlias ? `${name}${poolAliasSuffix(t)}` : name;
 }
 

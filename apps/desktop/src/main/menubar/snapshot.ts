@@ -43,7 +43,6 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
-  isImminentRecoveryWindow,
   isShortQuotaWindow,
   isSinglePluginQuotaPool,
   quotaLevelAfterResets,
@@ -83,7 +82,7 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-personal' | 'bailian-coding' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-personal' | 'bailian-coding' | 'zhipu' | 'plugin' | 'shared';
 
 export function isDisplayOnlyQuota(family: MenubarFamily): boolean {
   return family === 'bailian-personal' || family === 'bailian-coding';
@@ -366,7 +365,7 @@ const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, copilot: 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
@@ -376,6 +375,7 @@ const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   'command-code': ['fill', 'fill2', 'fill3'],
   'stepfun-plan': ['fill', 'fill2', 'fill3'],
   'mimo-token-plan': ['fill', 'fill2', 'fill3'],
+  copilot: ['fill'],
   'bailian-personal': ['fill'],
   'bailian-coding': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
@@ -400,20 +400,21 @@ interface SubscriptionState {
   windows: WindowState[];
   /** The limits this reading counts (model groups not in use and per-model limits left out). */
   counted: WindowState[];
-  /** The window the tube and headline read: tightest live window (Decision 1A: 5h constrains usableNow). */
+  /** The window the tube, detail headline, and verdicts read: cycle while healthy, or 5h at 0% when blocked. */
   limit: WindowState | null;
-  /** Immediately usable remaining % (Decision 1A: min across focused live windows). */
+  /** Displayed remaining %: cycle while healthy, 0% when a paired short window is exhausted. */
   remaining: number | null;
   /** Full-cycle window: the tightest long one (weekly, monthly). Read by the "use freely" check. */
   cycleLimit: WindowState | null;
-  /** Full-cycle remaining %, >= remaining when a 5h window throttles below it. */
+  /** Full-cycle remaining %, >= remaining when a paired 5h window is exhausted at 0%. */
   cycleRemaining: number | null;
-  /** The tightest window that actually limits the account; the detail page reports on it. */
-  tightest: WindowState | null;
 }
 
 function isShortWindowBlocked({ limit, cycleLimit }: Pick<SubscriptionState, 'limit' | 'cycleLimit'>): boolean {
-  return limit?.remaining === 0 && (cycleLimit?.remaining ?? 0) > 0 && isShortQuotaWindow(limit.window);
+  return limit != null
+    && limit.remaining <= 0
+    && (cycleLimit ? Math.round(cycleLimit.remaining) : 0) > 0
+    && isShortQuotaWindow(limit.window);
 }
 
 function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
@@ -442,10 +443,10 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
 }
 
 /**
- * An account reads what can be used right now: its tightest window. Its cycle is the tightest
- * long window (weekly, monthly, …), so a monthly limit below the weekly one is the cycle itself
- * and only a window of at most six hours counts as a throttle on top of it. Accounts without a
- * long window fall back to their tightest one. A plugin account metering several model groups
+ * An account normally displays its cycle (weekly, monthly, …) window while healthy. Only when a
+ * paired short window (at most six hours, e.g. 5h) is exhausted (0%) while cycle quota remains
+ * does it switch to the 5h window (0% + unlock countdown + upper cycle waterline). Accounts without
+ * a long window fall back to their tightest one. A plugin account metering several model groups
  * reads the groups of the models it has been spending on, so an idle group's low quota does not
  * stand for the one in use.
  */
@@ -458,28 +459,42 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
       (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
       null,
     );
-  const tightest = tightestOf(limits);
   const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
   const poolGroups = groupPoolWindows(source.family, focused);
   let cycleLimit: WindowState | null = null;
   let limit: WindowState | null = null;
+  const resolveGroupLimits = (states: WindowState[]): { gCycle: WindowState | null; gLimit: WindowState | null } => {
+    const groupCycles = states.filter(isCycle);
+    const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
+    const gShort = groupCycles.length > 0 ? tightestOf(states.filter((state) => !isCycle(state))) : null;
+    const gShortBlocked = gShort !== null
+      && gShort.remaining <= 0
+      && gCycle !== null
+      && Math.round(gCycle.remaining) > 0;
+    return { gCycle, gLimit: gShortBlocked ? gShort : gCycle };
+  };
+  const prefersLimit = (candidate: WindowState, current: WindowState | null): boolean => {
+    if (!current) return true;
+    if (candidate.remaining !== current.remaining) return candidate.remaining < current.remaining;
+    if (candidate.remaining <= 0) {
+      // Weekly/cycle 0% exhaustion always outranks another group's temporary 5h 0% throttle.
+      if (isCycle(candidate) !== isCycle(current)) return isCycle(candidate);
+      // Order-independent tie-break for multiple 0% groups: later reset aligns with recovery projection.
+      return (candidate.window.resetsAtMs ?? Infinity) > (current.window.resetsAtMs ?? Infinity);
+    }
+    return candidate.leftMs < current.leftMs;
+  };
   if (poolGroups) {
     // Multi-group plugin accounts: pair short & cycle windows strictly inside each model group.
     for (const group of poolGroups) {
-      const states = group.entries.map((entry) => entry.state);
-      const groupCycles = states.filter(isCycle);
-      const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
-      const gUsable = tightestOf(states);
-      if (gCycle && (!cycleLimit || gCycle.remaining < cycleLimit.remaining)) cycleLimit = gCycle;
-      if (gUsable && (!limit || gUsable.remaining < limit.remaining)) limit = gUsable;
+      const { gCycle, gLimit } = resolveGroupLimits(group.entries.map((entry) => entry.state));
+      if (gCycle && prefersLimit(gCycle, cycleLimit)) cycleLimit = gCycle;
+      if (gLimit && prefersLimit(gLimit, limit)) limit = gLimit;
     }
   } else {
-    const cycles = focused.filter(isCycle);
-    cycleLimit = tightestOf(cycles.length > 0 ? cycles : focused);
-    const focusedTightest = tightestOf(focused);
-    limit = focusedTightest && cycleLimit && focusedTightest.remaining < cycleLimit.remaining
-      ? focusedTightest
-      : cycleLimit;
+    const resolved = resolveGroupLimits(focused);
+    cycleLimit = resolved.gCycle;
+    limit = resolved.gLimit;
   }
   return {
     windows,
@@ -488,7 +503,6 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
     remaining: limit ? limit.remaining : null,
     cycleLimit,
     cycleRemaining: cycleLimit ? cycleLimit.remaining : null,
-    tightest,
   };
 }
 
@@ -1116,7 +1130,13 @@ class Builder {
       return [...candidates].sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs)[0]!;
     };
     const cycleLimit = pick([...(state.cycleLimit ? [state.cycleLimit] : []), ...scoped]);
-    const limit = pick([...(state.limit ? [state.limit] : []), ...scoped]);
+    const limit = state.limit
+      && isShortQuotaWindow(state.limit.window)
+      && state.limit.remaining <= 0
+      && cycleLimit !== null
+      && Math.round(cycleLimit.remaining) > 0
+      ? state.limit
+      : cycleLimit;
     return { limit, cycleLimit, counted: [...state.counted, ...scoped], windows };
   }
 
@@ -1203,7 +1223,7 @@ class Builder {
 
   /**
    * Percent left as a tube in the routing tree reads it. Without `models` it is the account's own
-   * tube (`min(cycle, 5h)` + optional upper `cycleFill`); with them only the windows governing
+   * tube (cycle while healthy, or 0% + upper `cycleFill` when 5h is exhausted); with them only the windows governing
    * those models count, and a per-model weekly limit caps the number. Also returns the unified
    * `poolMember` and cycle expiring signal so parent pools apply capacity-weighted math.
    */
@@ -1213,7 +1233,7 @@ class Builder {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
-    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'>; cycleFill?: number };
+    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
@@ -1228,20 +1248,32 @@ class Builder {
       backed: this.keptWorking(cell, source),
       shortWindowBlocked: isShortWindowBlocked(state),
       ...(poolMember ? { poolMember } : {}),
-      ...(cycleExpiring && remaining !== null ? { cycleExpiring: {
-        ...cycleExpiring, cycleFill: this.recoveryFillAt(state.counted, remaining, cycleExpiring.resetsAtMs),
-      } } : {}),
+      ...(cycleExpiring && remaining !== null ? { cycleExpiring } : {}),
     };
   }
 
-  private recoveryFillAt(counted: readonly WindowState[], remaining: number, resetsAtMs: number | null): number | undefined {
-    if (resetsAtMs === null || !isImminentRecoveryWindow(resetsAtMs, this.input.nowMs)) return undefined;
-    const projected = quotaLevelAfterResets(
-      counted.map((item) => ({ remainingPercent: item.remaining, resetsAtMs: item.window.resetsAtMs, cycle: true })),
-      resetsAtMs,
-      this.input.nowMs,
-    ).usable;
-    return projected > remaining + 0.5 ? clamp(projected / 100, 0, 1) : undefined;
+  private recoveryFillAt(
+    counted: readonly WindowState[],
+    limit: WindowState | null,
+    cycleLimit: WindowState | null,
+    resetsAtMs: number | null,
+  ): number | undefined {
+    if (!isShortWindowBlocked({ limit, cycleLimit })) return undefined;
+    const remaining = limit!.remaining;
+    if (resetsAtMs !== null && resetsAtMs > this.input.nowMs) {
+      const projected = quotaLevelAfterResets(
+        counted.map((item) => ({
+          remainingPercent: item.remaining,
+          resetsAtMs: item.window.resetsAtMs,
+          cycle: !isShortQuotaWindow(item.window),
+        })),
+        resetsAtMs,
+        this.input.nowMs,
+      ).usable;
+      return projected > remaining + 0.5 ? clamp(projected / 100, 0, 1) : undefined;
+    }
+    const cycleRemaining = cycleLimit?.remaining ?? 0;
+    return cycleRemaining > remaining + 0.5 ? clamp(cycleRemaining / 100, 0, 1) : undefined;
   }
 
   /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
@@ -1493,8 +1525,10 @@ class Builder {
       // Averaged in whole millionths of a percent: summing fractions leaves 15 accounts at 10%
       // a hair above 10, which would color the pool milder than every one of its members.
       const percent = Math.round(members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length * 1e8) / 1e6;
-      const recoveries = members.flatMap(({ cycleFill, resetsAtMs, fill }) =>
-        cycleFill != null && resetsAtMs != null ? [{ resetsAtMs, gain: cycleFill - (fill ?? 0) }] : []);
+      const recoveries = percent === 0
+        ? members.flatMap(({ cycleFill, resetsAtMs, fill }) =>
+            cycleFill != null && resetsAtMs != null ? [{ resetsAtMs, gain: cycleFill - (fill ?? 0) }] : [])
+        : [];
       const nextReset = Math.min(...recoveries.map(({ resetsAtMs }) => resetsAtMs));
       const gain = recoveries.reduce((sum, recovery) => sum + (recovery.resetsAtMs === nextReset ? recovery.gain : 0), 0);
       groups.push({
@@ -1653,10 +1687,9 @@ class Builder {
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
     const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
       ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
-    // The hatched level is what can be used right after the countdown shown, drawn only when that
-    // is within five hours: every window that has reset by then is full again, every other one
-    // still caps (a weekly reset lifts neither the 5h window nor a monthly limit).
-    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, remaining, resetsAtMs);
+    // The hatched/dashed waterline is shown only when the account is truly blocked by a 5h/short
+    // limit at 0% while cycle quota remains, showing the level unlocked right after that reset.
+    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, resetsAtMs);
     return {
       ...base,
       name,
@@ -1831,8 +1864,8 @@ class Builder {
       : source.device && !source.shared
         ? this.who(source)
         : (custom ?? providerName ?? source.brand);
-    // The detail page is about what actually limits the account, not the tube's weekly view.
-    const limit = state.tightest;
+    // Align detail primary reading with the tube: cycle while healthy, 5h only when exhausted at 0%.
+    const limit = state.limit;
     const handle = this.handle(source);
     const resets = source.resetCredits?.count ?? 0;
     // An account on another computer runs there; this computer cannot start a task on it directly.
@@ -2127,9 +2160,19 @@ class Builder {
     const extraFacts = this.subscriptionExtraFacts(source, resets);
     const builtGroups = poolGroups.map((group) => {
       const entries = group.entries;
-      const groupLimit = entries.reduce((tightest, entry) =>
+      const cycleEntries = entries.filter((entry) => !isShortQuotaWindow(entry.state.window));
+      const groupCycle = (cycleEntries.length > 0 ? cycleEntries : entries).reduce((tightest, entry) =>
         entry.state.remaining < tightest.state.remaining ? entry : tightest,
       );
+      const shortEntries = cycleEntries.length > 0 ? entries.filter((entry) => isShortQuotaWindow(entry.state.window)) : [];
+      const groupShort = shortEntries.length > 0
+        ? shortEntries.reduce((tightest, entry) => (entry.state.remaining < tightest.state.remaining ? entry : tightest))
+        : null;
+      const groupLimit = groupShort !== null
+        && groupShort.state.remaining <= 0
+        && Math.round(groupCycle.state.remaining) > 0
+        ? groupShort
+        : groupCycle;
       const remaining = groupLimit.state.remaining;
       const level = levelOf(remaining);
       const multi = entries.length > 1;
@@ -2145,9 +2188,6 @@ class Builder {
           at: this.at(entry.state.window.resetsAtMs!),
         }))
         .join(this.t('headline.joiner'));
-      const groupCycle = entries.filter((entry) => !isShortQuotaWindow(entry.state.window))
-        .reduce<typeof groupLimit | null>((tightest, entry) =>
-          !tightest || entry.state.remaining < tightest.state.remaining ? entry : tightest, null) ?? groupLimit;
       const say = this.subscriptionSay(
         source, groupLimit.state, limitPeriod, refreshList, resets,
         this.detailSpare(source, groupCycle.state, this.periodLabel(groupCycle.periodRaw)),
@@ -2696,9 +2736,9 @@ class Builder {
       if (remaining === null || resetsAtMs === null || resetsAtMs <= this.input.nowMs) return [];
       const meta = source ? this.expiringMeta(source) : { title: cell.name };
       const key = memberKeyById.get(cell.id) ?? cell.id;
+      const { cycleFill: _droppedCycleFill, ...baseCell } = cell;
       const itemCell: MenubarSourceCell = {
-        ...cell,
-        cycleFill: state && state.remaining !== null ? this.recoveryFillAt(state.counted, state.remaining, resetsAtMs) : cell.cycleFill,
+        ...baseCell,
         id: `exp:${cell.id}`,
         emphasized: false,
         when: this.shortDuration(resetsAtMs - this.input.nowMs),

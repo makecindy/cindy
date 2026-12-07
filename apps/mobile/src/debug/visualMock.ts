@@ -1,13 +1,17 @@
 import { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL, type MobileUsageWidgetSnapshotResult } from '@cindy/maker-shared/device-link-contract';
 import {
   visualPickerAccountPool,
+  visualPickerBindRoute,
   visualPickerClaudeUsage,
   visualPickerModelGroups,
   visualPickerPluginEngines,
   visualPickerPluginEngineUsage,
   visualPickerProviders,
+  visualPickerRouteBinding,
   visualPickerRouteResolve,
   visualPickerSessionOverlay,
+  visualPickerSetPendingRouteEffort,
+  visualPickerUnbindRoute,
 } from './modelPickerVisualFixture';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
@@ -89,6 +93,7 @@ import type {
   RemoteTextFilePreviewResult,
 } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import { pluginVisualFixture } from '@/debug/pluginVisualFixture';
 import { PLUGIN_MARKET_VISUAL_SECOND_DEVICE_ID, pluginMarketVisualDeviceScenario, withPluginManagementManifest } from '@/debug/pluginMarketVisualFixture';
@@ -734,6 +739,32 @@ export function createVisualMockDeviceLinkContext(): DeviceLinkContextValue {
   };
 }
 
+/**
+ * 示例任务「下一条消息换成哪个模型」，按被控电脑回给 App 的原样记着(`maker:get-session-agent-switch-intent`)：
+ * 内置引擎和插件引擎(targetAgentKind = 'acp')是同一份。
+ */
+const visualAgentSwitchIntents = new Map<string, Record<string, unknown>>();
+
+/** 记下(或撤掉)那份待生效的换模型，并像 App 一样拆成任务上的两个字段；留在 taskMetaOverrides，重新读取任务时还在。 */
+function setVisualAgentSwitchIntent(sessionId: string, intent: Record<string, unknown> | null): void {
+  if (!sessionId) return;
+  if (intent) visualAgentSwitchIntents.set(sessionId, intent);
+  else visualAgentSwitchIntents.delete(sessionId);
+  taskMetaOverrides.set(sessionId, { ...taskMetaOverrides.get(sessionId), ...sessionAgentSwitchIntentPatch(intent) });
+}
+
+/**
+ * 把示例任务此刻的模型选择(绑着的路由、待生效的换模型)写进界面的任务状态。真实电脑靠任务状态推送做到这一点，
+ * 示例里没有推送。
+ */
+function pushVisualModelChoice(deviceId: string, sessionId: string): void {
+  if (!sessionId) return;
+  remoteSessionStore.applySessionPatch(deviceId, sessionId, {
+    modelGroupBinding: visualPickerRouteBinding(sessionId),
+    ...sessionAgentSwitchIntentPatch(visualAgentSwitchIntents.get(sessionId) ?? null),
+  } as Partial<RemoteSession>);
+}
+
 async function visualMockInvoke<T = unknown>(
   _deviceId: string,
   channel: string,
@@ -1232,7 +1263,17 @@ async function visualMockInvoke<T = unknown>(
       return visualMockMessages(String(args[0] ?? VISUAL_MOCK_SESSION_ID)) as T;
     case 'local-db:messages:view': {
       const sessionId = String(args[0] ?? VISUAL_MOCK_SESSION_ID);
-      return { version: 1, items: projectHistoryView(visualMockMessages(sessionId),
+      const rows = visualMockMessages(sessionId);
+      // Only this long-chat fixture pages. The cursor uses an actual row identity,
+      // preserving the normal history-controller prepend path.
+      if (sessionId === 'ui-mock-my-questions') {
+        const before = (args[1] as { before?: string } | undefined)?.before;
+        const end = before ? rows.findIndex(row => row.id === before) : rows.length;
+        const start = Math.max(0, end - 34);
+        return { version: 1, items: projectHistoryView(rows.slice(start, end), false),
+          hasMore: start > 0, nextCursor: start > 0 ? rows[start].id : null } as T;
+      }
+      return { version: 1, items: projectHistoryView(rows,
         sessionId.includes('running')), hasMore: false, nextCursor: null } as T;
     }
     case 'maker:get-pending-interactions':
@@ -1264,6 +1305,69 @@ async function visualMockInvoke<T = unknown>(
       return visualPickerModelGroups() as T;
     case 'model-groups:resolve':
       return visualPickerRouteResolve(args[0]) as T;
+    // 任务绑着哪条路由。被控电脑改了绑定会把任务的新状态推过来；示例里没有推送，这里直接写进任务状态。
+    case 'model-groups:bind-session': {
+      const sessionId = String((args[0] as { sessionId?: unknown } | undefined)?.sessionId ?? '');
+      const bound = visualPickerBindRoute(args[0]);
+      if (bound.changed) {
+        // 路由接管后，之前登记的「下一条消息换成某个模型」作废。
+        setVisualAgentSwitchIntent(sessionId, null);
+        pushVisualModelChoice(_deviceId, sessionId);
+      }
+      return bound.response as T;
+    }
+    case 'model-groups:get-session-binding':
+      return visualPickerRouteBinding(String((args[0] as { sessionId?: unknown } | undefined)?.sessionId ?? '')) as T;
+    case 'model-groups:unbind-session': {
+      const sessionId = String((args[0] as { sessionId?: unknown } | undefined)?.sessionId ?? '');
+      const unbound = visualPickerUnbindRoute(sessionId);
+      if (unbound) pushVisualModelChoice(_deviceId, sessionId);
+      return { ok: true, unbound } as T;
+    }
+    // 手动选了具体模型(或换了引擎)就不再由路由托管，与被控电脑相同。
+    case 'maker:set-model': {
+      const sessionId = String(args[0] ?? '');
+      visualPickerUnbindRoute(sessionId);
+      setVisualAgentSwitchIntent(sessionId, null);
+      pushVisualModelChoice(_deviceId, sessionId);
+      return {} as T;
+    }
+    // 换模型登记成「下一条消息起生效」(示例声明了 supportsRemoteModelWindowRebuild，App 换模型都走这里)。
+    // 示例不运行 Agent，所以它一直停在待生效；选回任务正在用的那个 = 撤掉待生效，回 `{}`(被控电脑视作没有变化)。
+    case 'maker:switch-session-agent': {
+      const sessionId = String(args[0] ?? '');
+      const [, targetAgentKind, model, providerId, effort, fastMode, options] = args as [
+        unknown, string, string, string | null | undefined, string | null | undefined,
+        boolean | 'ultrafast' | null | undefined, { agentDeviceId?: string | null } | undefined,
+      ];
+      const current = visualMockSessions('all').find((session) => session.id === sessionId);
+      const sameAsRunning = !!current
+        && (current.agentKind === 'cc' ? 'claude-code' : current.agentKind) === targetAgentKind
+        && current.model === model
+        && (current.providerId ?? null) === (providerId ?? null)
+        && (options?.agentDeviceId === undefined || (current.agentDeviceId ?? null) === options.agentDeviceId);
+      visualPickerUnbindRoute(sessionId);
+      setVisualAgentSwitchIntent(sessionId, sameAsRunning ? null : {
+        targetAgentKind,
+        model,
+        providerId: providerId ?? null,
+        ...(typeof effort === 'string' && effort ? { effort } : {}),
+        ...(fastMode === true || fastMode === 'ultrafast' ? { fastMode } : {}),
+        ...(options?.agentDeviceId !== undefined ? { agentDeviceId: options.agentDeviceId } : {}),
+      });
+      pushVisualModelChoice(_deviceId, sessionId);
+      return (sameAsRunning ? {} : { deferred: true }) as T;
+    }
+    case 'maker:get-session-agent-switch-intent':
+      return (visualAgentSwitchIntents.get(String(args[0] ?? '')) ?? null) as T;
+    case 'maker:set-effort': {
+      const sessionId = String(args[0] ?? '');
+      if ((args[2] as { taskChoice?: unknown } | undefined)?.taskChoice === true
+        && visualPickerSetPendingRouteEffort(sessionId, String(args[1] ?? ''))) {
+        pushVisualModelChoice(_deviceId, sessionId);
+      }
+      return {} as T;
+    }
     case 'maker:set-plan-mode': {
       const id = String(args[0] ?? '');
       const enabled = args[1] === true;

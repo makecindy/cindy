@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -275,10 +276,15 @@ async function connectSwitchLocator(executable: string): Promise<SwitchLocatorCo
     args: ['mcp'],
     stderr: 'ignore',
   });
-  const client = new Client({
-    name: 'xdt-computer-permission-switch-locator',
-    version: '0.1.0',
-  });
+  const client = new Client(
+    {
+      name: 'xdt-computer-permission-switch-locator',
+      version: '0.1.0',
+    },
+    {
+      jsonSchemaValidator: getSharedMcpJsonSchemaValidator(),
+    },
+  );
   const connection = {
     client,
     transport,

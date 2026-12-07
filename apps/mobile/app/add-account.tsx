@@ -8,6 +8,7 @@ import {
   useQrAddAccountSessionId,
 } from '@/auth/qrLoginIntent';
 import { goBackGuarded } from '@/utils/backGuard';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import { LoginScreen } from './(auth)/login';
 
 export default function AddAccountScreen() {
@@ -28,6 +29,7 @@ export default function AddAccountScreen() {
     flowFinishedRef.current = true;
     const isFromQr = getQrAddAccountSessionId() > 0;
     clearQrAddAccountSession();
+    if (isFromQr) dismissStackToRoot(router);
     router.replace(isFromQr ? '/' : '/devices');
   }, [auth.loginState?.step, router]);
 

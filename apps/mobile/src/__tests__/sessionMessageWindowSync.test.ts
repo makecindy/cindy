@@ -107,7 +107,7 @@ describe('history confirmation and empty presentation', () => {
     f.input.readLatest.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] history'));
     await expect(syncSessionMessageWindow(f.input)).rejects.toThrow('history');
     expect(f.presentation(cached)).toEqual({ syncingWhileEmpty: true, emptyMessage: undefined });
-    expect(f.presentation({ ...cached, status: 'stopped' })).toEqual({
+    expect(f.presentation({ ...cached, status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
     await syncSessionMessageWindow(f.input);
@@ -151,7 +151,7 @@ describe('history confirmation and empty presentation', () => {
     await syncSessionMessageWindow(f.input);
     expect(f.presentation()).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
     f.input.historyConfirmation.key = JSON.stringify(['d1', 's2', 2]);
-    expect(f.presentation({ status: 'stopped' })).toEqual({
+    expect(f.presentation({ status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
     expect(f.presentation()).toEqual({ syncingWhileEmpty: true, emptyMessage: undefined });
@@ -180,7 +180,7 @@ describe('history confirmation and empty presentation', () => {
     else f.input.isCurrent.mockReturnValue(false);
     history.resolve({ ...page, messages: [] });
     await result;
-    expect(f.presentation({ status: 'stopped' })).toEqual({
+    expect(f.presentation({ status: 'online', targetAvailable: false })).toEqual({
       syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
     });
   });

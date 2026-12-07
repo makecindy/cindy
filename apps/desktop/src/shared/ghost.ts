@@ -30,7 +30,7 @@ import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-p
 import { parseGhostRoutineEvents, type GhostRoutineEvents } from '@cindy/plugin-protocol';
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from '@cindy/plugin-protocol';
 import { activeGhostHarnesses, parseGhostHarnesses, type GhostHarnessDecl } from '@cindy/plugin-protocol';
-import { ghostFileOpenerWithinCap, parseGhostFileOpener, type GhostFileOpenerDecl } from '@cindy/plugin-protocol';
+import { ghostFileOpenerWithinCap, parseGhostFileOpener, parseGhostLinkHosts, type GhostFileOpenerDecl } from '@cindy/plugin-protocol';
 export type { GhostFileOpenerDecl } from '@cindy/plugin-protocol';
 export type { GhostHarnessDecl } from '@cindy/plugin-protocol';
 export type { GhostModelRoute } from '@cindy/plugin-protocol';
@@ -1977,6 +1977,8 @@ export interface GhostManifest {
    * 路径并回报是否打开,失败或超时回落系统默认应用。安装/更新确认单列 `file-opener` 权限项。
    */
   fileOpener?: GhostFileOpenerDecl;
+  /** 供推荐匹配的 v3 精确 hostname 声明。 */
+  linkHosts?: string[];
   /**
    * 网络能力与范围。
    * 域名白名单 + 凭证声明,插件详情逐项展示,运行期主机代发并守门。
@@ -3803,10 +3805,27 @@ const GHOST_ICON_MIME_BY_EXT: Record<string, string> = {
 };
 
 /**
- * icon 字节上限。icon 会以 data URL 形态同步下发给 Renderer，因此安装、
- * 本地读取与 Forge overlay 必须共用同一硬顶，避免“能打包但不能安装”。
+ * 存量包与安装器可读的 icon 原始字节硬顶（保留 512 KiB 兼容存量 .cindy 包与老安装，
+ * 超出跨端预算时在读包和远端投影阶段自动压缩/缩放）。
  */
 export const GHOST_ICON_MAX_BYTES = 512 * 1024;
+
+/**
+ * 跨端（桌面 + 新旧手机端 + 公开市场审核）单张插件图标原始字节预算（180 KiB）。
+ * 180 KiB 转 base64 data URL 约 245,783 字符，安全落在已发行旧版手机端 256,000 字符硬限内。
+ */
+export const GHOST_ICON_PORTABLE_MAX_BYTES = 180 * 1024;
+
+/**
+ * 已发行旧版手机端（remoteResources / PluginInvocationHeader）对图标 data URL 的硬上限字符数。
+ * 桌面/宿主向手机投影或安装期压缩时必须收敛到该上限以内，确保旧版手机也能正常显示。
+ */
+export const GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS = 256_000;
+
+/**
+ * receipt 与新版手机端允许的最大图标 data URL 字节/字符数（容纳 512 KiB 存量图标的 base64 膨胀）。
+ */
+export const GHOST_ICON_MAX_DATA_URL_BYTES = 768 * 1024;
 
 /** icon 路径 → mime;扩展名不在白名单返回 null(即校验不通过)。 */
 export function ghostIconMimeType(p: string): string | null {
@@ -4858,6 +4877,10 @@ function validateGhostManifestInput(
   if (!preparation.ok) return preparation;
   const prepared = preparation.prepared;
   const raw = prepared.raw;
+  if (!preserveHistoricalParameterSize && prepared.schemaVersion === 3 && raw.linkHosts !== undefined &&
+      parseGhostLinkHosts(raw.linkHosts) === null) {
+    return { ok: false, reason: 'linkHosts 必须是 1–32 个精确 hostname' };
+  }
   if (raw.mail !== undefined && raw.mail !== true) return { ok: false, reason: 'mail 出现时必须是 true' };
   const mailReader = raw.mailReader === undefined ? undefined : parseMailReader(raw.mailReader);
   if (raw.mailReader !== undefined && !mailReader) {

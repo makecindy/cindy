@@ -13,6 +13,7 @@
  */
 import React from 'react';
 import type { TFunction } from 'i18next';
+import { Sparkles } from 'lucide-react';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { formatQuotaRemainingDuration } from '@/lib/compactQuotaCountdown';
@@ -112,7 +113,20 @@ export function QuotaCardDivider() {
  * 有额度可以尽情用或即将恢复波次时紧跟着写出来。
  * `nowMs`：算「多久后重置」用的此刻。
  */
-export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance: RouteBalance; t: TFunction; nowMs?: number }) {
+export function MixedBalanceHeader({
+  balance,
+  t,
+  nowMs = Date.now(),
+  isSmartRoute = false,
+  strategyLabel = null,
+}: {
+  balance: RouteBalance;
+  t: TFunction;
+  nowMs?: number;
+  /** 由智能路由托管时标注路由身份与选路策略，区分普通多账号供应商。 */
+  isSmartRoute?: boolean;
+  strategyLabel?: string | null;
+}) {
   const left = balance.left;
   const level = left == null ? 'normal' : remainingQuotaLevel(left);
   const pool = balance.pool ?? null;
@@ -131,6 +145,20 @@ export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance
   return (
     <>
       <div data-testid="mixed-balance-header" className="px-4 pb-2 pt-3">
+        {isSmartRoute ? (
+          <div
+            data-testid="mixed-balance-smart-route"
+            className="mb-1 flex items-center justify-between gap-2 text-12 leading-[1.333] text-[var(--text-secondary)]"
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Sparkles size={12} strokeWidth={1.85} aria-hidden="true" className="shrink-0 text-[var(--text-secondary)]" />
+              <span className="truncate">{t('modelGroups.title')}</span>
+            </span>
+            {strategyLabel ? (
+              <span className="shrink-0 text-[var(--text-tertiary)]">{strategyLabel}</span>
+            ) : null}
+          </div>
+        ) : null}
         <div className="flex items-baseline gap-3">
           <span className="min-w-0 flex-1 truncate font-medium">{balance.name}</span>
           {left != null && (
@@ -226,7 +254,7 @@ export function mixedBalanceSections(balance: RouteBalance, t: TFunction, nowMs 
     ? [<MixedBalanceMembers key="members" balance={balance} t={t} nowMs={nowMs} />] : [];
 }
 
-/** 全部来源各剩多少：一行一个，名字（按容量加权时附占比）、细条（5h 限流或 5 小时内恢复时双层虚线水位）、百分比；没在用或读不到的写在最后一行小字里。 */
+/** 全部来源各剩多少：一行一个，名字（按容量加权时附占比）、细条（仅 5h=0% 限流时双层虚线水位）、百分比；没在用或读不到的写在最后一行小字里。 */
 export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className }: { balance: RouteBalance; t: TFunction; nowMs?: number; className?: string }) {
   const rows = balance.usageCard?.windows ?? [];
   const notes = balance.usageCard?.details ?? [];
@@ -251,9 +279,9 @@ export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className 
           const sharePercent =
             row.sharePercent
             ?? (pool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0 ? poolMember.sharePercent : null);
-          const memberRecovery = poolMember
-            ? memberRecoveryTargetPercent(poolMember, nowMs)
-            : row.cycleRemainingPercent ?? null;
+          const memberRecovery = left === 0
+            ? (poolMember ? memberRecoveryTargetPercent(poolMember, nowMs) : row.cycleRemainingPercent ?? null)
+            : null;
           const showMemberRecovery = memberRecovery !== null && memberRecovery > left + 0.5;
           return (
             <React.Fragment key={row.key}>

@@ -28,10 +28,21 @@ const counts = [
   "remoteAfter",
   "exchangeId",
   "batchCount",
+  "local_link_local",
+  "local_capped",
   ...["local", "remote"].flatMap((side) =>
     kinds.map((kind) => `${side}_${kind}`),
   ),
 ];
+const networkTypes = [
+  "ethernet",
+  "wifi",
+  "cellular",
+  "vpn",
+  "bluetooth",
+  "unknown",
+];
+const protocols = ["udp", "tcp", "tls"];
 
 export function rtcDiagnosticSummary(message: Record<string, unknown>) {
   if (typeof message.stage !== "string" || !stages.has(message.stage))
@@ -63,6 +74,17 @@ export function rtcDiagnosticSummary(message: Record<string, unknown>) {
   }
   if (message.source === "bridge" || message.source === "native-deadline")
     result.source = message.source;
+  if (message.transportPolicy === "all" || message.transportPolicy === "relay")
+    result.transportPolicy = message.transportPolicy;
+  if (
+    typeof message.localNetwork === "string" &&
+    networkTypes.includes(message.localNetwork)
+  )
+    result.localNetwork = message.localNetwork;
+  for (const key of ["protocol", "relayProtocol"]) {
+    if (typeof message[key] === "string" && protocols.includes(message[key]))
+      result[key] = message[key];
+  }
   if (
     typeof message.serverKind === "string" &&
     ["stun", "turn", "turns"].includes(message.serverKind)
