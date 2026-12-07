@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { goalApiFor } from '@/lib/makerTransport';
 import { createLogger } from '@/lib/logger';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
-import { isRemoteGoalUnsupported } from '@/lib/remoteCapabilityNotices';
+import { resolveGoalIpcErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { isWritableDirectoryGrantErrorCode } from '../../../shared/writableDirectoryGrantError';
 import { GoalAdvancedLimits, DEFAULT_GOAL_LIMITS, type GoalLimitValues } from './GoalAdvancedLimits';
@@ -55,7 +55,7 @@ interface GoalCreationError {
 }
 
 export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initialObjective, onCreated, creationProgress, creationRecovery, creationRecoveryBusy = false }: NewGoalDialogProps): React.ReactElement {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [objective, setObjective] = useState('');
   const [limits, setLimits] = useState<GoalLimitValues>(DEFAULT_GOAL_LIMITS);
   const [saving, setSaving] = useState(false);
@@ -135,13 +135,19 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
       onOpenChange(false);
     } catch (err) {
       if (remote) log.warn('[goal dialog] remote setGoal failed', err);
+      const ipcError = extractIpcError(err);
       // The recovery notice explains the handled picker error. A later retry
       // can fail for another reason while that notice is still visible.
       setError({
-        message: remote
-          ? t(isRemoteGoalUnsupported(err) ? 'logic.errors.remoteCapabilityUnavailable' : 'goal.newGoalDialog.failed')
-          : err instanceof Error ? err.message : t('goal.newGoalDialog.failed'),
-        pickerAuthorization: isWritableDirectoryGrantErrorCode(extractIpcError(err)?.code),
+        message: resolveGoalIpcErrorMessage(err, {
+          channel: 'maker:goal:set',
+          fallbackKey: 'goal.newGoalDialog.failed',
+          remote,
+          preservePlainError: true,
+          t,
+          exists: (key) => i18n.exists(key),
+        }),
+        pickerAuthorization: isWritableDirectoryGrantErrorCode(ipcError?.code),
       });
     } finally {
       submittingRef.current = false;

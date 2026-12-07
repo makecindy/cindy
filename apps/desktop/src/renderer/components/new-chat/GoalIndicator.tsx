@@ -20,7 +20,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { createLogger } from '@/lib/logger';
 import { goalApiFor } from '@/lib/makerTransport';
+import { resolveGoalIpcErrorMessage, type GoalActionChannel } from '@/lib/remoteCapabilityNotices';
+import { toast } from '@/lib/toast';
 import {
   GOAL_NETWORK_OUTAGE_LAST_REASON,
   GOAL_OVERLOAD_LAST_REASON,
@@ -32,6 +36,8 @@ import { ListComposerTextarea } from './ListComposerTextarea';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
+
+const log = createLogger('GoalIndicator');
 
 interface GoalIndicatorProps {
   sessionId: string | null | undefined;
@@ -73,7 +79,7 @@ function GoalEditor({
   sessionId: string;
   goal: GoalStatusPayload;
 }): React.ReactElement {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [stoppingVoice, setStoppingVoice] = useState(false);
@@ -145,6 +151,7 @@ function GoalEditor({
     }
     setSaving(true);
     setError(null);
+    const remote = !!getStickySessionDeviceId(sessionId);
     try {
       await goalApiFor(sessionId).updateGoal(sessionId, {
         objective: finalTrimmed,
@@ -154,7 +161,16 @@ function GoalEditor({
       });
       setOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('goal.editGoal.failed'));
+      log.warn('[goal editor] updateGoal failed', err);
+      setError(
+        resolveGoalIpcErrorMessage(err, {
+          channel: 'maker:goal:update',
+          fallbackKey: 'goal.editGoal.failed',
+          remote,
+          t,
+          exists: (key) => i18n.exists(key),
+        }),
+      );
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -270,7 +286,7 @@ function GoalEditor({
 }
 
 export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactElement | null {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const goal = useGoalStatus(sessionId);
   // 实时运行时长:仅 active 时每秒 tick(非 active 冻结时长无意义,不显示也不计时)。
   const active = goal?.status === 'active';
@@ -282,6 +298,25 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
   }, [active]);
 
   if (!goal || !sessionId) return null;
+
+  const runGoalAction = (
+    channel: Extract<GoalActionChannel, 'maker:goal:pause' | 'maker:goal:resume' | 'maker:goal:clear'>,
+    action: () => Promise<unknown>,
+  ) => {
+    const remote = !!getStickySessionDeviceId(sessionId);
+    void action().catch((err) => {
+      log.warn(`[goal indicator] ${channel} failed`, err);
+      toast.error(
+        resolveGoalIpcErrorMessage(err, {
+          channel,
+          fallbackKey: 'ipcError.INTERNAL',
+          remote,
+          t,
+          exists: (key) => i18n.exists(key),
+        }),
+      );
+    });
+  };
 
   const attention = isAttentionStatus(goal.status);
   // 过载与账号限流共用 usageLimited(都是可恢复 + 到点自动续跑), 但说法必须分开:
@@ -389,7 +424,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
             style={{ color: 'var(--text-tertiary)' }}
             onClick={() => {
-              void goalApiFor(sessionId).pauseGoal(sessionId);
+              runGoalAction('maker:goal:pause', () => goalApiFor(sessionId).pauseGoal(sessionId));
             }}
           >
             <Pause size={12} strokeWidth={2} />
@@ -406,7 +441,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
             style={{ color: 'var(--accent-cta-bg)' }}
             onClick={() => {
-              void goalApiFor(sessionId).resumeGoal(sessionId);
+              runGoalAction('maker:goal:resume', () => goalApiFor(sessionId).resumeGoal(sessionId));
             }}
           >
             <Play size={12} strokeWidth={2.5} />
@@ -420,7 +455,7 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
           className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
           style={{ color: 'var(--text-tertiary)' }}
           onClick={() => {
-            void goalApiFor(sessionId).clearGoal(sessionId);
+            runGoalAction('maker:goal:clear', () => goalApiFor(sessionId).clearGoal(sessionId));
           }}
         >
           <Trash2 size={12} strokeWidth={2} />
