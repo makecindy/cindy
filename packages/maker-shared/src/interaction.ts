@@ -1,3 +1,4 @@
+import { matchesDeterministicUsageExhaustionText } from './errorRedaction.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -102,6 +103,8 @@ export interface IssueConfirmPayload {
 export interface PermissionReviewPresentation {
   sourceDescription?: string;
   autoReviewUnavailable: boolean;
+  /** True when the unavailable review provider exhausted its usage or billing quota. */
+  autoReviewQuotaExhausted?: true;
   /** Why Auto-review asked; null for ordinary Ask-mode prompts. */
   autoReviewReason: string | null;
   canAlwaysAllow: boolean;
@@ -280,11 +283,18 @@ export function buildPermissionReviewPresentation(
     }
   }
 
+  const autoReviewUnavailable = permissionAutoReviewUnavailable(request);
+  const autoReviewReason = permissionAutoReviewReason(request);
+  const autoReviewQuotaExhausted = autoReviewUnavailable
+    && autoReviewReason !== null
+    && matchesDeterministicUsageExhaustionText(autoReviewReason);
+
   return {
-    autoReviewUnavailable: permissionAutoReviewUnavailable(request),
-    // Unavailable handoffs can carry a concrete reason (for example quota
-    // exhaustion); dropping it would force every surface back to generic copy.
-    autoReviewReason: permissionAutoReviewReason(request),
+    autoReviewUnavailable,
+    ...(autoReviewQuotaExhausted ? { autoReviewQuotaExhausted: true as const } : {}),
+    // The localized quota/unavailable message replaces the English fallback;
+    // do not expose its internal diagnostic as a second line on the mobile card.
+    autoReviewReason: autoReviewUnavailable ? null : autoReviewReason,
     ...(sourceDescription ? { sourceDescription } : {}),
     canAlwaysAllow,
     code: formatPermissionInput(toolName, input),
