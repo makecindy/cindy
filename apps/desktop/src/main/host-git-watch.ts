@@ -8,13 +8,20 @@ type Stream = { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal };
 const watch = findHostIpcEntry('git-context:watch')!;
 const unwatch = findHostIpcEntry('git-context:unwatch')!;
 
-export function createHostGitWatchClient(proxy: HostIpcProxy, readOwner: () => HostIpcOwnerStamp) {
+export function createHostGitWatchClient(
+  proxy: Pick<HostIpcProxy, 'invoke'>,
+  readOwner: () => HostIpcOwnerStamp,
+  reconnect: () => void,
+) {
   type Intent = {
     owner: HostIpcOwnerStamp;
     document: Document;
     directory: string;
     refs: number;
     pending: Promise<unknown>;
+    attach?: Promise<unknown>;
+    cleanup?: Promise<unknown>;
+    forget(): void;
   };
   const documents = new Map<string, Map<string, Intent>>();
   let stream: Stream | undefined;
@@ -22,17 +29,52 @@ export function createHostGitWatchClient(proxy: HostIpcProxy, readOwner: () => H
   function send(intent: Intent, enabled: boolean) {
     const target = stream;
     if (!target || !matchesHostIpcOwnerStamp(intent.owner, target.owner)) return Promise.resolve();
-    const wait = intent.pending.catch(() => {}).then(() => {
-      if (stream !== target || target.signal.aborted || !matchesHostIpcOwnerStamp(intent.owner, readOwner())) return;
-      return proxy.invoke(enabled ? watch : unwatch, [intent.directory, target.id], {
-        id: intent.document.id, signal: target.signal,
-      }).catch(error => {
-        if (stream === target && !target.signal.aborted) throw error;
-      });
+    const isCurrent = () => stream === target && !target.signal.aborted && matchesHostIpcOwnerStamp(intent.owner, readOwner());
+    const invoke = () => proxy.invoke(enabled ? watch : unwatch, [intent.directory, target.id], {
+      id: intent.document.id, signal: target.signal,
+    });
+    const wait = intent.pending.catch(() => {}).then(async () => {
+      if (!isCurrent()) return;
+      try { await invoke(); }
+      catch (error) {
+        if (!isCurrent()) return;
+        if (enabled) throw error;
+        try { await invoke(); }
+        catch {
+          if (!isCurrent()) return;
+          stream = undefined;
+          reconnect();
+          throw error;
+        }
+      }
     });
     intent.pending = wait;
     return wait;
   }
+
+  function cleanup(intent: Intent) {
+    intent.attach = undefined;
+    if (intent.cleanup) return intent.cleanup;
+    const flight = send(intent, false).finally(() => {
+      if (intent.cleanup === flight) intent.cleanup = undefined;
+      intent.forget();
+    });
+    return intent.cleanup = flight;
+  }
+
+  function attach(intent: Intent, retainedRefs: number) {
+    intent.cleanup = undefined;
+    const flight = send(intent, true).catch(error => {
+      if (intent.attach === flight) {
+        intent.attach = undefined;
+        intent.refs = Math.min(intent.refs, retainedRefs);
+        if (intent.refs === 0) void cleanup(intent).catch(() => {});
+      }
+      throw error;
+    });
+    return intent.attach = flight;
+  }
+
   return {
     update(next: Stream | undefined) {
       if (next === stream) return;
@@ -40,7 +82,7 @@ export function createHostGitWatchClient(proxy: HostIpcProxy, readOwner: () => H
       if (!next) return;
       for (const intents of documents.values()) for (const [key, intent] of intents) {
         if (!matchesHostIpcOwnerStamp(intent.owner, next.owner)) intents.delete(key);
-        else if (intent.refs > 0 && !intent.document.signal.aborted) void send(intent, true).catch(() => {});
+        else if (intent.refs > 0 && !intent.document.signal.aborted) void attach(intent, intent.refs).catch(() => {});
       }
     },
     async change(document: Document, directory: unknown, enabled: boolean) {
@@ -60,7 +102,7 @@ export function createHostGitWatchClient(proxy: HostIpcProxy, readOwner: () => H
           documents.delete(document.id);
           for (const intent of observed.values()) {
             intent.refs = 0;
-            void send(intent, false).catch(() => {});
+            void cleanup(intent).catch(() => {});
           }
         }, { once: true });
       }
@@ -72,20 +114,20 @@ export function createHostGitWatchClient(proxy: HostIpcProxy, readOwner: () => H
       if (!intent) {
         if (!enabled) return;
         if (intents.size >= 64) throw createIpcError('PRECONDITION_FAILED', 'Too many Git watches');
-        intent = { owner, document, directory: key, refs: 0, pending: Promise.resolve() };
-        intents.set(key, intent);
+        const entries = intents;
+        const newIntent: Intent = { owner, document, directory: key, refs: 0, pending: Promise.resolve(),
+          forget() {
+            if (newIntent.refs === 0 && !newIntent.cleanup && entries.get(key) === newIntent) entries.delete(key);
+          },
+        };
+        entries.set(key, newIntent);
+        intent = newIntent;
       }
       if (enabled) {
-        if (++intent.refs === 1) {
-          try { await send(intent, true); }
-          catch (error) {
-            if (intents.get(key) === intent && intent.refs === 1) intents.delete(key);
-            throw error;
-          }
-        }
+        intent.refs++;
+        await (intent.attach ?? attach(intent, intent.refs - 1));
       } else if (intent.refs > 0 && --intent.refs === 0) {
-        try { await send(intent, false); }
-        finally { if (intent.refs === 0 && intents.get(key) === intent) intents.delete(key); }
+        await cleanup(intent);
       }
     },
   };

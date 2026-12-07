@@ -15,6 +15,8 @@ import {
 import { createHostFrameDecoder } from '@cindy/maker-shared/host-event-stream';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { setPrRefsChangedListener } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import { createHostGitWatchClient } from '../../../desktop/src/main/host-git-watch.js';
 import { sessionPrRefs, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostWriteAdmission } from '../agent/profile-hold.js';
@@ -65,7 +67,9 @@ async function fixture(t: TestContext, ports: Partial<GithubHostDeps> = {}, befo
       return removed;
     };
   };
-  const { assertWritable } = createHostWriteAdmission(() => held ? 'Fixture hold' : null, () => false);
+  const { assertWritable: checkAdmission } = createHostWriteAdmission(() => held ? 'Fixture hold' : null, () => false);
+  let onAdmission: (() => void) | undefined;
+  const assertWritable = () => { checkAdmission(); onAdmission?.(); };
   const listeners = new Set<() => void>();
   let started = 0;
   const github = createHostGithubService({
@@ -116,7 +120,9 @@ async function fixture(t: TestContext, ports: Partial<GithubHostDeps> = {}, befo
     await fs.rm(profile, { recursive: true, force: true });
   });
   return {
-    repo, listeners, started: () => started, disconnected: disconnected.promise,
+    repo, db, listeners, started: () => started, disconnected: disconnected.promise,
+    isHeld: () => held,
+    onAdmission(callback: () => void) { onAdmission = callback; },
     hold() { held = true; holdGeneration++; github.watches?.pause(); },
     release() { held = false; github.watches?.resume(); },
     changeOwner() { activeOwner = { dataOwnerId: 'fixture-b', ownerGeneration: 2 }; github.watches?.clear(); },
@@ -186,6 +192,171 @@ test('Git watch closes on hold, last unwatch and native stream disconnect', dead
   assert.equal(host.listeners.size, 0);
   assert.equal((await host.invoke(watch, [host.repo, stream])).status, 409);
   assert.ok(Number(resumed.seq) > Number(first.seq));
+});
+
+const verifyPr: NonNullable<GithubHostDeps['outbound']> = {
+  guardedOutboundFetch: async () => assert.fail('unexpected download'),
+  async outboundFetch(_url, _init, gate) {
+    gate?.();
+    return Response.json({ data: { repository: { pullRequest: {
+      state: 'OPEN', title: 'Fixture', headRefOid: 'fixture-head',
+    } } } });
+  },
+};
+const task = { sessionId: 'session-a' };
+const addPr = { ...task, action: 'add', url: 'https://github.com/fixture/demo/pull/1' };
+
+test('pin commits in the same synchronous segment as final admission', deadline, async t => {
+  const host = await fixture(t, { outbound: verifyPr });
+  const added = await host.invoke(refs, [addPr]);
+  assert.equal(added.status, 200);
+  let checks = 0;
+  const heldAtUpdate: boolean[] = [];
+  host.onAdmission(() => {
+    if (++checks === 4) queueMicrotask(() => host.hold());
+  });
+  host.db.function('record_hold', () => { heldAtUpdate.push(host.isHeld()); return 0; });
+  host.db.exec('CREATE TEMP TRIGGER record_pin BEFORE UPDATE ON session_pr_refs BEGIN SELECT record_hold(); END');
+  const pinned = await host.invoke(refs, [{ ...task, action: 'pin', id: added.result[0].id }]);
+  assert.equal(checks, 4);
+  assert.equal(host.isHeld(), true);
+  assert.deepEqual(heldAtUpdate, [false]);
+  assert.equal(pinned.status, 200);
+  assert.equal(pinned.result[0].pinned, true);
+});
+
+test('add delivers its committed row and change notification across same-owner hold', deadline, async t => {
+  const host = await fixture(t, { outbound: verifyPr });
+  const changed: string[] = [];
+  setPrRefsChangedListener(sessionId => changed.push(sessionId));
+  t.after(() => setPrRefsChangedListener(() => {}));
+  host.db.function('hold_after_insert', () => { queueMicrotask(() => host.hold()); return 0; });
+  host.db.exec('CREATE TEMP TRIGGER hold_after_pr AFTER INSERT ON session_pr_refs BEGIN SELECT hold_after_insert(); END');
+  const added = await host.invoke(refs, [addPr]);
+  assert.equal(host.isHeld(), true);
+  assert.equal(added.status, 200);
+  assert.deepEqual(added.result.map((row: { prNumber: number }) => row.prNumber), [1]);
+  assert.deepEqual(changed, [task.sessionId]);
+  const listed = await host.invoke(refs, [{ ...task, action: 'list' }]);
+  assert.deepEqual(listed.result, added.result);
+});
+
+for (const switched of [false, true]) {
+  test('committed PR receipt at HTTP delivery after ' + (switched ? 'owner change' : 'hold'), deadline, async t => {
+    let host: Awaited<ReturnType<typeof fixture>>;
+    host = await fixture(t, { outbound: verifyPr }, async () => {
+      if (switched) host.changeOwner();
+      else host.hold();
+    });
+    const reply = await host.invoke(refs, [addPr]);
+    assert.equal(reply.status, switched ? 409 : 200);
+  });
+}
+
+test('lost watch reply releases the accepted watch when the document closes', deadline, async t => {
+  const host = await fixture(t);
+  const stream = randomUUID();
+  await host.stream(stream);
+  const document = new AbortController();
+  const accepted = Promise.withResolvers<void>();
+  const loseReply = Promise.withResolvers<void>();
+  const cleaned = Promise.withResolvers<void>();
+  const client = createHostGitWatchClient({
+    async invoke(entry, args, caller) {
+      assert.equal((await host.invoke(entry.channel, [...args], caller?.id)).status, 200);
+      if (entry.channel === watch) {
+        accepted.resolve();
+        await loseReply.promise;
+        throw new Error('failed to receive watch reply');
+      }
+      cleaned.resolve();
+    },
+  }, () => owner, () => assert.fail('the unwatch succeeded'));
+  client.update({ id: stream, owner, signal: new AbortController().signal });
+  const attaching = client.change({ id: 'lost-reply', signal: document.signal }, host.repo, true);
+  await Promise.race([accepted.promise, attaching.then(() => assert.fail('watch did not dispatch'))]);
+  assert.equal(host.listeners.size, 1);
+  loseReply.resolve();
+  await assert.rejects(attaching, /failed to receive watch reply/);
+  await cleaned.promise;
+  document.abort();
+  assert.equal(host.listeners.size, 0);
+});
+
+for (const persistent of [false, true]) {
+  test('failed unwatch releases the Host watch with ' + (persistent ? 'one reconnect' : 'one retry'), deadline, async t => {
+    const host = await fixture(t);
+    const stream = randomUUID();
+    const native = await host.stream(stream);
+    const connection = new AbortController();
+    const document = new AbortController();
+    const survivor = { id: 'surviving-watch', signal: new AbortController().signal };
+    const restored = Promise.withResolvers<void>();
+    let attempts = 0;
+    let reconnects = 0;
+    const client = createHostGitWatchClient({
+      async invoke(entry, args, caller) {
+        if (entry.channel === unwatch && (++attempts === 1 || persistent)) throw new Error('unwatch could not reach Host');
+        assert.equal((await host.invoke(entry.channel, [...args], caller?.id)).status, 200);
+        if (entry.channel === watch && args[1] !== stream && caller?.id === survivor.id) restored.resolve();
+      },
+    }, () => owner, () => {
+      reconnects++;
+      connection.abort();
+      native.close();
+    });
+    client.update({ id: stream, owner, signal: connection.signal });
+    const doc = { id: 'failed-unwatch', signal: document.signal };
+    await client.change(doc, host.repo, true);
+    if (persistent) await client.change(survivor, host.repo, true);
+    assert.equal(host.listeners.size, 1);
+    const removing = client.change(doc, host.repo, false);
+    if (persistent) {
+      await assert.rejects(removing, /unwatch could not reach Host/);
+      await host.disconnected;
+    } else await removing;
+    document.abort();
+    assert.equal(attempts, 2);
+    assert.equal(reconnects, persistent ? 1 : 0);
+    assert.equal(host.listeners.size, 0);
+    if (persistent) {
+      const next = randomUUID();
+      await host.stream(next);
+      client.update({ id: next, owner, signal: new AbortController().signal });
+      await restored.promise;
+      assert.equal(host.listeners.size, 1);
+      assert.equal(host.started(), 2);
+    }
+  });
+}
+
+test('concurrent watch callers share a failure and a new call can attach', deadline, async t => {
+  const host = await fixture(t);
+  const stream = randomUUID();
+  await host.stream(stream);
+  const entered = Promise.withResolvers<void>();
+  const fail = Promise.withResolvers<void>();
+  let attaches = 0;
+  const client = createHostGitWatchClient({
+    async invoke(entry, args, caller) {
+      if (entry.channel === watch && ++attaches === 1) {
+        entered.resolve();
+        await fail.promise;
+        throw new Error('failed to attach');
+      }
+      assert.equal((await host.invoke(entry.channel, [...args], caller?.id)).status, 200);
+    },
+  }, () => owner, () => assert.fail('the unwatch succeeded'));
+  client.update({ id: stream, owner, signal: new AbortController().signal });
+  const doc = { id: 'concurrent-watch', signal: new AbortController().signal };
+  const first = client.change(doc, host.repo, true);
+  await Promise.race([entered.promise, first.then(() => assert.fail('watch did not dispatch'))]);
+  const both = Promise.allSettled([first, client.change(doc, host.repo, true)]);
+  fail.resolve();
+  assert.deepEqual((await both).map(result => result.status), ['rejected', 'rejected']);
+  await client.change(doc, host.repo, true);
+  assert.equal(attaches, 2);
+  assert.equal(host.listeners.size, 1);
 });
 
 test('Git watch rejects missing document or unowned workdir and stops on owner change', deadline, async t => {

@@ -29,7 +29,7 @@ import { hostOutbound } from '../outbound.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
-import { addHostIpcReplyCheck } from '../ipc-reply-checks.js';
+import { addHostIpcReplyCheck, getHostIpcReplyChecks } from '../ipc-reply-checks.js';
 import { limitHostApiResponse, type createHostServerApi, type GithubRotationReceipt } from '../server-api.js';
 
 type Context = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
@@ -429,8 +429,10 @@ export function createHostGithubService(deps: GithubHostDeps) {
       const scopeIsCurrent = captureReplyScope('git-context:pr-refs:manage');
       const check = () => {
         if (!scopeIsCurrent() || client !== getCurrentDbClientSnapshot()) throw new HostIpcOwnerScopeChangedError();
-        if (write) op.checkWrite();
-        else op.check();
+        op.check();
+        for (const isCurrent of getHostIpcReplyChecks(ctx) ?? []) {
+          if (!isCurrent()) throw new HostIpcOwnerScopeChangedError();
+        }
       };
       const refs = await managePrRefs(sessionId, operation as SessionPrRefAction | { action: 'list' }, async ref => {
         const [status] = await pulls.statuses(ctx, [ref], undefined);
@@ -438,7 +440,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
         if (!status?.ok) throwIpcError(status?.reason === 'not-found' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
           status?.reason === 'glab-missing' || status?.reason === 'glab-not-logged-in'
             ? status.reason : 'Unable to verify PR or MR');
-      }, 'ui', check);
+      }, 'ui', check, op.checkWrite);
       return refs.map(row => ({ ...row, pinned: Boolean(row.pinned), manuallyAdded: Boolean(row.manuallyAdded) }));
     },
     cancelBackground() {

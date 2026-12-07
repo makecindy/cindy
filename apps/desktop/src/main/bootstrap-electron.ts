@@ -1695,7 +1695,7 @@ function installHostClientMode(): boolean {
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
   hostManagementIpcProxy = ipcProxy;
-  const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp);
+  const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,

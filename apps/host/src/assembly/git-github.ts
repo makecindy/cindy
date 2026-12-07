@@ -43,7 +43,7 @@ function githubFor(ctx: HostAssemblyContext) {
   setPrRefsChangedListener((sessionId, client) => {
     const ownerStamp = ports.owner();
     const current = getCurrentDbClientSnapshot();
-    if (current?.client === client && current.userId === ownerStamp.dataOwnerId && !ports.isBoundaryPending() && !ports.held()) {
+    if (current?.client === client && current.userId === ownerStamp.dataOwnerId && !ports.isBoundaryPending()) {
       ctx.publish({ type: 'plugin_push', channel: refsChangedChannel, ownerStamp, payload: { sessionId } });
     }
   });
