@@ -1,9 +1,10 @@
 /**
  * Cloud Computer (云主机) client-side shared types & runtime validators.
  *
- * Matches the existing `cindy-server` endpoints under
+ * Matches the `cindy-server` endpoints under
  * `/api/model-access/personal/cloud-computer/*` (requests, computers/:id/power,
- * computers/:id/reconnect) with zero new server contract requirements.
+ * computers/:id/reconnect, computers/:id/host-update). A server without host-update
+ * answers 404, which reads as "not supported".
  */
 
 export type CloudComputerPowerAction = 'start' | 'stop' | 'reboot';
@@ -101,8 +102,81 @@ export interface CloudComputerReconnectResult {
   expiresAt: string;
 }
 
+/**
+ * Where an owner-requested Host update stands. The delivery service runs the reviewed
+ * update script on the Host and reports one of these; queued / running are still in progress.
+ */
+export type CloudHostUpdateStatus =
+  | 'queued'
+  | 'running'
+  | 'updated'
+  | 'already_current'
+  | 'busy'
+  | 'not_changed'
+  | 'rolled_back'
+  | 'failed'
+  | 'unreachable';
+
+/** Why the service cannot update this Host now (null while it can). */
+export type CloudHostUpdateReason =
+  | 'disabled'
+  | 'not_host'
+  | 'not_running'
+  | 'unsupported_provider'
+  | 'release_unavailable'
+  | 'not_delivered';
+
+export interface CloudHostUpdateOperation {
+  id: string;
+  status: CloudHostUpdateStatus;
+  fromVersion: string | null;
+  toVersion: string | null;
+  message: string | null;
+  requestedAt: string | null;
+  finishedAt: string | null;
+}
+
+/**
+ * `supported: false` when the service has no Host update (older servers answer 404); the
+ * update dialog then keeps its usual Host behaviour.
+ */
+export interface CloudHostUpdateStatusResult {
+  supported: boolean;
+  available: boolean;
+  reason: CloudHostUpdateReason | null;
+  latest: { version: string } | null;
+  operation: CloudHostUpdateOperation | null;
+}
+
+export interface CloudHostUpdateRequest {
+  computerId: string;
+  operationId: string;
+  /** Stop the Host even while it runs a task. */
+  force: boolean;
+}
+
+export interface CloudHostUpdateResult {
+  id: string;
+  status: CloudHostUpdateStatus;
+}
+
+export const CLOUD_HOST_UPDATE_UNSUPPORTED: CloudHostUpdateStatusResult = Object.freeze({
+  supported: false,
+  available: false,
+  reason: null,
+  latest: null,
+  operation: null,
+});
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const POWER_ACTIONS: ReadonlySet<string> = new Set<CloudComputerPowerAction>(['start', 'stop', 'reboot']);
+const HOST_UPDATE_STATUSES: ReadonlySet<string> = new Set<CloudHostUpdateStatus>([
+  'queued', 'running', 'updated', 'already_current', 'busy', 'not_changed', 'rolled_back', 'failed', 'unreachable',
+]);
+const HOST_UPDATE_REASONS: ReadonlySet<string> = new Set<CloudHostUpdateReason>([
+  'disabled', 'not_host', 'not_running', 'unsupported_provider', 'release_unavailable', 'not_delivered',
+]);
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const TRANSITIONING_MACHINE_STATUSES: ReadonlySet<string> = new Set([
   'awaiting_delivery',
   'queued',
@@ -327,6 +401,68 @@ export function parseCloudComputerReconnectResponse(raw: unknown): CloudComputer
   const expiresAt = cleanString(reconnect?.expiresAt);
   if (!expiresAt) return null;
   return { expiresAt };
+}
+
+export function parseCloudHostUpdateRequest(raw: unknown): CloudHostUpdateRequest | null {
+  const root = asRecord(raw);
+  if (!root) return null;
+  if (!isCloudComputerUuid(root.computerId) || !isCloudComputerUuid(root.operationId)) return null;
+  if (root.force !== undefined && typeof root.force !== 'boolean') return null;
+  return {
+    computerId: root.computerId.trim(),
+    operationId: root.operationId.trim(),
+    force: root.force === true,
+  };
+}
+
+function nullableString(value: unknown): string | null {
+  return cleanString(value) ?? null;
+}
+
+function parseHostUpdateOperation(raw: unknown): CloudHostUpdateOperation | null {
+  const root = asRecord(raw);
+  if (!root) return null;
+  const id = cleanString(root.id);
+  const status = cleanString(root.status);
+  if (!id || !status || !HOST_UPDATE_STATUSES.has(status)) return null;
+  return {
+    id,
+    status: status as CloudHostUpdateStatus,
+    fromVersion: nullableString(root.fromVersion),
+    toVersion: nullableString(root.toVersion),
+    message: nullableString(root.message),
+    requestedAt: nullableString(root.requestedAt),
+    finishedAt: nullableString(root.finishedAt),
+  };
+}
+
+/** Unknown reasons read as "not available" without a reason; a malformed body is null. */
+export function parseCloudHostUpdateStatusResponse(raw: unknown): CloudHostUpdateStatusResult | null {
+  const root = asRecord(raw);
+  if (!root || typeof root.available !== 'boolean') return null;
+  const reason = cleanString(root.reason);
+  const latestVersion = cleanString(asRecord(root.latest)?.version);
+  return {
+    supported: true,
+    available: root.available,
+    reason: reason && HOST_UPDATE_REASONS.has(reason) ? (reason as CloudHostUpdateReason) : null,
+    latest: latestVersion && VERSION_PATTERN.test(latestVersion) ? { version: latestVersion } : null,
+    operation: parseHostUpdateOperation(root.operation),
+  };
+}
+
+export function parseCloudHostUpdateResponse(raw: unknown): CloudHostUpdateResult | null {
+  const root = asRecord(raw);
+  if (!root) return null;
+  const id = cleanString(root.id);
+  const status = cleanString(root.status);
+  if (!id || !status || !HOST_UPDATE_STATUSES.has(status)) return null;
+  return { id, status: status as CloudHostUpdateStatus };
+}
+
+/** queued / running: the service is still working on it. */
+export function isCloudHostUpdateInProgress(status: CloudHostUpdateStatus | null | undefined): boolean {
+  return status === 'queued' || status === 'running';
 }
 
 export function hasActiveReconnectWindow(

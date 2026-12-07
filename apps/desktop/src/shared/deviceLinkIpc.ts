@@ -22,6 +22,10 @@ export const DEVICE_LINK_INVOKE = {
   CLOUD_COMPUTER_LIST: 'device-link:cloud-computer-list',
   CLOUD_COMPUTER_POWER: 'device-link:cloud-computer-power',
   CLOUD_COMPUTER_RECONNECT: 'device-link:cloud-computer-reconnect',
+  /** 云 Host 的服务端更新:可否更新、最新版本与最近一次更新的进展 */
+  CLOUD_COMPUTER_HOST_UPDATE_STATUS: 'device-link:cloud-computer-host-update-status',
+  /** 请服务端在云 Host 上执行原地更新 */
+  CLOUD_COMPUTER_HOST_UPDATE: 'device-link:cloud-computer-host-update',
   /** 同账号设备列表(REST 经 main 转发,带 online/busy/开关三态) */
   LIST_DEVICES: 'device-link:list-devices',
   /** 远程连接拓扑:本机连接路径与 RTT 快照(纯本机读,不进隧道) */
