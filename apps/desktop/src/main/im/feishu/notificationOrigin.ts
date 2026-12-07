@@ -1,4 +1,3 @@
-/** Links private bot notification receipts to their original Cindy session, independently of /ctr. */
 import { and, eq } from 'drizzle-orm';
 import type { FeishuIM, IMMessageEvent } from '@cindy/im';
 import { getDbClient } from '../../localDb/client/current';
@@ -35,7 +34,6 @@ export function sendFeishuSessionNotification(
       throw new ImAccountScopeClosedError();
     }
     const receipt = await im.sendNotification(userId, text);
-    // A receipt proves delivery: subsequent failures must never become SEND_FAIL.
     try {
       if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
       if (!receipt.chatId) throw new Error('Notification receipt has no chat id');
@@ -86,8 +84,6 @@ export async function resolveFeishuNotificationReply(im: FeishuIM, event: IMMess
     if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
     return origin;
   };
-  // Existing links must not wait for unrelated notifications. For a fast reply,
-  // recheck after each pending send settles, rather than waiting for every send.
   const pending = new Set(sending.get(sendingKey(generation, status.appId, event.senderId)));
   let origin = await readOrigin();
   if (!origin && pending.size) {
@@ -102,8 +98,6 @@ export async function resolveFeishuNotificationReply(im: FeishuIM, event: IMMess
       while (!origin && remaining.size) {
         const settled = await Promise.race([...remaining.values(), timeout]);
         origin = await readOrigin();
-        // A pending send cannot prove this root belongs to a notification.
-        // After the bounded wait, preserve the unlinked topic's normal route.
         if (settled === null) break;
         remaining.delete(settled.operation);
       }

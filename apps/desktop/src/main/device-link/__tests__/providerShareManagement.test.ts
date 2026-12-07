@@ -149,7 +149,6 @@ vi.mock('../providerShareApi.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../providerShareApi.js')>();
   return {
     ...actual,
-    // Keep creation and its permission checks real. Only substitute the HTTP boundary.
     providerShareApi: { ...api, createLink: actual.providerShareApi.createLink },
     providerShareLinkFor: () => 'https://cindy.app/s#test-link',
     providerShareOwnerKey: () => state.owner,
@@ -326,7 +325,6 @@ beforeEach(() => {
 
 afterEach(() => { setBroadcastTapListener(null); stopProviderShareRuntime(); });
 
-// PR #11287: cover the actual local IPC and the bytes committed after native confirmation.
 describe('local roster export', () => {
   const stamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   const event = { sender: {} } as Electron.IpcMainInvokeEvent;
@@ -356,9 +354,6 @@ describe('local roster export', () => {
     return handler(event, providerId, expectedOwner);
   }
 
-  // Electron security §8 / unit: the registered handler must reject before any
-  // save side effect and recheck its sender after awaited reads/dialogs. Existing
-  // owner-change cases cannot catch removal or late placement of this guard.
   it.each(['entry', 'notes', 'dialog', 'publish'] as const)('preserves the destination when sender trust fails at %s', async phase => {
     fs.writeFileSync(destination, 'original');
     let trusted = phase !== 'entry';
@@ -395,10 +390,6 @@ describe('local roster export', () => {
     }
   });
 
-  // PR #11287 / unit: REST membership can change before the host poll notices.
-  // Keep its cached rows stale and exercise the registered export handler with
-  // fresh, incomplete and rejected authority reads, including late owner/frame
-  // changes. The prior cache-only fences could publish departed members.
   it('uses the authoritative roster while the host cache still contains a departed member', async () => {
     host.complete.mockReturnValue([share]);
     const freshMember = { ...member, memberId: 'fresh-member-id' };
@@ -554,9 +545,6 @@ describe('local roster export', () => {
     expect(fs.readdirSync(dir)).toEqual([]);
   });
 
-  // PR #11287 / unit: the CSV omits membership generations, and a note can be
-  // edited while the authority request is pending. Earlier fences compared only
-  // CSV bytes read before that request, missing both publication changes.
   it('preserves the destination when a note changes during the final roster request', async () => {
     fs.writeFileSync(destination, 'original');
     saveDialog.mockImplementationOnce(async () => {
@@ -605,9 +593,6 @@ describe('local roster export', () => {
   });
 });
 
-// #9437 / unit: real share entry points must not show the first hidden data host.
-// Earlier management coverage always returned no BrowserWindows. The shared
-// deepLink suite separately verifies restoration/focus of the registered main window.
 function backgroundWindow(focused = false): BrowserWindow {
   return {
     isDestroyed: () => false, isMinimized: () => false, isVisible: () => true,
@@ -649,8 +634,6 @@ it.each(['background', 'helper-focused', 'app-focused'] as const)(
   },
 );
 
-// #14026 / unit: the teardown previously had only a stub local callback. Exercise
-// a still-open window with a disposed frame alongside a live, owner-stamped receiver.
 it('delivers teardown invalidation only to live local frames', () => {
   const target = (destroyed: boolean, detached: boolean) => {
     const send = vi.fn();
@@ -671,8 +654,6 @@ it('delivers teardown invalidation only to live local frames', () => {
     { dataOwnerId: 'owner-a', ownerGeneration: 1 });
 });
 
-// #8010 review / unit: real runtime callbacks must reach the device-link tap,
-// not just local windows. Existing management tests only observed local delivery.
 it.each(['catalog', 'received', 'stop'] as const)('forwards %s invalidation to remote catalog viewers', trigger => {
   const local = vi.fn();
   const remote = vi.fn();
@@ -688,9 +669,6 @@ it.each(['catalog', 'received', 'stop'] as const)('forwards %s invalidation to r
     { dataOwnerId: 'owner-a', ownerGeneration: 1 });
 });
 
-// 2026-11-04 (PR #8814): the received list is polled every minute. An unchanged poll
-// still refreshes local windows (stale subscription catalogs are re-checked there) but
-// must not push a model catalog change to every controlling computer.
 it('refreshes local windows but does not push a catalog change for an unchanged received poll', () => {
   const local = vi.fn();
   const remote = vi.fn();
@@ -703,9 +681,6 @@ it('refreshes local windows but does not push a catalog change for an unchanged 
   expect(remote).not.toHaveBeenCalledWith(CONTROLLED_MODEL_CATALOG_CHANGED, expect.anything(), expect.anything());
 });
 
-/* Unit integration: the real received-catalogs producer must distinguish an explicit
- * per-share provider refusal from a temporary/offline null, and the real Mobile parser/cache
- * must retire only that share. */
 it('propagates a per-share provider denial as an empty zero-budget catalog and keeps transient neighbors', async () => {
   const provider = (id = 'anthropic') => ({
     id, name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'none' },
@@ -753,7 +728,6 @@ it('propagates a per-share provider denial as an empty zero-budget catalog and k
   expect(producerById.get('c')?.catalog).toBeNull();
   expect(producerById.get('d')?.catalog).toEqual({ providers: [],
     providerContinuity: { stale: true, remainingMs: 0 } });
-  // A region feature flag is not a per-share revocation.
   expect(producerById.get('e')?.catalog).toBeNull();
 
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -776,13 +750,11 @@ it('propagates a per-share provider denial as an empty zero-budget catalog and k
     expect(after.get('d')?.payload).toBeNull();
     expect(after.get('e')?.payload?.providers).toHaveLength(1);
 
-    // C was never renewed by the transient null: its original 10s budget expires.
     await vi.advanceTimersByTimeAsync(9_501);
     const expired = new Map((getCachedProviderShareCatalogs('host') ?? []).map(entry => [entry.shareId, entry]));
     expect(expired.get('c')?.payload).toBeNull();
     expect(expired.get('e')?.payload).toBeNull();
 
-    // A fresh authoritative read restores A without touching B/C.
     const freshA = { ...producerById.get('a')!, catalog: { providers: [provider()] } };
     await refreshProviderShareCatalogs('host', async () => ({ ...producerResult,
       shares: [freshA, producerById.get('b')!, producerById.get('c')!, producerById.get('d')!, producerById.get('e')!] }));
@@ -795,10 +767,7 @@ it('propagates a per-share provider denial as an empty zero-budget catalog and k
   }
 });
 
-/* Deleting a member must use the live host callback and retain offline M until it ACKs. tier: unit. */
 describe('direct guest deletion delivery', () => {
-  // Unit tier: production runtime callbacks + real durable ledger; only transport
-  // and local host are controlled. O misses remove/reapprove while stopped.
   it('blocks a reapproved member until local purge and the old M forget complete after restart', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-share-rejoin-'));
     try {
@@ -834,7 +803,6 @@ describe('direct guest deletion delivery', () => {
       expect(callbacks.memberReady!({ shareId: route.shareId, memberId: 'm1', joinedAt: 'g2' })).toBe(false);
       const renewed = { ...route, memberJoinedAt: 'g2', generation: '22222222-2222-4222-8222-222222222222' };
       await expect(store.registerDirectReceiptRoute(renewed)).rejects.toThrow('cleanup is pending');
-      // A missing host handler returning successfully is not proof of local cleanup.
       expect(store.listPendingMemberCleanup('owner-a', 'host-device')).toHaveLength(1);
       await store.acknowledgeMemberCleanup(store.listPendingMemberCleanup('owner-a', 'host-device')[0]!);
       expect(callbacks.memberReady!({ shareId: route.shareId, memberId: 'm1', joinedAt: 'g2' })).toBe(false);
@@ -903,9 +871,6 @@ const historyWithRows = (rows: ProviderUsageHistoryView['self']['days']): Provid
   members: [],
 });
 
-// Unit regression: usage-history must return estimates for self, relay and shared
-// usage with no SDK cost. Existing wire-budget tests only covered SDK fallback
-// and mocked out quote lookup/calculation, hiding the missing reference-price source.
 describe('provider share usage estimates', () => {
   const quote: ModelPriceQuote = {
     providerId: 'openai', modelId: 'gpt-6.1-sol', currency: 'USD',
@@ -971,8 +936,6 @@ describe('provider share usage estimates', () => {
     expect(await readEstimate('deepseek', 0.25)).toEqual({ amount: 0.25, currency: 'USD' });
   });
 
-  // PR #8489 review: aggregate buckets must not pick a long-context band from the
-  // summed input of many short turns. Minimal input: one band boundary at 272,001.
   it('selects input price bands per average turn instead of the aggregate total', async () => {
     usageStores.referencePricing.mockReturnValue({ openai: { 'gpt-6.1-sol': {
       ...quote,
@@ -988,14 +951,10 @@ describe('provider share usage estimates', () => {
       const result = await executeProviderShareManagementCommand({ action: 'usage-history', providerId: 'openai' }) as ProviderUsageHistoryView;
       return result.self.days[0]?.amount?.amount;
     };
-    // 10 turns × 30k input stay on the base band: 300k × $2 + 1k × $10.
     expect(await read(10)).toBeCloseTo(0.61, 8);
-    // A single 300k turn is genuinely long-context: 300k × $4 + 1k × $15.
     expect(await read(1)).toBeCloseTo(1.215, 8);
   });
 
-  // PR #8489 review: history rows are valued with the catalog effective on their own day,
-  // using the same route-tariff rules as the range totals rather than subscription values.
   it('prices history rows from the reference catalog effective on that day', async () => {
     const overrides = { snapshot: true };
     usageStores.priceOverrides.mockReturnValue(overrides);
@@ -1027,9 +986,6 @@ describe('provider share usage estimates', () => {
     expect(usageStores.priceOverrides).toHaveBeenCalledTimes(1);
   });
 
-  // PR #8489 review & #11456: non-Anthropic providers prioritize valid quotes (including
-  // discoveredCost-backed provider-reference and user-override) over SDK fallback estimates;
-  // Anthropic only allows explicit user-override to supersede its SDK amount.
   it.each([
     { providerId: 'anthropic', source: 'provider-reference' as const, hasOverride: false, expected: 0.25 },
     { providerId: 'anthropic', source: 'user-override' as const, hasOverride: true, expected: 0.0034 },
@@ -1056,9 +1012,6 @@ describe('provider share usage estimates', () => {
     expect(amount?.currency).toBe('USD');
   });
 
-  // 回归价值：2026-11-22 PR #11464 Codex P2 (PRRT_kwDOTgdRUs66ehqz)；
-  // 验证共享估算对自定义 ID 官方 Anthropic API（https://api.anthropic.com）保留 SDK 金额且仅允许
-  // user-override 覆盖，而同 preset ID 的中转连接（https://relay.example）仍优先使用参考报价。tier: unit。
   it.each([
     { providerId: 'anthropic-work', upstream: 'https://api.anthropic.com', source: 'provider-reference' as const, hasOverride: false, expected: 0.25 },
     { providerId: 'anthropic-work', upstream: 'https://api.anthropic.com', source: 'user-override' as const, hasOverride: true, expected: 0.0034 },
@@ -1101,8 +1054,6 @@ describe('provider share usage estimates', () => {
     expect(amount?.currency).toBe('USD');
   });
 
-  // 回归价值：2026-11-19 #11456 & Greptile P2；供应商分享账单估算对齐本地记账：从 active catalog
-  // 读取不透明模型标记（不触发 listProviders 账号/模型刷新），缺报价时扣留 SDK 兜底金额。tier: unit。
   it.each([
     { hasTokens: true, hasQuote: false, expected: null },
     { hasTokens: false, hasQuote: false, expected: null },
@@ -1150,7 +1101,6 @@ describe('provider share usage estimates', () => {
     }
   });
 
-  // PR #8489 review: cost-only deltas are valid ledger rows; a found quote must not turn them into $0.
   it('keeps the recorded SDK cost for rows without token counters', async () => {
     usageStores.referencePricing.mockReturnValue({ openai: { 'gpt-6.1-sol': quote } });
     usageStores.ownHistory.mockReturnValue({ self: { lastUsedAt: null, days: [{
@@ -1161,9 +1111,6 @@ describe('provider share usage estimates', () => {
   });
 });
 
-// PR #7772: settings classification must not renew the management page's fast-poll window
-// or calculate usage. Existing management tests only read full owned/usage responses.
-// Minimal input: active, paused, pending-only and duplicate-provider shares. Tier: unit.
 describe('shared provider classification', () => {
   it.each(['local', 'same-account'] as const)('reads only established provider IDs without activating polling (%s)', async (entry) => {
     host.snapshot.mockReturnValue([
@@ -1195,9 +1142,6 @@ describe('shared provider classification', () => {
   });
 });
 
-// Unit / owner management: owned must support background reads without usage or
-// renewing the fast-poll window. Existing classification coverage only exercises
-// shared-provider-ids. Minimal failure input is one share and includeUsage:false.
 describe('owned without usage', () => {
   it.each(['local', 'same-account'] as const)('echoes the read scope without usage or polling (%s)', async entry => {
     const command = parseProviderShareCommand({ action: 'owned', range: 'all', includeUsage: false });
@@ -1252,7 +1196,6 @@ describe('provider share usage history wire budget', () => {
     expect(usageStores.memberHistory).toHaveBeenCalledWith(new Set(['s']), {
       maxRows: 5_001, memberKeys: new Set([JSON.stringify(['s', 'm1'])]),
     });
-    // Provider API rows with SDK costs keep them without building any reference catalog.
     expect(usageStores.referencePricing).not.toHaveBeenCalled();
     expect(result.self.days).toHaveLength(5_000);
     expect(result.self.days[0]?.amount).toEqual({ amount: 0.25, currency: 'USD' });
@@ -1262,7 +1205,6 @@ describe('provider share usage history wire budget', () => {
 });
 
 describe('remote task limit management payloads', () => {
-  // idleMinutes：提供方的闲置收回时长，0 = 不收回(provider-sharing.md §3)。
   it.each([{ perDevice: 24 }, { total: 80 }, { perDevice: 16, total: 64 }, { idleMinutes: 0 }, { idleMinutes: 1440 }])('preserves only supplied fields in %j', limits => {
     expect(parseProviderShareCommand({ action: 'set-run-limits', limits })).toEqual({ action: 'set-run-limits', limits });
   });
@@ -1274,20 +1216,13 @@ describe('remote task limit management payloads', () => {
   });
 });
 
-/* 测试价值：2026-10-19 用户备注；生产 parser/管理执行入口此前未覆盖备注。
- * 最小输入：空备注、超长/非字符串备注、不属于本机的成员，以及刷新中切账号。tier: unit。
- */
 describe('member note management', () => {
   beforeEach(() => host.complete.mockImplementation(() => host.snapshot()));
-  // G8 / Codex 4758850503, unit: real local IPC and same-account management
-  // must refuse retained membership during a partial list. Existing absent-member
-  // tests only exercised successful refreshes, not stale rows kept in grace.
   it.each(['local', 'same-account'] as const)('does not save a retained member note from incomplete authority (%s)', async entry => {
     host.complete.mockReturnValue(null);
     await expect(saveMemberNote(entry)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
     expect(memberNotes.set).not.toHaveBeenCalled();
   });
-  // A queued persistence callback is the actual write boundary, after refresh.
   it('does not persist a note if authority becomes incomplete while its write is queued', async () => {
     const persisted = vi.fn();
     memberNotes.set.mockImplementationOnce(async (_id, _note, assertCurrent) => {
@@ -1298,9 +1233,6 @@ describe('member note management', () => {
     await expect(saveMemberNote('local')).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
     expect(persisted).not.toHaveBeenCalled();
   });
-  // Sol G8 review, unit: opaque ID and joinedAt can collide across services.
-  // Replace A with B during the queued persistence boundary, not just a newer
-  // joinedAt in A; the old first-ID lookup would retarget the note to B.
   it('does not retarget a queued note to another share with the same member ID and joinedAt', async () => {
     const original = { shareId: 'share-a', hostDeviceId: 'host-a', providerId: 'anthropic', members: [{ memberId: 'm1', joinedAt: 'same' }] };
     host.snapshot.mockReturnValue([original]);
@@ -1328,12 +1260,6 @@ describe('member note management', () => {
     expect(host.refresh).toHaveBeenCalledExactlyOnceWith('management');
     expect(api.setMember).not.toHaveBeenCalled();
   });
-  /* PR #6445 discussion_r4312429158：本机真实 IPC 之前绕过管理入口的刷新。
-   * 现有缺口：只测远程入口与已缺席成员，未测缓存仍有、刷新后退出的成员。
-   * 最小输入：m1 在刷新后消失；或刷新期间切账号。结果必须拒绝保存，不写备注。
-   * tier: unit；复用本文件内存 fixture 与生产 IPC / 管理入口，不新增网络或等待。
-   * 单文件实测：50 项通过，1.58 秒。
-   */
   it.each(['local', 'same-account'] as const)('refuses a note when the cached member has left before saving (%s)', async (entry) => {
     host.refresh.mockImplementationOnce(async () => { host.snapshot.mockReturnValue([]); });
     await expect(saveMemberNote(entry)).rejects.toThrow('NOT_FOUND');
@@ -1359,8 +1285,6 @@ describe('member note management', () => {
 
 describe('same-account share management during account transitions', () => {
   beforeEach(() => host.complete.mockImplementation(() => host.snapshot()));
-  // G8 / unit: public management command with a retained but incomplete roster.
-  // Existing boundary cases did not distinguish cached presence from authority.
   it.each(mutations)('refuses $action while the refreshed authority is incomplete', async (command) => {
     host.complete.mockReturnValue(null);
     await expect(executeProviderShareManagementCommand(command)).rejects.toThrow(/DEVICE_LINK_NOT_CONNECTED/);
@@ -1368,8 +1292,6 @@ describe('same-account share management during account transitions', () => {
     expect(api.reject).not.toHaveBeenCalled();
     expect(api.setMember).not.toHaveBeenCalled();
   });
-  // Unit, plugin host-tools invocation lifetime: the UI tests covered owner
-  // changes, but not a plugin disabled while refreshing before its member write.
   it('rechecks the calling installation after refresh and before changing a member', async () => {
     let installed = true;
     host.refresh.mockImplementationOnce(async () => { installed = false; });
@@ -1379,8 +1301,6 @@ describe('same-account share management during account transitions', () => {
     expect(api.setMember).not.toHaveBeenCalled();
     expect(host.member).not.toHaveBeenCalled();
   });
-  // A committed pause must finish owner-local revocation even if its plugin
-  // stops while REST is in flight. Pre-write revocation is covered above.
   it('applies a committed pause before refusing a result to the stopped caller', async () => {
     let installed = true;
     api.setMember.mockImplementationOnce(async () => { installed = false; return { status: 'paused', authorityCommit: fixtureCommit }; });
@@ -1473,8 +1393,6 @@ describe('same-account share management during account transitions', () => {
     expect(remember).toHaveBeenCalledExactlyOnceWith('https://cindy.app/s#test-link', expect.any(String));
   });
 
-  // PR #7744: exercise the production share-management entry, not only the scrubber.
-  // provider-sharing.md §6 forbids sending org identity to the sharing service.
   it('uploads only the generic Cindy AI brand when creating an enterprise share link', async () => {
     listProviders.mockResolvedValue([{ id: 'xd', name: 'Cindy AI · Example Studio', connected: true, agents: ['codex'] }]);
     await executeProviderShareManagementCommand({ action: 'create-link', providerId: 'xd' });
@@ -1512,8 +1430,6 @@ describe('same-account share management during account transitions', () => {
   });
 });
 
-/* 用户要求的型号权限：生产命令入口验证成员归属和切号；原来的备注、分享开关不覆盖型号范围。
- * 最小输入为另一供应商的同名成员以及读目录期间切号。unit，复用本文件进程内 fixture。 */
 describe('remote model access management', () => {
   beforeEach(() => {
     host.complete.mockImplementation(() => host.snapshot());
@@ -1522,16 +1438,12 @@ describe('remote model access management', () => {
     ] } }]);
     host.snapshot.mockReturnValue([{ providerId: 'anthropic', requests: [], members: [{ memberId: 'm1' }] }]);
   });
-  // Same real write entries as notes: a cached member cannot authorize a grant
-  // while its source is incomplete; provider-wide settings remain independent.
   it.each(['local', 'same-account'] as const)('does not change retained member model grants from incomplete authority (%s)', async entry => {
     host.complete.mockReturnValue(null);
     await expect(executeMemberCommand(entry, { action: 'set-model-access', providerId: 'anthropic', memberId: 'm1', models: [] }))
       .rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
     expect(modelAccess.set).not.toHaveBeenCalled();
   });
-  // The provider lookup yields after membership refresh; losing authority in
-  // that interval must still prevent the persisted member grant (unit).
   it('refuses a member model write if authority fails during provider lookup', async () => {
     listProviders.mockImplementationOnce(async () => {
       host.complete.mockReturnValue(null);
@@ -1541,8 +1453,6 @@ describe('remote model access management', () => {
       .rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
     expect(modelAccess.set).not.toHaveBeenCalled();
   });
-  // A fresh complete list may still identify a different member incarnation;
-  // do not persist an earlier dialog's grant after that asynchronous lookup.
   it('refuses a member grant if a complete refresh replaces its incarnation during provider lookup', async () => {
     host.snapshot.mockReturnValue([{ providerId: 'anthropic', members: [{ memberId: 'm1', joinedAt: 'old' }] }]);
     listProviders.mockImplementationOnce(async () => {
@@ -1553,8 +1463,6 @@ describe('remote model access management', () => {
       .rejects.toThrow('PRECONDITION_FAILED');
     expect(modelAccess.set).not.toHaveBeenCalled();
   });
-  // Same cross-source collision at the real provider-lookup yield. Previous
-  // coverage replaced joinedAt only, which cannot identify an authority (unit).
   it('does not retarget a model grant to another share with the same member ID and joinedAt', async () => {
     const original = { shareId: 'share-a', hostDeviceId: 'host-a', providerId: 'anthropic', members: [{ memberId: 'm1', joinedAt: 'same' }] };
     host.snapshot.mockReturnValue([original]);
@@ -1583,9 +1491,6 @@ describe('remote model access management', () => {
     expect(result).toMatchObject({ version: 1, availableModels: [{ id: 'small', name: 'Small' }, { id: 'large', name: 'Large' }] });
     expect(api.setMember).not.toHaveBeenCalled();
   });
-  // Unit regression for review 4326867264: the management command must offer every
-  // enabled media model; the old fixture only covered chat models. Media-only providers
-  // and duplicated ids must yield a usable, deduplicated authorization selection too.
   it.each([false, true])('offers media models alongside chat models or on their own: mediaOnly=%s', async (mediaOnly) => {
     listProviders.mockResolvedValue([{
       id: 'anthropic',
@@ -1602,8 +1507,6 @@ describe('remote model access management', () => {
       { id: 'audio', name: 'Audio' }, { id: 'embedding', name: 'embedding' },
     ] });
   });
-  // PR #11312 review (Codex P2): a merged connection reads its pool's provider-wide range, so a range saved on
-  // the old id would report success with no effect. Refuse it; member grants on the old share stay editable.
   it('refuses a provider-wide range on a merged connection but keeps member grants', async () => {
     listProviders.mockResolvedValue([{ id: 'anthropic', subscriptionPoolAlias: true, models: { 'claude-code': [{ id: 'small', name: 'Small' }] } }]);
     await expect(executeProviderShareManagementCommand({ action: 'set-model-access', providerId: 'anthropic', models: [] }))
@@ -1627,10 +1530,7 @@ describe('remote model access management', () => {
   });
 });
 
-/* 分享可见性：生产管理/IPC入口补足远程设置与受邀者在途撤权、旧端返回差异。tier: unit。 */
 describe('share visibility management and guest query', () => {
-  // Unit: the real guest command used to label congestion and unknown service
-  // failures as revoked permission. No retry or cached authorization is added.
   it.each([
     ['BACKPRESSURE', 'DEVICE_LINK_BUSY'], ['PEER_RESET', 'DEVICE_LINK_NOT_CONNECTED'],
     ['INTERNAL', 'DEVICE_LINK_UNAVAILABLE'],
@@ -1666,7 +1566,7 @@ describe('share visibility management and guest query', () => {
     guest.share = { shareId: 's', memberId: 'm', status: 'active', hostOnline: true };
     guest.revision = 0;
     const invoke = vi.fn(async () => {
-      if (change === 'revision') guest.revision += 2; // pause then resume: same current share, different generation
+      if (change === 'revision') guest.revision += 2;
       if (change === 'owner') state.owner = 'owner-b';
       if (change === 'removed') guest.share = null;
       return { ok: true, result: change === 'old-unscoped' ? { version: 1, capabilities: { quota: false, usage: true }, status: { quota: 'disabled', usage: 'ready' }, quota: null, usage: { todayKey: '2026-10-19', coverageStart: null, parties: [] } } : {} } as const;
@@ -1722,7 +1622,6 @@ describe('subscription Fast management through the owner command', () => {
   });
 });
 
-// Exercise the production scheduler with deferred fake network work, never real shares.
 it('coalesces pending syncs, ignores unchanged polling and retains periodic refresh', async () => {
   vi.useFakeTimers();
   let finish!: () => void;
@@ -1740,7 +1639,6 @@ it('coalesces pending syncs, ignores unchanged polling and retains periodic refr
     expect(standby.publish).toHaveBeenCalledTimes(1);
     let release!: () => void;
     standby.publish.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
-    // The timer was installed before fake timers, so restart with the fake clock.
     startProviderShareRuntime(vi.fn());
     const current = vi.mocked(startProviderShareHost).mock.lastCall![0];
     current.changed(host.snapshot()); await flush();
@@ -1759,9 +1657,6 @@ it('coalesces pending syncs, ignores unchanged polling and retains periodic refr
   } finally { finish(); stopProviderShareRuntime(); vi.useRealTimers(); }
 });
 
-// Unit: native Agent-Net shares do not exist on device-link-server and must not
-// hit legacy availability policy/usage-read endpoints; policy edits clear only
-// bad_request backoff, share snapshot changes clear per-share backoff, and reconnect clears all.
 it('skips native Agent-Net and foreign-host shares in standby sync and resets backoff on policy change, snapshot change, and reconnect', async () => {
   const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
   agentNetRoutes.routes.set('native-v2', { v: 2, resourceId: 'native-v2' });
@@ -1783,13 +1678,11 @@ it('skips native Agent-Net and foreign-host shares in standby sync and resets ba
   standbyPublishBackoff.fail(key404, 'not_found');
   standbyUsageImportBackoff.fail(key404, 'not_found');
 
-  // Policy change clears bad_request only; not_found stays backed off.
   for (const listener of modelAccess.listeners) listener();
   await flush();
   expect(standbyPublishBackoff.remaining(key400)).toBe(0);
   expect(standbyPublishBackoff.remaining(key404)).toBeGreaterThan(0);
 
-  // Share snapshot change clears backoff only for the changed share.
   standbyPublishBackoff.fail(key400, 'not_found');
   standbyUsageImportBackoff.fail(key400, 'not_found');
   host.snapshot.mockReturnValue([{ ...legacyShare, members: [{ memberId: 'm1', joinedAt: '2', status: 'active' }] }]);
@@ -1799,15 +1692,11 @@ it('skips native Agent-Net and foreign-host shares in standby sync and resets ba
   expect(standbyUsageImportBackoff.remaining(key400)).toBe(0);
   expect(standbyPublishBackoff.remaining(key404)).toBeGreaterThan(0);
 
-  // Reconnect (startProviderShareRuntime) clears all backoff entries.
   startProviderShareRuntime(vi.fn());
   expect(standbyPublishBackoff.remaining(key404)).toBe(0);
   expect(standbyUsageImportBackoff.remaining(key404)).toBe(0);
 });
 
-// Unit (G3): high-frequency policy edit bursts must debounce into a single
-// publishShareAvailability call without triggering refreshStandbyGuests or usage
-// sync, and provider-scoped events must reset 400/409 backoff only for matching shares.
 it('debounces policy edit bursts into publish-only sync and scopes provider backoff resets', async () => {
   vi.useFakeTimers();
   const shareA = { shareId: 'share-a', hostDeviceId: 'host-device', providerId: 'provider-a', members: [{ memberId: 'm1', joinedAt: '1', status: 'active' }] };
@@ -1825,7 +1714,6 @@ it('debounces policy edit bursts into publish-only sync and scopes provider back
     standbyPublishBackoff.fail(keyA, 'conflict');
     standbyPublishBackoff.fail(keyB, 'bad_request');
 
-    // Burst of 5 provider-a access events resets only share-a backoff and coalesces into 1 publish.
     for (let i = 0; i < 5; i++) {
       for (const listener of remoteAccessListeners) listener('provider-a');
       await vi.advanceTimersByTimeAsync(100);
@@ -1840,7 +1728,6 @@ it('debounces policy edit bursts into publish-only sync and scopes provider back
     expect(standby.flush).not.toHaveBeenCalled();
     expect(standby.usage).not.toHaveBeenCalled();
 
-    // Periodic 60s tick still runs guest refresh, publish, flush, and usage import.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(standby.refresh).toHaveBeenCalledTimes(1);
     expect(standby.publish).toHaveBeenCalledTimes(2);
@@ -1852,9 +1739,6 @@ it('debounces policy edit bursts into publish-only sync and scopes provider back
   }
 });
 
-// Unit (server-channel-review / sh-prod 60s policy + usage-read 404 polling):
-// unsorted share/member snapshots and transient partial omissions reset per-share
-// 404 backoff on every 60s poll, and encrypted-only mode still dispatched legacy sync.
 it('preserves 404 backoff across reordered snapshots and transient omissions, and skips legacy sync when encrypted-only', async () => {
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
   const shareA = {
@@ -1878,7 +1762,6 @@ it('preserves 404 backoff across reordered snapshots and transient omissions, an
     standbyPublishBackoff.fail(keyA, 'not_found');
     standbyUsageImportBackoff.fail(keyA, 'not_found');
 
-    // Reordered shares and reordered members must neither reset backoff nor re-queue sync.
     host.snapshot.mockReturnValue([
       shareB,
       { ...shareA, members: [shareA.members[1], shareA.members[0]] },
@@ -1890,7 +1773,6 @@ it('preserves 404 backoff across reordered snapshots and transient omissions, an
     expect(standby.publish).not.toHaveBeenCalled();
     expect(standby.usage).not.toHaveBeenCalled();
 
-    // Transient omission of shareA followed by identical reappearance must preserve its backoff.
     host.snapshot.mockReturnValue([shareB]);
     events.changed(host.snapshot());
     await flush();
@@ -1900,7 +1782,6 @@ it('preserves 404 backoff across reordered snapshots and transient omissions, an
     expect(standbyPublishBackoff.remaining(keyA)).toBeGreaterThan(0);
     expect(standbyUsageImportBackoff.remaining(keyA)).toBeGreaterThan(0);
 
-    // Encrypted-only mode skips all legacy availability sync tasks.
     legacyAvailability.allowed = false;
     standby.publish.mockClear();
     standby.refresh.mockClear();
@@ -1919,10 +1800,6 @@ it('preserves 404 backoff across reordered snapshots and transient omissions, an
   }
 });
 
-// 依据：sh-prod SLS `/catalog` 404 退避收敛；当 received 列表里某分享的 standbyOnline 从 false/undefined 变为 true
-// 或收到远端目录变更推送时必须立即清该分享退避（且早于 RECEIVED_CHANGED 广播），而持续为 true 的 60s 轮询与瞬时缺席不得误清。
-// 覆盖缺口：此前 providerShareRuntime.changed / catalogChanged 未对接 standbyCatalogBackoff 重置边界。
-// 最小失败输入（unit）：share-a（standbyOnline: false->true）与 share-b（standbyOnline 持续为 true + 瞬时缺席 + catalogChanged）。
 it('resets standby catalog backoff only when standbyOnline turns true or catalogChanged arrives, without resetting on steady polls', () => {
   const makeShare = (shareId: string, standbyOnline?: boolean): ProviderShareReceived => ({
     shareId, memberId: `m-${shareId}`, providerId: 'anthropic', providerLabel: 'Anthropic',
@@ -1943,12 +1820,10 @@ it('resets standby catalog backoff only when standbyOnline turns true or catalog
     startProviderShareRuntime(broadcast);
     const guestEvents = vi.mocked(startProviderShareGuest).mock.lastCall![0];
 
-    // Seed initial poll: share-a standby offline, share-b standby already online.
     guestEvents.changed([makeShare('share-a', false), makeShare('share-b', true)], true);
     standbyCatalogBackoff.fail(keyA, 'not_found');
     standbyCatalogBackoff.fail(keyB, 'not_found');
 
-    // Steady 60s poll and transient omission + reappearance with standbyOnline: true must preserve backoff.
     guestEvents.changed([makeShare('share-a', false), makeShare('share-b', true)], false);
     expect(standbyCatalogBackoff.remaining(keyA)).toBeGreaterThan(0);
     expect(standbyCatalogBackoff.remaining(keyB)).toBeGreaterThan(0);
@@ -1956,14 +1831,12 @@ it('resets standby catalog backoff only when standbyOnline turns true or catalog
     guestEvents.changed([makeShare('share-a', false), makeShare('share-b', true)], true);
     expect(standbyCatalogBackoff.remaining(keyB)).toBeGreaterThan(0);
 
-    // standbyOnline false -> true clears share-a backoff BEFORE emitting RECEIVED_CHANGED, leaving share-b backed off.
     observedRemainingOnEmit = undefined;
     guestEvents.changed([makeShare('share-a', true), makeShare('share-b', true)], true);
     expect(observedRemainingOnEmit).toBe(0);
     expect(standbyCatalogBackoff.remaining(keyA)).toBe(0);
     expect(standbyCatalogBackoff.remaining(keyB)).toBeGreaterThan(0);
 
-    // Explicit catalogChanged notifies the shared catalog-changed entry point BEFORE emitting REMOTE_PUSH.
     const order: string[] = [];
     vi.mocked(notifyReceivedShareCatalogChanged).mockImplementationOnce(() => { order.push('notify'); });
     broadcast.mockImplementation((channel: string) => {

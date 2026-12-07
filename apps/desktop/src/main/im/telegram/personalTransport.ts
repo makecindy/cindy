@@ -7,7 +7,6 @@ type PersonalTransportOptions = Pick<TelegramIMOptions,
   fetch?: typeof fetch;
 };
 
-/** Both launchers use the same settings-page transport, menu and credential operations. */
 export function createPersonalTelegramTransport(
   host: IMHost,
   { translate, fetch: fetcher, ...options }: PersonalTransportOptions,

@@ -17,11 +17,6 @@ import {
   resolveLoginScenarioFetch,
 } from "../loginScenarios.js";
 
-/**
- * Package 级 adapter 测试(implementation-plan Step 0 WHAT4):
- * 真实 CindyAuthClient + scenario fetch 全 endpoint 走查 + 附录 A 场景表逐行断言
- * (断言目标 action/state,非仅 code)+ malformed → 真实 zod 校验抛 INVALID_RESPONSE。
- */
 function clientFor(scenario: string, region: "cn" | "global" = "cn") {
   return new CindyAuthClient({
     baseUrl: "https://auth.scenario.invalid",
@@ -53,10 +48,7 @@ describe("附录 A providers:* 场景(identifier 态渲染组合)", () => {
   it("providers:global-social → global 社交组合(apple+google),region 不冒充构建区域", async () => {
     const providers = await clientFor("providers:global-social").getProviders();
     expect(providers.social).toEqual(["apple", "google"]);
-    // 附录 A:仅验 provider 组合,不冒充构建区域——cn 构建下 region 仍为 cn,
-    // 真实 client 的 REGION_MISMATCH 守卫不触发。
     expect(providers.region).toBe("cn");
-    // reduceAuthFlow 目标 state:providers-loaded → identifier
     const state = reduceAuthFlow(null, { type: "providers-loaded", providers });
     expect(state.step).toBe("identifier");
   });
@@ -105,7 +97,7 @@ describe("附录 A sso:* 场景(method-choice 行)", () => {
 describe("附录 A outcome:* 场景(目标 state 断言)", () => {
   it("outcome:select-account → verify-code 返回 select_account → account-selection 态", async () => {
     const client = clientFor("outcome:select-account");
-    await client.requestCode("phone", "13800000000"); // 前置:request-code 正常
+    await client.requestCode("phone", "13800000000");
     const outcome = await client.verifyCode("phone", "13800000000", "123456");
     expect(outcome.status).toBe("select_account");
     const state = reduceAuthFlow(null, { type: "outcome", outcome });
@@ -204,7 +196,6 @@ describe("完整 happy path 全 endpoint 走查(真实 client + 默认前置)", 
     const me = await client.getMe("token");
     expect(me.identities).toHaveLength(2);
     await expect(client.logout("token")).resolves.toBeUndefined();
-    // 手机扫码认领后等待电脑允许：认领与轮询都按真实 schema 返回。
     const claimed = await client.claimQrHandoff({
       handoffId: "scenario-handoff-0001",
       scanToken: "scenario-scan-token-00000000000001",

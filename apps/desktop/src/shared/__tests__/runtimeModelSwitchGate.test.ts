@@ -23,15 +23,11 @@ const base = {
 };
 
 describe('assessRuntimeModelSwitchGate', () => {
-  // Quota fallback must recover known target pressure even without old-route
-  // metadata. Previously only a verified shrink could reach recovery (unit).
   it.each([undefined, twoHundredK, 128_000])('prepares an overflowing target with current window %s', verifiedCurrentWindow => {
     expect(assessRuntimeModelSwitchGate({ ...base, verifiedCurrentWindow,
       verifiedTargetWindow: twoHundredK, contextTokens: 220_000 }))
       .toEqual({ skipRebuild: false, defer: false });
   });
-  // Codex can compact with the previous model before sampling the smaller one.
-  // Rebuilding here would discard the native history before it gets that chance.
   it.each([false, true])('leaves Codex shrink compaction to native (remote=%s)', (isRemote) => {
     expect(assessRuntimeModelSwitchGate({ ...base, agentKind: 'codex', isRemote,
       verifiedTargetWindow: twoHundredK })).toEqual({ skipRebuild: true, defer: false });
@@ -306,10 +302,6 @@ describe('buildDeferredRuntimeSelectionProfile', () => {
     ).toBeNull();
   });
 
-  // Regression: scheduler Pi route refresh omitted atomicSelection and projected
-  // null over an xhigh session. Both immediate and queued profiles use this
-  // production builder; previous coverage only exercised explicit selections.
-  // Unit tier: no native process or database is needed to reproduce the lost axis.
   it.each(['xhigh', null] as const)('route-only refresh preserves current effort %s', (currentEffort) => {
     expect(
       buildDeferredRuntimeSelectionProfile({

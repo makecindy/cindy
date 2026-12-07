@@ -19,18 +19,6 @@ import {
 } from '../offlineInboxReplay';
 import { remoteProjectsStore } from '../remoteProjectsStore';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：remoteProjectsStore 的离线意图投影、queue/remove 持久化失败回滚与抛错，
- *   以及 replayOfflineInboxIntentsForDevice 重连后的 fail-closed 安全重放（宿主机 imAttached、
- *   自动化绑定、共享任务、worktree 预检与瞬时断线保留队列）。
- * - Bug／规则依据：docs/product-rules/task-inbox.md「离线电脑任务的待同步处理」。
- * - 现有覆盖缺口：既有 remoteProjectsStore 测试只验证在线 pendingStatus，不覆盖离线收件箱意图投影、
- *   持久化失败回滚与重连 fail-closed 重放。
- * - 最小失败输入：宿主机离线期间被 IM 接管/开启共享/自动化检查失败/worktree 预检不可用仍静默归档，
- *   或本地落盘失败却吞错导致 UI 假成功。
- * - tier：unit（纯 node、内存注入依赖，无真实 Electron/IPC）。
- */
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
     id: 'sess-1',
@@ -129,13 +117,11 @@ describe('offlineInboxIntents projection & replay', () => {
       electronAPI: { deviceLink: { offlineInboxIntents: { upsert, remove } } },
     };
 
-    // Save failure -> rolls back to active and rejects
     upsert.mockRejectedValueOnce(new Error('ENOSPC'));
     await expect(queueOfflineInboxComplete('dev-1', 'sess-1', hostSession)).rejects.toThrow('ENOSPC');
     expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.status).toBe('active');
 
-    // Save succeeds, then undo persistence fails -> restores queued complete and rejects
     upsert.mockImplementationOnce(async () => [getOfflineInboxIntent('dev-1', 'sess-1')!]);
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.status).toBe('archived');
@@ -164,7 +150,6 @@ describe('offlineInboxIntents projection & replay', () => {
     const hostSession = makeSession();
     remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
 
-    // 1. Target host reports imAttached: true
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
     const patchMeta = vi.fn();
     const notifyRejected = vi.fn();
@@ -179,7 +164,6 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(patchMeta).not.toHaveBeenCalled();
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'attached');
 
-    // 2. Older host omits imAttached (undefined) -> fails closed
     notifyRejected.mockClear();
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
     await replayOfflineInboxIntentsForDevice(
@@ -193,7 +177,6 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(patchMeta).not.toHaveBeenCalled();
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'preflight-unknown');
 
-    // 3. Automation lookup fails -> fails closed (never archives)
     notifyRejected.mockClear();
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
     await replayOfflineInboxIntentsForDevice(
@@ -207,7 +190,6 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(patchMeta).not.toHaveBeenCalled();
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'preflight-unknown');
 
-    // 4. Shared task check active / unknown -> fails closed
     notifyRejected.mockClear();
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
     await replayOfflineInboxIntentsForDevice(
@@ -221,7 +203,6 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(patchMeta).not.toHaveBeenCalled();
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'attached');
 
-    // 5. Dirty worktree -> bounces back
     notifyRejected.mockClear();
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
     await replayOfflineInboxIntentsForDevice(
@@ -249,9 +230,6 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'new-activity');
   });
 
-  // 2026-12-05 user decision: reading never settles a task, so an offline Done on a bound task must
-  // also record the handled time on a host that keeps it (inboxHandledAt present, even null);
-  // otherwise the task returns to Pending after reconnecting. A host without the field settles on read.
   it.each([
     { name: 'records Done on a host that keeps the handled time', host: { inboxHandledAt: null }, records: true },
     { name: 'only marks read on a host without the field', host: {}, records: false },
@@ -298,9 +276,6 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(remoteProjectsStore.getDeviceSessions('dev-1')[0]?.inboxHandledAt).toBeNull();
   });
 
-  // Explicit sidebar archive while offline (2026-12-03): unlike inbox Done it must archive a pinned
-  // task, and must not archive past an active automation the user was never asked about
-  // (archive-pauses-automations.md invariant 1).
   it.each([
     {
       name: 'archives a pinned task and unpins it',
@@ -349,9 +324,6 @@ describe('offlineInboxIntents projection & replay', () => {
     }
   });
 
-  // archive-pauses-automations.md invariant 1: the production reconnect path must protect
-  // a lead whose only bound automation targets a worker on another computer (unit, fake IPC).
-  // The direct-binding test above injects the check and cannot catch missed worker discovery.
   it.each(['bound', 'unavailable'] as const)(
     'returns a lead to Active when cross-device worker bindings are %s',
     async (workerBindings) => {
@@ -435,5 +407,85 @@ describe('offlineInboxIntents projection & replay', () => {
 
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'running');
     expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
+  });
+
+  it('syncs a no-op offline Done in one schedule index read and preserves superseded refreshes for retry', async () => {
+    const pinnedSession = makeSession({
+      pinnedAt: '2026-11-26T09:00:00.000Z',
+      inboxHandledAt: null,
+      imAttached: false,
+    });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [pinnedSession], 'active');
+    await queueOfflineInboxComplete('dev-1', pinnedSession.id, pinnedSession);
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      switch (channel) {
+        case 'local-db:sessions:get':
+          return pinnedSession;
+        case 'maker:schedule:list-sidebar-index-runs':
+          return { runs: [] };
+        case 'local-db:sessions:patch-meta':
+          return { ...pinnedSession, inboxHandledAt: '2026-11-26T11:00:00.000Z' };
+        default:
+          return null;
+      }
+    });
+    (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+
+    await replayOfflineInboxIntentsForDevice('dev-1');
+    expect(getOfflineInboxIntent('dev-1', pinnedSession.id)).toBeUndefined();
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:schedule:list-sidebar-index-runs'),
+    ).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([, ch]) => ch === 'maker:schedule:list')).toHaveLength(0);
+
+    await queueOfflineInboxComplete('dev-1', pinnedSession.id, pinnedSession);
+    const notifyRejected = vi.fn();
+    await replayOfflineInboxIntentsForDevice(
+      'dev-1',
+      makeDeps({
+        markAutomationTaskRead: async () => {
+          throw new Error('Remote schedule refresh: superseded');
+        },
+        notifyRejected,
+      }),
+    );
+    expect(getOfflineInboxIntent('dev-1', pinnedSession.id)?.kind).toBe('complete');
+    expect(notifyRejected).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { response: new Error('[LINK_NOT_OPEN] peer disconnected'), retry: true },
+    { response: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] index unavailable'), retry: false },
+    { response: { runs: null }, retry: false },
+  ])('replays Done according to the actual post-write mirror error (retry: $retry)', async ({ response, retry }) => {
+    const pinned = makeSession({ pinnedAt: '2026-11-26T09:00:00.000Z', inboxHandledAt: null });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [pinned], 'active');
+    await queueOfflineInboxComplete('dev-1', pinned.id, pinned);
+    let indexReads = 0;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:get') return pinned;
+      if (channel === 'maker:schedule:list') return [];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        if (++indexReads === 1) return { runs: [{
+          sessionId: pinned.id, runId: 'unread', scheduleId: 'schedule', scheduleName: 'Daily',
+          scheduleStatus: 'active', status: 'failed', firedAt: 1,
+        }] };
+        if (response instanceof Error) throw response;
+        return response;
+      }
+      return null;
+    });
+    (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+    const warning = vi.spyOn(toast, 'warning');
+    try {
+      await replayOfflineInboxIntentsForDevice('dev-1');
+      expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:schedule:mark-run-read', ['unread']);
+      expect(invoke.mock.calls.map(([, channel]) => channel)).not.toContain('local-db:sessions:patch-meta');
+      expect(getOfflineInboxIntent('dev-1', pinned.id)?.kind).toBe(retry ? 'complete' : undefined);
+      expect(warning).toHaveBeenCalledTimes(retry ? 0 : 1);
+    } finally {
+      warning.mockRestore();
+    }
   });
 });

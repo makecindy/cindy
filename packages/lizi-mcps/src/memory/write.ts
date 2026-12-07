@@ -1,22 +1,3 @@
-/**
- * memory/write.ts — memory_write tool
- *
- * 写入或覆盖 memory 分片。schema 强校验 (frontmatter + size + slug 路径) 在 storage
- * 层完成, 这里只接管 z.object 校验 + tool result 包装。
- *
- * name 接受 MEMORY.md 索引里的文件名、带 type 前缀的 slug 或纯 slug, 由 storage
- * 按逻辑地址解析到同一个分片 (见 storage.resolveFilename)。
- *
- * mode 语义:
- *  - 'create' (默认): 撞名抛 ALREADY_EXISTS, LLM 应改 'update' 或 'append'
- *  - 'update'       : 覆盖现有 (不存在抛 NOT_FOUND)
- *  - 'append'       : 追加到 body 末尾 (不存在抛 NOT_FOUND)
- *
- * 返 WriteResult 含可选 warning ('shard-size-exceeded' / 'index-size-exceeded')
- * 与 warningDetail (sizeBytes/softLimitBytes;hardLimitBytes 仅分片警告带,
- * 索引警告无硬上限), LLM 按超限幅度决定不动 / 微剪 / memory_consolidate 瘦身。
- */
-
 import { z } from 'zod';
 
 import { shardNameSchema, withStore } from './_shared.js';

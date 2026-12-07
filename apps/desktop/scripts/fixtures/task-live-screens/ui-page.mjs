@@ -58,7 +58,6 @@ export default {
     await notice.waitFor();
     assert.ok((await notice.innerText()).includes(title));
     const action = await ui.t('remoteDesktop.liveScreenPlugin.install.action');
-    // One click starts the install right here; nothing leaves the task.
     await notice.getByRole('button', { name: action, exact: true }).click();
     await notice.locator('button[aria-busy="true"]').waitFor();
     await ui.capture('installing');

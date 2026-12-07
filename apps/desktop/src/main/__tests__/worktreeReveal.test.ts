@@ -1,16 +1,7 @@
-/**
- * worktree-parallel-sessions: worktree:reveal IPC 白名单单测 (I-3 修复)。
- *
- * shell.showItemInFolder 接受任意路径, 没有白名单时 renderer 可构造任意系统路径
- * 触发文件管理器探测目录。修复后 handler 必须先校验路径在 worktreeStore 已登记,
- * 不在白名单 → 返回 { ok: false, error: { kind: 'unknown', ... } } 且不调 shell。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
 import { extractIpcError } from '../../renderer/utils/ipcError';
 
-// ── mock electron 的 ipcMain + shell ──────────────────────────────────────
 const showItemInFolderMock = vi.fn();
 const suggestNameMock = vi.fn();
 const detectCwdMock = vi.fn();
@@ -34,11 +25,9 @@ vi.mock('electron', () => ({
   shell: { showItemInFolder: (p: string) => showItemInFolderMock(p) },
 }));
 
-// ── mock worktreeStore.getAllPaths 控制白名单 ─────────────────────────────
 const getAllPathsMock = vi.fn(() => [] as string[]);
 vi.mock('../worktree/worktreeStore', () => ({
   getAllPaths: () => getAllPathsMock(),
-  // 其他 export 不用, 但 barrel 还会读到 — 给个空实现避免崩
   getAll: () => [],
   get: () => null,
   set: vi.fn(),
@@ -46,8 +35,6 @@ vi.mock('../worktree/worktreeStore', () => ({
   _setStoreForTests: vi.fn(),
 }));
 
-// 业务依赖 (避免触达真实 git 调用)
-// The manager is mocked here; its Desktop port bindings have nothing to bind to.
 vi.mock('../worktree/WorktreeManagerPorts.desktop', () => ({}));
 vi.mock('../worktree/WorktreeManager', () => ({
   createWorktree: vi.fn(),
@@ -71,7 +58,6 @@ beforeEach(async () => {
   if (!registerWorktreeIpc) {
     ({ registerWorktreeIpc } = await import('../worktree/index'));
   }
-  // 注册 handler 到 mock ipcMain
   registerWorktreeIpc(ipcMainMock as unknown as Electron.IpcMain);
 });
 
@@ -116,7 +102,6 @@ describe('worktree:detect-cwd IPC contract', () => {
     const error = await callDetectCwd({ cwd }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ code: 'INTERNAL' });
-    // Electron only preserves the message; the renderer must still decode it.
     const serialized = new Error(`Error invoking remote method 'worktree:detect-cwd': ${(error as Error).toString()}`);
     expect(extractIpcError(serialized)).toEqual({
       code: 'INTERNAL', message: 'Worktree directory probe failed',
@@ -175,9 +160,6 @@ describe('worktree:reveal whitelist (I-3 fix)', () => {
   });
 });
 
-// F1 regression (unit): optional remote grouping must not make the existing branch
-// list fail. Existing reveal/probe cases never exercise this enrichment; the
-// minimal failure is an origin lookup timeout after a successful local list.
 describe('worktree:list-branches optional remote group', () => {
   it.each([false, true])('preserves local branches when remote lookup fails: %s', async (fails) => {
     const baseRepo = path.resolve('/repo');

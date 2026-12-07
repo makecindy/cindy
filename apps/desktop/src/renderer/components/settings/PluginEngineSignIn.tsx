@@ -1,9 +1,3 @@
-/**
- * Signing a plugin engine account in (subscription-account-pools.md 插件引擎的账号): the plugin
- * lists its methods. A single browser method starts right away, as built-in accounts do; otherwise
- * a dialog picks the method and, for a method that needs one, takes the key. The key goes from
- * this window to the plugin only; Cindy does not keep it.
- */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -70,7 +64,6 @@ function SignInForm({ methods, onChange }: { methods: readonly Method[]; onChang
   );
 }
 
-/** Resolves the sign-in choice, or null when the user cancels. */
 export function usePluginEngineSignIn(): (methods: readonly Method[], title: string) => Promise<PluginSignInChoice | null> {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();

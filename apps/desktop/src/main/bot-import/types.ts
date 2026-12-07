@@ -62,15 +62,12 @@ export interface ImportSource {
 }
 
 export interface ImportFile {
-  /** Relative path within the selected item, never a client-supplied destination. */
   name: string;
   bytes: Buffer;
   executable: boolean;
-  /** Host-validated native Python interpreter; retain its runtime/library location. */
   interpreterLink?: string;
 }
 
-/** Main-only vault identity, never an arbitrary filesystem path. */
 export interface ImportResourceRef { key: string; id: string; digest: string }
 
 export interface ImportedMcpServer {
@@ -78,7 +75,6 @@ export interface ImportedMcpServer {
   enabled?: boolean;
   command?: string;
   args?: string[];
-  /** Host-only source working directory; references resolve after selection. */
   cwd?: string;
   url?: string;
   transport?: 'stdio' | 'sse' | 'http';
@@ -88,42 +84,31 @@ export interface ImportedMcpServer {
 
 export interface ImportedDelivery { connectionId: string; chatId: string; threadId?: number }
 
-/** Private, host-only content. Do not serialize this into IPC, logs or model messages. */
 export interface ImportItem {
   view: CompanionImportEntry;
-  /** Stable index in the originating preview, retained in selected-only checkpoints. */
   sourceIndex?: number;
   files?: ImportFile[];
   skillArchive?: ImportResourceRef;
-  /** Only known credentials actually found in archived selected content. */
   archiveRedactions?: Record<string, string>;
-  /** Compact references found by streaming resources used by automations. */
   resourceReferences?: string;
   sourceDirectory?: string;
   sourceAlias?: string;
-  /** Failed document or subtree read; retained for an explicit retry. */
   sourceFile?: { root: string; file: string; kind?: 'file' | 'directory' | 'unknown'; logicalPrefix?: string; sharedDocumentRoots?: string[] };
-  /** Recovered subtree documents stay under the original selected entry/receipt. */
   documents?: Array<{ id: string; name: string; text: string; role?: 'user' }>;
-  /** Selected skill resources have been captured for copying, verification and restart. */
   filesComplete?: boolean;
-  /** Item-level capture failure retained for a later retry, without discarding healthy siblings. */
   captureIssue?: string;
   text?: string;
   role?: 'identity' | 'user' | 'instructions';
   env?: Record<string, string>;
-  /** Variable requirements are separate from mandatory entries: profiles are alternatives. */
   envDependencies?: { names: string[]; entries: string[] };
   mcp?: ImportedMcpServer;
   credential?: { format: string; value: unknown };
-  /** `bots` entries: where the source enables this bot, so the import can stop and restore it. */
   bot?: { platform: CompanionImportBotPlatform; account: string; enabledPath: string[] };
   asset?: { name: string; bytes: Buffer; executable?: boolean };
   automation?: {
     sourceId: string;
     input?: RoutineInput;
     original: Record<string, unknown>;
-    /** Native schedule state fingerprint used before source handover. */
     fingerprint: string;
     deliveries?: ImportedDelivery[];
   };
@@ -137,7 +122,6 @@ export interface ImportSnapshot {
   items: ImportItem[];
   avatarImageBase64?: string;
   fingerprint: string;
-  /** Private restart masks for values already embedded in selected source content. */
   publicationRedactions?: Record<string, string>;
 }
 

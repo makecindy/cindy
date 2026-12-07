@@ -1,10 +1,3 @@
-/**
- * 引擎无关的 customization 文件系统扫描器。
- *
- * 提供通用的目录扫描、SKILL.md 解析、frontmatter 提取能力。
- * 各 agent 通过提供自己的 SourceDef[] (路径 + engine 标签) 复用本模块。
- */
-
 import fs, { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
@@ -30,10 +23,6 @@ interface CachedFrontmatterEntry {
   parsed: ParsedFrontmatter;
 }
 
-/**
- * Bounded LRU cache of parsed SKILL.md / command frontmatter, validated on every
- * hit against the file's `(dev, ino, size, mtimeNs, ctimeNs)` stat stamp.
- */
 const parsedFrontmatterCache = new Map<string, CachedFrontmatterEntry>();
 
 function fileStatStamp(stat: fs.BigIntStats): string {
@@ -58,7 +47,6 @@ function setCachedFrontmatter(mdPath: string, stamp: string, parsed: ParsedFront
 
 type ConcurrencyLimiter = <T>(fn: () => Promise<T>) => Promise<T>;
 
-/** Shared permit semaphore so nested directory/file scans stay strictly within 4 I/O lanes. */
 function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
   const max = Math.max(1, limit);
   let active = 0;
@@ -89,9 +77,7 @@ function mapWithLimiter<T, R>(
 export type CustomizationRealPathCache = Map<string, Promise<string | null>>;
 
 export interface AsyncCustomizationScanOptions {
-  /** Skip reading child file lists inside skill folders when caller only needs palette metadata. */
   includeFiles?: boolean;
-  /** Optional per-run realpath dedup cache shared across callers in the same scan. */
   realPathCache?: CustomizationRealPathCache;
 }
 
@@ -102,7 +88,6 @@ export interface SourceDef {
   dir: string;
   workingDir?: string;
   runtimeStatus?: AgentCustomization['runtimeStatus'];
-  /** Optional physical root that the skill source, folder, and SKILL.md must stay inside. */
   skillContainWithin?: string;
 }
 
@@ -164,7 +149,6 @@ function readFolderSkill(source: SourceDef, folder: string, mdPath: string): Age
         return a.name.localeCompare(b.name);
       });
   } catch {
-    // best-effort
   }
 
   return {
@@ -245,7 +229,6 @@ function findSkillMd(folder: string): string | null {
     try {
       if (fs.statSync(candidate).isFile()) return candidate;
     } catch {
-      // A missing or inaccessible candidate is not a skill folder.
     }
   }
   return null;
@@ -286,16 +269,12 @@ function scanSkillFolders(
     const mdPath = findSkillMd(folder);
     if (mdPath) {
       pushSkill(folder, mdPath);
-      // A skill's child directories are resources, not discoverable skills.
       continue;
     }
 
-    // Dirent can report a Windows junction as a directory; lstat keeps the
-    // no-recursive-symlink guarantee consistent across platforms.
     const isSymlink = ent.isSymbolicLink() || (ent.isDirectory() && isSymlinkDirectory(folder));
     if (isSymlink || !ent.isDirectory() || shouldPruneSkillScanDirectory(ent.name)) continue;
 
-    // At most one namespace/author level: <root>/<namespace>/<skill>.
     const namespaceEntries = readDir(folder);
     if (!namespaceEntries) continue;
     namespaceEntries.sort((a, b) => a.name.localeCompare(b.name));
@@ -349,12 +328,6 @@ function scanOneSource(source: SourceDef): {
   }
 }
 
-/**
- * 通用文件系统扫描入口。
- *
- * 接受预构建的 SourceDef[]，逐目录扫描并返回合并结果（不排序）。
- * 各引擎 wrapper 负责构建 sources 并对结果排序。
- */
 export function scanCustomizationSources(
   sources: SourceDef[],
   kindFilter?: Set<string> | null,
@@ -420,7 +393,6 @@ async function findSkillMdAsync(
         }
       }
     } catch {
-      // A missing or inaccessible candidate is not a skill folder.
     }
   }
   return null;
@@ -468,8 +440,6 @@ async function readFolderSkillAsync(
     if (!includeFiles) return [];
     try {
       const dirents = await fsp.readdir(folder, { withFileTypes: true });
-      // Caller already holds one of the 4 shared I/O permits; inspect symlink kinds
-      // sequentially inside this lane to stay strictly <= 4 concurrent ops with no deadlock.
       const files: AgentCustomizationFile[] = [];
       for (const s of dirents) {
         files.push({ name: s.name, kind: await readChildKindAsync(folder, s) });
@@ -546,8 +516,6 @@ async function scanSkillFoldersAsync(
     mdStamp: string,
     mdIsSymlink: boolean,
   ): Promise<AgentCustomization | null> => {
-    // Non-symlink child directories inherit source.dir's resolved physical path,
-    // avoiding per-skill realpath syscalls on Windows while seeding realPathCache for dedup.
     let folderReal: string | null;
     if (!folderIsSymlink && sourceRealDir) {
       const rel = path.relative(source.dir, folder);
@@ -594,8 +562,6 @@ async function scanSkillFoldersAsync(
     async (ent): Promise<TopResult> => {
       if (!ent.isDirectory() && !ent.isSymbolicLink()) return { kind: 'ignore' };
       const folder = path.join(source.dir, ent.name);
-      // Dirent can report a Windows junction as a directory; lstat keeps the
-      // no-recursive-symlink guarantee and realpath derivation consistent across platforms.
       const [isSymlink, found] = await Promise.all([
         ent.isSymbolicLink() ? Promise.resolve(true) : isSymlinkDirectoryAsync(folder),
         findSkillMdAsync(folder),
@@ -612,7 +578,6 @@ async function scanSkillFoldersAsync(
     },
   );
 
-  // Preserve exact top-level + namespace traversal order (matching synchronous scanSkillFolders).
   const namespaceFolders = topResults
     .filter((res): res is Extract<TopResult, { kind: 'namespace' }> => res.kind === 'namespace')
     .map((res) => res.folder);
@@ -646,7 +611,6 @@ async function scanSkillFoldersAsync(
     },
   );
 
-  // Run nested skill scans through the same shared 4-lane limiter (no nested permit holding).
   await Promise.all(
     namespaceEntriesList.map(async ({ namespaceFolder, nestedCandidates }) => {
       if (nestedCandidates.length === 0) return;
@@ -743,9 +707,6 @@ async function scanOneSourceAsync(
   }
 }
 
-/**
- * 异步文件系统扫描入口（非阻塞 + 共享 4 路有界并发 + 基于文件 stat 校验的 frontmatter 缓存）。
- */
 export async function scanCustomizationSourcesAsync(
   sources: SourceDef[],
   kindFilter?: Set<string> | null,
@@ -758,7 +719,6 @@ export async function scanCustomizationSourcesAsync(
   const realPathCache = options.realPathCache ?? new Map<string, Promise<string | null>>();
   const limiter = createConcurrencyLimiter(CUSTOMIZATION_SCAN_CONCURRENCY);
 
-  // Leaf I/O operations share one 4-permit limiter without outer-loop permit nesting (no deadlock).
   const results = await Promise.all(
     filtered.map((src) => scanOneSourceAsync(src, includeFiles, realPathCache, limiter)),
   );

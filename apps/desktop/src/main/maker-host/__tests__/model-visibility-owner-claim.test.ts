@@ -176,8 +176,6 @@ describe('model visibility legacy Renderer owner claim', () => {
     expect(event.returnValue).toMatchObject({ dataOwnerId: 'owner-a', claimed: true });
   });
 
-  // 回归：sendSync 路径拒绝非可信或销毁期调用时不能向主进程抛 uncaughtException，
-  // 且必须设置 event.returnValue = null 避免渲染进程永久挂死，同时不能写入认领标记文件。
   it('returns null without throwing or writing marker when sendSync sender is untrusted', () => {
     registerModelVisibilityOwnerClaimIpc();
     const listener = harness.listeners.get('maker:model-visibility:legacy-owner-claim-sync');

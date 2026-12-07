@@ -12,10 +12,6 @@ import {
 } from '../createProjectFromTask.js';
 import type { ProjectsRootState } from '../../shared/projectsRoot.js';
 
-// Rule (#8259): one host transaction for "New project…" — check, create the folder,
-// move the managed dialogue files, register, move the task — and never leave the task
-// and its files in different places. Unit with a real temp filesystem; the DB-backed
-// steps are injected exactly where production wires them.
 describe('createProjectFromTask', () => {
   let base: string;
   let dialogue: string;
@@ -64,8 +60,6 @@ describe('createProjectFromTask', () => {
     expect(deps.hideProject).toHaveBeenCalledWith(path.join(projects, 'my-app'));
   });
 
-  // Review (#8339): the task move can commit and then fail its post-write account check.
-  // Rolling the files back then would split the task from its files.
   it.each([
     ['already committed', async () => ({ title: 'Plan', workingDir: path.join(projects, 'my-app'), workspaceKind: 'project' }), 'resolves'],
     ['committed with a worktree', async () => ({ title: 'Plan', workingDir: '/repo/.cindy-worktrees/task', projectDir: path.join(projects, 'my-app'), workspaceKind: 'project' }), 'resolves'],
@@ -99,8 +93,6 @@ describe('createProjectFromTask', () => {
     expect(deps.withTaskLock).not.toHaveBeenCalled();
   });
 
-  // Security boundary: the renderer may only choose the suggested root or a folder
-  // returned by Main's own picker; only that choice is ever stored as the root.
   it('accepts only the suggested root or a picker-approved location, and stores it when asked', async () => {
     const picked = path.join(base, 'picked');
     await mkdir(picked);

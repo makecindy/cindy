@@ -9,7 +9,6 @@ import type { VoiceInputProviderKind } from '../../shared/voiceInputAsrProfiles.
 export type VoiceInputConnectionTestOptions = {
   provider: VoiceInputProviderKind;
   providerModel: string;
-  /** Stable, non-secret identity of the configuration being probed. */
   configurationKey?: string;
   createProvider: () => Promise<AsrProvider>;
   onError?: (error: unknown) => void;
@@ -20,10 +19,6 @@ let activeConnectionTest: {
   promise: Promise<VoiceInputConnectionTestResult>;
 } | null = null;
 
-/**
- * Coalesce connection probes in Main so a compromised renderer cannot create
- * an unbounded queue or simultaneous outbound WebSocket handshakes.
- */
 export function runSerializedVoiceInputConnectionTest(
   options: VoiceInputConnectionTestOptions,
 ): Promise<VoiceInputConnectionTestResult> {
@@ -121,13 +116,10 @@ export async function runVoiceInputConnectionTest(
     try {
       await provider?.stop();
     } catch {
-      // Connection-test cleanup is best effort; the classified probe result
-      // remains more useful than replacing it with a close-time failure.
     }
     try {
       await provider?.dispose?.();
     } catch {
-      // Debug recorder finalization must not change the probe result either.
     }
   }
 }

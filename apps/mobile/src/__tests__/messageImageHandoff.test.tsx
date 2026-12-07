@@ -27,7 +27,6 @@ vi.mock('@/theme', () => ({ motionDuration: { fast: 120 }, radius: { container: 
   useTheme: () => ({ colors: { surfaceChip: 'silver' } }) }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 
-// Run the production components with real React effects; only native image decoding is controlled.
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const names = new Set(['PendingAttachmentImage', 'MediaPreview', 'rememberAttachmentIntrinsicSize', 'AttachmentStrip']);
 const pendingSource = ts.createSourceFile('pending.tsx', readFileSync(resolve(process.cwd(), 'src/session/PendingSendBubble.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -127,8 +126,6 @@ describe('image frame continuity', () => {
     expect(f.host.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
   });
 
-  // Reentry replaces route callbacks while the resident image is still mounted.
-  // A ready image must remain displayed; a real decode failure uses the new owner.
   it('keeps a resolved thumbnail when reentry replaces its resolver, and retries a real failure with the new owner', async () => {
     const f = fixture();
     const media = { kind: 'image', url: 'cindy-media://blobs/reentry.png', previewable: false };
@@ -177,7 +174,6 @@ describe('image frame continuity', () => {
     show(uri);
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 480, height: 270 } }));
     const frame = f.frame();
-    // An existing key at capacity must not clear everyone else's measurements.
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 480, height: 270 } }));
     expect(f.cache.size).toBe(500);
     show('https://example.com/new.png');
@@ -185,7 +181,7 @@ describe('image frame continuity', () => {
     expect(f.cache.size).toBe(500);
     expect(f.cache.has('older-0')).toBe(false);
     show(uri);
-    expect(f.frame()).toEqual(frame); // Before a second decode or any onLoad.
+    expect(f.frame()).toEqual(frame);
   });
 
   it('preserves the missing-source explanation from Host', async () => {
@@ -217,8 +213,6 @@ describe('image frame continuity', () => {
     const show = (url: string) => f.render(<f.MediaPreview layout={f.layout} label="Generated image"
       variant="attachment" media={{ kind: 'image', url, previewable: true }} />);
     show(uri);
-    // A 1024 × 576 WebP at 420 dpi alternated between these two decoded sizes
-    // in the real Android view. The second decode must not resize the frame again.
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 735, height: 413 } }));
     expect(f.frame()).toEqual(['280px', '157px']);
     act(() => f.handlers.get(uri)!.onLoad({ source: { width: 732, height: 412 } }));
@@ -270,12 +264,10 @@ describe('image frame continuity', () => {
     expect(f.host.querySelector('[data-testid="message.mediaThumbLoading"]')).toBeNull();
     expect(resolveRemote).not.toHaveBeenCalled();
     expect(f.Image.getSize).not.toHaveBeenCalled();
-    // Registration finishing later must not replace the already visible local source.
     f.durable.set(localPreview.sourceRef, 'file:///durable.jpg');
     f.render(React.cloneElement(formal));
     expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe(localPreview.uri);
     expect(f.frame()).toEqual(pendingFrame);
-    // A deleted paste source can switch to its durable copy, retaining the same geometry.
     act(() => f.handlers.get(localPreview.uri)!.onError());
     expect(f.host.querySelector('[data-image]')?.getAttribute('data-image')).toBe('file:///durable.jpg');
     expect(f.frame()).toEqual(pendingFrame);

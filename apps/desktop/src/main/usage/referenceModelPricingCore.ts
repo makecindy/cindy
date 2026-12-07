@@ -1,13 +1,3 @@
-/**
- * 非 XD 渠道的参考报价投影。
- *
- * 数据只来自公共 Model Registry 与用户覆盖，用于 BYOK / 订阅价值估算。Cindy AI
- * Gateway 的模型与售价由 modelPricing.ts 独占维护，本模块显式拒绝 XD 数据。
- *
- * Shared by Desktop and the Node Host. Moved verbatim from referenceModelPricing.ts, which keeps
- * the Desktop window broadcast (broadcastReferenceModelPricing) and re-exports this module.
- */
-
 import type { AgentKind, Catalog, Provider } from '@cindy/model-providers';
 
 import {
@@ -38,9 +28,6 @@ export { readModelPriceOverridesSnapshot } from './modelPriceOverrideStore.js';
 
 export const REFERENCE_MODEL_PRICING_CHANGED_CHANNEL = 'usage:reference-model-pricing-changed';
 
-/** Retain dated public prices for removed models on engines still using that public channel.
- * Models currently configured on an engine are priced separately using their actual model route.
- */
 function historicalAccountPrices(
   provider: Provider, catalog: Catalog, publicPrices: Record<string, ModelPriceQuote> | undefined,
   at: string | Date | undefined,
@@ -61,7 +48,6 @@ function historicalAccountPrices(
         { baseUrl: url, wireProtocol: wire ?? defaultWire, requestPath: path },
       );
     const defaultRoute = matches(runtime.baseUrl, runtime.wireProtocol, runtime.requestPath);
-    // A preset can also declare a separate native endpoint for individual models (e.g. Gemini).
     const nativeModels = defaultRoute ? undefined : new Set(runtime.models
       .filter(model => model.route && matches(model.route.baseUrl, model.route.wireProtocol ?? runtime.wireProtocol, model.route.requestPath))
       .map(model => model.id));
@@ -84,17 +70,10 @@ function historicalAccountPrices(
   return prices;
 }
 
-/**
- * Catalog 刷新只重建非 XD 参考价；registryPricingCatalog 本身也会过滤 XD route。
- *
- * `at` 按那一天生效的注册表价目解析(历史用量估价)，与今天的目录同一套取价规则；连接自带的价格
- * 与 BYOK 价格不带生效期，照常加入。批量按天取价的调用方传同一份 `overrides` 快照。
- */
 export function getReferenceModelPricing(
   options: {
     at?: string | Date;
     overrides?: ModelPriceOverridesSnapshot;
-    /** Providers to quote per model; defaults to the active catalog's. */
     providers?: Catalog['providers'];
   } = {},
 ): ModelPricingCatalog {
@@ -104,14 +83,7 @@ export function getReferenceModelPricing(
   const pricing = registryPricingCatalog(registry, at);
   for (const provider of options.providers ?? catalog.providers) {
     if (provider.id === 'xd') continue;
-    // Prefer dated, tiered Model Registry tariffs whenever this connection's route
-    // declares one, so stale static `provider-models.json` `model.cost` entries never
-    // shadow scheduled price transitions, long-context tiers, priority rates or
-    // deprecation cutoffs. Fall back to connection-local/discovered `model.cost` only
-    // when the active tariff cannot be used on this ledger or the route has no tariff.
     if (provider.source === 'user') {
-      // A local account can have the same ID as a public route. Rebuild its bucket
-      // from verified engine/model quotes so an unmatched relay cannot inherit the generic price.
       if (provider.auth.method === 'apiKey') {
         const publicPrices = Object.hasOwn(pricing, provider.id) ? pricing[provider.id] : undefined;
         pricing[provider.id] = historicalAccountPrices(provider, catalog, publicPrices, at);
@@ -155,7 +127,6 @@ export function getReferenceModelPricing(
   };
 }
 
-/** 按显式来源估算 Codex 订阅轮价值，不读取 XD Gateway 报价。 */
 export function getCodexProviderSubscriptionValuePrice(
   providerId: string,
   modelId: string,

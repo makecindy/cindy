@@ -18,8 +18,6 @@ vi.mock('@/features/device-link/stickySessionOrigin', () => ({
 }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
 
-// Hook boundary: delayed reads must not expose another task/account; remote
-// late billing refreshes only the owning device. No live network or paid models.
 beforeEach(() => {
   mocks.read.mockReset();
   mocks.device = undefined;

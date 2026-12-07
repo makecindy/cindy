@@ -1,11 +1,3 @@
-/**
- * Member-upload transfer table + orchestration.
- *
- * Keys are Host-minted transferIds, never MCP callIds. Pipeline:
- * hash → prepare → PUT → commit → keep polling until a terminal upload
- * status. Polling is a driver: GET during validating/publishing reschedules
- * the server worker with a fresh Connection JWT.
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -53,7 +45,6 @@ export interface PluginPublisherOrchestratorDeps {
     name: string;
     version: string;
   }>;
-  /** Resolves true/false, or the user's decision including the chosen visibility audience. */
   confirm(
     facts: {
       orgSlug: string;
@@ -66,7 +57,6 @@ export interface PluginPublisherOrchestratorDeps {
     signal: AbortSignal,
     audience?: PublisherAudienceContext,
   ): Promise<boolean | PluginPublisherConfirmDecision>;
-  /** Reads what the confirmation screen may do with the visibility audience. Never throws. */
   audienceContext?(
     input: { ghostId: string; orgSlug: string; hint?: PublisherAudienceHint },
     signal: AbortSignal,
@@ -84,7 +74,6 @@ export interface PluginPublisherOrchestratorDeps {
 export interface PluginPublisherSourceBinding {
   manifestId: string;
   packageSha256: string;
-  /** Agent forge staging is released once this background transfer terminates. */
   onTerminal?: () => void | Promise<void>;
 }
 
@@ -205,7 +194,6 @@ export class PluginPublisherOrchestrator {
     extras?: {
       confirm?: PluginPublisherOrchestratorDeps['confirm'];
       sourceBinding?: PluginPublisherSourceBinding;
-      /** Audience the user asked for in the conversation; preselected on the confirmation screen. */
       audienceHint?: PublisherAudienceHint;
     },
   ): PluginPublisherStartResult {
@@ -322,8 +310,6 @@ export class PluginPublisherOrchestrator {
       sameActiveAppSessionOwner(candidate.owner, owner),
     );
     if (entry) {
-      // Align the pending-confirmation cap with the upload concurrency cap: more
-      // than two simultaneous confirmations is not a normal publishing flow.
       if (entry.count >= PLUGIN_PUBLISHER_MAX_CONCURRENT) return false;
       entry.count += 1;
       return true;
@@ -381,8 +367,6 @@ export class PluginPublisherOrchestrator {
         this.fail(record, 'PUBLISH_PACKAGE_ID_MISMATCH', '打包票据与待发布插件 id 不一致');
         return;
       }
-      // Inspect is serialized and short-lived. Reserve the durable open-fd / confirmation
-      // resource only after inspect succeeds, but before opening the package.
       if (!this.tryAcquirePendingConfirmation(record.owner)) {
         this.fail(record, 'SERVER_BUSY', '待确认的发布任务过多，请先处理已有确认');
         return;
@@ -435,15 +419,11 @@ export class PluginPublisherOrchestrator {
       this.releasePendingConfirmation(record.owner);
       pendingConfirmationHeld = false;
       if (audienceContext?.kind === 'denied' && !signal.aborted) {
-        // The server said the upload fails for anyone; the screen explained it and could not confirm.
         const denied = DENIED_PUBLISH[audienceContext.reason];
         this.fail(record, denied.code, denied.message);
         return;
       }
       if (audienceContext?.kind === 'blocked' && !signal.aborted) {
-        // An explicit audience that cannot be applied always ends as this failure, whatever the
-        // window answered, so the Agent learns why instead of seeing a plain cancellation. The
-        // screen blocks confirming too; Main enforces it so no window can confirm around it.
         this.fail(record, 'AUDIENCE_INTENT_UNAVAILABLE', BLOCKED_AUDIENCE_MESSAGES[audienceContext.reason]);
         return;
       }
@@ -581,7 +561,6 @@ export class PluginPublisherOrchestrator {
       try {
         await sourceBinding?.onTerminal?.();
       } catch {
-        // Cleanup must never rewrite the already-final transfer outcome.
       }
     }
   }
@@ -642,7 +621,6 @@ export class PluginPublisherOrchestrator {
       const status = await this.deps.api.status(uploadId);
       this.applyStatus(record, status);
     } catch {
-      // Keep the last snapshot; the next status call can retry.
     }
     return record.progress;
   }
@@ -741,7 +719,6 @@ const BLOCKED_AUDIENCE_MESSAGES: Record<Extract<PublisherAudienceContext, { kind
   legacyRoles: '无法按你指定的可见范围发布：这个插件当前的范围含旧的角色条件，发布时不能修改。可以不指定范围发布，发布后到插件详情修改范围',
 };
 
-/** Same codes the upload would return, so the Agent sees the server's reason. */
 const DENIED_PUBLISH: Record<PublisherDeniedReason, { code: string; message: string }> = {
   forbidden: { code: 'FORBIDDEN', message: '无法发布：本企业未开启成员发布，或你没有发布权限，请联系管理员' },
   archived: { code: 'PLUGIN_ARCHIVED', message: '无法发布：这个插件已归档，不能再发布新版本' },
@@ -800,8 +777,6 @@ function mapPublisherApiMessage(error: PluginPublisherApiError): string {
 function isUnsupportedPrepareEndpoint(error: unknown): boolean {
   if (!(error instanceof PluginPublisherApiError)) return false;
   if (error.status === 404 || error.status === 405) return true;
-  // A legacy ingress without this route can surface an HTML 503. Redacted
-  // structured service failures retain their own business codes.
   return error.status === 503 && error.code === 'INTERNAL_ERROR';
 }
 

@@ -1,4 +1,3 @@
-/** Linux exposes its menu through StatusNotifierItem/DBus, not Windows right-click events. */
 export interface LinuxTray<TMenu> {
   isDestroyed(): boolean;
   destroy(): void;
@@ -10,17 +9,13 @@ export interface LinuxTray<TMenu> {
 export interface LinuxTrayDependencies<TMenu> {
   createTray(): LinuxTray<TMenu>;
   buildMenu(): TMenu;
-  /** Hover label: without it the StatusNotifierItem Title stays empty and panels show the icon id. */
   tooltip: string;
   showWindow(): void;
-  /** Optional StatusNotifierWatcher host availability check; fails closed when false. */
   hasTrayHost?: () => boolean;
-  /** Optional click handler (e.g. toggle quota overview); defaults to `showWindow`. */
   onClick?: () => void;
   onError(error: unknown): void;
 }
 
-/** Own one icon for the app lifetime; menu updates must be republished on Linux. */
 export function createLinuxTrayController<TMenu>(deps: LinuxTrayDependencies<TMenu>) {
   let tray: LinuxTray<TMenu> | null = null;
 
@@ -84,12 +79,6 @@ export interface LinuxQuotaPanelLifecycleDependencies<TPanel extends LinuxQuotaP
   onPanelCreated(): void;
 }
 
-/**
- * Own the Linux quota overview panel alongside the main window's auxiliary
- * prewarm phase: panels created during startup wait for the post-reveal
- * prewarm signal, while panels created lazily after the tray host appears
- * prewarm immediately once the main window is ready.
- */
 export function createLinuxQuotaPanelLifecycle<TPanel extends LinuxQuotaPanelLike>(
   deps: LinuxQuotaPanelLifecycleDependencies<TPanel>,
 ) {
@@ -134,18 +123,11 @@ export interface LinuxTrayHostRecoveryDependencies {
   isQuitting(): boolean;
   isTrayActive(): boolean;
   hasQuotaPanel(): boolean;
-  /** Cached / in-flight-deduplicated StatusNotifierWatcher probe. */
   probe(): Promise<'available' | 'absent' | 'unknown'>;
   ensureTray(): boolean;
   ensureQuotaPanel(): void;
 }
 
-/**
- * Creates the Linux tray (and its quota card) once a tray host is found. Called at startup and
- * again on cheap existing triggers such as main window focus, so a StatusNotifierWatcher host
- * that starts after Cindy (Waybar, AppIndicator extension) is picked up without a restart.
- * Uses no timer or long-lived process; the probe's own cache bounds repeated calls.
- */
 export function createLinuxTrayHostRecovery(deps: LinuxTrayHostRecoveryDependencies) {
   return {
     async refresh(): Promise<void> {

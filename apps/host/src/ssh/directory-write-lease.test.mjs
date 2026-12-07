@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { MANAGED_CONFIG_MARKER, readSshConfigDetailed } from '@cindy/maker-remote-ssh';
+import {
+  readSshHostPrefsSnapshot, updateSshHostPrefsSync,
+} from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.ts';
+import { renderCindyKnownHosts } from '../../../desktop/src/main/ssh-access/knownHostsFile.ts';
+import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
+import { sshDirectoryPaths, withSshDirectoryWriteLease } from './directory-write-lease.ts';
+
+const logger = { warn() {} };
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ssh-directory-'));
+  const homeDir = path.join(root, 'home');
+  const profileDir = path.join(root, 'one');
+  const other = path.join(root, 'two');
+  for (const dir of [path.join(homeDir, '.ssh'), profileDir, other]) fs.mkdirSync(dir, { recursive: true });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let generation = 0;
+  let launchGeneration = 0;
+  const options = {
+    homeDir, profileDir,
+    captureWriteAdmission() {
+      const captured = generation;
+      return () => {
+        if (generation !== captured) throw new Error('Owner or hold generation changed');
+      };
+    },
+    captureLaunchFence() {
+      const captured = launchGeneration;
+      return {
+        profileDirs: [profileDir, other],
+        assertCurrent() {
+          if (launchGeneration !== captured) throw new Error('Launch exclusion lost');
+        },
+      };
+    },
+  };
+  return {
+    homeDir, profileDir, other, options,
+    files: sshDirectoryPaths(profileDir, homeDir),
+    revokeWrite: () => generation++,
+    revokeFence: () => launchGeneration++,
+  };
+}
+
+async function child(t, source, args = []) {
+  const proc = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source, ...args], {
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exited = once(proc, 'exit');
+  t.after(async () => {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+    await exited;
+  });
+  const message = await Promise.race([
+    once(proc, 'message').then(([value]) => value),
+    exited.then(([code]) => assert.fail(`Child exited before its receipt: ${code}`)),
+  ]);
+  return { proc, message, exited };
+}
+
+const patch = (hostId, values) => ({ type: 'patch', hostId, patch: values });
+
+test('SSH directory: default off and a clear scan cannot replace launch exclusion', async t => {
+  const f = fixture(t);
+  const reject = () => assert.fail('Takeover unexpectedly began');
+  const { homeDir, profileDir, captureWriteAdmission } = f.options;
+  await assert.rejects(withSshDirectoryWriteLease({ homeDir, profileDir, captureWriteAdmission }, reject),
+    { reason: 'disabled' });
+  await assert.rejects(withSshDirectoryWriteLease({ ...f.options, captureLaunchFence: () => null }, reject),
+    { reason: 'disabled' });
+  assert.deepEqual(fs.readdirSync(path.dirname(f.files.userConfig)), []);
+  assert.deepEqual(fs.readdirSync(f.profileDir), []);
+});
+
+test('SSH directory: profiles in the same HOME contend across processes and a released lease expires', async t => {
+  const f = fixture(t);
+  let expired;
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    expired = lease;
+    const contender = await child(t, `
+      const [, moduleUrl, homeDir, profileDir] = process.argv;
+      const { withSshDirectoryWriteLease } = await import(moduleUrl);
+      try {
+        await withSshDirectoryWriteLease({
+          homeDir, profileDir, captureWriteAdmission: () => () => {},
+          captureLaunchFence: () => ({ profileDirs: [], assertCurrent() {} }),
+        }, async () => process.send('entered'));
+      } catch (error) { process.send(error.reason); }
+    `, [new URL('./directory-write-lease.ts', import.meta.url).href, f.homeDir, f.other]);
+    assert.equal(contender.message, 'busy');
+    await contender.exited;
+    lease.assertCurrent();
+  });
+  await assert.rejects(expired.commitPreferences(patch('first', { autoConnect: true }), logger), { reason: 'expired' });
+  await withSshDirectoryWriteLease({ ...f.options, profileDir: f.other }, async lease => {
+    await lease.commitPreferences(patch('second', { autoConnect: true }), logger);
+  });
+  assert.equal(readSshHostPrefsSnapshot(f.other, logger).prefs.second.autoConnect, true);
+  assert.equal(fs.existsSync(f.files.preferences), false);
+});
+
+test('SSH directory: an older Desktop in another profile blocks until the process exits', async t => {
+  const f = fixture(t);
+  const older = await child(t, `
+    process.on('message', () => process.disconnect());
+    process.send('ready');
+  `);
+  const registry = path.join(f.other, '.dev-instances');
+  fs.mkdirSync(registry);
+  const entry = path.join(registry, `${older.proc.pid}.json`);
+  const record = { schemaVersion: 1, userDataDir: f.other, pid: older.proc.pid, state: 'ready', startedAtMs: Date.now() };
+  for (const flags of [{}, { runtime: 'client' }]) {
+    fs.writeFileSync(entry, JSON.stringify({ ...record, ...flags }));
+    await assert.rejects(withSshDirectoryWriteLease(f.options, async () => assert.fail('Legacy writer alive')),
+      { reason: 'legacy-writer' });
+  }
+  older.proc.send('exit');
+  await older.exited;
+  await withSshDirectoryWriteLease(f.options, async lease => lease.assertCurrent());
+  assert.equal(fs.existsSync(entry), true, 'discovery never repairs an old registration');
+});
+
+test('SSH directory: final commit checks write admission and the launch exclusion after staging', async t => {
+  for (const [revoke, expected] of [
+    ['revokeWrite', /Owner or hold generation changed/],
+    ['revokeFence', /Launch exclusion lost/],
+  ]) {
+    const f = fixture(t);
+    fs.writeFileSync(f.files.preferences, '{"already":{"autoConnect":false}}\n');
+    const original = fs.fsyncSync;
+    const stage = t.mock.method(fs, 'fsyncSync', fd => {
+      original(fd);
+      f[revoke]();
+    });
+    try {
+      await withSshDirectoryWriteLease(f.options, async lease => {
+        await assert.rejects(lease.commitPreferences(patch('other', { autoConnect: true }), logger), expected);
+      });
+    } finally {
+      stage.mock.restore();
+    }
+    assert.equal(fs.readFileSync(f.files.preferences, 'utf8'), '{"already":{"autoConnect":false}}\n');
+    assert.deepEqual(fs.readdirSync(f.profileDir), ['ssh-host-prefs.json']);
+  }
+});
+
+test('SSH directory: pending commit re-reads under the strict lock and preserves updates to another key', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(f.files.preferences, '{"initial":{"autoConnect":true}}\n');
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    let pending;
+    await withSecurityBoundaryLock(f.files.preferences + '.lock', { label: 'test-older-pref-writer' }, async lock => {
+      assert.ok(lock.held);
+      pending = lease.commitPreferences(patch('pending', { displayName: 'Pending' }), logger);
+      updateSshHostPrefsSync(f.profileDir, patch('interleaved', { displayName: 'Interleaved' }), logger);
+    });
+    await pending;
+  });
+  const result = readSshHostPrefsSnapshot(f.profileDir, logger).prefs;
+  assert.equal(result.initial.autoConnect, true);
+  assert.equal(result.pending.displayName, 'Pending');
+  assert.equal(result.interleaved.displayName, 'Interleaved');
+});
+
+test('SSH directory: stale preferences are rejected with the original JSON intact', async t => {
+  const f = fixture(t);
+  const before = readSshHostPrefsSnapshot(f.profileDir, logger);
+  updateSshHostPrefsSync(f.profileDir, patch('legacy', { displayName: 'Legacy' }), logger);
+  const current = fs.readFileSync(f.files.preferences, 'utf8');
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    await assert.rejects(lease.commitPreferences(patch('legacy', { displayName: 'Stale' }), logger, before.revision),
+      { name: 'SshHostPrefsConflictError' });
+  });
+  assert.equal(fs.readFileSync(f.files.preferences, 'utf8'), current);
+});
+
+test('SSH directory: reads old OpenSSH and preference files byte-for-byte, then writes the legacy JSON shape', async t => {
+  const f = fixture(t);
+  const key = 'ssh-ed25519 AAAAAAAAAAAAAAAAAAAAAAAA';
+  const terminal = '# existing terminal aliases\ncindy-device-test ' + key + '\n';
+  const config = `# existing user config\nInclude "${f.files.managedConfig.replaceAll('\\', '/')}"\nHost spare\n  HostName 127.0.0.2\n`;
+  const managed = `${MANAGED_CONFIG_MARKER}\nHost cindy-test\n  HostName 127.0.0.1\n  User cindy\n  HostKeyAlias cindy-device-test\n  UserKnownHostsFile "${f.files.terminalKnownHosts.replaceAll('\\', '/')}"\n  StrictHostKeyChecking yes\n`;
+  const original = { 'cindy-test': {
+    autoConnect: true, displayName: 'Legacy', extension: { keep: true },
+    agentProxy: { enabled: true, localHost: '127.0.0.1', localPort: 7890 },
+  } };
+  const prefs = JSON.stringify(original) + '\n';
+  const bytes = [config, managed, terminal, prefs];
+  const files = [f.files.userConfig, f.files.managedConfig, f.files.terminalKnownHosts, f.files.preferences];
+  files.forEach((file, index) => fs.writeFileSync(file, bytes[index]));
+
+  const ssh = await readSshConfigDetailed(f.files.userConfig, { managedConfigPath: f.files.managedConfig });
+  const managedHost = ssh.hosts.find(host => host.id === 'cindy-test');
+  assert.ok(managedHost?.managedByCindy);
+  assert.equal(managedHost.hostKeyAlias, 'cindy-device-test');
+  assert.equal(managedHost.strictHostKeyChecking, true);
+  assert.ok(ssh.hosts.some(host => host.id === 'spare'));
+  assert.equal(renderCindyKnownHosts(fs.readFileSync(f.files.terminalKnownHosts, 'latin1'), [{
+    hostKeyAlias: managedHost.hostKeyAlias, hostKeys: [key],
+  }]), null);
+  const saved = readSshHostPrefsSnapshot(f.profileDir, logger);
+  assert.equal(saved.prefs['cindy-test'].agentProxy.mode, 'tunnel');
+  assert.equal(saved.prefs['cindy-test'].autoConnect, true);
+  assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), bytes);
+
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    await lease.commitPreferences(patch('cindy-test', { displayName: 'Host write' }), logger, saved.revision);
+  });
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.files.preferences, 'utf8')), {
+    'cindy-test': { ...original['cindy-test'], displayName: 'Host write' },
+  });
+  const embedded = updateSshHostPrefsSync(f.profileDir, patch('cindy-test', { autoConnect: false }), logger);
+  assert.equal(embedded['cindy-test'].displayName, 'Host write');
+  assert.equal(embedded['cindy-test'].autoConnect, false);
+  assert.deepEqual(files.slice(0, 3).map(file => fs.readFileSync(file, 'utf8')), bytes.slice(0, 3));
+});
+
+test('SSH directory: an unreadable preference snapshot is preserved on a refused write', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(f.files.preferences, '{bad');
+  assert.throws(() => readSshHostPrefsSnapshot(f.profileDir, logger), SyntaxError);
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    await assert.rejects(lease.commitPreferences(patch('legacy', { displayName: 'Keep' }), logger), SyntaxError);
+  });
+  assert.equal(fs.readFileSync(f.files.preferences, 'utf8'), '{bad');
+  assert.deepEqual(fs.readdirSync(f.profileDir), ['ssh-host-prefs.json']);
+});
+
+test('SSH directory: a linked preference file locks its physical destination', { skip: process.platform === 'win32' }, async t => {
+  const f = fixture(t);
+  const local = path.join(f.profileDir, 'linked');
+  fs.mkdirSync(local);
+  const actual = sshDirectoryPaths(local, f.homeDir).preferences;
+  const bytes = '{"first":{"displayName":"Existing","autoConnect":true}}\n';
+  fs.writeFileSync(actual, bytes);
+  fs.symlinkSync(path.relative(f.profileDir, actual), f.files.preferences);
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    const read = readSshHostPrefsSnapshot(f.profileDir, logger);
+    assert.equal(read.prefs.first.displayName, 'Existing');
+    let pending;
+    const sync = fs.fsyncSync;
+    const checkLocation = t.mock.method(fs, 'fsyncSync', fd => {
+      assert.ok(fs.existsSync(actual + '.lock'), 'staging must hold the actual target lock');
+      assert.ok(!fs.existsSync(f.files.preferences + '.lock'));
+      sync(fd);
+    });
+    try {
+      await withSecurityBoundaryLock(actual + '.lock', { label: 'fixture physical prefs' }, async status => {
+        assert.ok(status.held);
+        pending = lease.commitPreferences(patch('linked', { displayName: 'Link write' }), logger);
+        updateSshHostPrefsSync(local, patch('interleaved', { autoConnect: true }), logger);
+      });
+      await pending;
+    } finally {
+      checkLocation.mock.restore();
+    }
+  });
+  const read = readSshHostPrefsSnapshot(local, logger).prefs;
+  assert.equal(read.first.displayName, 'Existing');
+  assert.equal(read.interleaved.autoConnect, true);
+  assert.equal(read.linked.displayName, 'Link write');
+  assert.equal(fs.lstatSync(f.files.preferences).isSymbolicLink(), true);
+});
+
+test('SSH directory: strict preferences reject a link resolving outside the profile before any write',
+  { skip: process.platform === 'win32' }, async t => {
+    const f = fixture(t);
+    const actual = path.join(f.other, 'external.json');
+    const bytes = '{"fixture":{"autoConnect":true}}\n';
+    fs.writeFileSync(actual, bytes);
+    const alias = path.join(f.profileDir, 'dotfiles');
+    fs.symlinkSync(f.other, alias);
+    fs.symlinkSync(path.join('dotfiles', 'external.json'), f.files.preferences);
+    await withSshDirectoryWriteLease(f.options, async lease => {
+      assert.equal(readSshHostPrefsSnapshot(f.profileDir, logger).prefs.fixture.autoConnect, true);
+      const open = fs.openSync;
+      const noLock = t.mock.method(fs, 'openSync', (file, ...args) => {
+        assert.ok(!(args[0] & fs.constants.O_CREAT), 'refusal must happen before locking or staging the preference');
+        return open(file, ...args);
+      });
+      try {
+        await assert.rejects(lease.commitPreferences(patch('fixture', { autoConnect: false }), logger),
+          /SSH preferences link points outside the profile/);
+      } finally {
+        noLock.mock.restore();
+      }
+    });
+    assert.equal(fs.readlinkSync(f.files.preferences), path.join('dotfiles', 'external.json'));
+    assert.equal(fs.readFileSync(actual, 'utf8'), bytes);
+    assert.deepEqual(fs.readdirSync(f.other), ['external.json']);
+    assert.deepEqual(fs.readdirSync(f.profileDir).sort(), ['dotfiles', 'ssh-host-prefs.json']);
+  });
+
+test('SSH directory: link retargeted during staging cannot publish to either preference file',
+  { skip: process.platform === 'win32' }, async t => {
+    const f = fixture(t);
+    const local = path.join(f.profileDir, 'linked');
+    fs.mkdirSync(local);
+    const actual = path.join(local, 'first.json');
+    const other = path.join(local, 'second.json');
+    const bytes = '{"fixture":{"autoConnect":true}}\n';
+    fs.writeFileSync(actual, bytes);
+    fs.writeFileSync(other, bytes);
+    fs.symlinkSync(actual, f.files.preferences);
+    const sync = fs.fsyncSync;
+    const retarget = t.mock.method(fs, 'fsyncSync', fd => {
+      sync(fd);
+      fs.unlinkSync(f.files.preferences);
+      fs.symlinkSync(other, f.files.preferences);
+    });
+    try {
+      await withSshDirectoryWriteLease(f.options, async lease => {
+        await assert.rejects(lease.commitPreferences(patch('fixture', { autoConnect: false }), logger),
+          { name: 'SshHostPrefsConflictError' });
+      });
+    } finally {
+      retarget.mock.restore();
+    }
+    assert.equal(fs.readlinkSync(f.files.preferences), other);
+    assert.equal(fs.readFileSync(actual, 'utf8'), bytes);
+    assert.equal(fs.readFileSync(other, 'utf8'), bytes);
+    assert.deepEqual(fs.readdirSync(local).sort(), ['first.json', 'second.json']);
+  });

@@ -17,7 +17,6 @@ import {
 
 const uid = process.getuid?.() ?? -1;
 
-/** A marked user-directory installation, as install-user.sh lays it out. */
 function userInstall(home: string, ...dirs: string[]) {
   const prefix = path.join(home, ...(dirs.length ? dirs : ['.local', 'opt', 'cindy']));
   const release = path.join(prefix, 'releases', '0.1.150');
@@ -132,8 +131,6 @@ describe.skipIf(process.platform === 'win32')('Linux login startup', () => {
     expect(fs.existsSync(path.join(home, '.config', 'autostart', linuxUserDesktopName(prefix)))).toBe(true);
   });
 
-  // Review: a valid install under a Chinese (or otherwise non-ASCII) directory
-  // must not lose the setting.
   it.each([
     [['应用', 'cindy'], (prefix: string) => `Exec=${prefix}/launch`],
     [['My Apps', 'cindy $x'], (prefix: string) => `Exec="${prefix.replace(/\$/g, '\\\\$')}/launch"`],

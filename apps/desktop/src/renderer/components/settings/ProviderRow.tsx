@@ -5,7 +5,6 @@ import { providerMonogram } from '@/lib/providerModels';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 
-/** 供应商卡片图标。 */
 export function cardIcon(sel: { providerId?: string; name: string }): ReactNode {
   if (sel.providerId && hasProviderLogo(sel.providerId)) {
     return <ProviderLogoMark providerId={sel.providerId} size={15} />;
@@ -13,10 +12,6 @@ export function cardIcon(sel: { providerId?: string; name: string }): ReactNode 
   return <span className="text-12 font-medium leading-none">{providerMonogram(sel.name)}</span>;
 }
 
-/**
- * 目录单行(2026-07 定稿:第 1 步由三列卡片宫格改为单列列表)——名称在左、
- * 鉴权方式靠右;行宽给足后不再需要截断测量 + Tip 组合。
- */
 export function ProviderRow({
   icon,
   name,
@@ -67,7 +62,6 @@ export function ProviderRow({
           {t('settings.providers.local.beta')}
         </Badge>
       )}
-      {/* meta 可收缩截断:en 等长文案在窄弹窗下不得把名称挤出(PR #1102 review)。 */}
       <span className="min-w-0 truncate text-11" style={{ color: 'var(--text-tertiary)' }}>
         {meta}
       </span>
