@@ -442,6 +442,40 @@ describe('outboundFetch', () => {
     }
   });
 
+  // 4D-4 cross-check P1: awaiting the retry recheck yields a microtask; the gate
+  // closes that window for callers that need admission atomic with dispatch.
+  it('runs the dispatch gate before failing over to the next pinned proxy target', async () => {
+    const dispatchSpy = vi.spyOn(ProxyAgent.prototype, 'dispatch');
+    const controller = {} as Dispatcher.DispatchController;
+    const responseError = vi.fn();
+    let admitted = true;
+    try {
+      dispatchSpy.mockImplementationOnce((_options, handler) => {
+        handler.onResponseError?.(controller, new Error('first address unreachable'));
+        return true;
+      });
+      const dispatcher = createPinnedProxyDispatcher(
+        { kind: 'http', url: 'http://127.0.0.1:7890', hostname: '127.0.0.1', port: 7890 },
+        new URL('https://api.example.com/data'),
+        ['203.0.113.10', '203.0.113.11'],
+        () => { queueMicrotask(() => { admitted = false; }); },
+        undefined,
+        () => { if (!admitted) throw new Error('admission lost'); },
+      );
+      dispatcher.dispatch(
+        { origin: 'https://api.example.com', path: '/data', method: 'PUT', body: 'payload' },
+        { onResponseError: responseError },
+      );
+      await vi.waitFor(() =>
+        expect(responseError).toHaveBeenCalledWith(controller, expect.objectContaining({ message: 'admission lost' })),
+      );
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      await dispatcher.close();
+    } finally {
+      dispatchSpy.mockRestore();
+    }
+  });
+
   it('does not try another proxy target when retry authorization has expired', async () => {
     const dispatchSpy = vi.spyOn(ProxyAgent.prototype, 'dispatch');
     const controller = {} as Dispatcher.DispatchController;

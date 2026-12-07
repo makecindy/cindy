@@ -42,6 +42,7 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock('expo-router', () => ({ useRouter: () => ({ replace: native.replaceRoute }) }));
+vi.mock('@/session/projectIconDiskCacheExpo', () => ({ clearProjectIconDiskCache: async () => {} }));
 vi.mock('../../../app/(auth)/login', () => ({
   LoginScreen: ({ onClose }: { onClose?: () => void }) => { native.closeAccount = onClose; return null; },
 }));

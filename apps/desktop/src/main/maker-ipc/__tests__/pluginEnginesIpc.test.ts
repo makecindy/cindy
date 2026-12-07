@@ -522,11 +522,16 @@ describe('plugin engines with accounts', () => {
     // Unit #13748: borrowing the engine uses the authenticated peer's hosted task, even
     // when a task with the same original id exists here or a caller supplies a different peer.
     await runDeviceLinkInvokeContext({ controllerDeviceId: 'desk', channel: PLUGIN_ENGINES_INVOKE.USAGE },
-      () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other' }));
+      () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other', hostedForDeviceId: 'other' }));
     expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: true });
     deviceLink = false;
+    // Viewing the other computer's project on the very computer that provides its engine.
+    await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'desk' });
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: false });
+    expect(await usage({}, KEY, { sessionId: 's1', hosted: true })).toBeNull();
+    expect(await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'share:other' })).toBeNull();
     expect(await usage({}, KEY)).toBeNull();
-    expect(readTaskUsage).toHaveBeenCalledTimes(3);
+    expect(readTaskUsage).toHaveBeenCalledTimes(4);
   });
 
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {

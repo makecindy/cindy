@@ -12,6 +12,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { replay, type CaptureLine } from '../../../../../scripts/token-speed-replay.js';
+import { llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 
 import {
@@ -1224,6 +1225,26 @@ describe('translateErrorNotification', () => {
       expect(classifyCodexError({ message: other }).reason).not.toBe('output-limit');
     }
     expect(classifyCodexError({ message, codexErrorInfo: 'contextWindowExceeded' }).reason).toBe('context-overflow');
+  });
+
+  it('classifies structured llama.cpp rejections and preserves the measured prompt in Codex errors', () => {
+    const error = { type: 'exceed_context_size_error', n_prompt_tokens: 41007, n_ctx: 40960 };
+    const raw = JSON.stringify({ error });
+    const quoted = JSON.stringify({ error: { ...error, message: 'detail "with quotes", url: {placeholder}' } });
+    const wrap = (body: string) => `unexpected status 400 Bad Request: ${body}, url: http://localhost/v1/responses`;
+    const nested = JSON.stringify({ error: { code: 'upstream_error', message: raw } });
+    for (const message of [raw, wrap(raw), nested, wrap(nested), wrap(quoted)]) {
+      const classified = classifyCodexError({ message });
+      expect(classified.reason).toBe('context-overflow');
+      expect(llamaContextSizeRejection(classified.message)).toEqual({ promptTokens: 41007, contextWindow: 40960 });
+    }
+    for (const message of [wrap(raw.slice(0, -1)), wrap(JSON.stringify({ request: error })),
+      wrap(JSON.stringify({ error: { ...error, type: 'invalid_request_error' } })),
+      wrap('unrelated text') + raw]) {
+      const classified = classifyCodexError({ message });
+      expect(classified.reason).not.toBe('context-overflow');
+      expect(llamaContextSizeRejection(classified.message)).toBeUndefined();
+    }
   });
 
   it('classifyCodexError 把 contextWindowExceeded 与 overload 映射成稳定 reason', () => {

@@ -30,9 +30,9 @@ let release: ReturnType<typeof vi.fn>;
 const id = (row: BotGroupOutboxStoredEntry) => JSON.stringify([row.input.groupId, row.input.clientId]);
 const file = (row: BotGroupOutboxStoredEntry) => path.join(root, owner.dataOwnerId,
   `${createHash('sha256').update(id(row)).digest('hex')}.json`);
-const make = (publish?: () => void) => createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => boundary,
+const make = (publish?: () => void, legacyPolicy: 'adopt' | 'preserve' = 'adopt') => createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => boundary,
   ownerRoot: () => path.join(root, owner.dataOwnerId), retain: (entry, check) => retain(entry, check),
-  release: (groupId, clientId) => release(groupId, clientId), publish });
+  release: (groupId, clientId) => release(groupId, clientId), publish, legacyPolicy });
 function windowSender() {
   const emitter = new EventEmitter();
   let dead = false;
@@ -67,6 +67,28 @@ beforeEach(() => {
   success.mockClear();
 });
 afterEach(() => { vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
+
+it('Host policy preserves parent-format legacy rows byte-for-byte and only resubmits after explicit enqueue', async () => {
+  const legacySending = draft('legacy-sending');
+  const legacyFailed = { ...draft('legacy-failed', 'other'), status: 'failed' as const, retryable: true, errorKey: 'bots.groupChat.composer.sendFailed' };
+  const legacyEdit = { ...draft('legacy-edit', 'other'), status: 'failed' as const, editHold: { operationId: 'edit-old', revision: 1 } };
+  mkdirSync(path.join(root, owner.dataOwnerId), { recursive: true });
+  for (const row of [legacySending, legacyFailed, legacyEdit]) writeFileSync(file(row), JSON.stringify(row));
+  const before = new Map([legacySending, legacyFailed, legacyEdit].map(row => [row.input.clientId, readFileSync(file(row), 'utf8')]));
+  const storage = make(undefined, 'preserve'); const sender = windowSender().sender;
+  const snapshot = await command(storage, sender, { action: 'snapshot' });
+  expect(snapshot.legacyNeedsExplicitSubmit).toBe(true);
+  expect(snapshot.entries.map(row => row.input.clientId).sort()).toEqual(['legacy-edit', 'legacy-failed', 'legacy-sending']);
+  for (const row of [legacySending, legacyFailed, legacyEdit]) expect(readFileSync(file(row), 'utf8')).toBe(before.get(row.input.clientId));
+  await expect(claim(storage, sender, legacySending)).rejects.toThrow('OUTBOX_LEGACY_EXPLICIT_SUBMIT');
+  expect(readFileSync(file(legacySending), 'utf8')).toBe(before.get('legacy-sending'));
+  const replacement = await enqueue(storage, sender, legacySending, 'legacy-sending');
+  expect(replacement.accepted).toBe(true);
+  const execution = await claim(storage, sender, legacySending);
+  await storage.send(sender, legacySending.input as unknown as BotGroupSendInput, execution, success);
+  expect(success).toHaveBeenCalledTimes(1);
+  expect((await command(storage, sender, { action: 'snapshot' })).entries.find(row => row.input.clientId === 'legacy-sending')).toMatchObject({ status: 'sent' });
+});
 
 it('executes the production IPC adapters with actual sender ownership and legacy-send compatibility', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender;

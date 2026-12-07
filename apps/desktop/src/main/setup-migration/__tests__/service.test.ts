@@ -475,3 +475,20 @@ describe('MCP copy evidence through the service state boundary', () => {
     expect(scan).toHaveBeenCalledTimes(1);
   });
 });
+
+
+// 真实迁移 plan/apply。客户端必须跳过 Host 独占的设置组。
+it('skips imported memory settings in a Host client without calling the Desktop writer', async () => {
+  const applyPatch = vi.fn(async () => true);
+  const { service } = harness({
+    skipMemorySettings: true,
+    settingsGroups: [{ id: 'memory', settings: { applyPatch, readCustomized: () => ({}) } }],
+    invokeRemote: async (_id, request) => request.action === 'caps'
+      ? { setupSnapshot: 1 } : snapshot({ settings: [{ id: 'memory', values: { maker: true } }] }),
+  });
+  const plan = await service.preview('dev-old', 7);
+  const key = plan.settings.find(item => item.id === 'memory')!.key;
+  const result = await service.apply({ planId: plan.planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true, () => {});
+  expect(result.results).toContainEqual({ key, outcome: 'skipped' });
+  expect(applyPatch).not.toHaveBeenCalled();
+});

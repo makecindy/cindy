@@ -30,7 +30,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
   const interruptDispatchSignals =
     'Treat interrupt_worker as dispatched only when its payload has ok=true and queued_message_id; stop_outcome reports the graceful-stop result and never means the replacement was dropped.';
   const batchResultRule =
-    'After a multi-role tool-call batch returns, always relay create_workers.user_report verbatim when present, summarize every create_workers per-item result or error, and report every other failed/no-dispatch tool result.';
+    'After a multi-role tool-call batch has a terminal creation result, always relay create_workers.user_report verbatim when present, summarize every create_workers per-item result or error, and report every other failed/no-dispatch tool result.';
 
   it('routes explicit Worker assignments through Orca before considering native subagents', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
@@ -118,6 +118,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain(createDispatchSignals);
     expect(prompt).toContain(interruptDispatchSignals);
     expect(prompt).toContain(batchResultRule);
+    expect(prompt).toContain('Before ending this turn, call list_workers with wait_for_batch set to its batch_id');
     expect(prompt).toContain(multiRoleBatchBoundary);
     expect(prompt).toContain(
       'send_to_worker for existing targets, create_worker for exactly one authorized new target, and one create_workers call for 2+ authorized new targets.',

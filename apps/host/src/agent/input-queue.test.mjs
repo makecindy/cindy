@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-projections.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -3108,7 +3109,7 @@ test('a failed turn in one task leaves the next turn of another task in the same
   git('add', 'a.txt');
   git('commit', '-q', '-m', 'init');
   const snapshot = createHostGitSnapshot({ getSessionMeta: async () => ({ workDir: repo, agentKind: 'claude-code' }) },
-    { getLatestUserMessage: async () => ({ clientId: 'user-1', text: 'change a.txt' }) });
+    { getLatestUserMessage: async () => ({ clientId: 'user-1' }) });
   // Real Git baseline/snapshot IO has this test's 120s budget; the generic
   // enqueue helper's 200 short polls can expire before Windows finishes it.
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
@@ -5570,7 +5571,7 @@ for (const outcome of ['accepted', 'refused', 'throws']) {
       detectRepoRoot: async () => null, getSessionContext: async () => null,
       createShadowSavepoint: async () => { throw new Error('unused'); },
       createShadowMarker: async () => { throw new Error('unused'); },
-      oneShot: async () => '', logger: { ...quiet, debug() {} } });
+      logger: { ...quiet, debug() {} } });
     const calls = [];
     const gitSnapshot = {
       onTurnStart: (id, signal) => { calls.push('start'); return coordinator.onTurnStart(id, signal); },
@@ -6617,7 +6618,7 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
       isTurnContinuationPending: queue.isTurnContinuationPending,
       isLiveTurnRunning: queue.isLiveTurnRunning,
     },
-  });
+  }, testAssemblyContext());
   const ipcRoute = createHostIpcRoute({
     bindings, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('turn-active must use the read-only route'),
