@@ -12583,17 +12583,17 @@
     "browser": {
       "retention": {
         "cpuStopped": "Page stopped after sustained excessive CPU use",
-          "cpuStoppedHint": "The page was stopped to protect the application. Unsaved changes are lost; reloading does not restore them.",
-          "keep": "Keep page",
-          "release": "Release protection",
-          "check": "Check protection",
-          "unknown": "Protection is unconfirmed. Check its status before continuing.",
-          "pressure": "This page is using significant resources. Save your work, then release or close it. Extreme memory pressure can still stop it.",
-          "kept": "Kept while you switch tasks. Closing, crashes and extreme resource pressure can still lose unsaved changes.",
-          "hint": "Keep this page before editing to protect it while you switch tasks.",
-          "capacityTitle": "All page slots are protected",
-          "capacityHint": "Save your work, then release protection or close a page before opening another."
-        },
+        "cpuStoppedHint": "The page was stopped to protect the application. Unsaved changes are lost; reloading does not restore them.",
+        "keep": "Keep page",
+        "release": "Release protection",
+        "check": "Check protection",
+        "unknown": "Protection is unconfirmed. Check its status before continuing.",
+        "pressure": "This page is using significant resources. Save your work, then release or close it. Extreme memory pressure can still stop it.",
+        "kept": "Kept while you switch tasks. Closing, crashes and extreme resource pressure can still lose unsaved changes.",
+        "hint": "Keep this page before editing to protect it while you switch tasks.",
+        "capacityTitle": "All page slots are protected",
+        "capacityHint": "Save your work, then release protection or close a page before opening another."
+      },
       "newTab": "Novo separador",
       "audible": "A reproduzir áudio",
       "urlPlaceholder": "Introduzir URL ou pesquisar",
