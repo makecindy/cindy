@@ -138,6 +138,8 @@ export interface Execution {
   /** Which of the requester's computers runs it, in which task and with which model (shown to the requester only). */
   executor?: { deviceId?: string; sessionId?: string; model?: string } | null;
 }
+/** `GET /conversations/:roomId/executions` rows omit `conversation_id` (the room is in the URL); claim responses include it. */
+export type RoomExecution = Omit<Execution, 'conversation_id'> & { conversation_id?: string };
 export interface ServerPlan {
   activeExecution?: { id: string; status: string };
   supportsPendingSkip?: boolean;
@@ -505,7 +507,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     roomId: string,
     members: Member[],
     sourceIds: string[],
-    recent?: Execution[] | (() => Promise<Execution[]>),
+    recent?: RoomExecution[] | (() => Promise<RoomExecution[]>),
     onLegacy?: () => void,
     includeLocalDiagnostics = true,
     nameOf: (member: Member, members: readonly Member[]) => string = memberName,
@@ -525,7 +527,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // Only a missing route may use the old server's bounded execution list.
       // Permission and network failures must go through normal read recovery.
       if (!(error instanceof ChatResponseError) || error.status !== 404) throw error;
-      rows = (typeof recent === 'function' ? await recent() : recent) ?? await api<Execution[]>(`/conversations/${roomId}/executions`);
+      rows = (typeof recent === 'function' ? await recent() : recent) ?? await api<RoomExecution[]>(`/conversations/${roomId}/executions`);
       onLegacy?.();
     }
     if (!Array.isArray(rows)) throw new Error('INVALID_CHAT_RESPONSE');
@@ -1563,8 +1565,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
    * (bot-group-chat.md §3). A companion takes one turn at a time per conversation, while its turns in
    * different conversations run side by side, each in its own lane.
    */
-  async function executionLane(execution: Execution, work = false): Promise<string> {
-    const room = execution.conversation_id;
+  async function executionLane(execution: RoomExecution, work = false, roomId?: string): Promise<string> {
+    const room = roomId || execution.conversation_id;
+    if (!room) throw new Error('INVALID_CHAT_RESPONSE');
     if (execution.plan_id) return `${room}:plan:${execution.plan_id}`;
     if (!ordinaryExecution(execution)) return `${room}:main`;
     const source = await readMessage(room, execution.source_message_id, work);
@@ -1674,9 +1677,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (batch && scanned >= batch.roomLimit) { batch.more(); break; }
       scanned++;
       const retireHint = (key: string, hint: WorkHint) => { if (hints.get(key) === hint) hints.delete(key); };
-      let rows: Execution[];
+      let rows: RoomExecution[];
       try {
-        rows = await workApi<Execution[]>(`/conversations/${room}/executions`);
+        rows = await workApi<RoomExecution[]>(`/conversations/${room}/executions`);
       } catch (error) {
         // Left or removed from the room: its notices can never be taken, and the next rooms still are.
         if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) {
@@ -1704,12 +1707,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // but never lets a newer request of the same conversation go first: an older one still waiting is
       // asked just before it, as without the backoff.
       const checkedAt = Date.now();
-      const waiting: Execution[] = [];
+      const waiting: RoomExecution[] = [];
       for (const row of queued) {
         if (!mayRequest()) return;
         if (assistant && checkedAt < (emptyAssistantClaims.get(row.id)?.retryAt ?? 0)) { waiting.push(row); continue; }
         let lane: string;
-        try { lane = await executionLane(row, true); }
+        try { lane = await executionLane(row, true, room); }
         catch (error) {
           if (batch && (!(error instanceof ChatResponseError) || retryableResponse(error))) workReadError ??= error;
           continue;
