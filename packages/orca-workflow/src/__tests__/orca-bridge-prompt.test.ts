@@ -93,7 +93,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
       'For a single-role request, after create_worker, send_to_worker, or interrupt_worker returns with the concrete dispatch signals above, your turn is OVER. Produce ZERO output',
     );
     expect(prompt).toContain(
-      'The one exception: a send_to_worker reply with steer_fallback_reason still needs the queue promotion above before you end.',
+      'The exceptions are the queue steps above: a send_to_worker reply with steer_fallback_reason needs the queue promotion, and one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end.',
     );
     expect(prompt).toContain(
       'Produce the final summary only after every relevant task has a terminal result from its own execution channel (rule 8).',
@@ -223,6 +223,11 @@ describe('renderOrcaLeadSystemPrompt', () => {
       prompt.indexOf('3. State the task and expected outcome'),
     );
     expect(rule).not.toContain('interrupt_worker');
+    // codex P2（2026-12-07）：2a 走「修正/排队」规则时，若 send_to_worker 回复列出
+    // other_queued_messages，收尾段的例外清单必须允许先对账再结束，否则过期排队单先跑。
+    expect(prompt).toContain(
+      'one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end',
+    );
     expect(rule).not.toContain('other_queued_messages');
     // 2026-12-07 fmfsaisai：按单状态裁决没有 main 案例，退回所有权规则后再无状态分叉。
     expect(prompt).not.toContain('waiting, blocked, or no settling report yet');
