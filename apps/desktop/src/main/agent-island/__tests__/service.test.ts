@@ -687,11 +687,11 @@ describe('AgentIslandService native publishing', () => {
     expect(await readActivity(meta.sessionId)).toMatchObject({ phase: 'completed', currentTurnActive: false });
     expect(persistedRead).not.toHaveBeenCalled();
     expect(service.getTaskOverview()).toEqual([]);
-    expect(mocks.tapWindowBroadcast).not.toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL,
-      expect.objectContaining({ sessionId: meta.sessionId, phase: 'completed' }));
+    const terminal = { sessionId: meta.sessionId, phase: 'completed', compactDetail: '', attention: false };
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL, terminal);
     const replay = vi.fn();
     service.replaySessionActivity(replay);
-    expect(replay).not.toHaveBeenCalled();
+    expect(replay).toHaveBeenCalledExactlyOnceWith(terminal);
   });
 
   it('does not report a rejected Worker preview as a running turn', async () => {
@@ -735,7 +735,7 @@ describe('AgentIslandService native publishing', () => {
 
   // #12570 review, unit: archive/end-team discard -> identity removal -> late
   // process-close must not reintroduce a terminal Worker as an ordinary unread
-  // task, sound or public relay row. Existing tests stopped at known-Worker done.
+  // task, sound or ordinary notification relay row. Existing tests stopped at known-Worker done.
   it.each(['completed', 'error'] as const)('keeps a forgotten %s Worker out of notifications after a late close', async phase => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
@@ -763,11 +763,11 @@ describe('AgentIslandService native publishing', () => {
     expect(service.getSessionActivitySnapshot(meta.sessionId)).toBeNull();
     expect(service.getTaskOverview()).toEqual([]);
     expect(playSound).not.toHaveBeenCalled();
-    expect(mocks.tapWindowBroadcast).not.toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL,
-      expect.objectContaining({ sessionId: meta.sessionId }));
+    const terminal = { sessionId: meta.sessionId, phase: 'completed', compactDetail: '', attention: false };
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL, terminal);
     const replay = vi.fn();
     service.replaySessionActivity(replay);
-    expect(replay).not.toHaveBeenCalled();
+    expect(replay).toHaveBeenCalledExactlyOnceWith(terminal);
     service.resetRuntimeState();
   });
   beforeEach(async () => {

@@ -114,6 +114,7 @@ import {
 import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyContext';
 import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import {
   isSessionAutoContinueWaiting,
@@ -507,6 +508,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // 被控端灵动岛 relay 的活动镜像驱动(remoteSessionActivityStore,按行精准订阅;本地
   // 会话恒 undefined 零开销)。镜像只保留活跃态与未读终态,映射与本地五档同一张色表。
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
+  const remoteWorkerRunning = useRemoteLeadWorkerRunning(session.id, session.orcaRole === 'lead' ? session.deviceLinkDeviceId : undefined);
   const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
   const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
   const pendingIssueConfirm = useSidebarIssueConfirm(
@@ -525,7 +527,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       remoteSchedule?.hasUnreadFailedRun === true ||
       worktreeCreation?.status === 'failed',
     isRunning: session.deviceLinkDeviceId
-      ? remoteActivity?.phase === 'running' || inboxRemoteRank === LIVE_TASK_PRIORITY.running
+      ? remoteActivity?.phase === 'running' || remoteWorkerRunning || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
     hasAttentionNotification: inboxRemoteRank === undefined
       ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true

@@ -376,6 +376,31 @@ describe('market action feedback', () => {
   }
 
   it.each([
+    ['market_list', false, false], ['market_list', false, true],
+    ['market_search', false, false], ['market_search', false, true],
+    ['market_home_recommendation', true, false], ['market_home_recommendation', true, true],
+  ] as const)('keeps %s on install with compact=%s and detail=%s', async (installSource, compact, openDetail) => {
+    const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
+    Object.assign(window.electronAPI.pluginMarket, { install });
+    let { body, card } = await openCard(compact);
+    if (installSource === 'market_search') {
+      fireEvent.change(openPluginSearch(), { target: { value: detail.name } });
+      body = await screen.findByRole('button', { name: detail.name });
+      card = within(body.closest('article')!);
+    }
+    if (openDetail) {
+      fireEvent.click(body);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toHaveProperty('disabled', false));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.market.install' }));
+    } else {
+      fireEvent.click(card.getByRole('button', { name: 'settings.ghosts.page.installAria' }));
+    }
+    await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(
+      detail.pluginId, expect.objectContaining({ installSource }),
+    ));
+  });
+
+  it.each([
     [false, 'body'], [false, 'arrow'], [false, 'downloads'],
     [true, 'body'], [true, 'downloads'],
   ] as const)('opens detail immediately without installation from compact=%s %s', async (compact, entry) => {
@@ -808,6 +833,94 @@ async function openFromCatalog() {
 }
 
 describe('plugin page return navigation', () => {
+  it.each(['catalog', 'recommendations'] as const)('uses a generic guide once for a cancelled direct install from %s', async surface => {
+    const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
+    Object.assign(window.electronAPI.pluginMarket, { install });
+    if (surface === 'recommendations') {
+      window.electronAPI.pluginMarket.recommendations = async () => [detail,
+        ...[1, 2].map(index => ({ ...detail, pluginId: `other-${index}`, ghostId: `other-${index}`, name: `Other ${index}` }))];
+    }
+    render(<MemoryRouter initialEntries={[{
+      pathname: '/plugins', state: { pluginInstallEntry: {
+        pluginId: null, ghostId: detail.ghostId, source: 'retired_feature_replacement',
+        dataOwnerId: auth.dataOwnerId, dataOwnerGeneration: auth.dataOwnerGeneration,
+      } },
+    }]}><GhostPluginPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+    const region = surface === 'recommendations'
+      ? within((await screen.findByText('settings.ghosts.page.todayRecommendations')).closest('section')!)
+      : screen;
+    const target = await region.findByRole('button', { name: detail.name });
+    const installButton = (card: HTMLElement) => within(card.closest('article')!).getByRole('button', { name: 'settings.ghosts.page.installAria' });
+    fireEvent.click(installButton(target));
+    await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(detail.pluginId, expect.objectContaining({
+      installSource: 'retired_feature_replacement',
+    })));
+
+    fireEvent.change(openPluginSearch(), { target: { value: detail.name } });
+    const searchCard = await screen.findByRole('button', { name: detail.name });
+    await waitFor(() => expect(installButton(searchCard)).toHaveProperty('disabled', false));
+    fireEvent.click(installButton(searchCard));
+    await waitFor(() => expect(install).toHaveBeenNthCalledWith(2, detail.pluginId, expect.objectContaining({
+      installSource: 'market_search',
+    })));
+  });
+
+  it('uses the generic guide once and attributes a later independent install to search', async () => {
+    const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
+    Object.assign(window.electronAPI.pluginMarket, { install });
+    const related = { ...detail, pluginId: 'related-plugin', ghostId: 'related-plugin', name: 'Related Plugin',
+      manifest: { ...detail.manifest, id: 'related-plugin' } };
+    const snapshot = window.electronAPI.pluginMarket.snapshot;
+    window.electronAPI.pluginMarket.snapshot = async () => ({ ...await snapshot(), items: [detail, related] });
+    loadDetail.mockImplementation(async id => id === related.pluginId ? related : detail);
+    render(<MemoryRouter initialEntries={[{
+      pathname: '/plugins', state: { pluginInstallEntry: {
+        pluginId: null, ghostId: detail.ghostId, source: 'retired_feature_replacement',
+        dataOwnerId: auth.dataOwnerId, dataOwnerGeneration: auth.dataOwnerGeneration,
+      } },
+    }]}><GhostPluginPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+    fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+    const recommendations = await screen.findByRole('region', { name: 'settings.ghosts.detail.morePlugins' });
+    fireEvent.click(within(recommendations).getByRole('button', { name: related.name }));
+    expect(await screen.findByRole('heading', { name: related.name, level: 1 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    expect(await screen.findByRole('heading', { name: detail.name, level: 1 })).toBeTruthy();
+    const installButton = () => screen.getByRole('button', { name: 'settings.ghosts.market.install' });
+    await waitFor(() => expect(installButton()).toHaveProperty('disabled', false));
+    fireEvent.click(installButton());
+    await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(detail.pluginId, expect.objectContaining({
+      installSource: 'retired_feature_replacement',
+    })));
+    await waitFor(() => expect(installButton()).toHaveProperty('disabled', false));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+
+    const query = openPluginSearch();
+    fireEvent.change(query, { target: { value: detail.name } });
+    const result = await screen.findByRole('button', { name: detail.name });
+    fireEvent.click(within(result.closest('article')!).getByRole('button', { name: 'settings.ghosts.page.installAria' }));
+    await waitFor(() => expect(install).toHaveBeenNthCalledWith(2, detail.pluginId, expect.objectContaining({
+      installSource: 'market_search',
+    })));
+  });
+
+  it.each(['verified-link', 'query-only', 'old-owner'] as const)('attributes market sharing from the bound deep-link marker: %s', async origin => {
+    const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
+    Object.assign(window.electronAPI.pluginMarket, { install });
+    render(<MemoryRouter initialEntries={[{
+      pathname: '/plugins', search: `?market=${detail.pluginId}`,
+      ...(origin === 'query-only' ? {} : { state: { pluginInstallEntry: {
+        pluginId: detail.pluginId, source: 'market_share', dataOwnerId: auth.dataOwnerId,
+        dataOwnerGeneration: auth.dataOwnerGeneration - (origin === 'old-owner' ? 1 : 0),
+      } } }),
+    }]}><GhostPluginPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toHaveProperty('disabled', false));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.market.install' }));
+    await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(detail.pluginId, expect.objectContaining({
+      installSource: origin === 'verified-link' ? 'market_share' : 'market_detail',
+    })));
+  });
   // Unit: the existing market-to-installed jump must also reveal configuration when
   // both details use the same review ID and the market review tab was selected.
   it.each(['details', 'reviews'] as const)('opens installed configuration from the market %s tab', async (tab) => {
@@ -985,6 +1098,14 @@ describe('plugin page return navigation', () => {
       expect(await screen.findByRole('heading', { name: 'Third Plugin', level: 1 })).toBeTruthy();
       expect(await names()).toEqual([detail.name, 'Second Plugin', 'Fourth Plugin']);
       expect(facts().open).toBe(false);
+      const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
+      Object.assign(window.electronAPI.pluginMarket, { install });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toHaveProperty('disabled', false));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.market.install' }));
+      await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(
+        'third', expect.objectContaining({ installSource: 'market_detail_related' }),
+      ));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toHaveProperty('disabled', false));
       fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
       expect(await screen.findByRole('heading', { name: detail.name, level: 1 })).toBeTruthy();
       expect(await names()).toEqual(['Second Plugin', 'Third Plugin', 'Fourth Plugin']);
@@ -2283,6 +2404,7 @@ describe('retirement migration from the original plugin', () => {
         expect.objectContaining({
           expectedReleaseId: baguette.releaseId,
           expectedManifest: baguette.manifest,
+          installSource: 'retired_feature_replacement',
         }),
       ),
     );

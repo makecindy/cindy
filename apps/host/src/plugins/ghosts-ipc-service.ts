@@ -659,12 +659,12 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       ensureFocusTracker(runtime, owner).note(normalized);
     },
 
-    getSetupStatus(id: string): GhostSetupStatus {
+    getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {
       const runtime = requireRuntime();
       let ghost: InstalledGhost | null = null;
       // A display read, also while held: the plugin and any reused OAuth account
       // source resolve against one read-only roster, never the repairing lookup.
-      const roster = runtime.readOnlyRoster();
+      const roster = runtime.readOnlyRoster(locale);
       const oauth = runtime.authorization.oauthReadOnly(roster);
       return handleGhostSetupStatusRequest({
         id,

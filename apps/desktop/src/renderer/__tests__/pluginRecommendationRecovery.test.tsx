@@ -140,7 +140,9 @@ describe('plugin recommendation recovery', () => {
       toast: { error: vi.fn() },
     });
     await run({ suggestion, ownerId: 'owner', targetKey: 'local', workingDir: '/project' });
-    expect(runPluginInPlace).toHaveBeenCalledWith({ ghostId: 'mail', workingDir: '/project' }, expect.anything());
+    expect(runPluginInPlace).toHaveBeenCalledWith({
+      ghostId: 'mail', workingDir: '/project', installSource: 'composer_plugin_suggestion',
+    }, expect.anything());
     expect(fillComposerWithSuggestion).toHaveBeenCalledWith('$mail Review my mail');
     expect(markUsed).toHaveBeenCalledWith('mail');
     expect(navigate).not.toHaveBeenCalled();

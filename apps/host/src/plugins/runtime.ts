@@ -228,8 +228,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   // reconciles the identity registry and may quarantine malformed bytes.
   // One scan serves every lookup of a display query, so they agree with each other.
   // `readFacts` runs the manager's registry readers (first-party facts) over the same projection.
-  const readOnlyRoster = () => {
-    const roster = current() ? options.manager.readOnlyRoster() : null;
+  const readOnlyRoster = (locale?: SupportedLocale) => {
+    const roster = current() ? options.manager.readOnlyRoster(locale) : null;
     return {
       lookup: (id: string): InstalledGhost | null => {
         if (!current() || !roster) return null;

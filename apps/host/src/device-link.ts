@@ -15,6 +15,7 @@ import WebSocket from 'ws';
 import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL } from '../../desktop/src/shared/agentIsland.js';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
@@ -1400,6 +1401,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     sameAccountCapabilities: () => [
       DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
       ...(readMachineStatus || agentNetActive() ? [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] : []),
+      // The Host tracker relays Worker activity edges through the shared dispatcher's capability gate.
+      CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
     ],
     app: { getVersion: () => deps.version },
     ...tags, TASK_TAG_CHANNEL,

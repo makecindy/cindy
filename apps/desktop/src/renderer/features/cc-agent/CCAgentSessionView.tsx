@@ -484,7 +484,7 @@ import {
   getDroppedFileItems,
   type DroppedFileItems,
 } from '@/lib/fileDrop';
-import { getCollaborationStartErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure, workerAgentDeviceErrorMessage } from './collaborationErrors';
+import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
 import { consumePendingRemoteCollab, enableRemoteCollabForSession } from './remoteCollabHandoff';
@@ -2246,6 +2246,7 @@ function CCAgentSessionContent({
     errorIsRecoverable,
     errorRetryText,
     queueHeadRetry,
+    worktreeRestoreRecheckKey,
     errorCanContinue,
     errorPersistId,
     disposedErrorPersistId,
@@ -4436,12 +4437,7 @@ function CCAgentSessionContent({
         log.error('enableOrca failed', err);
         if (remoteProject && remoteWorkerProjectFailure(err, form)) throw err;
         if (remoteProject) setCreateWorkerOpen(false);
-        toast.error(
-          (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
-            || getCollaborationStartErrorMessage(err, t, {
-              remoteDevice: Boolean(remoteDeviceId),
-            }),
-        );
+        toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)));
       } finally {
         setEnableBusy(false);
       }
@@ -7892,6 +7888,7 @@ function CCAgentSessionContent({
                 deviceId={rightSidebarDeviceLinkDeviceId}
                 online={rightSidebarDeviceLinkDeviceId === null || remoteConn === 'connected'}
                 sessionId={sessionId}
+                recheckKey={worktreeRestoreRecheckKey}
                 style={{ width: inputWidth }}
               />
             )}

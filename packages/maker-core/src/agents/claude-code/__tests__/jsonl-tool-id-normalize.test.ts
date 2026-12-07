@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -976,6 +977,35 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
     expect(await readdir(tmpDir)).toHaveLength(3);
   });
 
+  it('长文件名仍可在原时间戳备份的路径预算内备份和发布', async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-long-'));
+    const filePath = path.join(tmpDir, 'a'.repeat(203) + '.jsonl');
+    const original = assistantEntry('a1', [toolUse('Bash_210')]);
+    await writeFile(filePath, original);
+    const limit = filePath.length + '.bak.20261207-101500000'.length;
+    const fs = (await import('node:fs')).promises;
+    const rename = vi.spyOn(fs, 'rename');
+    try {
+      const result = await normalizeClaudeSessionJsonlToolIds(filePath);
+      expect(result.changed).toBe(true);
+      expect(result.backupPath!.length).toBeLessThanOrEqual(limit);
+      const publish = rename.mock.calls.find(([, destination]) => destination === result.backupPath);
+      expect(publish).toBeDefined();
+      expect(String(publish![0]).length).toBeLessThanOrEqual(limit);
+      expect(await readFile(result.backupPath!, 'utf8')).toBe(original);
+      await writeFile(filePath, original);
+      expect((await normalizeClaudeSessionJsonlToolIds(filePath)).backupPath).toBe(result.backupPath);
+      await writeFile(result.backupPath!, 'keep this candidate');
+      await writeFile(filePath, original);
+      const alternate = await normalizeClaudeSessionJsonlToolIds(filePath);
+      expect(alternate.backupPath!.length).toBeLessThanOrEqual(limit);
+      expect(await readFile(result.backupPath!, 'utf8')).toBe('keep this candidate');
+      expect(await readFile(alternate.backupPath!, 'utf8')).toBe(original);
+    } finally {
+      rename.mockRestore();
+    }
+  });
+
   it('preserves a damaged backup and publishes a complete stage left by an interrupted writer', async () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-normalize-'));
     const file = path.join(tmpDir, 'session.jsonl');
@@ -988,12 +1018,18 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
     const damaged = Buffer.from(original);
     damaged[0] = 0;
     await writeFile(first.backupPath!, damaged);
-    const staged = first.backupPath! + '.pending-00000000-0000-4000-8000-000000000001';
+    const { rename, stat } = await import('node:fs/promises');
+    const digest = createHash('sha256').update(original).digest('hex');
+    const oldBackup = file + '.bak.' + digest + '-' + ((await stat(file)).mode & 0o777).toString(8);
+    const staged = oldBackup + '.pending-00000000-0000-4000-8000-000000000001';
     await writeFile(staged, original, { mode: 0o600 });
     const next = await normalizeClaudeSessionJsonlToolIds(file);
     expect(await readFile(first.backupPath!)).toEqual(damaged);
     expect(await readFile(next.backupPath!)).toEqual(original);
     expect(await readdir(tmpDir)).toHaveLength(3);
+    await rename(next.backupPath!, oldBackup + '-1');
+    await writeFile(file, original);
+    expect((await normalizeClaudeSessionJsonlToolIds(file)).backupPath).toBe(oldBackup + '-1');
   });
 
   it('权限保留: 重写文件与 .bak 备份沿用原文件权限(不默认 0644 放宽)', async () => {

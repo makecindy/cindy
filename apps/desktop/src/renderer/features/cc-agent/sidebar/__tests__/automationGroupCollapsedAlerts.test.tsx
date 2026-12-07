@@ -116,7 +116,12 @@ vi.mock('@/state/agentIslandActivity', () => ({
 }));
 
 vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
-  scheduleFocusPath: (id: string) => `/cc-agent/scheduled?focus=${id}`,
+  scheduleFocusPath: (id: string, deviceId?: string | null) =>
+    deviceId
+      ? `/cc-agent/scheduled?device=${encodeURIComponent(deviceId)}&focus=${encodeURIComponent(id)}`
+      : `/cc-agent/scheduled?focus=${encodeURIComponent(id)}`,
+  scheduleDevicePath: (deviceId: string) =>
+    `/cc-agent/scheduled?device=${encodeURIComponent(deviceId)}`,
 }));
 
 // mock 之后再 import,确保组件拿到探针版依赖。
@@ -258,7 +263,7 @@ it('opens the remote device automation settings from its group header', () => {
     deviceLinkDeviceId: 'studio',
   }));
   fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.scheduleBinding.viewTask' }));
-  expect(navigate).toHaveBeenCalledWith('/device-settings?deviceId=studio&tab=schedules', expect.any(Object));
+  expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?device=studio&focus=sched-1');
 });
 
 describe('AutomationSessionGroupItem — 收起态的未处理告警', () => {

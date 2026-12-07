@@ -1563,8 +1563,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     const source = desktopCaptureSource(available, displayId, screen.getAllDisplays());
     return source ? encodeDesktopFrame(source.thumbnail) : null;
   },
-  clipboard: (action, text, isCurrent) =>
-    transferDesktopClipboard(action, text, isCurrent, (events) => input.input(events)),
+  clipboard: (action, text, isCurrent, options) =>
+    transferDesktopClipboard(action, text, isCurrent, (events) => input.input(events), options),
   clipboardContent: (action, content, isCurrent, options) =>
     transferDesktopClipboardContent(
       action,

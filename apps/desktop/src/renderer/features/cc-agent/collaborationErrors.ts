@@ -2,6 +2,7 @@ import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-wor
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
 import type { TFunction } from 'i18next';
+import type { CreateWorkerForm } from './CreateWorkerPopover';
 
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -117,10 +118,11 @@ export function executionDeviceErrorMessage(
   err: unknown,
   t: TFunction,
   deviceName: string | undefined,
-  withDir: boolean,
+  workingDir: string | undefined,
 ): string | null {
   const device = deviceName || t('orca.rolePill.unknownDevice');
-  switch (extractIpcError(err)?.code) {
+  const ipc = extractIpcError(err);
+  switch (ipc?.code) {
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
       return t('orca.createWorker.errors.deviceUnreachable', { device });
     case 'UNSUPPORTED_CAPABILITY':
@@ -131,9 +133,29 @@ export function executionDeviceErrorMessage(
       return t('orca.createWorker.errors.dirRejected', { device });
     case 'REMOTE_WORKDIR_UNAVAILABLE':
       return t('orca.createWorker.errors.dirUnavailable', { device });
-    case 'INVALID_PARAMS':
-      return withDir ? t('orca.createWorker.errors.dirRejected', { device }) : null;
+    case 'INVALID_PARAMS': {
+      // Older Lead hosts also use INVALID_PARAMS for these exact directory reasons.
+      // The same code covers model validation, so a selected directory alone is not evidence.
+      if (!workingDir) return null;
+      const message = ipc.message;
+      const legacyRejected = deviceName && message === `${deviceName} 上找不到这个目录或不允许使用：${workingDir}。Worker 没有创建。`;
+      return message === 'working_dir must be an absolute directory on the execution device' || legacyRejected
+        ? t('orca.createWorker.errors.dirRejected', { device })
+        : null;
+    }
     default:
       return null;
   }
+}
+
+/** Keep the first and subsequent Worker creation errors on the same device-aware path. */
+export function getWorkerCreationErrorMessage(
+  err: unknown,
+  t: TFunction,
+  form: Pick<CreateWorkerForm, 'executionDeviceId' | 'executionDeviceName' | 'workingDir' | 'agentDeviceId'>,
+  remoteDevice: boolean,
+): string {
+  return (form.executionDeviceId && executionDeviceErrorMessage(err, t, form.executionDeviceName, form.workingDir))
+    || (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
+    || getCollaborationStartErrorMessage(err, t, { remoteDevice });
 }

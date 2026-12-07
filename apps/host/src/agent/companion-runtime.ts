@@ -74,6 +74,8 @@ export function startHostCompanionRuntime(ports: {
   media(api: CompanionApi, current: () => boolean): RoomMedia;
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
+  /** 这个账号的某个设置项变了(这台或同账号其他设备写的);使用方各自只重读自己的键。 */
+  accountPreferenceChanged(key: string): void;
   wakeQueued?(): void;
   removeRetired?(botId: string, assertRetired: () => void): Promise<void>;
   log: CompanionLog;
@@ -568,6 +570,8 @@ export function startHostCompanionRuntime(ports: {
           const actorChanged = event.changes.some((change: { type?: unknown }) => change?.type === 'actor.changed');
           const hints = new Map<string, string>();
           for (const change of event.changes) {
+            // Only the account's own preferences reach this actor scope; consumers read the key themselves.
+            if (change?.type === 'preference.changed' && typeof change.entityId === 'string') ports.accountPreferenceChanged(change.entityId);
             if (change?.type !== 'work.available' || !Array.isArray(change.data?.work)) continue;
             for (const hint of change.data.work) if (typeof hint?.conversationId === 'string' && typeof hint?.botId === 'string')
               hints.set(hint.conversationId, hint.botId);

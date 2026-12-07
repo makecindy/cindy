@@ -3,6 +3,8 @@ export interface OfflinePushQueueItem {
   payload: unknown;
   /** The topic that controls whether this item may be replayed. */
   topic: string;
+  /** Process-local admission fact; never sent in the wire payload. */
+  requiresOrcaWorkerActivity?: true;
   /** Source app-session boundary for late-frame ingress fencing. */
   ownerStamp?: { dataOwnerId: string | null; ownerGeneration: number };
 }
@@ -101,10 +103,11 @@ export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): O
       const queue = prune(deviceId);
       if (!topics || topics.includes(LEGACY_TOPIC)) {
         byDevice.delete(deviceId);
-        return queue.map(({ channel, payload, topic, ownerStamp }) => ({
+        return queue.map(({ channel, payload, topic, ownerStamp, requiresOrcaWorkerActivity }) => ({
           channel,
           payload,
           topic,
+          ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity } : {}),
           ...(ownerStamp ? { ownerStamp } : {}),
         }));
       }
@@ -113,18 +116,20 @@ export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): O
       const remaining = queue.filter((item) => !allowed.has(item.topic));
       if (remaining.length > 0) byDevice.set(deviceId, remaining);
       else byDevice.delete(deviceId);
-      return selected.map(({ channel, payload, topic, ownerStamp }) => ({
+      return selected.map(({ channel, payload, topic, ownerStamp, requiresOrcaWorkerActivity }) => ({
         channel,
         payload,
         topic,
+        ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity } : {}),
         ...(ownerStamp ? { ownerStamp } : {}),
       }));
     },
     snapshot(deviceId): OfflinePushQueueItem[] {
-      return prune(deviceId).map(({ channel, payload, topic, ownerStamp }) => ({
+      return prune(deviceId).map(({ channel, payload, topic, ownerStamp, requiresOrcaWorkerActivity }) => ({
         channel,
         payload,
         topic,
+        ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity } : {}),
         ...(ownerStamp ? { ownerStamp } : {}),
       }));
     },

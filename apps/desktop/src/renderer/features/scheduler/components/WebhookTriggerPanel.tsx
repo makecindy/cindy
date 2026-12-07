@@ -17,6 +17,7 @@ import { toast } from '@/lib/toast';
 import { WebhookAccountManager } from './WebhookAccountManager';
 import { usePluginEventSources } from './PluginEventSourceFields';
 import { webhookEventOptions } from '../lib/webhookEventOptions';
+import { getWebhookStatusOnDevice } from '../lib/schedulerTransport';
 import appI18n from 'i18next';
 
 type WebhookStatus = Awaited<ReturnType<typeof window.electronAPI.maker.schedule.webhookStatus>>;
@@ -94,8 +95,19 @@ const errorCode = (error: unknown): string =>
  * 任务详情里的接收地址与密钥。生成的密钥明文只留在这个组件的内存里，切换任务即消失；
  * 粘贴的密钥保存后立即清空输入框，不回显。
  */
-export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }: { schedule: Schedule; connectionSetupVisible?: boolean }) {
+export function WebhookTriggerPanel({
+  schedule,
+  connectionSetupVisible = true,
+  deviceId = null,
+  deviceOnline = true,
+}: {
+  schedule: Schedule;
+  connectionSetupVisible?: boolean;
+  deviceId?: string | null;
+  deviceOnline?: boolean;
+}) {
   const { t } = useTranslation();
+  const isRemote = Boolean(deviceId);
   const confirmDialog = useOptionalConfirmDialog();
   const [status, setStatus] = useState<WebhookStatus>(null);
   const [secret, setSecret] = useState<string | null>(null);
@@ -125,6 +137,10 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
   }, [scheduleId]);
 
   useEffect(() => {
+    if (isRemote && !deviceOnline) {
+      setStatus(null);
+      return;
+    }
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
@@ -132,7 +148,7 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
       // another IPC request when that read eventually finishes.
       if (statusRequest.current) await statusRequest.current;
       if (!current) return;
-      const request = window.electronAPI.maker.schedule.webhookStatus(scheduleId).then(
+      const request = getWebhookStatusOnDevice(deviceId, scheduleId).then(
         (next) => {
           if (current) setStatus(next);
         },
@@ -150,7 +166,7 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
       current = false;
       clearTimeout(timer);
     };
-  }, [scheduleId, scheduleRevision, revision]);
+  }, [deviceId, deviceOnline, isRemote, scheduleId, scheduleRevision, revision]);
 
   useEffect(() => {
     if (status?.problem === 'released') {
@@ -389,7 +405,7 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
                   <CopyableValue value={status.url} label={t('scheduler.webhook.url')} />
                 )}
                 <p>{t('scheduler.webhook.addressHint', { sender: senderName })}</p>
-                {!local && (
+                {!local && !isRemote && (
                   <Button
                     variant="secondary"
                     size="sm"
@@ -400,7 +416,12 @@ export function WebhookTriggerPanel({ schedule, connectionSetupVisible = true }:
                   </Button>
                 )}
               </div>
-              {secretFrom !== null && (
+              {isRemote && (
+                <p className="text-12 text-[var(--text-tertiary)]">
+                  {t('scheduler.webhook.remoteManageHint')}
+                </p>
+              )}
+              {secretFrom !== null && !isRemote && (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-13 font-medium text-[var(--text-primary)]">

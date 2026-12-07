@@ -5210,12 +5210,12 @@ export function ModelSelector({
     providers: remoteProviders,
   });
   remoteModelListStatusRef.current = remoteModelListStatus;
-  const remoteModelLoading = draftModelPending || providersOverrideState?.status === 'loading' ||
+  const remoteModelLoading = (draftModelPending && !!deviceId) || providersOverrideState?.status === 'loading' ||
     (sshCodexCurrent && sshCodex?.status === 'loading') || (!!deviceId && remoteModelListStatus === 'loading');
-  const localModelLoading = !deviceId && !providersOverride && !sshCodexCurrent && !localProviders.loadFailed && (
+  const localModelLoading = (draftModelPending && !deviceId) || (!deviceId && !providersOverride && !sshCodexCurrent && !localProviders.loadFailed && (
     localProviders.loading ||
     (agentKind === 'codex' ? codex.loading : agentKind === 'pi' ? pi.loading : cc.loading)
-  );
+  ));
   const visibleModels = useMemo(
     () =>
       selectVisibleModels({
@@ -5361,6 +5361,7 @@ export function ModelSelector({
     ? fallbackOption.label
     : (localizedName ??
       (remoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
+      (draftModelPending ? t('newChat.modelSelector.trigger.loading') : null) ??
       (triggerRemoteModelLoadFailed ? t('newChat.modelSelector.remoteLoadFailedShort') : null) ??
       managedAutoSwitchFallbackLabel ??
       (unknownLabel !== '' ? unknownLabel : null) ??
@@ -5442,6 +5443,7 @@ export function ModelSelector({
   // device-link 远程会话不走此 CTA(控制端无法替被控端连来源;hasConnectedSource 是本机口径)。
   // SSH Codex 用远端主机自己的登录，本机有没有 Codex 来源与它无关。
   const noSource =
+    !draftModelPending &&
     !providersOverride &&
     !sshCodexCurrent &&
     !actualRoute &&
@@ -5490,7 +5492,9 @@ export function ModelSelector({
   // trigger 图标的统一规则:当前 (来源, 模型) 条目的 icon(AI Gateway / 目录设定)优先,
   // 缺省回落来源供应商标 —— 与列表行、手机版同一套口径(ModelIconMark)。
   const fallbackMarkProvider = !resolvedTriggerSource && !activeSourceId ? managedRouteLocalFallback?.provider : undefined;
-  const markSourceId = resolvedTriggerSource ? currentProviderId : (activeSourceId ?? fallbackMarkProvider?.id ?? null);
+  const markSourceId = draftModelPending
+    ? null
+    : (resolvedTriggerSource ? currentProviderId : (activeSourceId ?? fallbackMarkProvider?.id ?? null));
   const markProvider = resolvedTriggerSource ? resolvedTriggerSource.provider : (triggerActiveProvider ?? fallbackMarkProvider);
   const triggerModelIcon = resolvedTriggerSource
     ? markProvider && agentKind ? getModel(markProvider, modelId, agentKind)?.icon : undefined
@@ -5639,7 +5643,7 @@ export function ModelSelector({
   const showStaleList = !pendingManagedRouteSwitch && unconfirmedList && (showSourceDisconnected || lastConfirmedAt !== undefined);
   // The read failed because the provider's service could not be reached: say that, not "not updated".
   const staleUnreachable = showStaleList && routeProvider?.subscriptionReadUnreachable === true;
-  const showSourceIssue = showSourceDisconnected || showStaleList;
+  const showSourceIssue = !draftModelPending && (showSourceDisconnected || showStaleList);
   // The next send moves the task to the engine its catalog names, so the model missing on the
   // current engine is a pending switch. Preview the target only on the composer button.
   const silentSwitchAgent = silentSwitchTarget && silentSwitchModel?.silentSwitch === true &&
@@ -5872,10 +5876,12 @@ export function ModelSelector({
   // 字段没有 Agent 身份时用它正在用的引擎(vendorKey);跟随、路由、插件模型与插件引擎各写各的，不画内置引擎标。
   const fieldShowsBuiltinModel = isFieldTrigger && !!modelId && !followLabelShown &&
     !shownModelGroupRow && !triggerEngine && !activePluginModel;
-  const markVendor = engineMarkVendor ??
-    (fieldShowsBuiltinModel
-      ? agentIdentity ? (agentIdentity.state !== 'pending' ? agentIdentity.vendorKey : null) : vendorKey ?? null
-      : null);
+  const markVendor = draftModelPending
+    ? null
+    : (engineMarkVendor ??
+        (fieldShowsBuiltinModel
+          ? agentIdentity ? (agentIdentity.state !== 'pending' ? agentIdentity.vendorKey : null) : vendorKey ?? null
+          : null));
   const displayedEngineMarkVendor = silentSwitchAgent?.vendor ?? markVendor;
   const engineMarkOption = silentSwitchAgent ?? (markVendor ? agentOptionOf(markVendor) : null);
   // 引擎小标 + 深度在窄工具条下保留；极窄时让位给模型名。自定义智能路由同样保留强度按钮，括号短名在窄工具条优先让位。
@@ -5941,7 +5947,7 @@ export function ModelSelector({
   // 草稿选着自定义智能路由时，休眠底层模型断开或无源不挡住路由自己的思考强度按钮。
   const isDraftCustomRoute = !!shownModelGroupRow && !isManagedCustomRoute && !modelGroups?.managedMeta?.pendingSwitch;
   const shortcutAllowed = showEffortShortcut && morphEnabled && configurationEnabled === true &&
-    showTriggerTailContent && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
+    showTriggerTailContent && !draftModelPending && (isDraftCustomRoute || (!noSource && !showSourceIssue && !remoteModelLoading && !triggerRemoteModelLoadFailed));
   const shortcutEfforts = triggerProviderModel?.efforts ?? [];
   // 调速 = 模型条目支持 × 当前引擎运行时支持 × 该入口允许调(与面板行同一套判定)。
   const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
@@ -6751,7 +6757,7 @@ export function ModelSelector({
         </>
       ) : (
         <>
-          {!currentModel && remoteModelLoading && (
+          {!currentModel && (remoteModelLoading || draftModelPending) && (
             <span className="inline-flex shrink-0 animate-spinner text-[var(--text-tertiary)] motion-reduce:animate-none">
               <Loader2 size={dense ? 12 : 13} />
             </span>

@@ -26,7 +26,9 @@ export function registerRightSidebarTabsIpc(): void {
           catch (err) { log.warn('right sidebar tabs change broadcast failed', { sessionId, err }); }
         },
       });
-      return service[action](payload);
+      return action === 'close'
+        ? service.close(payload, { trustedNativeClient: true })
+        : service[action](payload);
     });
   }
   log.info('rightSidebarTabs IPC handlers registered');
