@@ -1660,7 +1660,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                         )}>
                         <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
-                          <span className="flex min-w-0 items-baseline gap-1.5">
+                          <span className="flex min-w-0 items-baseline gap-2">
                             <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
                             <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={cn('max-w-[40%] shrink-[2]', remoteMutedClass)} />
                           </span>
@@ -1780,7 +1780,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
                   >
                     <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
                     <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
-                      <span className="flex min-w-0 items-baseline gap-1.5">
+                      <span className="flex min-w-0 items-baseline gap-2">
                         {bot.pinnedAt ? (
                           <Pin
                             size={11}

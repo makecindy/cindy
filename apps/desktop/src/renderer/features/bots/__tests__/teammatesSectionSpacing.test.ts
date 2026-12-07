@@ -12,8 +12,8 @@
  *   .row-open  { flex:1; padding:8px 10px; gap:10px }                     → px-2.5 gap-2.5(左右对称;
  *                                                                           行高见 2026-11-06)
  *   .row-l1    { display:flex; align-items:baseline; gap:8px }            → gap-2
- *   .row-l2    { display:flex; align-items:center; gap:8px; margin-top:2px } → gap-2 + 外层 flex-col gap-0.5
- *   .row-meta  { min-width:40px; align-items:flex-end }                   → min-w-10 items-end
+ *   .row-l2    { 横向间隔 8px；距首行 2px }                               → 网格 gap-x-2 gap-y-0.5
+ *   .row-meta  { 时间靠右、不折行；展开按钮只占第二行 }                      → 网格右列，独立折叠按钮
  *   .row-name  { font-size:14px }                                        → text-14
  *   .row-time  { font-size:11px; flex:none }                             → text-11 shrink-0
  *   .row-prev  { font-size:12.5px }                                      → text-12(仓库字号阶梯里最近的一档)
@@ -52,7 +52,9 @@ const code = source
 /** 可点行本体(头像 + 两行文字)的类名串。 */
 const ROW_BUTTON_CLASS =
   'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left';
-const ROW_CONTAINER_CLASS = 'group relative flex w-full items-center rounded-lg transition-colors';
+const ROW_CONTAINER_CLASS = 'group relative flex w-full min-w-0 items-center rounded-lg transition-colors';
+const ROW_CONTENT_GRID = 'grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5';
+const ROW_TIMESTAMP_CLASS = 'min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums';
 
 describe('伙伴行的间距基线', () => {
   it('行容器不带内边距,也不再给行尾留占位列', () => {
@@ -79,31 +81,28 @@ describe('伙伴行的间距基线', () => {
   });
 
   it('两行之间 2px,行内元素之间 8px', () => {
-    expect(source).toContain('<span className="flex min-w-0 flex-1 flex-col gap-0.5">');
-    expect(source).toContain('<span className="flex items-baseline gap-2">');
-    expect(source).toContain('<span className="flex min-w-0 items-center gap-2">');
+    expect(code.split(`<span className="${ROW_CONTENT_GRID}">`)).toHaveLength(3);
+    expect(code.split('<span className="flex min-w-0 items-baseline gap-2">')).toHaveLength(3);
   });
 
   it('五要素的字号与固定尺寸不漂', () => {
-    // 名字 14px / 时间 11px / 预览 12px。
+    // 名字 14px / 预览 12px；时间字号由下面的右列断言锁定。
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
-    expect(source).toContain("cn('min-h-4 text-11 tabular-nums', mutedClass)");
-    expect(source).toContain("'min-w-0 flex-1 truncate text-12 leading-4',");
-    // 未读由行尾状态点表达，时间列占位仍与 main 一致。
+    expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
+    // 未读由第二行行尾状态点表达。
     expect(source).toContain('<BotAvatar bot={bot} size="row" />');
   });
 
-  it('时间保留 main 的右列布局，较长的相对时间不折行', () => {
-    const subtitleStart = source.indexOf('{showRunning ? <TeammateRunningPreview>{subtitleText}');
-    const start = source.indexOf(
-      '<span className="flex min-w-10 shrink-0 self-stretch flex-col items-end justify-between whitespace-nowrap py-0.5">',
-      subtitleStart,
-    );
-    const metaColumn = source.slice(start, source.indexOf('</button>', start));
-    expect(metaColumn).toContain('flex min-h-4 items-center justify-end');
-    const subtitle = source.slice(subtitleStart, start);
-    expect(subtitle).toContain('<TeammateRowStatus status={status} />');
-    expect(metaColumn).toContain("cn('min-h-4 text-11 tabular-nums', mutedClass)");
+  it.each([
+    ['remote', 'remoteMutedClass', 'remoteKey'],
+    ['local', 'mutedClass', 'localRowKey'],
+  ])('%s 行时间靠右不折行，折叠按钮只在第二行预留空间', (kind, mutedClass, rowKey) => {
+    const timestamp = `<span data-teammate-timestamp className={cn('${ROW_TIMESTAMP_CLASS}', ${mutedClass})}>`;
+    expect(code).toContain(timestamp);
+    const secondLine = code.slice(code.indexOf(timestamp), code.indexOf('</button>', code.indexOf(timestamp)));
+    expect(secondLine).toContain(`'flex min-h-4 items-center justify-end gap-1', ${kind}HasNested && 'pr-5'`);
+    expect(secondLine).toContain('<TeammateRowStatus');
+    expect(code).toContain(`<span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(${rowKey})}</span>`);
   });
 
   it('管理菜单不再占据消息行宽度', () => {

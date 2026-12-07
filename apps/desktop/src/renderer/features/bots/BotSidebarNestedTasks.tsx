@@ -146,7 +146,7 @@ function NestedTaskContextMenu({
       role="menu"
       data-testid="bot-nested-task-context-menu"
       style={{ left, top }}
-      className="fixed z-popover w-48 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1 shadow-[var(--shadow-menu)]"
+      className="fixed z-popover w-48 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-1"
     >
       <button type="button" role="menuitem" className={itemClass} onClick={() => { onClose(); onOpenInMain(item); }}>
         {t('bots.workspace.openInMain')}
