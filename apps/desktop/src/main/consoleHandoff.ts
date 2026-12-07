@@ -323,7 +323,6 @@ export async function withConsoleHandoffDeadline(
   }
 }
 
-/** Exported for tests. Anonymous request, so it must not carry session cookies. */
 export async function fetchConsolePublicOrigin(authBaseUrl: string): Promise<string | null> {
   const normalizedBase = authBaseUrl.replace(/\/+$/, '');
   const now = Date.now();
