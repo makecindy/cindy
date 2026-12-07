@@ -90,6 +90,7 @@ export const SCHEDULE_INDEX_FAILURE_TTL_MS = 30_000;
 interface ScheduleIndexThrottleEntry {
   at: number;
   promise: Promise<Map<string, RemoteSessionScheduleInfo>>;
+  acceptedIndex?: Map<string, RemoteSessionScheduleInfo>;
   pending: boolean;
   invalidated: boolean;
   /** 该轮加载失败的时刻;非 null 表示条目处于负缓存态。 */
@@ -230,7 +231,7 @@ export function loadSessionScheduleIndexThrottled(
   };
   entries.set(key, entry);
   promise.then(
-    () => {
+    (index) => {
       entry.pending = false;
       if (entry.invalidated) {
         if (entries.get(key) === entry) entries.delete(key);
@@ -239,7 +240,10 @@ export function loadSessionScheduleIndexThrottled(
       // TTL 语义是「完成后 TTL 内复用」:一轮 load 本身耗时较长(1+N 串行)时,
       // 若从启动时刻起算,可复用窗口会被吃掉大半甚至直接过期(review 反馈)。
       // 成功落定时把基准挪到 resolve 时刻;在途期间的复用由单飞(同一 promise)保证。
-      if (entries.get(key) === entry) entry.at = now();
+      if (entries.get(key) === entry) {
+        entry.at = now();
+        entry.acceptedIndex = index;
+      }
     },
     (error) => {
       entry.pending = false;
@@ -378,6 +382,14 @@ function invalidateScheduleIndexEntry(cache: ScheduleIndexCache, deviceId: strin
  */
 export function getScheduleIndexInvalidationVersion(deviceId: string, includeHistory = false): number {
   return scheduleIndexCache(includeHistory).versions.get(deviceId) ?? 0;
+}
+
+export function isCurrentSessionScheduleIndex(
+  deviceId: string,
+  index: Map<string, RemoteSessionScheduleInfo>,
+  includeHistory = false,
+): boolean {
+  return scheduleIndexCache(includeHistory).entries.get(deviceId)?.acceptedIndex === index;
 }
 
 /** Clear cache, invalidation generations and binding knowledge (account switch, tests). */

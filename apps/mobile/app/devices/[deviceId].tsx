@@ -90,9 +90,9 @@ import {
   useRemoteScheduleMirrorInvalidations,
 } from '@/scheduler/remoteScheduleEvents';
 import {
-  getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
+  isCurrentSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
 } from '@/session/scheduleIndex';
 import { shouldShowCachedHistoryNotice, shouldSuppressRemoteListEmptyState } from '@/session/sessionEmptyState';
@@ -385,18 +385,13 @@ function DeviceDetailScreenContent() {
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       // 节流缓存与首页共用同一 key(deviceId):两页交替浏览时不重复全量拉取(单飞 + TTL,
       // 拥塞背景见 scheduleIndex 注释)。
-      const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId, includeScheduleHistory);
       void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
         .then((nextIndex) => {
           if (!isCurrentQuery() || !canLoadScheduleIndex()) return;
-          if (getScheduleIndexInvalidationVersion(deviceId, includeScheduleHistory) !== invalidationVersion) return;
+          if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
           setScheduleIndex(nextIndex);
         })
-        .catch(() => {
-          if (!isCurrentQuery() || !canLoadScheduleIndex()) return;
-          if (getScheduleIndexInvalidationVersion(deviceId, includeScheduleHistory) !== invalidationVersion) return;
-          setScheduleIndex(new Map());
-        });
+        .catch(() => undefined);
       setLastSyncedAt(Date.now());
       setSyncedListQueryScope(listQueryScope);
     } catch (err) {
@@ -434,12 +429,11 @@ function DeviceDetailScreenContent() {
       && scheduleEventSnapshot.scheduleListVersion === 0
       && scheduleEventSnapshot.unreadClearVersion === 0
     ) return;
-    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId, includeScheduleHistory);
     const owner = getMobileAuthOwner();
     void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
       .then((nextIndex) => {
         if (listQueryScopeRef.current !== listQueryScope || !isMobileAuthOwnerCurrent(owner) || !canLoadScheduleIndex()) return;
-        if (getScheduleIndexInvalidationVersion(deviceId, includeScheduleHistory) !== invalidationVersion) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
         setScheduleIndex(nextIndex);
       })
       .catch(() => {

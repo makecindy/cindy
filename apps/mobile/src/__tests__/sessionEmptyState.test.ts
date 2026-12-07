@@ -111,7 +111,7 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
       },
       remoteScheduleEventStore: { clearDeviceMirrorInvalidation: () => undefined },
       invalidateOfflineScheduleIndexFailureFor: () => undefined,
-      getScheduleIndexInvalidationVersion: () => 0,
+      isCurrentSessionScheduleIndex: () => true,
       loadSharedSessionScheduleIndex: async () => new Map(), maker: {}, canLoadScheduleIndex: () => true,
       setScheduleIndex: () => undefined, setLastSyncedAt: () => undefined,
       setSyncedListQueryScope: (value: unknown) => { syncedScope = value; },
