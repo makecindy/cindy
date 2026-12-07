@@ -1438,7 +1438,7 @@ export class GhostTurnTranslator {
         this.endedAt = now();
         this.graceTimer = setTimeout(() => {
           this.graceTimer = null;
-          if (this.state === 'closing') this.finish(base, 'interrupted', undefined);
+          if (this.state === 'closing') this.finish(base, 'interrupted', this.continuationUsage);
         }, this.opts.graceMs ?? TURN_END_GRACE_MS);
       }
       return;
@@ -1478,8 +1478,8 @@ export class GhostTurnTranslator {
         agent: this.startedAgent ?? agent,
         ...(model !== undefined ? { model } : {}),
       },
-      'interrupted',
-      undefined,
+      this.pendingEndReason ?? 'interrupted',
+      mergeTurnUsage(this.continuationUsage, this.pendingUsage),
     );
   }
 

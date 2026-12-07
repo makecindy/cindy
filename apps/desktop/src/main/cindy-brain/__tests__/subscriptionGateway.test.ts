@@ -2018,6 +2018,30 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(ends).toHaveLength(1);
   });
 
+  it('终态error挂起后dispose:冲刷error终因与收据,不再丢失', () => {
+    const nowRef = { t: 0 };
+    const { tr, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 100;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true, usage: { inputTokens: 120, outputTokens: 40, segments: [{ inputTokens: 120, outputTokens: 40 }] } } });
+    nowRef.t = 200;
+    tr.dispose();
+    expect(ends).toMatchObject([{ endReason: 'error', usage: { inputTokens: 120, outputTokens: 40, requests: [{ inputTokens: 120, outputTokens: 40 }] } }]);
+    vi.advanceTimersByTime(1_000);
+    expect(ends).toHaveLength(1);
+  });
+
+  it('状态门宽限超时:续发窗口已入账的用量随 interrupted 收尾保留', () => {
+    const nowRef = { t: 0 };
+    const { tr, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    tr.handleEvent({ type: 'done', source: 'pi', turnContinuationId: 7, data: { usage: { inputTokens: 90, outputTokens: 10, segments: [{ inputTokens: 90, outputTokens: 10 }] } } });
+    nowRef.t = 100;
+    tr.handleEvent({ type: 'status', data: { isRunning: false } });
+    vi.advanceTimersByTime(600);
+    expect(ends).toMatchObject([{ endReason: 'interrupted', usage: { inputTokens: 90, outputTokens: 10, requests: [{ inputTokens: 90, outputTokens: 10 }] } }]);
+  });
+
   it('拆线:idle 态 dispose 不发事件(实例替换只在会话空闲时落实,这是常态路径)', () => {
     const nowRef = { t: 0 };
     const { tr, starts, ends } = makeTranslator(nowRef);
