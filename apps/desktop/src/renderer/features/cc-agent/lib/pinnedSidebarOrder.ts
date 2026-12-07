@@ -28,6 +28,18 @@ export function isPinnedEntryInMachineScope(
   return selection.includes(deviceId || MACHINE_LOCAL);
 }
 
+export function withPinnedFromOtherScopes<
+  T extends Pick<Session, 'id' | 'pinnedAt' | 'deviceLinkDeviceId'>,
+>(scoped: T[], allDevices: readonly T[]): T[] {
+  if (scoped === allDevices) return scoped;
+  const key = (session: T) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+  const inScope = new Set(scoped.map(key));
+  const outOfScopePinned = allDevices.filter(
+    (session) => session.pinnedAt != null && !inScope.has(key(session)),
+  );
+  return outOfScopePinned.length > 0 ? [...scoped, ...outOfScopePinned] : scoped;
+}
+
 export function sortPinnedSidebarEntries(
   entries: readonly PinnedSidebarEntry[],
   sortBy: PinnedSortBy,

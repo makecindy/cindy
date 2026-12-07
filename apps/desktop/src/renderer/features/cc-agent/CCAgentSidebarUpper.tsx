@@ -324,6 +324,7 @@ import {
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
+  withPinnedFromOtherScopes,
 } from './lib/pinnedSidebarOrder';
 import { createLogger } from '@/lib/logger';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
@@ -837,16 +838,21 @@ export function CCAgentSidebarUpper() {
       ),
     [statusFilteredSessionsWithRemote, hiddenProjectKeys, localPlatform],
   );
+  const allDeviceSessionsWithRemote = useMemo(
+    () => selectedMachineId === MACHINE_ALL
+      ? sessionsWithRemote
+      : selectVisibleSessions(sessionsHook.sessions, remoteProjectSessions, MACHINE_ALL)
+        .filter((session) => CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))
+        .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)),
+    [selectedMachineId, sessionsWithRemote, sessionsHook.sessions, remoteProjectSessions],
+  );
   const allDeviceVisibleSessionsWithRemote = useMemo(() => {
     if (selectedMachineId === MACHINE_ALL) return visibleSessionsWithRemote;
-    const allDevices = selectVisibleSessions(sessionsHook.sessions, remoteProjectSessions, MACHINE_ALL)
-      .filter((session) => CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))
-      .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
-      .filter((session) =>
-        matchesSidebarSessionStatus(session, filter.status, sessionsHook.effectiveIncludeArchived),
-      );
-    return sidebarSessionsWithHiddenProjectsAsDialogues(allDevices, hiddenProjectKeys, localPlatform);
-  }, [selectedMachineId, visibleSessionsWithRemote, sessionsHook.sessions, remoteProjectSessions,
+    const statusFiltered = allDeviceSessionsWithRemote.filter((session) =>
+      matchesSidebarSessionStatus(session, filter.status, sessionsHook.effectiveIncludeArchived),
+    );
+    return sidebarSessionsWithHiddenProjectsAsDialogues(statusFiltered, hiddenProjectKeys, localPlatform);
+  }, [selectedMachineId, visibleSessionsWithRemote, allDeviceSessionsWithRemote,
     filter.status, sessionsHook.effectiveIncludeArchived, hiddenProjectKeys, localPlatform]);
 
   const taskPublisherRef = useRef<SidebarTaskPublisher | null>(null);
@@ -855,13 +861,18 @@ export function CCAgentSidebarUpper() {
     if (isSecondaryWindow()) return;
     const renderedIds = getVisibleSidebarSessionIds();
     const sidebarOrder = new Map(renderedIds.map((id, index) => [id, index] as const));
+    const catalogSource = withPinnedFromOtherScopes(sessionsWithRemote, allDeviceSessionsWithRemote);
+    const visibleSource = withPinnedFromOtherScopes(
+      visibleSessionsWithRemote,
+      allDeviceVisibleSessionsWithRemote,
+    );
     const catalogSessionIds = new Set<string>();
-    const catalogSessions = sessionsWithRemote.filter((session) => {
+    const catalogSessions = catalogSource.filter((session) => {
       if (session.status !== 'active' || catalogSessionIds.has(session.id)) return false;
       catalogSessionIds.add(session.id);
       return true;
     });
-    const visibleProjection = visibleSessionsWithRemote
+    const visibleProjection = visibleSource
       .filter((session) => !catalogSessionIds.has(session.id))
       .slice(0, WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT);
     const remainingCatalogSlots = Math.max(0, 100 - visibleProjection.length);
@@ -904,7 +915,13 @@ export function CCAgentSidebarUpper() {
     const sidebarRoot = sidebarRootRef.current;
     if (!sidebarRoot) return;
     return observeSidebarTaskChanges(sidebarRoot, publishSidebarTasks);
-  }, [publishSidebarTasks, sessionsWithRemote, visibleSessionsWithRemote]);
+  }, [
+    publishSidebarTasks,
+    sessionsWithRemote,
+    visibleSessionsWithRemote,
+    allDeviceSessionsWithRemote,
+    allDeviceVisibleSessionsWithRemote,
+  ]);
 
   const railNotifications = useMemo(() => {
     const unread = new Set<string>();

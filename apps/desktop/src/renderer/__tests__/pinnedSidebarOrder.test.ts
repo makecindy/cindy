@@ -9,6 +9,7 @@ import {
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
   sortPinnedSidebarEntries,
+  withPinnedFromOtherScopes,
   type PinnedSidebarEntry,
 } from '@/features/cc-agent/lib/pinnedSidebarOrder';
 import type { Session } from '@/lib/ccAgent.types';
@@ -148,5 +149,21 @@ describe('pinned sidebar mixed project/conversation order', () => {
     expect(isPinnedEntryInMachineScope(local, ['device-a'])).toBe(false);
     expect(isPinnedEntryInMachineScope(remote, ['device-a'])).toBe(true);
     expect(isPinnedEntryInMachineScope(remoteProject, ['local', 'device-b'])).toBe(true);
+  });
+
+  it('adds only out-of-scope pinned sessions, keyed by device and id', () => {
+    type Row = Pick<Session, 'id' | 'pinnedAt' | 'deviceLinkDeviceId'>;
+    const row = (id: string, pinned: boolean, deviceLinkDeviceId?: string): Row =>
+      ({ id, pinnedAt: pinned ? '2026-12-07T00:00:00Z' : null, deviceLinkDeviceId }) as Row;
+    const local = row('a', false);
+    const remotePinned = row('b', true, 'device-a');
+    const remotePlain = row('c', false, 'device-a');
+    const sameIdRemotePinned = row('a', true, 'device-b');
+    const scoped = [local];
+
+    const merged = withPinnedFromOtherScopes(scoped, [local, remotePinned, remotePlain, sameIdRemotePinned]);
+    expect(merged).toEqual([local, remotePinned, sameIdRemotePinned]);
+    expect(withPinnedFromOtherScopes(scoped, scoped)).toBe(scoped);
+    expect(withPinnedFromOtherScopes(scoped, [local, remotePlain])).toBe(scoped);
   });
 });

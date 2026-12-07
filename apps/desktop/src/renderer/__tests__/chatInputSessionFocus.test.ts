@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT } from '../../shared/workLouderCodex';
 import { createSidebarTaskPublisher } from '../features/cc-agent/lib/sidebarTaskPublication';
+import { withPinnedFromOtherScopes } from '../features/cc-agent/lib/pinnedSidebarOrder';
 
 const chatInputSource = readFileSync(
   resolve(__dirname, '..', 'components', 'new-chat', 'ChatInput.tsx'),
@@ -481,13 +482,17 @@ it.each([
       'const publishSidebarTasks = useStableCallback(',
       '  useEffect(() => {',
     );
+    const scoped = [...makeRows(local, 'local'), ...remoteRows, ...visible];
     runInNewContext(
       ts.transpileModule(`${callback}\npublishSidebarTasks();`, {
         compilerOptions: { target: ts.ScriptTarget.ES2022 },
       }).outputText,
       {
-        sessionsWithRemote: [...makeRows(local, 'local'), ...remoteRows, ...visible],
+        sessionsWithRemote: scoped,
+        allDeviceSessionsWithRemote: scoped,
         visibleSessionsWithRemote: visible,
+        allDeviceVisibleSessionsWithRemote: visible,
+        withPinnedFromOtherScopes,
         getVisibleSidebarSessionIds: () =>
           special === 'duplicate-first'
             ? makeRows(13, 'local').map((row) => row.id)
@@ -516,6 +521,52 @@ it.each([
     }
   },
 );
+
+it('publishes pinned tasks from machines outside the selected scope in sidebar order', () => {
+  const localTask = { id: 'local-task', title: 'local-task', status: 'active' };
+  const remotePinned = {
+    id: 'remote-pinned',
+    title: 'remote-pinned',
+    status: 'active',
+    pinnedAt: '2026-12-07T00:00:00.000Z',
+    deviceLinkDeviceId: 'other-device',
+  };
+  const remoteUnpinned = {
+    id: 'remote-unpinned',
+    title: 'remote-unpinned',
+    status: 'active',
+    deviceLinkDeviceId: 'other-device',
+  };
+  const publishTasks = vi.fn().mockResolvedValue(undefined);
+  const callback = extractBetween(
+    sidebarUpperSource,
+    'const publishSidebarTasks = useStableCallback(',
+    '  useEffect(() => {',
+  );
+  runInNewContext(
+    ts.transpileModule(`${callback}\npublishSidebarTasks();`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText,
+    {
+      sessionsWithRemote: [localTask],
+      allDeviceSessionsWithRemote: [localTask, remotePinned, remoteUnpinned],
+      visibleSessionsWithRemote: [localTask],
+      allDeviceVisibleSessionsWithRemote: [localTask, remotePinned, remoteUnpinned],
+      withPinnedFromOtherScopes,
+      getVisibleSidebarSessionIds: () => ['remote-pinned', 'local-task'],
+      isSecondaryWindow: () => false,
+      useStableCallback: (publish: () => void) => publish,
+      taskPublisherRef: { current: null },
+      createSidebarTaskPublisher,
+      WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT,
+      window: { electronAPI: { workLouderCodex: { publishTasks } } },
+    },
+  );
+  const rows = publishTasks.mock.calls[0][0] as Array<{ id: string; sidebarOrder?: number }>;
+  expect(rows.find((row) => row.id === 'remote-pinned')?.sidebarOrder).toBe(0);
+  expect(rows.find((row) => row.id === 'local-task')?.sidebarOrder).toBe(1);
+  expect(rows.some((row) => row.id === 'remote-unpinned')).toBe(false);
+});
 
 function extractBetween(sourceBlock: string, startNeedle: string, endNeedle: string): string {
   const start = sourceBlock.indexOf(startNeedle);
