@@ -118,7 +118,7 @@ import { movedTaskRejection } from '../../desktop/src/main/task-migration/moveFe
 import { verifyTaskActionReceiptRemotely } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.js';
 import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
 import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
-import type { DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
+import { DEVICE_LINK_PUSH, type DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -317,6 +317,12 @@ export interface HostDeviceLinkPorts {
     directory(): Promise<readonly DeviceView[]>;
   };
 }
+
+export interface RemotePushChange {
+  providerId?: 'anthropic' | 'openai';
+  change?: 'usage' | 'load';
+}
+export type RemotePushChannelListener = (deviceId: string, channel: string, change?: RemotePushChange) => void;
 
 function readGitSafetyWire() {
   const state = readGitSafetySettingsState();
@@ -1898,6 +1904,30 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offPeerRoute = client.onPeerRouteStateChanged(change => {
     if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
   });
+  const remoteLinkCloseEpochs = new Map<string, number>();
+  const remotePushListeners = new Set<RemotePushChannelListener>();
+  const notifyRemotePush = (deviceId: string, channel: string, payload?: unknown) => {
+    const raw = channel === 'subscription-accounts:changed' && payload && typeof payload === 'object'
+      ? payload as Record<string, unknown> : null;
+    const change: RemotePushChange | undefined = raw ? {
+      ...(raw.providerId === 'anthropic' || raw.providerId === 'openai' ? { providerId: raw.providerId } : {}),
+      ...(raw.change === 'usage' || raw.change === 'load' ? { change: raw.change } : {}),
+    } : undefined;
+    for (const listener of remotePushListeners) {
+      try { listener(deviceId, channel, change); } catch { }
+    }
+  };
+  const offControllerFrames = client.onFrame(env => {
+    if (!env.src || isScopedPeer(env.src) || !current()) return;
+    if (env.kind === 'link-close') {
+      if ((env.payload as { reason?: unknown } | undefined)?.reason !== 'revoked') return;
+      remoteLinkCloseEpochs.set(env.src, (remoteLinkCloseEpochs.get(env.src) ?? 0) + 1);
+      notifyRemotePush(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
+    } else if (env.kind === 'push') {
+      const push = env.payload as { channel?: unknown; payload?: unknown } | undefined;
+      if (typeof push?.channel === 'string') notifyRemotePush(env.src, push.channel, push.payload);
+    }
+  });
   const offStatus = client.onStatusChange(status => {
     if (status !== 'online') {
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
@@ -2160,8 +2190,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         isSelf: device.deviceId === client.getSelfDeviceId(),
       })) };
     },
-    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
-      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
+      return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
+    },
+    getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
+    onRemotePushChannel(listener: RemotePushChannelListener): () => void {
+      remotePushListeners.add(listener);
+      return () => { remotePushListeners.delete(listener); };
     },
     invokePluginManagement(peer: string, args: unknown[], guards: { preSend(): void; beforeDispatch?(): void }) {
       return invokeSameAccountDevice(peer, REMOTE_RESOURCE_INVOKE_CHANNEL, args, true, guards.preSend,
@@ -2386,7 +2421,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();

@@ -1,0 +1,143 @@
+import { DeviceLinkError } from '@cindy/device-link';
+import type { ProviderView } from '@cindy/model-providers';
+import { readProviderGroupCooling } from '../../../desktop/src/main/provider-group/coolingStore.js';
+import type { ProviderGroupPersistedCooling } from '../../../desktop/src/main/provider-group/cooling.js';
+import type { ProviderGroupBinding } from '../../../desktop/src/main/provider-group/bindings.js';
+import {
+  createProviderGroupRuntime,
+  type ProviderGroupRuntime,
+  type ProviderGroupRuntimePorts,
+} from '../../../desktop/src/main/provider-group/runtimeCore.js';
+import type { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
+import { createProviderGroupStoreView } from '../../../desktop/src/main/provider-group/storeViewCore.js';
+import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { createHostDeviceLink, RemotePushChannelListener } from '../device-link.js';
+import { createHostProviderGroupContinuity } from './provider-group-continuity.js';
+
+type HostGroupDeviceLink = Pick<ReturnType<typeof createHostDeviceLink>,
+  'invokeRemoteWorker' | 'listAccountDevices' | 'getRemoteLinkCloseEpoch' | 'onRemotePushChannel'>;
+type ReceivedShares = ReturnType<ProviderGroupRuntimePorts['getReceivedShares']>;
+
+export interface HostProviderGroupRuntimeDeps {
+  ownerKey(): string;
+  isBoundaryPending(): boolean;
+  deviceLink(): HostGroupDeviceLink | null;
+  listLocalProviders(): Promise<ProviderView[]>;
+  localDeviceName(): string;
+  localAppVersion(): string;
+  deviceLinkEndpoint(): string | undefined;
+  groups: HostProviderGroupStore;
+  listBindings(): Record<string, ProviderGroupBinding>;
+  readSubscriptionPoolUsage: ProviderGroupRuntimePorts['readSubscriptionPoolUsage'];
+  usage?: {
+    claude?: Parameters<ProviderGroupRuntime['setClaudeUsageReader']>[0];
+    codex?: Parameters<ProviderGroupRuntime['setCodexUsageReader']>[0];
+    codexRateLimits?: Parameters<ProviderGroupRuntime['setCodexUsageReader']>[1];
+    localLoad?: Parameters<ProviderGroupRuntime['setLocalLoad']>[0];
+  };
+  receivedShares?: {
+    list(options?: { retainUnavailable: true }): ReceivedShares;
+    accessEpoch(shareId: string): number;
+  };
+}
+
+export interface HostProviderGroupRuntime extends ProviderGroupRuntime {
+  readonly knowsReceivedShares: boolean;
+  attachDeviceLink(link: Pick<HostGroupDeviceLink, 'onRemotePushChannel'>): () => void;
+  captureRemoteAccess(deviceId: string): () => boolean;
+  readonly replySources: readonly [() => unknown, ...(() => unknown)[]];
+}
+
+export type HostProviderGroupStore = Pick<ReturnType<typeof createProviderGroupStore>, 'listProviderGroups' | 'readProviderGroup'>;
+
+export function hostProviderGroupView(groups: HostProviderGroupStore) {
+  return createProviderGroupStoreView({
+    listProviderGroups: () => groups.listProviderGroups(),
+    readProviderGroup: providerId => groups.readProviderGroup(providerId),
+    writeProviderGroup: () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot change provider groups yet'),
+  });
+}
+
+type InvokeOptions = Parameters<ProviderGroupRuntimePorts['remoteBackgroundInvoke']>[3];
+
+export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDeps): HostProviderGroupRuntime {
+  const pushListeners = new Set<RemotePushChannelListener>();
+  const cooling = new Map<string, ProviderGroupPersistedCooling>();
+  const continuity = createHostProviderGroupContinuity({
+    ownerKey: deps.ownerKey,
+    isBoundaryPending: deps.isBoundaryPending,
+    deviceLinkEndpoint: deps.deviceLinkEndpoint,
+    deviceLink: deps.deviceLink,
+  });
+  const groupView = hostProviderGroupView(deps.groups);
+
+  const remoteBackgroundInvoke: ProviderGroupRuntimePorts['remoteBackgroundInvoke'] = async (agentDeviceId, channel, args, options?: InvokeOptions) => {
+    const owner = deps.ownerKey();
+    const assertCurrent = () => {
+      if (deps.isBoundaryPending() || deps.ownerKey() !== owner) throw new DeviceLinkError('NOT_CONNECTED', 'remote read account changed');
+    };
+    assertCurrent();
+    options?.preSend?.();
+    if (isProviderShareAgentDeviceId(agentDeviceId)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot reach shared computers yet');
+    const link = deps.deviceLink();
+    if (!link) throw new DeviceLinkError('NOT_CONNECTED', 'device link unavailable');
+    const invoke = () => link.invokeRemoteWorker(agentDeviceId, channel, args, () => {
+      assertCurrent();
+      options?.preSend?.();
+    }, options?.liveProviderMetadata === true || options?.noResultCache === true);
+    if (options?.liveProviderMetadata === true) return invoke();
+    return continuity.read({
+      deviceId: agentDeviceId, link, channel, args, ownFreshness: options?.ownFreshness === true,
+      allowed: () => {
+        try { assertCurrent(); options?.preSend?.(); return true; } catch { return false; }
+      },
+      request: invoke,
+    });
+  };
+
+  const runtime = createProviderGroupRuntime({
+    ownerKey: deps.ownerKey,
+    isBoundaryPending: deps.isBoundaryPending,
+    onSubscriptionAccountsChanged: () => () => {},
+    onRemotePushChannel: (listener) => {
+      pushListeners.add(listener);
+      return () => { pushListeners.delete(listener); };
+    },
+    remoteBackgroundInvoke,
+    getRemoteLinkCloseEpoch: deviceId => deps.deviceLink()?.getRemoteLinkCloseEpoch(deviceId) ?? 0,
+    readSubscriptionPoolUsage: deps.readSubscriptionPoolUsage,
+    readSubscriptionPoolScheduling: async () => null,
+    readSubscriptionPoolModelAvailability: async () => null,
+    getReceivedShares: options => deps.receivedShares?.list(options) ?? [],
+    providerShareAccessEpoch: shareId => deps.receivedShares?.accessEpoch(shareId) ?? 0,
+    listLocalProviders: deps.listLocalProviders,
+    localDeviceName: deps.localDeviceName,
+    localAppVersion: deps.localAppVersion,
+    listDevices: async () => {
+      const link = deps.deviceLink();
+      if (!link) throw new DeviceLinkError('NOT_CONNECTED', 'device link unavailable');
+      return (await link.listAccountDevices()).devices;
+    },
+    deviceLinkEndpoint: deps.deviceLinkEndpoint,
+    prepareGroup: async () => {},
+    readGroup: groupView.readProviderGroup,
+    listBindings: deps.listBindings,
+    readCooling: () => cooling.get(deps.ownerKey()) ?? readProviderGroupCooling(),
+    writeCooling: (value) => { cooling.set(deps.ownerKey(), value); },
+  });
+
+  runtime.setClaudeUsageReader(deps.usage?.claude ?? null);
+  runtime.setCodexUsageReader(deps.usage?.codex ?? null, deps.usage?.codexRateLimits ?? null);
+  runtime.setLocalLoad(deps.usage?.localLoad ?? null);
+
+  return Object.assign(runtime, {
+    knowsReceivedShares: deps.receivedShares !== undefined,
+    attachDeviceLink: (link: Pick<HostGroupDeviceLink, 'onRemotePushChannel'>) => link.onRemotePushChannel((...event) => {
+      continuity.onPush(event[0], event[1]);
+      for (const listener of pushListeners) listener(...event);
+    }),
+    captureRemoteAccess: (deviceId: string) => continuity.captureAccess(deviceId),
+    replySources: [deps.deviceLink, deps.deviceLinkEndpoint, continuity.generation] as const,
+  });
+}
