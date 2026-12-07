@@ -1,91 +1,120 @@
-import { useMemo, useRef } from 'react';
-import type { GestureResponderEvent } from 'react-native';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 
-/**
- * 听写期间「点输入区 = 想打字 → 停止听写」只认真正的轻点。
- *
- * 听写时用户常会边说边划动屏幕翻看对话,手指落点经常就在(随文字长高的)输入区上。
- * 按下即停会把这种划动误判成「想打字」,听写说到一半就被掐断。因此改为松手才停,
- * 且这次触摸里手指明显移动过就视为划动、不停止。
- *
- * 划动判定跟随原始触摸(touchstart → touchend / touchcancel),不跟 onPressIn:
- * 手指移出按压区再移回会再次派发 onPressIn,按它重置会把划动误当轻点。
- * 触摸结束时延后一拍清掉状态:正常松手的 onPress 与 touchend 在同一次事件分发里
- * 先到,仍能读到划动标记;手势被滚动或系统接走时不会再有 onPress,清掉后
- * 之后的无障碍激活(TalkBack 只派发 onPress、没有触摸)不会读到上次的残留。
- */
 export const VOICE_DRAFT_TAP_MAX_DRIFT_PT = 10;
 
-export interface VoiceDraftTapTracker {
-  touchStart(x: number, y: number): void;
-  touchMove(x: number, y: number): void;
-  touchEnd(): void;
-  press(): void;
+type TouchPoint = {
+  // Fabric sends a numeric ID even though the legacy RN types declare a string.
+  identifier?: number | string;
+  pageX?: number;
+  pageY?: number;
+};
+
+type TouchEvent = {
+  nativeEvent: TouchPoint & {
+    changedTouches?: readonly TouchPoint[];
+    targetTouches?: readonly TouchPoint[];
+    touches?: readonly TouchPoint[];
+  };
+};
+
+function changedPoints(event: TouchEvent): readonly TouchPoint[] {
+  const { nativeEvent } = event;
+  if (nativeEvent.changedTouches?.length) return nativeEvent.changedTouches;
+  return nativeEvent.identifier != null || nativeEvent.pageX != null || nativeEvent.pageY != null
+    ? [nativeEvent]
+    : [];
 }
 
-export function createVoiceDraftTapTracker(
-  onTap: () => void,
-  options: { maxDriftPt?: number; defer?: (run: () => void) => void } = {},
-): VoiceDraftTapTracker {
-  const maxDriftPt = options.maxDriftPt ?? VOICE_DRAFT_TAP_MAX_DRIFT_PT;
-  const defer = options.defer ?? ((run: () => void) => { setTimeout(run, 0); });
-  let origin: { x: number; y: number } | null = null;
-  let dragged = false;
-  let touchGeneration = 0;
-  const reset = () => {
-    origin = null;
-    dragged = false;
-  };
+function finitePosition(point: TouchPoint): point is TouchPoint & { pageX: number; pageY: number } {
+  return Number.isFinite(point.pageX) && Number.isFinite(point.pageY);
+}
+
+export function createVoiceDraftTapTracker(onTap: () => void) {
+  const origins = new Map<number | string, TouchPoint>();
+  let suppressTap = false;
+  function reset() {
+    origins.clear();
+    suppressTap = false;
+  }
+  function activate() {
+    reset();
+    onTap();
+  }
+  function inspect(points: readonly TouchPoint[]) {
+    let tracked = false;
+    for (const point of points) {
+      if (point.identifier == null) {
+        suppressTap = true;
+        continue;
+      }
+      const origin = origins.get(point.identifier);
+      if (!origin) continue;
+      tracked = true;
+      if (!finitePosition(origin) || !finitePosition(point) ||
+          Math.hypot(point.pageX - origin.pageX, point.pageY - origin.pageY) > VOICE_DRAFT_TAP_MAX_DRIFT_PT) {
+        suppressTap = true;
+      }
+    }
+    return tracked;
+  }
+  function inspectTouch(event: TouchEvent) {
+    inspect(changedPoints(event));
+  }
   return {
-    touchStart(x, y) {
-      touchGeneration += 1;
-      origin = { x, y };
-      dragged = false;
+    reset,
+    onTouchStart(event: TouchEvent) {
+      const changed = changedPoints(event);
+      // Fabric batches changed touches for the whole root, even when targets differ.
+      const targets = event.nativeEvent.targetTouches;
+      const started = targets ? changed.filter((point) =>
+        targets.some(({ identifier }) => identifier === point.identifier)) : changed;
+      // touches is root-wide. Only an earlier touch that we actually tracked can
+      // extend this gesture. Exclude new IDs, which Fabric may have recycled.
+      const continuing = event.nativeEvent.touches?.some(({ identifier }) =>
+        identifier != null && origins.has(identifier) && !started.some((point) => point.identifier === identifier));
+      if (!continuing) reset();
+      for (const point of started) {
+        const { identifier, pageX, pageY } = point;
+        if (identifier == null || !finitePosition(point)) suppressTap = true;
+        if (identifier != null) origins.set(identifier, { pageX, pageY });
+      }
     },
-    touchMove(x, y) {
-      if (!origin || dragged) return;
-      if (Math.hypot(x - origin.x, y - origin.y) > maxDriftPt) dragged = true;
-    },
-    touchEnd() {
-      const generation = touchGeneration;
-      defer(() => {
-        if (generation === touchGeneration) reset();
-      });
-    },
-    press() {
-      const wasDrag = dragged;
+    onTouchMove: inspectTouch,
+    onTouchEnd: inspectTouch,
+    onTouchCancel: reset,
+    onAccessibilityTap: activate,
+    onPress(event: TouchEvent) {
+      const points = changedPoints(event);
+      if (points.length === 0) {
+        // Non-touch Pressable activation must not inherit a previous drag.
+        activate();
+        return;
+      }
+      // A release can arrive before onTouchEnd, or without the last move.
+      const isTap = inspect(points) && !suppressTap;
       reset();
-      if (!wasDrag) onTap();
+      if (isTap) onTap();
     },
   };
 }
 
-export interface VoiceDraftTapHandlers {
-  onTouchStart: (event: GestureResponderEvent) => void;
-  onTouchMove: (event: GestureResponderEvent) => void;
-  onTouchEnd: (event: GestureResponderEvent) => void;
-  onTouchCancel: () => void;
-  onPress: () => void;
-}
-
-export function useVoiceDraftTapToStop(onTap: () => void): VoiceDraftTapHandlers {
+export function useVoiceDraftTapToStop(onTap: () => void, listening: boolean, sessionId: string) {
   const onTapRef = useRef(onTap);
-  onTapRef.current = onTap;
-  return useMemo(() => {
-    const tracker = createVoiceDraftTapTracker(() => onTapRef.current());
-    return {
-      onTouchStart: (event) => {
-        // 追加的手指不重新起算这次触摸。
-        if ((event.nativeEvent.touches?.length ?? 1) > 1) return;
-        tracker.touchStart(event.nativeEvent.pageX, event.nativeEvent.pageY);
-      },
-      onTouchMove: (event) => tracker.touchMove(event.nativeEvent.pageX, event.nativeEvent.pageY),
-      onTouchEnd: (event) => {
-        if ((event.nativeEvent.touches?.length ?? 0) > 0) return;
-        tracker.touchEnd();
-      },
-      onTouchCancel: () => tracker.touchEnd(),
-      onPress: () => tracker.press(),
+  useLayoutEffect(() => { onTapRef.current = onTap; }, [onTap]);
+  const current = useRef<ReturnType<typeof createVoiceDraftTapTracker> | null>(null);
+  const tracker = useMemo(() => {
+    const next = createVoiceDraftTapTracker(() => {
+      if (listening && current.current === next) onTapRef.current();
+    });
+    return next;
+  }, [listening, sessionId]);
+  useLayoutEffect(() => {
+    current.current = tracker;
+    return () => {
+      current.current = null;
+      tracker.reset();
     };
-  }, []);
+  }, [tracker]);
+  const { reset: _reset, ...handlers } = tracker;
+  return handlers;
 }

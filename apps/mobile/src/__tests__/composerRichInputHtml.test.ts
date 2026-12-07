@@ -9,7 +9,8 @@ import { composerSlashInvocationName, detectComposerTrigger } from '@/session/co
 import { composerDocumentProjectedText, mentionComposerNode, replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { buildComposerRichInputHtml } from '@/session/composerRichInputHtml';
 import { parseComposerWebMessage } from '@/session/composerRichInputProtocol';
-import { createVoiceDraftTapTracker } from '@/session/voiceDraftTapToStop';
+import { renderHook } from '@testing-library/react';
+import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 
 const pageTree = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function pageCallback(name: string, bindings: Record<string, unknown>) {
@@ -61,20 +62,13 @@ it.each([
 it.each([false, true])('stops dictation only on a tap of the overlay, not when a swipe starts there (native=%s)', (nativeComposerAvailable) => {
   const finish = vi.fn();
   const press = pageCallback('handleComposerInputPressIn', { voiceRecordingActiveRef: { current: true }, voiceState: 'listening', finishVoiceRecordingRef: { current: finish } });
-  const deferred: Array<() => void> = [];
-  const tracker = createVoiceDraftTapTracker(press, { defer: (run) => { deferred.push(run); } });
-  const flush = () => { deferred.splice(0).forEach((run) => run()); };
-  const at = (pageX: number, pageY: number) => ({ nativeEvent: { pageX, pageY, touches: [{}] } });
-  const lifted = { nativeEvent: { touches: [] } };
-  const voiceDraftTap = {
-    onTouchStart: (event: ReturnType<typeof at>) => tracker.touchStart(event.nativeEvent.pageX, event.nativeEvent.pageY),
-    onTouchMove: (event: ReturnType<typeof at>) => tracker.touchMove(event.nativeEvent.pageX, event.nativeEvent.pageY),
-    onTouchEnd: () => tracker.touchEnd(),
-    onTouchCancel: () => tracker.touchEnd(),
-    onPress: () => tracker.press(),
+  const { result, unmount } = renderHook(() => useVoiceDraftTapToStop(press, true, 's1'));
+  const at = (pageX: number, pageY: number, down = true) => {
+    const point = { identifier: 1, pageX, pageY };
+    return { nativeEvent: { ...point, changedTouches: [point], touches: down ? [point] : [] } };
   };
   const bindings = { React, voiceIsListening: true, nativeComposerAvailable, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', Text: 'Text', VoiceMicWaveCaret: 'Caret',
-    t: (key: string) => key, styles: {}, voiceDraftTap, voiceDraftScrollRef: {}, voiceDraftCaretFrame: { top: 0 },
+    t: (key: string) => key, styles: {}, voiceDraftTap: result.current, voiceDraftScrollRef: {}, voiceDraftCaretFrame: { top: 0 },
     composerCardActive: true, composerInputScrollEnabled: false, voiceDraftShowsListeningPrompt: true, colors: { textPrimary: '#000' }, composerLayout: { input: { placeholder: 'Listening' } } };
   const overlay = pageCallback('renderComposerInputOverlay', bindings)();
   expect(overlay.props.accessibilityRole).toBe('button');
@@ -84,27 +78,24 @@ it.each([false, true])('stops dictation only on a tap of the overlay, not when a
   expect(finish).not.toHaveBeenCalled();
   // Swiping up across the composer keeps dictating even if the finger lifts inside it.
   overlay.props.onTouchMove(at(100, 360));
-  overlay.props.onTouchEnd(lifted);
-  overlay.props.onPress();
-  flush();
+  overlay.props.onTouchEnd(at(100, 360, false));
+  overlay.props.onPress(at(100, 360, false));
   expect(finish).not.toHaveBeenCalled();
 
-  // A swipe taken over by scrolling (no onPress) must not swallow a later accessibility stop.
+  // An incomplete swipe must not swallow an explicit VoiceOver activation.
   overlay.props.onTouchStart(at(100, 400));
   overlay.props.onTouchMove(at(100, 300));
-  overlay.props.onTouchCancel();
-  flush();
-  overlay.props.onPress();
+  overlay.props.onAccessibilityTap();
   expect(finish).toHaveBeenNthCalledWith(1, { focusInput: true });
 
   // A real tap (small jitter only) stops dictation so the user can type.
   overlay.props.onTouchStart(at(100, 400));
   overlay.props.onTouchMove(at(103, 402));
-  overlay.props.onTouchEnd(lifted);
-  overlay.props.onPress();
-  flush();
+  overlay.props.onPress(at(103, 402, false));
+  overlay.props.onTouchEnd(at(103, 402, false));
   expect(finish).toHaveBeenNthCalledWith(2, { focusInput: true });
   expect(pageCallback('renderComposerInputOverlay', { ...bindings, voiceIsListening: false })()).toBeNull();
+  unmount();
 });
 
 describe('mobile composer rich input HTML', () => {
