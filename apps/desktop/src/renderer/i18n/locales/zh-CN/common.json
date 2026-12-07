@@ -4066,6 +4066,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "仅生图",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 个运行中",
@@ -4957,6 +4958,13 @@
         "deviceOAuthDesc": "使用一次性设备码，在供应商验证页面完成授权",
         "authorizeInBrowser": "在浏览器中授权",
         "authorizeWithDeviceCode": "使用设备码",
+        "copilot": {
+          "hostLabel": "GitHub 账号类型",
+          "enterpriseDomain": "公司 GitHub Enterprise 域名",
+          "enterpriseDomainHint": "公司 GitHub 的地址，例如 company.ghe.com。",
+          "enterpriseDomainInvalid": "请输入 GitHub Enterprise 域名，例如 company.ghe.com。",
+          "notEntitled": "这个 GitHub 账号没有 Copilot。请先订阅 Copilot，或请组织为你分配席位。"
+        },
         "preparingDeviceCode": "正在生成设备码…",
         "deviceCodePrompt": "请在验证页面输入以下一次性设备码：",
         "deviceCodeWaiting": "完成授权前请保持此窗口开启。",
@@ -6025,6 +6033,7 @@
       },
       "emptySlot": "未选择",
       "customHint": "所选模型按顺序尝试；内置审核模型不可用时，也用于自动审核兜底。所选供应商会收到审核上下文，包括消息与引用内容、Agent 的公开文字（仅作参考）、任务与操作详情及拦截记录、身份与权限、文件路径和操作系统。",
+      "compatibilityHint": "这里只列出兼容的文本模型。仅生图来源和暂不支持的协议（包括 Google 原生协议）不会出现。使用 Gemini 文本模型时，添加采用 OpenAI Chat 的 Google Gemini API 连接。",
       "claudeSubscriptionHint": "Claude 订阅适用于内置 Claude Code 引擎。要在此使用 Claude 模型，请选择已配置 API 密钥的兼容供应商。API 用量与订阅分开计费。",
       "signInHint": "登录 Cindy 后可使用自动推荐；未登录时请在自定义中选择已配置的其他供应商模型。",
       "chooseAgent": "选择 Agent",
@@ -9511,6 +9520,18 @@
         "recommendedSection": "推荐",
         "allPlugins": "全部插件",
         "searchResults": "搜索结果",
+        "categories": {
+          "label": "按用途筛选插件",
+          "all": "全部分类",
+          "productivity": "办公效率",
+          "communication": "沟通交流",
+          "creative": "创作设计",
+          "knowledge": "搜索与知识",
+          "development": "开发工具",
+          "assistant": "AI 助手",
+          "lifestyle": "生活娱乐",
+          "other": "其他"
+        },
         "marketSort": {
           "label": "排序"
         },
@@ -14107,6 +14128,9 @@
           "indexEmptySearch": "没有匹配的话题",
           "viewAllThreads": "查看全部话题",
           "syncingHistory": "正在追溯更早话题…",
+          "loadMore": "加载更多话题",
+          "loadingMore": "正在加载更多话题…",
+          "loadFailed": "加载失败，重试",
           "rootKind": {
             "task": "任务",
             "image": "图片",
@@ -18717,6 +18741,13 @@
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
     },
+    "pluginRecommendation": {
+      "title": "推荐插件",
+      "install": "安装 {{name}}",
+      "mute": "不再推荐",
+      "muteNamed": "不再推荐 {{name}}",
+      "installed": "已安装"
+    },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
       "legend": "高亮 = 插件注入（来自身份卡）· 其余为系统固定模板",
@@ -23172,6 +23203,7 @@
       "moreSettings": "更多设置",
       "executionDeviceLabel": "运行设备",
       "thisComputer": "本机",
+      "leadComputer": "Lead 所在电脑",
       "deviceOnline": "在线",
       "deviceNeedsUpdate": "需要更新",
       "executionDeviceHint": "只列出同账号、在线并开启远程控制的电脑。",

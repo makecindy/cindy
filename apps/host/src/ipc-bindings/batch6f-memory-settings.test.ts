@@ -158,7 +158,13 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
       handlers.set(channel, handler as (...args: unknown[]) => unknown);
     },
   };
-  registerHostIpcProxies({ ipcMain, proxy: f.proxy, entries: f.entries, admit: { 'trusted-app-renderer'() {} } });
+  registerHostIpcProxies({
+    ipcMain, proxy: f.proxy, entries: f.entries,
+    admit: {
+      'trusted-app-renderer'() {},
+      'trusted-main-shell-renderer'() { assert.fail('Memory settings must not require the main shell'); },
+    },
+  });
   registerDesktopMemoryBootstrap(ipcMain, { hostClientMode: true, getMakerIfReady: () => null });
   const sender = new EventEmitter();
   const windowInvoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender }, ...args);

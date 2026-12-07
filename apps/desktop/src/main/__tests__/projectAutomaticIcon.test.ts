@@ -168,3 +168,23 @@ it('filters history by project while preserving worktrees, explicit membership a
     db.close();
   }
 });
+
+// Unit: concurrent PNG (Desktop) and compact WebP (Mobile) callers share discovery
+// while formatting independently with their own requested options.
+it('deduplicates discovery across default PNG and compact WebP callers without mixing formats', async () => {
+  h.bytes.mockImplementation(async (_icon: string, opts?: { format?: string; maxSize?: number }) =>
+    opts?.format === 'webp' ? `data:image/webp;base64,W${opts.maxSize ?? 256}` : artwork.image,
+  );
+  const [desktopIcon, mobileIcon] = await Promise.all([
+    resolveAutomaticProjectIcon({ projectKey: 'local:/repo' }),
+    resolveAutomaticProjectIcon({ projectKey: 'local:/repo', format: 'webp', maxSize: 96 }),
+  ]);
+  expect(h.discover).toHaveBeenCalledTimes(1);
+  expect(desktopIcon.image).toBe(artwork.image);
+  expect(mobileIcon.image).toBe('data:image/webp;base64,W96');
+  expect(h.bytes).toHaveBeenCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
+  expect(h.bytes).toHaveBeenCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`, {
+    format: 'webp',
+    maxSize: 96,
+  });
+});

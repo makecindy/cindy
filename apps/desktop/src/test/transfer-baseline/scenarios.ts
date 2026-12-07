@@ -18,6 +18,10 @@ import {
   MAKER_EVENT_BATCH_CHANNEL,
   PeerRecoveryScheduler,
   PROTOCOL_VERSION,
+  REMOTE_DESKTOP_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
+  REMOTE_RESOURCE_PROTOCOL_VERSION,
+  type DeviceLinkTiming,
   type Envelope,
   type LinkOpenPayload,
   type PushPayload,
@@ -30,13 +34,30 @@ import {
   type HistoryViewController,
   type HistoryWorkPatch,
 } from '@cindy/maker-shared/message-window';
+import { PROJECT_AUTO_ICON_CHANNEL, parseAutomaticProjectIcon } from '@cindy/maker-shared/project-alias-sync';
 import path from 'node:path';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL, type ControlledModelLocation } from '../../shared/controlledModelCatalog';
+import { GHOST_COMPOSER_LIST_CHANNEL, type GhostComposerEntry } from '../../shared/ghostComposer';
+import { PLUGIN_ENGINES_INVOKE } from '../../shared/pluginEngines';
 import { capToolResultTextForPersist } from '../../shared/toolResultPersistCap';
 import { readHarnessSwitches } from './switches';
 import type { BaselineController } from './controllerHarness';
 import { startBaselineController } from './controllerHarness';
-import { FIXTURE_EPOCH, LONG_SESSION_ID, codeText, createRandom, fixtureId, turnTools, zhProse, LONG_TURN, SHORT_TURN, type TurnShape } from './fixture';
+import {
+  FIXTURE_EPOCH,
+  LONG_SESSION_ID,
+  LONG_TURN,
+  SHORT_TURN,
+  WEAK_NET_PROJECT_KEYS,
+  codeText,
+  createRandom,
+  fixtureId,
+  turnTools,
+  zhProse,
+  type TurnShape,
+} from './fixture';
 import type { BaselineHost } from './hostHarness';
+import { createDropOnceReliableResultRule, type LinkShaper } from './linkShaper';
 import type { ControllerProfile } from './profiles';
 import type { WireMeter } from './wireMeter';
 
@@ -90,10 +111,34 @@ export function withListScale(names: readonly string[]): string[] {
 // numbers from v3 and become deterministic; all other earlier stages are unchanged.
 export const V4_STAGES = ['reconnect_after_prefetch', 'reconnect_after_prefetch_noskip', 'reconnect_after_long_turn', 'live_turn_expanded_running'] as const;
 export const V4_SETUP_STAGES = ['v4_connect', 'v4_home', 'v4_open'] as const;
-export const SCENARIO_VERSION = 4;
+/**
+ * Added in scenario v5 (earlier stages unchanged), on a fresh host with rich non-empty
+ * fixtures and the `inflight-weak` network profile (~1000 ms RTT, 28 KiB/s via LinkShaper):
+ *  - weak_net_cold_boot:            cold start across the 6 high-traffic channels exposed on
+ *                                   the 2026-12-07 flight (schedule index ~230 KiB, 4 project
+ *                                   auto-icons ~200 KiB PNG each, composer plugin catalog ~830 KiB,
+ *                                   remote-resources `plugins`/`teammates`/`bot-groups` ~820 KiB,
+ *                                   remote-desktop capabilities+screens, concurrent model-catalog reads);
+ *  - weak_net_warm_unchanged:       warm secondary pull on the same controller (invokes hitting
+ *                                   `notModified` vs repeated screens polling & model-catalog reads);
+ *  - weak_net_warm_changed:         warm secondary pull after a minimal 1-item host mutation
+ *                                   (highlights full resend vs Desktop `iconRefs` reuse on main);
+ *  - weak_net_reconnect_retransmit: weak-net disconnect/reconnect burst with deterministic
+ *                                   downlink frame drop triggering real reliable retransmits.
+ */
+export const V5_WEAK_NET_STAGES = [
+  'weak_net_cold_boot',
+  'weak_net_warm_unchanged',
+  'weak_net_warm_changed',
+  'weak_net_reconnect_retransmit',
+] as const;
+export const V5_WEAK_NET_SETUP_STAGES = ['v5_connect'] as const;
+export const SCENARIO_VERSION = 5;
 
 /** Longest quiet gap inside a stage: host notice (500 ms) / Desktop repair debounce (1.5 s). */
 const SETTLE_IDLE_MS = 2_200;
+/** Direct invoke stages (v5) have no 1.5 s history repair timer; settle once reliable queues & shaper drain. */
+const WEAK_NET_SETTLE_IDLE_MS = 600;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface ScenarioEnv {
@@ -101,18 +146,33 @@ export interface ScenarioEnv {
   meter: WireMeter;
   wsUrl: string;
   credentials: Map<string, string>;
+  /** Optional deterministic LinkShaper active on the controller socket. */
+  shaper?: LinkShaper;
+  /** Optional controller timing overrides (e.g. scaled retry interval under LinkShaper). */
+  controllerTiming?: Partial<DeviceLinkTiming>;
   /** Per-request transfer fields stripped from controller invokes (switches.ts). */
   dropTransfer?: readonly string[];
 }
 
-async function settle(env: ScenarioEnv, controller: BaselineController | null, timeoutMs = 60_000): Promise<void> {
+function setStage(env: ScenarioEnv, stage: string): void {
+  env.meter.setStage(stage);
+  env.shaper?.setStage(stage);
+}
+
+async function settle(
+  env: ScenarioEnv,
+  controller: BaselineController | null,
+  timeoutMs = 60_000,
+  idleMs = SETTLE_IDLE_MS,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const queued = controller
       ? env.host.client.getReliableSendQueueDepth(controller.profile.deviceId)
         + controller.client.getReliableSendQueueDepth(env.host.deviceId)
       : 0;
-    if (queued === 0 && env.meter.idleMs() >= SETTLE_IDLE_MS) return;
+    const shaping = env.shaper?.pendingCount() ?? 0;
+    if (queued === 0 && shaping === 0 && env.meter.idleMs() >= idleMs) return;
     if (Date.now() > deadline) throw new Error(`stage ${env.meter.currentStage} did not settle`);
     await sleep(100);
   }
@@ -497,19 +557,25 @@ async function refreshSidebar(controller: BaselineController, options: {
   }
 }
 
-async function connect(env: ScenarioEnv, profile: ControllerProfile): Promise<BaselineController> {
+async function connect(
+  env: ScenarioEnv,
+  profile: ControllerProfile,
+  options: { idleMs?: number; topics?: string[] } = {},
+): Promise<BaselineController> {
   const controller = startBaselineController({
     profile,
     wsUrl: env.wsUrl,
     credential: env.credentials.get(profile.deviceId)!,
     hostDeviceId: env.host.deviceId,
     meter: env.meter,
+    shaper: env.shaper,
+    timing: env.controllerTiming,
     dropTransfer: env.dropTransfer,
   });
   await until(() => controller.client.getStatus() === 'online', `${profile.id} online`);
   await controller.openLink();
-  await controller.subscribe(['sessions']);
-  await settle(env, controller);
+  await controller.subscribe(options.topics ?? ['sessions']);
+  await settle(env, controller, 60_000, options.idleMs ?? SETTLE_IDLE_MS);
   return controller;
 }
 
@@ -624,65 +690,65 @@ async function reconnectDesktop(env: ScenarioEnv, controller: BaselineController
 export async function runProfile(env: ScenarioEnv, profile: ControllerProfile, options: { v1Only?: boolean } = {}): Promise<void> {
   liveRow = 0;
   liveClock = FIXTURE_EPOCH + 60_000;
-  env.meter.setStage('connect');
+  setStage(env, 'connect');
   let controller = await connect(env, profile);
 
-  env.meter.setStage('open_long_task');
+  setStage(env, 'open_long_task');
   const task = profile.id === 'phone'
     ? await openPhoneTask(controller, LONG_SESSION_ID)
     : await openDesktopTask(controller, LONG_SESSION_ID);
   await settle(env, controller);
 
-  env.meter.setStage('live_turn');
+  setStage(env, 'live_turn');
   const largeResultAt = await runHostTurn(env.host, LONG_SESSION_ID, 900, LIVE_TURN, { step: () => settle(env, controller) });
   if (largeResultAt === null) throw new Error('live turn did not publish its large result');
   await settle(env, controller);
 
-  env.meter.setStage('reconnect');
+  setStage(env, 'reconnect');
   if (profile.id === 'phone') await reconnectPhone(env, controller, task, LONG_SESSION_ID);
   else await reconnectDesktop(env, controller, task, LONG_SESSION_ID);
   await settle(env, controller);
 
   // A new controller process: empty invoke cache, no known message bodies, no disk snapshot.
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   task.off();
   controller.close();
   await settle(env, null);
 
 
-  env.meter.setStage('connect_cold');
+  setStage(env, 'connect_cold');
   controller = await connect(env, profile);
-  env.meter.setStage('sidebar_refresh');
+  setStage(env, 'sidebar_refresh');
   await refreshSidebar(controller, {});
   await settle(env, controller);
   if (options.v1Only) {
     // Debug scope (TRANSFER_BASELINE_SCOPE=v1): stop after the v1 stages.
-    env.meter.setStage('teardown');
+    setStage(env, 'teardown');
     controller.close();
     await settle(env, null);
     return;
   }
 
   // ── scenario v2 stages: same controller, task opened again (setup is reported separately) ──
-  env.meter.setStage('extra_open');
+  setStage(env, 'extra_open');
   const extra = profile.id === 'phone'
     ? await openPhoneTask(controller, LONG_SESSION_ID)
     : await openDesktopTask(controller, LONG_SESSION_ID);
   await settle(env, controller);
 
-  env.meter.setStage('live_turn_tool_results');
+  setStage(env, 'live_turn_tool_results');
   await runToolResultsTurn(env.host, LONG_SESSION_ID, 903, () => settle(env, controller));
   await settle(env, controller);
 
-  env.meter.setStage('expand_work_groups');
+  setStage(env, 'expand_work_groups');
   await expandWorkGroups(extra, largeResultAt);
   await settle(env, controller);
 
-  env.meter.setStage('live_turn_with_expanded');
+  setStage(env, 'live_turn_with_expanded');
   await runHostTurn(env.host, LONG_SESSION_ID, 904, EXPANDED_TURN, { step: () => settle(env, controller) });
   await settle(env, controller);
 
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   extra.off();
   controller.close();
   await settle(env, null);
@@ -740,31 +806,31 @@ async function desktopReconcileTick(controller: BaselineController): Promise<voi
 export async function runListRepeat(env: ScenarioEnv, profile: ControllerProfile, suffix = ''): Promise<void> {
   const at = FIXTURE_EPOCH + 3_600_000;
   const prefetched = new Map<string, string>();
-  env.meter.setStage(`v3_connect${suffix}`);
+  setStage(env, `v3_connect${suffix}`);
   const controller = await connect(env, profile);
-  env.meter.setStage(`v3_list_first${suffix}`);
+  setStage(env, `v3_list_first${suffix}`);
   await refreshSidebar(controller, { prefetched });
   await settle(env, controller);
   if (profile.id === 'phone') {
-    env.meter.setStage(`foreground_list_unchanged${suffix}`);
+    setStage(env, `foreground_list_unchanged${suffix}`);
     await phoneBackgroundForeground(env, controller, prefetched, null);
     await settle(env, controller);
-    env.meter.setStage(`foreground_list_changed${suffix}`);
+    setStage(env, `foreground_list_changed${suffix}`);
     await phoneBackgroundForeground(env, controller, prefetched, () => touchSession(env.host, CHANGED_SESSION_ID, at, 905));
     await settle(env, controller);
   } else {
-    env.meter.setStage(`v3_tick_first${suffix}`);
+    setStage(env, `v3_tick_first${suffix}`);
     await desktopReconcileTick(controller);
     await settle(env, controller);
-    env.meter.setStage(`reconcile_list_unchanged${suffix}`);
+    setStage(env, `reconcile_list_unchanged${suffix}`);
     await desktopReconcileTick(controller);
     await settle(env, controller);
-    env.meter.setStage(`reconcile_list_changed${suffix}`);
+    setStage(env, `reconcile_list_changed${suffix}`);
     await touchSession(env.host, CHANGED_SESSION_ID, at, 905);
     await desktopReconcileTick(controller);
     await settle(env, controller);
   }
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   controller.close();
   await settle(env, null);
 }
@@ -795,38 +861,38 @@ export async function runV4(env: ScenarioEnv, profile: ControllerProfile): Promi
   liveRow = 500;
   liveClock = FIXTURE_EPOCH + 7_200_000;
   const prefetched = new Map<string, string>();
-  env.meter.setStage('v4_connect');
+  setStage(env, 'v4_connect');
   const controller = await connect(env, profile);
   // The App starts on Home: list + read-ahead, then the user opens the long task.
-  env.meter.setStage('v4_home');
+  setStage(env, 'v4_home');
   await refreshSidebar(controller, { prefetched });
   await settle(env, controller);
-  env.meter.setStage('v4_open');
+  setStage(env, 'v4_open');
   const task = profile.id === 'phone'
     ? await openPhoneTask(controller, LONG_SESSION_ID)
     : await openDesktopTask(controller, LONG_SESSION_ID);
   await settle(env, controller);
   const reconnect = profile.id === 'phone' ? reconnectPhone : reconnectDesktop;
 
-  env.meter.setStage('reconnect_after_prefetch');
+  setStage(env, 'reconnect_after_prefetch');
   await reconnect(env, controller, task, LONG_SESSION_ID, {
     offlineWork: () => runHostTurn(env.host, LONG_SESSION_ID, 911, CATCH_UP_TURN), prefetched, requireReseed: true,
   });
   await settle(env, controller);
 
-  env.meter.setStage('reconnect_after_prefetch_noskip');
+  setStage(env, 'reconnect_after_prefetch_noskip');
   await reconnect(env, controller, task, LONG_SESSION_ID, {
     offlineWork: () => runHostTurn(env.host, LONG_SESSION_ID, 912, CATCH_UP_TURN), requireReseed: true,
   });
   await settle(env, controller);
 
-  env.meter.setStage('reconnect_after_long_turn');
+  setStage(env, 'reconnect_after_long_turn');
   await reconnect(env, controller, task, LONG_SESSION_ID, {
     offlineWork: () => runToolResultsTurn(env.host, LONG_SESSION_ID, 913), prefetched, requireReseed: true,
   });
   await settle(env, controller);
 
-  env.meter.setStage('live_turn_expanded_running');
+  setStage(env, 'live_turn_expanded_running');
   await runHostTurn(env.host, LONG_SESSION_ID, 914, EXPANDED_RUNNING_TURN, {
     resolvedContent: true,
     beforeLargeResult: () => expandRunningGroup(env, task),
@@ -834,8 +900,169 @@ export async function runV4(env: ScenarioEnv, profile: ControllerProfile): Promi
   });
   await settle(env, controller);
 
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   task.off();
   controller.close();
   await settle(env, null);
+}
+
+// ─── scenario v5: 2026-12-07 in-flight weak-network high-traffic channels ───
+
+const WEAK_NET_RESOURCE_CLIENT = {
+  protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
+  primitives: ['markdown', 'status', 'plugin-capabilities'],
+  locale: 'zh-CN',
+};
+
+const WEAK_NET_RESOURCE_COLLECTIONS = ['plugins', 'teammates', 'bot-groups'] as const;
+
+async function readComposerCatalog(
+  controller: BaselineController,
+  knownIcons: Set<string>,
+): Promise<GhostComposerEntry[]> {
+  if (controller.profile.id === 'desktop') {
+    const known = [...knownIcons];
+    const entries = await controller.invoke<GhostComposerEntry[]>(GHOST_COMPOSER_LIST_CHANNEL, [
+      '/workspace/demo',
+      { iconRefs: 1, ...(known.length ? { knownIcons: known } : {}) },
+    ]);
+    for (const entry of entries) {
+      if (entry.iconRef && entry.iconDataUrl) knownIcons.add(entry.iconRef);
+    }
+    return entries;
+  }
+  // Mobile on main (`apps/mobile/src/device-link/mobileMakerTransport.ts:1159`) does not pass iconRefs yet.
+  return controller.invoke<GhostComposerEntry[]>(GHOST_COMPOSER_LIST_CHANNEL, ['/workspace/demo']);
+}
+
+async function readModelCatalogBurst(controller: BaselineController): Promise<void> {
+  const snapshot = await controller.invoke<{ status: string; locations: ControlledModelLocation[] }>(
+    CONTROLLED_MODEL_CATALOG_CHANNEL,
+    [{ op: 'locations' }],
+  );
+  const locations = snapshot?.locations ?? [];
+  // Keep per-location catalog reads concurrent (3 in flight per location) without exceeding
+  // dispatch.ts REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT (16) alongside other cold-boot reads.
+  for (const location of locations) {
+    await Promise.all([
+      controller.invoke(CONTROLLED_MODEL_CATALOG_CHANNEL, [
+        { op: 'read', agentDeviceId: location.agentDeviceId, channel: 'maker:provider:list', args: [] },
+      ]),
+      controller.invoke(CONTROLLED_MODEL_CATALOG_CHANNEL, [
+        { op: 'read', agentDeviceId: location.agentDeviceId, channel: PLUGIN_ENGINES_INVOKE.LIST, args: [] },
+      ]),
+      controller.invoke(CONTROLLED_MODEL_CATALOG_CHANNEL, [
+        { op: 'read', agentDeviceId: location.agentDeviceId, channel: 'maker:get-capabilities', args: ['claude-code'] },
+      ]),
+    ]);
+  }
+}
+
+async function readRemoteResourceCollections(controller: BaselineController): Promise<void> {
+  for (const collectionId of WEAK_NET_RESOURCE_COLLECTIONS) {
+    await controller.invoke(REMOTE_RESOURCE_LIST_CHANNEL, [{ client: WEAK_NET_RESOURCE_CLIENT, collectionId }]);
+  }
+}
+
+async function readProjectAutoIcons(controller: BaselineController, keys: readonly string[]): Promise<void> {
+  for (const projectKey of keys) {
+    const raw = await controller.invoke<unknown>(PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]);
+    const parsed = parseAutomaticProjectIcon(raw);
+    if (!parsed || !parsed.image) throw new Error('expected valid non-empty AutomaticProjectIcon from weak-net fixture');
+  }
+}
+
+/**
+ * Scenario v5 for one profile on a fresh host shaped by `INFLIGHT_WEAK_NETWORK`:
+ * covers cold boot, warm unchanged refresh, warm changed refresh (after 1-item host
+ * mutation), and reconnect + deterministic downlink loss retransmission across the
+ * 6 high-traffic channels exposed in the 2026-12-07 flight logs.
+ */
+export async function runV5WeakNet(env: ScenarioEnv, profile: ControllerProfile): Promise<void> {
+  const knownComposerIcons = new Set<string>();
+  setStage(env, 'v5_connect');
+  const controller = await connect(env, profile, {
+    idleMs: WEAK_NET_SETTLE_IDLE_MS,
+    topics: ['sessions', `session:${LONG_SESSION_ID}`],
+  });
+
+  // 1. Cold boot: empty invoke transfer cache, no remembered plugin icons.
+  setStage(env, 'weak_net_cold_boot');
+  await Promise.all([
+    controller.invoke('maker:schedule:list-sidebar-index-runs', []),
+    readProjectAutoIcons(controller, WEAK_NET_PROJECT_KEYS),
+    readComposerCatalog(controller, knownComposerIcons),
+    readRemoteResourceCollections(controller),
+    (async () => {
+      await controller.invoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'capabilities' }]);
+      await controller.invoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }]);
+    })(),
+    readModelCatalogBurst(controller),
+  ]);
+  await settle(env, controller, 120_000, WEAK_NET_SETTLE_IDLE_MS);
+
+  // 2. Warm unchanged re-read: same controller process (etag / iconRefs warm), plus screens polling.
+  setStage(env, 'weak_net_warm_unchanged');
+  await Promise.all([
+    controller.invoke('maker:schedule:list-sidebar-index-runs', []),
+    readProjectAutoIcons(controller, WEAK_NET_PROJECT_KEYS.slice(0, 2)),
+    readComposerCatalog(controller, knownComposerIcons),
+    readRemoteResourceCollections(controller),
+    (async () => {
+      await controller.invoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }]);
+      await controller.invoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }]);
+    })(),
+    readModelCatalogBurst(controller),
+  ]);
+  await settle(env, controller, 120_000, WEAK_NET_SETTLE_IDLE_MS);
+
+  // 3. Warm changed re-read: host mutates 1 schedule run, 1 plugin tool description (icons unchanged),
+  //    and 1 item in plugins & teammates, plus 3 live-screens polls concurrent with model-catalog reads.
+  env.host.mutateWeakNet(1);
+  setStage(env, 'weak_net_warm_changed');
+  await Promise.all([
+    controller.invoke('maker:schedule:list-sidebar-index-runs', []),
+    readProjectAutoIcons(controller, WEAK_NET_PROJECT_KEYS),
+    readComposerCatalog(controller, knownComposerIcons),
+    readRemoteResourceCollections(controller),
+    (async () => {
+      for (let tick = 0; tick < 3; tick++) {
+        await controller.invoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }]);
+      }
+    })(),
+    readModelCatalogBurst(controller),
+  ]);
+  await settle(env, controller, 120_000, WEAK_NET_SETTLE_IDLE_MS);
+
+  // 4. Weak-net reconnect + transient downlink frame loss triggering real reliable retransmissions.
+  setStage(env, 'weak_net_reconnect_retransmit');
+  controller.dropNetwork();
+  await until(() => controller.client.getStatus() !== 'online', `${profile.id} weak-net offline`);
+  env.host.mutateWeakNet(2);
+  controller.restoreNetwork();
+  await until(() => controller.client.getStatus() === 'online', `${profile.id} weak-net back online`);
+  if (controller.client.needsLinkRecovery(env.host.deviceId)) await controller.openLink();
+  await controller.subscribe(['sessions', `session:${LONG_SESSION_ID}`]);
+  env.shaper?.setDropRule(createDropOnceReliableResultRule([1, 2]));
+  try {
+    // Issue schedule index & screens first so the two dropped downlink segments retry promptly.
+    await Promise.all([
+      controller.invoke('maker:schedule:list-sidebar-index-runs', []),
+      controller.invoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }]),
+    ]);
+    await Promise.all([
+      controller.invoke(REMOTE_RESOURCE_LIST_CHANNEL, [
+        { client: WEAK_NET_RESOURCE_CLIENT, collectionId: 'plugins' },
+      ]),
+      readComposerCatalog(controller, knownComposerIcons),
+      controller.invoke(CONTROLLED_MODEL_CATALOG_CHANNEL, [{ op: 'locations' }]),
+    ]);
+  } finally {
+    env.shaper?.setDropRule(null);
+  }
+  await settle(env, controller, 120_000, WEAK_NET_SETTLE_IDLE_MS);
+
+  setStage(env, 'teardown');
+  controller.close();
+  await settle(env, null, 60_000, WEAK_NET_SETTLE_IDLE_MS);
 }

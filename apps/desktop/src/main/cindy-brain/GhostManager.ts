@@ -1031,6 +1031,8 @@ export class GhostManager {
    * 每次进入读入口仍经 ensureCurrentOwnerContextSync -> resolvePhysicalRoots 新鲜核验受管根。
    */
   private activeReadRoots: { ownerContextKey: string; contentRoot: string; stateRoot: string } | null = null;
+  /** Set only inside readOnlyRoster().readFacts: authorization readers use this projection. */
+  private readOnlyRegistryView: { registry: PluginInstanceRegistry; blocked: boolean } | null = null;
 
   private withResolvedReadRootsSync<T>(run: (roots: { contentRoot: string; stateRoot: string }) => T): T {
     const roots = this.ensureCurrentOwnerContextSync();
@@ -1140,7 +1142,14 @@ export class GhostManager {
   }
 
   private instanceRecordForAddress(id: string): PluginInstanceRecord | null {
+    const view = this.readOnlyRegistryView;
+    if (view) return view.blocked ? null : this.instanceRegistryService.recordIn(view.registry, id);
     return this.instanceRegistryService.recordForAddress(id);
+  }
+
+  /** isInstanceRegistryBlocked() as the registry readers see it (inside readOnlyRoster().readFacts too). */
+  private registryBlockedForReaders(): boolean {
+    return this.readOnlyRegistryView?.blocked ?? this.instanceRegistryService.isBlocked();
   }
 
   /** Physical provenance only; an unconfirmed namespace never grants capabilities. */
@@ -2268,7 +2277,7 @@ export class GhostManager {
    */
   readNamespaceState(id: string): 'confirmed' | 'pending' | 'unconfirmed' | 'unknown' {
     this.ensureCurrentOwnerContextSync();
-    if (this.instanceRegistryService.isBlocked()) return 'unknown';
+    if (this.registryBlockedForReaders()) return 'unknown';
     const record = this.instanceRecordForAddress(id);
     return record?.namespaceState ?? 'unknown';
   }
@@ -2278,7 +2287,7 @@ export class GhostManager {
     this.ensureCurrentOwnerContextSync();
     const record = this.instanceRecordForAddress(id);
     if (record) return record.namespaceState === 'confirmed' ? record.namespace : undefined;
-    if (this.instanceRegistryService.isBlocked()) return undefined;
+    if (this.registryBlockedForReaders()) return undefined;
     const relId = this.approvalRelIdFor(id);
     if (!relId) return undefined;
     try {
@@ -3170,8 +3179,32 @@ export class GhostManager {
    * is written, so the two hold-readable mirror routes cannot rebuild
    * `plugin-instances.v2.json` while the desktop owns the profile.
    */
-  listReadOnly(): InstalledGhost[] {
-    return this.scanInstalled(true).ghosts;
+  listReadOnly(locale?: string): InstalledGhost[] {
+    return this.scanInstalled(true, locale).ghosts;
+  }
+
+  /**
+   * listReadOnly(), plus a scope in which the authorization readers (approvedInstallEvidence,
+   * readDeliveryNamespace, readNamespaceState, readEffectiveInstallOrigin, …) answer from the
+   * same in-memory registry projection instead of reconciling the stored registry. A registry the
+   * scan could not read stays blocked inside the scope, as it does for the repairing readers.
+   * For display reads on a held profile; `readFacts` must run synchronously.
+   */
+  readOnlyRoster(): { ghosts: InstalledGhost[]; readFacts<T>(run: () => T): T } {
+    const { ghosts, registry, registryBlocked } = this.scanInstalled(true);
+    const view = { registry, blocked: registryBlocked };
+    return {
+      ghosts,
+      readFacts: (run) => {
+        const previous = this.readOnlyRegistryView;
+        this.readOnlyRegistryView = view;
+        try {
+          return run();
+        } finally {
+          this.readOnlyRegistryView = previous;
+        }
+      },
+    };
   }
 
   /**
@@ -3396,8 +3429,9 @@ export class GhostManager {
    * One directory scan. `readOnly` projects the instance registry in memory and
    * never publishes, writes or quarantines it (held profiles, see listReadOnly).
    */
-  private scanInstalled(readOnly = false): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry } {
+  private scanInstalled(readOnly = false, locale?: string): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry; registryBlocked: boolean } {
     return this.withResolvedReadRootsSync(() => {
+      let registryBlocked = false;
       const entries = this.listContentEntries();
       const receipts = new Map<string, GhostInstallReceiptReadResult>();
       const readReceipt = (relId: string): GhostInstallReceiptReadResult => {
@@ -3414,12 +3448,13 @@ export class GhostManager {
         listContentEntries: () => entries,
         receiptFact: (relId) => this.receiptFact(relId, readReceipt(relId)),
         isPresenceUnknown: (relId) => this.isContentPresenceUnknown(relId),
-      }, { readOnly });
+      }, { readOnly, onReadOnlyBlocked: () => { registryBlocked = true; } });
       const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
       const result = this.projectListedEntries(entries, readReceipt, undefined,
-        this.createListingSources()?.project, isTrustedBundledId, readOnly ? registry : undefined);
+        this.createListingSources()?.project, isTrustedBundledId, readOnly ? registry : undefined, locale);
       result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
-      return { ghosts: result, registry };
+      // registryBlocked is reported for read-only scans only (readOnlyRoster).
+      return { ghosts: result, registry, registryBlocked };
     });
   }
 
@@ -3582,6 +3617,7 @@ export class GhostManager {
     sources = this.options.sourcesForInstance,
     isTrustedBundledId = this.options.isTrustedBundledId,
     registry?: PluginInstanceRegistry | null,
+    locale?: string,
   ): InstalledGhost[] {
     const readOnly = registry !== undefined;
     const result: InstalledGhost[] = [];
@@ -3595,7 +3631,7 @@ export class GhostManager {
         const enabled = disabledMarkers
           ? receipt.enabled && disabledMarkers.get(dir) === false
           : this.effectiveEnabled(dir, receipt.enabled);
-        const localizedManifest = this.projectAvailableToolUi(receipt, dir);
+        const localizedManifest = this.projectAvailableToolUi(receipt, dir, locale);
         const retired = findFeatureRetirement(receipt.manifest);
         let retirement: InstalledGhost['retirement'];
         if (retired) {
@@ -3790,17 +3826,16 @@ export class GhostManager {
   }
 
   /** Invalid historical pages only narrow runtime UI; never invalidate the installed receipt. */
-  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string): GhostManifest {
+  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string, locale?: string): GhostManifest {
     return this.applyAvailableToolUi(
-      this.localizeApprovedManifest(receipt),
+      this.localizeApprovedManifest(receipt, locale),
       receipt.unavailableUiResources,
       dir,
     );
   }
 
   /** receipt 内的 base manifest + 已批准 locale 资源；不再读取可变安装目录。 */
-  private localizeApprovedManifest(receipt: GhostInstallReceipt): GhostManifest {
-    const requestedLocale = this.options.getLocale?.();
+  private localizeApprovedManifest(receipt: GhostInstallReceipt, requestedLocale = this.options.getLocale?.()): GhostManifest {
     const runtimeManifest = withGhostResolvedLocale(receipt.manifest, requestedLocale);
     const localePath = ghostLocalePathFor(receipt.manifest, requestedLocale);
     const fallbackPath = receipt.manifest.locales?.en;

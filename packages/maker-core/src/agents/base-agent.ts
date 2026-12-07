@@ -416,6 +416,7 @@ export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-defa
  */
 export interface CodexSessionMcpConfigInput {
   vendorOptions?: Record<string, unknown>;
+  workingDir?: string;
 }
 
 export interface CodexDownshiftModelRejection {
