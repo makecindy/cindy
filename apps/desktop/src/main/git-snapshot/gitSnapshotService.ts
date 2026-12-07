@@ -24,9 +24,9 @@ import { ensureTeammateProjectIgnored } from '../maker-ipc/botProjectGitignore';
 import { gitExec, GitExecError, type GitExecOpts } from '../worktree/gitExec';
 import {
   isolatedGitExec,
+  SnapshotGitIsolationError,
   snapshotGitIsolationArgs,
   snapshotNoHooksArgs,
-  withScopedGitDriverIsolation,
 } from './isolatedGitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import {
@@ -254,15 +254,6 @@ export async function createSnapshotMarker(
 
 /** Creates a snapshot commit while preserving included/skipped file details. */
 export async function createSnapshotDetailed(
-  repoPath: string,
-  input: CreateSnapshotInput,
-): Promise<CreateSnapshotDetailedResult> {
-  return withScopedGitDriverIsolation(repoPath, () =>
-    createSnapshotDetailedScoped(repoPath, input),
-  );
-}
-
-async function createSnapshotDetailedScoped(
   repoPath: string,
   input: CreateSnapshotInput,
 ): Promise<CreateSnapshotDetailedResult> {
@@ -512,15 +503,6 @@ async function assertTeammateProjectIgnoreReady(repoPath: string): Promise<void>
  * touched, and no git hooks run.
  */
 export async function createShadowSavepoint(
-  repoPath: string,
-  input: CreateShadowSavepointInput,
-): Promise<ShadowSavepointResult> {
-  return withScopedGitDriverIsolation(repoPath, () =>
-    createShadowSavepointScoped(repoPath, input),
-  );
-}
-
-async function createShadowSavepointScoped(
   repoPath: string,
   input: CreateShadowSavepointInput,
 ): Promise<ShadowSavepointResult> {
@@ -962,46 +944,44 @@ export async function writeWorktreeTreeForPaths(
   repoPath: string,
   paths: readonly string[],
 ): Promise<string> {
-  return withScopedGitDriverIsolation(repoPath, () =>
-    withTemporaryIndex(repoPath, async (extraEnv) => {
-      const repoReal = await fs.realpath(repoPath);
-      const present: string[] = [];
-      const absent: string[] = [];
-      for (const rawPath of uniqueRawPaths(paths)) {
-        const abs = resolveSnapshotGitPath(repoPath, rawPath);
-        if (!abs) continue;
-        // A directory means the *file* at this path is gone (e.g. a turn
-        // replaced a file with a directory); update-index --add would be fatal
-        // on it, and tree-wise the right record is "absent" — the directory's
-        // children are their own paths in the affected set.
-        const stats = await fs.lstat(abs).catch(() => null);
-        if (!stats || stats.isDirectory()) {
-          absent.push(rawPath);
-          continue;
-        }
-        // A path whose real parent left the repository (a parent segment became
-        // a symlink pointing outside) is also "absent" as a repo file:
-        // update-index refuses paths beyond a symbolic link, and readers must
-        // never act on out-of-repo content.
-        const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
-        if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
-          absent.push(rawPath);
-          continue;
-        }
-        present.push(rawPath);
+  return withTemporaryIndex(repoPath, async (extraEnv) => {
+    const repoReal = await fs.realpath(repoPath);
+    const present: string[] = [];
+    const absent: string[] = [];
+    for (const rawPath of uniqueRawPaths(paths)) {
+      const abs = resolveSnapshotGitPath(repoPath, rawPath);
+      if (!abs) continue;
+      // A directory means the *file* at this path is gone (e.g. a turn
+      // replaced a file with a directory); update-index --add would be fatal
+      // on it, and tree-wise the right record is "absent" — the directory's
+      // children are their own paths in the affected set.
+      const stats = await fs.lstat(abs).catch(() => null);
+      if (!stats || stats.isDirectory()) {
+        absent.push(rawPath);
+        continue;
       }
-      // Removals first: file ↔ directory conversions leave a conflicting stale
-      // entry in the HEAD-seeded index (e.g. blob `swap` vs `swap/child.txt`),
-      // and update-index --add refuses D/F conflicts it did not clear itself.
-      for (const chunk of chunkRawPaths(absent)) {
-        await isolatedGitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv });
+      // A path whose real parent left the repository (a parent segment became
+      // a symlink pointing outside) is also "absent" as a repo file:
+      // update-index refuses paths beyond a symbolic link, and readers must
+      // never act on out-of-repo content.
+      const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
+      if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
+        absent.push(rawPath);
+        continue;
       }
-      for (const chunk of chunkRawPaths(present)) {
-        await isolatedGitExec(['update-index', '--add', '--', ...chunk], repoPath, { extraEnv });
-      }
-      return (await isolatedGitExec(['write-tree'], repoPath, { extraEnv })).stdout.trim();
-    }),
-  );
+      present.push(rawPath);
+    }
+    // Removals first: file ↔ directory conversions leave a conflicting stale
+    // entry in the HEAD-seeded index (e.g. blob `swap` vs `swap/child.txt`),
+    // and update-index --add refuses D/F conflicts it did not clear itself.
+    for (const chunk of chunkRawPaths(absent)) {
+      await isolatedGitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv });
+    }
+    for (const chunk of chunkRawPaths(present)) {
+      await isolatedGitExec(['update-index', '--add', '--', ...chunk], repoPath, { extraEnv });
+    }
+    return (await isolatedGitExec(['write-tree'], repoPath, { extraEnv })).stdout.trim();
+  });
 }
 
 /**
@@ -1175,9 +1155,13 @@ async function safeGitStdout(
     const { stdout } = await isolatedGitExec(args, repoPath, { extraEnv, deadlineAtMs });
     return stdout;
   } catch (err) {
+    operationCheckpoint();
     // Best-effort label reads may degrade on ordinary Git errors, but must
-    // not swallow expiry and start another pathspec chunk without a budget.
+    // not swallow expiry, cancellation, or isolation failures.
     checkSnapshotCaptureDeadline(deadlineAtMs);
+    if (err instanceof SnapshotGitIsolationError || isBudgetOrAbortError(err)) {
+      throw err;
+    }
     log.debug('[createSnapshot] git read failed, degrade to empty', {
       args: args.join(' '),
       error: err instanceof Error ? err.message : String(err),

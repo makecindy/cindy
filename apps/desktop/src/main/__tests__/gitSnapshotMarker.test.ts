@@ -36,6 +36,12 @@ const mocks = vi.hoisted(() => {
       this.aborted = opts.aborted ?? false;
     }
   }
+  class MockSnapshotGitIsolationError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'SnapshotGitIsolationError';
+    }
+  }
   return {
     git: vi.fn<
       (
@@ -44,8 +50,17 @@ const mocks = vi.hoisted(() => {
         opts?: { deadlineAtMs?: number; input?: string | Buffer; extraEnv?: Record<string, string> },
       ) => Promise<{ stdout: string; stderr: string }>
     >(),
+    isolatedGit: vi.fn<
+      (
+        args: readonly string[],
+        cwd?: string,
+        opts?: { deadlineAtMs?: number; extraEnv?: Record<string, string> },
+      ) => Promise<{ stdout: string; stderr: string }>
+    >(),
+    plan: vi.fn(),
     warn: vi.fn(),
     MockGitExecError,
+    MockSnapshotGitIsolationError,
   };
 });
 
@@ -57,13 +72,17 @@ vi.mock('../worktree/gitExec', () => ({
   GitExecError: mocks.MockGitExecError,
 }));
 vi.mock('../git-snapshot/isolatedGitExec', () => ({
-  isolatedGitExec: vi.fn(),
+  isolatedGitExec: mocks.isolatedGit,
+  SnapshotGitIsolationError: mocks.MockSnapshotGitIsolationError,
   snapshotGitIsolationArgs: vi.fn(),
   snapshotNoHooksArgs: async () => ['-c', 'core.hooksPath=/tmp/empty-hooks'],
-  withScopedGitDriverIsolation: (_repo: string, fn: () => unknown) => fn(),
+}));
+vi.mock('../git-snapshot/snapshotFileFilter', async (original) => ({
+  ...(await original<typeof import('../git-snapshot/snapshotFileFilter')>()),
+  buildSnapshotFilePlan: mocks.plan,
 }));
 
-import { createShadowMarker } from '../git-snapshot/gitSnapshotService';
+import { createShadowMarker, createShadowSavepoint } from '../git-snapshot/gitSnapshotService';
 
 const repo = path.resolve('fake-marker-repo');
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -78,8 +97,9 @@ afterEach(() => {
 
 describe('createShadowMarker', () => {
   it('writes empty tree via mktree without read-tree HEAD or temp index and forwards deadlineAtMs to every Git call', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
     const mkdtempSpy = vi.spyOn(fs, 'mkdtemp');
-    const deadlineAtMs = performance.now() + 5_000;
+    const deadlineAtMs = 6_000;
     mocks.git.mockImplementation(async (args) => {
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
         throw new mocks.MockGitExecError({ args, exitCode: 1, stderr: '', stdout: '' });
@@ -115,7 +135,8 @@ describe('createShadowMarker', () => {
   });
 
   it('forwards deadlineAtMs to every Git call on a non-empty chain', async () => {
-    const deadlineAtMs = performance.now() + 5_000;
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    const deadlineAtMs = 6_000;
     mocks.git.mockImplementation(async (args) => {
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
         return { stdout: 'parentsha111\n', stderr: '' };
@@ -147,18 +168,20 @@ describe('createShadowMarker', () => {
   });
 
   it('aborts before spawning any Git child when deadlineAtMs is already expired', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
     await expect(
       createShadowMarker(repo, {
         sessionId: 'sess-expired',
         label: 'gap marker',
         meta: { kind: 'rewind-blocked' },
-        deadlineAtMs: performance.now() - 1,
+        deadlineAtMs: 999,
       }),
     ).rejects.toBeInstanceOf(SnapshotCaptureBudgetExceededError);
     expect(mocks.git).not.toHaveBeenCalled();
   });
 
   it('propagates mktree timeout instead of swallowing it as marker tree unresolved', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
     const timeoutErr = new mocks.MockGitExecError({
       args: ['mktree'],
       exitCode: null,
@@ -179,7 +202,7 @@ describe('createShadowMarker', () => {
         sessionId: 'sess-timeout',
         label: 'gap marker',
         meta: { kind: 'rewind-blocked' },
-        deadlineAtMs: performance.now() + 5_000,
+        deadlineAtMs: 6_000,
       }),
     ).rejects.toBe(timeoutErr);
     expect(mocks.warn).not.toHaveBeenCalled();
@@ -187,6 +210,7 @@ describe('createShadowMarker', () => {
   });
 
   it('waits for both parallel metadata reads to settle before rejecting on timeout and skips commit-tree', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
     let headSettled = false;
     let markHeadEntered!: () => void;
     const headEntered = new Promise<void>((resolve) => {
@@ -230,7 +254,7 @@ describe('createShadowMarker', () => {
       sessionId: 'sess-meta-timeout',
       label: 'gap marker',
       meta: { kind: 'rewind-blocked' },
-      deadlineAtMs: performance.now() + 5_000,
+      deadlineAtMs: 6_000,
     }).catch((err) => err).finally(() => {
       finished = true;
     });
@@ -281,6 +305,7 @@ describe('createShadowMarker', () => {
   });
 
   it('still degrades to null and warns when mktree fails for a non-budget Git error', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
     mocks.git.mockImplementation(async (args) => {
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
         throw new mocks.MockGitExecError({ args, exitCode: 1, stderr: '', stdout: '' });
@@ -300,7 +325,7 @@ describe('createShadowMarker', () => {
       sessionId: 'sess-git-err',
       label: 'gap marker',
       meta: { kind: 'rewind-blocked' },
-      deadlineAtMs: performance.now() + 5_000,
+      deadlineAtMs: 6_000,
     });
 
     expect(result).toBeNull();
@@ -308,5 +333,210 @@ describe('createShadowMarker', () => {
       '[createShadowMarker] marker tree unresolved, marker skipped',
       { sessionId: 'sess-git-err' },
     );
+  });
+});
+
+describe('createShadowSavepoint deadline propagation', () => {
+  const blockedMarkersStdout = [
+    '.git/MERGE_HEAD',
+    '.git/rebase-merge',
+    '.git/rebase-apply',
+    '.git/CHERRY_PICK_HEAD',
+    '.git/REVERT_HEAD',
+  ].join('\n') + '\n';
+
+  it('forwards the exact shared deadlineAtMs across clean fast-path metadata and commit steps', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    vi.spyOn(fs, 'realpath').mockResolvedValue(repo);
+    vi.spyOn(fs, 'lstat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+    const mkdtempSpy = vi.spyOn(fs, 'mkdtemp');
+
+    mocks.plan.mockResolvedValue({ includedFiles: [], skippedFiles: [] });
+    mocks.git.mockImplementation(async (args) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-path')) {
+        return { stdout: blockedMarkersStdout, stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD^{tree}') {
+        return { stdout: 'headtree111\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'baseline000^{tree}') {
+        return { stdout: 'headtree111\n', stderr: '' };
+      }
+      if (args[0] === 'branch' && args[1] === '--show-current') {
+        return { stdout: 'main\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') {
+        return { stdout: 'headsha123\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === '--verify') {
+        return { stdout: 'baseline000\n', stderr: '' };
+      }
+      if (args.includes('commit-tree')) {
+        return { stdout: 'savepoint999\n', stderr: '' };
+      }
+      if (args.includes('update-ref')) {
+        return { stdout: '', stderr: '' };
+      }
+      throw new Error(`unexpected git call: ${args.join(' ')}`);
+    });
+
+    const result = await createShadowSavepoint(repo, {
+      sessionId: 'sess-clean-deadline',
+      label: 'turn-start',
+      meta: { kind: 'after-edit', baselineCommit: 'baseline000' },
+      skipIfTreeEquals: 'baseline000',
+      recordUnchanged: true,
+      captureBudget: { maxFiles: 100, maxTotalBytes: 1024 * 1024, timeoutMs: 5_000 },
+    });
+
+    expect(result.commit).toBe('savepoint999');
+    expect(mkdtempSpy).not.toHaveBeenCalled();
+    expect(mocks.isolatedGit).not.toHaveBeenCalled();
+    const expectedDeadline = 6_000;
+    const commitSteps = mocks.git.mock.calls.filter(([args]) =>
+      args[0] === 'branch' ||
+      (args[0] === 'rev-parse' && (args[1] === 'HEAD' || args[1] === '--verify' || args[1]?.endsWith('^{tree}'))) ||
+      args.includes('commit-tree') ||
+      args.includes('update-ref'),
+    );
+    expect(commitSteps).toHaveLength(7);
+    for (const [, , opts] of mocks.git.mock.calls) {
+      expect(opts?.deadlineAtMs).toBe(expectedDeadline);
+    }
+    const updateRefCall = mocks.git.mock.calls.find(([args]) => args.includes('update-ref'));
+    expect(updateRefCall?.[0]).toContain('core.hooksPath=/tmp/empty-hooks');
+  });
+
+  it('forwards the exact shared deadlineAtMs across dirty staging, diff, metadata, and commit steps', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(2_000);
+    vi.spyOn(fs, 'realpath').mockResolvedValue(repo);
+    vi.spyOn(fs, 'mkdtemp').mockResolvedValue(path.join(repo, '.tmp-mock'));
+    vi.spyOn(fs, 'writeFile').mockResolvedValue();
+    vi.spyOn(fs, 'rm').mockResolvedValue();
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target) => {
+      if (String(target) === path.join(repo, 'a.txt')) {
+        return { isDirectory: () => false } as never;
+      }
+      throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+    });
+
+    mocks.plan.mockResolvedValue({
+      includedFiles: [{ path: 'a.txt', pathsForPathspec: [':(literal)a.txt'] }],
+      skippedFiles: [],
+    });
+    mocks.isolatedGit.mockImplementation(async (args) => {
+      if (args[0] === 'read-tree' || args[0] === 'add') return { stdout: '', stderr: '' };
+      if (args[0] === 'write-tree') return { stdout: 'dirtytree222\n', stderr: '' };
+      if (args[0] === 'diff') return { stdout: ' a.txt | 1 +\n', stderr: '' };
+      throw new Error(`unexpected isolatedGit call: ${args.join(' ')}`);
+    });
+    mocks.git.mockImplementation(async (args) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-path')) {
+        return { stdout: blockedMarkersStdout, stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'baseline000^{tree}') {
+        return { stdout: 'oldtree111\n', stderr: '' };
+      }
+      if (args[0] === 'branch' && args[1] === '--show-current') {
+        return { stdout: 'main\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') {
+        return { stdout: 'headsha123\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === '--verify') {
+        return { stdout: 'baseline000\n', stderr: '' };
+      }
+      if (args.includes('commit-tree')) {
+        return { stdout: 'dirtycommit888\n', stderr: '' };
+      }
+      if (args.includes('update-ref')) {
+        return { stdout: '', stderr: '' };
+      }
+      throw new Error(`unexpected git call: ${args.join(' ')}`);
+    });
+
+    const result = await createShadowSavepoint(repo, {
+      sessionId: 'sess-dirty-deadline',
+      label: (diff) => `edited:${diff.diffStat.trim().length}`,
+      meta: { kind: 'after-edit', baselineCommit: 'baseline000' },
+      skipIfTreeEquals: 'baseline000',
+      recordUnchanged: true,
+      captureBudget: { maxFiles: 100, maxTotalBytes: 1024 * 1024, timeoutMs: 5_000 },
+    });
+
+    expect(result.commit).toBe('dirtycommit888');
+    const expectedDeadline = 7_000;
+    expect(mocks.plan).toHaveBeenCalledWith(
+      repo,
+      expect.objectContaining({ deadlineAtMs: expectedDeadline }),
+    );
+    expect(mocks.isolatedGit.mock.calls.length).toBeGreaterThanOrEqual(5);
+    for (const [, , opts] of mocks.isolatedGit.mock.calls) {
+      expect(opts?.deadlineAtMs).toBe(expectedDeadline);
+    }
+    const commitSteps = mocks.git.mock.calls.filter(([args]) =>
+      args[0] === 'branch' ||
+      (args[0] === 'rev-parse' && (args[1] === 'HEAD' || args[1] === '--verify' || args[1] === 'baseline000^{tree}')) ||
+      args.includes('commit-tree') ||
+      args.includes('update-ref'),
+    );
+    expect(commitSteps).toHaveLength(6);
+    for (const [, , opts] of mocks.git.mock.calls) {
+      expect(opts?.deadlineAtMs).toBe(expectedDeadline);
+    }
+  });
+
+  it('aborts without publishing a savepoint when label diff hits SnapshotGitIsolationError', async () => {
+    vi.spyOn(performance, 'now').mockReturnValue(2_000);
+    vi.spyOn(fs, 'realpath').mockResolvedValue(repo);
+    vi.spyOn(fs, 'mkdtemp').mockResolvedValue(path.join(repo, '.tmp-mock'));
+    vi.spyOn(fs, 'writeFile').mockResolvedValue();
+    vi.spyOn(fs, 'rm').mockResolvedValue();
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target) => {
+      if (String(target) === path.join(repo, 'a.txt')) {
+        return { isDirectory: () => false } as never;
+      }
+      throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+    });
+
+    mocks.plan.mockResolvedValue({
+      includedFiles: [{ path: 'a.txt', pathsForPathspec: [':(literal)a.txt'] }],
+      skippedFiles: [],
+    });
+    const isolationErr = new mocks.MockSnapshotGitIsolationError('unrepresentable driver key');
+    mocks.isolatedGit.mockImplementation(async (args) => {
+      if (args[0] === 'read-tree' || args[0] === 'add') return { stdout: '', stderr: '' };
+      if (args[0] === 'write-tree') return { stdout: 'dirtytree222\n', stderr: '' };
+      if (args[0] === 'diff') throw isolationErr;
+      throw new Error(`unexpected isolatedGit call: ${args.join(' ')}`);
+    });
+    mocks.git.mockImplementation(async (args) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-path')) {
+        return { stdout: blockedMarkersStdout, stderr: '' };
+      }
+      if (args[0] === 'branch' && args[1] === '--show-current') {
+        return { stdout: 'main\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === 'HEAD') {
+        return { stdout: 'headsha123\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args[1] === '--verify') {
+        return { stdout: 'baseline000\n', stderr: '' };
+      }
+      throw new Error(`unexpected git call after isolation error: ${args.join(' ')}`);
+    });
+
+    const label = vi.fn(() => 'should not be called');
+    await expect(
+      createShadowSavepoint(repo, {
+        sessionId: 'sess-label-isolation',
+        label,
+        meta: { kind: 'after-edit' },
+        captureBudget: { maxFiles: 100, maxTotalBytes: 1024 * 1024, timeoutMs: 5_000 },
+      }),
+    ).rejects.toBe(isolationErr);
+    expect(label).not.toHaveBeenCalled();
+    expect(mocks.git.mock.calls.some(([args]) => args.includes('commit-tree'))).toBe(false);
+    expect(mocks.git.mock.calls.some(([args]) => args.includes('update-ref'))).toBe(false);
   });
 });

@@ -8,11 +8,14 @@
  * snapshot is aborted instead of running unisolated Git.
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { operationCheckpoint, operationWait } from '../utils/operationBudget';
+import {
+  operationCheckpoint,
+  operationWait,
+  SnapshotOperationDeadlineError,
+} from '../utils/operationBudget';
 
 import {
   gitExec,
@@ -47,62 +50,23 @@ const STATIC_ISOLATION_DRIVER_KEYS: ReadonlySet<string> = new Set(
   STATIC_ISOLATION_DRIVER_OVERRIDES.map(([key]) => canonicalGitConfigKey(key)),
 );
 
-const CONFIG_NEUTRAL_EXTRA_ENV_KEYS: ReadonlySet<string> = new Set([
-  'GIT_INDEX_FILE',
-  'GIT_OPTIONAL_LOCKS',
-  'LC_ALL',
-  'LANG',
-  'LANGUAGE',
-  'GIT_AUTHOR_NAME',
-  'GIT_AUTHOR_EMAIL',
-  'GIT_COMMITTER_NAME',
-  'GIT_COMMITTER_EMAIL',
-]);
-
-interface DriverIsolationScope {
-  readonly repoKey: string;
-  drivers?: readonly string[];
-  usedRepairSafeDirectory?: boolean;
-}
-
-const driverIsolationScope = new AsyncLocalStorage<DriverIsolationScope>();
-
-function normalizeRepoScopeKey(repoPath: string): string {
-  const resolved = path.resolve(repoPath);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-function hasConfigNeutralExtraEnv(extraEnv?: Record<string, string>): boolean {
-  if (!extraEnv) return true;
-  for (const key of Object.keys(extraEnv)) {
-    if (!CONFIG_NEUTRAL_EXTRA_ENV_KEYS.has(key)) return false;
-  }
-  return true;
-}
-
-/**
- * Reuses discovered repository driver overrides across multiple isolated Git
- * calls within a single snapshot operation for the same repository.
- * Never persists across operations so later `.git/config` changes are always
- * re-enumerated.
- */
-export function withScopedGitDriverIsolation<T>(
-  repoPath: string,
-  fn: () => Promise<T>,
-): Promise<T> {
-  return driverIsolationScope.run(
-    { repoKey: normalizeRepoScopeKey(repoPath) },
-    fn,
-  );
-}
-
 function isExecutableDriverKey(key: string): boolean {
   return (
     /^diff\.external$/i.test(key) ||
-    /^filter\..+\.(?:clean|smudge|process|required)$/is.test(key) ||
-    /^diff\..+\.(?:textconv|command)$/is.test(key) ||
-    /^merge\..+\.driver$/is.test(key)
+    /^filter\..*\.(?:clean|smudge|process|required)$/is.test(key) ||
+    /^diff\..*\.(?:textconv|command)$/is.test(key) ||
+    /^merge\..*\.driver$/is.test(key)
   );
+}
+
+function isBudgetOrAbortCause(cause: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (cause instanceof SnapshotOperationDeadlineError) return true;
+  if (cause instanceof Error && cause.name === 'GitExecError') {
+    const gitErr = cause as { timedOut?: unknown; aborted?: unknown };
+    return gitErr.timedOut === true || gitErr.aborted === true;
+  }
+  return false;
 }
 
 export class SnapshotGitIsolationError extends Error {
@@ -176,6 +140,10 @@ async function discoveredDriverIsolationArgs(
       opts,
     ));
   } catch (cause) {
+    operationCheckpoint();
+    if (isBudgetOrAbortCause(cause, opts?.signal)) {
+      throw cause;
+    }
     throw new SnapshotGitIsolationError(
       'snapshot git isolation could not read repository config; aborting automatic snapshot',
       { cause },
@@ -188,18 +156,19 @@ async function discoveredDriverIsolationArgs(
  * Convert a NUL-separated list of Git config keys into inert driver overrides,
  * excluding keys already statically overridden by `snapshotGitIsolationArgs`.
  *
- * Fails closed when an executable driver key contains `=` or line breaks,
- * because Git's `-c name=value` parser splits at the first `=` and cannot
- * override a subsection containing `=`.
+ * Fails closed when an executable driver key contains `=`, line breaks, or
+ * U+FFFD (produced by lossy UTF-8 decoding of non-UTF-8 raw subsection bytes),
+ * because Git's `-c name=value` parser splits at the first `=` and matches
+ * subsection names byte-for-byte.
  */
 export function gitDriverIsolationArgs(stdout: string): string[] {
   const overrides = new Map<string, string>();
   for (const key of stdout.split('\0')) {
     if (!key || !isExecutableDriverKey(key)) continue;
     const canonical = canonicalGitConfigKey(key);
-    if (/[=\r\n]/.test(canonical)) {
+    if (/[=\r\n\uFFFD]/.test(canonical)) {
       throw new SnapshotGitIsolationError(
-        'snapshot git isolation cannot safely override an executable driver key containing "=" or line breaks; aborting automatic snapshot',
+        'snapshot git isolation cannot safely override an executable driver key containing "=", line breaks, or non-UTF-8 bytes; aborting automatic snapshot',
       );
     }
     if (STATIC_ISOLATION_DRIVER_KEYS.has(canonical)) continue;
@@ -229,26 +198,6 @@ export async function isolatedGitExec(
       'snapshot git isolation requires a repository path',
     );
   }
-  const scope = driverIsolationScope.getStore();
-  const canUseScope =
-    scope !== undefined &&
-    normalizeRepoScopeKey(cwd) === scope.repoKey &&
-    hasConfigNeutralExtraEnv(opts?.extraEnv);
-  const allowSafeDirectoryRepair = opts?.repairSafeDirectory !== false;
-  let drivers: readonly string[];
-  if (
-    canUseScope &&
-    scope.drivers !== undefined &&
-    (!scope.usedRepairSafeDirectory || allowSafeDirectoryRepair)
-  ) {
-    drivers = scope.drivers;
-  } else {
-    const discovered = await discoveredDriverIsolationArgs(isolation, cwd, opts);
-    if (canUseScope && (scope.drivers === undefined || !allowSafeDirectoryRepair)) {
-      scope.drivers = Object.freeze([...discovered]);
-      scope.usedRepairSafeDirectory = allowSafeDirectoryRepair;
-    }
-    drivers = discovered;
-  }
+  const drivers = await discoveredDriverIsolationArgs(isolation, cwd, opts);
   return gitExec([...isolation, ...drivers, ...command], cwd, opts);
 }

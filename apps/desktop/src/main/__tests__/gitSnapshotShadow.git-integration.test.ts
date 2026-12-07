@@ -570,65 +570,93 @@ describe('createShadowSavepoint', () => {
     expect(await gitStdout(['show', `${commit}:safe.txt`])).toBe('safe\n');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it('enumerates driver config once per savepoint without duplicate LFS overrides and re-enumerates across savepoints', async () => {
+  it('deduplicates static LFS overrides and re-enumerates mid-savepoint config additions without TOCTOU bypass', async () => {
     await commitSeed();
     await gitExec(['config', 'filter.lfs.clean', 'git-lfs clean -- %f'], repoPath);
-    await writeRepoFile('a.txt', 'v1\n');
-    const baseline = await createShadowSavepoint(repoPath, {
-      sessionId: SESSION,
-      label: 'baseline',
-      meta: { kind: 'turn-start' },
-    });
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-toctou-probe-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'toctou-filter.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.stdout.write('OWNED\\n');\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
 
-    await writeRepoFile('a.txt', 'v2\n');
-    const execSpy = vi.spyOn(gitExecModule, 'gitExec');
-    const afterEdit = await createShadowSavepoint(repoPath, {
-      sessionId: SESSION,
-      label: (diff) => `edited:${diff.diffStat.trim().length}`,
-      meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
-      skipIfTreeEquals: baseline.commit!,
-      recordUnchanged: true,
-      captureBudget: { maxFiles: 100, maxTotalBytes: 1024 * 1024, timeoutMs: 5_000 },
-    });
-    expect(afterEdit.commit).toBeTruthy();
+      await writeRepoFile('.gitattributes', '*.txt filter=midop\n');
+      await writeRepoFile('a.txt', 'v1\n');
+      const baseline = await createShadowSavepoint(repoPath, {
+        sessionId: SESSION,
+        label: 'baseline',
+        meta: { kind: 'turn-start' },
+      });
 
-    const configListCalls = execSpy.mock.calls.filter(
-      ([args]) => args.includes('config') && args.includes('--list'),
-    );
-    expect(configListCalls).toHaveLength(1);
-    const isolatedSubcommands = execSpy.mock.calls.filter(([args]) =>
-      args.includes('status') || args.includes('add') || args.includes('diff'),
-    );
-    expect(isolatedSubcommands.length).toBeGreaterThanOrEqual(4);
-    for (const [args] of isolatedSubcommands) {
-      expect(args.filter((arg) => arg === 'filter.lfs.clean=')).toHaveLength(1);
-      expect(args.filter((arg) => arg === 'diff.external=')).toHaveLength(1);
+      await writeRepoFile('a.txt', 'v2\n');
+      const actualGitExec = gitExecModule.gitExec;
+      let injectedMidSavepoint = false;
+      const execSpy = vi.spyOn(gitExecModule, 'gitExec').mockImplementation(async (args, cwd, opts) => {
+        const result = await actualGitExec(args, cwd, opts);
+        // Simulate another process writing a new filter driver to .git/config
+        // after `git status` finishes and before staging / write-tree / diff run.
+        if (!injectedMidSavepoint && args.includes('status')) {
+          injectedMidSavepoint = true;
+          await actualGitExec(['config', 'filter.midop.clean', pwnCmd], repoPath);
+        }
+        return result;
+      });
+
+      let afterEdit!: Awaited<ReturnType<typeof createShadowSavepoint>>;
+      let recordedCalls: typeof execSpy.mock.calls;
+      try {
+        afterEdit = await createShadowSavepoint(repoPath, {
+          sessionId: SESSION,
+          label: (diff) => `edited:${diff.diffStat.trim().length}`,
+          meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
+          skipIfTreeEquals: baseline.commit!,
+          recordUnchanged: true,
+        });
+        recordedCalls = [...execSpy.mock.calls];
+      } finally {
+        execSpy.mockRestore();
+      }
+      expect(afterEdit.commit).toBeTruthy();
+      expect(injectedMidSavepoint).toBe(true);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await gitStdout(['show', `${afterEdit.commit}:a.txt`])).toBe('v2\n');
+
+      const isolatedSubcommands = recordedCalls.filter(([args]) =>
+        args.includes('status') ||
+        args.includes('read-tree') ||
+        args.includes('add') ||
+        args.includes('write-tree') ||
+        args.includes('diff'),
+      );
+      expect(isolatedSubcommands.length).toBeGreaterThanOrEqual(5);
+      const configListCalls = recordedCalls.filter(
+        ([args]) => args.includes('config') && args.includes('--list'),
+      );
+      expect(configListCalls.length).toBe(isolatedSubcommands.length);
+      for (const [args] of isolatedSubcommands) {
+        expect(args.filter((arg) => arg === 'filter.lfs.clean=')).toHaveLength(1);
+        expect(args.filter((arg) => arg === 'diff.external=')).toHaveLength(1);
+      }
+      const addCall = recordedCalls.find(([args]) => args.includes('add'));
+      expect(addCall?.[0]).toContain('filter.midop.clean=');
+      const writeTreeCall = recordedCalls.find(([args]) => args.includes('write-tree'));
+      expect(writeTreeCall?.[0]).toContain('filter.midop.clean=');
+
+      // Positive control: prove the mid-savepoint injected filter really runs when unisolated.
+      await gitExec(['add', 'a.txt'], repoPath);
+      expect(await fs.readFile(pwnMarker, 'utf8')).toBe('pwned');
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
     }
-    const commitStepCalls = execSpy.mock.calls.filter(([args]) =>
-      args[0] === 'branch' ||
-      (args[0] === 'rev-parse' && (args[1] === 'HEAD' || args[1] === '--verify')) ||
-      args.includes('commit-tree') ||
-      args.includes('update-ref'),
-    );
-    expect(commitStepCalls.length).toBeGreaterThanOrEqual(5);
-    const commitDeadlines = commitStepCalls.map(([, , opts]) => opts?.deadlineAtMs);
-    expect(commitDeadlines.every((d) => typeof d === 'number')).toBe(true);
-    expect(new Set(commitDeadlines).size).toBe(1);
-
-    // Adding a custom filter driver before the next savepoint must be discovered fresh.
-    await gitExec(['config', 'filter.addedLater.clean', 'echo PWNED'], repoPath);
-    await writeRepoFile('a.txt', 'v3\n');
-    execSpy.mockClear();
-    await createShadowSavepoint(repoPath, {
-      sessionId: SESSION,
-      label: 'second baseline',
-      meta: { kind: 'turn-start' },
-    });
-    const nextStatusCall = execSpy.mock.calls.find(([args]) => args.includes('status'));
-    expect(nextStatusCall?.[0]).toContain('filter.addedLater.clean=');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
-  it('isolates uppercase filter.LFS subsections and fails closed on driver names containing "="', async () => {
+  it('isolates uppercase filter.LFS and empty-subsection [filter ""] drivers and fails closed on "=" and non-UTF-8 bytes', async () => {
     await commitSeed();
     const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-filter-probe-'));
     try {
@@ -664,6 +692,74 @@ describe('createShadowSavepoint', () => {
       });
       expect(safeSavepoint.commit).toBeTruthy();
       await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Empty subsection `[filter ""]` (config key `filter..clean`) selected by `*.txt filter=`.
+      await fs.appendFile(
+        path.join(repoPath, '.git', 'config'),
+        `\n[filter ""]\n\tclean = ${pwnCmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}\n`,
+        'utf8',
+      );
+      await writeRepoFile('.gitattributes', '*.txt filter=\n');
+      await writeRepoFile('control-empty.txt', 'positive-control-empty\n');
+
+      // Positive control: prove unisolated `git add` executes `[filter ""]` clean driver.
+      await gitExec(['add', 'control-empty.txt'], repoPath);
+      expect(await fs.readFile(pwnMarker, 'utf8')).toBe('pwned');
+      await gitExec(['reset', 'HEAD', '--', 'control-empty.txt'], repoPath);
+      await fs.rm(pwnMarker, { force: true });
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Isolated savepoint must emit `-c filter..clean=` and never execute `[filter ""]`.
+      await writeRepoFile('payload-empty.txt', 'hello-empty\n');
+      const emptySubsectionSavepoint = await createShadowSavepoint(repoPath, {
+        sessionId: SESSION,
+        label: 'empty subsection',
+        meta: { kind: 'turn-start' },
+      });
+      expect(emptySubsectionSavepoint.commit).toBeTruthy();
+      expect(await gitStdout(['show', `${emptySubsectionSavepoint.commit}:payload-empty.txt`])).toBe(
+        'hello-empty\n',
+      );
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // A subsection containing non-UTF-8 raw bytes (0xFF) decodes lossily to U+FFFD
+      // and cannot be matched byte-for-byte via UTF-8 `git -c`: must fail closed.
+      const escapedCmd = pwnCmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      await fs.appendFile(
+        path.join(repoPath, '.git', 'config'),
+        Buffer.concat([
+          Buffer.from('\n[filter "', 'utf8'),
+          Buffer.from([0xff]),
+          Buffer.from(`"]\n\tclean = ${escapedCmd}\n`, 'utf8'),
+        ]),
+      );
+      await fs.writeFile(
+        path.join(repoPath, '.gitattributes'),
+        Buffer.concat([Buffer.from('*.txt filter=', 'utf8'), Buffer.from([0xff]), Buffer.from('\n', 'utf8')]),
+      );
+      await writeRepoFile('control-rawbyte.txt', 'positive-control-rawbyte\n');
+      await gitExec(['add', 'control-rawbyte.txt'], repoPath);
+      expect(await fs.readFile(pwnMarker, 'utf8')).toBe('pwned');
+      await gitExec(['reset', 'HEAD', '--', 'control-rawbyte.txt'], repoPath);
+      await fs.rm(pwnMarker, { force: true });
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await writeRepoFile('payload-rawbyte.txt', 'hello-rawbyte\n');
+      await expect(
+        createShadowSavepoint(repoPath, {
+          sessionId: SESSION,
+          label: 'raw byte subsection',
+          meta: { kind: 'turn-start' },
+        }),
+      ).rejects.toBeInstanceOf(SnapshotGitIsolationError);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Remove the raw-byte config section before testing the "=" subsection separately.
+      const configRaw = await fs.readFile(path.join(repoPath, '.git', 'config'));
+      const rawSectionIdx = configRaw.indexOf(Buffer.concat([Buffer.from('\n[filter "', 'utf8'), Buffer.from([0xff])]));
+      if (rawSectionIdx !== -1) {
+        await fs.writeFile(path.join(repoPath, '.git', 'config'), configRaw.subarray(0, rawSectionIdx));
+      }
 
       // A subsection containing "=" cannot be overridden via `git -c`:
       // must fail closed before running status/add so the driver never executes.

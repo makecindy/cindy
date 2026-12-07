@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { OperationBudget, SnapshotOperationDeadlineError } from '../utils/operationBudget';
 
 const gitExecMock = vi.hoisted(() => vi.fn());
 
@@ -11,7 +12,6 @@ import {
   isolatedGitExec,
   snapshotGitIsolationArgs,
   SnapshotGitIsolationError,
-  withScopedGitDriverIsolation,
 } from '../git-snapshot/isolatedGitExec';
 
 describe('isolatedGitExec', () => {
@@ -68,9 +68,10 @@ describe('isolatedGitExec', () => {
     expect(commandArgs.slice(-2)).toEqual(['add', '-A']);
   });
 
-  it('fails closed when a discovered executable driver key contains "=" or line breaks', async () => {
+  it('fails closed when a discovered executable driver key contains "=", line breaks, or U+FFFD', async () => {
     expect(() => gitDriverIsolationArgs('filter.evil=x.clean')).toThrow(SnapshotGitIsolationError);
     expect(() => gitDriverIsolationArgs('diff.bad\nname.textconv')).toThrow(SnapshotGitIsolationError);
+    expect(() => gitDriverIsolationArgs('filter.\uFFFD.clean')).toThrow(SnapshotGitIsolationError);
 
     gitExecMock.mockImplementation(async (args: readonly string[]) => {
       if (args.includes('config')) {
@@ -158,7 +159,52 @@ describe('isolatedGitExec', () => {
     expect(commandArgs).toContain('filter.Evil.process=');
   });
 
-  it('reuses discovered drivers within one scoped operation without leaking across operations, repos, env, or failures', async () => {
+  it('overrides empty-subsection filter, diff, and merge driver keys', async () => {
+    const stdout = [
+      'filter..clean',
+      'Filter..Clean',
+      'filter..smudge',
+      'filter..process',
+      'filter..required',
+      'diff..textconv',
+      'diff..command',
+      'merge..driver',
+      'filter.clean',
+    ].join('\0');
+
+    expect(gitDriverIsolationArgs(stdout)).toEqual([
+      '-c',
+      'filter..clean=',
+      '-c',
+      'filter..smudge=',
+      '-c',
+      'filter..process=',
+      '-c',
+      'filter..required=false',
+      '-c',
+      'diff..textconv=',
+      '-c',
+      'diff..command=',
+      '-c',
+      'merge..driver=',
+    ]);
+
+    gitExecMock.mockImplementation(async (args: readonly string[]) => {
+      if (args.includes('config')) return { stdout, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+
+    await isolatedGitExec(['add', '-A'], '/repo');
+
+    const commandArgs = gitExecMock.mock.calls[1][0] as string[];
+    expect(commandArgs).toContain('filter..clean=');
+    expect(commandArgs).toContain('filter..required=false');
+    expect(commandArgs).toContain('diff..textconv=');
+    expect(commandArgs).toContain('diff..command=');
+    expect(commandArgs).toContain('merge..driver=');
+  });
+
+  it('re-enumerates repository config on every isolatedGitExec call without cross-call caching', async () => {
     let configVersion = 1;
     gitExecMock.mockImplementation(async (args: readonly string[]) => {
       if (args.includes('config')) {
@@ -166,60 +212,49 @@ describe('isolatedGitExec', () => {
           stdout:
             configVersion === 1
               ? 'filter.v1.clean\0filter.lfs.clean'
-              : 'filter.v2.clean\0filter.lfs.clean',
+              : 'filter.v1.clean\0filter.v2.clean\0filter.lfs.clean',
           stderr: '',
         };
       }
       return { stdout: '', stderr: '' };
     });
 
-    await withScopedGitDriverIsolation('/repo', async () => {
-      await isolatedGitExec(['status', '--porcelain=v1', '-z'], '/repo', {
-        extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
-      });
-      await isolatedGitExec(['add', '-A'], '/repo', {
-        extraEnv: { GIT_INDEX_FILE: '/tmp/idx' },
-      });
-      await isolatedGitExec(['diff', '--cached'], '/repo');
+    await isolatedGitExec(['status', '--porcelain=v1', '-z'], '/repo');
+    // Simulate another process adding a filter driver to .git/config mid-operation.
+    configVersion = 2;
+    await isolatedGitExec(['add', '-A'], '/repo');
 
-      // Different repo inside the same scope must enumerate independently.
-      await isolatedGitExec(['status'], '/other-repo');
-
-      // Config-altering env must bypass the scope cache.
-      await isolatedGitExec(['status'], '/repo', {
-        extraEnv: { GIT_CONFIG_PARAMETERS: "'filter.injected.clean=evil'" },
-      });
-    });
-
-    const configCallsInFirstScope = gitExecMock.mock.calls.filter(([args]) =>
+    const configCalls = gitExecMock.mock.calls.filter(([args]) =>
       (args as readonly string[]).includes('config'),
     );
-    expect(configCallsInFirstScope).toHaveLength(3);
-    expect(gitExecMock.mock.calls[2][0]).toContain('filter.v1.clean=');
-    expect(gitExecMock.mock.calls[3][0]).toContain('filter.v1.clean=');
+    expect(configCalls).toHaveLength(2);
+    expect(gitExecMock.mock.calls[1][0]).toContain('filter.v1.clean=');
+    expect(gitExecMock.mock.calls[1][0]).not.toContain('filter.v2.clean=');
+    expect(gitExecMock.mock.calls[3][0]).toContain('filter.v2.clean=');
+  });
 
-    // Next operation must re-enumerate fresh so newly added .git/config drivers are isolated.
-    configVersion = 2;
-    gitExecMock.mockClear();
-    await withScopedGitDriverIsolation('/repo', async () => {
-      await isolatedGitExec(['status'], '/repo');
+  it('propagates timeout and cancellation during config enumeration without executing the target command', async () => {
+    const timeoutErr = Object.assign(new Error('git config timed out'), {
+      name: 'GitExecError',
+      timedOut: true,
+      aborted: false,
     });
-    expect(gitExecMock).toHaveBeenCalledTimes(2);
-    expect(gitExecMock.mock.calls[1][0]).toContain('filter.v2.clean=');
+    gitExecMock.mockRejectedValueOnce(timeoutErr);
 
-    // Failed config discovery must remain fail-closed and never cache a failure.
+    await expect(isolatedGitExec(['read-tree', 'HEAD'], '/repo')).rejects.toBe(timeoutErr);
+    expect(gitExecMock).toHaveBeenCalledTimes(1);
+
     gitExecMock.mockReset();
-    gitExecMock
-      .mockRejectedValueOnce(new Error('transient config error'))
-      .mockResolvedValueOnce({ stdout: 'filter.recovered.clean', stderr: '' })
-      .mockResolvedValueOnce({ stdout: '', stderr: '' });
-    await withScopedGitDriverIsolation('/repo', async () => {
-      await expect(isolatedGitExec(['status'], '/repo')).rejects.toBeInstanceOf(
-        SnapshotGitIsolationError,
-      );
-      await isolatedGitExec(['status'], '/repo');
+    const budget = new OperationBudget(5_000);
+    const deadlineReason = new SnapshotOperationDeadlineError();
+    gitExecMock.mockImplementationOnce(async () => {
+      budget.cancel(deadlineReason);
+      throw deadlineReason;
     });
-    expect(gitExecMock).toHaveBeenCalledTimes(3);
-    expect(gitExecMock.mock.calls[2][0]).toContain('filter.recovered.clean=');
+
+    await expect(
+      budget.run(() => isolatedGitExec(['add', '-A'], '/repo')),
+    ).rejects.toBe(deadlineReason);
+    expect(gitExecMock).toHaveBeenCalledTimes(1);
   });
 });

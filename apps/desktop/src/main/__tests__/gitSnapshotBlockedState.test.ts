@@ -12,9 +12,9 @@ vi.mock('../logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn
 vi.mock('../worktree/gitExec', () => ({ gitExec: mocks.git, GitExecError: class extends Error {} }));
 vi.mock('../git-snapshot/isolatedGitExec', () => ({
   isolatedGitExec: vi.fn(),
+  SnapshotGitIsolationError: class SnapshotGitIsolationError extends Error {},
   snapshotGitIsolationArgs: vi.fn(),
   snapshotNoHooksArgs: async () => ['-c', 'core.hooksPath=/tmp/empty-hooks'],
-  withScopedGitDriverIsolation: (_repo: string, fn: () => unknown) => fn(),
 }));
 vi.mock('../git-snapshot/snapshotFileFilter', async (original) => ({
   ...await original<typeof import('../git-snapshot/snapshotFileFilter')>(),
