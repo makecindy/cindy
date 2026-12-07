@@ -48,55 +48,87 @@ const MAX_DECLARATION_CONTEXT = 65536;
  * brackets are discarded as they are seen instead of rescanning the tail. */
 function markdownLinkLabels(source) {
   const ranges = [];
-  const opens = [];
-  let destinationCursor = 0;
-  let destinationStart = -1;
-  let destinationEnd = -1;
-  let quote = '';
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    // Markdown delimiters pair only within one source string. Otherwise
-    // independent literals like '[' + '#fff' + '](help)' can hide real colors.
-    if (quote) {
-      if (ch === '\\') { i++; continue; }
-      if (ch === quote) { quote = ''; opens.length = 0; continue; }
-      // Keep scanning Markdown inside this literal; only the pairing boundary is
-      // scoped to the current string.
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch;
-      opens.length = 0;
+  let i = 0;
+
+  while (i < source.length) {
+    const quote = source[i];
+    if (quote !== '"' && quote !== "'" && quote !== '`') {
+      i++;
       continue;
     }
-    // Brackets inside a confirmed destination are URL data, not Markdown
-    // labels. Ignore them so they cannot pair with a later unrelated close.
-    if (destinationStart >= 0 && i >= destinationStart && i <= destinationEnd) continue;
-    if (ch === '\n') {
-      opens.length = 0;
-      continue;
+
+    // Parse each source literal independently. A quote of another kind inside
+    // the literal is ordinary text, and neither labels nor destinations can
+    // cross its closing quote.
+    const contentStart = i + 1;
+    let contentEnd = contentStart;
+    while (contentEnd < source.length) {
+      const ch = source[contentEnd];
+      if (ch === '\\\\') {
+        contentEnd += 2;
+        continue;
+      }
+      if (ch === quote || ch === '\\n' || ch === '\\r') break;
+      contentEnd++;
     }
-    if (ch === '[') {
-      opens.push(i);
-      continue;
+
+    const opens = [];
+    let cursor = contentStart;
+    while (cursor < contentEnd) {
+      const ch = source[cursor];
+      if (ch === '\\\\') {
+        cursor += 2;
+        continue;
+      }
+      if (ch === '\\n' || ch === '\\r') {
+        opens.length = 0;
+        cursor++;
+        continue;
+      }
+      if (ch === '[') {
+        opens.push(cursor++);
+        continue;
+      }
+      if (ch !== ']' || source[cursor + 1] !== '(') {
+        cursor++;
+        continue;
+      }
+
+      const open = opens.pop();
+      if (open === undefined || open + 1 === cursor) {
+        cursor++;
+        continue;
+      }
+
+      // Match a balanced destination entirely within this literal. Brackets
+      // inside URLs are data and must not become label openings.
+      let depth = 1;
+      let destinationEnd = cursor + 2;
+      while (destinationEnd < contentEnd && depth > 0) {
+        const targetChar = source[destinationEnd];
+        if (targetChar === '\\\\') {
+          destinationEnd += 2;
+          continue;
+        }
+        if (targetChar === '(') depth++;
+        else if (targetChar === ')') depth--;
+        destinationEnd++;
+      }
+      if (depth === 0) {
+        ranges.push([open + 1, cursor]);
+        cursor = destinationEnd;
+      } else {
+        cursor++;
+      }
     }
-    if (ch !== ']') continue;
-    const open = opens.pop();
-    if (open === undefined || source[i + 1] !== '(' || open + 1 === i) continue;
-    // A closing destination boundary distinguishes a Markdown link from
-    // `palette[resolveColor('#fff')]()`. Empty destinations remain valid
-    // Markdown, while empty labels need no scan and cannot contain a color.
-    const previous = source[open - 1] ?? '';
-    // Reject computed-property calls before they advance the destination cursor
-    // and hide a real Markdown link nested in the call argument.
-    if (/[\w$.\]]/.test(previous) || i < destinationEnd) continue;
-    let end = Math.max(destinationCursor, i + 2);
-    while (end < source.length && source[end] !== ')') end++;
-    if (end >= source.length) continue;
-    destinationCursor = end;
-    destinationStart = i + 2;
-    destinationEnd = end;
-    ranges.push([open + 1, i]);
+
+    // Skip to the end of the literal; on unterminated strings, the rest of the
+    // source cannot contain a separate literal to pair with this one.
+    i = contentEnd < source.length && source[contentEnd] === quote
+      ? contentEnd + 1
+      : source.length;
   }
+
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const merged = [];
   for (const range of ranges) {
