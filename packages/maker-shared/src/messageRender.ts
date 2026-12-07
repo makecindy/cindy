@@ -834,6 +834,18 @@ export interface CodexPlanSnapshotApplyResult<
   toolUseId: string | null;
 }
 
+/** Only the ACP prompt that published the snapshot can settle it. */
+export function readAcpPlanTerminal(event: { source?: unknown; type?: unknown; data?: unknown; turnScope?: unknown }) {
+  // ACP intentionally has no public AgentEvent.source. The translator owns this marker.
+  if (event.source != null || event.turnScope === 'background') return null;
+  const data = readRecord(event.data);
+  const turnId = data?.acpPlanTurnId;
+  if (typeof turnId !== 'string' || !turnId) return null;
+  if (event.type !== 'done' && !(event.type === 'error' && data?.isTerminal === true)) return null;
+  const completed = event.type === 'done' && data?.stopReason === 'end_turn' && data.cancelled !== true;
+  return { turnId, status: completed ? 'completed' as const : 'interrupted' as const };
+}
+
 /**
  * Close out a Codex plan at its owning turn's terminal event.
  *
@@ -866,6 +878,7 @@ export function applyCodexPlanSnapshotOnDone<
   terminalStatus?: unknown,
   planUpdatedAtMs?: number,
   cancelled?: boolean,
+  preserveTerminalStamp = false,
 ): CodexPlanSnapshotApplyResult<TMessage> {
   const authoritativeSnapshot = Array.isArray(snapshot) ? snapshot : null;
   // 取消标记优先于 completed:done 可同时带 cancelled:true + raw.status
@@ -899,6 +912,11 @@ export function applyCodexPlanSnapshotOnDone<
 
     const input = readRecord(toolInputOf(message));
     if (!Array.isArray(input?.plan)) continue;
+
+    if (preserveTerminalStamp && (
+      message.terminalPlanSnapshot === true || message.turnCompleted === false ||
+      content?.terminalPlanSnapshot === true || content?.turnCompleted === false
+    )) return { messages, changed: false, toolUseId };
 
     const nextPlan = authoritativeSnapshot ?? input.plan;
     const planChanged =

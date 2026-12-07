@@ -2338,6 +2338,19 @@ describe('remoteSessionStore', () => {
     });
   });
 
+  it.each([
+    ['done', { stopReason: 'end_turn' }, { terminalPlanSnapshot: true }],
+    ['error', { isTerminal: true, message: 'failed' }, { turnCompleted: false }],
+  ] as const)('keeps the ACP terminal stamp across a stale history echo after %s', (type, data, stamp) => {
+    const row = { ...message('plan-row', 's1'), role: 'tool_use' as const, toolUseId: 'plan:owned',
+      content: { toolUseId: 'plan:owned', toolName: 'update_plan', input: { plan: [{ step: 'Ship', status: 'pending' }] } } };
+    remoteSessionStore.setMessages('s1', [row]);
+    remoteSessionStore.applyMakerEvent('s1', { type: 'tool_use', data: row.content }, 'plan-row');
+    remoteSessionStore.applyMakerEvent('s1', { type, data: { ...data, acpPlanTurnId: 'owned' } });
+    remoteSessionStore.mergeMessages('s1', [row]);
+    expect(remoteSessionStore.getMessages('s1')[0]?.content).toMatchObject({ ...stamp, input: row.content.input });
+  });
+
   it('stamps the turn plan as failed on a codex terminal error, through live-plan overlays', () => {
     // 没有 done 的 codex 终态 error:这一轮的计划行等不到章。手机端要自己补失败
     // 印记,否则全勾完的失败计划按旧数据兜底退场;而印记只写内存行、不写 live

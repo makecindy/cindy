@@ -2024,7 +2024,7 @@ export class AcpSession {
           this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
           return;
         }
-        this.emit(this.translator.handleUpdate(update));
+        this.emit(this.translator.handleUpdate(update, !!this.turn && !replay));
         if (this.turn) {
           if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);

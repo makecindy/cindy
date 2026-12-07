@@ -41,7 +41,7 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import type { MobileGoalStatusPayload } from '@cindy/maker-shared/device-link-contract';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed } from '@cindy/maker-shared/message-render';
+import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed, readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
 import {
   buildSessionMessagePreviewIndex,
   sessionRowMessagePreview,
@@ -2370,6 +2370,13 @@ function overlayLivePlanSnapshot(sessionId: string, message: RemoteMessage): Rem
     ?? sessionSnapshots.get(`persist:${message.clientId}`)
     ?? (message.toolUseId ? sessionSnapshots.get(`tool:${message.toolUseId}`) : undefined)
     ?? (contentToolUseId ? sessionSnapshots.get(`tool:${contentToolUseId}`) : undefined);
+  // A reconnect can deliver the durable terminal row without its live done.
+  // Promote the seal into the overlay so a later ordinary DB echo cannot undo it.
+  if (snapshot && isRecord(message.content) &&
+      (message.content.terminalPlanSnapshot === true || message.content.turnCompleted === false)) {
+    rememberLivePlanContent(sessionId, snapshot.toolUseId, message.content);
+    return message;
+  }
   return snapshot
     ? { ...message, content: snapshot.content, toolUseId: snapshot.toolUseId }
     : message;
@@ -2381,6 +2388,7 @@ function completeLivePlanSnapshotOnDone(
   turnId: string | null,
   terminalStatus: string | null,
   cancelled: boolean,
+  preserveTerminalStamp: boolean,
 ): boolean {
   if (!turnId) return false;
   const toolUseId = `plan:${turnId}`;
@@ -2394,6 +2402,7 @@ function completeLivePlanSnapshotOnDone(
     terminalStatus,
     undefined,
     cancelled,
+    preserveTerminalStamp,
   );
   const content = completed.messages[0]?.content;
   if (!completed.changed || !isRecord(content)) return false;
@@ -5918,11 +5927,12 @@ export const remoteSessionStore = {
       || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
     ) {
       let terminalPlanChanged = false;
-      if (fullMessageWriteAllowed && type === 'done' && readString(event, 'source') === 'codex') {
+      const acpPlan = readAcpPlanTerminal(event);
+      if (fullMessageWriteAllowed && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))) {
         const data = isRecord(event.data) ? event.data : null;
         const rawTurn = isRecord(data?.raw) ? data.raw : null;
-        const turnId = readString(rawTurn, 'id');
-        const turnStatus = readString(rawTurn, 'status');
+        const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
+        const turnStatus = acpPlan?.status ?? readString(rawTurn, 'status');
         const turnCancelled = data?.cancelled === true;
         const currentMessages = messages.get(sessionId) ?? [];
         const completed = applyCodexPlanSnapshotOnDone(
@@ -5932,6 +5942,7 @@ export const remoteSessionStore = {
           turnStatus,
           undefined,
           turnCancelled,
+          Boolean(acpPlan),
         );
         completeLivePlanSnapshotOnDone(
           sessionId,
@@ -5939,6 +5950,7 @@ export const remoteSessionStore = {
           turnId,
           turnStatus,
           turnCancelled,
+          Boolean(acpPlan),
         );
         terminalPlanChanged = completed.changed;
         if (completed.changed) {

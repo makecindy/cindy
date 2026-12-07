@@ -49,6 +49,7 @@ import type {
   PendingSamplingSettlement,
 } from './assistantSamplingSettlement.js';
 
+import { readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
 import { desc, eq } from 'drizzle-orm';
 
 import type {
@@ -1679,7 +1680,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return persistId;
     }
 
-    if (scope === 'turn' && getSessionDbAgentKind(sessionId) === 'codex') {
+    const acpPlan = acpTool && isSnapshot && toolName === 'update_plan' && toolUseId.startsWith('plan:');
+    if (scope === 'turn' && (acpPlan || getSessionDbAgentKind(sessionId) === 'codex')) {
       const planUpdate = parseCodexPlanUpdate(data);
       const currentTurnAttemptToken = _turnAttemptTokenBySession.get(sessionId);
       const turnStartedAt =
@@ -1750,7 +1752,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
     }
     const existingPersistId =
-      !acpTool && isUpdatableToolUse(toolName) && toolUseId
+      (acpPlan || (!acpTool && isUpdatableToolUse(toolName))) && toolUseId
         ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
         : undefined;
     if (existingPersistId) {
@@ -1784,7 +1786,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if ((acpTool || isUpdatableToolUse(toolName)) && toolUseId) {
       rememberUpdatableToolUsePersistId(sessionId, toolUseId, persistId);
     }
-    rememberCodexPlanRow(sessionId, toolName, toolUseId, persistId, persistedInput);
+    if (!acpTool || acpPlan) rememberCodexPlanRow(sessionId, toolName, toolUseId, persistId, persistedInput);
     notePersistedMessage(sessionId, 'tool_use', persistId);
     return persistId;
   }
@@ -1816,6 +1818,25 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const turnId = typeof data?.raw?.id === 'string' ? data.raw.id : null;
     if (!turnId) return false;
 
+    return persistPlanTerminalRow(sessionId, turnId, isSuccessfulCodexDoneEventData(data), data?.plan);
+  }
+
+  function persistAcpPlanTerminal(sessionId: string, event: Parameters<typeof readAcpPlanTerminal>[0]): boolean {
+    const terminal = readAcpPlanTerminal(event);
+    if (!terminal) return false;
+    const key = `plan:${terminal.turnId}`;
+    const rows = codexPlanRowByTurnToolUseId.get(sessionId);
+    if (!rows?.has(key)) return false;
+    const completed = terminal.status === 'completed';
+    enqueueWrite(`acp_plan_terminal:${sessionId}:${key}`, () =>
+      writeCodexPlanTerminal(sessionId, { turnId: terminal.turnId, plan: null, state: completed ? 'sealed' : 'interrupted' }),
+    );
+    const persisted = persistPlanTerminalRow(sessionId, terminal.turnId, completed);
+    rows.delete(key);
+    return persisted;
+  }
+
+  function persistPlanTerminalRow(sessionId: string, turnId: string, isSuccessfulTerminal: boolean, snapshot?: unknown): boolean {
     const toolUseId = `plan:${turnId}`;
     // 归属键是 turnId,与 SDK 分段无关:优先读活过 continuation boundary 的
     // 按-turn 表,per-segment 表仅作兼容兜底(review P1-1)。
@@ -1834,12 +1855,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         : null;
     if (!input || !Array.isArray(input.plan)) return false;
 
-    const isSuccessfulTerminal = isSuccessfulCodexDoneEventData(data);
     // Only an explicit snapshot from Codex may change step statuses. A successful
     // turn that left items open is recorded as-is and closed by the seal below —
     // ticking them here would make the stored plan claim work the agent never
     // reported doing.
-    const nextPlan = Array.isArray(data?.plan) ? data.plan : input.plan;
+    const nextPlan = Array.isArray(snapshot) ? snapshot : input.plan;
     // Even when Codex already emitted the exact completed/empty plan, stamp the
     // durable row at done. Renderer must distinguish this authoritative write
     // from an older ordinary DB echo that merely happens to look completed.
@@ -3839,6 +3859,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onAgentTaskUpdateEvent,
     preserveTurnPersistStateForBackground,
     onToolUseEvent,
+    persistAcpPlanTerminal,
     persistCodexPlanOnDone,
     persistCodexPlanOnTerminalError,
     prepareSyntheticToolEventForBroadcast,

@@ -355,7 +355,9 @@ export function createTurnExecutor(deps) {
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
-    if (error) history.persistCodexPlanOnTerminalError(sessionId);
+    if (turn.dbKind === 'acp') {
+      if (event) history.persistAcpPlanTerminal(sessionId, event);
+    } else if (error) history.persistCodexPlanOnTerminalError(sessionId);
     else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);

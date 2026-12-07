@@ -94,6 +94,7 @@ import {
 } from '@cindy/maker-shared/device-link-contract';
 import {
   applyCodexPlanSnapshotOnDone,
+  readAcpPlanTerminal,
   getLatestMessageTodoState,
   isAgentPlanToolName,
   isSubagentParentToolUseId,
@@ -7550,15 +7551,17 @@ export function handleStreamEvent(
         terminalData?.cancelled === true ||
         terminalData?.reason === 'turn_continuation_cancelled' ||
         terminalData?.reason === 'user_stop_unconfirmed_wake_tasks';
+      const acpPlan = readAcpPlanTerminal(event);
       const doneMessages =
-        event.source === 'codex'
+        event.source === 'codex' || acpPlan
           ? applyCodexPlanSnapshotOnDone(
               cleanedMessages,
               terminalData?.plan,
-              terminalTurnId,
-              terminalTurnStatus,
+              acpPlan?.turnId ?? terminalTurnId,
+              acpPlan?.status ?? terminalTurnStatus,
               Date.now(),
               terminalCancelled,
+              Boolean(acpPlan),
             ).messages
           : cleanedMessages;
 
@@ -7740,8 +7743,10 @@ export function handleStreamEvent(
       // persistCodexPlanOnDone 的 turnCompleted:false。立即在内存里补失败印记
       // (main 的 persistCodexPlanOnTerminalError 落库版本随行广播稍后到达),
       // 否则钉住面板会把全勾完的失败计划当旧数据兜底退场。
-      const terminalErrorMessages =
-        event.source === 'codex'
+      const acpPlan = readAcpPlanTerminal(event);
+      const terminalErrorMessages = acpPlan
+        ? applyCodexPlanSnapshotOnDone(finalized.messages, null, acpPlan.turnId, acpPlan.status, undefined, false, true).messages
+        : event.source === 'codex'
           ? markCodexPlanTurnFailed(finalized.messages).messages
           : finalized.messages;
       return {

@@ -21,6 +21,7 @@ import {
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
@@ -492,6 +493,9 @@ export function finishSessionTerminalEvent(
           ? ((event.data as { raw?: { id?: unknown } }).raw!.id as string)
           : null;
       persistCodexPlanOnTerminalError(session.id, errorTurnId);
+    }
+    if (!isContinuationBoundary && session.agentKind === 'acp') {
+      persistAcpPlanTerminal(session.id, event);
     }
     if (!isContinuationBoundary && event.source === 'codex' && event.type === 'done') {
       // Renderer applies this terminal snapshot immediately. Persist the

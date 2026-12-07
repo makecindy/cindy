@@ -475,6 +475,8 @@ function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown
 
 type TurnControlState = {
   generation: number;
+  /** Ownership for a host-generated interruption before the ACP prompt returns. */
+  acpPlanTurnId?: string;
   toolLoopMonitor: ToolLoopMonitor | null;
   pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
   /** 已送达完整结果、尚未送达结果摘要的工具;终态错误必须排在它们的摘要之后。 */
@@ -3041,6 +3043,9 @@ export class Session {
       // Codex native plan updates). They have no matching tool_result and must
       // not occupy the graceful-stop safe-point lifecycle.
       if (data.runtimeActivity === 'snapshot') {
+        if (this.agentKind === 'acp' && data.toolName === 'update_plan' && toolUseId?.startsWith('plan:')) {
+          control.acpPlanTurnId = toolUseId.slice('plan:'.length);
+        }
         return;
       }
       if (toolUseId) {
@@ -3457,6 +3462,12 @@ export class Session {
     const terminalBoundaryObserved =
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
+      // A watchdog or session close may settle the prompt before the adapter's
+      // terminal arrives. Only a synthetic boundary may borrow this generation's key.
+      const control = this.turnControlState;
+      if (!fromEventLoop && control?.generation === resolvedGeneration && control.acpPlanTurnId) {
+        event.data = { ...(event.data as object), acpPlanTurnId: control.acpPlanTurnId };
+      }
       this.terminalEventObservedGeneration = this.turnGeneration;
       if (fromEventLoop) {
         this.providerTerminalObservedGeneration = this.turnGeneration;
