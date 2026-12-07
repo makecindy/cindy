@@ -293,6 +293,7 @@ export function getState(): SelfHostedRelayState {
       upgradeAvailable: deployment.kind === 'docker' ? false : Boolean(bundled && deployment.complete && bundled !== deployment.relayVersion),
     })),
     deployJob,
+    ...(dockerClaiming ? { dockerClaiming: true } : {}),
     bundledRelayVersion: bundled,
     joinLink: joinLink
       ? { link: joinLink.link, expiresAt: new Date(joinLink.expiresAt).toISOString(), otherAccounts: joinLink.otherAccounts }
@@ -1508,7 +1509,7 @@ function runDeployJob(plan: DeployJobPlan, work: (onStep: (step: SelfHostedRelay
 function deploy(input: { sshHostId: string; address: string; name: string; replaceExisting: boolean }, action: 'deploy' | 'upgrade'): CommandResult {
   const notReady = requireReady();
   if (notReady) return { state: getState(), error: notReady };
-  if (deployJob?.status === 'running') return { state: getState(), error: 'BUSY' };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
   if (!bundledRelayVersion()) return { state: getState(), error: 'BUNDLE_MISSING' };
   const previous = readRelayConfig().deployments.find((deployment) => deployment.sshHostId === input.sshHostId) ?? null;
   const reuse = previous && !input.replaceExisting ? readRelaySecrets(previous.relayId) : null;
@@ -1613,6 +1614,7 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
     complete: false,
   };
   dockerClaiming = true;
+  emitChanged();
   try {
     const sharingAuth = await sharingAuthConfig();
     assertOwner();
@@ -1675,6 +1677,7 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
     return { state: getState(), error: code };
   } finally {
     dockerClaiming = false;
+    emitChanged();
   }
 }
 
@@ -1687,7 +1690,7 @@ function upgradeDeployment(relayId: string): CommandResult {
 function uninstallDeployment(relayId: string, removeData: boolean): CommandResult {
   const notReady = requireReady();
   if (notReady) return { state: getState(), error: notReady };
-  if (deployJob?.status === 'running') return { state: getState(), error: 'BUSY' };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
   const deployment = findDeployment(readRelayConfig(), relayId);
   if (!deployment || deployment.kind === 'docker') return { state: getState(), error: 'NO_DEPLOYMENT' };
   const target = { sshHostId: deployment.sshHostId, address: deployment.address, name: deployment.name, baseUrl: deployment.baseUrl };
@@ -1717,7 +1720,7 @@ function forgetDeploymentLocally(deployment: RelayDeployment, removeIdentity: bo
 function forgetDeployment(relayId: string): CommandResult {
   const deployment = findDeployment(readRelayConfig(), relayId);
   if (!deployment) return { state: getState(), error: 'NO_DEPLOYMENT' };
-  if (deployJob?.status === 'running') return { state: getState(), error: 'BUSY' };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
   forgetDeploymentLocally(deployment, true);
   if (deployJob?.relayId === relayId) deployJob = null;
   return { state: getState() };

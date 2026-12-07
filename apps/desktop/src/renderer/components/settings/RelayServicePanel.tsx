@@ -54,6 +54,7 @@ import {
   RELAY_DEPLOY_STEPS,
   RELAY_NAME_MAX_LENGTH,
   RELAY_UNINSTALL_STEPS,
+  relayBaseUrlForAddress,
   type SelfHostedRelayAccountRelayView,
   type SelfHostedRelayCommand,
   type SelfHostedRelayCommandResult,
@@ -493,7 +494,7 @@ function DockerForm({
   const tokenValid = trimmedToken.length >= DOCKER_SETUP_TOKEN_MIN_LENGTH && trimmedToken.length <= DOCKER_SETUP_TOKEN_MAX_LENGTH;
   const canSubmit = Boolean(normalizedAddress && normalizedName && tokenValid) && !controller.busy;
   const composeSnippet = buildDockerComposeSnippet(
-    normalizedAddress ? `https://${normalizedAddress}` : 'https://relay.example.com',
+    normalizedAddress ? relayBaseUrlForAddress(normalizedAddress) : '${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}',
     tokenValid ? trimmedToken : generatedToken,
   );
 
@@ -1661,7 +1662,7 @@ function ServerDetails({
   const { t } = useTranslation();
   const job = state.deployJob;
   const task = job && job.relayId === deployment.relayId && job.action !== 'deploy' && job.status !== 'done' ? job : null;
-  const busy = controller.busy || job?.status === 'running';
+  const busy = controller.busy || job?.status === 'running' || Boolean(state.dockerClaiming);
   const expiresAt = status?.certificateExpiresAt ? Date.parse(status.certificateExpiresAt) : NaN;
   const daysLeft = Number.isFinite(expiresAt) ? Math.max(0, Math.ceil((expiresAt - Date.now()) / DAY_MS)) : null;
   return (
@@ -1823,7 +1824,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   const isSharedOwner = Boolean(shared && relay?.role === 'owner');
   const confirmKey = isHost ? 'owner' : isServer ? 'server' : isSharedOwner ? 'sharedOwner' : 'member';
   const leavingMember = (name: string) => t(isSharedOwner ? `${ROUTE}.switchFromShared` : `${ROUTE}.switchFromMember`, { name });
-  const busy = controller.busy || job?.status === 'running';
+  const busy = controller.busy || job?.status === 'running' || Boolean(state.dockerClaiming);
 
   const switchToOfficial = async () => {
     const ok = !confirmDialog || (await confirmDialog.confirm({

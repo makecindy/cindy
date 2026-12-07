@@ -1119,3 +1119,49 @@ it('preserves a completed Docker deployment when re-claiming the same domain, an
     complete: true,
   });
 });
+
+it('blocks forget-deployment and exposes dockerClaiming while a Docker claim is in progress', async () => {
+  h.writeSecrets.mockImplementation((id: string, secrets: { credential: string; seed: string; agentNet?: unknown }) => {
+    h.secrets.set(id, secrets);
+  });
+  const setupGate = deferred<Response>();
+  let claimedRelayId = '';
+  let claimedPubKey = '';
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/api/device-link/relay/docker-setup') {
+      const body = JSON.parse(String(init?.body)) as { init: { relayId: string; ownerPublicKey: string } };
+      claimedRelayId = body.init.relayId;
+      claimedPubKey = body.init.ownerPublicKey;
+      return setupGate.promise;
+    }
+    if (pathname === '/api/device-link/relay/info') {
+      return new Response(JSON.stringify({ relayId: claimedRelayId, relayVersion: '0.6.2', ownerPublicKey: claimedPubKey }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }));
+  h.agentNet.mockResolvedValue({ devices: [] });
+
+  const claiming = command({
+    type: 'claim-docker',
+    address: 'inflight.example.com',
+    name: 'Inflight Docker',
+    setupToken: 'valid-setup-token-123456',
+  });
+  await vi.runAllTimersAsync();
+
+  expect(claimedRelayId).not.toBe('');
+  expect(getState().dockerClaiming).toBe(true);
+
+  const forgetWhileClaiming = await command({ type: 'forget-deployment', relayId: claimedRelayId });
+  expect(forgetWhileClaiming.error).toBe('BUSY');
+  expect(h.deleteSecrets).not.toHaveBeenCalledWith(claimedRelayId);
+  expect(h.config.get('account-a')!.deployments.some((d) => d.relayId === claimedRelayId)).toBe(true);
+
+  setupGate.resolve(new Response(JSON.stringify({ event: 'initialized', relayId: claimedRelayId }), { status: 200 }));
+  await vi.runAllTimersAsync();
+  const result = await claiming;
+  expect(result.error).toBeUndefined();
+  expect(getState().dockerClaiming).toBeUndefined();
+  expect(h.config.get('account-a')!.deployments.find((d) => d.relayId === claimedRelayId)).toMatchObject({ complete: true });
+});

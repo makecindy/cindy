@@ -231,6 +231,7 @@ export interface SelfHostedRelayState {
   };
   deployments: SelfHostedRelayDeploymentView[];
   deployJob: SelfHostedRelayDeployJobView | null;
+  dockerClaiming?: boolean;
   bundledRelayVersion: string | null;
   joinLink: { link: string; expiresAt: string; otherAccounts?: boolean } | null;
   pendingRequests: SelfHostedRelayPairRequestView[];
