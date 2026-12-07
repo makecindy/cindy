@@ -1115,6 +1115,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const activeEngine = (targetDevice: string): ActivePluginEngine | null =>
       runInNewContext(executable('activePluginEngine'), {
         controlledPluginEnginesAllowed: true, resolveActivePluginEngine, pluginEngineChoices: [engine],
+        deviceLinkHostProviders: [],
         dlPluginEngine: remoteDraftPluginEngine?.selection,
         remoteDraftPermissionForDevice: permission?.deviceId === targetDevice ? permission.permissionMode : null,
       })();
