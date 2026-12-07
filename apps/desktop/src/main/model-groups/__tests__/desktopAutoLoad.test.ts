@@ -638,6 +638,69 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   expect(await readModelGroupRecoveryOffer('s1')).toMatchObject({ agentDeviceId: 'mac-mini', providerId: remoteAgy.providerId });
 });
 
+// Remote pool health is a coarse account snapshot, not a verdict about every model.
+it.each([
+  { name: 'legacy Antigravity pools', antigravity: true, windows: [
+    { label: 'Gemini Models · weekly', remainingPercent: 80, windowMinutes: 10_080 },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+  ], status: 'limited', expected: ['picked', 'skipped'] },
+  { name: 'ordinary plugin account-wide caps', antigravity: false, windows: [
+    { label: 'Requests · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+    { label: 'Tokens · 5h', remainingPercent: 80, windowMinutes: 300 },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'Antigravity with a true account-wide cap', antigravity: true, windows: [
+    { label: 'Requests · weekly', remainingPercent: 0, windowMinutes: 10_080 },
+    { label: 'Gemini Models · weekly', remainingPercent: 80, windowMinutes: 10_080 },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'explicit scopes and unexplained account-wide limit', antigravity: true, windows: [
+    { label: 'Weekly', remainingPercent: 80, windowMinutes: 10_080, models: ['gemini'] },
+    { label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, models: ['claude'] },
+  ], status: 'limited', expected: ['skipped', 'skipped'] },
+  { name: 'explicit scopes with ready account', antigravity: true, windows: [
+    { label: 'Weekly', remainingPercent: 80, windowMinutes: 10_080, models: ['gemini'] },
+    { label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, models: ['claude'] },
+  ], status: 'ready', expected: ['picked', 'skipped'] },
+] as const)('honors per-model remote quota and account health: $name', async ({ antigravity, windows, status, expected }) => {
+  const engine: PluginEngineView = {
+    key: 'test-plugin:engine', providerId: 'acp-plugin:test-plugin:engine', ghostId: 'test-plugin', harnessId: 'engine',
+    name: antigravity ? 'Antigravity' : 'Test engine',
+    availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+    models: [{ id: 'gemini', displayName: 'Gemini' }, { id: 'claude', displayName: 'Claude' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const deviceId = 'mac-mini';
+  const now = Date.now();
+  const projected = pluginEngineSource(engine, {
+    updatedAt: now,
+    windows: windows.map(window => ({
+      label: window.label,
+      remainingPercent: window.remainingPercent,
+      windowMinutes: window.windowMinutes,
+      resetsAt: now + 86_400_000,
+      ...('models' in window ? { models: [...window.models] } : {}),
+    })),
+  }, now, deviceId);
+  host.locations = [{ agentDeviceId: deviceId }];
+  host.remotePluginEngines.set(deviceId, [engine]);
+  host.quotaRouting = {
+    subscriptions: [],
+    pools: [{
+      deviceId, providerId: engine.providerId,
+      accounts: [{ id: 'p1', paused: false, status, windows: projected.windows }],
+    }],
+  };
+  for (const [index, model] of ['gemini', 'claude'].entries()) {
+    host.route = {
+      ...route, strategy: 'order',
+      candidates: [{ agentKind: 'acp', providerId: engine.providerId, model, agentDeviceId: deviceId }, route.candidates[0]],
+    };
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+    expect(resolved.trace[0]).toMatchObject(expected[index] === 'skipped'
+      ? { state: 'skipped', why: 'limited' }
+      : { state: 'picked' });
+  }
+});
+
 it('routes to a provider computer group with a healthy remote member even when the local subscription is paused', async () => {
   host.accounts = [{ id: 'default', label: 'Primary', paused: true, usable: false, running: 0 }];
   const member: ProviderGroupMember = {
@@ -1282,6 +1345,28 @@ it('does not skip shared Antigravity Gemini in auto routing when only Claude & G
   });
   expect(routedExplicitGemini.trace[0]).toMatchObject({ state: 'picked', quota: { usedPercent: 12 } });
 
+  // A duration-classified scoped window still uses the authoritative models list, not its label.
+  const dailyInsights: ProviderShareInsights = {
+    ...explicitModelsInsights,
+    quota: {
+      ...explicitModelsInsights.quota!,
+      accounts: explicitModelsInsights.quota!.accounts.map(account => ({
+        ...account,
+        windows: [...account.windows, {
+          kind: 'scoped', label: 'Daily', remainingPercent: 0, resetsAt: now + day,
+          windowMinutes: 1_440, models: ['MODEL_PLACEHOLDER_M37'],
+        }],
+      })),
+    },
+  };
+  const dailySub = sharedSubscription(receivedShare, dailyInsights, now);
+  expect(dailySub).not.toBeNull();
+  host.quotaSources = [dailySub!];
+  const routedDaily = await resolver.resolve({ selection });
+  expect(routedDaily).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+  expect(routedDaily.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
+
+  host.quotaSources = [explicitSub!];
   host.route = claudeRoute;
   const routedExplicitClaude = await resolver.resolve({ selection: { type: 'route', id: claudeRoute.id } });
   expect(routedExplicitClaude).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });

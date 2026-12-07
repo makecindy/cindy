@@ -59,4 +59,4 @@
 ## 跨账号供应商分享插件配额窗口的模型范围
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
-- 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；旧分享方缺省 `models` 时，新接收端智能路由按窗口 `label` 分组（`selectPluginWindowsForModel` 与 `labelHasModelScope` / `scopedLabelAppliesToModel`，Antigravity 启用 `knownMultiPool` 防护）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。

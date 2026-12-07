@@ -2,7 +2,6 @@
  * 智能路由运行时的桌面装配(architecture-invariants §2 & §5)：
  * 所有依赖顶层静态导入，所有端口调用期转发；纯 Node 核心逻辑在 runtimeCore.ts。
  */
-import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
@@ -117,7 +116,7 @@ function toModelGroupWindows(windows: readonly MenubarWindowInput[], source?: Pi
 
 function filterPoolWindowsForModel(
   windows: readonly ModelGroupQuotaWindow[],
-  source: { providerId: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
   now: number,
 ): ModelGroupTraceQuota[] {
   if (source.agentKind === 'acp') {
@@ -134,7 +133,7 @@ function subscriptionKindOf(view: ProviderView | undefined, providerId: string):
 
 function evaluatePoolQuota(
   accounts: readonly QuotaRoutingPoolAccount[],
-  source: { providerId: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
   now: number,
   statusFromSnapshot = false,
 ): ModelGroupPoolQuotaFact {
@@ -151,8 +150,12 @@ function evaluatePoolQuota(
       typeof accountWideCool === 'number' && accountWideCool > now ? accountWideCool : 0,
       typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
     );
+    // The remote ACP account status is derived from account-wide cooling and windows
+    // without models (including legacy Antigravity pool labels). Re-evaluate those
+    // details for this model; an unexplained limited status remains authoritative.
     const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
-      || account.windows.some((window) => window.kind !== 'scoped' && window.models === undefined && !labelHasModelScope(window.displayLabel ?? window.label) && window.usedPercent >= 100);
+      || account.windows.some(window => window.models === undefined && window.usedPercent >= 100
+        && (source.agentKind === 'acp' || window.kind !== 'scoped'));
     const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
     const limited = statusLimited || coolingUntil > now || state?.limited === true;
     const resets = [
@@ -215,6 +218,7 @@ function readPoolQuota(
   source: {
     agentDeviceId?: string;
     providerId: string;
+    sourceName?: string;
     model: string;
     modelName: string;
     agentKind: ModelGroupAgentKind;

@@ -9,11 +9,6 @@ import { classifyVisionCapability, isByokProviderId, type AgentKind, type Catalo
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
-import {
-  parsePluginQuotaWindowLabel,
-  selectPluginWindowsForModel,
-  type PluginQuotaWindow,
-} from '@cindy/maker-shared/plugin-engine-quota';
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
@@ -129,6 +124,7 @@ export interface ModelGroupResolverDeps {
     source: {
       agentDeviceId?: string;
       providerId: string;
+      sourceName?: string;
       model: string;
       modelName: string;
       agentKind: ModelGroupCandidate['agentKind'];
@@ -271,10 +267,9 @@ export function scopedWindowApplies(scopedTo: string, modelId: string, modelName
 }
 
 /**
- * 过滤 ACP 插件引擎的配额窗口，使多配额池引擎(如 Antigravity 的 Gemini 与 Claude & GPT 两组)互不串味：
- * 1. 带显式 `models` 列表时严格按模型 ID 匹配（并保留无 `models` 且无模型组前缀的通用共享窗口）；
- * 2. 无 `models`（如未升级的跨账号分享方）时复用 `selectPluginWindowsForModel` 的分组标签匹配与
- *    `labelHasModelScope` / `scopedLabelAppliesToModel`，防止 Claude 池耗尽误把 Gemini 判为 limited。
+ * ACP 的 models 是权威范围；缺省按协议表示整账号。仅已知 Antigravity 的旧版
+ * 分池标签例外。不能把任意周期标签前缀（Requests、Tokens 等）当作模型池，
+ * 也不能用分享协议按时长生成的 scopedTo 覆盖 models。
  */
 export function filterAcpQuotaWindowsForModel(
   windows: readonly ModelGroupQuotaWindow[],
@@ -282,45 +277,15 @@ export function filterAcpQuotaWindowsForModel(
   now: number,
 ): ModelGroupTraceQuota[] {
   const modelRef = { id: source.model, displayName: source.modelName };
-  const hasExplicitModelScopes = windows.some((window) => window.models !== undefined);
-  const scopedEligible = windows.filter((window) => {
-    if (window.scopedTo && !scopedWindowApplies(window.scopedTo, source.model, source.modelName)) return false;
-    if (window.models !== undefined) return true;
-    // 无 `models` 时：
-    // - 混有显式 `models` 窗口的快照里，带品牌/分组标签的窗口不能被 `selectPluginWindowsForModel` 当作全局共享窗口；
-    // - 仅靠标签分池且无 ` · <周期>` 后缀的纯模型组名标签（如 'Claude and GPT models'）同样按显式模型范围过滤。
-    if (window.label && labelHasModelScope(window.label)
-      && (hasExplicitModelScopes || !parsePluginQuotaWindowLabel(window.label).groupName)) {
-      return scopedLabelAppliesToModel(window.label, modelRef);
-    }
-    return true;
-  });
-  if (scopedEligible.length === 0) return [];
-  const originByPluginWindow = new Map<PluginQuotaWindow, ModelGroupQuotaWindow>();
-  const pluginWindows: PluginQuotaWindow[] = scopedEligible.map((window) => {
-    const entry: PluginQuotaWindow = {
-      label: window.label ?? '',
-      remainingPercent: Math.min(100, Math.max(0, 100 - window.usedPercent)),
-      ...(window.resetAtMs !== null ? { resetsAt: window.resetAtMs } : {}),
-      ...(window.windowMs > 0 ? { windowMinutes: window.windowMs / 60_000 } : {}),
-      ...(window.models !== undefined ? { models: window.models } : {}),
-    };
-    originByPluginWindow.set(entry, window);
-    return entry;
-  });
-  const selected = selectPluginWindowsForModel(pluginWindows, modelRef, now, {
-    strictModelMatch: true,
-    includeExpired: false,
-    knownMultiPool: isAntigravityProviderId(source.providerId, source.sourceName),
-  });
-  return selected.windows.map((entry) => {
-    const origin = originByPluginWindow.get(entry)!;
-    return {
-      usedPercent: origin.usedPercent,
-      resetAtMs: origin.resetAtMs,
-      windowMs: origin.windowMs,
-    };
-  });
+  const legacyAntigravity = isAntigravityProviderId(source.providerId, source.sourceName);
+  return windows
+    .filter(window => {
+      if (window.resetAtMs !== null && window.resetAtMs <= now) return false;
+      if (window.models !== undefined) return window.models.includes(source.model);
+      return !legacyAntigravity || !labelHasModelScope(window.label)
+        || scopedLabelAppliesToModel(window.label, modelRef);
+    })
+    .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
 }
 
 /** 「按权重」计数对应的那份权重：来源或权重变了，旧计数按新比例算不对，从头开始。 */
@@ -594,7 +559,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
           const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
-            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
+            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, sourceName: baseSourceName, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
             : null;
           const available = baseEligible && (poolFact?.available ?? true)
             && (probeAvailable || (!agentDeviceId && poolFact?.inner?.limited === true));
