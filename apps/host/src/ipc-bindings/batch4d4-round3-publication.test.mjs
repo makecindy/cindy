@@ -82,6 +82,8 @@ async function fixture(context, controls = {}) {
   let windowOwner = owner;
   let held = false;
   let holdGeneration = 0;
+  // The newest publication instance's recovery drain (createSkillhubPublication registers it).
+  let drainRecovery = async () => {};
   const commits = [];
   const requests = [];
   const events = createEventHub();
@@ -228,6 +230,7 @@ async function fixture(context, controls = {}) {
         }, assertWritable)
         : (url, init, check) => { check(); assert.ok(url.startsWith(hubUrl + '/')); return fetch(url, init); },
       pollIntervalMs: 5,
+      registerRecoveryDrain(drain) { drainRecovery = drain; },
       onProgress(ownerStamp, payload) {
         events.publish({ type: 'plugin_push', channel: SKILLHUB_PUBLISH_PROGRESS, ownerStamp, payload });
       },
@@ -262,14 +265,24 @@ async function fixture(context, controls = {}) {
 
   const work = path.join(profile,'owners',digest(owner.dataOwnerId).slice(0,20),'skillhub-publications');
   const stages = () => fs.existsSync(work) ? fs.readdirSync(work).sort() : [];
-  async function resetRoute(runScan=true) { held=false; holdGeneration++; route=newRoute(); if (runScan) return scan(); }
+  // A scan waits at most 100 ms for recovery. Join the old instance's recovery before replacing it
+  // (two instances would recover the same receipt), and the new one's before the caller looks,
+  // unless the test holds that recovery on purpose (join=false).
+  async function resetRoute(runScan=true, join=true) {
+    await drainRecovery();
+    held=false; holdGeneration++; route=newRoute();
+    if (!runScan) return;
+    const result = await scan();
+    if (join) await drainRecovery();
+    return result;
+  }
   await scan();
   if (!controls.userSkill) {
     const renamed = await invoke('rename-local',[{absolutePath,newName:'renamed'}]);
     assert.equal(renamed.success,true);
     name='renamed'; absolutePath=renamed.newAbsolutePath;
   }
-  return {profile, name, absolutePath, owner, work, stages, scan, publish, invoke, resetRoute, commits, requests, requestsOf, held:()=>held, ossBytes,
+  return {profile, name, absolutePath, owner, work, stages, scan, publish, invoke, resetRoute, drain: () => drainRecovery(), commits, requests, requestsOf, held:()=>held, ossBytes,
     queueHeld: () => coexistence?.queue.isHeldForDesktop() ?? false};
 }
 const capture = promise => promise.catch(error => ({code:error.code,message:error.message}));
@@ -637,7 +650,7 @@ test('P2-2 two scans join one pair of reads while the proof is blocked', {timeou
   const controls={holdCommit:true}; const f=await fixture(t,controls);
   assert.equal((await f.publish()).success,true);
   controls.slowGet=Promise.withResolvers(); controls.releaseGet=Promise.withResolvers();
-  const first=f.resetRoute(); await controls.slowGet.promise;
+  const first=f.resetRoute(true, false); await controls.slowGet.promise;
   const second=f.scan({ id: 'second-document', signal: new AbortController().signal });
   const samples=await Promise.all([first,second]);
   // Both foreground scans returned while releaseGet is still unresolved: that is
@@ -877,6 +890,7 @@ test('recovery gives an untried receipt priority over entries whose cooldown has
     assert.equal((await registry.getInstall(f.name, f.absolutePath)), null);
     elapsed += 61_000;
     assert.equal((await f.scan()).success, true);
+    await f.drain();
     assert.deepEqual(f.stages(), ['publish-missingone', 'publish-missingtwo']);
     assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
     assert.equal(f.commits.length, 1);

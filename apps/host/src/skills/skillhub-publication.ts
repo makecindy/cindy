@@ -41,6 +41,11 @@ export interface SkillhubPublicationPorts extends Pick<SkillPublishPorts, 'owner
   ownerType?: () => string | null;
   onProgress(owner: Context['owner'], event: PublishProgressEvent): void;
   pollIntervalMs?: number;
+  /**
+   * Receives a drain that settles once the recovery running at call time has finished (a scan only
+   * waits PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS for it). Tests use it to observe the finished state.
+   */
+  registerRecoveryDrain?(drain: () => Promise<void>): void;
 }
 
 interface PendingPublication extends PublishReceipt {
@@ -205,6 +210,7 @@ export function createSkillhubPublication(
   // proves the current publication through GETs only.
   const rejected = new Set<string>();
   const attemptedRecovery = new Map<string, number>();
+  ports.registerRecoveryDrain?.(() => recovery?.promise ?? Promise.resolve());
 
   function retireReceipt(dir: string, check: () => void): void {
     check();
