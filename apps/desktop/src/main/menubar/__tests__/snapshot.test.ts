@@ -2176,7 +2176,7 @@ it('isolates windows by explicit models scope and shows reading age instead of s
   expect(staleItem?.resetLabel).not.toMatch(/resets/i);
 });
 
-it('retains shared windows alongside scoped models and keeps stale age when all windows expired', () => {
+it('retains shared windows alongside scoped models and keeps stale age when non-5h/weekly windows remain', () => {
   const sharedPlusScoped = codex('plugin-shared-scoped', 0, {
     family: 'plugin',
     logoSvg: ANTIGRAVITY_LOGO,
@@ -2184,6 +2184,13 @@ it('retains shared windows alongside scoped models and keeps stale age when all 
       { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 15, resetsAtMs: NOW + HOUR },
       { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 45, resetsAtMs: NOW + DAY, models: ['model-a'] },
       { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 95, resetsAtMs: NOW + HOUR, models: ['model-b'] },
+    ],
+  });
+  const staleMonthly = codex('remote-monthly', 35, {
+    device: { id: 'mac-studio', name: 'Mac Studio' },
+    lastSeenAtMs: NOW - 2 * DAY,
+    windows: [
+      { kind: 'custom', label: 'Monthly', windowMinutes: 43_200, usedPercent: 35, resetsAtMs: NOW + 10 * DAY },
     ],
   });
   const staleExpired = codex('remote-expired', 35, {
@@ -2194,16 +2201,19 @@ it('retains shared windows alongside scoped models and keeps stale age when all 
       { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 35, resetsAtMs: NOW - HOUR },
     ],
   });
-  const data = input([sharedPlusScoped, staleExpired]);
+  const data = input([sharedPlusScoped, staleMonthly, staleExpired]);
   const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
 
   // Shared 5h (85%) pairs with primary model-a weekly (55%), while unrelated model-b 5h is excluded.
   expect(items.find(({ id }) => id === 'plugin-shared-scoped')?.text).toBe('85/55%');
 
-  // Even after both remote windows pass their reset time, the retained stale account keeps its age.
-  const expiredItem = items.find(({ id }) => id === 'remote-expired');
-  expect(expiredItem).toMatchObject({ stale: true, accountLabel: 'remote-expired · Mac Studio' });
-  expect(expiredItem?.resetLabel).toMatch(/^Updated /);
+  // Stale remote accounts without 5h/weekly windows still keep their reading age.
+  const staleMonthlyItem = items.find(({ id }) => id === 'remote-monthly');
+  expect(staleMonthlyItem).toMatchObject({ stale: true, accountLabel: 'remote-monthly · Mac Studio' });
+  expect(staleMonthlyItem?.resetLabel).toMatch(/^Updated /);
+
+  // Fully expired remote windows produce fill: null in MenubarView and stay omitted on the island.
+  expect(items.find(({ id }) => id === 'remote-expired')).toBeUndefined();
 });
 
 it('falls back to weekly reset when 5-hour window has not started, and keeps unlabeled shared windows / case-sensitive model scopes', () => {

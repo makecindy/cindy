@@ -16,6 +16,7 @@ import {
   getAgentIslandQuotaChipWidth,
   getAgentIslandQuotaTextWidth,
   type AgentIslandQuotaItem,
+  type AgentIslandQuotaPeriodLevel,
 } from '../../shared/agentIsland.js';
 import type { MenubarView } from '../../shared/menubarQuota.js';
 import { MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
@@ -118,7 +119,10 @@ function selectSubscriptionGroupWindows(
     window.kind !== 'scoped'
     && (window.models === undefined || window.models.length > 0),
   );
-  const live = nonScoped.filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs);
+  const live = nonScoped.filter((window) => {
+    const deadline = window.resetsAtMs ?? window.expiresAtMs;
+    return Number.isFinite(window.usedPercent) && (deadline === undefined || deadline > nowMs);
+  });
   if (live.length === 0) return [];
 
   let scoped = live;
@@ -173,11 +177,12 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
   const cellsById = new Map(view.sources.map((cell) => [cell.id, cell]));
   const sourcesById = new Map(input.sources.map((source) => [source.id, source]));
   const resetFormat = new Intl.DateTimeFormat(input.locale, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const level = (remaining: number | null) => {
+  const level = (remaining: number | null): 'normal' | 'warn' | 'error' => {
     const severity = quotaLevelFromRemaining(remaining ?? 100);
     return severity === 'crit' ? 'error' : severity;
   };
-  const periodLevel = (remaining: number | null) => (remaining ?? 100) > 50 ? 'white' as const : level(remaining);
+  const periodLevel = (remaining: number | null): AgentIslandQuotaPeriodLevel =>
+    (remaining ?? 100) > 50 ? 'white' : level(remaining);
   const tightest = (windows: MenubarWindowInput[]) => [...windows].sort((a, b) =>
     b.usedPercent - a.usedPercent
     || (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity),
