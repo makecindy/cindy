@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { piExtraDirsPrompt } from '../index.js';
+import { piDirectoryGrantsUpdatePrompt, piExtraDirsPrompt } from '../index.js';
 
 describe('piExtraDirsPrompt (#8812)', () => {
   it('把用户只读目录与可读写目录的完整路径列入对应段', () => {
@@ -36,8 +36,20 @@ describe('piExtraDirsPrompt (#8812)', () => {
     expect(prompt).toContain('Do not modify them');
   });
 
-  it('无目录时返回空串(不进入 system 段或用户轮前缀)', () => {
+  it('无目录或仅空白目录项时返回空串(不生成空 XML 标签)', () => {
     expect(piExtraDirsPrompt([], [], undefined)).toBe('');
+    expect(piExtraDirsPrompt(['', '   '], ['\t '], null)).toBe('');
     expect(piExtraDirsPrompt([], ['/out'], null)).not.toContain('<cindy-extra-reference-directories>');
+  });
+
+  it('目录清空更新输出显式撤销通知而非空目录标签', () => {
+    const revoked = piDirectoryGrantsUpdatePrompt([], [], null);
+    expect(revoked).toContain('<cindy-directory-grants-update>');
+    expect(revoked).toContain('No extra reference or writable directories are currently listed.');
+    expect(revoked).not.toContain('<cindy-extra-reference-directories>');
+
+    const updated = piDirectoryGrantsUpdatePrompt(['/refs/docs'], [], null);
+    expect(updated).toContain('<cindy-directory-grants-update>');
+    expect(updated).toContain('- /refs/docs');
   });
 });

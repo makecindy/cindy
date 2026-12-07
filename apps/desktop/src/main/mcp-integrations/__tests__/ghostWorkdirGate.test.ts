@@ -2046,6 +2046,41 @@ describe('花名册 / ghost_list 过滤', () => {
     expect(listDescription.slice(listDescription.indexOf(marker))).toBe(systemPrompt);
   });
 
+  it('宿主已在系统段注入花名册的引擎省略 ghost_list 工具描述中的重复花名册，外部调用方仍保留', () => {
+    const hostEngines = ['claude-code', 'codex', 'pi', 'acp'] as const;
+    for (const agentKind of hostEngines) {
+      const deps = getCindyGhostsMcpDeps(
+        { agentKind, workingDir: WORKDIR, sessionId: `s-${agentKind}`, vendorOptions: {} } as unknown as LiziMcpSessionContext,
+        {
+          getAppVersion: appVersionMock,
+          getLiveSessionGrantState: liveGrantStateMock,
+          systemPromptHasGhostRoster: (ctx) => Boolean(ctx?.agentKind && hostEngines.includes(ctx.agentKind as typeof hostEngines[number])),
+        },
+      );
+      expect(deps.getRosterItems?.()).toEqual([]);
+      const server = createCindyGhostsMcpServer(deps) as unknown as {
+        _registeredTools: Record<string, { description?: string } | undefined>;
+      };
+      const desc = server._registeredTools.ghost_list?.description ?? '';
+      expect(desc).not.toContain('<ghost-roster>');
+      expect(desc).toContain('实时详情确认已命中插件能完成当前步骤时');
+    }
+
+    const externalDeps = getCindyGhostsMcpDeps(
+      { agentKind: 'external-mcp-client', workingDir: WORKDIR, sessionId: 's-ext', vendorOptions: {} } as unknown as LiziMcpSessionContext,
+      {
+        getAppVersion: appVersionMock,
+        getLiveSessionGrantState: liveGrantStateMock,
+        systemPromptHasGhostRoster: (ctx) => Boolean(ctx?.agentKind && hostEngines.includes(ctx.agentKind as typeof hostEngines[number])),
+      },
+    );
+    expect((externalDeps.getRosterItems?.() ?? []).map((item) => item.id)).toEqual(['art', 'other']);
+    const externalServer = createCindyGhostsMcpServer(externalDeps) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(externalServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+  });
+
   it('ghost_list 召回线索优先 whenToUse，缺省回落 description', async () => {
     listMock.mockReturnValue([
       chipGhost('when', ['tool'], {

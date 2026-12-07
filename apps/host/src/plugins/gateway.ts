@@ -4,6 +4,7 @@ import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import type { LiziMcpProvider } from '@cindy/mcps';
 import { createCindyGhostsMcpServer } from 'cindy-tools';
 import { createGhostGateway, type CindyGhostsHostDeps } from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import { engineInjectsSystemGhostRoster } from '../../../desktop/src/main/mcp-integrations/sessionMcpGating.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { createMcpAppsRuntime } from '../../../desktop/src/main/mcp-apps/runtimeCore.js';
@@ -150,7 +151,10 @@ export function createHostPluginGateway(options: GatewayOptions) {
     isEnabled: runtime.current,
     toClaudeSdkConfig: context => {
       runtime.assertCurrent();
-      const deps = gateway.getCindyGhostsMcpDeps(context, hostDeps);
+      const deps = gateway.getCindyGhostsMcpDeps(context, {
+        ...hostDeps,
+        systemPromptHasGhostRoster: (resolved) => engineInjectsSystemGhostRoster(resolved?.agentKind),
+      });
       return { type: 'sdk', name: 'cindy', instance: createCindyGhostsMcpServer({
         ...deps,
         callGhostTool: async input => runtime.pluginPauseFailure() ?? deps.callGhostTool(input),

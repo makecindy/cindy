@@ -7444,7 +7444,7 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  it("keeps a leading /skill: command at the prompt start even when Extra Dirs are configured", async () => {
+  it("keeps a leading /skill: command at the prompt start and delivers pending directory updates once on the next normal turn", async () => {
     const agent = new PiAgent(
       byomDeps(async () => ({ providers: [], env: {} })),
     );
@@ -7454,18 +7454,39 @@ describe("Pi provider-aware model routing", () => {
       model: "local-model",
       extraDirs: ["/refs/project-docs"],
     });
+    // 启动快照已在 --append-system-prompt 送达，未变更时不逐轮重复前置。
+    captured.requests.length = 0;
+    await handle.send({ type: "user", content: "initial unchanged message" });
+    const unchanged = captured.requests.find((r) => r.type === "prompt");
+    expect(String(unchanged?.message)).toBe("initial unchanged message");
+
+    // 运行中热更新目录授权后，/skill: 命令仍保持在 prompt 起始，更新保留至下一普通轮送达一次。
+    await handle.setExtraDirs!(["/refs/project-docs", "/refs/added-docs"]);
     captured.requests.length = 0;
     await handle.send({ type: "user", content: "/skill:code-review please" });
     const prompt = captured.requests.find((r) => r.type === "prompt");
-    // /skill: 必须仍在 prompt 起始(未被 Extra Dir 引用段挤走),否则 Pi 不加载技能。
     expect(String(prompt?.message).startsWith("/skill:code-review")).toBe(true);
 
-    // 对照:普通消息仍前置 Extra Dir 引用段。
+    // 对照:普通消息收到本次热更新，之后下一轮不再重复。
     captured.requests.length = 0;
     await handle.send({ type: "user", content: "just a normal message" });
     const normal = captured.requests.find((r) => r.type === "prompt");
     expect(String(normal?.message).startsWith("/skill:")).toBe(false);
-    expect(String(normal?.message)).toContain("project-docs");
+    expect(String(normal?.message)).toContain("<cindy-directory-grants-update>");
+    expect(String(normal?.message)).toContain("added-docs");
+
+    captured.requests.length = 0;
+    await handle.send({ type: "user", content: "second normal message" });
+    const steady = captured.requests.find((r) => r.type === "prompt");
+    expect(String(steady?.message)).toBe("second normal message");
+
+    // 撤销全部目录授权时补发显式撤销通知。
+    await handle.setExtraDirs!([]);
+    captured.requests.length = 0;
+    await handle.send({ type: "user", content: "after revoke" });
+    const revoked = captured.requests.find((r) => r.type === "prompt");
+    expect(String(revoked?.message)).toContain("<cindy-directory-grants-update>");
+    expect(String(revoked?.message)).toContain("No extra reference or writable directories are currently listed.");
     await handle.close();
   });
 
