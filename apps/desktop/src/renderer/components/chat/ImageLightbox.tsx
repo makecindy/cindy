@@ -196,6 +196,7 @@ function isMacPlatform(): boolean {
 interface ImageLightboxProps {
   trackPresence?: boolean;
   src: string;
+  resolveOpeningSource?: () => Promise<string>;
   filename?: string;
   onClose: () => void;
   /**
@@ -383,6 +384,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
 
 function ImageLightboxContent({
   src,
+  resolveOpeningSource,
   filename,
   onClose,
   enableGallery = false,
@@ -1078,11 +1080,9 @@ function ImageLightboxContent({
   }
 
   /** 即时烧录当前所见(复制/另存为用),实现在共享模块 annotationBurnIn。 */
-  async function materializeAnnotatedImage(
-    outMimeOverride?: 'image/png' | 'image/jpeg',
-  ): Promise<{ blob: Blob; mimeType: string }> {
-    const source = await loadImageSourceBase64(currentSrc);
-    return burnInAnnotations(source, strokesRef.current, outMimeOverride);
+  async function materializeAnnotatedImage(sourceUrl: string): Promise<{ blob: Blob; mimeType: string }> {
+    const source = await loadImageSourceBase64(sourceUrl);
+    return burnInAnnotations(source, strokesRef.current);
   }
 
   // 挂载后触发淡入。
@@ -1229,7 +1229,14 @@ function ImageLightboxContent({
     setTimeout(() => onClose(), 200);
   }
 
-  const { copyImage } = useImageClipboard(currentSrc);
+  const resolveActionSrc = resolveOpeningSource && index === gallery.start && currentSrc === src
+    ? async () => {
+        const resolved = await resolveOpeningSource();
+        if (!mountedRef.current || isClosingRef.current) throw new Error('PREVIEW_CLOSED');
+        return resolved;
+      }
+    : undefined;
+  const { copyImage } = useImageClipboard(currentSrc, resolveActionSrc);
 
   // 有笔迹时动作不隐藏,而是按对象分层:位图级动作(复制/另存为)作用于
   // "当前所见"——烧录合成图;文件级动作(默认应用打开/定位目录)指向原图
@@ -1264,11 +1271,14 @@ function ImageLightboxContent({
     isImageBytesReachable(currentSrc);
 
   async function handleRevealInFolder(): Promise<void> {
-    const res = await window.electronAPI.showItemInFolder(legacyMediaIpcParams(currentSrc));
-    if (!res.success) {
-      toast.error(res.error ?? t('chat.media.openFolderFailed'));
-    }
     setMenuPos(null);
+    try {
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      const res = await window.electronAPI.showItemInFolder(legacyMediaIpcParams(actionSrc));
+      if (!res.success) toast.error(res.error ?? t('chat.media.openFolderFailed'));
+    } catch (error) {
+      toast.error(extractIpcError(error)?.message ?? t('chat.media.openFolderFailed'));
+    }
   }
 
   /** 远程会话图:在侧边栏文件浏览器里定位该远端文件(展开所在目录并选中)。 */
@@ -1310,9 +1320,9 @@ function ImageLightboxContent({
     try {
       // 有笔迹时另存"所见":烧录成 data: URL 交给同一个 save-as IPC
       // (main 侧 classify 原生支持 data:image),原图不动。
-      let saveUrl = currentSrc;
+      let saveUrl = resolveActionSrc ? await resolveActionSrc() : currentSrc;
       if (strokesRef.current.length > 0) {
-        const { blob } = await materializeAnnotatedImage();
+        const { blob } = await materializeAnnotatedImage(saveUrl);
         saveUrl = await blobToDataUrl(blob);
       }
       const res = await saveImageAs(saveUrl);

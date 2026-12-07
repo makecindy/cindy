@@ -372,12 +372,12 @@ describe('CloudCompanionOfflineView', () => {
   const imageAttachment = { id: 'media-1', name: 'cat.png', category: 'image', mimeType: 'image/png',
     size: 3, url: 'xdt-file://local/?path=%2Ftmp%2Fcat.png', path: null };
   const restagedImage = { ...imageAttachment, url: 'xdt-file://local/?path=%2Ftmp%2Frestaged%2Fcat.png' };
-  const showImageMessage = () => {
+  const showImageMessage = (attachment = imageAttachment) => {
     h.realAttachments = true;
     maker.getCompanionTranscript.mockResolvedValue({ messages: [
       { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
     ] });
-    maker.getCompanionAttachment.mockResolvedValueOnce(imageAttachment);
+    maker.getCompanionAttachment.mockResolvedValueOnce(attachment);
     renderView();
     return screen.findByAltText('cat.png');
   };
@@ -415,6 +415,77 @@ describe('CloudCompanionOfflineView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry: cat.png' }));
     expect((await screen.findByAltText('cat.png')).getAttribute('src')).toBe(restagedImage.url);
     expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['chat.media.copyImage', 'copyMediaToClipboard'],
+    ['chat.media.revealImage', 'showItemInFolder'],
+    ['chat.media.saveAs', 'saveMediaAs'],
+  ])('recovers an evicted companion image for its fullscreen %s action', async (label, method) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-companion-preview-'));
+    const original = path.join(directory, 'original.png');
+    const fresh = path.join(directory, 'fresh.png');
+    const url = (filePath: string) => 'xdt-file://local/?path=' + encodeURIComponent(filePath);
+    const statPath = vi.fn(async (filePath: string) => ({ kind: await fs.stat(filePath).then(() => 'file', () => 'missing') }));
+    const action = vi.fn(async (params: { url?: string; filePath?: string }) => {
+      const selected = params.filePath ?? new URL(params.url!).searchParams.get('path')!;
+      return { path: selected, bytes: await fs.readFile(selected, 'utf8').catch(() => null), success: true, canceled: true };
+    });
+    Object.assign(window.electronAPI, { fsBrowse: { statPath }, [method]: action });
+    try {
+      await fs.writeFile(original, 'original pixels');
+      const initial = await showImageMessage({ ...imageAttachment, url: url(original) });
+      maker.getCompanionAttachment.mockImplementation(async () => {
+        await fs.writeFile(fresh, 'restaged pixels');
+        return { ...imageAttachment, url: url(fresh) };
+      });
+      fireEvent.load(initial);
+      fireEvent.click(initial);
+      const preview = await waitFor(() => {
+        const image = document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+        expect(image).not.toBeNull();
+        return image!;
+      });
+      fireEvent.load(preview);
+      expect(statPath).toHaveBeenCalledExactlyOnceWith(original);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+      await fs.unlink(original);
+
+      fireEvent.contextMenu(preview, { clientX: 23, clientY: 25 });
+      fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+      const result = await action.mock.results[0]!.value;
+      expect(result).toMatchObject({ path: fresh, bytes: 'restaged pixels' });
+      expect(statPath).toHaveBeenNthCalledWith(2, original);
+      expect(statPath).toHaveBeenCalledTimes(2);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      await Promise.allSettled([...maker.getCompanionAttachment.mock.results, ...action.mock.results].map(result => result.value));
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('remounts a readable embedded companion image when its display is retried', async () => {
+    h.realAttachments = true;
+    const url = 'cindy-media://blobs/embedded-cat.png';
+    const readCachedImageAsBase64 = vi.fn(async () => ({ base64: 'YWJj', mimeType: 'image/png' }));
+    Object.assign(window.electronAPI, { readCachedImageAsBase64 });
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
+    ] });
+    maker.getCompanionAttachment.mockResolvedValue({ id: 'media-1', name: 'cat.png', category: 'image',
+      mimeType: 'image/png', size: 3, url, path: null });
+    renderView();
+    const initial = await screen.findByAltText('cat.png');
+    fireEvent.error(initial);
+    const retry = await screen.findByRole('button', { name: 'commonUi.retry: cat.png' });
+    expect(readCachedImageAsBase64).toHaveBeenCalledExactlyOnceWith({ url });
+    fireEvent.click(retry);
+    const remounted = await screen.findByAltText('cat.png');
+    expect(remounted).not.toBe(initial);
+    expect(remounted.getAttribute('src')).toBe(url);
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
   });
 
   it('loads older messages on request', async () => {

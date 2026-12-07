@@ -63,7 +63,8 @@ export function BotGroupMessageAttachments({
           src={slot.url}
           filename={name}
           variant="user-attached"
-          recoverImage={recoverAttachmentImage && (() => recoverAttachmentImage(slot.attachment))}
+          recoverImage={slot.url.startsWith('xdt-file://local/') && recoverAttachmentImage
+            ? () => recoverAttachmentImage(slot.attachment) : undefined}
           resolveImage={resolveAttachmentImage && (() => resolveAttachmentImage(slot.attachment, slot.url))}
         />
       );

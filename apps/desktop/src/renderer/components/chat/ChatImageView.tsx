@@ -474,6 +474,7 @@ export function ChatImageView({
           <ImageLightbox
             filename={filename}
             src={lightboxOpen.src ?? displaySrc}
+            resolveOpeningSource={recoverImage ? resolveImage : undefined}
             galleryOccurrence={galleryOccurrence}
             enableGallery
             onClose={closePreview}
