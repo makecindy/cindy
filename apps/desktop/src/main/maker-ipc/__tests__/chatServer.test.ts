@@ -2692,9 +2692,11 @@ describe('Chat Server result delivery and refresh', () => {
   // quote-reply naming who asked. Its other turns, an answer of NO_REPLY and the same end seen again
   // post nothing. Unit: real service, the stored sender of the turn's input is the port.
   it.each([
-    ['a card in the main group', null],
-    ['a card inside a Thread', '70000000-0000-4000-8000-000000000009'],
-  ] as const)("posts the opener's answer to word its card task sent back, quoting the request (%s)", async (_case, inThread) => {
+    ['a card in the main group', null, 'Login is fixed; the pull request is up for review.'],
+    ['a card inside a Thread', '70000000-0000-4000-8000-000000000009', 'Login is fixed; the pull request is up for review.'],
+    ['a longer name in the main group', null, '@Owner Smith confirmed the fix.'],
+    ['a longer name inside a Thread', '70000000-0000-4000-8000-000000000009', '@Owner Smith confirmed the fix.'],
+  ] as const)("posts the opener's answer to word its card task sent back, quoting the request (%s)", async (_case, inThread, answer) => {
     const cardId = '70000000-0000-4000-8000-000000000001';
     taskCardStore.value = { [cardId]: { roomId, botId, threadRootId: inThread, taskId: 'task-1', openerTaskId: 'opener', deviceId: null, title: 'Fix login',
       requesterName: 'Owner', botName: 'Bot (Owner)', state: 'idle', revision: 1, createdAt: Date.now(), requesterId: selfId, quote: request } };
@@ -2703,6 +2705,10 @@ describe('Chat Server result delivery and refresh', () => {
     deps.readInputSenderTask = vi.fn(async (_sessionId: string, clientId: string) => clientId.startsWith('word') ? 'task-1' : clientId === 'other-task' ? 'task-9' : null);
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === `/conversations/${roomId}/messages` && method === 'POST') { posts.push(body); return { body: { id: '70000000-0000-4000-8000-000000000002', revision: 1 } }; }
+      if (route === `/conversations/${roomId}/members`) return { body: [
+        { id: selfId, kind: 'human', name: 'Owner', state: 'joined' },
+        { id: '80000000-0000-4000-8000-000000000001', kind: 'human', name: 'Owner Smith', state: 'joined' },
+      ] };
       return response(route);
     });
     await start();
@@ -2713,7 +2719,6 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn({ ...turn, activeInputClientId: 'word-quiet', resultMessageClientId: 'reply-1', resultText: 'NO_REPLY' });
     await vi.advanceTimersByTimeAsync(15_000);
     expect(posts).toEqual([]);
-    const answer = 'Login is fixed; the pull request is up for review.';
     const answered = { ...turn, activeInputClientId: 'word-done', resultMessageClientId: 'reply-2', resultText: answer };
     await service.settleLaneTurn(answered);
     await service.settleLaneTurn(answered);
