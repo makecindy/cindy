@@ -4,6 +4,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import os from 'node:os';
 
 const {
   callToolMock,
@@ -278,8 +279,12 @@ describe('persistent switch locator connection', () => {
     expect(clientCloseMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['list_windows', 'get_window_state'])('preserves the structured %s error and reconnects on the next locate', async (failedTool) => {
+  it.each([
+    ['list_windows', 'window_id_not_found'],
+    ['get_window_state', 'ax_window_unresolved'],
+  ])('preserves the structured %s error and reconnects on the next locate', async (failedTool, errorCode) => {
     const { Client: RealClient } = await vi.importActual<typeof import('@modelcontextprotocol/sdk/client/index.js')>('@modelcontextprotocol/sdk/client/index.js');
+    const homeDir = ['/Users', 'window'].join('/');
     const servers: Server[] = [];
     const calls: string[] = [];
     const windowsSchema = { type: 'object' as const, required: ['windows'], properties: { windows: { type: 'array' } } };
@@ -298,8 +303,8 @@ describe('persistent switch locator connection', () => {
         calls.push(params.name);
         if (firstConnection && params.name === failedTool) {
           return { isError: true, content: [], structuredContent: {
-            code: 'ax_window_unresolved',
-            message: 'Cannot read System Settings; token=' + ['example', 'fixture'].join('-'),
+            code: errorCode,
+            message: `Cannot read System Settings for window at ${homeDir}/Settings; token=` + ['example', 'fixture'].join('-'),
           } };
         }
         return { content: [], ...(params.name === 'list_windows' ? windowsResult : stateResult) };
@@ -309,24 +314,46 @@ describe('persistent switch locator connection', () => {
       return clientTransport as unknown as StdioClientTransport;
     };
 
+    let failure: unknown;
+    let callsBeforeRetry: string[] = [];
+    let connectionsBeforeRetry = 0;
+    let recovery: unknown;
     await vi.mocked(Client).withImplementation((...args) => new RealClient(...args), () =>
       vi.mocked(StdioClientTransport).withImplementation(createTransport, async () => {
+        const homeDirSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
         try {
-          await expect(locateComputerUseSwitchTarget()).rejects.toMatchObject({
-            code: 'ax_window_unresolved',
-            message: `CuaDriver MCP tool ${failedTool} returned an error (ax_window_unresolved): `
-              + 'Cannot read System Settings; token=<redacted:sensitive-field>',
-          });
-          expect(calls).toEqual(failedTool === 'list_windows' ? ['list_windows'] : ['list_windows', 'get_window_state']);
-          expect(servers).toHaveLength(1);
-          await expect(locateComputerUseSwitchTarget()).resolves.toMatchObject({ status: 'found' });
-          expect(servers).toHaveLength(2);
-          expect(calls.slice(-2)).toEqual(['list_windows', 'get_window_state']);
+          failure = await locateComputerUseSwitchTarget().catch((error: unknown) => error);
+          callsBeforeRetry = [...calls];
+          connectionsBeforeRetry = servers.length;
+          recovery = await locateComputerUseSwitchTarget().catch((error: unknown) => error);
         } finally {
+          homeDirSpy.mockRestore();
           await closeComputerUseSwitchLocator();
           await Promise.all(servers.map(server => server.close()));
         }
       }));
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).toHaveProperty('code', errorCode);
+    expect(failure).toHaveProperty('message',
+      `CuaDriver MCP tool ${failedTool} returned an error (${errorCode}): `
+        + 'Cannot read System Settings for <user> at /Users/<user>/Settings; token=<redacted:sensitive-field>');
+    expect(callsBeforeRetry).toEqual(failedTool === 'list_windows' ? ['list_windows'] : ['list_windows', 'get_window_state']);
+    expect(connectionsBeforeRetry).toBe(1);
+    expect(recovery).toMatchObject({ status: 'found' });
+    expect(servers).toHaveLength(2);
+    expect(calls.slice(-2)).toEqual(['list_windows', 'get_window_state']);
+  });
+
+  it.each(['window', 'custom_window_error', 'not a code'])('omits the unsafe driver code %s', async (code) => {
+    const homeDirSpy = vi.spyOn(os, 'homedir').mockReturnValue(['/Users', 'window'].join('/'));
+    callToolMock.mockResolvedValueOnce({ isError: true, content: [], structuredContent: { code } });
+    try {
+      const result = locateComputerUseSwitchTarget();
+      await expect(result).rejects.toThrow(/^CuaDriver MCP tool list_windows returned an error$/);
+      await expect(result).rejects.not.toHaveProperty('code');
+    } finally {
+      homeDirSpy.mockRestore();
+    }
   });
 
   it('serializes close with locate work and closes idempotently', async () => {

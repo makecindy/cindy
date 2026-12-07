@@ -118,19 +118,26 @@ function parseMcpResult(result: unknown): unknown {
   return null;
 }
 
+function readDiagnosticCode(rawCode: unknown, homeDir: string): string | undefined {
+  if (rawCode === 'window_id_not_found') return 'window_id_not_found';
+  if (rawCode === 'ax_window_unresolved') return 'ax_window_unresolved';
+  if (typeof rawCode === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(rawCode)
+    && redact(rawCode, homeDir) === rawCode) return rawCode;
+  return undefined;
+}
+
 function parseSuccessfulMcpResult(result: unknown, toolName: string): unknown {
   const parsed = parseMcpResult(result);
   if (objectValue(result)?.isError === true) {
     const details = objectValue(parsed);
-    const rawCode = details?.code ?? details?.error;
-    const code = typeof rawCode === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(rawCode)
-      ? redact(rawCode, os.homedir()) : undefined;
+    const homeDir = os.homedir();
+    const code = readDiagnosticCode(details?.code ?? details?.error, homeDir);
     const text = readArray(result, 'content')
       .map(objectValue)
       .find(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim())?.text;
     const rawMessage = typeof details?.message === 'string' && details.message.trim()
       ? details.message : typeof text === 'string' ? text : undefined;
-    const message = rawMessage ? redact(rawMessage, os.homedir()).trim().slice(0, 512) : undefined;
+    const message = rawMessage ? redact(rawMessage, homeDir).trim().slice(0, 512) : undefined;
     throw Object.assign(new Error(
       `CuaDriver MCP tool ${toolName} returned an error${code ? ` (${code})` : ''}${message ? `: ${message}` : ''}`,
     ), code ? { code } : {});
