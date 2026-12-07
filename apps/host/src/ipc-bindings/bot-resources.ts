@@ -78,7 +78,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
   }
 
   async function migrate(scope: ReturnType<typeof capture>, bot: Awaited<ReturnType<typeof readBot>>) {
-    await withBotSkillWrite(bot.home, async () => {
+    return withBotSkillWrite(bot.home, async () => {
       scope.assertWritable();
       const check = () => {
         scope.assertWritable();
@@ -86,9 +86,10 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         if (bot.projectMode) assertBotSkillDirectory(scope.root, path.join(bot.home, 'workspace', '.agents', 'skills'));
       };
       await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, scope.assertWritable, bot.projectMode);
-      await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check);
+      const skillMigration = await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check);
       if (bot.projectMode) await migrateHostTeammateProjectMemory(scope.root, bot.botId, scope.assertWritable);
       await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, bot.projectMode, scope.assertWritable);
+      return skillMigration;
     });
   }
 
@@ -157,7 +158,9 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     const scope = capture(ctx, write);
     try {
       const bot = await readBot(scope, botId.trim());
-      if (write) await migrate(scope, bot);
+      if (write && await migrate(scope, bot) === 'deferred') {
+        throwIpcError('PRECONDITION_FAILED', 'Legacy skills are awaiting owner confirmation and migration');
+      }
       const result = await work(scope, bot);
       if (write) {
         scope.assertOwner();

@@ -527,6 +527,89 @@ test('held cold skill read finds a scoped legacy skill beside an unclaimed globa
   assert.equal(await fsp.readFile(claim, 'utf8'), '{"ownerRootSha256":');
 });
 
+for (const scenario of ['metadata EIO', 'POSIX mode 000', 'metadata EIO without scoped shelf'] as const) {
+  const realPermissions = scenario === 'POSIX mode 000';
+  const hasScoped = scenario !== 'metadata EIO without scoped shelf';
+  const skip = realPermissions && (process.platform === 'win32' ? 'Windows chmod does not enforce POSIX read permissions'
+    : process.getuid?.() === 0 ? 'root can read POSIX mode 000' : false);
+  test('cold skill migration retries a valid claim after ' + scenario, { timeout: 60_000, skip }, async testContext => {
+    const host = await fixture(testContext);
+    await host.addBot(bot);
+    const shelf = path.join(host.profile, 'bot-skills', bot);
+    const scopedShelf = path.join(host.root, 'bot-skills', bot);
+    const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+    const receipt = path.join(botProfileDir(host.root, bot), '.cindy-bot-skill-migration-v2.json');
+    const claimValue = JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') });
+    const sources = [[shelf, 'global-skill'], ...(hasScoped ? [[scopedShelf, 'scoped-skill']] : [])];
+    for (const [directory, slug] of sources) {
+      const folder = path.join(directory, 'skills', slug);
+      await fsp.mkdir(folder, { recursive: true });
+      await fsp.writeFile(path.join(folder, 'SKILL.md'), '---\nname: ' + slug + '\ndescription: Fixture skill\n---\n\n' + slug + ' content\n');
+    }
+    await fsp.writeFile(claim, claimValue);
+    const originalLstat = fsp.lstat;
+    let faults = 0;
+    const metadata = realPermissions ? undefined : testContext.mock.method(fsp, 'lstat', async (...args: Parameters<typeof originalLstat>) => {
+      if (args[0] === claim) {
+        faults++;
+        throw Object.assign(new Error('transient claim metadata failure'), { code: 'EIO' });
+      }
+      return originalLstat(...args);
+    });
+    let earlyReceipt: boolean;
+    let unavailable: string | undefined;
+    try {
+      if (realPermissions) {
+        await fsp.chmod(claim, 0o000);
+        await assert.rejects(fsp.readFile(claim), { code: /^(EACCES|EPERM)$/ });
+      }
+      await host.reopen();
+      await host.migrate();
+      earlyReceipt = fs.existsSync(receipt);
+      assert.equal(fs.existsSync(path.join(botSkillsDir(host.root, bot), 'global-skill')), false);
+      unavailable = await host.invoke<BotSkillDetail | null>('skills:read', bot, 'global-skill')
+        .then(value => value === null ? 'missing' : 'unexpected disclosure', (error: { code?: string }) => error.code);
+      if (hasScoped) assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, 'scoped-skill')).body.trim(), 'scoped-skill content');
+      if (realPermissions) assert.equal((await fsp.stat(claim)).mode & 0o777, 0);
+      else assert.ok(faults > 0);
+    } finally {
+      metadata?.mock.restore();
+      if (realPermissions) await fsp.chmod(claim, 0o600);
+    }
+    await host.reopen();
+    await host.migrate();
+    await host.reopen();
+    assert.equal((await host.invoke<BotSkillDetail | null>('skills:read', bot, 'global-skill'))?.body.trim(), 'global-skill content');
+    assert.equal(earlyReceipt, false);
+    assert.equal(unavailable, 'PRECONDITION_FAILED');
+    assert.ok(fs.existsSync(receipt));
+    assert.equal(await fsp.readFile(claim, 'utf8'), claimValue);
+  });
+}
+
+test('an unverifiable legacy claim blocks skill writes before any partial import', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  const shelf = path.join(host.profile, 'bot-skills', bot);
+  const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+  const scoped = path.join(host.root, 'bot-skills', bot, 'skills', seedSkill.slug);
+  await fsp.mkdir(shelf, { recursive: true });
+  await fsp.mkdir(scoped, { recursive: true });
+  await fsp.writeFile(path.join(scoped, 'SKILL.md'), '---\nname: Existing skill\ndescription: Existing fixture\n---\n\n' + seedSkill.body);
+  await fsp.writeFile(claim, '');
+  await host.reopen();
+  await assert.rejects(host.invoke('skills:delete', bot, seedSkill.slug), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.existsSync(path.join(botSkillsDir(host.root, bot), seedSkill.slug)), false);
+  assert.equal(await fsp.readFile(claim, 'utf8'), '');
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
+  await fsp.writeFile(claim, JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') }));
+  await host.migrate();
+  await host.invoke('skills:delete', bot, seedSkill.slug);
+  await host.reopen();
+  await host.migrate();
+  assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
+});
+
 test('held cold skill reads distinguish an unclaimed shelf from an empty or foreign shelf', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(bot);
