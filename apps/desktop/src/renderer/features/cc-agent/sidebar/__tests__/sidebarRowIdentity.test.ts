@@ -241,4 +241,66 @@ describe('resolveSidebarRowIdentity', () => {
     });
     expect(disconnectedInInbox.showRemoteIcon).toBe(true);
   });
+
+  it('shows the device name mark for pinned remote rows instead of the bare remote icon', () => {
+    const pinnedRemote = resolveSidebarRowIdentity({
+      session: makeSession({ deviceLinkDeviceId: 'mac-studio' }),
+      taskInfoFields: ['time', 'project', 'remote'],
+      inboxMode: false,
+      sourceLabel: 'Cindy',
+      showDeviceName: true,
+      remoteIconKind: 'device-link',
+      remoteIconConnectionStatus: 'connected',
+    });
+    expect(pinnedRemote.showDeviceName).toBe(true);
+    expect(pinnedRemote.showRemoteIcon).toBe(false);
+
+    const pinnedOffline = resolveSidebarRowIdentity({
+      session: makeSession({ deviceLinkDeviceId: 'mac-studio', deviceLinkConnectionStatus: 'disconnected' }),
+      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      inboxMode: false,
+      sourceLabel: 'Cindy',
+      showDeviceName: true,
+      remoteIconKind: 'device-link',
+      remoteIconConnectionStatus: 'disconnected',
+    });
+    expect(pinnedOffline.showDeviceName).toBe(true);
+    expect(pinnedOffline.showRemoteIcon).toBe(false);
+  });
+
+  it('never shows the device name mark for local, SSH or unflagged rows', () => {
+    const local = resolveSidebarRowIdentity({
+      session: makeSession(),
+      taskInfoFields: DEFAULT_TASK_INFO_FIELDS,
+      inboxMode: false,
+      sourceLabel: 'Cindy',
+      showDeviceName: true,
+      remoteIconKind: null,
+      remoteIconConnectionStatus: null,
+    });
+    expect(local.showDeviceName).toBe(false);
+
+    const ssh = resolveSidebarRowIdentity({
+      session: makeSession({ remoteHostId: 'build-box' }),
+      taskInfoFields: ['time', 'project', 'remote'],
+      inboxMode: false,
+      sourceLabel: 'Cindy',
+      showDeviceName: true,
+      remoteIconKind: 'ssh',
+      remoteIconConnectionStatus: null,
+    });
+    expect(ssh.showDeviceName).toBe(false);
+    expect(ssh.showRemoteIcon).toBe(true);
+
+    const projectList = resolveSidebarRowIdentity({
+      session: makeSession({ deviceLinkDeviceId: 'mac-studio' }),
+      taskInfoFields: ['time', 'project', 'remote'],
+      inboxMode: false,
+      sourceLabel: undefined,
+      remoteIconKind: 'device-link',
+      remoteIconConnectionStatus: 'connected',
+    });
+    expect(projectList.showDeviceName).toBe(false);
+    expect(projectList.showRemoteIcon).toBe(true);
+  });
 });

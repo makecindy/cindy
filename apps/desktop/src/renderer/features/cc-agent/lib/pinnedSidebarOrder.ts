@@ -1,4 +1,9 @@
 import { sidebarPinnedEntryComparisonKey } from '../../../../shared/sidebarSettings';
+import {
+  MACHINE_ALL,
+  MACHINE_LOCAL,
+  type MachineSelection,
+} from '@/features/device-link/selectedMachineStore';
 import type { Session } from '@/lib/ccAgent.types';
 import type { PinnedSortBy } from '../hooks/helpers/sidebarFilterCore';
 import { sessionActivityMs } from './dateSessionGrouping';
@@ -12,6 +17,16 @@ export type PinnedSidebarEntry =
       project: ProjectNode;
       displaySessions: ProjectNode['sessions'];
     };
+
+export function isPinnedEntryInMachineScope(
+  entry: PinnedSidebarEntry,
+  selection: MachineSelection,
+): boolean {
+  if (selection === MACHINE_ALL) return true;
+  const deviceId =
+    entry.kind === 'session' ? entry.session.deviceLinkDeviceId : entry.project.deviceLinkDeviceId;
+  return selection.includes(deviceId || MACHINE_LOCAL);
+}
 
 export function sortPinnedSidebarEntries(
   entries: readonly PinnedSidebarEntry[],

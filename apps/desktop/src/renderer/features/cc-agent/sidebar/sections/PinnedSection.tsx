@@ -329,6 +329,7 @@ export function PinnedSection({
           onMoveSession={onMoveSession}
           projectOptions={projectOptions}
           sourceLabel={sourceLabelMap.get(session.id)}
+          showDeviceName
         />
       );
     },
@@ -373,6 +374,7 @@ export function PinnedSection({
         onMoveSession={onMoveSession}
         projectOptions={projectOptions}
         sourceLabel={sourceLabelMap.get(entry.session.id)}
+        showDeviceName
       />
     );
 

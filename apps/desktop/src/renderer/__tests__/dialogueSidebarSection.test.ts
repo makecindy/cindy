@@ -132,11 +132,17 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   });
 
   it('keeps remote background loading from changing the sidebar layout', () => {
+    const pinnedSectionIndex = sidebarSource.indexOf('<PinnedSection');
+    const firstLoadingBranchIndex = sidebarSource.indexOf(
+      'remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent ?',
+    );
     const connectingIndex = sidebarSource.indexOf('selectedMachinePlaceholder ?');
-    const pinnedSectionIndex = sidebarSource.indexOf('<PinnedSection', connectingIndex);
-    expect(connectingIndex).toBeGreaterThanOrEqual(0);
-    expect(pinnedSectionIndex).toBeGreaterThan(connectingIndex);
-    const contentBranchBeforePinned = sidebarSource.slice(connectingIndex, pinnedSectionIndex);
+    const projectsSectionIndex = sidebarSource.indexOf('<ProjectsSection', connectingIndex);
+    expect(pinnedSectionIndex).toBeGreaterThanOrEqual(0);
+    expect(firstLoadingBranchIndex).toBeGreaterThan(pinnedSectionIndex);
+    expect(connectingIndex).toBeGreaterThan(firstLoadingBranchIndex);
+    expect(projectsSectionIndex).toBeGreaterThan(connectingIndex);
+    const contentBranchBeforePinned = sidebarSource.slice(connectingIndex, projectsSectionIndex);
     expect(sidebarSource).toContain(
       "remoteDeviceDirectoryStatus === 'loading' && !hasVisibleSidebarContent ?",
     );

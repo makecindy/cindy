@@ -64,6 +64,7 @@ import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import type { SessionMoveTarget } from './sessionMoveTarget';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
+import { SidebarDeviceNameMark } from './SidebarDeviceNameMark';
 import { resolveSidebarRowIdentity } from './sidebarRowIdentity';
 import { SessionOriginMark } from './SessionOriginMark';
 import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
@@ -285,6 +286,7 @@ export interface SessionItemProps {
   matchIndices?: readonly number[];
   sourceLabel?: string;
   hideRemoteIcon?: boolean;
+  showDeviceName?: boolean;
   insideAutomationGroup?: boolean;
 }
 
@@ -323,6 +325,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   matchIndices,
   sourceLabel,
   hideRemoteIcon = false,
+  showDeviceName: wantsDeviceName = false,
   insideAutomationGroup = false,
   navigationOnly = false,
   sharedTaskRole,
@@ -348,6 +351,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     inboxMode,
     sourceLabel,
     hideRemoteIcon,
+    showDeviceName: wantsDeviceName,
     isAttached,
     remoteIconKind,
     remoteIconConnectionStatus,
@@ -362,6 +366,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     showAutomation,
     showTeammate,
     showRemoteIcon,
+    showDeviceName,
     showTaskOriginMark,
   } = rowIdentity;
   const { registerPrConsumer } = usePrActions();
@@ -1049,6 +1054,14 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               className={cn(
                 isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
               )}
+            />
+          )}
+          {showDeviceName && session.deviceLinkDeviceId && (
+            <SidebarDeviceNameMark
+              deviceId={session.deviceLinkDeviceId}
+              fallbackName={session.deviceLinkDeviceName}
+              connectionStatus={remoteIconConnectionStatus}
+              isActive={isActive}
             />
           )}
           {showInlineProjectIcon || showInlineProjectName ? (
