@@ -48,7 +48,6 @@ describe('provider voice catalogs', () => {
       source: 'manual',
       voices: [],
     });
-    // A known vendor prefix alone must not invent compatibility for new versions.
     for (const modelId of [
       'elevenlabs/eleven_v4',
       'minimax/speech-3.0-hd',
@@ -63,8 +62,6 @@ describe('provider voice catalogs', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  // Unit: the newly admitted Gateway Qwen model needs its own verified references.
-  // Existing OpenAI/native Alibaba cases did not cover this namespaced Gateway route.
   it('offers Qwen 3.1 Plus references only on its Gateway route without requesting a voice API', async () => {
     const fetcher = vi.fn();
     const modelId = 'qwen/qwen-audio-3.1-tts-plus';
@@ -210,9 +207,6 @@ describe('provider voice catalogs', () => {
   });
 });
 
-// Unit tier: native references must not accidentally fall through to ElevenLabs
-// account discovery or invent a default for clone-only/unknown model variants.
-// Known DashScope models may query their own read-only customization directory.
 it.each([
   ['qwen-tts', 'qwen3-tts-flash', 'Cherry'],
   ['qwen-tts', 'qwen3-tts-flash-realtime', undefined],

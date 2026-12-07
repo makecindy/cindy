@@ -63,8 +63,6 @@ describe('/cindy-make-doctor command', () => {
     const pending = command.execute({ senderWebContentsId: 1, doctorRunId: 'first' });
     await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
     const attached = command.execute({ senderWebContentsId: 2, doctorRunId: 'second' });
-    // A source-only run is global and may coexist with tool provisioning: it is
-    // not rejected as busy but runs to its own outcome (unavailable here, so failed).
     await expect(
       command.execute({
         senderWebContentsId: 2,

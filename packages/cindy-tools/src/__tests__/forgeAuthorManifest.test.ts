@@ -3,14 +3,10 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.1.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.0.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
-// Value: the downloadable schema and Forge's protocol parser must agree on
-// new manifests, including forward-compatible declarations. The existing parser suite
-// does not validate the downloadable bytes. Minimum failure: a current v3 fixture is
-// rejected, or an invalid v3 capability is accepted by the public schema. Tier: unit.
 it('validates the author example and structural invalid variants in both readers', () => {
   const schema = readJson(artifacts, 'ghost.schema.json');
   const validate = new AjvJsonSchemaValidator().getValidator(schema);
@@ -21,10 +17,6 @@ it('validates the author example and structural invalid variants in both readers
   const setup = { requires: [{ anyOf: ['connection:service', { kv: 'endpoint', label: 'Endpoint' }] }] };
   const samples = [
     [true, example],
-    [true, { ...example, linkHosts: ['Docs.Example.com.', '资料.example'] }],
-    [false, { ...example, linkHosts: [] }],
-    [false, { ...example, linkHosts: [' '] }],
-    [false, { ...example, linkHosts: Array.from({ length: 33 }, (_, index) => `host-${index}.example.com`) }],
     [true, dynamic],
     [true, { ...dynamic, network: { ...dynamic.network, hosts: [] } }],
     [true, { ...dynamic, setup }],

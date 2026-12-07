@@ -1,6 +1,5 @@
 export function createFakeMaker() {
   const sessions = new Map();
-  // Told of every message a runtime of this fake receives (the enqueue helper waits on it).
   const sendListeners = new Set();
   return {
     sessions,
@@ -11,7 +10,6 @@ export function createFakeMaker() {
     async getSessionMeta(id) {
       return { id, agentKind: 'claude-code', model: 'stored-model', workDir: '/tmp' };
     },
-    // As Maker (maker.ts listActiveSessions): the live runtimes; the shared agent switch reads it.
     listActiveSessions() { return [...sessions.values()]; },
     async closeSession(id) { sessions.delete(id); },
     async closeSessionIfCurrent(session) {
@@ -79,8 +77,6 @@ export function createFakeMaker() {
           session.running = false;
           session.continuationClaim = null;
         },
-        // As the maker-core Session (session.ts): the Host's claim on a generation for a silent-stop
-        // continuation (released by its settle or a stop), and the continuation's send.
         continuationClaim: null,
         claimHostTurnContinuation(generation) { if (generation === session.generation) session.continuationClaim = generation; },
         settleHostTurnContinuation(generation) { if (session.continuationClaim === generation) session.continuationClaim = null; },

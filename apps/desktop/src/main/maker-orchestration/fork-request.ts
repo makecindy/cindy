@@ -28,9 +28,6 @@ interface RecordV1 {
   outcome?: ForkOutcome;
 }
 
-// This is a write-ahead receipt, not a backup or a transcript. One bounded file per
-// explicit request; no scans, polling, cleanup timers or expiration that permits replay.
-// Keep unknown receipts across restarts: an external native write cannot be rolled back.
 const inFlight = new Map<string, { fingerprint: string; operation: Promise<ForkReceipt<Session>> }>();
 let admitTarget: ((target: ForkTarget, childId: string) => Promise<ForkTarget>) | undefined;
 export function configureForkTargetAdmission(admit: NonNullable<typeof admitTarget>): void {
@@ -59,11 +56,6 @@ function isNotInFlightDeviceLinkError(error: unknown): boolean {
   return cause instanceof DeviceLinkError && cause.inFlight === false;
 }
 
-/**
- * Only a transport-uncertain remote invoke after dispatch leaves the remote
- * native fork outcome unknown. Explicit remote rejections and local pre-wire
- * failures prove no remote write succeeded.
- */
 function isRemoteNativeOutcomeUnknown(error: unknown): boolean {
   if (isNotInFlightDeviceLinkError(error)) return false;
   if (isForkTransportFailure(error)) return true;
@@ -73,7 +65,6 @@ function isRemoteNativeOutcomeUnknown(error: unknown): boolean {
   return Boolean(code && REMOTE_LINK_UNKNOWN_CODES.has(code));
 }
 
-/** The caller identity comes from the admitted transport/tool, never wire fields. */
 export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<Session>> {
   await assertTaskActionCurrent();
   const owner = activeDataOwnerId();
@@ -98,8 +89,6 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     try {
       const bytes = await readBoundedFileNoFollow(file, 32_768, { nonBlocking: true, rejectHardLinks: true });
       if (!bytes) {
-        // The bounded reader returns null for absent, linked or oversized files.
-        // Only proven absence permits a new request; never overwrite an uncertain receipt.
         try { await fs.lstat(file); } catch (error) {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
           throw error;
@@ -140,7 +129,6 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   await assertCurrent();
   if (request.action === 'status') return existing ? result(existing) : { state: 'not-sent' };
   if (existing && existing.phase !== 'failed') return result(existing);
-  // A simultaneous status/retry never awaits the long native write or submits it again.
   if (inFlight.has(key)) return { state: 'pending' };
   const operation = (async (): Promise<ForkReceipt<Session>> => {
     let record: RecordV1 = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
@@ -158,7 +146,6 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     if (!existing) {
       await fs.mkdir(path.dirname(file), { recursive: true });
       await assertCurrent();
-      // Exclusive reservation prevents a restarted/second writer from replaying a request.
       try {
         const handle = await fs.open(file, 'wx', 0o600);
         try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
@@ -195,10 +182,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
           if (scope === 'remote') remoteNativeWriteDispatched = true;
         },
         onOutcome: async outcome => {
-          // Native fork has settled; only DB transport uncertainty applies from here.
           remoteNativeWriteDispatched = false;
-          // Persist the mode before the DB commit. Even if its acknowledgement
-          // is lost, a later first turn must not relabel a handoff as native.
           record.outcome = outcome;
           await write();
         },
@@ -206,8 +190,6 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
       await assertCurrent();
       record.phase = 'complete';
       record.outcome = session.forkOutcome;
-      // DB is the commit witness. A lost receipt write must not turn a completed
-      // child into failure; status resolves the reserved child ID after restart.
       await write().catch(() => undefined);
       return { state: 'complete', session, outcome: session.forkOutcome };
     } catch (error) {

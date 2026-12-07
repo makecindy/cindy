@@ -5,7 +5,6 @@ import {
 } from "@cindy/maker-shared";
 
 const tasks = new Map<string, SessionPrRef[]>();
-/** In-memory UI fixture, reached only from the existing __DEV__ mock provider. */
 export function githubPrVisualFixture(channel: string, raw: unknown): unknown {
   if (channel !== "git-context:pr-refs:manage") return undefined;
   const input = raw as { sessionId: string } & (

@@ -7,16 +7,6 @@ import { createDedicatedKey, loadDedicatedKey } from '../dedicatedKey.js';
 import { chooseDeviceAlias, deviceAliasSlug, deviceHostKeyAlias, isDeviceHostKeyAlias } from '../deviceHostNames.js';
 import { CINDY_KNOWN_HOSTS_HEADER, KnownHostsFileError, updateCindyKnownHosts } from '../knownHostsFile.js';
 
-// 测试价值
-// - 生产入口与可观察结果：chooseDeviceAlias / deviceHostKeyAlias（终端里输入的别名与固定主机密钥用的名字）、
-//   updateCindyKnownHosts（真实临时 HOME 下的 ~/.ssh/cindy_known_hosts 字节、权限）、createDedicatedKey /
-//   loadDedicatedKey（专用私钥文件与目录权限）。
-// - Bug／规则依据：spec 决定 6（`cindy-<ascii slug>`，空或冲突时 `cindy-<deviceId 前缀>`）、7（0600、只在 Cindy
-//   数据目录）、8（cindy_known_hosts 归 Cindy 所有，绝不碰 ~/.ssh/known_hosts）。
-// - 现有覆盖缺口：新模块；控制端流程测试只走一条正常路径，不覆盖别名冲突、文件里已有他人行、符号链接与放宽的权限。
-// - 最小失败输入：中文设备名得到空别名；两台同名设备拿到同一个别名；更新一台设备时删掉另一个 profile 的行或
-//   用户自己的行；同样的主机密钥再写一次就重写文件；符号链接被替换；私钥 0644。
-// - tier：unit（只在 mkdtemp 目录读写；生成一把 ed25519 密钥约数毫秒）。
 const KEY_1 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJKEt0idaTeuNCEMu+wXT8G+Y6mBJ+zDXpCTg20sfDgC';
 const KEY_2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
 const RSA = `ssh-rsa ${'A'.repeat(40)}`;
@@ -45,10 +35,8 @@ describe('device host names', () => {
     expect(chooseDeviceAlias(undefined, id, new Set())).toBe('cindy-7f3a9c2e');
     expect(chooseDeviceAlias('Studio Mac', id, new Set(['cindy-studio-mac']))).toBe('cindy-7f3a9c2e');
     expect(chooseDeviceAlias('Studio Mac', id, new Set(['cindy-studio-mac', 'cindy-7f3a9c2e']))).toBe('cindy-7f3a9c2e5b1d');
-    // Every prefix taken: a numbered alias, still unique.
     const taken = new Set(['cindy-studio-mac', ...Array.from({ length: 7 }, (_, index) => `cindy-${id.slice(0, 8 + index * 4)}`)]);
     expect(chooseDeviceAlias('Studio Mac', id, taken)).toBe('cindy-7f3a9c2e-2');
-    // Ids with other characters still give an alias and a HostKeyAlias OpenSSH accepts.
     expect(chooseDeviceAlias('', 'a:b', new Set())).toMatch(/^cindy-[0-9a-f]{8}$/);
     expect(deviceHostKeyAlias(id)).toBe(`cindy-device-${id}`);
     expect(isDeviceHostKeyAlias(deviceHostKeyAlias('a:b/c'))).toBe(true);
@@ -77,7 +65,6 @@ describe('~/.ssh/cindy_known_hosts', () => {
     expect(await fs.readFile(file(), 'utf8')).toBe(
       `# my notes\r\ncindy-device-other ${KEY_2}\ncindy-device-a1 ${KEY_1}\nlast-line-without-newline ${KEY_1}`,
     );
-    // The same keys again: nothing to write. A new alias goes at the end; an empty list removes an alias.
     expect(await updateCindyKnownHosts(home, [{ hostKeyAlias: 'cindy-device-a1', hostKeys: [KEY_1] }])).toBe(false);
     await updateCindyKnownHosts(home, [{ hostKeyAlias: 'cindy-device-b2', hostKeys: [KEY_2] }, { hostKeyAlias: 'cindy-device-other', hostKeys: [] }]);
     expect(await fs.readFile(file(), 'utf8')).toBe(

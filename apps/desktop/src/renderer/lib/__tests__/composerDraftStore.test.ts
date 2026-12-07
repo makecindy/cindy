@@ -41,9 +41,6 @@ import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
 const emptyDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
 
-// Tier: unit at the renderer's production draft boundary. The minimum input
-// is one Main-delivered attachment, and the observable result is that the
-// existing unsent draft survives while a repeated receipt stays idempotent.
 it('appends a local MCP attachment without replacing the existing draft', () => {
   const key = 'mcp-composer-attachment';
   const existing = {
@@ -67,8 +64,6 @@ it('appends a local MCP attachment without replacing the existing draft', () => 
   clearDraft(key);
 });
 
-// Unit: a routed built-in must survive the editor/attachment snapshot saves, but
-// cease owning the draft when the user replaces its command (PR #6433).
 it('retains a built-in draft intent through body edits and releases it when the command changes', () => {
   const key = 'builtin-creator-intent';
   const intent = { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' };
@@ -136,7 +131,6 @@ const bulletListDoc = (text: string): JSONContent => ({
   ],
 });
 
-/** Minimal attachment — `draftHasContent` only inspects `attachments.length`. */
 const attachment = (id: string): AttachedFile => ({
   id,
   name: `${id}.png`,
@@ -237,8 +231,6 @@ describe('draftHasContent', () => {
 });
 
 describe('owner isolation', () => {
-  // #10310, unit: the archive bridge needs current-owner identifiers and one
-  // notification per presence change, never the draft content or every keystroke.
   it('reports draft identifiers without leaking another owner or emitting per keystroke', () => {
     setComposerDraftOwner('archive-owner');
     const listener = vi.fn(); const unsubscribe = subscribeAllDraftPresence(listener);
@@ -354,8 +346,6 @@ describe('owner isolation', () => {
 });
 
 describe('draft discard lifecycle', () => {
-  // #8084: group deletion must release thread media and fence an unfinished first picker,
-  // while keeping similarly named groups and other owners. Unit: real draft store boundary.
   it('discards a group draft tree without touching a sibling scope or another owner', () => {
     const root = 'bot-group:discard-tree';
     const child = `${root}:thread:root`;
@@ -410,8 +400,6 @@ describe('draft discard lifecycle', () => {
 });
 
 describe('remote optimistic draft recovery', () => {
-  // PR #6433: a failed creator send must retain its built-in identity through
-  // the real optimistic clear/restore path, including a later failure fragment.
   it('restores the leading built-in identity along with failed message text', () => {
     const key = 'creator-retry';
     const intent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
@@ -984,7 +972,6 @@ describe('draft presence subscription', () => {
     expect(cb).toHaveBeenCalledTimes(1);
     expect(getDraftPresence(id)).toBe(true);
 
-    // A subsequent keystroke save that stays non-empty must NOT re-notify.
     saveDraft(id, draft({ text: { ...textDoc } }), { silent: true });
     expect(cb).toHaveBeenCalledTimes(1);
 
@@ -1022,11 +1009,6 @@ describe('draft presence subscription', () => {
   });
 
   it('clearDraftAndNotify flips presence to false and notifies once, even with a content listener registered', () => {
-    // Covers clearDraftAndNotify's distinct path: it stages an empty draft +
-    // notifies the CONTENT listeners (subscribeDraft) first, then deletes and
-    // calls recomputeDraftPresence. We register both a content listener (to hit
-    // the size>0 staging branch) and a presence listener, and assert the
-    // presence side sees exactly one true→false transition.
     const id = 'session-presence-4';
     const presenceCb = vi.fn();
     const contentCb = vi.fn();
@@ -1038,13 +1020,10 @@ describe('draft presence subscription', () => {
     expect(getDraftPresence(id)).toBe(true);
 
     clearDraftAndNotify(id);
-    // content listener fired by the staging branch; presence flipped true→false.
     expect(contentCb).toHaveBeenCalledTimes(1);
     expect(presenceCb).toHaveBeenCalledTimes(2);
     expect(getDraftPresence(id)).toBe(false);
 
-    // Idempotent: a second clearDraftAndNotify on an already-empty session does
-    // not re-notify presence (no false→false transition).
     clearDraftAndNotify(id);
     expect(presenceCb).toHaveBeenCalledTimes(2);
 
@@ -1052,10 +1031,6 @@ describe('draft presence subscription', () => {
     unsubContent();
   });
 
-  // ChatInput 的外部草稿订阅用这个判空把「空文档 JSON」折叠成 null,再与
-  // 「编辑器为空」比较。两侧口径不一致时,每次外部草稿通知都会拿一份空文档整段
-  // setContent,把按位置存活的编辑器状态(语音草稿锚点)连带重建 —— 语音录音时
-  // 首行多出一个空行就是这么来的。
   it('treats an empty / whitespace-only document as having no content', () => {
     expect(tiptapDocHasContent(emptyDoc)).toBe(false);
     expect(tiptapDocHasContent(whitespaceDoc)).toBe(false);
@@ -1112,7 +1087,6 @@ describe('quickStartTextToTiptapDoc', () => {
 
   it('goes through plainText normalization (lists become bulletList nodes) and marks leaf text', () => {
     const doc = quickStartTextToTiptapDoc('- item1\n- item2');
-    // Walk tree to find every text node; they must all carry quickStartPill mark.
     const textNodes: { text?: string; marks?: unknown[] }[] = [];
     const walk = (n: JSONContent) => {
       if (n.type === 'text') textNodes.push({ text: n.text, marks: n.marks });
@@ -1126,17 +1100,9 @@ describe('quickStartTextToTiptapDoc', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：saveDraft / clearDraft / flushComposerDraftPersistence 写入，
-//   重新加载模块后 setComposerDraftOwner 读回；用户看到的是重启后输入框文字和侧栏草稿标记。
-// - 依据：2026-12-05 用户确认桌面端任务输入框文字跨重启保留（对齐手机端，只存文字）。
-// - 现有覆盖缺口：此前草稿只在内存，没有任何跨重启的读写路径。
-// - 最小失败输入：保存一条文字后重新加载模块；发送后清空再重新加载；未到防抖就关窗。
-// - tier：unit（内存版 localStorage + 假计时器，不触碰真实磁盘）。
 describe('restart persistence (text only)', () => {
   class MemoryStorage implements Storage {
     private readonly map = new Map<string, string>();
-    /** Every mutation, as another window's `storage` event reports it. */
     readonly changes: Array<{ key: string; oldValue: string | null; newValue: string | null }> = [];
     get length() { return this.map.size; }
     clear() { this.map.clear(); }
@@ -1169,7 +1135,6 @@ describe('restart persistence (text only)', () => {
     };
   }
 
-  /** Run `write` as another window: deliver the `storage` events it causes to this window. */
   function asOtherWindow(storage: MemoryStorage, dispatchStorage: ReturnType<typeof captureStorageEvents>, write: () => void) {
     const from = storage.changes.length;
     write();
@@ -1220,7 +1185,6 @@ describe('restart persistence (text only)', () => {
       fresh.setComposerDraftOwner('persist-carol');
       expect(fresh.getDraft('sent-task')).toBeUndefined();
       expect(fresh.getDraft('closing-task')?.text).toEqual(plainTextToTiptapDoc('typed just now'));
-      // A restored draft cleared later must also turn the sidebar marker off.
       fresh.clearDraft('closing-task');
       expect(fresh.getDraftPresence('closing-task')).toBe(false);
     } finally {
@@ -1230,10 +1194,6 @@ describe('restart persistence (text only)', () => {
     }
   });
 
-  // 测试价值:同一任务在两个窗口(主窗口 + 拖出的任务窗口)里,localStorage 共享而
-  // 内存草稿表各自一份。最小失败输入:旧窗口读回 "old" 后,另一个窗口已写入 "new"
-  // (或已发送删除),旧窗口切走任务时的卸载快照不得把 "old" 写回磁盘,并应跟随
-  // 另一个窗口的写入/删除更新自己的草稿。
   it.each(['old', null])('keeps newer persisted text instead of saving an unchanged %s snapshot', async (previousText) => {
     vi.useFakeTimers();
     const storage = new MemoryStorage();
@@ -1247,8 +1207,6 @@ describe('restart persistence (text only)', () => {
       staleWindow.setComposerDraftOwner('persist-erin');
       const snapshot = staleWindow.getDraft('shared-task')?.text ?? null;
 
-      // The other window saved newer text; this window never edited, it only
-      // snapshots its editor on unmount / task switch.
       const externalValue = stored('new');
       storage.setItem(diskKey, externalValue);
       staleWindow.saveDraft('shared-task', draft({ text: snapshot }), { silent: true });
@@ -1348,10 +1306,6 @@ describe('restart persistence (text only)', () => {
     }
   });
 
-  // 测试价值:另一个窗口打开时读回会淘汰过期或超出条数上限的磁盘条目,这些删除也会以
-  // storage 事件到达本窗口;本窗口内存和输入框里仍未发送的草稿不得因此被清空。
-  // 最小失败输入:本窗口读回 "still unsent" 且未再改动(不会重新写盘),另一个窗口在它
-  // 过期后、或在它成为超出上限的最旧一条后打开。
   it.each(['expired', 'over the cap'] as const)('keeps a mirrored draft when another window evicts it as %s', async (reason) => {
     vi.useFakeTimers();
     const storage = new MemoryStorage();
@@ -1381,7 +1335,6 @@ describe('restart persistence (text only)', () => {
       expect(thisWindow.getDraftPresence('kept-task')).toBe(true);
       expect(onEditorReset).not.toHaveBeenCalled();
 
-      // A window still holding the evicted draft sends it: this window must follow the clear.
       asOtherWindow(storage, dispatchStorage, () => removePersistedComposerDraft('owner:persist-hana:kept-task'));
       expect(thisWindow.getDraft('kept-task')?.text ?? null).toBeNull();
       expect(thisWindow.getDraftPresence('kept-task')).toBe(false);

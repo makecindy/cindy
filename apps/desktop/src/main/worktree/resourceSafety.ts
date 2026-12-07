@@ -19,7 +19,6 @@ const maxSafeId = BigInt(Number.MAX_SAFE_INTEGER);
 const nsPerSecond = 1_000_000_000n;
 
 function birthtimeMilliseconds(ns: bigint): number {
-  // Use the same conversion as the old Node Stats, including fractional milliseconds.
   return Number(ns / nsPerSecond) * 1000 + Number(ns % nsPerSecond) / 1_000_000;
 }
 
@@ -55,17 +54,11 @@ function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
     const birthtimeNs = BigInt(rawBirth);
     return birthtimeNs > 0n ? { dev, ino, birthtimeNs, birthtimeMs: birthtimeMilliseconds(birthtimeNs) } : null;
   }
-  // An old numeric ID outside the safe range cannot prove which directory was recorded.
   if (dev > maxSafeId || ino > maxSafeId) return null;
   const birthtimeMs = Number(rawBirth);
   return Number.isFinite(birthtimeMs) && birthtimeMs > 0 ? { dev, ino, birthtimeMs } : null;
 }
 
-/**
- * Accept a changed `dev` component when APFS / external volumes reassign device IDs across
- * reboots, provided the directory still resides on the same volume as `baseRepo` with the
- * exact same non-zero inode and sub-millisecond birthtime.
- */
 export async function isSameDirectoryIdentity(
   recorded: string,
   current: string,
@@ -105,7 +98,6 @@ export async function assertManagedResourceLocation(meta: WorktreeMeta, register
   if (realParent !== expectedParent) throw new Error('redirected worktree parent');
 }
 
-/** Worktree contains initialized submodule data or files that parent-only snapshots cannot preserve. */
 export class WorktreeSubmoduleError extends Error {
   readonly code = 'WORKTREE_SUBMODULE_UNSUPPORTED';
   constructor(message = 'submodule recovery is not supported; preserving worktree') {
@@ -130,12 +122,6 @@ async function assertNoSubmoduleMetadata(gitDir: string): Promise<void> {
   throw new WorktreeSubmoduleError();
 }
 
-/**
- * Uninitialized submodules leave either no directory (for example under sparse-checkout or after
- * partial removal) or an empty regular placeholder directory, so parent-only snapshots lose no
- * submodule objects, index, or files. Any symlink, non-directory, nested file, or `.git` entry
- * stops recycling immediately.
- */
 async function assertUninitializedSubmodulePath(worktreePath: string, relativePosixPath: string): Promise<void> {
   const segments = relativePosixPath.split('/');
   if (!relativePosixPath || segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.includes('\\'))) {
@@ -167,7 +153,6 @@ async function assertUninitializedSubmodulePath(worktreePath: string, relativePo
   }
 }
 
-/** A `.git` file whose metadata directory was already deleted cannot answer Git queries. */
 export async function gitMetadataUsable(worktreePath: string): Promise<boolean> {
   const link = path.join(worktreePath, '.git');
   let stat;
@@ -175,7 +160,6 @@ export async function gitMetadataUsable(worktreePath: string): Promise<boolean> 
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
-  // Anything but a regular gitfile goes through the identity check, which rejects it.
   if (!stat.isFile()) return true;
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(link, 'utf8'));
   if (!match) return true;
@@ -188,7 +172,6 @@ export async function gitMetadataUsable(worktreePath: string): Promise<boolean> 
   }
 }
 
-/** A regular .git link must resolve to this worktree in the expected repository. */
 export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<void> {
   const link = await fs.lstat(path.join(meta.path, '.git'));
   if (!link.isFile() || link.isSymbolicLink()) throw new Error('missing worktree Git link');
@@ -205,8 +188,6 @@ export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<voi
   const metadataRoot = path.join(await physicalWorktreeKey(common.trim()), 'worktrees');
   if (path.dirname(await physicalWorktreeKey(gitDir.trim())) !== metadataRoot) throw new Error('Git worktree metadata mismatch');
   for (const name of ['locked', 'index.lock', 'HEAD.lock']) await assertAbsent(path.join(gitDir.trim(), name));
-  // A parent snapshot preserves gitlink OIDs, not an initialized submodule's objects, index, or files.
-  // worktree remove --force deletes modules/ too, including child-only commits.
   await assertNoSubmoduleMetadata(gitDir.trim());
   const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, { maxBuffer: GIT_LISTING_MAX_BUFFER });
   const submodulePaths = new Set<string>();

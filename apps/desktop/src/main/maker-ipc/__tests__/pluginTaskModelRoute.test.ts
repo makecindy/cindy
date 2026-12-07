@@ -1,27 +1,3 @@
-/**
- * Regression coverage for plugin task `setModel`, `readSession`, and shared IM project route
- * admission across plugin-engine (`acp`) boundaries.
- *
- * Test value:
- * - Production entrypoints: `applyPluginTaskModelRoute` (called by `pluginTaskService.setModel`),
- *   `resolvePluginTaskReadRoute` (called by `pluginTaskService.readSession`),
- *   `resolveSharedImProjectPluginRoute` (called by `register.ts`'s `resolveImProject`), and
- *   `normalizeImProjectPermissionMode`.
- * - Observable results: same-engine ACP model/effort changes apply directly instead of hitting
- *   `performSessionAgentSwitch`'s same-engine no-op; cross-engine ACP transitions stage via
- *   `performSessionAgentSwitch`; `readSession` projects agent-staged ACP pending intents so
- *   `setModel` and the first `tasks.send` agree on route and revision before and after landing;
- *   shared IM projects configured with local or remote/shared ACP engines are admitted with
- *   normalized effort and `'default' -> 'ask'` permission mapping instead of failing with
- *   `ROUTE_UNAVAILABLE`, while unavailable/disabled/disallowed ACP routes and stale settings
- *   fail closed with the exact public error code.
- * - Minimal failure inputs: (1) ACP task changing model/effort within the same engine, (2)
- *   built-in <-> ACP cross-engine switch followed by read before and after send, (3) returning
- *   to a built-in harness while an ACP switch is staged, (4) shared IM project on local ACP
- *   with unset effort or `'default'` permission, (5) unavailable/disabled local & remote ACP
- *   engines, disallowed wire peers, and stale settings during remote catalog lookup.
- * - Tier: unit.
- */
 import { describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
@@ -213,10 +189,6 @@ describe('applyPluginTaskModelRoute', () => {
     }));
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：applyPluginTaskModelRoute 在同引擎或跨引擎 ACP 路径上提交权限模式遇到 NotSupportedError 时，返回 UNSUPPORTED_CAPABILITY 而不是误报为 ROUTE_UNAVAILABLE。
-  // - 规则依据：2026-12-04 故障复盘（权限不支持被吞成 ROUTE_UNAVAILABLE 导致微信插件向群与用户误报「当前模型暂不可用」）。
-  // - 最小失败输入与 tier：unit，commitPermissionMode 抛 name='NotSupportedError' 错误。
   it.each(['same-acp', 'cross-acp'] as const)(
     'maps NotSupportedError from commitPermissionMode to UNSUPPORTED_CAPABILITY instead of ROUTE_UNAVAILABLE (%s)',
     async (mode) => {
@@ -493,7 +465,6 @@ describe('resolveSharedImProjectPluginRoute', () => {
     'admits remote/shared ACP shared IM project on %s through live remote engine catalog',
     async (agentDeviceId) => {
       const deps = makeImProjectDeps([makePluginEngineView()], {
-        // Shares are not checked against same-account remote disable keys.
         isRemotePluginEngineDisabled: vi.fn(() => agentDeviceId === 'share:friend-1'),
       });
 

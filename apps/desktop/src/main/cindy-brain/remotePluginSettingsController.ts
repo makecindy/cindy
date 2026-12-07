@@ -160,7 +160,6 @@ export async function answerRemotePluginSettingsModelPicker(host: WebContents, r
   return view.answerModelPicker(parsed.command.requestId, parsed.command.route);
 }
 
-/** Main owns the encrypted exchange and the isolated page session. No values enter the app Renderer. */
 export async function openRemotePluginSettings(
   host: WebContents,
   deps: LocalOauthDeps,
@@ -211,7 +210,6 @@ export async function openRemotePluginSettings(
     try {
       host.send(REMOTE_PLUGIN_SETTINGS_STATUS, value, getSafeDataOwnerPushStamp());
     } catch {
-      // The app renderer may be exiting. Reporting must not stop lease cleanup.
     }
   };
   const origin = 'cindy-ghost://' + doc.manifestId;
@@ -246,8 +244,6 @@ export async function openRemotePluginSettings(
   };
   const send = async (command: PluginSettingsCommand) => {
     assertCurrent();
-    // Reserve before sending; leave room under the Host's 1024-message limit.
-    // A lost response must never cause a submitted command to be replayed.
     while (!exchange || Date.now() - renewedAt > 240_000 || sent >= 1000) {
       renew ??= connect().finally(() => {
         renew = undefined;
@@ -307,7 +303,6 @@ export async function openRemotePluginSettings(
       assertCurrent();
       await send({ kind: 'confirm', requestId: value.id, accepted: response === 0 });
     } catch {
-      /* A closed lease cannot approve a pending mutation. */
     }
   };
   const poll = async (after: number) => {
@@ -355,7 +350,6 @@ export async function openRemotePluginSettings(
           ...action,
         });
       } catch {
-        /* The original endpoint supplies the result, including cancellation. */
       }
       assertCurrent();
       return (await send({
@@ -511,7 +505,6 @@ export async function openRemotePluginSettings(
     },
     close: () => {
       if (closed) return;
-      // Best-effort with the existing key. Starting a renewal here would outlive the local view.
       void exchange?.({ op: 'settings', id: doc.pageId, command: { kind: 'close' } }).catch(() => {});
       closed = true;
       for (const requestId of [...modelPickers]) dismissModelPicker(requestId);

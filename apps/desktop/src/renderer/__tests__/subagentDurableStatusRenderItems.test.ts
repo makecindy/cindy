@@ -1,12 +1,3 @@
-/**
- * subagentDurableStatusRenderItems.test.ts
- * ---------------------------------------------------------------------------
- * A running background Agent card must stay visible in the chat, not be folded
- * into the finished work group, even when the launch receipt's wording is one
- * the text matcher does not recognise (Claude Code 2.1.280 changed it once).
- * The host's `subagent_runs` status is the structural source that decides.
- */
-
 import { describe, expect, it } from 'vitest';
 import { buildSubagentRunStatusIndex } from '@cindy/maker-shared/agent-task';
 

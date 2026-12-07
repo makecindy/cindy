@@ -20,11 +20,6 @@ import { markAppContentWindow } from '../../windowFocusClassifier';
 import { registerMakerForkIpc } from '../fork';
 import { MAKER_INVOKE } from '../channels';
 
-// Unit: review #6529 exposed missing sender checks on both new IPC routes.
-// Orchestration tests never exercise the Electron boundary. Register the real
-// handlers and use the real sender guard; only fork storage/runtime is replaced.
-// Minimal failures: a child/external/unregistered frame or a mismatched remote
-// context must not read history, create a task, or broadcast it.
 describe('side chat IPC caller boundary', () => {
   const channels = [MAKER_INVOKE.SIDE_CHAT, MAKER_INVOKE.SIDE_CHAT_LIST];
   function event(kind = 'trusted') {
@@ -60,8 +55,6 @@ describe('side chat IPC caller boundary', () => {
     await expect(invoke(channels[1], event())).resolves.toEqual([{ id: 'child', source: 'side-chat' }]);
     expect(mocks.broadcast).toHaveBeenCalledExactlyOnceWith('child');
   });
-  // New fork envelopes must fail before reading/writing on untrusted frames or
-  // shared-task guests. Legacy side-chat cases do not exercise this channel.
   it('probes fork capabilities only through a trusted owner channel and validates target options', async () => {
     const handler = mocks.handlers.get(MAKER_INVOKE.FORK)!;
     await expect(handler(event('external'), { action: 'capabilities' })).rejects.toThrow('PERMISSION_DENIED');

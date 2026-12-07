@@ -3,12 +3,6 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-/**
- * ReviewTabBody — unified workspace and recorded-message review panel.
- *
- * A persisted descriptor selects the data source. The toolbar remains shared;
- * source capabilities decide which actions are available.
- */
 
 import {
   useCallback,
@@ -161,9 +155,6 @@ type LoadMarkdownPreview = (diff: FileDiff) => Promise<ReviewMarkdownPreviewData
 const SECTION_ACTION_REVEAL_CLASS =
   'invisible opacity-0 transition-opacity group-hover/section:visible group-hover/section:opacity-100 group-focus-within/section:visible group-focus-within/section:opacity-100';
 
-// 断点按四语言最长文案(ja/ko 明显长于 zh/en)和 A/B 后 900px 窗口的
-// 240px 实际 RSB 宽校准:240px 只能容纳 source + 统计 + 主操作 / 跳转 / More
-// 三个图标;420px 起可放回次级图标;560px 起恢复分支信息、文本主按钮和独立 Push 文案。
 export const REVIEW_TOOLBAR_MINIMAL_MAX_WIDTH_PX = 419;
 export const REVIEW_TOOLBAR_COMPACT_MAX_WIDTH_PX = 559;
 export const REVIEW_BATCH_ICON_ONLY_MAX_WIDTH_PX = 419;
@@ -446,8 +437,6 @@ export function reviewSourceStatePatch(descriptor: ReviewSourceDescriptor) {
   return {
     descriptor,
     jumpTarget: null,
-    // A partial state merge cannot delete the deprecated field. Null prevents
-    // legacy migration from reviving the previous historical source.
     turnTarget: null,
   };
 }
@@ -465,9 +454,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   const reviewVisible = active && shellVisible;
   const { t } = useTranslation();
   const { confirm, confirmThree } = useConfirmDialog();
-  // device-link 远程会话:session 行在被控设备的 DB 里,只读查询经 gitReviewTransport
-  // 隧道到被控端执行(被控端以它自己的 session 记录解析 workdir);写操作与本机
-  // 文件打开在控制端禁用(readOnly 经 writeDisabledReasons 的 remote-device 档)。
   const deviceLinkDeviceId = ctx.deviceLinkDeviceId ?? null;
   const sessionId = ctx.sessionId || null;
   const hideWhitespace = state.hideWhitespace ?? false;
@@ -537,14 +523,8 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   const [jumpRequest, setJumpRequest] = useState<ReviewFileJumpRequest | null>(null);
   const [selectedCappedFileId, setSelectedCappedFileId] = useState<string | null>(null);
   const [reviewWriteVersion, setReviewWriteVersion] = useState(0);
-  // header 元素用 state 而不是 ref 持有:首帧常走"无会话 / 加载中"早退分支,
-  // <header> 尚不存在;空依赖 effect 只跑一次会永远挂不上 ResizeObserver,
-  // headerWidth 恒 0 → 工具栏收纳档位永远判 wide(实测踩过)。元素出现 /
-  // 消失时 setState 触发 effect 重挂,才能覆盖所有渲染分支切换。
   const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
   const [headerWidth, setHeaderWidth] = useState(0);
-  // Use subscribeAll (which skips streaming text deltas and survives purgeSession/clearSession)
-  // paired with a primitive boolean selector so ReviewTabBody only re-renders on running transitions.
   const getOwnRunning = useCallback(
     () => (sessionId ? makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning === true : false),
     [sessionId],
@@ -661,11 +641,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       : getGitApplyCopyAvailability(visibleDiffs, hideWhitespace, platform),
     [hideWhitespace, platform, svn, visibleDiffs],
   );
-  /**
-   * device-link 预览请求只发送被控端实际读取的轻量 diff 字段，裁剪 hunks / hunksPlain
-   * 等大字段以节省帧预算。markdownReader 额外读取 kind/size/status/isTooLarge/isBinary,
-   * imageReader 读取 kind。本地调用仍传完整 diff 保持兼容。
-   */
   const trimPreviewDiff = useCallback(
     (diff: FileDiff): FileDiff =>
       ({
@@ -751,12 +726,10 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     },
     [sessionId, t],
   );
-  // device-link 与 SSH 工作区都没有可由控制端 shell 打开的本机文件。
   const openFileHandler =
     !svn && capabilities.canOpenFile && shouldOfferReviewOpenFile(ctx.remoteHostId, deviceLinkDeviceId)
       ? openReviewFile
       : undefined;
-  // 次级视图(提交 / 分支 / 单文件)错误串的 OVERSIZE 标记 → 可读文案;其余原样。
   const localizeReviewError = useCallback(
     <T extends string | null>(message: T): T | string => {
       if (message && isReviewRemoteOversizeError(message))
@@ -769,7 +742,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   const effectiveWriteDisabledReasons = useMemo(() => {
     const reasons = [...writeDisabledReasons];
     if (!capabilities.canCommit || !capabilities.canPush) reasons.push('historical-snapshot');
-    // device-link 首期只读:被控端 handler 也不实现写 op,这里是同一契约的 UI 面。
     if (deviceLinkDeviceId) reasons.push('remote-device');
     if (agentRunning) reasons.push('agent-running');
     return Array.from(new Set(reasons));
@@ -841,7 +813,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     [t],
   );
 
-  // 写操作共用的 pending/错误/收尾样板:失败时保留当前视图并触发 refresh。
   const runWrite = useCallback(
     async (
       key: string,
@@ -1126,8 +1097,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   const decoratePushError = useCallback(
     (message: string, err: unknown) => {
-      // lease/no-remote 已是完整本地化文案;其余(hook 拒绝/凭证/网络)保留 raw 细节,
-      // 但补一行本地化主文案,OperationNotice 会把首行做主展示。
       const code = extractIpcError(err)?.code;
       if (code === 'PUSH_LEASE_EXPIRED' || code === 'PUSH_NO_REMOTE' || code === 'SESSION_RUNNING')
         return message;
@@ -1299,8 +1268,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   }, [cappedSummaryDiffs, currentCapped, expandedSet, selectedCappedFileId]);
 
   useEffect(() => {
-    // 切 source 后 DiffList 重挂载、nonce 去重 ref 归零;残留的
-    // jumpRequest 会在切回同 source 时被重放成一次意外跳转,这里清掉。
     setJumpRequest(null);
   }, [source]);
 
@@ -1341,8 +1308,6 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   }
 
   if (source !== 'turn' && sourceState.gitError && !data) {
-    // device-link 远程会话的两类确定性失败给专属占位:老被控端无 remote-op
-    // channel(升级即解决,刷新无用),以及响应超设备互联帧预算。
     if (deviceLinkDeviceId && errorCode === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
       return (
         <CenteredState
@@ -1916,7 +1881,6 @@ function getPushControlState({
   t,
 }: Omit<PushControlProps, 'onPush'> & { t: ReturnType<typeof useTranslation>['t'] }) {
   const synced = Boolean(upstream) && ahead === 0 && behind === 0;
-  // 纯落后(本地无新提交)时禁推:此时强推只会把远端回退,几乎必然是误操作。
   const strictlyBehind = Boolean(upstream) && ahead === 0 && behind > 0;
   const disabledReason = !branch
     ? t('rightSidebar.review.push.disabledNoBranch')
@@ -2127,7 +2091,6 @@ function CommitOrPushDropdown({
           }}
           className="mt-1 gap-2"
         >
-          {/* 共享 Checkbox 只作显示，勾选由菜单项本身承担。 */}
           <Checkbox checked={includeUnstaged} readOnly tabIndex={-1} aria-hidden className="pointer-events-none" />
           <span className="min-w-0 flex-1 truncate">
             {t('rightSidebar.review.commit.includeUnstaged')}
@@ -2690,9 +2653,7 @@ export function SourceDropdown({
   onSelectCommit,
   onRefreshCommits,
 }: {
-  /** `'turn'` is the selected label for a persisted turn-set descriptor. */
   source: ReviewSource | 'turn';
-  /** Whether the exact message snapshot remains available after selecting a Git source. */
   messageSnapshotAvailable?: boolean;
   counts: { unstaged?: number; staged?: number; branch?: number; lastTurn?: number };
   commits?: ReviewCommit[];
@@ -2709,7 +2670,6 @@ export function SourceDropdown({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  // 消息快照独立于当前来源保存；切到 Git 来源后仍可精确返回原消息的变更。
   const turnOption: SourceDropdownOption | null =
     source === 'turn' || messageSnapshotAvailable
       ? { source: 'turn', label: t('rightSidebar.review.turn.title') }
@@ -3320,9 +3280,6 @@ export function DiffList({
     if (diff) scrollToFile(diff);
   }, [diffs, jumpRequest, scrollToFile]);
 
-  // 不要恢复成 fileVirtualizer.measure(): 那会清空全部已测行高且不回填,整列退回
-  // estimateSize(45/360),卡片互相压叠。异步内容变高由 item wrapper 的
-  // ResizeObserver 兜住。
   const handleImagePreviewLoad = useCallback(() => undefined, []);
 
   const renderFileRow = (diff: FileDiff) => (

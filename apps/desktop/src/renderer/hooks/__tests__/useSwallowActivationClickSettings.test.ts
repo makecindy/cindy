@@ -12,8 +12,6 @@ afterEach(() => {
   localStorage.removeItem('input.swallowActivationClick');
 });
 
-// Unit: a refused Main write must leave both the rendered toggle and the DOM
-// click adapter's current value intact.
 it('keeps the last applied activation setting when the new value is refused', async () => {
   localStorage.setItem('input.swallowActivationClick', 'false');
   const save = vi.fn().mockRejectedValue(new Error('[PRECONDITION_FAILED] fixture refusal'));

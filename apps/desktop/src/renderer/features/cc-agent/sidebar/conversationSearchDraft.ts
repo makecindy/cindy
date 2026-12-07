@@ -1,9 +1,6 @@
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { consumeConversationSearchRequest } from '@/state/conversationSearchRequest';
 
-/** Window-local draft shared by the inline and collapsed sidebar search.
- * Keep it across view remounts, without storing search text on disk.
- */
 export type ProjectSelection = 'all' | 'pinned' | string[];
 
 type ProjectScope = ProjectSelection

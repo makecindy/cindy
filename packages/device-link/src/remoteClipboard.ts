@@ -1,4 +1,3 @@
-/** Portable representations of one clipboard item. No remote paths or private formats. */
 export interface RemoteClipboardContent {
   text?: string;
   html?: string;

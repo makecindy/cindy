@@ -6,7 +6,6 @@ import {
 } from './homeViewPreferenceStore';
 import { startBoundedStartupRead } from './mobileHomeStartup';
 
-/** Membership, not display name/email, owns the choice. No migration from unscoped bot ids. */
 export function homeNavigationOwner(user: MobileUser | null): string {
   return user ? JSON.stringify([user.passportId, user.membershipKind, user.orgId, user.id]) : '';
 }
@@ -63,19 +62,15 @@ function useHomePreferenceEntry(user: MobileUser | null) {
   return { owner, entry };
 }
 
-/** Shared reactive preference for home and companion headers; defaults never write themselves. */
 export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
   const { user } = useAuth();
   const { owner, entry } = useHomePreferenceEntry(user);
   const snapshot = useSyncExternalStore(subscribe, () => entry.snapshot, () => initial);
   const update = useCallback((patch: NavigationPatch) => {
     if (!owner) return Promise.resolve();
-    // Hydrate first so one write cannot erase the other, not yet read, preference.
     return hydrate(owner, entry).then(() => {
       Object.assign(entry.edits, patch);
       publish(entry, patch);
-      // Navigation must not wait behind a stalled native storage write: the choice is shared in
-      // memory at once, and a failed write only means the next launch shows the earlier choice.
       void saveHomeNavigationPreferences(owner, patch).catch(() => undefined);
     });
   }, [entry, owner]);
@@ -95,12 +90,9 @@ export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
   };
 }
 
-/** Hold the startup splash until the home's teammate section knows its stored collapse state. */
 export function useHomeStartupSplashRelease(releaseSplash: () => void): void {
   const auth = useAuth();
   const { owner, entry } = useHomePreferenceEntry(auth.user);
-  // AuthGate owns the root navigator. Selecting a teammate must not refresh that tree just
-  // because the startup gate was also listening to lastTeammate or home display preferences.
   const hydrated = useSyncExternalStore(subscribe, () => entry.snapshot.hydrated, () => initial.hydrated);
   useEffect(() => {
     if (auth.initialized && (!auth.isAuthenticated || !owner || hydrated)) releaseSplash();

@@ -15,7 +15,6 @@ export interface AutomationHostChoice {
   deviceId?: string | null;
 }
 
-/** Bind all hops, including a 401 refresh and lease release, to the original signed-in account. */
 export function pluginAutomationAccount(key: string, current: () => boolean = () => true) {
   const owner = activeOwnerScopeKey();
   function assertCurrent() {

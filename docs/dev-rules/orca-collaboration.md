@@ -7,7 +7,8 @@
 > `apps/desktop/src/main/maker-host/orca*.ts`、`apps/desktop/src/main/device-link/orca*.ts`、`apps/desktop/src/shared/orca*.ts`、`apps/desktop/src/main/mcp-integrations/{codexHttpBridge,codexMcpThreadContextStore,codexEnvironment,piEnvironment}*.ts`、
 > `apps/host/src/agent/orca*.ts`、`apps/mobile/src/session/orca*.ts`
 
-- **Lead 提示词与宿主回执是同一份契约**：派单走 Orca、汇报标明实际执行通道、多角色先核实全部目标与创建授权、何时算派出与何时可静默收尾，正本是 `renderOrcaLeadSystemPrompt`，由 `orca-bridge-prompt.test.ts` 钉住；提示词引用的回执字段与取值（`wake_kind`、`queued_message_id`、`dispatched` 等）必须是对应工具真实返回的，改一边须同步另一边和测试。只建成员不算派出，原生子代理不能冒充 Orca Worker。
+- **Lead 提示词与宿主回执是同一份契约**：派单走 Orca、汇报标明实际执行通道、多角色先核实全部目标与创建授权、何时算派出与何时可静默收尾，正本是 `renderOrcaLeadSystemPrompt`，由 `orca-bridge-prompt.test.ts` 钉住；提示词引用的回执字段与取值（`wake_kind`、`queued_message_id`、`dispatched` 等）必须是对应工具真实返回的，由 `orcaLeadReceiptContract.test.ts` 拿真实工具输出逐项对照；改一边须同步另一边和测试。只建成员不算派出，原生子代理不能冒充 Orca Worker。
+- **Lead 与 Worker 的分工**：细则正本是 `renderOrcaLeadSystemPrompt`（rule 2a），本文不复述；行为由 `orca-bridge-prompt.test.ts` 钉住。
 - **身份和队伍由宿主确认**：Lead 控制入口以调用方身份经 `resolveWorkerRef` 解析自己活跃队伍的成员；`parent_session_id` 是会话分叉关系，不是派单归属。Worker 工具以宿主绑定的会话经 `resolveWorkerLink` 复核，Codex 以线程绑定恢复会话，跨电脑还须校验同账号来源、设备与代理任务；身份缺失或不符时拒绝，不信模型填的 ID。
 - **忙时排队，接收才接管运行态**：`orcaInterAgentDispatcher.ts` 遇目标忙默认排队，只有显式 `delivery=steer` 才尝试插话；确定拒绝不改走排队，结果未知且原项仍在队列时不另投一份。入队不算运行；新轮的 `running` 与待回报身份绑定真实 `accepted`，底层派发成功才提交，失败按原归属回滚，不覆盖已成立的终态。
 - **队列修改走宿主操作，不拼多步流程**：中断先保留替代输入再停旧轮，合并由宿主校验并交换队列；插话、改序、撤回走各自的队列入口，停点由用户掌控。Worker 经 `orcaWorkerReportQueue.ts` 只读写自己仍在 Lead 队列的回报，本轮归属不可从正文或队首猜测。

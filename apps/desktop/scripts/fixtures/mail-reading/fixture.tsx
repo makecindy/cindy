@@ -1,7 +1,6 @@
 import { mountPage } from '../../ui-page/harness';
 import { MailHtmlPreview } from '../../../src/renderer/components/chat/MailHtmlPreview';
 
-// Structural reproduction of an indented HTML ticket, without private mail data.
 const ticket = `<html><head><style>
 body{margin:0;background:white;font-family:Arial,sans-serif}
 .card{width:100%;max-width:600px;margin:auto;background:#f99a3c}

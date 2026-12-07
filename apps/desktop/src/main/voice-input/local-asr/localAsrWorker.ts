@@ -9,12 +9,6 @@ import {
   type LocalAsrWorkerResponse,
 } from './localAsrWorkerProtocol.js';
 
-/*
- * Local offline ASR inference process. sherpa-onnx runs ONNX models synchronously
- * on CPU, so inference lives in this dedicated utility process rather than blocking
- * Electron main. Requests are processed strictly sequentially.
- */
-
 const SAMPLE_RATE = 16_000;
 const SENSE_VOICE_LANGUAGES = new Set(['zh', 'en', 'ja', 'ko', 'yue']);
 
@@ -41,7 +35,6 @@ let loadedKey = '';
 
 function loadSherpa(): SherpaModule {
   if (!sherpa) {
-    // Native addon: shipped unpacked next to the app, never bundled.
     sherpa = createRequire(__filename)('sherpa-onnx-node') as SherpaModule;
   }
   return sherpa;
@@ -71,7 +64,6 @@ function buildRecognizerConfig(spec: LocalAsrModelSpec, language?: string): Reco
       senseVoice: {
         model: spec.model,
         language: SENSE_VOICE_LANGUAGES.has(normalizedLang) ? normalizedLang : '',
-        // Punctuation and digits ("9点" instead of "九点"): offline text gets no cloud refinement.
         useInverseTextNormalization: 1,
       },
     },
@@ -80,7 +72,6 @@ function buildRecognizerConfig(spec: LocalAsrModelSpec, language?: string): Reco
 
 function cleanRecognizedText(raw: string | undefined): string {
   if (!raw) return '';
-  // Strip SenseVoice control markers such as <|zh|>, <|NEUTRAL|>, <|Speech|>.
   return raw.replace(/<\|[^|>]+\|>/g, '').replace(/\s+/g, ' ').trim();
 }
 

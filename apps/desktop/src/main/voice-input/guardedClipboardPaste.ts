@@ -24,17 +24,6 @@ export type GuardedPasteResult =
   | { ok: true; currentProcessName?: string; shortcut?: 'ctrl+v' | 'ctrl+shift+v' }
   | { ok: false; code: 'unavailable' | 'failed'; message: string; detail: string };
 
-/**
- * Execute a guarded clipboard-paste critical section shared by Windows and Linux X11:
- * 1. Snapshot the current clipboard.
- * 2. Write temporary dictated text to clipboard and verify read-back matches.
- * 3. Invoke the platform helper to verify foreground target focus and emit the
- *    paste keystroke.
- * 4. On any failure, focus mismatch, or held modifiers, synchronously restore
- *    the prior clipboard snapshot (or clear the temporary text if no snapshot
- *    was captured and the clipboard still holds our temporary text).
- * 5. On success, schedule delayed clipboard restoration off the UI-critical path.
- */
 export async function executeGuardedClipboardPaste<TTarget, TSnapshot>(params: {
   text: string;
   target: TTarget | null;
@@ -76,7 +65,6 @@ export async function executeGuardedClipboardPaste<TTarget, TSnapshot>(params: {
         clipboard.clear();
       }
     } catch {
-      // ignore rollback errors
     }
   };
 

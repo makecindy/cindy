@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：各换引擎来源适配器的 list() / read()（与导入执行层调用方式一致），
- *   断言列出哪些任务（含子 Agent 只计数、空记录不列）以及读出的消息顺序与内容。
- * - Bug／规则依据：设计说明 §12（真实数据与极限情况）——撤回、分支、分叉、覆盖写、多代文件
- *   这些来源语义读错，导入后的任务就会多出被撤回的轮次或丢掉最新回复。
- * - 现有覆盖缺口：这些来源此前没有任何读取代码；真实数据只有 Cursor 一种在本机可验证。
- * - 最小失败输入：每个来源一份最小样本，只放触发其特有语义的几行记录。
- * - tier：unit（临时目录里的文件与 SQLite，进程内完成）。
- * - 实测耗时：见 PR 描述。
- */
-
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,7 +34,6 @@ import type { NormalizedMessage, SourceAdapter, SourceSession } from '../types';
 
 let home: string;
 const project = () => path.join(home, 'work', 'my-app');
-/** Tools name per-project folders by the path with separators (and a Windows drive colon) turned into dashes. */
 const dashedProject = () => project().replace(/^([A-Za-z]):/, '$1').replace(/[\\/]+/g, '-').replace(/^-+/, '');
 
 async function put(rel: string, content: string | unknown[]): Promise<string> {
@@ -78,8 +65,6 @@ afterAll(async () => {
 });
 
 describe('foreign source adapters', () => {
-  // #10209: existing fixtures do not combine a Codex state DB with rollout metadata.
-  // Exercise real SQLite/list/read/grouping; only discovery is scoped to this temporary home.
   it('Codex fills missing state metadata from rollouts without inventing a home directory or listing subagents', async () => {
     const codexHome = path.join(home, '.codex');
     await mkdir(codexHome, { recursive: true });
@@ -109,7 +94,6 @@ describe('foreign source adapters', () => {
       await writeFile(file, c.compressed ? zstdCompressSync(Buffer.from(content)) : content);
       insert.run(id(c.n), c.cwd, null, 'vscode', c.title, path.join(home, rollout(c.n)), 1000);
     }
-    // An extra page for a DB-backed internal thread must not make it appear or count twice.
     await put(rollout(5).replace('.jsonl', `_${id(50)}.jsonl`), [
       { type: 'session_meta', payload: { id: id(5), cwd: project(), source: 'subagent' } },
     ]);
@@ -144,7 +128,6 @@ describe('foreign source adapters', () => {
       const messages: NormalizedMessage[] = [];
       for await (const m of codexAdapter.read(byId.get(id(2))!, { cindySessionId: 'test-import' })) messages.push(m);
       expect.soft(brief(messages)).toEqual(['user:Question 2']);
-      // Scanning may enrich the candidate, but must never repair the external source DB.
       const sourceDb = new Database(path.join(codexHome, 'state_5.sqlite'), { readonly: true });
       try { expect.soft(sourceDb.prepare('SELECT cwd FROM threads WHERE id = ?').get(id(1))).toEqual({ cwd: '' }); }
       finally { sourceDb.close(); }
@@ -152,8 +135,6 @@ describe('foreign source adapters', () => {
   });
 
   it('Codex caps an overlong thread title at the device task title limit', async () => {
-    // #9403：Codex 自己的标题可能是整条首条消息。设备灯位按 512 字符收任务标题，
-    // 超长会让整份任务列表被主进程拒收，所以导入时就要截到同一上限。
     const codexHome = path.join(home, 'codex-long-title');
     await mkdir(codexHome, { recursive: true });
     const db = new Database(path.join(codexHome, 'state_5.sqlite'));
@@ -183,7 +164,6 @@ describe('foreign source adapters', () => {
       { sessionId: 'g1', projectHash: 'h', startTime: '2026-10-30T10:00:00Z', lastUpdated: '2026-10-30T10:05:00Z', kind: 'main' },
       { id: 'u1', timestamp: '2026-10-30T10:00:01Z', type: 'user', content: [{ text: 'fix the bug' }] },
       { id: 'a1', timestamp: '2026-10-30T10:00:02Z', type: 'gemini', content: 'draft' },
-      // 同一 id 再写一遍：以最后一次为准，位置不变。
       { id: 'a1', timestamp: '2026-10-30T10:00:02Z', type: 'gemini', content: 'final answer', toolCalls: [{ id: 'c1', name: 'read_file', args: { file_path: 'x' }, result: [{ functionResponse: { id: 'c1', name: 'read_file', response: { output: 'file body' } } }] }] },
       { id: 'u2', timestamp: '2026-10-30T10:01:00Z', type: 'user', content: 'try something else' },
       { id: 'a2', timestamp: '2026-10-30T10:01:01Z', type: 'gemini', content: 'abandoned' },
@@ -210,7 +190,6 @@ describe('foreign source adapters', () => {
       { ...base, uuid: 'a1', parentUuid: 'u1', timestamp: '2026-10-30T10:00:01Z', type: 'assistant', message: { role: 'model', parts: [{ text: 'thinking…', thought: true }, { functionCall: { id: 'c1', name: 'ls', args: {} } }] } },
       { ...base, uuid: 't1', parentUuid: 'a1', timestamp: '2026-10-30T10:00:02Z', type: 'tool_result', message: { role: 'user', parts: [{ functionResponse: { id: 'c1', name: 'ls', response: { output: 'a b' } } }] } },
       { ...base, uuid: 'u2', parentUuid: 't1', timestamp: '2026-10-30T10:01:00Z', type: 'user', message: { role: 'user', parts: [{ text: 'rewound question' }] } },
-      // /rewind：新记录指回 t1，u2 落到死分支。
       { ...base, uuid: 'r1', parentUuid: 't1', timestamp: '2026-10-30T10:02:00Z', type: 'system', subtype: 'rewind', systemPayload: { truncatedCount: 1 } },
       { ...base, uuid: 'u3', parentUuid: 'r1', timestamp: '2026-10-30T10:02:01Z', type: 'user', message: { role: 'user', parts: [{ text: 'new question' }] } },
       { ...base, uuid: 'x1', parentUuid: 'u3', timestamp: '2026-10-30T10:02:02Z', type: 'system', subtype: 'ui_telemetry' },
@@ -336,7 +315,6 @@ describe('foreign source adapters', () => {
         { type: 'message', id: 'm1', timestamp: '2026-10-30T10:00:00Z', message: { role: 'user', content: 'add nightly export' } },
         { type: 'message', id: 'm2', timestamp: '2026-10-30T10:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }, { type: 'tool_use', id: 't1', name: 'Write', input: {} }] } },
         { type: 'message', id: 'm3', timestamp: '2026-10-30T10:00:02Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'written' }] } },
-        // Tool-injected context is dropped; a user's own tagged text is kept.
         { type: 'message', id: 'm4', timestamp: '2026-10-30T10:00:03Z', message: { role: 'user', content: '<system-reminder>todo list empty</system-reminder>' } },
         { type: 'message', id: 'm5', timestamp: '2026-10-30T10:00:04Z', message: { role: 'user', content: '<request>fix login</request>' } },
       ]);
@@ -355,15 +333,10 @@ describe('foreign source adapters', () => {
     await setup();
     const { listed, messages } = await readAll(adapter);
     expect(listed.sessions).toHaveLength(1);
-    // Cursor recovers the folder from its dashed name, so Windows separators come back as '/'.
     expect(path.resolve(listed.sessions[0]!.cwd!)).toBe(project());
     expect(brief(Object.values(messages)[0]!).map((m) => (m.startsWith('tool_use') ? 'tool_use' : m))).toEqual(expected);
   });
 
-  // Field report (CN 0.1.148, Windows): WorkBuddy puts its whole context into the user turn as
-  // `<system-reminder data-role="user-context">…</system-reminder><user_query>ask</user_query>`.
-  // The attribute defeated the old reminder matching, so every imported task was titled
-  // `<system-reminder d…` and the first bubble showed WorkBuddy's own context.
   it('WorkBuddy titles come from the source title or the user query, never the injected context', async () => {
     const dir = '.workbuddy/projects/-work-wb-titles';
     const injected = '<system-reminder data-role="user-context">\n<user_info>\nOS Version: darwin 25.1\n</user_info>\n</system-reminder>';
@@ -371,11 +344,8 @@ describe('foreign source adapters', () => {
       type: 'message', role: 'user', sessionId: `t${n}`, cwd: project(), timestamp: 1000 + n,
       content: (Array.isArray(text) ? text : [text]).map((t) => ({ type: 'input_text', text: t })),
     });
-    // One text block holding both, as in the report.
     await put(`${dir}/t1.jsonl`, [user(1, `${injected}\n<user_query>整理本周周报</user_query>`)]);
-    // Context and ask as separate blocks of the same turn.
     await put(`${dir}/t2.jsonl`, [user(2, [injected, '<user_query>\n比较云服务器价格\n</user_query>'])]);
-    // WorkBuddy's own title wins over the first message; a bare timestamp topic is only a placeholder.
     await put(`${dir}/t3.jsonl`, [
       user(3, `${injected}<user_query>写一封请假邮件</user_query>`),
       { type: 'topic', topic: '2026-11-22-23-52-07' },
@@ -395,9 +365,6 @@ describe('foreign source adapters', () => {
     expect(brief(read)).toEqual(['user:整理本周周报']);
   });
 
-  // Tasks imported before the fix keep the broken title in sessions.title (cut at 120 chars, so the
-  // closing tag and the real ask are gone). The startup repair re-derives it from the stored first
-  // user message, and leaves titles the user typed, non-imported tasks and good titles alone.
   it('repairs stored titles of earlier imports from their first user message', () => {
     const db = new Database(':memory:');
     db.exec(`
@@ -428,16 +395,12 @@ describe('foreign source adapters', () => {
       'wb-3': '导出发票@5',
       'wb-4': '用户改过的名字@5',
       'native-1': `${broken}@5`,
-      // Nothing the user said survives: keep the old title rather than invent one.
       'wb-5': `${broken}@5`,
     });
     expect(repairImportedSessionTitles(db)).toBe(0);
     db.close();
   });
 
-  // Unit: Claude Code `claude -p` (entrypoint=sdk-cli), Python SDK (sdk-py), and
-  // internal daemon sessions must count as internal instead of polluting import candidates,
-  // while interactive CLI, legacy transcripts without entrypoint, and Cindy SDK sessions remain intact.
   it('Claude Code filters claude -p and daemon sessions as internal without hiding interactive or Cindy sessions', async () => {
     const claudeDir = path.join(home, '.claude-test');
     const prev = process.env.CLAUDE_CONFIG_DIR;
@@ -479,8 +442,6 @@ describe('foreign source adapters', () => {
     }
   });
 
-  // Regression: Cindy-run sessions must never leak back into import candidates after engine switches,
-  // Orca Worker prompts, or Cindy MCP tool invocations (including Pi and Antigravity).
   it('detects Cindy self-import signals across tool calls, Orca Worker prompts, Pi, and DB history', async () => {
     expect(isCindyToolName('mcp__cindy_orca__send_to_worker')).toBe(true);
     expect(isCindyToolName('mcp_cindy_memory_call_tool')).toBe(true);
@@ -490,7 +451,6 @@ describe('foreign source adapters', () => {
     expect(hasCindyInjection('[From Orca Worker developer (worker_id: w1)]\nfinished')).toBe(true);
     expect(hasCindyInjection('# Maker Memory\n\nYou have a persistent, file-based memory system')).toBe(true);
 
-    // Pi session containing Cindy injection must be marked ranByCindy.
     await put('.pi/agent/sessions/p1.jsonl', [
       { type: 'session', id: 'pi-cindy-1', cwd: project(), timestamp: '2026-12-01T10:00:00Z' },
       { type: 'message', timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: '[From Orca Worker qa]\nverify build' } },
@@ -499,7 +459,6 @@ describe('foreign source adapters', () => {
     const piListed = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
     expect(piListed.sessions.find((s) => s.sourceSessionId === 'pi-cindy-1')?.ranByCindy).toBe(true);
 
-    // Engine-switched Cindy session: active session is now Codex, while earlier messages ran on Claude Code.
     const db = new Database(':memory:');
     db.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_kind TEXT, sdk_session_id TEXT, status TEXT NOT NULL DEFAULT 'active');
@@ -519,7 +478,6 @@ describe('foreign source adapters', () => {
       );
       expect(existing.imported.has('codex:codex-cur-1')).toBe(true);
       expect(existing.imported.has('claude:claude-old-1')).toBe(true);
-      // Deleted native Cindy task stays hidden under 'cindy', whereas deleted imported task is re-importable.
       expect(existing.nativeDeleted.has('claude:claude-del-native')).toBe(true);
       expect(existing.imported.has('claude:claude-del-imp')).toBe(false);
       expect(existing.nativeDeleted.has('claude:claude-del-imp')).toBe(false);
@@ -529,8 +487,6 @@ describe('foreign source adapters', () => {
     }
   });
 
-  // Coverage for newly supported standalone & orchestrator adapters (Antigravity, Copilot, Cline family,
-  // Goose, Amp, T3 Code, Orca, Paseo, CodeBuddy, Cursor IDE state.vscdb).
   it('Antigravity reads transcripts and sets preferredPluginEngine to antigravity', async () => {
     const agyRoot = path.join(home, 'agy-home');
     const prev = process.env.ANTIGRAVITY_HOME;
@@ -572,7 +528,6 @@ describe('foreign source adapters', () => {
     process.env.GOOSE_SESSION_DIR = path.join(home, 'goose-sessions');
     process.env.AMP_DATA_DIR = path.join(home, 'amp-data');
     try {
-      // Copilot CLI
       await put('.copilot-test/session-state/cp-1/workspace.yaml', `cwd: ${project()}\nsummary: Fix CI pipeline\n`);
       await put('.copilot-test/session-state/cp-1/events.jsonl', [
         { type: 'user.message', timestamp: '2026-12-01T10:00:00Z', data: { content: 'fix ci' } },
@@ -582,7 +537,6 @@ describe('foreign source adapters', () => {
       expect(cp.listed.sessions.map((s) => [s.title, path.resolve(s.cwd!)])).toEqual([['Fix CI pipeline', project()]]);
       expect(brief(Object.values(cp.messages)[0]!)).toEqual(['user:fix ci', 'assistant:updated workflow']);
 
-      // Cline standalone CLI root
       await put('.cline/data/tasks/task-1/task_metadata.json', JSON.stringify({ cwd: project(), task: 'Add unit tests' }));
       await put('.cline/data/tasks/task-1/api_conversation_history.json', JSON.stringify([
         { role: 'user', content: [{ type: 'text', text: 'add tests' }] },
@@ -594,7 +548,6 @@ describe('foreign source adapters', () => {
       expect(roocodeAdapter.id).toBe('roocode');
       expect(kilocodeAdapter.id).toBe('kilocode');
 
-      // Goose SQLite + JSONL
       await mkdir(path.join(home, 'goose-sessions'), { recursive: true });
       const gdb = new Database(path.join(home, 'goose-sessions', 'sessions.db'));
       gdb.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, description TEXT, working_dir TEXT, created_at TEXT, updated_at TEXT); CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER);');
@@ -612,7 +565,6 @@ describe('foreign source adapters', () => {
       expect(brief(goose.messages['g-db-1']!)).toEqual(['user:migrate schema', 'assistant:schema migrated']);
       expect(brief(goose.messages['legacy-1']!)).toEqual(['user:legacy ask', 'assistant:legacy reply']);
 
-      // Amp local cached threads only — secrets.json must be ignored
       await put('amp-data/secrets.json', JSON.stringify({ apiKey: 'amp_secret_never_read' }));
       await put('amp-data/threads/T-1.json', JSON.stringify({
         id: 'T-1',
@@ -628,7 +580,6 @@ describe('foreign source adapters', () => {
       expect(amp.listed.sessions.map((s) => [s.sourceSessionId, s.title, path.resolve(s.cwd!)])).toEqual([['T-1', 'Clean cache layer', project()]]);
       expect(brief(amp.messages['T-1']!)).toEqual(['user:clean cache', 'assistant:done cleaning']);
 
-      // CodeBuddy root under WorkBuddy adapter
       await put('.codebuddy/projects/-work-cb/cb-1.jsonl', [
         { type: 'message', role: 'user', sessionId: 'cb-1', cwd: project(), timestamp: 1000, content: [{ type: 'input_text', text: 'hello codebuddy' }] },
       ]);
@@ -649,7 +600,6 @@ describe('foreign source adapters', () => {
     process.env.ORCA_DATA_DIR = path.join(home, 'orca-home');
     process.env.PASEO_HOME = path.join(home, 'paseo-home');
     try {
-      // T3 Code real statev2.sqlite schema
       await mkdir(path.join(home, 't3-home', 'userdata'), { recursive: true });
       const t3db = new Database(path.join(home, 't3-home', 'userdata', 'statev2.sqlite'));
       t3db.exec(`
@@ -671,7 +621,6 @@ describe('foreign source adapters', () => {
       expect(t3.listed.sessions.find((s) => s.sourceSessionId === 'th-native')?.underlyingNativeKey).toBe('claude:claude-u1');
       expect(brief(t3.messages['th-unique']!)).toEqual(['user:t3 only prompt', 'assistant:t3 only reply']);
 
-      // Orca SQLite
       await mkdir(path.join(home, 'orca-home'), { recursive: true });
       const odb = new Database(path.join(home, 'orca-home', 'agent-session-journal.db'));
       odb.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, provider TEXT, provider_session_id TEXT, updated_at INTEGER); CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);');
@@ -682,7 +631,6 @@ describe('foreign source adapters', () => {
       expect(orca.listed.sessions[0]?.underlyingNativeKey).toBe('codex:codex-missing');
       expect(brief(orca.messages['orca-1']!)).toEqual(['user:run checks']);
 
-      // Paseo agent JSON
       await put('paseo-home/agents/a1.json', JSON.stringify({
         id: 'paseo-1',
         title: 'Paseo Thread',
@@ -695,8 +643,6 @@ describe('foreign source adapters', () => {
       const paseo = await readAll(paseoAdapter);
       expect(paseo.listed.sessions[0]?.underlyingNativeKey).toBe('claude:claude-u1');
 
-      // Cross-source merge: native Claude session with generic title borrows T3's clean title,
-      // duplicate wrappers pointing to claude:claude-u1 are suppressed, while unique T3 thread remains.
       const nativeSession: SourceSession = {
         source: 'claude',
         sourceSessionId: 'claude-u1',

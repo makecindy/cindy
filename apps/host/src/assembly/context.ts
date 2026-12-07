@@ -1,66 +1,81 @@
-/**
- * What main.ts hands the family assembly modules (assembly/<family>.ts). A registry family whose
- * ports are all here registers by adding its module and one line in manifest.ts, without touching
- * main.ts or ipc-bindings/index.ts.
- *
- * Every port forwards to main.ts state when called. Building the context reads nothing: main.ts
- * builds it before an owner signs in and before late services exist, and a port never pins a value
- * or function captured at startup (architecture-invariants: ports are forwarding closures).
- */
-
 import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
+import type { HostImBindingAssemblyPorts } from './im-bindings.js';
+import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
+import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
+import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
   readonly [key: string]: unknown;
 }
 
-/**
- * Boundaries for families moving here:
- * - `ownerId()` and `assertWritable()` report the moment they are called. After A→B→A the owner is A
- *   again, and after a full hold cycle a write is admitted again, so neither proves that a request
- *   accepted earlier is still valid. An async write keeps the admission it captured per call, as the
- *   main.ts write admission does with the owner stamp, the boundary check and the hold generation.
- * - `publish` reaches the Host event stream only. A family whose handler today also broadcasts to
- *   windows with the owner stamp (e.g. model favorites) keeps both deliveries when it moves.
- */
 export interface HostAssemblyContext {
-  /** The profile directory this Host serves; fixed for the process. */
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
-  /** The signed-in owner at call time; null before sign-in. */
+  readonly imBindings: HostImBindingAssemblyPorts | undefined;
+  readonly remoteSsh: RemoteSshDeps;
+  readonly canPublishSkillhub: () => boolean;
   readonly ownerId: () => string | null;
-  /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
   readonly assertWritable: () => void;
-  /** Publishes on the Host event stream (main.ts eventHub). */
   readonly publish: (event: HostAssemblyEvent) => void;
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
 }
 
-/** The main.ts state the context forwards to. */
 export interface HostAssemblySources {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
+  readonly imBindings?: HostImBindingAssemblyPorts;
+  readonly remoteSsh?: RemoteSshDeps;
+  readonly canPublishSkillhub?: () => boolean;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
   return {
     profileDir: sources.profileDir,
     github: sources.github,
+    imBindings: sources.imBindings,
+    remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
+    canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {
       sources.eventHub.publish(event);
     },
+    get providerCustom() {
+      return sources.providerCustom;
+    },
+    get auxiliaryModels() {
+      return sources.auxiliaryModels;
+    },
+    get claudeOAuth() {
+      return sources.claudeOAuth;
+    },
   };
 }
 
-/** One registry family served from the manifest. */
-export interface HostFamilyAssembly {
+export interface HostReplyScopeClaim {
   readonly family: string;
+  readonly replyChannels: readonly [string, ...string[]];
+  readonly replyScope: (ctx: HostAssemblyContext, channel: string) => () => boolean;
+}
+
+type HostFamilyReplyScope =
+  | Omit<HostReplyScopeClaim, 'family'>
+  | { readonly replyChannels?: undefined; readonly replyScope?: undefined };
+
+export type HostFamilyAssembly = HostFamilyReplyScope & {
+  readonly family: string;
+  readonly nativeOwnerPushChannels?: readonly [string, ...string[]];
   readonly resultFields: HostIpcResultFields;
   readonly bind: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
-}
+};

@@ -1,16 +1,3 @@
-/**
- * 混合余额怎么写(2026-11-30 用户裁决，同日定稿的版式)：选的是一条路由，或一个有几个账号的供应商时——
- *   - 只放得下一个数的地方(任务右下角、模型选择器的分组标题)写「剩余 N%」：不写「平均」，不写重置时间；
- *   - 悬停卡片从上到下：这条路由一共剩多少 → 可以尽情用的额度(有才出现；它是外面那个小饼图的解释，也是唯一请用户
- *     自己动手的事，所以紧跟在总数后面) → 正在用的那个账号和它各窗口的余额(由调用方给) → 全部来源各剩多少；
- *   - 可以尽情用的额度收成一块，一句话说有几份，下面只列最先回满的几个，其余折成「另有 N 份」。
- *   - 用一个小饼图表示(同日用户裁决，取代沙漏)：有颜色的那一块 = 这份配额还没用完的部分，一眼看出剩得多不多。
- *   - 「尽情用」(2026-12-05 用户裁决，取代「快过期」)：周限快重置、照现在的速度用不完，是好消息——这部分用了也会回满，
- *     请用户放开去做想做的事，不是损失警告。所以叫「尽情用」，饼图和「多久后回满」的时间各处都用同一种青绿
- *     (--quota-bar-spare)，不用黄色，离重置再近也不变红。
- * 这里只管写：余额由 features/model-groups/relationGraph.tsx 算好交进来。任务右下角的指示器、模型选择器的悬停提示、
- * 设置里关系图的悬停卡片共用这几块，三处看到的是同一种写法。
- */
 import React from 'react';
 import type { TFunction } from 'i18next';
 import { Sparkles } from 'lucide-react';
@@ -33,26 +20,13 @@ import { cn } from '@/lib/utils';
 import { QUOTA_FILL_COLOR_CLASSES, QUOTA_SPARE_TEXT_CLASS, QUOTA_TEXT_COLOR_CLASSES, QuotaBar } from './QuotaBar';
 import { formatQuotaResetDuration, type UsageCardExpiring } from './usageCardModel';
 
-// 排序、折叠条数与外面那个饼图画多少，在各端共用的模块里(Mobile 的选择器与任务菜单同一种写法)。
 export { EXPIRING_ROWS, expiringLeft, sortExpiring };
 
-/**
- * 饼图在各处画多大(px，2026-11-30 用户裁决)：跟在字旁边的(任务右下角的指示器、分组标题、悬停内容里的每一行)都一样大，
- * 比字小一圈，不抢字；模型选择器左栏那一格角上的，与它取代的那个提示点一样大(h-1.5 w-1.5 = 6px)，位置也不变。
- */
 export const QUOTA_PIE_SIZE = { inline: 8, corner: 6 } as const;
 
-/**
- * 小饼图：整个圆是一份配额，青绿的那一块是还没用完的部分——剩得多，青绿的就多。只用这一种青绿(这是请用户尽情用，不是报警)。
- * 不带文字，读屏内容由旁边的字给出。
- * 画法：底色的圆上盖一块青绿的扇形，都画到最外沿；不描边(2026-11-30 用户裁决：先是放大后看得到扇形与边之间的空隙，
- * 随后定为外圈完全不要)。用掉的那部分只是底色。
- */
 export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className }: { percent: number; size?: number; className?: string }) {
   const left = Math.max(0, Math.min(100, percent));
-  // 最小可见扇角 8%，避免小号折算成池子总量 2%–4% 时在 6px/8px 图标里缩成看不见的细线。
   const visual = left > 0 ? Math.max(8, left) : 0;
-  // 用粗描边的圆画扇形：半径取外沿的一半，描边宽等于外沿半径，虚线长度就是扇形的弧长。
   const outer = 5;
   const circumference = 2 * Math.PI * (outer / 2);
   return (
@@ -64,7 +38,6 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className 
   );
 }
 
-/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；受 5h 限流或余量较低时附简洁恢复目标「2小时 → 79%」；有可以尽情用的配额时跟一个小饼图和「尽情用」。 */
 export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs = Date.now()): React.ReactNode[] {
   const left = balance.left ?? 0;
   const level = remainingQuotaLevel(left);
@@ -103,16 +76,10 @@ export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs 
   ];
 }
 
-/** 卡片里两块之间的分隔线(QuotaHoverCard 自己的各块也用这一条)。 */
 export function QuotaCardDivider() {
   return <div aria-hidden="true" className="mx-4 my-1.5 h-px bg-[var(--border-default)]" />;
 }
 
-/**
- * 卡片最上面：路由(或供应商)的名字，右边是它一共剩多少；受 5h 限流或已校准容量时附双层进度条与约略 token 总量；
- * 有额度可以尽情用或即将恢复波次时紧跟着写出来。
- * `nowMs`：算「多久后重置」用的此刻。
- */
 export function MixedBalanceHeader({
   balance,
   t,
@@ -123,7 +90,6 @@ export function MixedBalanceHeader({
   balance: RouteBalance;
   t: TFunction;
   nowMs?: number;
-  /** 由智能路由托管时标注路由身份与选路策略，区分普通多账号供应商。 */
   isSmartRoute?: boolean;
   strategyLabel?: string | null;
 }) {
@@ -201,7 +167,6 @@ export function MixedBalanceHeader({
   );
 }
 
-/** 下一阶段恢复预报：按需展示最近 1–2 波预计恢复/解锁的配额与约略 tokens。 */
 export function QuotaRecoveryBlock({ recovery, nowMs, t, plain = false, maxWaves = 2 }: {
   recovery: QuotaRecoveryForecast;
   nowMs: number;
@@ -247,14 +212,12 @@ export function QuotaRecoveryBlock({ recovery, nowMs, t, plain = false, maxWaves
   );
 }
 
-/** 卡片里跟在「正在用」的账号后面的几块(各自上面有一条分隔线)：全部来源各剩多少。没有内容的不出现。 */
 export function mixedBalanceSections(balance: RouteBalance, t: TFunction, nowMs = Date.now()): React.ReactNode[] {
   const card = balance.usageCard;
   return (card?.windows.length ?? 0) > 0 || (card?.details?.length ?? 0) > 0
     ? [<MixedBalanceMembers key="members" balance={balance} t={t} nowMs={nowMs} />] : [];
 }
 
-/** 全部来源各剩多少：一行一个，名字（按容量加权时附占比）、细条（仅 5h=0% 限流时双层虚线水位）、百分比；没在用或读不到的写在最后一行小字里。 */
 export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className }: { balance: RouteBalance; t: TFunction; nowMs?: number; className?: string }) {
   const rows = balance.usageCard?.windows ?? [];
   const notes = balance.usageCard?.details ?? [];
@@ -274,8 +237,6 @@ export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className 
           const left = Math.round(Math.max(0, Math.min(100, 100 - row.window.utilization)));
           const level = remainingQuotaLevel(left);
           const poolMember = memberByKey.get(row.key) ?? memberByName.get(row.title) ?? null;
-          // A row standing for several accounts (a provider inside a route) matches no single pool
-          // member: it keeps the share and the cycle level the graph worked out for it.
           const sharePercent =
             row.sharePercent
             ?? (pool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0 ? poolMember.sharePercent : null);
@@ -320,10 +281,6 @@ export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className 
   );
 }
 
-/**
- * 可以尽情用的额度：一句话说有几份，下面列最先回满的几个(谁、饼图和还剩多少、多久后回满)，超出时折成「另有 N 份」。
- * `plain`：放在模型选择器的悬停提示里时不带卡片的内边距。
- */
 export function QuotaExpiringBlock({ items, nowMs, t, plain = false, pool = null }: {
   items: readonly UsageCardExpiring[];
   nowMs: number;
