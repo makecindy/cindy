@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "잔액",
+      "allowanceCredits": "{{remaining}} / {{total}} 크레딧",
+      "allowanceTokens": "{{remaining}} / {{total}} 토큰",
       "quotaCaption": "남은 할당량",
       "apiKey": "API Key",
       "subscription": "구독",
@@ -3383,7 +3385,13 @@
         "busy": "다른 Pi 업데이트가 진행 중입니다.",
         "installFailed": "Pi 설치에 실패하여 이전 버전을 계속 사용합니다. 네트워크와 디스크 여유 공간을 확인한 후 다시 시도해 주세요.",
         "openFailed": "릴리스 노트를 열 수 없습니다.",
-        "restartRequired": "Pi {{version}}이 설치되었습니다. Cindy를 재시작하면 사용할 수 있습니다."
+        "restartRequired": "Pi {{version}}이 설치되었습니다. Cindy를 재시작하면 사용할 수 있습니다.",
+        "verifying": "결과 확인 중…",
+        "selectedRestart": "{{version}} 선택됨. Cindy를 다시 시작하면 적용",
+        "notApplied": "Pi {{version}}이(가) 설치되지 않아 이전 버전을 계속 사용합니다. 다시 시도할 수 있습니다.",
+        "notNewer": "이 Pi 버전 이상을 이미 사용하고 있습니다.",
+        "versionUnknown": "지금은 현재 Pi 버전을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+        "selectionInvalid": "선택한 버전을 사용할 수 없습니다. 복구하려면 버전을 설치하세요."
       },
       "autoUpdateWindowLabel": "자동 업데이트 시간대",
       "autoUpdateWindowDescription": "선택한 시간대 내에 컴퓨터가 유휴 상태이고 실행 중인 작업이 없을 때만 자동으로 재시작해 업데이트합니다.",
@@ -4066,6 +4074,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "이미지 전용",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}}개 실행 중",
@@ -4957,6 +4966,13 @@
         "deviceOAuthDesc": "일회용 기기 코드를 사용해 제공자 인증 페이지에서 인증하세요",
         "authorizeInBrowser": "브라우저에서 인증",
         "authorizeWithDeviceCode": "기기 코드 사용",
+        "copilot": {
+          "hostLabel": "GitHub 계정 유형",
+          "enterpriseDomain": "회사 GitHub Enterprise 도메인",
+          "enterpriseDomainHint": "회사 GitHub 주소입니다(예: company.ghe.com).",
+          "enterpriseDomainInvalid": "GitHub Enterprise 도메인을 입력하세요(예: company.ghe.com).",
+          "notEntitled": "이 GitHub 계정에는 Copilot이 없습니다. Copilot을 구독하거나 조직에 시트 할당을 요청하세요."
+        },
         "preparingDeviceCode": "기기 코드를 준비하는 중…",
         "deviceCodePrompt": "인증 페이지에 다음 일회용 기기 코드를 입력하세요:",
         "deviceCodeWaiting": "인증이 완료될 때까지 이 창을 열어 두세요.",
@@ -6032,6 +6048,7 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "compatibilityHint": "호환되는 텍스트 모델만 표시됩니다. 이미지 전용 소스와 Google 기본 프로토콜 등 지원되지 않는 프로토콜은 표시되지 않습니다. Gemini 텍스트 모델은 OpenAI Chat을 사용하는 Google Gemini API 연결을 추가하세요.",
       "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
       "chooseAgent": "Agent 선택",
@@ -9518,6 +9535,18 @@
         "recommendedSection": "추천",
         "allPlugins": "모든 플러그인",
         "searchResults": "검색 결과",
+        "categories": {
+          "label": "용도별 플러그인 필터",
+          "all": "전체 카테고리",
+          "productivity": "생산성",
+          "communication": "커뮤니케이션",
+          "creative": "창작·디자인",
+          "knowledge": "검색·지식",
+          "development": "개발 도구",
+          "assistant": "AI 도우미",
+          "lifestyle": "생활·여가",
+          "other": "기타"
+        },
         "marketSort": {
           "label": "정렬"
         },
@@ -14114,6 +14143,9 @@
           "indexEmptySearch": "일치하는 스레드가 없습니다",
           "viewAllThreads": "전체 스레드 보기",
           "syncingHistory": "이전 스레드 불러오는 중…",
+          "loadMore": "스레드 더 불러오기",
+          "loadingMore": "스레드 더 불러오는 중…",
+          "loadFailed": "불러오지 못했습니다. 다시 시도",
           "rootKind": {
             "task": "작업",
             "image": "이미지",
@@ -18726,6 +18758,13 @@
       "locateProject": "프로젝트로 이동",
       "shiftClick": "Shift+클릭"
     },
+    "pluginRecommendation": {
+      "title": "추천 플러그인",
+      "install": "{{name}} 설치",
+      "mute": "다시 추천하지 않기",
+      "muteNamed": "{{name}} 다시 추천하지 않기",
+      "installed": "설치됨"
+    },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",
       "legend": "강조 표시 = 플러그인 매니페스트에서 주입된 값 · 나머지는 시스템 고정 템플릿",
@@ -20659,6 +20698,13 @@
           "truncatedNotice": "전체 {{totalRows}}행 {{totalCols}}열 중 처음 {{shownRows}}행 {{shownCols}}열만 표시합니다",
           "truncatedRowsNotice": "전체 {{totalRows}}행 중 처음 {{shownRows}}행만 표시합니다",
           "truncatedColsNotice": "전체 {{totalCols}}열 중 처음 {{shownCols}}열만 표시합니다"
+        },
+        "outline": {
+          "title": "개요",
+          "ariaLabel": "문서 개요",
+          "toggleAria": "문서 개요 전환",
+          "showTooltip": "개요 표시",
+          "hideTooltip": "개요 숨기기"
         }
       },
       "sessionTabs": {
@@ -23181,6 +23227,7 @@
       "moreSettings": "추가 설정",
       "executionDeviceLabel": "실행 기기",
       "thisComputer": "이 기기",
+      "leadComputer": "Lead의 컴퓨터",
       "deviceOnline": "온라인",
       "deviceNeedsUpdate": "업데이트 필요",
       "executionDeviceHint": "같은 계정에서 온라인이고 원격 제어를 켠 컴퓨터만 표시됩니다.",
@@ -23284,7 +23331,10 @@
       "emptyRepo": "이 저장소에는 아직 커밋이 없어 worktree를 만들 수 없습니다. Worker는 {{directory}}에서 작업합니다.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "{{project}}의 {{branch}}에서 직접 수정합니다",
-      "loadFailed": "프로젝트 디렉터리를 읽지 못했습니다."
+      "loadFailed": "프로젝트 디렉터리를 읽지 못했습니다.",
+      "remoteUnsupported": "원격 컴퓨터의 Worker 프로젝트 설정 지원 여부를 확인하지 못했습니다. Worker는 생성되지 않았습니다.",
+      "fallbackDefault": "Lead의 기본 디렉터리에서 Worker를 생성할 수 있습니다.",
+      "useDefault": "Lead 기본 디렉터리 사용"
     },
     "editWorker": {
       "title": "Worker 편집",

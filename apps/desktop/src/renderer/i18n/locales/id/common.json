@@ -1810,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} kredit",
+      "allowanceTokens": "{{remaining}} / {{total}} token",
       "quotaCaption": "Sisa kuota periode ini",
       "apiKey": "API key",
       "subscription": "Langganan",
@@ -3418,7 +3420,13 @@
         "busy": "Pembaruan Pi lain sedang berjalan.",
         "installFailed": "Instalasi Pi gagal, versi asli tetap dipakai. Periksa jaringan dan ruang disk lalu coba lagi.",
         "openFailed": "Tidak dapat membuka catatan rilis.",
-        "restartRequired": "Pi {{version}} sudah terpasang, tersedia setelah Cindy dimulai ulang."
+        "restartRequired": "Pi {{version}} sudah terpasang, tersedia setelah Cindy dimulai ulang.",
+        "verifying": "Memeriksa hasil…",
+        "selectedRestart": "{{version}} dipilih. Mulai ulang Cindy untuk memakainya",
+        "notApplied": "Pi {{version}} tidak terpasang, versi asli tetap dipakai. Anda dapat mencoba lagi.",
+        "notNewer": "Versi Pi ini atau yang lebih baru sudah digunakan.",
+        "versionUnknown": "Versi Pi saat ini belum bisa dipastikan. Coba lagi sebentar lagi.",
+        "selectionInvalid": "Versi yang dipilih tidak tersedia. Instal sebuah versi untuk memulihkan."
       },
       "autoUpdateWindowLabel": "Jendela pembaruan otomatis",
       "autoUpdateWindowDescription": "Hanya mulai ulang untuk menerapkan pembaruan selama rentang waktu ini saat komputer diam dan tidak ada tugas berjalan.",
@@ -4112,6 +4120,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Hanya gambar",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} berjalan",
@@ -5005,6 +5014,13 @@
         "deviceOAuthDesc": "Otorisasi di halaman verifikasi penyedia dengan kode perangkat sekali pakai",
         "authorizeInBrowser": "Otorisasi di browser",
         "authorizeWithDeviceCode": "Gunakan kode perangkat",
+        "copilot": {
+          "hostLabel": "Jenis akun GitHub",
+          "enterpriseDomain": "Domain GitHub Enterprise perusahaan",
+          "enterpriseDomainHint": "Alamat GitHub perusahaan Anda, misalnya company.ghe.com.",
+          "enterpriseDomainInvalid": "Masukkan domain GitHub Enterprise, misalnya company.ghe.com.",
+          "notEntitled": "Akun GitHub ini tidak memiliki Copilot. Berlangganan Copilot, atau minta organisasi Anda menetapkan kursi untuk Anda."
+        },
         "preparingDeviceCode": "Menyiapkan kode perangkat…",
         "deviceCodePrompt": "Masukkan kode perangkat sekali pakai ini di halaman verifikasi:",
         "deviceCodeWaiting": "Biarkan jendela ini tetap terbuka selama otorisasi.",
@@ -6079,6 +6095,7 @@
       },
       "emptySlot": "Belum dipilih",
       "customHint": "Model dicoba sesuai urutan pilihanmu dan juga dipakai sebagai cadangan tinjauan otomatis ketika model tinjauan bawaannya tidak tersedia. Penyedia yang dipilih akan menerima konteks tinjauan, termasuk pesan dan kutipan, teks publik Agent (hanya sebagai rujukan), detail tugas dan tindakan beserta catatan pemblokiran, identitas dan izin, path berkas, serta sistem operasi.",
+      "compatibilityHint": "Hanya model teks yang kompatibel ditampilkan. Sumber khusus gambar dan protokol yang belum didukung, termasuk Google native, tidak ditampilkan. Untuk teks Gemini, tambahkan koneksi Google Gemini API dengan OpenAI Chat.",
       "claudeSubscriptionHint": "Langganan Claude dapat digunakan di engine bawaan Claude Code. Untuk memakai model Claude di sini, pilih penyedia yang kompatibel dengan kunci API yang sudah dikonfigurasi. Penggunaan API ditagih terpisah dari langganan.",
       "signInHint": "Masuk ke Cindy untuk memakai rekomendasi otomatis; jika belum masuk, pilih model penyedia lain yang sudah dikonfigurasi di Kustom.",
       "chooseAgent": "Pilih Agent",
@@ -9565,6 +9582,18 @@
         "recommendedSection": "Disarankan",
         "allPlugins": "Semua plugin",
         "searchResults": "Hasil pencarian",
+        "categories": {
+          "label": "Filter plugin menurut kategori",
+          "all": "Semua kategori",
+          "productivity": "Produktivitas",
+          "communication": "Komunikasi",
+          "creative": "Kreasi",
+          "knowledge": "Pencarian & pengetahuan",
+          "development": "Pengembangan",
+          "assistant": "Asisten AI",
+          "lifestyle": "Gaya hidup",
+          "other": "Lainnya"
+        },
         "marketSort": {
           "label": "Urutkan"
         },
@@ -14167,6 +14196,9 @@
           "indexEmptySearch": "Tidak ada thread yang cocok",
           "viewAllThreads": "Lihat semua thread",
           "syncingHistory": "Memuat thread sebelumnya…",
+          "loadMore": "Muat lebih banyak thread",
+          "loadingMore": "Memuat lebih banyak thread…",
+          "loadFailed": "Gagal memuat, coba lagi",
           "rootKind": {
             "task": "Tugas",
             "image": "Gambar",
@@ -18803,6 +18835,13 @@
       "locateProject": "Temukan proyek",
       "shiftClick": "Shift+klik"
     },
+    "pluginRecommendation": {
+      "title": "Plugin yang disarankan",
+      "install": "Pasang {{name}}",
+      "mute": "Jangan sarankan lagi",
+      "muteNamed": "Jangan sarankan {{name}} lagi",
+      "installed": "Terpasang"
+    },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",
       "legend": "Disorot = disuntikkan dari manifes Plugin · sisanya template sistem tetap",
@@ -20751,6 +20790,13 @@
           "truncatedNotice": "Menampilkan {{shownRows}} baris pertama dan {{shownCols}} kolom pertama dari {{totalRows}} baris dan {{totalCols}} kolom",
           "truncatedRowsNotice": "Menampilkan {{shownRows}} pertama dari {{totalRows}} baris",
           "truncatedColsNotice": "Menampilkan {{shownCols}} pertama dari {{totalCols}} kolom"
+        },
+        "outline": {
+          "title": "Kerangka",
+          "ariaLabel": "Kerangka dokumen",
+          "toggleAria": "Alihkan kerangka dokumen",
+          "showTooltip": "Tampilkan kerangka",
+          "hideTooltip": "Sembunyikan kerangka"
         }
       },
       "sessionTabs": {
@@ -23274,6 +23320,7 @@
       "moreSettings": "Pengaturan lainnya",
       "executionDeviceLabel": "Dijalankan di",
       "thisComputer": "Komputer ini",
+      "leadComputer": "Komputer Lead",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Perlu pembaruan",
       "executionDeviceHint": "Hanya menampilkan komputer dengan akun sama yang online dan mengaktifkan kontrol jarak jauh.",
@@ -23378,7 +23425,10 @@
       "emptyRepo": "Repositori ini belum punya commit, jadi worktree tidak bisa dibuat. Worker akan bekerja di {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Perubahan dilakukan langsung di {{project}} pada {{branch}}",
-      "loadFailed": "Tidak bisa membaca direktori proyek."
+      "loadFailed": "Tidak bisa membaca direktori proyek.",
+      "remoteUnsupported": "Dukungan proyek Worker di komputer jarak jauh tidak dapat dikonfirmasi. Worker belum dibuat.",
+      "fallbackDefault": "Worker tetap dapat dibuat di direktori bawaan Lead.",
+      "useDefault": "Gunakan direktori bawaan Lead"
     },
     "editWorker": {
       "title": "Ubah Worker",

@@ -9,6 +9,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { iconSize, spacing, useTheme } from "@/theme";
+import { PluginMarketCategoryTags } from "./PluginMarketCategoryTags";
 import { PluginMarketIcon } from "./PluginMarketIcon";
 import { pluginMarketOrigin } from "./pluginMarketCatalog";
 import type { ManagedMarketItem } from "./pluginManagementTypes";
@@ -192,6 +193,11 @@ export function PluginMarketRows({ market, onConnectComputer }: PluginMarketRows
   return (
     <>
       {header}
+      {ready && market.showCategories ? <VStack alignment="leading" modifiers={quiet}>
+        <RNHostView matchContents={{ vertical: true }}>
+          <PluginMarketCategoryTags value={market.category} onChange={market.setCategory} />
+        </RNHostView>
+      </VStack> : null}
       {status}
       {ready && market.notices.stale ? <VStack alignment="leading" modifiers={quiet}>{note(t("plugins.market.readFailed"), "plugins.market.stale")}</VStack> : null}
       {ready && market.notices.unavailable ? <VStack alignment="leading" modifiers={quiet}>{note(t("plugins.market.unavailable"))}</VStack> : null}

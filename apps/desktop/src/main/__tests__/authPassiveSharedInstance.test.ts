@@ -465,8 +465,9 @@ describe('passive shared-userData instance auth isolation', () => {
           const callIdx = text.indexOf('configureProjectionBoundaryOwnerCommit(() => false);');
           expect(fnStart).toBeGreaterThan(-1);
           expect(callIdx).toBeGreaterThan(fnStart);
-          // Must occur inside installHostClientMode (before its closing top-level caller).
-          expect(callIdx).toBeLessThan(text.indexOf('if (hostClientMode) installHostClientMode();', fnStart));
+          const gatedCaller = text.indexOf('const hostClientIpcInstalled = hostClientMode && installHostClientMode();', fnStart);
+          expect(gatedCaller).toBeGreaterThan(callIdx);
+          expect(callIdx).toBeLessThan(text.indexOf('\n}', fnStart));
           continue;
         }
         if (calls > definitions) offenders.push(full);

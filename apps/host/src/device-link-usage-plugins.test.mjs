@@ -761,6 +761,15 @@ test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 
   assert.equal(composerList.result[0].iconDataUrl, undefined, 'known icon must be omitted');
   assert.equal(JSON.stringify(composerList.result).includes('private-plugin-dir'), false);
 
+  const omitIconsComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 1, omitIcons: true }],
+  });
+  assert.equal(omitIconsComposerList.ok, true, JSON.stringify(omitIconsComposerList));
+  assert.equal(omitIconsComposerList.result[0].iconRef, iconTag);
+  assert.equal(omitIconsComposerList.result[0].iconDataUrl, undefined, 'omitIcons must skip inline icon');
+  assert.equal(omitIconsComposerList.result[0].manifest.tools?.length, 1);
+
   const badComposer = await controller.invoke('host', {
     channel: GHOST_COMPOSER_LIST_CHANNEL,
     args: [sampleProjectDir, { iconRefs: 99 }],

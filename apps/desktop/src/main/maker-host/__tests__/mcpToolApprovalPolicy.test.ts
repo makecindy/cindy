@@ -14,6 +14,8 @@ describe('desktop Claude read-only allowlist', () => {
   it('keeps plugin management writes bound to one call, including unnamed RPC envelopes', () => {
     for (const [toolName, toolParams] of [
       ['ghost_market_update', { plugin_id: 'catalog', release_id: 'r1', ghost_id: 'demo', namespace: null }],
+      ['ghost_plugin_uninstall', { ghost_id: 'demo' }],
+      ['ghost_plugin_uninstall', { ghost_id: 'demo', device: 'desktop-b', instance_id: '_ns__local__demo' }],
       ['ghost_automation_host', { ghost_id: 'demo', operation: { action: 'select', revision: 1 } }],
       ['ghost_plugin_settings', { ghost_id: 'demo', operation: { action: 'update', key: 'digest', value: false } }],
     ] as const) {
@@ -24,6 +26,7 @@ describe('desktop Claude read-only allowlist', () => {
     expect(getDesktopMcpToolApprovalPolicy({
       serverName: 'cindy', toolName: 'ghost_automation_host', toolParams: { operation: { action: 'read' } },
     })).toBe('auto-approve');
+    expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('mcp__cindy__ghost_plugin_uninstall');
   });
 
   // unit: the real approval policy must not reuse a read grant for a later external Discord write.

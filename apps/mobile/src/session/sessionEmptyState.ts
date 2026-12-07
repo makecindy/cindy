@@ -53,9 +53,9 @@ export interface SessionMessageEmptyStateInput {
   historyNotCachedMessage: string;
 }
 
-/** 连接中且可用性未知时继续等待，不据此要求用户重新连接电脑。 */
+/** 只有链路在线且权威 presence 确认电脑不可达时才提示「电脑未连接」；本机未连上时保持乐观。 */
 export function shouldShowCachedHistoryNotice(status: DeviceLinkStatus, targetAvailable: boolean | null): boolean {
-  return status !== 'connecting' && (status !== 'online' || targetAvailable === false);
+  return status === 'online' && targetAvailable === false;
 }
 
 /** 结合历史读取结果与连接状态，统一决定同步占位和未缓存文案。 */

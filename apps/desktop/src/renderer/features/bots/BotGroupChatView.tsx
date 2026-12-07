@@ -113,7 +113,7 @@ import { ChatReactionReads } from './useChatReactions';
 import { messageReactionRevision } from './ChatServerControls';
 import { ChatGroupInviteMenu } from './ChatGroupInviteMenu';
 import { GroupMentionHistoryButton } from './GroupMentionHistoryButton';
-import { ChatThreadListPanel } from './ChatThreadListPanel';
+import { ChatThreadListPanel, type ServerThreadListPageCache } from './ChatThreadListPanel';
 import { animateThreadPanel, ChatThreadPanel } from './ChatThreadPanel';
 import {
   botGroupSidebarSessionId,
@@ -608,7 +608,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         ])];
         // Older pages are not re-read, so their shares ask for the reply's current state.
         const shownShares = shown ? botGroupShownShares([...displayed.older, ...readingMessages]) : [];
-        const includeHistoricalThreads = !direct && threadListOpenRef.current;
+        const supportsServerThreadIndex = shown && displayed.group.supportsGroupThreadIndex === true;
+        const includeHistoricalThreads = !direct && threadListOpenRef.current && !supportsServerThreadIndex;
         const result = sourceMessageIds.length || shownShares.length || includeHistoricalThreads
           ? await api.getBotGroup(groupId, {
               ...(direct ? { conversationKind: 'direct' as const } : {}),
@@ -1319,9 +1320,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
   }, []);
+  const threadListPageCacheRef = useRef<Map<string, ServerThreadListPageCache>>(new Map());
   const threadListHydratedGroupRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!threadListOpen || !group?.serverBacked || direct) {
+    if (!threadListOpen || !group?.serverBacked || direct || group.supportsGroupThreadIndex) {
       threadListHydratedGroupRef.current = null;
       return;
     }
@@ -1335,7 +1337,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (threadListHydratedGroupRef.current === group.id) return;
     threadListHydratedGroupRef.current = group.id;
     loadRef.current();
-  }, [direct, group?.id, group?.serverBacked, group?.threadsReady, group?.threadsSyncing, threadListOpen]);
+  }, [direct, group?.id, group?.serverBacked, group?.supportsGroupThreadIndex, group?.threadsReady, group?.threadsSyncing, threadListOpen]);
   useLayoutEffect(() => () => {
     threadCloseAnimationRef.current?.cancel();
     threadCloseAnimationRef.current = null;
@@ -2390,6 +2392,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       <ChatThreadListPanel key={`${group.id}:list`} groupId={group.id} threads={group.threads ?? []} members={members}
         filter={threadListFilter} onFilterChange={setThreadListFilter}
         syncing={group.threadsSyncing === true}
+        serverIndexed={group.supportsGroupThreadIndex === true}
+        historyRevision={group.historyRevision}
+        threadReadSignature={group.threadReadSignature}
+        threadMutationSignature={group.threadMutationSignature}
+        pageCache={threadListPageCacheRef.current}
         onOpenThread={openThreadFromList} onLocateRoot={locateThreadRoot}
         onRefresh={() => loadRef.current()} onClose={closeThread} resize={threadResize} />
     ) : null}

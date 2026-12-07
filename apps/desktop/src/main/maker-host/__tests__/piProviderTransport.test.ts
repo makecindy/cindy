@@ -36,7 +36,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const model = provider.models[agent]![0];
     const row = invocationModelRecord(model, upstream)!;
     const frames = [
-      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'carbon-call',
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'carbon|call',
         type: 'function', function: { name: 'lookup', arguments: '{"key":"fixture"}' } }] } }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
     ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
@@ -66,7 +66,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     const events = first.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
     const call = events.find(event => event.type === 'response.completed')?.response.output
       .find((item: { type: string }) => item.type === 'function_call');
-    expect(call).toMatchObject({ type: 'function_call', call_id: 'carbon-call', name: 'lookup', arguments: '{"key":"fixture"}' });
+    expect(call).toMatchObject({ type: 'function_call', call_id: 'carbon|call', name: 'lookup', arguments: '{"key":"fixture"}' });
     // Pi tools are non-strict; supportsStrictMode permits the SDK's explicit
     // false rather than forcing strict validation on arbitrary agent tools.
     expect(requests[0].tools[0].function.strict).toBe(false);
@@ -74,7 +74,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
       input: [...input, call, { type: 'function_call_output', call_id: call.call_id, output: 'fixture result' }],
     }) })).text();
     expect(requests).toHaveLength(2);
-    expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'carbon-call', content: 'fixture result' }));
+    expect(requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'carbon|call', content: 'fixture result' }));
     expect(second).toContain('response.completed');
     expect(second).toContain('Hello');
     expect(second).not.toContain('response.failed');
@@ -689,6 +689,60 @@ it('keeps an undeclared active catalog model closed when its native descriptor e
   expect(invocationModelRecord(model, native.upstream, 'openai-completions')!.supportsImageInput).toBe(false);
 });
 
+
+// #16250: exercise the installed Responses adapter in both directions. The item
+// IDs intentionally share their first 427 bytes, while the call IDs share 28.
+it.each([true, false])('round-trips short Copilot call IDs separately from long Responses item IDs (native history=%s)', async keepNativeHistory => {
+  const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
+  const calls = ['A', 'B', 'C'].map(suffix => ({
+    type: 'function_call', id: 'fc_'.padEnd(427, 'i') + suffix,
+    call_id: 'call_'.padEnd(28, 'c') + suffix, name: 'exec', arguments: JSON.stringify({ code: 'text(1)' }),
+  }));
+  const rounds = [calls.slice(0, 2), calls.slice(2), []];
+  const requests: { input: { type: string; id?: string; call_id?: string; output?: string }[] }[] = [];
+  const send = createPiProviderFetch({ row, providerId: 'github-copilot', apiKey: 'fixture-token',
+    fetchImpl: async (_url, init) => {
+      const output = rounds[requests.length];
+      requests.push(JSON.parse(String(init?.body)));
+      const frames = [
+        ...output.map((item, output_index) => ({ type: 'response.output_item.added', output_index, item: { ...item, arguments: '' } })),
+        ...output.map((item, output_index) => ({ type: 'response.output_item.done', output_index, item })),
+        { type: 'response.completed', response: { id: 'fixture', status: 'completed', output, usage: { input_tokens: 1, output_tokens: 1 } } },
+      ];
+      return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    } });
+  const input: Record<string, unknown>[] = [{ role: 'user', content: 'Run text(1)' }];
+  for (const expected of rounds) {
+    const response = await send('https://unused.invalid', { body: JSON.stringify({ model: 'gpt-6.2-sol', stream: true, input,
+      tools: [{ type: 'namespace', name: 'functions', tools: [
+        { type: 'function', name: 'exec', parameters: { type: 'object', properties: { code: { type: 'string' } } } },
+      ] }] }) });
+    const events = (await response.text()).split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const output = events.find(event => event.type === 'response.completed')?.response.output;
+    expect(output).toBeDefined();
+    const visibleCalls = output.filter((item: { type: string }) => item.type === 'function_call');
+    const expectedIds = expected.map(item => item.call_id);
+    expect(visibleCalls.map((item: { call_id: string }) => item.call_id)).toEqual(expectedIds);
+    for (const type of ['response.output_item.added', 'response.output_item.done']) {
+      const streamedCalls = events.filter(event => event.type === type && event.item.type === 'function_call');
+      expect(streamedCalls.map(event => event.item.call_id)).toEqual(expectedIds);
+      expect(streamedCalls.map(event => event.item.id)).toEqual(visibleCalls.map((item: { id: string }) => item.id));
+    }
+    input.push(...(keepNativeHistory ? output : visibleCalls));
+    for (const item of visibleCalls.reverse()) {
+      input.push({ type: 'function_call_output', call_id: item.call_id, output: `result for ${item.call_id}` });
+    }
+  }
+  for (const [index, expected] of [[1, calls.slice(0, 2)], [2, calls]] as const) {
+    const history = requests[index].input;
+    const replayed = history.filter(item => item.type === 'function_call');
+    expect(replayed.map(item => item.call_id)).toEqual(expected.map(item => item.call_id));
+    if (keepNativeHistory) expect(replayed.map(item => item.id)).toEqual(expected.map(item => item.id));
+    const results = history.filter(item => item.type === 'function_call_output');
+    expect(results).toHaveLength(expected.length);
+    for (const { call_id } of expected) expect(results).toContainEqual(expect.objectContaining({ call_id, output: `result for ${call_id}` }));
+  }
+});
 
 it.each(['individual', 'business', 'enterprise'])('sends Copilot Responses editor headers to the %s host', async account => {
   const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;

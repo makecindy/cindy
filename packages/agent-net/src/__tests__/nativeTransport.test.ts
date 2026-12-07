@@ -885,6 +885,11 @@ it.each([true, false])('reports the relay route, request timeouts and UDP traffi
     expect(transport.relayRoute()).toEqual(health
       ? { via: 'websocket', rttMs: null, udpSuspension: { reason: 'request-timeouts', cooldownMs: 30_000 } }
       : { via: 'websocket', rttMs: null });
+    route = { via: 'websocket', rttMs: null, udpSuspension: { reason: 'probe-failed', cooldownMs: 15_000 } };
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(transport.relayRoute()).toEqual(health
+      ? { via: 'websocket', rttMs: null, udpSuspension: { reason: 'probe-failed', cooldownMs: 15_000 } }
+      : { via: 'websocket', rttMs: null });
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 

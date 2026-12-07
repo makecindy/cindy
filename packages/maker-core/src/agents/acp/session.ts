@@ -64,6 +64,10 @@ import {
   type AutoReviewUserIntent,
 } from '../shared/auto-review-decision.js';
 import { libraryNativeReadContext } from '../shared/library-native-read.js';
+import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
@@ -2197,17 +2201,35 @@ export class AcpSession {
         ? currentRoleText
         : undefined;
       const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
+      let directoryGrantsText = '';
       if (!this.reviewMode) {
         const grantOptions = { bypassPermissions: this.permissionMode === 'bypassPermissions' };
         if (this.initialDirectoryBriefingPending) {
-          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+          directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         } else if (this.directoryGrantsDirty) {
-          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+          directoryGrantsText = formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         } else if (this.compactionDirectoryBriefingPending) {
-          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+          directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         }
+        if (directoryGrantsText) hostParts.push(directoryGrantsText);
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
+      if (consumedInitialBriefing) {
+        this.logger?.info('session startup context footprint', {
+          ...buildStartupContextFootprint({
+            engine: 'acp',
+            sessionMode: deriveContextSessionMode({ reviewMode: this.reviewMode }),
+            systemBlocks: {
+              briefing: baseBriefing,
+              directories: directoryGrantsText,
+              discovery: discoveryText,
+              legacyRole: this.pendingLegacyRoleBriefing,
+              role: roleBriefing?.text ?? restoredRoleText,
+            },
+            mcpServerNames: this.acceptedMcpServers,
+          }),
+        });
+      }
       if (briefing) next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
     }
     if (!this.reviewMode && this.libraryRoot !== undefined) {
