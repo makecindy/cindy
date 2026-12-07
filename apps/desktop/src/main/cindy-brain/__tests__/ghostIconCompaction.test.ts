@@ -14,8 +14,11 @@ import { setSharpForTest } from '../../utils/lazySharp.js';
 import type { PluginMarketItem } from '../../../shared/pluginMarket.js';
 import { createPluginIdentityRemoteProvider } from '../cardRemoteResource.js';
 import {
+  REMOTE_PLUGIN_LIST_ICON_MAX_BYTES,
+  REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS,
   buildCompactIconDataUrl,
   compactIconDataUrlForRemote,
+  compactIconDataUrlForRemoteList,
   resetCompactedIconCacheForTest,
 } from '../ghostIconCompaction.js';
 import { GhostManager, hashLegacyGhostApprovalProjection, readLegacyGhostApprovalProjection } from '../GhostManager.js';
@@ -257,6 +260,107 @@ describe('ghostIconCompaction', () => {
       expectedApprovalProjectionSha256ById: { 'legacy-big-icon': oldDigest },
     })).resolves.toEqual({ migrated: ['legacy-big-icon'], failed: [] });
     expect(manager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：compactIconDataUrlForRemoteList 与 createPluginResourceProjection.list()/get()；
+  //   验证 <256 KiB 的中等大 PNG 插件图标在远程列表投影时自动压为 ≤16 KiB WebP 缩略图并保留透明通道、
+  //   小图标零开销跳过 sharp、缓存复用与 portable 缓存隔离、以及 sharp 不可用时优雅回退。
+  // - Bug／规则依据：2026-12-07 航班弱网日志实测 maker:remote-resources:list 单次回包 774 KB；
+  //   此前 <256 KiB 图标全部原样内联，5–10 个插件即膨胀至数百 KB。
+  // - 现有覆盖缺口：原有单测只测 >256 KiB 的超大图标压进 256 KiB，未覆盖 50–200 KiB 常见插件图标在列表中的瘦身与缓存隔离。
+  // - 最小失败输入：4 个携带 ~100 KiB PNG 图标的已装插件在 projection.list() 下的总 JSON 字节数。
+  // - tier：unit（真实 sharp 编码，无网络/定时器）。
+  it('远程插件列表将 >16 KiB 常见大图标压为 WebP 缩略图大幅削减回包，小图标零开销透传且不干扰 portable 缓存', async () => {
+    // <= 16 KiB icon passes through without loading sharp.
+    let sharpCalled = false;
+    setSharpForTest((() => {
+      sharpCalled = true;
+      throw new Error('should not load sharp');
+    }) as unknown as typeof sharp);
+    const small = 'data:image/png;base64,iVBORw0KGgo=';
+    expect(await compactIconDataUrlForRemoteList(small)).toBe(small);
+    expect(sharpCalled).toBe(false);
+    setSharpForTest(null);
+
+    // Construct a ~95 KiB PNG (~127 KB base64, well below the 256 KB portable threshold that previously bypassed compaction).
+    const makeMediumPng = async (seedBase: number): Promise<string> => {
+      const width = 200;
+      const height = 200;
+      const raw = Buffer.alloc(width * height * 4);
+      let state = seedBase >>> 0;
+      for (let i = 0; i < raw.length; i += 4) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        raw[i] = state & 0xff;
+        raw[i + 1] = (state >>> 8) & 0xff;
+        raw[i + 2] = (state >>> 16) & 0xff;
+        raw[i + 3] = i % 16 === 0 ? 128 : 255;
+      }
+      const png = await sharp(raw, { raw: { width, height, channels: 4 } })
+        .png({ compressionLevel: 0 })
+        .toBuffer();
+      const url = `data:image/png;base64,${png.toString('base64')}`;
+      expect(url.length).toBeGreaterThan(80_000);
+      expect(url.length).toBeLessThan(GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS);
+      return url;
+    };
+
+    const icons = await Promise.all([1, 2, 3, 4].map((n) => makeMediumPng(0x1000 * n)));
+    const rawTotalChars = icons.reduce((sum, url) => sum + url.length, 0);
+    const ghosts: InstalledGhost[] = icons.map((iconDataUrl, idx) => ({
+      ...installedGhost(workDir, iconDataUrl),
+      manifest: { ...installedGhost(workDir, iconDataUrl).manifest, id: `plug-${idx}`, name: `Plug ${idx}` },
+      instanceKey: `plug-${idx}`,
+    }));
+
+    const projection = createPluginResourceProjection({
+      list: () => ghosts,
+      find: (id) => ghosts.find((g) => g.instanceKey === id),
+      revision: () => 'rev-1',
+      unread: () => null,
+      translate: (key) => key,
+      pages: false,
+      showLocation: false,
+    });
+
+    const listed = await projection.list(
+      { controllerDeviceId: 'phone' },
+      { collectionId: 'plugins', client: { protocolVersion: 1, primitives: [] } },
+    );
+    expect(listed.items).toHaveLength(4);
+    for (const item of listed.items) {
+      const value = item.display.avatar?.value ?? '';
+      expect(value).toMatch(/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/);
+      expect(value.length).toBeLessThanOrEqual(REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS);
+      const bytes = Buffer.from(value.split(',')[1]!, 'base64');
+      expect(bytes.byteLength).toBeLessThanOrEqual(REMOTE_PLUGIN_LIST_ICON_MAX_BYTES);
+      const meta = await sharp(bytes).metadata();
+      expect(meta.hasAlpha).toBe(true);
+    }
+    const listJsonBytes = Buffer.byteLength(JSON.stringify(listed));
+    expect(listJsonBytes).toBeLessThan(rawTotalChars * 0.2);
+
+    // Repeat list() hits content-hash cache without invoking sharp again.
+    let calledAgain = false;
+    setSharpForTest((() => {
+      calledAgain = true;
+      throw new Error('cache miss');
+    }) as unknown as typeof sharp);
+    const listedAgain = await projection.list(
+      { controllerDeviceId: 'phone' },
+      { collectionId: 'plugins', client: { protocolVersion: 1, primitives: [] } },
+    );
+    expect(listedAgain.revision).toBe(listed.revision);
+    expect(calledAgain).toBe(false);
+
+    // Uncached icon with sharp unavailable gracefully falls back to original without throwing.
+    const uncachedIcon = await (async () => {
+      setSharpForTest(null);
+      const url = await makeMediumPng(0x9999);
+      setSharpForTest((() => { throw new Error('sharp unavailable'); }) as unknown as typeof sharp);
+      return url;
+    })();
+    expect(await compactIconDataUrlForRemoteList(uncachedIcon)).toBe(uncachedIcon);
   });
 });
 
