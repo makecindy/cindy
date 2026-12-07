@@ -568,6 +568,10 @@ function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowSta
   return focused.length > 0 ? focused : limits;
 }
 
+function usesPluginQuotaPools(source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand'>): boolean {
+  return source.family === 'plugin' || (source.family === 'shared' && isAntigravityProviderId(source.providerId, source.brand));
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -1115,7 +1119,7 @@ class Builder {
    * model picker reads it) rather than the account's own when a promotion meters the model apart.
    */
   private windowsFor(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): MenubarWindowInput[] {
-    if (source.family === 'plugin' || (source.family === 'shared' && isAntigravityProviderId(source.providerId, source.brand))) {
+    if (usesPluginQuotaPools(source)) {
       const rows = new Map<PluginQuotaWindow, MenubarWindowInput>(source.windows.map((window) => [{
         label: window.displayLabel ?? window.label ?? '',
         remainingPercent: 100 - window.usedPercent,
@@ -1195,7 +1199,8 @@ class Builder {
       bucket.windows?.some((window) => liveWindows.includes(window)),
     ).map(([key]) => key);
     const quotaGroupKey = codexScopedQuotaGroupKey(separateBuckets);
-    const pluginGroups = source.family === 'plugin'
+    const hasPluginPools = usesPluginQuotaPools(source);
+    const pluginGroups = hasPluginPools
       ? [...new Set(liveWindows.map((window) => quotaWindowGroupKey(quotaWindowScope(window))).filter(Boolean))]
       : [];
     const capacityGroupOf = (window: MenubarWindowInput | undefined): string | null =>
@@ -1204,11 +1209,11 @@ class Builder {
     // window of the account and not only the ones counted here. An account naming one group at
     // most is one pool; narrowed to a group it reads that group's estimate and no other; read as
     // a whole it reads the group whose cycle governs it when each group is estimated on its own.
-    const accountWindows = source.family === 'plugin'
+    const accountWindows = hasPluginPools
       ? source.windows.filter((window) => isLiveQuotaWindow(window, this.input.nowMs))
       : [];
     const accountGroups = accountWindows.map(capacityGroupOf);
-    const onePluginPool = source.family === 'plugin' && isSinglePluginQuotaPool(accountWindows.map(quotaWindowScope));
+    const onePluginPool = hasPluginPools && isSinglePluginQuotaPool(accountWindows.map(quotaWindowScope));
     const capacityGroups = capacityIsOnePool(accountGroups) ? [] : [...new Set(liveWindows.map(capacityGroupOf).filter(Boolean))];
     const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0]
       : capacityGroups.length > 1 && capacityIsPerQuotaGroup(accountGroups) ? capacityGroupOf(state.cycleLimit?.window) : null;
@@ -2387,7 +2392,7 @@ class Builder {
     quotaGroupKey?: string,
   ): MenubarFact | null {
     if (windows.length === 0) return null;
-    const onePluginPool = source.family === 'plugin' && isSinglePluginQuotaPool(windows
+    const onePluginPool = usesPluginQuotaPools(source) && isSinglePluginQuotaPool(windows
       .filter(({ window }) => isLiveQuotaWindow(window, this.input.nowMs))
       .map(({ window }) => quotaWindowScope(window)));
     const pool = computeWeightedQuotaPool(

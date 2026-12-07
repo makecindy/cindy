@@ -142,6 +142,41 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     ['Claude & GPT', '20%'],
   ]);
 
+  // A custom route naming both Gemini and Claude rows from the same received Antigravity share
+  // must keep both model pools distinct in pool aggregation regardless of row order (95% + 20% → 58%).
+  const routeRow = (id: string, name: string) => ({
+    model: { id, name },
+    name: 'Google Gemini',
+    logoSvg: '',
+    members: [{ providerId: agyShare.providerId, agentDeviceId: source!.id, name: 'Google Gemini', logoSvg: '', models: [{ id, name }] }],
+  });
+  for (const rowSources of [
+    [routeRow('gemini-4-neon', 'Gemini'), routeRow('claude-4-sonnet', 'Claude')],
+    [routeRow('claude-4-sonnet', 'Claude'), routeRow('gemini-4-neon', 'Gemini')],
+  ]) {
+    const customView = buildMenubarView({
+      nowMs: now,
+      updatedAtMs: now,
+      locale: 'en',
+      moneySymbol: '$',
+      sources: [source!],
+      routes: [{ kind: 'custom', id: 'mix', name: 'Mix', sources: rowSources }],
+      tasks: [],
+      usage: {
+        days: [],
+        scopes: {
+          local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+          all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        },
+      },
+      settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(customView.routing?.nodes['r:mix']?.cell).toMatchObject({ value: '58', fill: 0.58 });
+  }
+
   // When a shared Antigravity account only has a live Claude & GPT weekly window (Gemini expired),
   // routing/Providers must keep the fallback Claude reading consistent with flat sources and widgets.
   const claudeOnlyInsights: ProviderShareInsights = {
