@@ -8622,12 +8622,14 @@
         "fullAccessConfirm": {
           "title": "Utiliser l’accès complet dans {{name}} ?",
           "description": "Les nouvelles tâches de ce groupe s’exécuteront sans confirmation à chaque étape, quel que soit l’auteur de la mention du bot. Les messages du groupe sont contrôlés par ses membres : ne le faites que si vous faites confiance à tous.",
+          "dmDescription": "Les nouvelles tâches créées dans toute conversation privée avec ce bot utiliseront l’accès complet et s’exécuteront sans confirmation à chaque étape.",
           "confirm": "Utiliser l’accès complet",
           "cancel": "Annuler"
         },
         "widerConfirm": {
           "title": "Élargir les autorisations de {{name}} ?",
           "description": "Les nouvelles tâches de ce groupe passeront de « {{current}} » à « {{next}} », quel que soit l’auteur de la mention du bot. Les messages du groupe sont contrôlés par ses membres : ne le faites que si vous faites confiance à tous.",
+          "dmDescription": "Pour les nouvelles tâches créées dans toute conversation privée avec ce bot, les autorisations passeront de « {{current}} » à « {{next}} ».",
           "confirm": "Modifier quand même",
           "cancel": "Annuler"
         },

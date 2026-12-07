@@ -8467,12 +8467,14 @@
         "fullAccessConfirm": {
           "title": "令「{{name}}」以完全访问行之乎？",
           "description": "此后于此群新开之差事皆径行，不复逐项确认，群中无论何人 @ 机器人皆然。群议之言由成员掌之，请确保群中之人皆可信。",
+          "dmDescription": "此后于此机器人任一私话中新开之差事，皆以完全访问行之，不复逐项确认。",
           "confirm": "改为完全访问",
           "cancel": "罢"
         },
         "widerConfirm": {
           "title": "宽「{{name}}」之权柄乎？",
           "description": "此后于此群新开之差事，将由「{{current}}」易为「{{next}}」，群中无论何人 @ 机器人皆然。群议之言由成员掌之，请确保群中之人皆可信。",
+          "dmDescription": "此后于此机器人任一私话中新开之差事，其权柄由「{{current}}」易为「{{next}}」。",
           "confirm": "仍改之",
           "cancel": "罢"
         },

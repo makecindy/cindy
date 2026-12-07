@@ -270,6 +270,31 @@ it('打开就读完整列表, 私聊固定第一行: 跟随机器人自己的权
   expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
+// 私聊恢复较宽的继承档或直接选完全访问，都不能显示面向群成员的说明。
+it.each([
+  ['settings.imBot.chats.permission.followWith', 'widerConfirm', null],
+  [/bypassPermissions/, 'fullAccessConfirm', 'bypassPermissions'],
+] as const)('私聊切换权限（%s）时说明私聊范围，取消不保存', async (option, dialog, permissionMode) => {
+  const dm: ImChatSettingsView = { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null, avatarUrl: null, permissionMode: 'ask' };
+  state.list.mockResolvedValue({ ...listOf([dm]), channel: 'telegram' });
+  state.defaultsGet.mockResolvedValue({ ...(await state.defaultsGet()), permissionMode: 'bypassPermissions' });
+  await expandCard('telegram');
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:settings.imBot.chats.dm.name' }));
+  const permission = await screen.findByRole('combobox', { name: 'settings.imBot.chats.permission.label' });
+
+  state.confirm.mockResolvedValueOnce(false);
+  await pick(permission, option);
+  expect(state.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    description: `settings.imBot.chats.${dialog}.dmDescription`,
+    confirmVariant: 'destructive',
+  }));
+  expect(state.set).not.toHaveBeenCalled();
+
+  state.confirm.mockResolvedValueOnce(true);
+  await pick(permission, option);
+  await waitFor(() => expect(state.set).toHaveBeenCalledExactlyOnceWith('telegram', '@dm', { permissionMode }, null));
+});
+
 const PROJECT_ROUTE = {
   agentKind: 'claude-code',
   model: 'claude-opus-5-5',

@@ -8528,12 +8528,14 @@
         "fullAccessConfirm": {
           "title": "Use Full access in {{name}}?",
           "description": "New tasks in this group will run without per-step confirmation, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New tasks in any direct message with this bot will use Full access and run without per-step confirmation.",
           "confirm": "Use Full access",
           "cancel": "Cancel"
         },
         "widerConfirm": {
           "title": "Loosen permissions in {{name}}?",
           "description": "New tasks in this group will go from {{current}} to {{next}}, no matter who @mentions the bot. Group messages are controlled by its members, so only do this if you trust everyone in the group.",
+          "dmDescription": "New tasks in any direct message with this bot will switch from {{current}} to {{next}}.",
           "confirm": "Change anyway",
           "cancel": "Cancel"
         },

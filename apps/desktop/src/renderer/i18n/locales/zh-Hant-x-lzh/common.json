@@ -8467,12 +8467,14 @@
         "fullAccessConfirm": {
           "title": "令「{{name}}」以完全存取行之乎？",
           "description": "此後於此群新開之差事皆徑行，不復逐項確認，群中無論何人 @ 機器人皆然。群議之言由成員掌之，請確保群中之人皆可信。",
+          "dmDescription": "此後於此機器人任一私話中新開之差事，皆以完全存取行之，不復逐項確認。",
           "confirm": "改為完全存取",
           "cancel": "罷"
         },
         "widerConfirm": {
           "title": "寬「{{name}}」之權柄乎？",
           "description": "此後於此群新開之差事，將由「{{current}}」易為「{{next}}」，群中無論何人 @ 機器人皆然。群議之言由成員掌之，請確保群中之人皆可信。",
+          "dmDescription": "此後於此機器人任一私話中新開之差事，其權柄由「{{current}}」易為「{{next}}」。",
           "confirm": "仍改之",
           "cancel": "罷"
         },

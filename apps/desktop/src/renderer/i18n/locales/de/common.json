@@ -8529,12 +8529,14 @@
         "fullAccessConfirm": {
           "title": "Vollzugriff in {{name}} verwenden?",
           "description": "Neue Aufgaben in dieser Gruppe laufen ohne Bestätigung einzelner Schritte, egal wer den Bot erwähnt. Gruppennachrichten kommen von den Mitgliedern – tu das nur, wenn du allen in der Gruppe vertraust.",
+          "dmDescription": "Neue Aufgaben in allen Direktnachrichten mit diesem Bot laufen mit Vollzugriff und ohne Bestätigung einzelner Schritte.",
           "confirm": "Vollzugriff verwenden",
           "cancel": "Abbrechen"
         },
         "widerConfirm": {
           "title": "Berechtigungen in {{name}} lockern?",
           "description": "Neue Aufgaben in dieser Gruppe wechseln von „{{current}}“ zu „{{next}}“, egal wer den Bot erwähnt. Gruppennachrichten kommen von den Mitgliedern – tu das nur, wenn du allen in der Gruppe vertraust.",
+          "dmDescription": "Für neue Aufgaben in allen Direktnachrichten mit diesem Bot wechselt die Berechtigung von „{{current}}“ zu „{{next}}“.",
           "confirm": "Trotzdem ändern",
           "cancel": "Abbrechen"
         },

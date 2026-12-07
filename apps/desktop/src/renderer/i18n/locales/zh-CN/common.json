@@ -8467,12 +8467,14 @@
         "fullAccessConfirm": {
           "title": "让「{{name}}」以完全访问执行？",
           "description": "之后在这个群新建的任务都会直接执行、不再逐条确认，群里任何人 @ 机器人都一样。群聊内容由成员控制，请确认群里的人都可信。",
+          "dmDescription": "之后在该机器人的任何私聊中新建的任务都将使用「完全访问」，不再逐条确认。",
           "confirm": "改为完全访问",
           "cancel": "取消"
         },
         "widerConfirm": {
           "title": "放宽「{{name}}」的权限？",
           "description": "之后在这个群新建的任务会从「{{current}}」变成「{{next}}」，群里任何人 @ 机器人都一样。群聊内容由成员控制，请确认群里的人都可信。",
+          "dmDescription": "之后在该机器人的任何私聊中新建的任务，权限会从「{{current}}」变为「{{next}}」。",
           "confirm": "仍然更改",
           "cancel": "取消"
         },

@@ -547,7 +547,7 @@ function ChatEditor({
     !isWiderPermissionMode(next, effectivePermission) ||
     confirm({
       title: t(`${K}.widerConfirm.title`, { name }),
-      description: t(`${K}.widerConfirm.description`, {
+      description: t(chat.kind === 'dm' ? `${K}.widerConfirm.dmDescription` : `${K}.widerConfirm.description`, {
         current: permissionLabel(effectivePermission),
         next: permissionLabel(next),
       }),
@@ -577,7 +577,7 @@ function ChatEditor({
     if (value === 'bypassPermissions') {
       const confirmed = await confirm({
         title: t(`${K}.fullAccessConfirm.title`, { name }),
-        description: t(`${K}.fullAccessConfirm.description`),
+        description: t(chat.kind === 'dm' ? `${K}.fullAccessConfirm.dmDescription` : `${K}.fullAccessConfirm.description`),
         confirmText: t(`${K}.fullAccessConfirm.confirm`),
         cancelText: t(`${K}.fullAccessConfirm.cancel`),
         confirmVariant: 'destructive',

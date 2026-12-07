@@ -8514,12 +8514,14 @@
         "fullAccessConfirm": {
           "title": "Pakai Akses penuh di {{name}}?",
           "description": "Tugas baru di grup ini berjalan tanpa konfirmasi tiap langkah, siapa pun yang @menyebut bot. Pesan grup dikendalikan anggotanya, jadi lakukan ini hanya jika kamu memercayai semua anggota grup.",
+          "dmDescription": "Tugas baru dalam percakapan pribadi mana pun dengan bot ini akan memakai Akses penuh dan berjalan tanpa konfirmasi tiap langkah.",
           "confirm": "Pakai Akses penuh",
           "cancel": "Batal"
         },
         "widerConfirm": {
           "title": "Longgarkan izin di {{name}}?",
           "description": "Tugas baru di grup ini akan berubah dari {{current}} menjadi {{next}}, siapa pun yang @menyebut bot. Pesan grup dikendalikan anggotanya, jadi lakukan ini hanya jika kamu memercayai semua anggota grup.",
+          "dmDescription": "Izin tugas baru dalam percakapan pribadi mana pun dengan bot ini akan berubah dari {{current}} menjadi {{next}}.",
           "confirm": "Tetap ubah",
           "cancel": "Batal"
         },
