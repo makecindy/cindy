@@ -2,11 +2,11 @@ import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
 // The homepage can read several peers. Navigation and every mutation still use
 // Workspace's selected peer and version. Each subscription owns its own rows.
-import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns } from './protocol.generated';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
 import { hostGroups, hostGroupHistory } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
-import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon } from './protocol.generated';
+import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
 import { ProjectSettings } from './taskActions';
 import { homeTask } from './homeList';
 
@@ -26,8 +26,22 @@ function scheduleIndex(bindings, snapshot) {
     runs.get(row.scheduleId).push(run);
   }
   const index = buildSessionScheduleIndex([...schedules.values()], runs);
-  return new Map([...index].map(([id, info]) => [id, info.allSchedulesStopped === true]));
+  return new Map([...index].map(([id, info]) => [id, {
+    allStopped: info.allSchedulesStopped === true,
+    following: info.hasActiveFollowUp === true,
+    running: info.running === true,
+    unreadCount: info.unreadCount || 0,
+    hasUnreadFailedRun: info.hasUnreadFailedRun === true,
+  }]));
 }
+
+const sameScheduleInfo = (a, b) => a === b || (!!a && !!b && a.allStopped === b.allStopped &&
+  a.following === b.following && a.running === b.running &&
+  a.unreadCount === b.unreadCount && a.hasUnreadFailedRun === b.hasUnreadFailedRun);
+
+const isDetailOnlyRow = row => row.source === 'side-chat' || (row.source === 'bot' && !isTeammateTask(row));
+const isHiddenHomeRow = row => !row?.id || row.status === 'deleted' || !!row.hiddenAt ||
+  row.orcaRole === 'worker' || isDetailOnlyRow(row) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(row.source));
 
 const LIST_LIMIT = 200;
 const rowStatus = row => row.status === 'archived' ? 'archived' : 'active';
@@ -206,8 +220,25 @@ export class HomeDevices {
       guard();
       if (!snapshot) return;
       const active = Array.isArray(snapshot) ? snapshot : snapshot.sessions || [];
-      const signals = new Map(active.map(s => [s.sessionId, { ...s, isTurnRunning: s.isTurnRunning !== false }]));
-      for (const [key, signal] of peer.activity) signals.set(key, signal);
+      const signals = new Map();
+      for (const s of active) {
+        if (!s?.sessionId) continue;
+        const running = s.isTurnRunning !== false;
+        const phase = ['running', 'needs-interaction', 'completed', 'error'].includes(s.activityPhase) ? s.activityPhase : undefined;
+        const attention = s.activityAttention === true;
+        const previous = peer.signals.get(s.sessionId);
+        const turnInboxPolicy = phase === 'completed' && (s.turnInboxPolicy === 'silent' || s.turnInboxPolicy === 'notify')
+          ? s.turnInboxPolicy
+          : phase === 'completed' && previous?.activityPhase === 'completed' ? previous.turnInboxPolicy : undefined;
+        if (running || phase === 'running' || phase === 'needs-interaction' || (phase && (attention || turnInboxPolicy))) {
+          signals.set(s.sessionId, { ...s, isTurnRunning: running, activityPhase: phase, activityAttention: attention,
+            ...(turnInboxPolicy ? { turnInboxPolicy } : {}) });
+        }
+      }
+      for (const [key, signal] of peer.activity) {
+        if (signal) signals.set(key, signal);
+        else signals.delete(key);
+      }
       if (!signals.size && !peer.signals.size) return;
       peer.signals = signals;
       await this.publish(peer);
@@ -254,7 +285,7 @@ export class HomeDevices {
       guard();
       if (!bindings && !snapshot) return;
       const next = scheduleIndex(bindings, snapshot);
-      if (next.size === peer.schedules.size && [...next].every(([id, stopped]) => peer.schedules.get(id) === stopped)) return;
+      if (next.size === peer.schedules.size && [...next].every(([id, info]) => sameScheduleInfo(peer.schedules.get(id), info))) return;
       peer.schedules = next;
       await this.publish(peer);
     }).catch(async error => {
@@ -298,14 +329,23 @@ export class HomeDevices {
         if (list.flight) list.dirty = true;
         else list.refresh();
       }, 250);
-    } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error'].includes(payload.phase)) {
-      const signal = { activityPhase: payload.phase, activityAttention: payload.attention === true,
-        isTurnRunning: ['running', 'needs-interaction'].includes(payload.phase) };
+    } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error','idle'].includes(payload.phase)) {
+      const phase = payload.phase;
+      const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
+        ? payload.turnInboxPolicy : undefined;
+      const keep = phase === 'running' || phase === 'needs-interaction' || (phase !== 'idle' && (payload.attention === true || turnInboxPolicy !== undefined));
+      const signal = keep ? {
+        activityPhase: phase,
+        activityAttention: payload.attention === true,
+        isTurnRunning: ['running', 'needs-interaction'].includes(phase),
+        ...(turnInboxPolicy ? { turnInboxPolicy } : {}),
+      } : null;
       const previous = peer.signals.get(id);
-      peer.signals.set(id, signal);
+      if (signal) peer.signals.set(id, signal);
+      else peer.signals.delete(id);
       peer.activity?.set(id, signal);
       if (peer.loaded && peer.rows.has(id)) this.publishRow(peer, id);
-      else if (signal.isTurnRunning && !previous?.isTurnRunning && this.listStatus !== 'archived') this.refreshSoon(peer);
+      else if (signal?.isTurnRunning && !previous?.isTurnRunning && this.listStatus !== 'archived') this.refreshSoon(peer);
     } else if (id && channel === 'usage:session-tokens-changed' && Number.isFinite(payload.totalTokens) && payload.totalTokens >= 0) {
       this.metadata(host, id, { totalTokenUsage: payload.totalTokens });
     } else if (id && channel === 'usage:session-spend-changed') {
@@ -323,7 +363,8 @@ export class HomeDevices {
       if (row) this.cacheSoon(peer);
       // An unseen active task can move into the window. Removing a visible row
       // from a full window can expose the next one even without a creation event.
-      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' &&
+      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' && patch.orcaRole !== 'worker' &&
+        !isDetailOnlyRow(patch) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(patch.source)) &&
         (!patch.status || this.listStatus === 'all' || this.listStatus === patch.status) &&
         (patch.status || patch.updatedAt || patch.pinnedAt);
       if (mayEnter ||
@@ -382,8 +423,20 @@ export class HomeDevices {
     if (!path || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
     return new ProjectSettings(path, row.remoteHostId, peer.owner, peer.call, () => peer.refreshProjects());
   }
-  item(peer, row) {
-    const item = homeTask(row, peer.signals.get(row.id));
+  activeWorkerIndex() {
+    const sessions = [];
+    for (const peer of this.peers.values()) {
+      for (const row of peer.rows.values()) {
+        if (row.status === 'active' && (row.orcaRole === 'worker' || row.orcaRemoteLead)) {
+          sessions.push({ ...row, deviceLinkDeviceId: peer.id });
+        }
+      }
+    }
+    return sessions.length ? indexActiveOrcaWorkersByLead(sessions) : new Map();
+  }
+  item(peer, row, workerIndex) {
+    const schedule = peer.schedules.get(row.id);
+    const item = homeTask(row, peer.signals.get(row.id), schedule);
     const snap = peer.projects;
     if (item.project && snap) {
       const key = row.remoteHostId ? 'remote:' + encodeURIComponent(row.remoteHostId) + ':' + item.project : 'local:' + item.project;
@@ -392,11 +445,20 @@ export class HomeDevices {
       const icon = resolveProjectIcon(snap, key);
       item.projectIcon = PROJECT_EMOJIS.includes(icon) ? icon : parseProjectLetters(icon)?.text;
       item.projectSettings = !!snap.settingsSupported;
+      if (row.workspaceKind !== 'dialogue' && resolveProjectNotificationsMuted(snap, key)) item.projectMuted = true;
     }
     item.localDraft = peer.drafts?.has(row.id) || false;
-    item.scheduled = item.scheduled || peer.schedules.has(row.id);
-    item.followingSchedule = peer.schedules.get(row.id) === false;
-    item.scheduleStopped = peer.schedules.get(row.id) === true;
+    item.scheduled = item.scheduled || !!schedule;
+    let following = schedule?.following === true;
+    if (!following && row.orcaRole === 'lead' && row.status === 'active') {
+      const index = workerIndex ?? this.activeWorkerIndex();
+      for (const worker of getActiveOrcaWorkersForLead(index, { id: row.id, deviceLinkDeviceId: peer.id })) {
+        const workerPeer = worker.deviceId ? this.peers.get(worker.deviceId) : peer;
+        if (workerPeer?.schedules.get(worker.sessionId)?.following === true) { following = true; break; }
+      }
+    }
+    item.followingSchedule = following;
+    item.scheduleStopped = schedule?.allStopped === true;
     item.prLabel = peer.prs?.get(row.id)?.label || '';
     return item;
   }
@@ -438,15 +500,25 @@ export class HomeDevices {
     const raw = peer.rows.get(id);
     const previous = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
     const index = previous.findIndex(row => row.id === id);
-    if (raw.status === 'deleted' || raw.hiddenAt) {
-      if (index >= 0) previous.splice(index, 1);
-    } else if (index >= 0) previous[index] = this.item(peer, raw);
-    else previous.push(this.item(peer, raw));
+    if (isHiddenHomeRow(raw)) {
+      if (index >= 0) {
+        previous.splice(index, 1);
+        this.app.putHomeRows(peer.id, previous);
+      }
+      if (raw?.orcaLeadSessionId && raw.orcaLeadSessionId !== id && peer.rows.has(raw.orcaLeadSessionId)) {
+        this.publishRow(peer, raw.orcaLeadSessionId);
+      }
+      return;
+    }
+    const mapped = this.item(peer, raw);
+    if (index >= 0) previous[index] = mapped;
+    else previous.push(mapped);
     this.app.putHomeRows(peer.id, previous);
   }
   mergeCached(peer, rows) {
     const other = rows.filter(row => !peer.fetched.has(rowStatus(row)) && !peer.rows.has(row.id));
-    const current = [...peer.rows.values()].filter(row => row.status !== 'deleted' && !row.hiddenAt).map(row => this.item(peer, row));
+    const workerIndex = this.activeWorkerIndex();
+    const current = [...peer.rows.values()].filter(row => !isHiddenHomeRow(row)).map(row => this.item(peer, row, workerIndex));
     return other.concat(current);
   }
   cacheSoon(peer) {

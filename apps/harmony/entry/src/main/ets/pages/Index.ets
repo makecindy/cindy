@@ -1526,7 +1526,8 @@ struct Index {
   }
 
   private rowTime(item: Item): string {
-    const date = new Date(item.updated || '');
+    const stamp = this.listOptions().inbox && item.status === 'archived' && item.archivedAt ? item.archivedAt : (item.updated || '');
+    const date = new Date(stamp);
     if (!Number.isFinite(date.getTime())) return '';
     return date.toDateString() === new Date().toDateString() ?
       date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0') :
@@ -1553,7 +1554,7 @@ struct Index {
   private homeTaskKey(task: Item): string { return JSON.stringify(['task', task.host, task.id]); }
 
   private currentTask(entry: DirectoryEntry): Item {
-    return this.homeTasks.get(entry.key) || entry.task!;
+    return this.homeTasks.get(this.homeTaskKey(entry.task!)) || entry.task!;
   }
 
   private directoryEntries(page: string): DirectoryEntry[] {
@@ -1569,7 +1570,7 @@ struct Index {
         if (this.collapsed.includes(group.key) && !this.listIsFiltered()) continue;
       }
       for (const task of group.rows) {
-        entries.push({ key: this.homeTaskKey(task), kind: 'task', task });
+        entries.push({ key: group.kind === 'pinned' ? 'pinned:' + this.homeTaskKey(task) : this.homeTaskKey(task), kind: 'task', task });
       }
       if (group.kind === 'project' && group.rows.length < group.total) entries.push({ key: 'more-' + group.key, kind: 'moreGroup', group });
     }
@@ -2954,7 +2955,7 @@ struct Index {
   private rowDetails(item:Item):string {
     const fields = this.listOptions().fields;
     const details:string[] = [];
-    if (fields.includes('project') && !this.groupProjects && item.project) details.push(item.projectName || this.basename(item.project));
+    if (fields.includes('project') && !this.projectList && (!this.groupProjects || this.listOptions().inbox) && item.project) details.push(item.projectName || this.basename(item.project));
     if (fields.includes('pr') && item.prLabel) details.push(item.prLabel);
     if (fields.includes('tokens') && item.tokenLabel) details.push(item.tokenLabel);
     if (fields.includes('cost') && item.costLabel) details.push(item.costLabel);

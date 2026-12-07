@@ -33,7 +33,7 @@ import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
@@ -982,7 +982,7 @@ export class Workspace {
   }
   async listTasks(version, limit) {
     const rows = await this.invoke('local-db:sessions:list', [limit, 'all'], version);
-    const tasks = rows.filter(row => row?.id && row.status !== 'deleted' && !row.hiddenAt).map(row => homeTask(row));
+    const tasks = rows.filter(row => row?.id && row.status !== 'deleted' && !row.hiddenAt && row.orcaRole !== 'worker' && row.source !== 'side-chat' && !(row.source === 'bot' && !isTeammateTask(row)) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(row.source))).map(row => homeTask(row));
     this.limit = limit;
     this.show({ tasks, moreTasks: rows.length >= limit && limit < 1000 });
     await this.cache.write(this.key('tasks', this.state.device, ''), tasks);
@@ -1884,7 +1884,10 @@ export class Workspace {
     }
     const mapped = homeTask(row);
     const metadata = { title: mapped.title, status: mapped.status || '', pinnedAt: mapped.pinnedAt || '',
-      project: mapped.project, snoozedUntil: mapped.snoozedUntil, snoozedAt: mapped.snoozedAt };
+      project: mapped.project, snoozedUntil: mapped.snoozedUntil, snoozedAt: mapped.snoozedAt,
+      ...('inboxHandledAt' in mapped ? { inboxHandledAt: mapped.inboxHandledAt } : {}),
+      ...(mapped.lastActivityAt ? { lastActivityAt: mapped.lastActivityAt } : {}),
+      ...('archivedAt' in row ? { archivedAt: mapped.archivedAt || '' } : {}) };
     this.home?.metadata(host, row.id, row);
     const tasks = this.state.tasks.map(item => item.id === row.id ? { ...item, ...metadata } : item);
     if (!tasks.some(item => item.id === row.id)) tasks.push(mapped);

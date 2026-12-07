@@ -4483,3 +4483,108 @@ test('companion details handles profile, memories, import flow and voice call se
   assert.equal(vc1.selectedVoice, 'shimmer');
   assert.equal(vc1.hasOverride, true);
 });
+
+// Tier 1. Harmony's HomeDevices adapter previously collapsed buildSessionScheduleIndex into a
+// boolean (putting finished recurring cron runs into Working and dropping unread schedule failures),
+// dropped inboxHandledAt/archivedAt/projectMuted/turnInboxPolicy, and leaked Orca workers into homeIndex.
+// Minimal failing input: one recurring cron run, one failed schedule run, bound follow-ups (handled vs
+// unhandled), Orca worker + lead, muted project, silent turn, pinned rows, and archivedAt ordering.
+test('home inbox parity: schedule follow-up, failed run status, worker filtering, muted/silent turns and archivedAt sort', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#inbox-parity');
+  const host = 'mac-inbox';
+  const rows = [
+    { id: 'cron-run', title: '[Schedule] Daily Check', source: 'scheduler', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:00:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z' },
+    { id: 'cron-failed', title: '[Schedule] Sentry Audit', source: 'scheduler', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:05:00.000Z', updatedAt: '2026-12-06T09:05:00.000Z' },
+    { id: 'bound-handled', title: 'PR Follow-up', status: 'active', workingDir: '/repo', inboxHandledAt: '2026-12-06T08:30:00.000Z', lastActivityAt: '2026-12-06T08:00:00.000Z', updatedAt: '2026-12-06T08:00:00.000Z' },
+    { id: 'bound-unhandled', title: 'PR Needs Review', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T08:10:00.000Z', updatedAt: '2026-12-06T08:10:00.000Z' },
+    { id: 'orca-lead', title: 'Team Lead', status: 'active', orcaRole: 'lead', workingDir: '/repo', inboxHandledAt: '2026-12-06T08:30:00.000Z', lastActivityAt: '2026-12-06T08:00:00.000Z', updatedAt: '2026-12-06T08:00:00.000Z' },
+    { id: 'orca-worker-follow', title: 'Worker · reviewer', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'orca-lead', workingDir: '/repo', updatedAt: '2026-12-06T08:20:00.000Z' },
+    { id: 'orca-worker-archived', title: 'Worker · old', status: 'archived', orcaRole: 'worker', orcaLeadSessionId: 'orca-lead', workingDir: '/repo', updatedAt: '2026-12-05T08:00:00.000Z' },
+    { id: 'make-row', title: 'Hidden Make', source: 'cindy-make', status: 'active', workingDir: '/repo', updatedAt: '2026-12-06T08:00:00.000Z' },
+    { id: 'feishu-dm', title: '[飞书·DM] Direct', source: 'bot', status: 'active', updatedAt: '2026-12-06T08:00:00.000Z' },
+    { id: 'side-chat-row', title: 'Side Chat', source: 'side-chat', status: 'active', updatedAt: '2026-12-06T08:00:00.000Z' },
+    { id: 'muted-idle', title: 'Muted Idle', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T08:50:00.000Z', updatedAt: '2026-12-06T08:50:00.000Z' },
+    { id: 'muted-error', title: 'Muted Error', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:15:00.000Z', updatedAt: '2026-12-06T09:15:00.000Z' },
+    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'pin-unhandled', title: 'Pinned Pending', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T09:20:00.000Z', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:20:00.000Z', updatedAt: '2026-12-06T09:20:00.000Z' },
+    { id: 'pin-handled', title: 'Pinned Settled', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T07:00:00.000Z', inboxHandledAt: '2026-12-06T09:30:00.000Z', lastActivityAt: '2026-12-06T09:00:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z' },
+    { id: 'arch-old-just-done', title: 'Old Just Done', status: 'archived', workingDir: '/repo', lastActivityAt: '2026-12-01T00:00:00.000Z', archivedAt: '2026-12-06T10:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+    { id: 'arch-newer-earlier-done', title: 'Newer Earlier Done', status: 'archived', workingDir: '/repo', lastActivityAt: '2026-12-06T09:00:00.000Z', archivedAt: '2026-12-06T09:30:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z' },
+  ];
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.directoryReady = true;
+  app.state.homeDisplay = { ...app.state.homeDisplay, inbox: true };
+  app.state.devices = [{ id: host, title: 'Mac' }];
+  app.cache = { read: async () => undefined, write: async () => {}, draftTasks: async () => new Set() };
+  app.client = {
+    openLink: async () => ({ capabilities: [] }),
+    closeLink() {},
+    async invoke(_host, { channel, args }, _timeout, options) {
+      options?.beforeDispatch?.();
+      if (channel === 'local-db:sessions:list') {
+        return { ok: true, result: rows.filter(r => args[1] === 'all' || r.status === args[1]).slice(0, args[0]) };
+      }
+      if (channel === 'maker:list-active') {
+        return { ok: true, result: { format: 'active-sessions-v2', sessions: [
+          { sessionId: 'muted-error', isTurnRunning: false, activityPhase: 'error', activityAttention: true },
+        ] } };
+      }
+      if (channel === 'maker:schedule:list') {
+        return { ok: true, result: [
+          { id: 'daily-cron', name: 'Daily Check', status: 'active' },
+          { id: 'failed-cron', name: 'Sentry Audit', status: 'active' },
+          { id: 'bound-1', name: 'PR Watch 1', status: 'active', targetSessionId: 'bound-handled' },
+          { id: 'bound-2', name: 'PR Watch 2', status: 'active', targetSessionId: 'bound-unhandled' },
+          { id: 'worker-sch', name: 'Worker Watch', status: 'active', targetSessionId: 'orca-worker-follow' },
+        ] };
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        return { ok: true, result: { runs: [
+          { scheduleId: 'daily-cron', scheduleName: 'Daily Check', scheduleStatus: 'active', runId: 'r-ok', sessionId: 'cron-run', status: 'success', firedAt: Date.parse('2026-12-06T09:00:00.000Z'), readAt: Date.parse('2026-12-06T09:01:00.000Z') },
+          { scheduleId: 'failed-cron', scheduleName: 'Sentry Audit', scheduleStatus: 'active', runId: 'r-fail', sessionId: 'cron-failed', status: 'failed', firedAt: Date.parse('2026-12-06T09:05:00.000Z'), readAt: null, errorMsg: 'boom' },
+        ] } };
+      }
+      if (channel === 'sidebar-settings:get-project-aliases') {
+        return { ok: true, result: { aliases: [], mutedProjects: ['local:/muted'], platform: 'darwin', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } } };
+      }
+      return { ok: true, result: [] };
+    },
+  };
+  app.show({ relay: 'online' });
+  await app.home.sync(true, true);
+  await until(() => {
+    const cron = app.state.homeIndex.find(r => r.id === 'cron-failed');
+    const muted = app.state.homeIndex.find(r => r.id === 'muted-idle');
+    const lead = app.state.homeIndex.find(r => r.id === 'orca-lead');
+    return cron?.rightStatus === 'error' && muted?.projectMuted === true && lead?.followingSchedule === true;
+  });
+
+  // Push a silent completion for silent-turn and verify idle clear does not leave stale signals.
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'silent-turn', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+
+  const byId = id => app.state.homeIndex.find(r => r.id === id);
+  // Orca workers, detail-only bot/side-chat rows and Cindy Make sessions never leak into homeIndex.
+  assert.equal(byId('orca-worker-follow'), undefined);
+  assert.equal(byId('orca-worker-archived'), undefined);
+  assert.equal(byId('make-row'), undefined);
+  assert.equal(byId('feishu-dm'), undefined);
+  assert.equal(byId('side-chat-row'), undefined);
+  // Recurring cron historical run is scheduled, NOT an active bound follow-up.
+  assert.equal(byId('cron-run').scheduled, true);
+  assert.equal(byId('cron-run').followingSchedule, false);
+  // Unread failed schedule run gets red error rightStatus.
+  assert.equal(byId('cron-failed').rightStatus, 'error');
+  assert.equal(byId('cron-failed').scheduleHasUnreadFailedRun, true);
+  assert.equal(byId('cron-failed').followingSchedule, false);
+
+  const sections = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
+  const ids = key => sections.find(s => s.key === key).rows.map(r => r.id);
+  assert.deepEqual(ids('pinned'), ['pin-unhandled', 'pin-handled']);
+  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'cron-failed', 'cron-run', 'bound-unhandled']);
+  assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
+  assert.deepEqual(ids('inbox-snoozed'), []);
+  assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
+});

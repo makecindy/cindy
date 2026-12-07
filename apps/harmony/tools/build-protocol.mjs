@@ -48,7 +48,7 @@ const bundle = await build({
       export { patchSessionWithDeleteTarget, isTransientRemoteError } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
       export { sharedTaskErrorKey } from './apps/mobile/src/device-link/sharedTaskCompatibility.ts';
-      export { filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
+      export { CINDY_MAKE_ENABLED, filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
       export { createPluginManagementClient } from './apps/mobile/src/plugins/pluginManagementClient.ts';
       export { marketItemMatchesPlugin } from './apps/mobile/src/plugins/pluginManagementTypes.ts';
       export { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
@@ -71,14 +71,14 @@ const bundle = await build({
       export { composerSlashInvocationName, detectComposerTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources, insertSlashCommand, insertAtResource, serializeAtResource } from './packages/maker-shared/src/composerPalette.ts';
       export { canUseLocalCodexRateLimitControl } from './apps/mobile/src/session/sessionControls.ts';
       export { summarizeCodexRateLimitReset } from './packages/maker-shared/src/sessionControls.ts';
-      export { parseOrcaTeamWorkers } from './packages/maker-shared/src/orcaTeam.ts';
+      export { parseOrcaTeamWorkers, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './packages/maker-shared/src/orcaTeam.ts';
       export { ORCA_EXECUTION_DEVICES_CHANNEL } from './packages/device-link/src/orcaRemoteWorker.ts';
       export { TASK_TAG_COLORS, taskTagNameKey } from './packages/maker-shared/src/taskTags.ts';
       export { default as zhTagNames } from './apps/mobile/src/i18n/locales/zh-CN/taskTags.json';
       export { default as enTagNames } from './apps/mobile/src/i18n/locales/en/taskTags.json';
       export { PROJECT_EMOJIS, validProjectIcon } from './packages/maker-shared/src/projectIcons.ts';
       export { parseProjectDirectories } from './packages/maker-shared/src/projectDirectories.ts';
-      export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
+      export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
       export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters } from './packages/maker-shared/src/projectIcons.ts';
       export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';
       export { projectWorkActivities } from './packages/maker-shared/src/workActivityProjection.ts';
@@ -147,6 +147,7 @@ const bundle = await build({
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
       export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
+      export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
       export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
       export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
@@ -158,7 +159,7 @@ const bundle = await build({
       export { readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, emptyRateHistory, recordTokenSpeed, recordRunningTokenRate, RATE_SAMPLE_FRESH_MS } from './packages/maker-shared/src/runningTokenRateHistory.ts';
       export { getSessionListCollapseView } from './packages/maker-shared/src/sessionListCollapse.ts';
       export { sessionTaskProjectIconDirectory } from './packages/maker-shared/src/worktreePaths.ts';
-      export { hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
+      export { getSessionArchivedActivityAt, hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
       export { resolveLoginStage } from './apps/mobile/src/auth/loginSkinLayout.ts';
       export { buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey } from './packages/device-link/src/attachmentOssRef.ts';
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';

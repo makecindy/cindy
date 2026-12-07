@@ -1,19 +1,26 @@
-import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
+import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
   sessionTaskProjectIconDirectory } from './protocol.generated';
 
-export function activityFields(signal, interrupted) {
-  const running = signal?.isTurnRunning === true || signal?.activityPhase === 'running';
-  const phase = signal?.activityPhase;
+export function activityFields(signal, interrupted, schedule) {
+  const running = signal?.isTurnRunning === true || signal?.activityPhase === 'running' || schedule?.running === true;
+  const phase = ['running', 'needs-interaction', 'completed', 'error'].includes(signal?.activityPhase) ? signal.activityPhase : undefined;
   const attention = signal?.activityAttention === true;
   const cleared = !attention && (phase === 'completed' || phase === 'error');
+  const scheduleUnreadCount = schedule?.unreadCount || 0;
+  const scheduleHasUnreadFailedRun = schedule?.hasUnreadFailedRun === true;
   const rightStatus = interrupted ? 'error' : resolveMobileSessionRightStatus({
     livePhase: cleared ? undefined : phase, liveAttention: attention,
-    running, pendingInteractionCount: 0, scheduleUnreadCount: 0,
+    running, pendingInteractionCount: 0, scheduleUnreadCount, scheduleHasUnreadFailedRun,
   });
-  return { running, rightStatus };
+  return {
+    running, rightStatus,
+    ...(scheduleUnreadCount > 0 ? { scheduleUnreadCount } : {}),
+    ...(scheduleHasUnreadFailedRun ? { scheduleHasUnreadFailedRun: true } : {}),
+    ...(signal?.turnInboxPolicy ? { turnInboxPolicy: signal.turnInboxPolicy } : {}),
+  };
 }
 
-export function homeTask(row, signal) {
+export function homeTask(row, signal, schedule) {
   const interrupted = hasPendingSessionInterruption(row);
   const money = resolveSessionTotalMoney(row);
   return {
@@ -22,12 +29,15 @@ export function homeTask(row, signal) {
     tags: Array.isArray(row.tags) ? row.tags.filter(tag => tag?.id && tag.color).map(tag => ({ id: tag.id, name: tag.name, color: tag.color })) : [],
     teammate: isTeammateOwnInboxTask(row), botId: row.botId || row.companion?.botId,
     snoozedAt: row.snoozedAt, snoozedUntil: row.snoozedUntil, userSendAt: row.userSendAt,
+    ...('inboxHandledAt' in row ? { inboxHandledAt: row.inboxHandledAt } : {}),
+    ...(row.lastActivityAt ? { lastActivityAt: row.lastActivityAt } : {}),
+    ...(row.archivedAt ? { archivedAt: row.archivedAt } : {}),
     remoteHostId: row.remoteHostId || '',
     project: sessionTaskProjectIconDirectory(row) || '', summary: row.preview || row.summary || '',
     created: row.createdAt || '', updated: row.lastActivityAt || row.userSendAt || row.updatedAt || row.createdAt || '',
     agentKind: row.agentKind || '', lead: row.orcaRole === 'lead', attached: row.attached === true || row.deviceLinkAttached === true,
     remote: !!row.agentDeviceId, hasDraft: row.hasDraft === true || row.hasPausedQueue === true || row.composerDraft === true,
-    scheduled: row.source === 'scheduler' || (row.title || '').startsWith('[Schedule] '), status: row.status || '', interrupted, ...activityFields(signal || row, interrupted),
+    scheduled: row.source === 'scheduler' || (row.title || '').startsWith('[Schedule] '), status: row.status || '', interrupted, ...activityFields(signal || row, interrupted, schedule),
   };
 }
 
@@ -121,24 +131,33 @@ export function matchesHomeDisplay(row, options, now) {
     (!options.days || Date.parse(row.updated || '') >= now - options.days * 86400000) &&
     !(options.hideAutomation && row.scheduled) && !(options.hideBuddies && row.teammate);
 }
-const waiting = row => row.interrupted || row.rightStatus === 'awaiting' || row.rightStatus === 'error';
-const rank = row => liveTaskPriorityRank({ waiting: waiting(row), unread: row.rightStatus === 'done', running: row.running });
+const waiting = row => row.interrupted || row.rightStatus === 'awaiting' || row.rightStatus === 'error' || row.scheduleHasUnreadFailedRun === true;
+const unread = row => row.rightStatus === 'done' || (row.scheduleUnreadCount || 0) > 0;
+const rank = row => liveTaskPriorityRank({ waiting: waiting(row), unread: unread(row), running: row.running === true });
 export function compareHomePriority(a, b) { return rank(a) - rank(b); }
+const archivedActivity = row => getSessionArchivedActivityAt({
+  archivedAt: row.archivedAt,
+  lastActivityAt: row.lastActivityAt,
+  userSendAt: row.userSendAt,
+  updatedAt: row.updated || '',
+}) || row.updated || '';
 export function inboxGroups(rows, now) {
   const sections = new Map(['inbox', 'working', 'snoozed', 'archived'].map(kind =>
     [kind, { key: 'inbox-' + kind, kind: 'inbox', head: { id: kind, title: '' }, rows: [], total: 0 }]));
   const pinned = [];
   for (const row of rows) {
-    if (row.pinnedAt) { pinned.push(row); continue; }
+    if (row.pinnedAt) pinned.push(row);
     const kind = taskInboxSection(row, {
-      waiting: waiting(row), running: row.running, unread: row.rightStatus === 'done',
+      waiting: waiting(row), running: row.running === true, unread: unread(row),
       following: row.followingSchedule === true, teammate: row.teammate,
+      projectMuted: row.projectMuted === true, turnInboxPolicy: row.turnInboxPolicy,
     }, now);
     if (kind) sections.get(kind).rows.push(row);
   }
   for (const [kind, section] of sections) {
+    const activityAt = kind === 'archived' ? archivedActivity : row => row.updated || '';
     section.rows.sort((a, b) => (kind === 'snoozed' ? taskSnoozeUntil(a) - taskSnoozeUntil(b) : 0)
-      || (Date.parse(b.updated) || 0) - (Date.parse(a.updated) || 0) || a.id.localeCompare(b.id));
+      || (Date.parse(activityAt(b)) || 0) - (Date.parse(activityAt(a)) || 0) || a.id.localeCompare(b.id));
     section.total = section.rows.length;
   }
   const result = [...sections.values()];
