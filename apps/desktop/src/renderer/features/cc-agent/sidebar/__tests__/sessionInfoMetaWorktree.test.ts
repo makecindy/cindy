@@ -4,7 +4,8 @@ import { createElement } from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SessionInfoMeta } from '../SessionInfoMeta';
+import type { Session } from '@/lib/ccAgent.types';
+import { buildSessionInfoPieces, SessionInfoMeta } from '../SessionInfoMeta';
 import type { SessionWorktreeInfo } from '../sessionWorktreeInfo';
 
 const reveal = vi.fn();
@@ -40,6 +41,26 @@ const managed: SessionWorktreeInfo = {
   source: 'managed',
   canReveal: true,
 };
+
+it('shows the selected working directory as a short path with the original full path', () => {
+  const workingDir = 'D:\\repos\\Cindy\\apps\\desktop';
+  const session = { workingDir } as Session;
+  const t = (key: string) => key;
+  const { rerender } = render(createElement(SessionInfoMeta, {
+    pieces: buildSessionInfoPieces(session, [], undefined, t),
+  }));
+  expect(screen.queryByTitle(workingDir)).toBeNull();
+
+  rerender(createElement(SessionInfoMeta, {
+    pieces: buildSessionInfoPieces(session, ['workingDir'], undefined, t),
+  }));
+  expect(screen.getByTitle(workingDir).textContent).toBe('…/apps/desktop');
+
+  rerender(createElement(SessionInfoMeta, {
+    pieces: buildSessionInfoPieces({ ...session, workingDir: null }, ['workingDir'], undefined, t),
+  }));
+  expect(screen.queryByText('…/apps/desktop')).toBeNull();
+});
 
 describe('SessionInfoMeta worktree 徽标', () => {
   it('shows only the worktree icon in task info, not the name', () => {
