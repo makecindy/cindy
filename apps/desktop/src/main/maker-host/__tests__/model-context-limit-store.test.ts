@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime.js';
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-context-limit-'));
 let ownerId = 'test-owner';
@@ -43,6 +44,7 @@ import {
 } from '../model-context-limit-store';
 
 import { clearSessionProvider } from '../session-provider-store.js';
+import { resolveConfiguredContextWindow } from '../model-context-settings.js';
 
 const PREFS = path.join(tempRoot, 'test-owner', 'model-context-limit-prefs.json');
 
@@ -52,6 +54,33 @@ function writeRawPrefs(value: unknown): void {
 }
 
 describe('model context limit store', () => {
+  it('caps unverified managed Ollama task and model budgets at the active num_ctx', () => {
+    const modelId = 'qwen3:latest';
+    const managedOllama = {
+      id: MANAGED_OLLAMA_PROVIDER_ID,
+      name: 'Managed Ollama',
+      routing: {},
+      models: {
+        pi: [{
+          id: modelId,
+          name: 'Qwen',
+          contextWindow: 4_096,
+          contextWindowMax: 1_048_576,
+          contextWindowVerified: false,
+          efforts: [],
+          defaultEffort: null,
+        }],
+      },
+    } as unknown as Catalog['providers'][number];
+    const catalog: Pick<Catalog, 'providers'> = { providers: [managedOllama] };
+    writeModelContextLimit('pi', MANAGED_OLLAMA_PROVIDER_ID, modelId, 1_048_576);
+    expect(resolveConfiguredContextWindow(
+      catalog, 'pi', MANAGED_OLLAMA_PROVIDER_ID, modelId, 1_048_576,
+    )).toBe(4_096);
+    expect(resolveConfiguredContextWindow(
+      catalog, 'pi', MANAGED_OLLAMA_PROVIDER_ID, modelId, null,
+    )).toBe(4_096);
+  });
   // Unit: one model edit must reach every engine, including a later-enabled bridge alias;
   // the old test only checked an explicit batch of per-harness writes.
   it('shares one supplier/model policy across harnesses and resets to 90 without reviving old globals', async () => {
