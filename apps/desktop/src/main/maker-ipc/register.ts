@@ -21764,11 +21764,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       getMeta: (id) => maker.getSessionMeta(id),
       buildCreateOpts: (id, meta) => buildCreateOptsForQueuedSession(id, meta, true),
       reconcileCreateOpts: async (id, opts) => {
-        const co = buildCreateOptsWithStderr({
+        const co: MakerSessionCreateOpts = {
           ...opts,
           effort: opts.effort as Effort | undefined,
           permissionMode: permissionModeOrAsk(opts.permissionMode),
-        });
+        };
         await reconcileCreateOptsAgainstDb(id, co);
         await synthesizeOrcaVendorOptionsFromDb(id, co);
         if (co.extraDirs === undefined) {
@@ -21782,7 +21782,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             });
           }
         }
-        return co;
+        return buildCreateOptsWithStderr(co);
       },
       bootstrap: async (opts) => (await bootstrapSession(opts, assertOwner)).session,
       assertCurrent: async () => { await grant.assertCurrent(); assertOwner(); },

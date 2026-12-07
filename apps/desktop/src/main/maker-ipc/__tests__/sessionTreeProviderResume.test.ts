@@ -96,9 +96,11 @@ describe('Pi session-tree lazy resume provider route', () => {
       "if (session.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');",
     );
     const reconcileIdx = pageRestore.indexOf('await reconcileCreateOptsAgainstDb(id, co);');
+    const stderrIdx = pageRestore.indexOf('buildCreateOptsWithStderr(');
     const bootstrapIdx = pageRestore.indexOf('bootstrapSession(');
     expect(pageRestore).toContain('reconcileCreateOpts:');
     expect(reconcileIdx).toBeGreaterThanOrEqual(0);
+    expect(stderrIdx).toBeGreaterThan(reconcileIdx);
     expect(bootstrapIdx).toBeGreaterThan(reconcileIdx);
   });
 });
