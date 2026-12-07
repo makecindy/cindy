@@ -13,11 +13,20 @@ import { request } from './platform';
 import { uploadedFile } from './media';
 
 const directory = ctx => ctx.cacheDir + '/attachment-staging';
+export const SHARE_RETENTION_MS = 10 * 60 * 1000;
+const STAGING_TRANSIENT_FILE = /^(?:[a-f0-9-]{36}|preview-[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?)$/i;
+const SHARE_IMAGE_FILE = /^(?:share-)?[a-f0-9-]{36}\.png$/i;
+let shareCleanupTimer = null;
+let shareCleanupDueAt = 0;
+
 function previewPath(ctx, name) {
   const ext = /\.[a-z0-9]{1,10}$/i.exec(name)?.[0] || '';
   return directory(ctx) + '/preview-' + util.generateRandomUUID(true) + ext;
 }
 export function newPreviewAsset(ctx, name) { return previewAsset(previewPath(ctx, name)); }
+export function newShareImagePath(ctx) {
+  return directory(ctx) + '/share-' + util.generateRandomUUID(true) + '.png';
+}
 function previewAsset(path) {
   return { path, url: fileUri.getUriFromPath(path), dispose: () => fs.unlink(path).catch(() => {}) };
 }
@@ -77,10 +86,78 @@ export async function downloadFilePreview(ctx, name, url, expectedSize, onCancel
   } finally { finished = true; session.close(); }
 }
 
-export async function cleanStaging(ctx) {
+function shareRemainingMs(stat, nowMs, retentionMs) {
+  if (retentionMs <= 0) return 0;
+  const mtime = stat?.mtime;
+  if (!Number.isFinite(mtime) || mtime <= 0) return 0;
+  // @ohos.file.fs Stat.mtime is in seconds since Unix epoch.
+  const ageMs = Math.max(0, nowMs - mtime * 1000);
+  return ageMs >= retentionMs ? 0 : retentionMs - ageMs + 1000;
+}
+
+function clearShareCleanupTimer() {
+  if (shareCleanupTimer !== null) {
+    clearTimeout(shareCleanupTimer);
+    shareCleanupTimer = null;
+  }
+  shareCleanupDueAt = 0;
+}
+
+function armShareCleanup(ctx, delayMs, retentionMs) {
+  const dueAt = Date.now() + delayMs;
+  if (shareCleanupTimer !== null && shareCleanupDueAt <= dueAt) return;
+  clearShareCleanupTimer();
+  shareCleanupDueAt = dueAt;
+  shareCleanupTimer = setTimeout(() => {
+    shareCleanupTimer = null;
+    shareCleanupDueAt = 0;
+    cleanExpiredShares(ctx, Date.now(), retentionMs).then(({ nextDelayMs }) => {
+      if (nextDelayMs > 0) armShareCleanup(ctx, nextDelayMs, retentionMs);
+    }).catch(() => {});
+  }, delayMs);
+}
+
+export function scheduleShareCleanup(ctx, retentionMs = SHARE_RETENTION_MS) {
+  armShareCleanup(ctx, Math.max(0, retentionMs) + 1000, retentionMs);
+}
+
+// Keep recent share copies readable while the target app opens its URI grant, then sweep expired files.
+export async function cleanExpiredShares(ctx, now = Date.now(), retentionMs = SHARE_RETENTION_MS) {
   const dir = directory(ctx);
-  if (!fs.accessSync(dir)) fs.mkdirSync(dir);
-  for (const name of await fs.listFile(dir)) if (/^(?:[a-f0-9-]{36}|preview-[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?)$/i.test(name)) await fs.unlink(dir + '/' + name);
+  if (!fs.accessSync(dir)) {
+    clearShareCleanupTimer();
+    return { removed: 0, nextDelayMs: 0 };
+  }
+  let removed = 0;
+  let nextDelayMs = 0;
+  for (const name of await fs.listFile(dir)) {
+    if (!SHARE_IMAGE_FILE.test(name)) continue;
+    const path = dir + '/' + name;
+    let remaining = 0;
+    try {
+      remaining = shareRemainingMs(await fs.stat(path), now, retentionMs);
+    } catch {
+      continue;
+    }
+    if (remaining === 0) {
+      await fs.unlink(path).catch(() => {});
+      removed++;
+    } else if (!nextDelayMs || remaining < nextDelayMs) {
+      nextDelayMs = remaining;
+    }
+  }
+  if (nextDelayMs === 0) clearShareCleanupTimer();
+  return { removed, nextDelayMs };
+}
+
+export async function cleanStaging(ctx, now = Date.now(), retentionMs = SHARE_RETENTION_MS) {
+  const dir = directory(ctx);
+  if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+  for (const name of await fs.listFile(dir)) {
+    if (STAGING_TRANSIENT_FILE.test(name)) await fs.unlink(dir + '/' + name).catch(() => {});
+  }
+  const { nextDelayMs } = await cleanExpiredShares(ctx, now, retentionMs);
+  if (nextDelayMs > 0) armShareCleanup(ctx, nextDelayMs, retentionMs);
 }
 
 export async function pickFile(ctx, image, remaining, capture = false) {

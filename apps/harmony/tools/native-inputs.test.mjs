@@ -97,7 +97,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
     '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
     './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
-    './nativeMedia': 'export let cleanStaging,pickFile,uploadFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
+    './nativeMedia': 'export let cleanStaging,cleanExpiredShares,pickFile,uploadFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
@@ -283,4 +283,176 @@ test('browse the last tall message, distinguish incoming messages from history, 
   assert.equal(viewport.unread, false);
   viewport.observeTail({ id: 'anchor' }, [{ id: 'anchor' }, { id: 'host-reply', role: 'assistant' }], true);
   assert.equal(viewport.unread, true);
+});
+
+// Tier 1 (unit). Tests ShareMessage.ets (sharePixels) + nativeMedia.js (cleanExpiredShares, cleanStaging).
+// Basis: issue #15639 & docs/dev-rules/harmony-development.md (temporary share copies must expire on schedule).
+// Gap: existing tests did not cover share screenshot staging filenames or retention-based sweeping.
+// Minimal failing input: a share PNG written as <UUID>.png or share-<UUID>.png surviving past SHARE_RETENTION_MS.
+test('share message screenshot stays readable within retention window and is cleaned after expiry or failure', async () => {
+  const routes = {
+    '@kit.AbilityKit': 'export {};',
+    '@kit.ArkUI': 'export {};',
+    '@kit.ImageKit': 'export const image = globalThis.shareTest.image;',
+    '@ohos.file.fs': 'export default globalThis.shareTest.fs;',
+    '@ohos.file.fileuri': 'export default { getUriFromPath: p => "file://org.test.cindy" + p };',
+    '@ohos.util': 'export default { generateRandomUUID: () => globalThis.shareTest.nextUuid() };',
+    '@ohos.file.hash': 'export default {};',
+    '@ohos.file.picker': 'export default {};',
+    '@ohos.multimedia.cameraPicker': 'export default {};',
+    '@ohos.multimedia.camera': 'export default {};',
+    '@ohos.file.photoAccessHelper': 'export default {};',
+    '@ohos.data.uniformTypeDescriptor': 'export default {};',
+    '@hms.collaboration.rcp': 'export default {};',
+    '@hms.collaboration.systemShare': 'export default globalThis.shareTest.systemShare;',
+    './protocol.generated': 'export const deviceLinkApiBaseUrl = "https://test.invalid";',
+    './platform': 'export const request = async () => ({});',
+    './media': 'export const uploadedFile = (m, k) => ({ ...m, id: k });',
+  };
+  const bundle = await build({
+    stdin: {
+      contents: `
+        export { sharePixels } from './entry/src/main/ets/pages/ShareMessage.ets';
+        export { cleanStaging, cleanExpiredShares, SHARE_RETENTION_MS } from './entry/src/main/ets/services/nativeMedia.js';
+      `,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'ts',
+    },
+    format: 'esm',
+    bundle: true,
+    write: false,
+    loader: { '.ets': 'ts' },
+    plugins: [{
+      name: 'share-cleanup-test',
+      setup(b) {
+        b.onResolve({ filter: /.*/ }, a => a.path in routes ? { namespace: 'share-stub', path: a.path } : null);
+        b.onLoad({ filter: /.*/, namespace: 'share-stub' }, a => ({ contents: routes[a.path] }));
+      },
+    }],
+  });
+
+  const dir = '/cache/attachment-staging';
+  const files = new Map();
+  const clockMs = Date.now();
+  let uuidSeq = 0;
+  let showCalls = [];
+  let failShow = false;
+  let failPack = false;
+  let nextFd = 1;
+  const openFds = new Map();
+
+  const fsStub = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2 },
+    accessSync: p => p === dir || files.has(p),
+    mkdirSync: () => {},
+    listFile: async d => d === dir ? [...files.keys()].map(p => p.slice(dir.length + 1)) : [],
+    open: async path => {
+      const fd = nextFd++;
+      openFds.set(fd, path);
+      files.set(path, { mtime: Math.floor(clockMs / 1000), bytes: '' });
+      return { fd };
+    },
+    close: async ({ fd }) => { openFds.delete(fd); },
+    stat: async path => {
+      const entry = files.get(path);
+      if (!entry) throw new Error('ENOENT');
+      return { mtime: entry.mtime, size: entry.bytes.length };
+    },
+    unlink: async path => { files.delete(path); },
+  };
+
+  globalThis.shareTest = {
+    fs: fsStub,
+    nextUuid: () => `11111111-1111-4111-8111-${String(++uuidSeq).padStart(12, '0')}`,
+    image: {
+      createImagePacker: () => ({
+        packToFile: async (_pixels, fd) => {
+          if (failPack) throw new Error('PACK_FAILED');
+          const p = openFds.get(fd);
+          if (p && files.has(p)) files.get(p).bytes = 'PNG_MOCK_BYTES';
+        },
+        release: async () => {},
+      }),
+    },
+    systemShare: {
+      SharedData: class { constructor(record) { this.record = record; } },
+      ShareController: class {
+        constructor(data) { this.data = data; }
+        async show(_ctx) {
+          showCalls.push(this.data.record.uri);
+          if (failShow) throw new Error('SHARE_SHEET_FAILED');
+        }
+      },
+    },
+  };
+
+  const ctx = { cacheDir: '/cache' };
+  const ui = { getHostContext: () => ctx };
+  const fakePixels = () => ({ release: async () => {} });
+  let cleanExpiredShares;
+  try {
+    const mod = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+    cleanExpiredShares = mod.cleanExpiredShares;
+    const { sharePixels, cleanStaging, SHARE_RETENTION_MS } = mod;
+
+    // Seed pre-existing staging files: an upload temp, a preview temp, an expired legacy <UUID>.png, and an unrelated file.
+    const uploadPath = `${dir}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
+    const previewPath = `${dir}/preview-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.pdf`;
+    const legacySharePath = `${dir}/cccccccc-cccc-4ccc-8ccc-cccccccccccc.png`;
+    const unrelatedPath = `${dir}/keep-me.txt`;
+    files.set(uploadPath, { mtime: Math.floor(clockMs / 1000), bytes: 'u' });
+    files.set(previewPath, { mtime: Math.floor(clockMs / 1000), bytes: 'p' });
+    files.set(legacySharePath, { mtime: Math.floor((clockMs - SHARE_RETENTION_MS - 5000) / 1000), bytes: 'legacy' });
+    files.set(unrelatedPath, { mtime: Math.floor((clockMs - SHARE_RETENTION_MS * 2) / 1000), bytes: 'k' });
+
+    // 1. Sharing a fictional message screenshot sweeps the expired legacy PNG and writes share-<UUID>.png.
+    await sharePixels(ui, fakePixels());
+    assert.equal(files.has(legacySharePath), false, 'expired legacy <UUID>.png must be swept');
+    const sharedPath = `${dir}/share-11111111-1111-4111-8111-000000000001.png`;
+    assert.equal(files.get(sharedPath)?.bytes, 'PNG_MOCK_BYTES');
+    assert.deepEqual(showCalls, ['file://org.test.cindy' + sharedPath]);
+
+    // 2. Within the retention window, neither foreground cleanup nor restart staging cleanup deletes the fresh share copy.
+    const freshSweep = await cleanExpiredShares(ctx, clockMs + SHARE_RETENTION_MS - 10_000);
+    assert.equal(freshSweep.removed, 0);
+    assert.ok(freshSweep.nextDelayMs > 0);
+    assert.equal(files.has(sharedPath), true, 'fresh share copy must remain readable for receiving app');
+
+    await cleanStaging(ctx, clockMs + 30_000);
+    assert.equal(files.has(uploadPath), false, 'upload staging file must still be cleaned on startup');
+    assert.equal(files.has(previewPath), false, 'preview staging file must still be cleaned on startup');
+    assert.equal(files.has(sharedPath), true, 'fresh share copy must survive quick restart during hand-off');
+    assert.equal(files.has(unrelatedPath), true, 'unrelated files must not be touched');
+
+    // 3. Once retention expires, cleanExpiredShares removes the share copy and clears pending timers.
+    const expiredSweep = await cleanExpiredShares(ctx, clockMs + SHARE_RETENTION_MS + 1000);
+    assert.equal(expiredSweep.removed, 1);
+    assert.equal(expiredSweep.nextDelayMs, 0);
+    assert.equal(files.has(sharedPath), false, 'expired share copy must be removed');
+
+    // 4. Cancelled share, pack failure, and show failure must unlink immediately without leaving copies behind.
+    await sharePixels(ui, fakePixels(), () => false);
+    assert.equal(files.has(`${dir}/share-11111111-1111-4111-8111-000000000002.png`), false);
+
+    failPack = true;
+    await assert.rejects(sharePixels(ui, fakePixels()), /PACK_FAILED/);
+    assert.equal(files.has(`${dir}/share-11111111-1111-4111-8111-000000000003.png`), false);
+    failPack = false;
+
+    failShow = true;
+    await assert.rejects(sharePixels(ui, fakePixels()), /SHARE_SHEET_FAILED/);
+    assert.equal(files.has(`${dir}/share-11111111-1111-4111-8111-000000000004.png`), false);
+    failShow = false;
+
+    // 5. Logout / account-clear immediate sweep (retentionMs = 0) deletes even a fresh share copy.
+    await sharePixels(ui, fakePixels());
+    const freshAfterLogoutPath = `${dir}/share-11111111-1111-4111-8111-000000000005.png`;
+    assert.equal(files.has(freshAfterLogoutPath), true);
+    const forced = await cleanExpiredShares(ctx, clockMs, 0);
+    assert.equal(forced.removed, 1);
+    assert.equal(files.has(freshAfterLogoutPath), false);
+  } finally {
+    if (cleanExpiredShares) await cleanExpiredShares(ctx, clockMs, 0).catch(() => {});
+    delete globalThis.shareTest;
+  }
 });

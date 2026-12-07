@@ -2566,6 +2566,7 @@ export class Workspace {
   }
   foreground() {
     this.backgrounded = false;
+    if (this.context) this.native?.cleanExpiredShares?.(this.context).catch(() => {});
     this.peerRecovery?.resume();
     if (this.state.task && this.state.linked) this.refreshAfterTask = true;
     else this.refreshHomeOnReturn();
@@ -3076,7 +3077,11 @@ export class Workspace {
     this.resetTask();
     client?.stop();
     this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', selfName: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', accountOrg: '', accountOrgLogo: '', relay: '', devices: [], error: '' });
-    await Promise.all([this.storeSession(null), owner && !keepLocal && this.cache.forget(owner)]);
+    await Promise.all([
+      this.storeSession(null),
+      owner && !keepLocal && this.cache.forget(owner),
+      this.context && this.native?.cleanExpiredShares?.(this.context, Date.now(), 0).catch(() => {}),
+    ]);
     if (owner && this.native) {
       const disable = () => this.native.disablePush(owner, access);
       this.pushQueue = (this.pushQueue || Promise.resolve()).then(disable, disable);
