@@ -41,7 +41,8 @@ function renderProject(searchOpen: boolean) {
   const inset = { contentInsetAdjustmentBehavior: 'automatic' };
   const scope: Record<string, unknown> = {
     createElement, projectWorkingDir: '/project', sections: [], displaySections: [],
-    showConnectionBanner: false, loading: false, status: 'connected', styles: {}, effectiveError: null,
+    showConnectionBanner: false, showCachedHistoryNotice: false, localNetworkStatus: 'available',
+    loading: false, status: 'connected', styles: {}, effectiveError: null,
     simpleScrollScreenSafeAreaEdges: () => ['left', 'right', 'bottom'],
     simpleScrollInsetProps: inset, usesNativeStackHeader: () => true, headerHeight: 88,
     insets: { left: 0, right: 72 },

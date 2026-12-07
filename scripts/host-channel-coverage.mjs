@@ -63,6 +63,11 @@ const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置�
 export const OWNERSHIP_RULES = [
   {
     owner: 'B',
+    reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
+    channel: /^ghosts:defer-ui-prompt$/,
+  },
+  {
+    owner: 'B',
     reason: '窗口外壳、窗口布局与多窗口',
     channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:secondary-window:|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,
     module: /^(sidebar-tab-window|sidebarWindowExpansionIpc|right-sidebar-window|resource-usage-window|agent-island|menubar|windowMaximizedStateIpc)\b/,
@@ -856,17 +861,22 @@ function enclosingFunctionName(node) {
  * `unresolved` instead of being dropped: a silently skipped contract channel
  * would be reported as window-local while the client actually proxies it.
  */
-export function collectContractChannels(sf, property, constValues, within) {
+export function collectContractChannels(sf, property, constValues, { within, defaultKind = 'invoke' } = {}) {
   const values = [];
   const unresolved = [];
   const visit = (node) => {
     if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === property) {
       const resolved = isContractPassThrough(node.initializer) ? [] : constValues(node.initializer);
-      if (resolved) values.push(...resolved);
+      const ipcKind = node.parent.properties.find((sibling) => ts.isPropertyAssignment(sibling)
+        && ts.isIdentifier(sibling.name) && sibling.name.text === 'ipcKind');
+      const kinds = ipcKind ? constValues(ipcKind.initializer) : [defaultKind];
+      if (resolved && kinds?.length === 1 && ['invoke', 'event', 'sync'].includes(kinds[0])) {
+        values.push(...resolved.filter(Boolean).map((channel) => `${kinds[0]}:${channel}`));
+      }
       else unresolved.push({
         file: rel(sf.fileName),
         line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-        expression: node.initializer.getText(sf).slice(0, 80),
+        expression: (resolved && ipcKind ? ipcKind.initializer : node.initializer).getText(sf).slice(0, 80),
       });
     }
     ts.forEachChild(node, visit);
@@ -1008,13 +1018,11 @@ function readContract(program, checker, constValues) {
     collectContractChannels(contractFile, 'desktopChannel', constValues),
     collectContractChannels(delegationFile, 'channel', constValues),
     // Sync channels prefetched from the host at client-mode start.
-    collectContractChannels(bootstrapFile, 'channel', constValues, 'installHostClientMode'),
+    collectContractChannels(bootstrapFile, 'channel', constValues, { within: 'installHostClientMode', defaultKind: 'sync' }),
     ...registryFiles.map((sf) => collectContractChannels(sf, 'channel', constValues)),
   ];
   requireResolvedContract(parts.flatMap((part) => part.unresolved));
-  const proxied = new Set(parts.flatMap((part) => part.values));
-  proxied.delete('');
-  return proxied;
+  return new Set(parts.flatMap((part) => part.values));
 }
 
 const MAIN_PREFIX = 'apps/desktop/src/main/';
@@ -1027,6 +1035,10 @@ export function owningFile(registration) {
 
 const UNLISTED_DOMAIN = '未登记前缀';
 
+function contractKey({ kind = 'invoke', channel, sync }) {
+  return `${sync ? 'sync' : kind}:${channel}`;
+}
+
 /**
  * contract / client first, then ownership. `basis` says which part decided:
  * `rule` (OWNERSHIP_RULES), `dependency` (window API use or a synchronous
@@ -1034,7 +1046,7 @@ const UNLISTED_DOMAIN = '未登记前缀';
  * window / two-phase / special).
  */
 export function classify(registration, contract) {
-  if (contract.has(registration.channel)) return { category: 'contract' };
+  if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
   const module = owningFile(registration).replace(MAIN_PREFIX, '');
@@ -1233,7 +1245,8 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
     if (subKey(row)) subs[subKey(row)] += 1;
     if (row.basis) basis[`${row.category}:${row.basis}`] = (basis[`${row.category}:${row.basis}`] ?? 0) + 1;
   }
-  const missingContract = [...contract].filter((channel) => !rows.some((row) => row.channel === channel)).sort();
+  const registeredContractKeys = new Set(rows.map(contractKey));
+  const missingContract = [...contract].filter((key) => !registeredContractKeys.has(key)).sort();
   const groups = new Map();
   for (const row of rows) {
     const group = groups.get(row.group) ?? { group: row.group, total: 0, ...Object.fromEntries(CATEGORIES.map((c) => [c, 0])) };
@@ -1323,7 +1336,7 @@ export function renderMarkdown(summary) {
 
   push('## 分类', '');
   push('| 分类 | 含义 |', '|---|---|');
-  push('| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host |');
+  push('| contract | 按通道名及调用类型匹配 Host 合同、通用路由或预取登记；客户端窗口转发给 Host，或从 Host 预取后同步回答 |');
   push('| client | 客户端模式自己的通道（连接状态、重连） |');
   push('| **A** | 必须由后台处理：读写后台持有的数据或运行状态 |');
   push('| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 |');
