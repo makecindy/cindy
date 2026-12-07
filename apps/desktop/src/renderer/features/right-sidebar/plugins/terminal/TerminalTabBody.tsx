@@ -49,7 +49,7 @@ interface RuntimeError {
   /** i18n key,渲染时 t() 一下。 */
   i18nKey: string;
   detail: string;
-  replay?: boolean;
+  retry?: 'attach' | 'replay';
 }
 
 export function TerminalTabBody({ state, ctx, active, shellVisible = true }: Props) {
@@ -119,7 +119,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       if (page.session && (restoring || generation !== page.generation)) reconcilePtySize(entry, tabId, page.session);
       setRuntimeExit(exit);
       if (exit !== previousExit) patchState({ exited: exit });
-      setRuntimeError(error => error?.replay ? null : error);
+      setRuntimeError(error => error?.retry === 'replay' ? null : error);
     } catch (error) {
       if (isCurrent()) setRuntimeError(parseReplayError(error));
     }
@@ -217,7 +217,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   //      PTY 在 main 仍活着但输出 sink 绑在旧窗口的 webContents 上。
   //      ptyManager.create 是幂等 attach、可换 owner —— 再调一次把 sink 切到本窗口,
   //      输入输出即恢复(xterm scrollback 是 per-renderer 的,迁移后丢失可接受)。
-  useEffect(() => {
+  const attach = useCallback(() => {
     // Both embedded and detached sidebars retain their tab bodies when hidden.
     // Reacquire the PTY when the yielded terminal is shown again.
     if (!visible || restarting) return;
@@ -279,7 +279,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
           entry.ptyAttached = true;
           setRuntimeError(null);
         } else {
-          setRuntimeError(restoring ? parseReplayError(err) : parseError(err));
+          setRuntimeError(restoring ? parseReplayError(err) : { ...parseError(err), retry: 'attach' });
         }
       })
       .finally(() => {
@@ -287,7 +287,9 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         attachRequestRef.current = null;
         if (aliveRef.current) setAttachmentPending(false);
       });
-  }, [visible, state.created, state.exited, state.shellDisplayName, exited, restarting, tabId, workdir, patchState]);
+  }, [visible, state.created, state.exited, state.shellDisplayName, restarting, tabId, workdir, patchState]);
+
+  useEffect(() => { attach(); }, [attach, exited]);
 
   // ─── 3. ResizeObserver → fit → IPC resize ───
   useEffect(() => {
@@ -373,12 +375,12 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       {runtimeError != null && (
         <ErrorOverlay
           message={t(runtimeError.i18nKey, { detail: runtimeError.detail })}
-          restarting={restarting}
-          onRetry={runtimeError.replay ? () => {
+          restarting={restarting || attachmentPending}
+          onRetry={runtimeError.retry === 'attach' ? attach : runtimeError.retry === 'replay' ? () => {
             const entry = entryRef.current;
             if (entry) void recoverOutput(entry);
           } : onRestart}
-          replay={runtimeError.replay}
+          retry={Boolean(runtimeError.retry)}
           t={t}
         />
       )}
@@ -447,7 +449,7 @@ function parseError(err: unknown): RuntimeError {
 
 function parseReplayError(error: unknown): RuntimeError {
   if (extractIpcError(error)?.code === 'TERMINAL_NOT_FOUND') return parseError(error);
-  return { i18nKey: 'rightSidebar.terminal.restoreFailed', detail: '', replay: true };
+  return { i18nKey: 'rightSidebar.terminal.restoreFailed', detail: '', retry: 'replay' };
 }
 
 function ExitedOverlay({
@@ -493,13 +495,13 @@ function ErrorOverlay({
   message,
   restarting,
   onRetry,
-  replay,
+  retry,
   t,
 }: {
   message: string;
   restarting: boolean;
   onRetry: () => void;
-  replay?: boolean;
+  retry: boolean;
   t: ReturnType<typeof useTranslation>['t'];
 }) {
   return (
@@ -519,7 +521,7 @@ function ErrorOverlay({
           disabled={restarting}
         >
           <Spinner icon={RotateCw} size={12} spinning={restarting} />
-          {t(replay ? 'commonUi.retry' : 'rightSidebar.terminal.restart')}
+          {t(retry ? 'commonUi.retry' : 'rightSidebar.terminal.restart')}
         </Button>
       </div>
     </div>

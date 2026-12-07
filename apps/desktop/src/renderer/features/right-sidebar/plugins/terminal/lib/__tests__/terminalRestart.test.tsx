@@ -87,6 +87,51 @@ it.each([
   expect(create).not.toHaveBeenCalled();
 });
 
+it.each(['retained', 'not-created'])('retries a lost initial CREATE without restarting a %s PTY', async outcome => {
+  const tabId = 'lost-create';
+  const entry = getOrCreateXterm(tabId);
+  vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
+  vi.spyOn(entry.fitAddon, 'fit').mockImplementation(() => {});
+  const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const retryStarted = Promise.withResolvers<void>();
+  const retryReply = Promise.withResolvers<ReturnType<typeof shell>>();
+  const session = shell('G1');
+  let retained = outcome === 'retained' ? session : undefined;
+  const spawn = vi.fn(() => session);
+  const create = vi.fn().mockRejectedValueOnce(new Error('connection lost')).mockImplementationOnce(async () => {
+    retained ??= spawn();
+    retryStarted.resolve();
+    await retryReply.promise;
+    return retained;
+  });
+  const restart = vi.fn();
+  const read = vi.fn().mockResolvedValue(page('G1', 'ready'));
+  vi.stubGlobal('electronAPI', { terminal: {
+    create, restart, read, resize: async () => {}, onData: () => () => {}, onExit: () => () => {},
+  } });
+  const ctx = {
+    tabId, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+  };
+  render(<TerminalTabBody active ctx={ctx} state={{
+    created: false, exited: null, title: '', shellId: '', shellDisplayName: '',
+  }} />);
+
+  const retry = await screen.findByRole('button', { name: 'commonUi.retry' });
+  await act(async () => { fireEvent.click(retry); await retryStarted.promise; });
+  fireEvent.click(retry);
+  expect(create.mock.calls).toEqual([[expect.objectContaining({ id: tabId })], [create.mock.calls[0][0]]]);
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => retryReply.resolve(session));
+  expect(spawn).toHaveBeenCalledTimes(outcome === 'retained' ? 0 : 1);
+  expect(restart).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledExactlyOnceWith(tabId, 0, 'G1');
+  expect(write.mock.calls).toEqual([['ready']]);
+  expect(ctx.patchState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ created: true, exited: null }));
+  expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+});
+
 const gridOutcomes = ['different', 'matching', 'exited', 'handed-off', 'closed'] as const;
 it.each([
   ...gridOutcomes.map(outcome => ({ outcome, replacement: false })),

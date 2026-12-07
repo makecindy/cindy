@@ -72,6 +72,7 @@ test('the Host shares one native owner filter for GitHub and window terminal eve
 
   const privateEvents = [
     { type: 'plugin_push', channel: 'git-context:github-connected' },
+    { type: 'plugin_push', channel: 'binding:changed' },
     { type: 'terminal_data', id: 'fixture-tab', chunk: 'fixture-output' },
     { type: 'terminal_exit', id: 'fixture-tab', exit: { code: 1, signal: null } },
   ];

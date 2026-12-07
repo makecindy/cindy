@@ -1810,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Balance",
+      "allowanceCredits": "{{remaining}} / {{total}} credits",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Quota left",
       "apiKey": "API Key",
       "subscription": "Subscription",
@@ -12978,7 +12980,32 @@
       "back": "Back",
       "progressSummary": "{{done}}/{{total}} agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "No progress details yet"
+      "noProgress": "No progress details yet",
+      "serviceRunning": "Service · running",
+      "exitCode": "Exit code {{code}}",
+      "duration": "Took {{duration}}",
+      "startedAt": "Started",
+      "endedAt": "Ended",
+      "lastOutput": "Last output",
+      "ago": "{{time}} ago",
+      "outputSize": "Output size",
+      "runsOn": "Running on {{name}}",
+      "serviceUrlHint": "Local address found in the output",
+      "openInSidebar": "Open in sidebar",
+      "command": "Command",
+      "output": "Output",
+      "outputUpdated": "updated {{time}} ago",
+      "finalOutput": "final result",
+      "wrap": "Wrap lines",
+      "revealOutput": "Show full output in folder",
+      "truncated": "Showing the last {{limit}} · full output {{size}}",
+      "jumpToLatest": "Jump to latest",
+      "locateInChat": "Show in conversation",
+      "viewInChat": "View in conversation",
+      "hintWork": "{{appName}} continues the task automatically when this finishes",
+      "hintService": "Services keep running and don’t end on their own",
+      "hintEnded": "{{appName}} has received this result",
+      "outputUnavailableTitle": "Output unavailable"
     },
     "resourceUsage": {
       "sections": {
@@ -17003,6 +17030,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Take-back is unavailable in this window.",
+      "desktopOnly": "Task takeover and take-back are available in desktop mode.",
+      "bindingUnavailable": "Takeover status is temporarily unavailable.",
       "remoteUser": "Remote user",
       "channels": {
         "feishu": "FeiShu"
@@ -18253,6 +18283,35 @@
       "stopping": "Stopping…",
       "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
       "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
+    },
+    "backgroundCommands": {
+      "title": "Background commands",
+      "viewTooltip": "View background commands",
+      "workingCount_one": "{{count}} working",
+      "workingCount_other": "{{count}} working",
+      "serviceCount_one": "{{count}} service",
+      "serviceCount_other": "{{count}} services",
+      "openInPanel": "Open in panel",
+      "groupWork": "Working",
+      "groupService": "Services",
+      "service": "Service",
+      "outputAgo": "Output {{time}} ago",
+      "stalled": "No new output for {{time}}",
+      "expand": "Show details",
+      "collapse": "Hide details",
+      "stop": "Stop this command",
+      "copyCommand": "Copy command",
+      "copyOutput": "Copy output",
+      "copied": "Copied",
+      "openService": "Open {{url}} in the sidebar browser",
+      "serviceOnOtherComputer": "This address is on the computer running the command and can’t be opened here",
+      "footerWork": "When the command finishes, {{appName}} picks this task up again automatically",
+      "footerMixed": "{{appName}} continues automatically when work commands finish; services keep running until you stop them",
+      "footerService": "The task is done, but the service is still running. Stop it when you no longer need it to free its port and resources",
+      "outputUnavailable": "Can’t read this command’s output right now",
+      "outputUnavailableRemote": "Output from the other computer isn’t available. Its {{appName}} may be out of date; update it to see the output here",
+      "outputUnavailableEnded": "The command has ended and its output can no longer be read",
+      "outputCleaned": "The output file has been cleaned up"
     },
     "interruptedBanner": {
       "text": "This task was interrupted because the app exited while it was running.",

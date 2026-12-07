@@ -1810,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} kredit",
+      "allowanceTokens": "{{remaining}} / {{total}} token",
       "quotaCaption": "Sisa kuota periode ini",
       "apiKey": "API key",
       "subscription": "Langganan",
@@ -12963,7 +12965,32 @@
       "back": "Kembali",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} token",
-      "noProgress": "Belum ada detail kemajuan"
+      "noProgress": "Belum ada detail kemajuan",
+      "serviceRunning": "Layanan · berjalan",
+      "exitCode": "Kode keluar {{code}}",
+      "duration": "Durasi {{duration}}",
+      "startedAt": "Dimulai",
+      "endedAt": "Berakhir",
+      "lastOutput": "Output terakhir",
+      "ago": "{{time}} lalu",
+      "outputSize": "Ukuran output",
+      "runsOn": "Berjalan di {{name}}",
+      "serviceUrlHint": "Alamat lokal yang ditemukan di output",
+      "openInSidebar": "Buka di bilah samping",
+      "command": "Perintah",
+      "output": "Output",
+      "outputUpdated": "diperbarui {{time}} lalu",
+      "finalOutput": "hasil akhir",
+      "wrap": "Bungkus baris",
+      "revealOutput": "Tampilkan output lengkap di folder",
+      "truncated": "Hanya {{limit}} terakhir · output lengkap {{size}}",
+      "jumpToLatest": "Ke yang terbaru",
+      "locateInChat": "Tampilkan di percakapan",
+      "viewInChat": "Lihat di percakapan",
+      "hintWork": "Setelah selesai, {{appName}} akan melanjutkan tugas secara otomatis",
+      "hintService": "Layanan tetap berjalan dan tidak berhenti sendiri",
+      "hintEnded": "{{appName}} sudah menerima hasil ini",
+      "outputUnavailableTitle": "Output tidak tersedia"
     },
     "resourceUsage": {
       "sections": {
@@ -16988,6 +17015,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Pengambilalihan kembali tidak tersedia di jendela ini.",
+      "desktopOnly": "Pengambilalihan dan pengembalian tugas tersedia dalam mode desktop.",
+      "bindingUnavailable": "Status pengambilalihan sementara tidak tersedia.",
       "remoteUser": "Pengguna jarak jauh",
       "channels": {
         "feishu": "Feishu"
@@ -18238,6 +18268,35 @@
       "stopping": "Menghentikan…",
       "remoteStopUnsupported": "Versi {{appName}} di komputer jarak jauh terlalu lama, belum bisa menghentikan tugas latar belakang dari sini. Perbarui lalu coba lagi",
       "remoteStopUnreachable": "Komputer jarak jauh tidak merespons saat ini, tugas latar belakang tidak dihentikan. Coba lagi nanti"
+    },
+    "backgroundCommands": {
+      "title": "Perintah latar belakang",
+      "viewTooltip": "Lihat perintah latar belakang",
+      "workingCount_one": "{{count}} sedang bekerja",
+      "workingCount_other": "{{count}} sedang bekerja",
+      "serviceCount_one": "{{count}} layanan",
+      "serviceCount_other": "{{count}} layanan",
+      "openInPanel": "Lihat di panel",
+      "groupWork": "Sedang bekerja",
+      "groupService": "Layanan",
+      "service": "Layanan",
+      "outputAgo": "Output {{time}} lalu",
+      "stalled": "Tidak ada output baru selama {{time}}",
+      "expand": "Tampilkan detail",
+      "collapse": "Sembunyikan detail",
+      "stop": "Hentikan perintah ini",
+      "copyCommand": "Salin perintah",
+      "copyOutput": "Salin output",
+      "copied": "Disalin",
+      "openService": "Buka {{url}} di browser bilah samping",
+      "serviceOnOtherComputer": "Alamat ini ada di komputer yang menjalankan perintah dan tidak bisa dibuka di sini",
+      "footerWork": "Setelah perintah selesai, {{appName}} akan melanjutkan tugas ini secara otomatis",
+      "footerMixed": "{{appName}} melanjutkan secara otomatis saat perintah kerja selesai; layanan tetap berjalan sampai Anda menghentikannya",
+      "footerService": "Tugas sudah selesai, tetapi layanan masih berjalan. Hentikan jika tidak diperlukan lagi untuk membebaskan port dan sumber daya",
+      "outputUnavailable": "Output perintah ini belum dapat dibaca",
+      "outputUnavailableRemote": "Output dari komputer lain tidak tersedia. {{appName}} di komputer itu mungkin versi lama; perbarui untuk melihatnya di sini",
+      "outputUnavailableEnded": "Perintah sudah selesai dan output-nya tidak dapat dibaca lagi",
+      "outputCleaned": "File output sudah dibersihkan"
     },
     "interruptedBanner": {
       "text": "Tugas terputus karena aplikasi keluar saat tugas masih berjalan.",
