@@ -61,6 +61,7 @@ import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   FILE_BROWSER_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
+  PLUGIN_COLLECTION,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
@@ -149,6 +150,11 @@ import {
 } from '@/session/agentCapabilitiesCache';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { evictComposerPaletteCacheForDevice, resetComposerPaletteCache } from '@/session/composerPaletteCache';
+import {
+  evictComposerPluginCacheForDevice,
+  invalidateComposerPluginCatalogCache,
+  resetComposerPluginConnection,
+} from '@/session/remoteComposerPlugins';
 import {
   evictPluginResultCardCacheForDevice,
   invalidatePluginResourceCache,
@@ -3320,6 +3326,9 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     const payload = parseRemoteResourceChangedPayload(push.payload);
     if (!payload) return;
     invalidatePluginResourceCache(env.src, payload);
+    if (payload.collectionId === PLUGIN_COLLECTION) {
+      invalidateComposerPluginCatalogCache(env.src);
+    }
     for (const listener of remoteResourceChangedListeners) listener(env.src, payload);
     return;
   }
@@ -3867,6 +3876,7 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
     evictDeviceModelMeta(deviceId);
     markAgentCapabilitiesStaleForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
+    resetComposerPluginConnection(deviceId);
     markPluginResultCardCacheStaleForDevice(deviceId);
   }
   remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
@@ -3889,6 +3899,7 @@ function wipeUnavailableDeviceMirror(deviceId: string): void {
   // 否则模型 / 权限 / plan 支持度会先按旧能力渲染并接受点击。
   evictAgentCapabilitiesForDevice(deviceId);
   evictComposerPaletteCacheForDevice(deviceId);
+  evictComposerPluginCacheForDevice(deviceId);
   evictPluginResultCardCacheForDevice(deviceId);
 }
 
