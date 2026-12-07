@@ -40,6 +40,8 @@ import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
+import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
@@ -235,6 +237,8 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'ghosts': GHOSTS_IPC,
   'git-github': GIT_GITHUB_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
+  'im-bindings': IM_BINDINGS_IPC,
+  'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,

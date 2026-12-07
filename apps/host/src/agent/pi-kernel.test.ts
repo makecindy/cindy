@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,7 @@ const require = createRequire(new URL('../../../desktop/package.json', import.me
 const JSZip = require('jszip');
 
 test('Host Pi kernel manager reports and installs an explicitly selected release', async () => {
-  const calls = [];
+  const calls: unknown[][] = [];
   const manager = createHostPiKernelManager('/profile', {
     current: () => undefined,
     lookup: async source => ({ version: '1.2.3', source, sha256: 'a'.repeat(64), url: 'https://example.test/pi.tgz', format: 'tar.gz', executable: 'pi' }),
@@ -43,17 +43,18 @@ test('Host Pi install publishes and selects a version after transient Windows re
   const sha256 = createHash('sha256').update(archive).digest('hex');
   t.mock.method(hostOutbound, 'outboundFetch', async () => new Response(archive));
 
-  const rename = fs.rename.bind(fs);
+  // The publish rename is synchronous so it shares one step with the final admission.
+  const rename = fsSync.renameSync.bind(fsSync);
   const transientCodes = ['EPERM', 'EBUSY', 'EACCES'];
-  t.mock.method(fs, 'rename', async (from, to) => {
+  t.mock.method(fsSync, 'renameSync', (from: string, to: string) => {
     if (path.dirname(to) === root && path.basename(from) === 'pi') {
       const code = transientCodes.shift();
       if (code) throw Object.assign(new Error(code), { code });
     }
-    await rename(from, to);
+    rename(from, to);
   });
-  const delays = [];
-  t.mock.method(timers, 'setTimeout', async ms => { delays.push(ms); });
+  const delays: number[] = [];
+  t.mock.method(timers, 'setTimeout', async (ms: number) => { delays.push(ms); });
   const manager = createHostPiKernelManager(userDataDir, {
     platform: 'win32',
     officialBaseUrl: 'https://example.test',
@@ -111,17 +112,17 @@ test('Host Pi kernel remote provider exposes status, check and install actions',
   const manager = {
     state: async () => ({ currentVersion: '1.2.3', restartRequired: false, official: { release: null, checkedAt: null, error: false }, upstream: { release: null, checkedAt: null, error: false }, operation: null }),
     check: async () => ({ currentVersion: '1.2.3', restartRequired: false, official: { release: null, checkedAt: 1, error: false }, upstream: { release: null, checkedAt: null, error: false }, operation: null }),
-    install: async request => { calls.push(request); return request.version; },
+    install: async (request: { source: string; version: string }) => { calls.push(request); return request.version; },
   };
-  const calls = [];
-  const provider = createHostPiKernelProvider({ manager, assertRead: () => {}, assertWrite: () => {} });
+  const calls: unknown[] = [];
+  const provider = createHostPiKernelProvider({ manager: manager as never, assertRead: () => {}, assertWrite: () => {} });
   const listed = await provider.list({ controllerDeviceId: 'desktop' }, { collectionId: 'pi-kernel', client: { protocolVersion: 1, primitives: [], locale: 'en' } });
   assert.equal(listed.items[0].ref.kind, 'pi-kernel');
   assert.deepEqual(listed.items[0].actions?.map(action => action.id), ['check', 'install']);
   assert.equal(resolveRemoteText(listed.items[0].display.title, 'en'), 'Pi version');
-  assert.equal(resolveRemoteText(listed.items[0].display.status.label, 'en'), 'Available');
+  assert.equal(resolveRemoteText(listed.items[0].display.status!.label, 'en'), 'Available');
   assert.equal(resolveRemoteText(listed.items[0].actions[0].label, 'en'), 'Check for updates');
-  assert.equal(resolveRemoteText(listed.items[0].actions[1].fields[0].label, 'en'), 'Source');
-  await provider.invoke({ controllerDeviceId: 'desktop' }, { collectionId: 'pi-kernel', actionId: 'install', input: { source: 'official', version: '1.2.3' }, client: { protocolVersion: 1, primitives: [] } });
+  assert.equal(resolveRemoteText(listed.items[0].actions[1].fields![0].label, 'en'), 'Source');
+  await provider.invoke!({ controllerDeviceId: 'desktop' }, { collectionId: 'pi-kernel', actionId: 'install', input: { source: 'official', version: '1.2.3' }, client: { protocolVersion: 1, primitives: [] } });
   assert.deepEqual(calls, [{ source: 'official', version: '1.2.3' }]);
 });

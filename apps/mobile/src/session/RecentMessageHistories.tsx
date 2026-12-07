@@ -5,6 +5,7 @@ import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { PaneViewportProvider, usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { useTheme } from '@/theme';
+import { useWallpaper } from '@/theme/wallpaper';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { HomePresentationFocus } from './HomePresentationFocus';
@@ -33,6 +34,8 @@ const Context = createContext<{
  * native content container docks into the route without moving React ownership. */
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
+  const { selected, appearance } = useWallpaper();
+  const showWallpaper = selected !== 'none' && appearance?.visibility !== 0;
   const host = useRef<ViewInstance>(null);
   const namespace = useId();
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
@@ -126,7 +129,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
           accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
           style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
             width: entry.frame.width, height: entry.frame.height - top - bottom,
-            backgroundColor: colors.surface, opacity: active || key === coveredTaskKey ? 1 : 0 }]}>
+            backgroundColor: showWallpaper && active ? 'transparent' : colors.surface, opacity: active || key === coveredTaskKey ? 1 : 0 }]}>
           <View collapsable={false} style={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
             {content}
           </View>

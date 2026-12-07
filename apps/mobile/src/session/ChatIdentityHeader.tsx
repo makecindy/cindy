@@ -1,3 +1,6 @@
+import { nativeWallpaperHeader } from '@/platform/chrome/nativeWallpaperHeader';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useWallpaper } from '@/theme/wallpaper';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useMemo, type ReactNode } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
@@ -27,10 +30,12 @@ export const CHAT_HEADER_BLUR_FADE_INSIDE = 0;
  * 设置。点身份区默认与设置按钮打开同一份资料 / 设置；伙伴私聊的身份区打开近况（onOpenIdentity）。
  */
 export function ChatIdentityHeader({
-  nativeHeader = false, showBack = true, accessory, mark, title, titleBadge, subtitle, identityLabel, identityHint, controlsReady = true, onBack, onOpenSettings, onOpenIdentity, settingsLabel, testIDPrefix, settingsTestID,
+  nativeHeader = false, routeOwnsBackdrop = false, showBack = true, accessory, mark, title, titleBadge, subtitle, identityLabel, identityHint, controlsReady = true, onBack, onOpenSettings, onOpenIdentity, settingsLabel, testIDPrefix, settingsTestID,
 }: {
   /** The caller reserves the measured iOS navigation bar height, including the status area. */
   nativeHeader?: boolean;
+  /** The floating conversation header already draws its own progressive blur. */
+  routeOwnsBackdrop?: boolean;
   /** A system side rail already owns Back. */
   showBack?: boolean;
   accessory?: ReactNode;
@@ -56,6 +61,7 @@ export function ChatIdentityHeader({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const systemRail = useSystemNavigationBack();
   const rail = systemRail && showBack;
   const settings = !!onOpenSettings;
@@ -85,19 +91,20 @@ export function ChatIdentityHeader({
       <Stack.Toolbar.Button icon="slider.horizontal.3" accessibilityLabel={settingsLabel ?? ''}
         disabled={!controlsReady} onPress={open} />
     </Stack.Toolbar> : null}
-    <View style={styles.header} testID={`${testIDPrefix}.header`}>{identity}{accessory}</View>
+    <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>{identity}{accessory}</View>
   </>;
-  if (nativeHeader) return <NativeChatHeader identity={identity} back={back} actions={actions} actionCount={Number(settings) + Number(!!accessory)} />;
-  return <View style={styles.header} testID={`${testIDPrefix}.header`}>
+  if (nativeHeader) return <NativeChatHeader readingSurface={routeOwnsBackdrop ? undefined : readingSurface} identity={identity} back={back} actions={actions} actionCount={Number(settings) + Number(!!accessory)} />;
+  return <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>
     {back}{identity}{actions}
   </View>;
 }
 
 /** Keep controls inside UIKit's hit surface when Duo shares navigation with the status row. */
-function NativeChatHeader({ identity, back, actions, actionCount }: {
+function NativeChatHeader({ identity, back, actions, actionCount, readingSurface }: {
+  readingSurface: ReturnType<typeof useWallpaperReadingSurface>;
   identity: ReactNode; back: ReactNode; actions: ReactNode; actionCount: number;
 }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const window = useAdaptiveWindow();
   const insets = window.insets;
   // Reserve UIKit's side margins and inter-item clearance, as navigationTitleMaxWidth does.
@@ -106,10 +113,10 @@ function NativeChatHeader({ identity, back, actions, actionCount }: {
   const trailingWidth = actionCount * navigationChrome.target + Math.max(0, actionCount - 1) * spacing.md;
   const width = Math.max(0, Math.min(240, window.width - insets.left - insets.right - spacing.lg * 4
     - (back ? navigationChrome.target + spacing.md : 0) - trailingWidth));
-  const options = useMemo(() => ({ headerShown: true, headerTransparent: true, headerShadowVisible: false,
+  const options = useMemo(() => ({ headerShown: true, ...nativeWallpaperHeader(readingSurface, mode), headerShadowVisible: false,
     headerBackVisible: false, headerTintColor: colors.textPrimary,
-    headerStyle: { backgroundColor: 'transparent' }, headerTitle: '',
-  }), [colors.textPrimary]);
+    headerTitle: '',
+  }), [colors.textPrimary, mode, readingSurface]);
   return <>
     <Stack.Screen options={options} />
     <Stack.Toolbar placement="left"><Stack.Toolbar.View hidesSharedBackground>

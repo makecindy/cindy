@@ -184,11 +184,16 @@ export function createHostIpcRoute(deps) {
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),
       };
     },
-    /** Never logs arguments or results. */
+    /**
+     * Never logs arguments or results.
+     */
     async handle(request) {
       const started = now();
       const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, ...admitted } = await admit(request);
       const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (check => {
+        if (request.ownerRuntimeIsCurrent?.() === false) {
+          return reject(409, 'owner_runtime_unavailable', 'The Host account is not ready');
+        }
         if ((replyOwnerIsCurrent && !replyOwnerIsCurrent()) || (replyScopeIsCurrent && !replyScopeIsCurrent())) {
           return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
         }
