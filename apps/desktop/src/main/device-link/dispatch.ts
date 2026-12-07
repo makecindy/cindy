@@ -2668,7 +2668,9 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
       continue;
     }
     flushMakerEventBatchesForSessionPush(src, queued.channel, replayPayload);
-    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp);
+    sendPushBestEffort(src, queued.channel, replayPayload, queued.ownerStamp,
+      queued.channel === SESSION_ACTIVITY_CHANNEL && isOrcaWorkerActivityPayload(queued.payload)
+        ? () => canReceiveSessionActivity(src, queued.payload) : undefined);
   }
   flushMakerEventBatchesFor(src);
 }
