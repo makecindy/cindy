@@ -251,8 +251,9 @@ export function ErrorBanner({
   // 这是确定性失败:同一二进制 + 同一模型每次重发都撞同一处校验,不是「等一会儿就好」。
   // 本地 Codex 的队首恢复会把它显示成「排队中」(#16260),这里单独识别,改显示启动失败
   // 并指向更新 Codex 这个恢复动作。原始英文诊断仍留在「错误详情」。
+  // 只限本机:远端/device-link 任务的 app-server 跑在执行端,更新控制端的 Codex 修不了它。
   const isCodexFallbackMetadataStale =
-    agentKind === 'codex' && /native fallback metadata changed/i.test(error);
+    agentKind === 'codex' && isLocalAuthSession && /native fallback metadata changed/i.test(error);
   const isCodexAppServerForceRetired =
     errorReason === 'app-server-force-retired' ||
     (agentKind === 'codex' && /app-server force-retired:/i.test(error));
@@ -795,6 +796,7 @@ export function ErrorBanner({
     isPiImageInputUnsupportedError(error) ||
     isCodexAppServerForceRetired ||
     isCodexThreadStale ||
+    isCodexFallbackMetadataStale ||
     isDefaultCodexDisconnected ||
     isCodexSharedAuthLinkUnavailable ||
     showInvalidEncryptedContentRecovery ||

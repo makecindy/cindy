@@ -1910,7 +1910,8 @@ describe('output-limit guidance', () => {
 
 // #16260, unit: 启动期 Codex 兼容描述与本机二进制对不上是确定性失败,
 // 重发不会变好。本地 Codex 的队首恢复原本把它显示成「排队中」,容易让用户
-// 以为等一等就会执行。这里锁住:显示启动失败 + 更新指引,且不再出现「排队中」。
+// 以为等一等就会执行。这里锁住:显示启动失败 + 更新指引 + 原始诊断可展开,
+// 本地专属措辞不外溢到远端任务。
 describe('Codex fallback metadata mismatch', () => {
   const error =
     'LAZY_CREATE_FAILED: Codex native fallback metadata changed; update the bundled compatibility descriptor';
@@ -1931,8 +1932,28 @@ describe('Codex fallback metadata mismatch', () => {
     expect(screen.getByText('chat.errorBanner.codexFallbackMetadataStaleRecovery')).toBeTruthy();
     // 这条失败重发仍撞同一处校验,但不能让界面停在「排队中」。
     expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
+    // 引导用户反馈时得能看到原始诊断,否则「把这条错误告诉团队」无从下手。
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    expect(screen.getByText((text) => text.includes('update the bundled compatibility descriptor'))).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
     expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
+  });
+
+  // 远端/device-link 任务的 Codex 跑在执行端,这里的「更新 Codex」修不了它。
+  it('does not claim updating local Codex helps a remote task', () => {
+    render(
+      <ErrorBanner
+        error={error}
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={vi.fn()}
+        agentKind="codex"
+        agentDeviceId="device-1"
+      />,
+    );
+
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStale')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStaleRecovery')).toBeNull();
   });
 
   it('leaves other queue-head failures on the queued presentation', () => {
