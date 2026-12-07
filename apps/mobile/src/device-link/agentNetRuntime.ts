@@ -34,6 +34,11 @@ let mobileWebRtc: ReturnType<typeof createMobileAgentNetWebRtc>;
 let openAttempt = 0;
 const pendingMediaDirectory = new Set<Promise<unknown>>();
 const mediaWaiters = new Set<() => void>();
+const directoryListeners = new Set<() => void>();
+export function subscribeMobileAgentNetDirectory(listener: () => void): () => void {
+  directoryListeners.add(listener);
+  return () => { directoryListeners.delete(listener); };
+}
 let refusedMediaAttempt: number | undefined;
 function notifyMediaWaiters(): void { for (const check of mediaWaiters) check(); }
 function trackMediaDirectory(work: Promise<unknown>): void {
@@ -524,7 +529,10 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
           openingDirectory = devices.map(view => ({ deviceId: view.certificate.deviceId, online: view.online }));
           if (current?.guard === guard) membership.noteDirectory(openingDirectory);
         }
-        if (current?.guard === guard) notifyMediaWaiters();
+        if (current?.guard === guard) {
+          notifyMediaWaiters();
+          for (const listener of directoryListeners) listener();
+        }
       },
       onPathChanged: (deviceId, path) => {
         if (attempt !== openAttempt) return;
@@ -647,6 +655,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       membership.noteDirectory(openingDirectory);
     }
     if (preferences.enabled && sessionConfig) socket.useSessions(sessionConfig);
+    for (const listener of directoryListeners) listener();
     if (socket.whenInitialRelaySettled) trackMediaDirectory(socket.whenInitialRelaySettled());
     let renewal: ReturnType<typeof setTimeout> | undefined, renewing = false;
     const schedule = (retry = false) => {

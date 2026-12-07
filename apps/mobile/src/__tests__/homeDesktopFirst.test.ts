@@ -22,6 +22,7 @@ const homeSource = ts.createSourceFile('HomeSurface.tsx', readSource('src/sessio
 const feedbackExpressions = new Map<string, string>();
 const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
 let listScopeEffect = '';
+let directoryRetryEffect = '';
 function collectFeedback(node: ts.Node) {
   if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
     && node.expression.expression.getText(homeSource) === 'useLayoutEffect'
@@ -29,6 +30,11 @@ function collectFeedback(node: ts.Node) {
     listScopeEffect = ts.transpileModule(node.getText(homeSource), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText;
+  }
+  if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(homeSource) === 'useEffect'
+    && node.expression.arguments[0]?.getText(homeSource).includes('if (!shouldRetryHomeDirectory) return;')) {
+    directoryRetryEffect = node.expression.arguments[0].getText(homeSource);
   }
   if (ts.isVariableDeclaration(node) && feedbackNames.has(node.name.getText(homeSource)) && node.initializer) {
     feedbackExpressions.set(node.name.getText(homeSource), ts.transpileModule(`const result = ${node.initializer.getText(homeSource)};`, {
@@ -58,6 +64,30 @@ function homeFeedback(overrides: Record<string, unknown>) {
 }
 
 describe('mobile Home connection feedback', () => {
+  it('backs off silent directory retries and cancels a pending retry on leaving Home', () => {
+    vi.useFakeTimers();
+    try {
+      const startSilentHomeSync = vi.fn();
+      const schedule = (attempt: number) => new Function('shouldRetryHomeDirectory', 'startSilentHomeSync',
+        'homeDirectoryRetryAttempt', 'screenFocusedRef', 'AppState', 'syncInFlightRef',
+        'return (' + directoryRetryEffect + ')();')(true, startSilentHomeSync, attempt, { current: true }, { currentState: 'active' }, { current: null });
+      const cancelFirst = schedule(1);
+      vi.advanceTimersByTime(14_999);
+      expect(startSilentHomeSync).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(startSilentHomeSync).toHaveBeenCalledOnce();
+      cancelFirst();
+      const cancelNext = schedule(2);
+      vi.advanceTimersByTime(29_999);
+      expect(startSilentHomeSync).toHaveBeenCalledOnce();
+      cancelNext();
+      vi.advanceTimersByTime(60_000);
+      expect(startSilentHomeSync).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // PR #6381: an error from A masked B's loading state. Existing feedback tests
   // never changed the selection after an error. Unit: run the production layout
   // effect with React's dependency comparison, before deriving the next frame.
@@ -149,9 +179,9 @@ describe('mobile Home connection feedback', () => {
       source.indexOf('const disconnectedDeviceIds = useMemo('),
       source.indexOf('const runningSessionIdsRaw = useMemo('),
     );
-    expect(disconnectedBlock).toContain("if (status !== 'online') continue;");
-    expect(source).toContain("linkOnline={status === 'online'}");
-    expect(source).toContain('|| (linkOnline && !item.available)');
+    expect(disconnectedBlock).toContain("network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false");
+    expect(disconnectedBlock).not.toMatch(/device.online|unresponsiveDevices/);
+    expect(source).toContain('const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));');
   });
 });
 

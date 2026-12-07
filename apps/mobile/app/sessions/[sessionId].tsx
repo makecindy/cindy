@@ -7152,6 +7152,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionAvatarData = companionDisplay?.display.avatar;
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !showCachedHistoryNotice && !remoteUnavailableReason;
+  const companionAvatarOnline = status === 'online' && targetAvailableForDispatch !== false;
   const voiceCallState = useMobileVoiceCallState();
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const isVoiceCallForThisSession = Boolean(
@@ -7246,10 +7247,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionPortrait = useCallback((size: number) => companionAvatarData
     ? (
         <RemoteCompanionAvatar avatar={companionAvatarData} deviceId={deviceId} name={companionName}
-      online={companionOnline} size={size} framed />
+      online={companionAvatarOnline} size={size} framed />
       ) : undefined,
   [companionAvatarData?.kind, companionAvatarData?.value, companionAvatarData?.color, companionAvatarData?.fallbackText,
-    companionName, companionOnline, deviceId]);
+    companionName, companionAvatarOnline, deviceId]);
   const companionReplyAvatar = useMemo(() => companionChat ? companionPortrait(COMPANION_AVATAR_SIZE) : undefined,
     [companionChat, companionPortrait]);
   const companionThreadAvatar = useMemo(() => companionPortrait(iconSize.lg), [companionPortrait]);
@@ -12757,7 +12758,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ) : (
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
-        resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={companionOnline}
+        resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={companionOnline} avatarOnline={companionAvatarOnline}
         beginDeletion={companionEntry.beginDeletion}
         settingsRequest={companionSettingsRequest?.sessionId === sessionId ? companionSettingsRequest : undefined}
         working={!!companionWorkingLabel}

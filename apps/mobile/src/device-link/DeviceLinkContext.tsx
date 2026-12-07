@@ -108,7 +108,7 @@ import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldU
   mobileAgentNetShouldProbeLegacyPeer, mobileAgentNetPrefersPrimary, verifyMobileAgentNetTransportProof,
   connectMobileAgentNetSessionPeer, mobileAgentNetPeerConnectedAt, mobileAgentNetPeerRoute, mobileAgentNetPeerState, mobileAgentNetRelayStalled,
   mobileAgentNetSession, notifyMobileAgentNetNetworkChanged, useMobileAgentNetSessions,
-  clearMobileAgentNetIdentityRefusal } from './agentNetRuntime';
+  clearMobileAgentNetIdentityRefusal, subscribeMobileAgentNetDirectory } from './agentNetRuntime';
 import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
 import { mobileAgentNetTransportProof } from './agentNetMode';
@@ -886,6 +886,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const bumpAvailabilityVersion = useCallback(() => {
     queuePresencePublish({ bumpAvailability: true });
   }, [queuePresencePublish]);
+  useEffect(() => subscribeMobileAgentNetDirectory(() => {
+    let changed = false;
+    for (const [deviceId, available] of presenceAvailableByDeviceRef.current) {
+      if (available === false && syncReconnectingPeer(deviceId)) changed = true;
+    }
+    if (changed) bumpAvailabilityVersion();
+    peerReconnectWaits.notify();
+  }), [bumpAvailabilityVersion, peerReconnectWaits, syncReconnectingPeer]);
   const noteSharedTaskPeerOffline = useCallback((client: PeerLinks, deviceId: string, err: unknown) => {
     if (clientRef.current !== client || !isSharedTaskPeer(deviceId)) return;
     if ((err as { code?: unknown } | null)?.code !== 'DEVICE_OFFLINE') return;

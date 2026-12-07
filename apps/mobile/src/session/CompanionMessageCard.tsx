@@ -32,7 +32,6 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
-import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import {
   cachedBotItem,
   readRemoteResourceSnapshot,
@@ -128,8 +127,7 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
   const push = useGuardedPush();
   const { user } = useAuth();
   const { status, getPresenceAvailability } = useDeviceLink();
-  const network = useLocalNetworkStatus();
-  const hostOffline = network !== 'unavailable' && status === 'online' && getPresenceAvailability(deviceId) === false;
+  const online = status === 'online' && getPresenceAvailability(deviceId) !== false;
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const userId = user?.id ?? '';
@@ -158,7 +156,7 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
         {({ pressed }) => (
           <View style={[styles.traceAction, pressed && mobileInteractionStyles.pressed]}>
             {peer ? <RemoteCompanionAvatar avatar={peer.display.avatar} deviceId={deviceId} name={peerName}
-              online={!hostOffline} size={TRACE_AVATAR_SIZE} framed /> : null}
+              online={online} size={TRACE_AVATAR_SIZE} framed /> : null}
             <Text numberOfLines={1} style={[styles.note, styles.traceLabel]}>
               {t(meta.direction === 'sent' ? 'devices.companions.sentTo' : 'devices.companions.receivedFrom', { name: peerName })}
             </Text>

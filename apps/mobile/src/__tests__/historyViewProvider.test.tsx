@@ -43,11 +43,16 @@ const agentNetPrimary = vi.hoisted(() => ({ socket: null as null | object }));
 const agentNetNetworkChanged = vi.hoisted(() => vi.fn());
 // What this phone's Agent-Net directory says about a computer (mobileAgentNetPeerState); unset keeps the real runtime.
 const agentNetPeerStates = vi.hoisted(() => new Map<string, 'online' | 'offline'>());
+const agentNetDirectoryListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock('../device-link/agentNetRuntime', async original => {
   const actual = await original<typeof import('../device-link/agentNetRuntime')>();
   return {
     ...actual,
     mobileAgentNetPeerState: (peer: string) => agentNetPeerStates.get(peer) ?? actual.mobileAgentNetPeerState(peer),
+    subscribeMobileAgentNetDirectory: (listener: () => void) => {
+      agentNetDirectoryListeners.add(listener);
+      return () => { agentNetDirectoryListeners.delete(listener); };
+    },
     mobileAgentNetSession: (peer: string) => peer === 'host' ? peerSession.current : null,
     notifyMobileAgentNetNetworkChanged: agentNetNetworkChanged,
     isMobileAgentNetActive: () => agentNetPrimary.socket !== null || actual.isMobileAgentNetActive(),
@@ -2758,6 +2763,21 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(context.getPresenceAvailability('host')).toBe(true);
     expect(result()).toEqual({ done: true, settled: 'history page' });
     expect(sends(client)).toHaveLength(1);
+  });
+
+  it('publishes confirmed offline when only the Agent-Net directory changes during redial', async () => {
+    const client = transport.clients[0];
+    await act(async () => { client.presenceChanged(hostOnline); });
+    agentNetPeerStates.set('host', 'online');
+    await act(async () => { client.presenceChanged(dropped); });
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    const availabilityVersion = context.availabilityVersion ?? 0;
+    await act(async () => {
+      agentNetPeerStates.set('host', 'offline');
+      for (const listener of agentNetDirectoryListeners) listener();
+    });
+    expect(context.availabilityVersion).toBeGreaterThan(availabilityVersion);
+    expect(context.getPresenceAvailability('host')).toBe(false);
   });
 
   it.each([

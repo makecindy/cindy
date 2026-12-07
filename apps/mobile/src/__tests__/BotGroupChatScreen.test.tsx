@@ -3309,6 +3309,15 @@ describe('group settings', () => {
 });
 
 describe('offline computer', () => {
+  it('keeps the back action on an uncached direct server group while the chat service is unreachable', async () => {
+    h.chat = { ...h.chat, server: true, online: false, hostOffline: false };
+    await render(null, 'loading');
+    expect(byId('botGroup.offline')?.textContent).toContain('groupChat.server.offline');
+    expect(byId('spinner')).toBeNull();
+    await click('botGroup.leave');
+    expect(h.leave).toHaveBeenCalledOnce();
+  });
+
   it('says the computer is offline when confirmed offline, and stays optimistic for phone-side outages', async () => {
     vi.useFakeTimers();
     // Own-network outage / reconnecting: online=false but hostOffline=false stays optimistic.

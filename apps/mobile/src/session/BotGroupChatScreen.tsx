@@ -738,7 +738,6 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   }, [leave]);
 
   const confirmedHostOffline = !chat.server && chat.hostOffline === true;
-  const avatarOnline = !confirmedHostOffline;
   const offlineKey = chat.server ? 'groupChat.server.offline' : 'devices.resources.hostOffline';
   const report = useCallback((error: unknown, fallbackKey: string) => {
     Alert.alert(confirmedHostOffline ? t(offlineKey) : botGroupActionErrorText(t, error, fallbackKey));
@@ -1114,7 +1113,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       identityLabel={[title, externalLabel, memberLine].filter(Boolean).join(', ')} onBack={leave}
       controlsReady={!!group} onOpenIdentity={direct || threadRootId ? undefined : () => setSettings(true)} />
   </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" nativeHeader={nativeHeader}
-    mark={threadRootId ? null : peer ? <BotGroupAvatar deviceId={deviceId} identity={identityFor(peer.botId, peer.name)} size={CHAT_HEADER_MARK_SIZE} online={avatarOnline} /> : <BotGroupDuoAvatar deviceId={deviceId} members={headerMembers} online={avatarOnline} variant="header"
+    mark={threadRootId ? null : peer ? <BotGroupAvatar deviceId={deviceId} identity={identityFor(peer.botId, peer.name)} size={CHAT_HEADER_MARK_SIZE} online={chat.online} /> : <BotGroupDuoAvatar deviceId={deviceId} members={headerMembers} online={chat.online} variant="header"
       working={group?.round.status === 'running'} />}
     title={threadRootId ? t('groupChat.thread.title') : title}
     titleBadge={externalBadge}
@@ -1284,8 +1283,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     },
   }), [latestEntryMessageId, latestOpenAtEnd, floatingHeader, headerHeight, renderGroupScroll, latestMessageUnmount, threadRootId, processLeadingSpace, processViewport.footerHeight, styles.flex, styles.timeline, styles.threadTimeline, chat.server]);
   let body;
-  if (chat.state.kind === 'loading' && confirmedHostOffline) {
-    // Nothing to show until the computer is reachable again; the screen re-reads on reconnect.
+  if (chat.state.kind === 'loading' && (confirmedHostOffline || (chat.server && !chat.online))) {
     body = <View style={styles.center}>
       <MainWindowEmptyState centered testID="botGroup.offline" title={t('groupChat.loadFailedTitle')} copy={t(offlineKey)}>
         <View style={styles.emptyActions}>
@@ -1390,7 +1388,6 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       onOpenThread: !threadRootId && !deviceId && chat.server && !direct ? openThread : undefined,
       deviceId,
       online: chat.online,
-      avatarOnline,
       identityFor,
       onRetrySource: chat.reload,
       onMentionMember,
@@ -1783,7 +1780,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 }
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
-  group, workRows = [], deviceId, online, avatarOnline = online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
+  group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
   onMessageLayout, onLocateMessage, highlightId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember,
 }: {
@@ -1793,7 +1790,6 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onPendingAction?: (id: string, action: 'retry' | 'cancel' | 'dismiss-share') => void;
   deviceId: string;
   online: boolean;
-  avatarOnline?: boolean;
   identityFor: BotGroupIdentityLookup;
   /** Reads a picture attached to a message from the computer. */
   resolveMedia: ResolveRemoteMediaFn;
@@ -2079,7 +2075,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           onMentionMember={onMentionMember} assistantEnabled={group.assistantEnabled}
           quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quotableMessages) : undefined}
           onLocateQuote={message.quote && onLocateMessage ? () => onLocateMessage(message.quote!.messageId) : undefined}
-          members={group.members} deviceId={deviceId} online={online} avatarOnline={avatarOnline} identityFor={identityFor} mentionLabels={mentionLabels}
+          members={group.members} deviceId={deviceId} online={online} identityFor={identityFor} mentionLabels={mentionLabels}
           mentionContext={{ members: group.members, mentions: message.mentions, serverBacked: !!group.serverBacked,
             allLabels: broadcastLabels.all, allBotsLabels: broadcastLabels.bots, labels: mentionLabels,
             onPress: onMentionPress }}
@@ -2192,7 +2188,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
 });
 
 function BotGroupTimelineItem({
-  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, topic = false, isRoot = false, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, avatarOnline = online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
+  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, topic = false, isRoot = false, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
   plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionMember, assistantEnabled, interactive = true, active = true,
   joinedNames, joinedExpanded = false, onToggleJoinedExpanded,
 }: {
@@ -2224,7 +2220,6 @@ function BotGroupTimelineItem({
   members: readonly BotGroupMemberView[];
   deviceId: string;
   online: boolean;
-  avatarOnline?: boolean;
   identityFor: BotGroupIdentityLookup;
   mentionLabels: readonly string[];
   mentionContext: BotGroupMentionContext;
@@ -2389,7 +2384,7 @@ function BotGroupTimelineItem({
   const author = isPlanCard
     ? identityFor(plan?.organizerBotId ?? '', authorDisplayName)
     : identityFor(message.authorBotId ?? '', authorDisplayName);
-  const authorAvatar = <BotGroupAuthorAvatar style={styles.avatarSlot} deviceId={deviceId} identity={author} online={avatarOnline}
+  const authorAvatar = <BotGroupAuthorAvatar style={styles.avatarSlot} deviceId={deviceId} identity={author} online={online}
     member={isPlanCard ? organizer : member} assistantEnabled={assistantEnabled}
     onMention={!message.deleted && (isPlanCard || message.authorKind === 'bot' || isOtherHuman) ? onMentionMember : undefined}>
     {message.maskAttribution ? <GroupMaskAvatar {...message.maskAttribution} deviceId={deviceId} /> : null}
