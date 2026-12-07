@@ -93,6 +93,7 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
   const provider = Promise.withResolvers<{ cwd: string }>();
   const acceptTurn = Promise.withResolvers<void>();
   const stop = Promise.withResolvers<void>();
+  let beforeDrain = async () => {};
   const gate = () => { if (held) throw holdError('Desktop is using the profile'); };
   const storageDeps = {
     profileDir: profile, getDatabase: () => database, readOwnerStamp: () => owner,
@@ -131,7 +132,11 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
           return { session, generation: _generation, settled: stop.promise, drained: stop.promise };
         }).then(receipt => { provider.resolve({ cwd: session.workDir }); return receipt; });
       },
-      async drainLearnTurn() { acceptTurn.resolve(); },
+      async drainLearnTurn() {
+        await beforeDrain();
+        acceptTurn.resolve();
+        await stop.promise;
+      },
       learnRevisionActive: () => false,
       learnRevisionSettled: async () => true,
       discardLearnRevision: async (_session, check, discard) => { check(); await discard(); },
@@ -218,6 +223,7 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
       invokeHostLearnFromDevice(routed, instanceId, owner, channel, args, assertAuthorized),
     status: () => status, creations: () => creations, provider: provider.promise,
     end: () => acceptTurn.resolve(), detach: () => proxy.invalidate(),
+    setDrainGate(check: () => Promise<void>) { beforeDrain = check; },
     hold() { held = true; generation++; return learn.retire(); },
     release() { held = false; return learn.recover(); },
     setReady(value: boolean) { ready = value; },
@@ -260,6 +266,86 @@ test('Learn history is read-only during hold and cold recovery never dispatches 
   await f.release();
   assert.equal((await list(f)).runs[0]?.status, 'failed');
   assert.equal(f.creations(), 0);
+});
+
+test('Learn recovery keeps a running turn’s staging until a failed retirement drains on retry', async t => {
+  const f = await fixture(t);
+  const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  const { runId } = await f.invoke<{ runId: string }>('start',
+    { input: 'learn this', sourceKind: 'freetext', originSessionId: origin.id });
+  const { cwd } = await f.provider;
+  let attempts = 0;
+  f.setDrainGate(async () => { attempts++; throw new Error('abort failed'); });
+  t.after(() => f.setDrainGate(async () => {}));
+  await f.hold();
+  assert.equal(attempts, 1);
+  await f.release();
+  assert.equal(attempts, 2);
+  await assert.rejects(f.invoke('get-proposal-diff', { runId }), { code: 'PRECONDITION_FAILED' });
+  assert.equal((await list(f)).runs[0]?.status, 'distilling');
+  assert.ok(fs.existsSync(cwd));
+
+  const drainStarted = Promise.withResolvers<void>();
+  const confirmDrain = Promise.withResolvers<void>();
+  t.after(() => confirmDrain.resolve());
+  f.setDrainGate(() => { drainStarted.resolve(); return confirmDrain.promise; });
+  const recovery = f.learn.recover();
+  await drainStarted.promise;
+  assert.ok(fs.existsSync(cwd));
+  assert.equal((await list(f)).runs[0]?.status, 'distilling');
+  confirmDrain.resolve();
+  await recovery;
+  assert.equal((await list(f)).runs[0]?.status, 'failed');
+  assert.equal(fs.existsSync(cwd), false);
+  assert.equal(f.creations(), 1);
+});
+
+test('Learn cancel returns its durable receipt while turn drain still needs retry', async t => {
+  const f = await fixture(t);
+  const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  const { runId } = await f.invoke<{ runId: string }>('start',
+    { input: 'learn this', sourceKind: 'freetext', originSessionId: origin.id });
+  const { cwd } = await f.provider;
+  f.setDrainGate(async () => { throw new Error('abort failed'); });
+  t.after(() => f.setDrainGate(async () => {}));
+  assert.deepEqual(await f.invoke('cancel', { runId }), { ok: true });
+  assert.equal((await list(f)).runs[0]?.status, 'cancelled');
+  assert.ok(fs.existsSync(cwd));
+
+  f.setDrainGate(async () => {});
+  await f.learn.recover();
+  assert.equal((await list(f)).runs[0]?.status, 'cancelled');
+  assert.equal(fs.existsSync(cwd), false);
+});
+
+test('Learn discard returns its durable receipt when staging cleanup fails afterward', async t => {
+  const f = await fixture(t);
+  const runId = 'discard-cleanup-retry';
+  const staging = path.dirname(f.proposal(runId, runId));
+  f.seed({ ...seedRun(runId, 'awaiting-review'), skillName: runId });
+  await f.learn.recover();
+  let committed = false;
+  let refusedCleanup = false;
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (to === f.history) committed = true;
+  });
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file: fs.PathLike, ...args: unknown[]) => {
+    if (committed && !refusedCleanup && file === staging) {
+      refusedCleanup = true;
+      throw new Error('staging check failed');
+    }
+    return Reflect.apply(lstat, fs, [file, ...args]);
+  });
+
+  assert.deepEqual(await f.invoke('discard', { runId }), { ok: true });
+  assert.equal((await list(f)).runs[0]?.status, 'discarded');
+  assert.ok(refusedCleanup);
+  assert.ok(fs.existsSync(staging));
+  await f.learn.recover();
+  assert.equal(fs.existsSync(staging), false);
 });
 
 test('Learn finalizes a list reply against the owner generation after the handler resolves', async t => {

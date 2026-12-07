@@ -184,6 +184,11 @@ interface RevisionWatcher {
   stopListening: () => void;
 }
 
+interface PendingSessionDrain {
+  session: LearnSessionLike;
+  task?: Promise<void>;
+}
+
 export class LearnController {
   private active: ActiveTurn | null = null;
   private readonly reviewActionLocks = new Set<string>();
@@ -194,6 +199,7 @@ export class LearnController {
   private disposed = false;
   private readonly creatingSessions = new Map<string, Promise<LearnSessionLike | null>>();
   private readonly writingReferences = new Map<string, Promise<string>>();
+  private readonly pendingSessionDrains = new Map<string, PendingSessionDrain>();
 
   constructor(
     private readonly deps: LearnControllerDeps,
@@ -474,7 +480,7 @@ export class LearnController {
       ...(run.originSessionId ? { originSessionId: run.originSessionId } : {}),
     });
     if (this.turnDriver && (this.disposed || this.mustGet(run.runId).status !== 'collecting')) {
-      await this.drainUndispatchedSession(session);
+      await this.drainSession(run.runId, session);
       return null;
     }
     let afterCreate: LearnRunPublic;
@@ -482,11 +488,11 @@ export class LearnController {
       await this.deps.backfillSessionMeta(session.id);
       afterCreate = await this.update(run, { status: 'distilling', sessionId: session.id });
     } catch (error) {
-      if (this.turnDriver) await this.drainUndispatchedSession(session);
+      if (this.turnDriver) await this.drainSession(run.runId, session);
       throw error;
     }
     if (afterCreate.status !== 'distilling' || this.disposed) {
-      if (this.turnDriver) await this.drainUndispatchedSession(session);
+      if (this.turnDriver) await this.drainSession(run.runId, session);
       else void session.abort().catch(() => undefined);
       if (this.disposed && afterCreate.status === 'distilling') {
         await this.update(afterCreate, {
@@ -499,9 +505,15 @@ export class LearnController {
     return session;
   }
 
-  private async drainUndispatchedSession(session: LearnSessionLike): Promise<void> {
-    try { await session.abort(); }
-    catch { throw new LearnTurnNotDrained('Learn session could not be drained'); }
+  private drainSession(runId: string, session: LearnSessionLike): Promise<void> {
+    const pending = this.pendingSessionDrains.get(runId) ?? { session };
+    this.pendingSessionDrains.set(runId, pending);
+    return pending.task ??= Promise.resolve().then(() => pending.session.abort()).then(() => {
+      this.pendingSessionDrains.delete(runId);
+    }, () => {
+      pending.task = undefined;
+      throw new LearnTurnNotDrained('Learn session could not be drained');
+    });
   }
 
   private async runDistillTurn(
@@ -1015,7 +1027,7 @@ export class LearnController {
     }
   }
 
-  async discard(runId: string, assertAuthorized?: () => void): Promise<void> {
+  async discard(runId: string, assertAuthorized?: () => void, onCommit?: () => void): Promise<void> {
     return this.runReviewAction(runId, async () => {
       await this.deps.store.load();
       const run = this.mustGet(runId);
@@ -1027,7 +1039,7 @@ export class LearnController {
       const discard = async () => {
         this.detachWatcher(runId);
         await this.revisionRescans.get(runId)?.catch(() => undefined);
-        if (assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' }, assertAuthorized);
+        if (assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' }, assertAuthorized, onCommit);
         await this.deps.staging.cleanup(runId);
         if (!assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' });
       };
@@ -1081,7 +1093,7 @@ export class LearnController {
     throw new LearnError('LEARN_INVALID_STATE', `learn controller disposed while reviewing ${runId}`);
   }
 
-  async cancel(runId: string, assertAuthorized?: () => void): Promise<void> {
+  async cancel(runId: string, assertAuthorized?: () => void, onCommit?: () => void): Promise<void> {
     await this.deps.store.load();
     const run = this.mustGet(runId);
     const active = this.active?.runId === runId ? this.active : null;
@@ -1091,7 +1103,7 @@ export class LearnController {
     }
     if (assertAuthorized) {
       assertAuthorized();
-      if (run.status !== 'cancelled') await this.update(run, { status: 'cancelled' }, assertAuthorized);
+      if (run.status !== 'cancelled') await this.update(run, { status: 'cancelled' }, assertAuthorized, onCommit);
     }
     let rejectTurn: ((err: Error) => void) | undefined;
     let draining: Promise<void> | undefined;
@@ -1113,6 +1125,8 @@ export class LearnController {
     this.clearActive(runId);
     await this.creatingSessions.get(runId);
     await this.writingReferences.get(runId)?.catch(() => undefined);
+    const pending = this.pendingSessionDrains.get(runId);
+    if (pending) await this.drainSession(runId, pending.session);
     await this.deps.staging.cleanup(runId);
   }
 
@@ -1128,8 +1142,13 @@ export class LearnController {
       rejectActiveTurn = active.rejectTurn;
       if (!active.stopAndDrain) this.clearActive(active.runId);
     }
-    for (const watcher of this.watchers.values()) {
-      aborts.push(watcher.session.abort().catch(() => undefined));
+    if (this.turnDriver) {
+      for (const [runId, pending] of this.pendingSessionDrains) {
+        aborts.push(this.drainSession(runId, pending.session));
+      }
+    }
+    for (const [runId, watcher] of this.watchers) {
+      aborts.push(this.turnDriver ? this.drainSession(runId, watcher.session) : watcher.session.abort().catch(() => undefined));
       watcher.stopListening();
     }
     this.watchers.clear();
@@ -1138,18 +1157,20 @@ export class LearnController {
       ...this.reviewActionPromises.values(),
     ];
     if (this.turnDriver) {
-      const closed = await Promise.allSettled([
-        ...this.creatingSessions.values(), ...this.writingReferences.values(), ...aborts, ...pendingReviewWork,
+      const [closed] = await Promise.all([
+        Promise.allSettled(aborts),
+        Promise.allSettled([...this.creatingSessions.values(), ...this.writingReferences.values(), ...pendingReviewWork]),
       ]);
-      if (closed.every(result => result.status === 'fulfilled')) {
-        if (active?.stopAndDrain) {
-          this.clearActive(active.runId);
-          if (persist && this.deps.store.get(active.runId)?.status === 'cancelled') {
-            await this.deps.staging.cleanup(active.runId);
-          }
-        }
-        if (persist) await this.cancelInFlightRunsForDispose();
+      if (closed.some(result => result.status === 'rejected') || this.pendingSessionDrains.size > 0) {
+        throw new LearnTurnNotDrained('Learn runtime could not be drained');
       }
+      if (active?.stopAndDrain) {
+        this.clearActive(active.runId);
+        if (persist && this.deps.store.get(active.runId)?.status === 'cancelled') {
+          await this.deps.staging.cleanup(active.runId);
+        }
+      }
+      if (persist) await this.cancelInFlightRunsForDispose();
     } else {
       await Promise.allSettled([this.cancelInFlightRunsForDispose(), ...aborts, ...pendingReviewWork]);
     }
@@ -1198,6 +1219,7 @@ export class LearnController {
     run: LearnRunPublic,
     patch: Partial<LearnRunPublic> & { status?: LearnRunStatus },
     beforeCommit?: () => void,
+    onCommit?: () => void,
   ): Promise<LearnRunPublic> {
     const current = this.deps.store.get(run.runId) ?? run;
     if (LEARN_TERMINAL_STATUSES.includes(current.status)) {
@@ -1209,6 +1231,7 @@ export class LearnController {
     }
     const next: LearnRunPublic = { ...current, ...patch, updatedAt: this.now() };
     await this.deps.store.put(next, beforeCommit);
+    onCommit?.();
     this.deps.broadcast({ type: 'state-changed', run: next });
     return next;
   }

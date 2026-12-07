@@ -23,6 +23,7 @@ type Active = {
   startup: Promise<unknown>;
   off(): void;
   starting: boolean;
+  draining?: Promise<void>;
 };
 
 export interface HostLearnRuntimeDeps extends HostLearnStorageDeps {
@@ -38,18 +39,25 @@ export interface HostLearnRuntimeDeps extends HostLearnStorageDeps {
 export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
   const storage = createHostLearnStorage(deps);
   let active: Active | undefined;
-  let draining: Promise<void> | undefined;
-  function retire() {
+  const retiring = new Map<string, Active>();
+
+  function drain(previous: Active) {
+    return previous.draining ??= previous.controller.dispose({ persist: false }).then(() => {
+      retiring.delete(previous.scope.ownerId);
+    }).finally(() => { previous.draining = undefined; });
+  }
+
+  async function retire() {
     storage.retire();
-    if (!active) return draining;
+    if (!active) {
+      await Promise.allSettled([...retiring.values()].map(previous => previous.draining));
+      return;
+    }
     const previous = active;
     active = undefined;
     previous.off();
-    const task = previous.controller.dispose({ persist: false })
-      .catch(() => deps.log.warn('Learn runtime retirement did not complete cleanly'))
-      .finally(() => { if (draining === task) draining = undefined; });
-    draining = task;
-    return task;
+    retiring.set(previous.scope.ownerId, previous);
+    await drain(previous).catch(() => deps.log.warn('Learn runtime retirement did not complete cleanly'));
   }
 
   async function writer(owner: LearnCall['owner'], signal?: AbortSignal) {
@@ -61,7 +69,11 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     if (!maker || !deps.isReady()) throwIpcError('PRECONDITION_FAILED', 'Learn runtime is not ready');
     if (active && !active.scope.isCurrentWriter(owner)) retire();
     const scope = storage.writer(owner);
-    if (draining) await draining;
+    const previous = retiring.get(scope.ownerId);
+    if (previous) {
+      try { await drain(previous); }
+      catch { throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained'); }
+    }
     signal?.throwIfAborted();
     scope.assertWrite();
     if (!active) {
@@ -112,6 +124,21 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
         assertCallerAuthorized?.();
         const current = await writer(owner, signal);
         assertCallerAuthorized?.();
+        const assertMutationAuthorized = () => {
+          signal.throwIfAborted();
+          current.scope.assertWrite();
+          assertCallerAuthorized?.();
+        };
+        const finishMutation = async (mutate: (onCommit: () => void) => Promise<void>) => {
+          let committed = false;
+          try { await mutate(() => { committed = true; }); }
+          catch (error) {
+            if (!committed) throw error;
+            deps.log.warn('Learn mutation committed; cleanup is pending');
+            if (active === current) retire();
+            current.scope.assertRead();
+          }
+        };
         return {
           startLearn: request => start(current, request, () => {
             signal.throwIfAborted();
@@ -131,8 +158,8 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
               return committed;
             }
           },
-          discard: id => current.controller.discard(id, assertCallerAuthorized),
-          cancel: id => current.controller.cancel(id, assertCallerAuthorized),
+          discard: id => finishMutation(onCommit => current.controller.discard(id, assertMutationAuthorized, onCommit)),
+          cancel: id => finishMutation(onCommit => current.controller.cancel(id, assertMutationAuthorized, onCommit)),
         };
       },
       readRuns: () => deps.isReady() ? storage.list(owner) : Promise.resolve({ runs: [], ready: false }),
