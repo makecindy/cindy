@@ -311,7 +311,6 @@ import {
   resolvePermissionModeForNewSessionAgent,
   buildRemoteCreateSessionOptions,
   buildNewSessionProjectOptions,
-  buildRecentWorkspaceOptions,
   filterRecentWorkspaceOptions,
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
@@ -760,8 +759,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const maker = useMobileMakerTransport(selectedDeviceId);
   const sessions = useRemoteSessions();
   const { aliases: projectAliases, settled: projectAliasesSettled } = useRemoteProjectAliasesState([selectedDeviceId]);
-  const projectInfo = useProjectInfoSnapshots().get(selectedDeviceId);
-  const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
@@ -835,26 +832,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ],
     );
   }, [invoke, recentWorkspaces, registeredProjects, selectedDeviceId, t]);
-  const workspaceSessions = useMemo(
-    () => sessions.filter((session) => session.deviceLinkDeviceId === selectedDeviceId && !session.cacheSeeded),
-    [selectedDeviceId, sessions],
-  );
-  const allWorkspaces = useMemo(
-    () => buildRecentWorkspaceOptions(
-      workspaceSessions,
-      selectedDeviceId,
-      Infinity,
-      projectAliases,
-    ),
-    [selectedDeviceId, workspaceSessions, projectAliases],
-  );
-  const liveWorkspaces = useMemo(() => allWorkspaces.slice(0, 6), [allWorkspaces]);
-  const recentWorkspaces = liveWorkspaces.length ? liveWorkspaces : cachedWorkspaces ?? liveWorkspaces;
   const [workspaceQuery, setWorkspaceQuery] = useState('');
-  const workspaceSearchPool = liveWorkspaces.length ? allWorkspaces : (cachedWorkspaces ?? allWorkspaces);
   const visibleWorkspaces = useMemo(
-    () => filterRecentWorkspaceOptions(workspaceSearchPool, workspaceQuery, workspaceQuery.trim() ? undefined : 6),
-    [workspaceSearchPool, workspaceQuery],
+    () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery, workspaceQuery.trim() ? undefined : 6),
+    [recentWorkspaces, workspaceQuery],
   );
   const workspaceCatalogPending = !registeredProjects.settled || !projectAliasesSettled;
   useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
