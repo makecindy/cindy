@@ -35,6 +35,7 @@ export function resolveDirectTextRoute(
   const api = model?.api ?? model?.piApi ?? model?.route?.wireProtocol;
   const googleChat = defaultWire === 'openai-chat' && isGeminiChatEndpoint(routing.upstream)
     && api === 'google-generative-ai'
+    && !model?.route?.requestPath && !routing.requestPath
     && (!model?.route?.baseUrl || isGeminiChatEndpoint(model.route.baseUrl)
       || model.route.baseUrl.replace(/\/+$/, '') === 'https://generativelanguage.googleapis.com/v1beta');
   const target = googleChat
