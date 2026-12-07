@@ -548,7 +548,25 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
   assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
-  assert.ok(host.steps.some(s => s.run === 'pnpm --filter @cindy/host test'));
+  assert.deepEqual(host.strategy.matrix.shard, [1, 2]);
+  assert.equal(host['timeout-minutes'], 20);
+  assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/2');
+  const hostAcceptanceShards = {
+    'Run Host companion integration': 'matrix.shard == 1',
+    'Load Host acceptance scripts (imports only)': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
+    'Host acceptance - provider configuration': 'matrix.shard == 1',
+    'Host acceptance - scheduler runtime': 'matrix.shard == 2',
+    'Host acceptance - IPC route': 'matrix.shard == 1',
+    'Host acceptance - lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 2",
+    'Typecheck Host': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
+    'Check Host channel coverage invariants': "matrix.os == 'ubuntu-latest' && matrix.shard == 2",
+  };
+  for (const [name, condition] of Object.entries(hostAcceptanceShards)) {
+    const steps = host.steps.filter(step => step.name === name);
+    assert.equal(steps.length, 1, name);
+    assert.equal(steps[0].if, condition, name);
+  }
   const windows=workflow.jobs['windows-unit'];
   assert.equal(windows.name,'Windows unit tests');
   assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-desktop-targeted','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);

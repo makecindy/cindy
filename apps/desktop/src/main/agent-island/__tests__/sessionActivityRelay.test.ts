@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland.js';
-import { SessionActivityRelay } from '../sessionActivityRelay.js';
+import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../sessionActivityRelay.js';
 
 function activity(
   sessionId: string,
@@ -51,6 +51,42 @@ describe('SessionActivityRelay', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('sends only Worker phase changes and ignores progress, unread receipts and terminal errors', () => {
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit, { isOrcaWorker: id => id === 'worker' });
+    const worker = activity('worker', 'Starting', { attention: true, completionToken: 'turn' });
+    relay.publish([worker]);
+    vi.advanceTimersByTime(2_000);
+    relay.publish([{ ...worker, compactDetail: 'New progress' }]);
+    vi.advanceTimersByTime(2_000);
+    relay.publish([{ ...worker, phase: 'needs-interaction', interactionKind: 'permission' }]);
+    relay.publish([{ ...worker, phase: 'error' }]);
+    relay.ensureSessionTerminalClear('worker');
+    relay.publish([{ ...worker, phase: 'error', compactDetail: 'Late error details' }]);
+    expect(emit.mock.calls.map(([payload]) => payload)).toEqual([
+      { sessionId: 'worker', phase: 'running', compactDetail: '', attention: false },
+      { sessionId: 'worker', phase: 'needs-interaction', interactionKind: 'permission', compactDetail: '', attention: false },
+      { sessionId: 'worker', phase: 'completed', compactDetail: '', attention: false },
+    ]);
+    expect(emit.mock.calls.every(([payload]) => isOrcaWorkerActivityPayload(payload))).toBe(true);
+    relay.dispose();
+  });
+
+  it('keeps ordinary terminal replay history even after many Worker turns', () => {
+    const relay = new SessionActivityRelay(vi.fn(), { isOrcaWorker: id => id.startsWith('worker-') });
+    relay.publish([activity('ordinary', 'Running')]);
+    relay.publish([]);
+    for (let i = 0; i < 201; i++) {
+      relay.publish([activity(`worker-${i}`, 'Running')]);
+      relay.publish([]);
+    }
+    const replay = vi.fn();
+    relay.replay([], replay);
+    expect(replay).toHaveBeenCalledWith({ sessionId: 'ordinary', phase: 'completed', compactDetail: '', attention: false });
+    expect(replay).toHaveBeenCalledTimes(201);
+    relay.dispose();
   });
 
   it('keeps a silent completion through replay', () => {

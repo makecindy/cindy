@@ -10,6 +10,8 @@ sources:
   - "apps/mobile/src/session/MessageRenderer.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
@@ -27,9 +29,15 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
 
+## Move a task to another project
+
+In the task menu (right-click the task in the sidebar, or **···** at the top of the task), open **Move session** and pick a project, or choose **Choose project folder**, **New project…** or **Move to Chat**. The task stays on the same computer and continues in its new place.
+
+If the task is running, Cindy asks how to move it first. **Move when this turn ends** moves it automatically once the current turn is over, and **Cancel move** in the notice takes the request back. **Stop now and move it** stops the turn, then moves the task.
+
 ## Continue a task on another computer
 
-In the task menu (right-click the task in the sidebar, or **···** at the top of the task), choose **Continue on another computer…**, pick a computer and select **Move to <computer>**. You can also pick a computer under **Continue on another computer** in the **Move session** submenu; the dialog opens with it selected. The task moves there with its conversation and project files, and continues on that computer. The task on the original computer becomes read-only; a notice at the top says where it continues, and **Open on <computer>** takes you there.
+In the task menu, open **Move session**, pick a computer under **Continue on another computer**, check the dialog and select **Move to <computer>**. The task moves there with its conversation and project files, and continues on that computer. The task on the original computer becomes read-only; a notice at the top says where it continues, and **Open on <computer>** takes you there.
 
 - By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
 - If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.

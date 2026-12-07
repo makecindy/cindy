@@ -394,22 +394,22 @@ export function createHostServer(input) {
           // readJson() was settling (do not inspect request.destroyed, which Node
           // sets true after normal POST body completion).
           if (request.aborted || response.destroyed || response.closed) controller.abort();
-          let routed;
           try {
-            routed = await deps.ipcRoute.handle({
+            const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
               ...(imBindingRead && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
             });
+            const finalizeReply = routed.prepareReply && !response.destroyed && await routed.prepareReply();
+            if (!response.writableEnded && !response.destroyed) {
+              const result = finalizeReply ? finalizeReply() : routed;
+              send(response, result.status, result.body);
+            }
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
-          }
-          if (!response.writableEnded && !response.destroyed) {
-            const result = routed.finalizeReply?.() ?? routed;
-            send(response, result.status, result.body);
           }
           return;
         }

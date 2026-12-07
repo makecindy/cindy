@@ -29,7 +29,7 @@ const instanceId = 'fixture-host';
 const resolveEntry = findHostIpcEntry(IM_BINDING_RESOLVE)!;
 const listEntry = findHostIpcEntry(IM_BINDING_LIST)!;
 
-async function fixture(context: TestContext, oldHost = false) {
+async function fixture(context: TestContext, oldHost = false, prepareReply?: () => Promise<() => void>) {
   const t: TestContext = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-im-read-fixture-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -56,7 +56,15 @@ async function fixture(context: TestContext, oldHost = false) {
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly)['im-bindings'];
   assert.ok(bindings);
   const route = createSkillhubHostIpcRoute({
-    instanceId, entries, bindings: oldHost ? {} : bindings,
+    instanceId, entries, bindings: oldHost ? {} : {
+      ...bindings,
+      ...(prepareReply && {
+        [IM_BINDING_RESOLVE]: (args, ctx) => {
+          ctx.checkBeforeReply?.(prepareReply);
+          return bindings[IM_BINDING_RESOLVE]!(args, ctx);
+        },
+      }),
+    },
     readOwnerStamp: () => owner ?? ownerA,
     isOwnerBoundaryPending: () => owner === null,
     captureReplyScope: createHostReplyScopes(assembly),
@@ -257,3 +265,25 @@ for (const resumeBeforeReply of [false, true]) {
     }
   });
 }
+
+test('HTTP rechecks the IM drain generation after asynchronous reply preparation', { timeout: 5000 }, async t => {
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let preparations = 0;
+  const f = await fixture(t, false, async () => {
+    if (++preparations === 2) {
+      preparing.resolve();
+      await release.promise;
+    }
+    return () => {};
+  });
+  const pending = f.post();
+  await Promise.race([preparing.promise, pending.then(response => assert.fail('reply escaped preparation: ' + response.status))]);
+  f.server.freezeOwnerRequests();
+  f.server.resumeOwnerRequests();
+  release.resolve();
+  const response = await pending;
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).error.code, 'owner_runtime_unavailable');
+});
