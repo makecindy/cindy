@@ -69,6 +69,9 @@ describe('localizeAgentStatus', () => {
 
   it('keeps the command or tool name while localizing the running suffix', () => {
     expect(localizeAgentStatus('powershell running...', i18n.t)).toBe('powershell 运行中…');
+    // Pi pushes the verb first (`Running bash…`); the same key keeps its tool name.
+    expect(localizeAgentStatus('Running bash…', i18n.t)).toBe('bash 运行中…');
+    expect(localizeAgentStatus('Running cindy_subagent…', i18n.t)).toBe('cindy_subagent 运行中…');
     expect(localizeAgentStatus('mcp__cindy__tool running…', i18n.t)).toBe(
       'mcp__cindy__tool 运行中…',
     );

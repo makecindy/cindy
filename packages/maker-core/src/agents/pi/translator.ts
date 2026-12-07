@@ -248,6 +248,22 @@ export interface PiTranslateContext {
   tokenSpeed: CalibratedTokenSpeedMeter;
   /** Last running status text, reused by speed-only refreshes. */
   lastRunningStatus: string;
+  /**
+   * send 入口推的 turn-start 昵称短语是否还占着状态条。
+   *
+   * 该短语负责覆盖「按下发送 → pi 首个事件」的空白期; 首个真正的阶段事件(思考/生成/工具)
+   * 才换掉它, `agent_start` 这类仅表示运行开始的帧不该把昵称杀掉。
+   */
+  turnStartPhraseActive: boolean;
+  /** 上一次进行中推送的墙钟时刻, 用于阶段最短驻留。 */
+  lastStatusPushAt: number;
+  /**
+   * 当前 assistant 消息已推过的阶段。
+   *
+   * 流式 delta 每帧都会进来, 靠它保证同一阶段只推一次; 工具开始时重置, 下一条消息
+   * 重新判定思考/正文。
+   */
+  streamPhase: 'thinking' | 'generating' | null;
   generationDurationMs: number;
   /** Open generation interval start; 0 while tools/user waits own the turn. */
   generationOpenAt: number;
@@ -312,6 +328,36 @@ export function setPiTranslateModel(
 /** pi 自己的默认进行中文案; 状态条回退与恢复 lastRunningStatus 都以它为基线。 */
 export const PI_DEFAULT_RUNNING_STATUS = 'Working…';
 
+/**
+ * 分阶段进行中文案 —— 与 Claude Code / Codex 完全同一套措辞。
+ *
+ * 桌面文案层 (localizeAgentStatus 的 STATUS_KEYS)、状态动画、移动端与通知都只认这套词;
+ * pi 以前无论思考、生成还是改文件都只推 `Working…`, 于是 pi 用户整轮只看得到泛化的
+ * 「正在工作…」。这里补齐词汇表, 让三套 harness 的状态条读起来一致。
+ */
+const PI_STATUS_THINKING = 'Thinking...';
+const PI_STATUS_GENERATING = 'Generating...';
+const PI_STATUS_EDITING_FILES = 'Editing files...';
+const PI_STATUS_SEARCHING_WEB = 'Searching web...';
+const PI_STATUS_GENERATING_IMAGE = 'Generating image...';
+const PI_STATUS_SPAWNING_AGENT = 'Spawning agent...';
+const PI_STATUS_COMPACTING = 'Compacting...';
+
+/**
+ * 阶段最短驻留: 思考→正文的切换常在几十毫秒内发生, 不加下限会让文案在动画浮现到一半
+ * 时被改写, 看起来是闪烁。低于下限的切换不推送, 下一个流式 delta 会自然补上。
+ */
+const PI_STATUS_MIN_DWELL_MS = 300;
+
+/** 归入「正在编辑文件」的工具名(pi 内置工具全是小写)。 */
+const PI_EDIT_FILE_TOOLS = new Set(['write', 'edit', 'multiedit', 'multi_edit', 'apply_patch', 'applypatch']);
+
+/** 归入「正在搜索网页」的工具名。本地 grep/glob 不算联网检索, 不在名单里。 */
+const PI_WEB_TOOLS = new Set(['web_fetch', 'web_search', 'webfetch', 'websearch', 'fetch', 'search']);
+
+/** 归入「正在生成图片」的工具名。 */
+const PI_IMAGE_TOOLS = new Set(['generate_image', 'image_generation', 'imagegen', 'generateimage']);
+
 export function createPiTranslateContext(
   logger: Logger,
   options?: { model?: string; api?: string },
@@ -366,6 +412,9 @@ export function createPiTranslateContext(
       summarizedThinking: isPiSummarizedThinkingModel(options?.model, options?.api),
     }),
     lastRunningStatus: PI_DEFAULT_RUNNING_STATUS,
+    turnStartPhraseActive: false,
+    lastStatusPushAt: 0,
+    streamPhase: null,
     generationDurationMs: 0,
     generationOpenAt: 0,
     generationTimingReliable: true,
@@ -547,6 +596,8 @@ export function pushPiTurnStartStatus(
   // 上下文占用与累计花费。send() 时 pi 还没收到 agent_start, ctx 里仍是上一轮的数字
   // 与已经结束的生成计时, 直接透出去会让状态条先显示上一轮的用量再闪回 0。
   const current = usageSnapshotOf(ctx);
+  ctx.turnStartPhraseActive = true;
+  ctx.lastStatusPushAt = Date.now();
   pushStatus(queue, ctx, text, true, {
     snapshot: {
       requestUsage: current.requestUsage,
@@ -569,7 +620,39 @@ export function pushPiTurnStartReset(
   ctx: PiTranslateContext,
 ): void {
   ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
+  ctx.turnStartPhraseActive = false;
   pushStatus(queue, ctx, 'Done', false);
+}
+
+/**
+ * 推一个阶段文案(思考中 / 生成中 / 具体工具)。
+ *
+ * 两道防抖缺一不可: 同名文案重复推会把状态条刷成洪水, 阶段切换无下限则会在动画
+ * 浮现到一半时被改写, 看起来像闪烁。
+ */
+function pushPiPhaseStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+): void {
+  if (ctx.lastRunningStatus === text && !ctx.turnStartPhraseActive) return;
+  // turn-start 昵称短语不被驻留下限拦: 它本来就只该占住空白期。
+  if (!ctx.turnStartPhraseActive && Date.now() - ctx.lastStatusPushAt < PI_STATUS_MIN_DWELL_MS) return;
+  ctx.turnStartPhraseActive = false;
+  ctx.lastStatusPushAt = Date.now();
+  pushStatus(queue, ctx, text, true);
+}
+
+/** 把 pi 的工具名翻成阶段文案(与 Claude Code / Codex 同一套措辞); 无法归类时保留工具名。 */
+function piToolStatusText(toolName: string): string {
+  const name = toolName.toLowerCase();
+  if (PI_EDIT_FILE_TOOLS.has(name)) return PI_STATUS_EDITING_FILES;
+  if (PI_WEB_TOOLS.has(name)) return PI_STATUS_SEARCHING_WEB;
+  if (PI_IMAGE_TOOLS.has(name)) return PI_STATUS_GENERATING_IMAGE;
+  if (name === PI_SUBAGENT_RUNTIME_TOOL_NAME || name === PI_SUBAGENT_TOOL_NAME) {
+    return PI_STATUS_SPAWNING_AGENT;
+  }
+  return `Running ${toolName}…`;
 }
 
 function pushStatus(
@@ -1025,7 +1108,12 @@ function translatePiEventInternal(
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
       ctx.streamStopTokenByIndex.clear();
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      ctx.streamPhase = null;
+      // 不在这里推 'Working…': send() 入口的 turn-start 短语负责这段空白期,
+      // agent_start 只表示运行开始, 没有任何可展示的阶段信息。
+      // 但自动续跑 / 定时触发等不经 send 的路径没有短语, 此时给一个阶段文案,
+      // 否则状态条会停在上一轮的 'Done' 直到首个 delta 到达。
+      if (!ctx.turnStartPhraseActive) pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
       return;
     }
 
@@ -1054,7 +1142,10 @@ function translatePiEventInternal(
       // The speed clock runs from the first streamed block, not from here: the wait for
       // the first byte is not generation.
       // Activity may advance before usage; the rate retains the last completed sample.
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      ctx.streamPhase = null;
+      // 文案不变 (保留 turn-start 短语或上一阶段), 但要把 generationActive 推给 UI:
+      // 分级计时 / 采样都靠这条 status 判断“这一轮模型请求已开始”。
+      pushStatus(queue, ctx, ctx.lastRunningStatus, true);
       return;
     }
 
@@ -1063,6 +1154,15 @@ function translatePiEventInternal(
       if (!delta || typeof delta.type !== 'string') return;
       if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) ctx.cacheRecoveryHasOutput = true;
       observePiTokenSpeed(delta, queue, ctx);
+      // 首个思考/正文 delta 才推阶段: message_start 时还分不出是哪种, 提前猜会让
+      // 不思考的模型先闪一下'Thinking…'。
+      if (delta.type === 'thinking_delta' && ctx.streamPhase !== 'thinking') {
+        ctx.streamPhase = 'thinking';
+        pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
+      } else if (delta.type === 'text_delta' && ctx.streamPhase !== 'generating') {
+        ctx.streamPhase = 'generating';
+        pushPiPhaseStatus(queue, ctx, PI_STATUS_GENERATING);
+      }
       handleAssistantDelta(delta, queue, ctx);
       return;
     }
@@ -1183,7 +1283,8 @@ function translatePiEventInternal(
         ctx.tokenSpeed.finishUnreportedRequest();
         ctx.lastCalibratedTokens = meterTokens;
       }
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      // 不在这里推文案: 上一阶段(思考中/生成中/工具)还没结束, 回归默认文案会让状态条
+      // 在同一轮里闪回「正在工作…」。
       return;
     }
 
@@ -1252,7 +1353,8 @@ function translatePiEventInternal(
         ctx.subagentToolCalls.set(toolUseId, update);
         queue.push({ type: 'agent_task_update', data: update, source: 'pi' });
       }
-      pushStatus(queue, ctx, `Running ${toolName}…`, true);
+      pushPiPhaseStatus(queue, ctx, piToolStatusText(toolName));
+      ctx.streamPhase = null;
       return;
     }
 
@@ -1595,7 +1697,7 @@ function translatePiEventInternal(
       // Latch the scope at start because a new turn may begin before end arrives.
       const background = !ctx.isStreaming;
       ctx.activeCompaction = { generation: ctx.turnGeneration, background, model: ctx.currentModel };
-      pushStatus(queue, ctx, 'Compacting context…', true, background ? { turnScope: 'background' } : undefined);
+      pushStatus(queue, ctx, PI_STATUS_COMPACTING, true, background ? { turnScope: 'background' } : undefined);
       return;
     }
 
@@ -1720,7 +1822,7 @@ function translatePiEventInternal(
       } else if (hasCurrentSnapshot && appendToTurn) {
         // A compaction is not a turn terminal. Publish the lower watermark now,
         // using the applied runtime window and keeping subsequent tools alive.
-        pushStatus(queue, ctx, 'Working…', true, { contextSnapshotAuthoritative: true });
+        pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
       }
       return;
     }

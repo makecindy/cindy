@@ -1747,7 +1747,7 @@ describe('pi translator', () => {
     const start = events.find((e) => e.type === 'status');
     expect(start).toMatchObject({
       turnScope: 'background',
-      data: expect.objectContaining({ isRunning: true, status: 'Compacting context…' }),
+      data: expect.objectContaining({ isRunning: true, status: 'Compacting...' }),
     });
   });
 
@@ -2135,7 +2135,7 @@ describe('pi translator', () => {
         expect.objectContaining({
           type: 'status',
           data: expect.objectContaining({
-            status: 'Working…',
+            status: 'Thinking...',
             isRunning: true,
             generationActive: true,
           }),
@@ -2143,6 +2143,31 @@ describe('pi translator', () => {
       ]),
     );
     disposePiTranslateContext(ctx);
+  });
+
+  it('pushes phase statuses instead of collapsing every stage into a generic working label', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start' }), queue, ctx);
+      vi.advanceTimersByTime(500);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '唔' } }), queue, ctx);
+      vi.advanceTimersByTime(500);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '你好' } }), queue, ctx);
+      vi.advanceTimersByTime(500);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'e-1', toolName: 'edit', args: {} }), queue, ctx);
+      // heartbeat 采样会把当前阶段重推几次，阶段序列按去重后的顺序断言。
+      expect(statuses()[0]).toBe('Thinking...');
+      expect(statuses().filter((s) => s !== 'Thinking...')).toEqual(['Generating...', 'Editing files...']);
+      expect(statuses()).not.toContain(PI_DEFAULT_RUNNING_STATUS);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reads Pi v0.83 generation duration from timestamp with a live heartbeat', () => {
