@@ -1,4 +1,3 @@
-/** The native bridge is not a license to persist arbitrary fields or remote text. */
 export const RTC_DIAGNOSTIC_REVISION = "ice-diag-20260919-2";
 const stages = new Set([
   "config-requested",
@@ -116,11 +115,6 @@ export function rtcDiagnosticSummary(message: Record<string, unknown>) {
 const ICE_ERROR_THROTTLE_MS = 5_000;
 const ICE_ERROR_MAX_TRACKED = 32;
 
-/**
- * Deduplicates bursts of identical WebRTC `ice-error` diagnostics (e.g. cellular UDP STUN failures
- * firing dozens of callbacks per candidate pair) while preserving the first error immediately,
- * distinct error/server/transport combinations, and periodic summaries if errors persist.
- */
 export function createRtcDiagnosticThrottle(
   options: { now?: () => number; windowMs?: number } = {},
 ) {

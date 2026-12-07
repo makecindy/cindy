@@ -117,8 +117,6 @@ describe('auxiliary-model-settings-store', () => {
     expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
   });
 
-  // File integration, PR #12303: external edits bypass the save IPC. Reads of
-  // the same list keep a dismissal; a reordered or restored chain starts anew.
   it('tracks the observed effective file across dismissals and late completions', () => {
     observeAuxiliarySettingsReads();
     const models = [TITLE_PIN, PROMPT_PIN];
@@ -126,7 +124,6 @@ describe('auxiliary-model-settings-store', () => {
       const file = settingsPath();
       const tmp = file + '.tmp';
       writeJson(tmp, value);
-      // Same timestamp and possibly the same byte length: the rename changes file identity.
       const timestamp = new Date('2000-01-01T00:00:00Z');
       utimesSync(tmp, timestamp, timestamp);
       renameSync(tmp, file);
@@ -176,8 +173,6 @@ describe('auxiliary-model-settings-store', () => {
     expect(() => readFileSync(settingsPath())).toThrow();
   });
 
-  // The Desktop binding deletes such a file; the Node Host keeps it (preserveUnreadableFile in
-  // auxiliaryModelSettingsStoreCore.ts). Both then read the automatic chain.
   it('deletes an unreadable or oversized settings file and reads automatic', () => {
     writeFileSync(settingsPath(), '{"models": [', 'utf8');
     expect(readAuxiliaryModelSettings()).toEqual({ models: [] });
@@ -240,8 +235,6 @@ describe('auxiliary-model-settings-store', () => {
     expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
   });
 
-  // Review 4G-5c-2 (double writer): in a Host client the Node Host is the only writer of this file, and
-  // dictation reads it in the window process. That read must not migrate the legacy pins.
   it('reads legacy pins without migrating them in a Host client', async () => {
     writeJson(settingsPath(), {
       sessionTitleModel: TITLE_PIN,
@@ -258,7 +251,6 @@ describe('auxiliary-model-settings-store', () => {
     } finally {
       setHostClientMode(false);
     }
-    // Embedded again, the next read migrates as before.
     readAuxiliaryModelSettings();
     await __testing.flushLegacyMigration();
     expect(readJson(settingsPath())).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });
@@ -269,8 +261,6 @@ describe('auxiliary-model-settings-store', () => {
       sessionTitleModel: TITLE_PIN,
       promptRecommendationModel: PROMPT_PIN,
     });
-    // First check passes, but another shared instance appears before the
-    // updateAtomic callback obtains its lock.
     h.exclusiveReads = [true, false];
 
     expect(readAuxiliaryModelSettings()).toEqual({ models: [TITLE_PIN, PROMPT_PIN] });

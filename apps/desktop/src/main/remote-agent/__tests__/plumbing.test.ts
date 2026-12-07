@@ -34,8 +34,6 @@ import { hostedContextWindowBudget } from '../host/hostedStartOptions';
 
 let root: string;
 
-// Project memory uses a locator rather than the full index. Both wire endpoints must keep it;
-// older senders omit it and retain their existing memory behavior (unit, real codec roundtrip).
 it('roundtrips the project memory locator without requiring it from older senders', () => {
   const input = { model: 'm', workingDir: '/project', makerMemoryEnabled: true,
     makerMemoryProjectDir: '/project/.cindy/memory', makerMemoryIndexSnapshot: '' };
@@ -46,8 +44,6 @@ it('roundtrips the project memory locator without requiring it from older sender
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
 });
 
-// #15984: the task context budget crosses to the agent computer. Both ends validate it; an older
-// controller never sends it and an older executor's decoder drops unknown fields (unit, real codec).
 it('roundtrips the task context budget and drops an invalid or missing one', () => {
   const base = { model: 'm', workingDir: '/project' };
   const encoded = encodeStartOptions({ ...base, contextWindowBudget: 1_000_000 });
@@ -62,13 +58,11 @@ it('roundtrips the task context budget and drops an invalid or missing one', () 
   expect(encodeStartOptions({ ...base, contextWindowBudget: 400_000.4 }).contextWindowBudget).toBe(400_000);
 });
 
-// The agent computer settles the budget against its own route before starting a built-in engine.
 it('settles a hosted task budget against this computer\'s route', () => {
   const resolve = vi.fn((_kind: string, _providerId: string | null, _model: string, budget: number) => Math.min(budget, 800_000));
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve))
     .toEqual({ contextWindowBudget: 800_000 });
   expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000);
-  // A route this computer cannot settle falls back to its default window.
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'codex', null, () => null)).toEqual({});
   resolve.mockClear();
   expect(hostedContextWindowBudget({ model: 'm' }, 'pi', 'sub', resolve)).toEqual({});
@@ -101,13 +95,10 @@ describe('event log', () => {
     log.append({ b: 2 });
     const first = await log.read(0, 8, 0);
     expect(first).toMatchObject({ from: 0, cursor: 8 });
-    // 回包丢失时同一游标重读，得到同一段。
     expect((await log.read(0, 8, 0)).data?.toString()).toBe(first.data?.toString());
     const rest = await log.read(first.cursor, 1024, 0);
     expect(Buffer.concat([first.data!, rest.data!]).toString()).toBe('{"a":1}\n{"b":2}\n');
-    // 较旧的并发 poll：已确认的部分不再给，从仍保留的位置开始并标明起点。
     expect(await log.read(0, 8, 0)).toMatchObject({ from: 8, cursor: 16 });
-    // 游标超出已写范围是无效的。
     await expect(log.read(99, 8, 0)).rejects.toThrow('REMOTE_AGENT_INVALID');
     log.end();
     expect(await log.read(rest.cursor, 1024, 0)).toEqual({ from: rest.cursor, cursor: rest.cursor, done: true });
@@ -127,9 +118,6 @@ describe('event log', () => {
 });
 
 describe('tunnel', () => {
-  // Regression: SDK cancellation uses a notification without closing its transport.
-  // Real MCP Client -> tunnel -> executor, with a pending credential read (unit/loopback).
-  // Socket-abort coverage did not catch stale execution/grants after a tool timeout.
   it.each(['timeout', 'abort'])('cancels an MCP tool through the SDK %s notification without accepting late approval', async (end) => {
     fs.writeFileSync(path.join(root, '.env'), 'INVALID_FIXTURE=secret');
     fs.writeFileSync(path.join(root, 'hello.txt'), 'ordinary read');
@@ -187,8 +175,6 @@ describe('tunnel', () => {
     }
   });
 
-  // Cancellation belongs to one run/session/typed request id. A reused id must survive
-  // a late result from its cancelled predecessor, and a duplicate must not replace it (unit).
   it('isolates cancellation identities and keeps a reused id registered after a late result', async () => {
     const calls: Array<{ name: string; signal: AbortSignal; finish: () => void }> = [];
     const handlers: Parameters<typeof createRunTunnel>[0] = {
@@ -244,7 +230,6 @@ describe('tunnel', () => {
     }
   });
 
-  // 60s 首次响应超时：真实 tunnel 必须先返回 MCP SSE，等待业务结果时保持连接；旧用例都是立即返回(unit)。
   it('starts an MCP tool response before confirmation and finishes it with the original result', async () => {
     let answer!: (value: { status: number; headers: Array<[string, string]>; body: Buffer }) => void;
     const tunnel = await createRunTunnel({
@@ -274,7 +259,6 @@ describe('tunnel', () => {
     }
   });
 
-  // 同一生产 HTTP 入口：SSE 不能改变 JSON 客户端、初始化与其他 MCP 服务的状态码/响应(unit)。
   it.each([
     ['/mcp/cindy_exec', 'application/json', 'tools/call'],
     ['/mcp/cindy_exec', 'text/event-stream', 'initialize'],
@@ -295,7 +279,6 @@ describe('tunnel', () => {
     } finally { await tunnel.close(); }
   });
 
-  // 流已建立后无法改 HTTP 状态；失败必须收口成对应请求的协议错误，不能泄露内部异常(unit)。
   it.each(['status', 'invalid-json', 'empty', 'throw'])('ends an MCP stream with a protocol error on %s', async (failure) => {
     const tunnel = await createRunTunnel({
       http: async () => {
@@ -317,7 +300,6 @@ describe('tunnel', () => {
     } finally { await tunnel.close(); }
   });
 
-  // 旧用例没有挂起 SSE：等待期间有心跳，客户端取消必须中止反向请求并清除心跳(unit)。
   it('keeps a pending MCP stream alive and cancels its reverse request and heartbeat on disconnect', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let cancelled!: () => void;
@@ -368,7 +350,6 @@ describe('tunnel', () => {
       expect((await fetch(`${tunnel.url}/mcp/a?q=1`, { headers: { authorization: `Bearer ${tunnel.token}` } })).status).toBe(200);
       expect((await fetch(`${tunnel.url}/t/${tunnel.token}/mcp/b`)).status).toBe(200);
       expect(seen).toEqual(['/mcp/a?q=1', '/mcp/b']);
-      // Cindy 工具请求也算链路往来，结束后不再计入在途。
       expect(tunnel.linkActivity()).toMatchObject({ httpInFlight: 0, lastActivityAt: expect.any(Number) });
     } finally {
       await tunnel.close();
@@ -401,7 +382,6 @@ describe('tunnel', () => {
       expect(tunnel.linkActivity()).toMatchObject({ execRequests: 1, execResponses: 0, execOldestPending: { method: 'fs/readFile' } });
       tunnel.sendWs('c1', '{"id":1,"result":true}');
       expect(await echoed).toBe('{"id":1,"result":true}');
-      // 隧道两个方向的帧都记进往来(托管 Codex 据此判断慢启动仍在推进)。
       expect(tunnel.linkActivity()).toMatchObject({ execRequests: 1, execResponses: 1 });
       expect(tunnel.linkActivity().execOldestPending).toBeUndefined();
       expect(tunnel.linkActivity().lastActivityAt).toEqual(expect.any(Number));
@@ -413,8 +393,6 @@ describe('tunnel', () => {
 });
 
 describe('remote AgentSessionHandle close', () => {
-  // #9985 unit: close classification must use the foreground terminal and local
-  // teardown intent. Existing idle cleanup tests never sent a turn before close.
   it.each(['idle', 'done', 'terminal-error', 'abort', 'close', 'detach'] as const)(
     'keeps an intentional or settled %s quiet when the remote stream closes', async settlement => {
       const dispose = vi.fn(async () => undefined);
@@ -423,7 +401,6 @@ describe('remote AgentSessionHandle close', () => {
           callWithId: async () => undefined,
           call: async () => undefined,
           close: async () => {
-            // A delayed busy snapshot must not undo our local close/detach intent.
             controller.onState({ turnRunning: true });
             controller.onClosed('superseded');
           },
@@ -448,8 +425,6 @@ describe('remote AgentSessionHandle close', () => {
     },
   );
 
-  // #9263 unit: old execution hosts silently strip iMessage permissions. Check
-  // send/steer before dispatch, including a reconnect that changes host version.
   it('requires current executor support before sending iMessage context', async () => {
     const callWithId = vi.fn(async () => undefined);
     const started = { id: 'remote', model: 'm', shadowDir: '', methods: [], state: {} };
@@ -465,7 +440,6 @@ describe('remote AgentSessionHandle close', () => {
     await expect(controller.handle.send(message, { turnPermissionPolicy: policy })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
     await expect(controller.handle.steer!(message, { [MAIN_OWNED_SEND_CONTEXT]: { origin } })).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
     expect(callWithId).not.toHaveBeenCalled();
-    // Existing Desktop turns still work with an old peer.
     await controller.handle.send(message, { [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' } } });
     controller.onReconnected(parseStartedInfo({ ...started, imessageSendContext: true }, 'pi'));
     await controller.handle.send(message, { turnPermissionPolicy: policy, [MAIN_OWNED_SEND_CONTEXT]: { origin } });
@@ -475,10 +449,6 @@ describe('remote AgentSessionHandle close', () => {
     expect(callWithId).toHaveBeenCalledTimes(2);
   });
 
-  // Reconnect-upgrade regression (unit): onReconnected previously updated
-  // negotiatedCapabilities while leaving handle optional methods frozen to the
-  // initial started.methods, causing beforeTurn -> session.setWritableDirs to
-  // fail with "Capability 'writableDirs' not supported (reason: not-implemented)".
   it('refreshes optional handle methods when reconnect changes peer methods', async () => {
     const call = vi.fn(async () => undefined);
     const onWritableDirs = vi.fn();
@@ -492,7 +462,6 @@ describe('remote AgentSessionHandle close', () => {
     });
     expect(controller.handle.setWritableDirs).toBeUndefined();
     expect(controller.handle.setExtraDirs).toBeUndefined();
-    // setVendorOptions stays local-only when the initial peer did not advertise it.
     await controller.handle.setVendorOptions?.({ alpha: 1 });
     expect(call).not.toHaveBeenCalled();
 
@@ -502,7 +471,6 @@ describe('remote AgentSessionHandle close', () => {
     };
     const seenCaps: unknown[] = [];
     controller.handle.onCapabilitiesChange?.((caps) => {
-      // Optional methods must already be installed when listeners observe the upgrade.
       seenCaps.push({
         writable: caps.writableDirs?.supported,
         hasSetter: typeof controller.handle.setWritableDirs === 'function',
@@ -524,7 +492,6 @@ describe('remote AgentSessionHandle close', () => {
     expect(call).toHaveBeenCalledWith('setVendorOptions', [{ beta: 2 }]);
     expect(onWritableDirs).toHaveBeenCalledWith([root]);
 
-    // Downgrading on a subsequent reconnect removes methods the older peer lacks.
     controller.onReconnected(parseStartedInfo({
       ...baseStarted,
       methods: [],
@@ -537,10 +504,6 @@ describe('remote AgentSessionHandle close', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  // #6921 unit: the production handle must distinguish remote notification failure
-  // from local cleanup failure. The navigation-only test below missed this boundary.
-  // Minimal inputs: a pending/rejected close and an onClosed cleanup still in flight.
-  // Deferred promises exercise ordering without sleeps or real Agent processes.
   it.each(['close', 'detach'] as const)('releases local resources before account-boundary %s notification settles', async (mode) => {
     let failRemote!: (error: Error) => void;
     const remote = new Promise<void>((_resolve, reject) => { failRemote = reject; });
@@ -560,7 +523,6 @@ describe('remote AgentSessionHandle close', () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(close).toHaveBeenCalledWith(mode, 'account-boundary');
       expect(dispose).toHaveBeenCalledOnce();
-      // Local event consumers can finish while the remote notification is pending.
       expect(await controller.handle.events()[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
       failRemote(remoteError);
       expect(await outcome).toEqual([{ status: 'fulfilled', value: undefined }]);
@@ -590,7 +552,6 @@ describe('remote AgentSessionHandle close', () => {
     ]).then((outcomes) => { settled = true; return outcomes; });
     const localError = new Error('local executor did not stop');
     try {
-      // Let already-resolved remote calls settle; the local gate must still block both callers.
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(settled).toBe(false);
       expect(dispose).toHaveBeenCalledOnce();
@@ -608,8 +569,6 @@ describe('remote AgentSessionHandle close', () => {
     }
   });
 
-  // Offline Stop must retire the local handle even when the provider cannot
-  // acknowledge close; real Session recovery is covered by connectionPool.
   it('finishes local close when the offline provider cannot acknowledge it', async () => {
     let disposed = 0;
     const warn = vi.fn();
@@ -651,7 +610,6 @@ describe('confirmations raised on this computer', () => {
     });
     const env = path.join(root, '.env');
     const request = credentialConfirmation({ kind: 'read', path: env }, 'goes through the sharer');
-    // 交互还没接上：按拒绝处理。
     expect(await controller.confirm(request)).toBe(false);
     const seen: unknown[] = [];
     let behavior: 'allow' | 'deny' = 'allow';
@@ -701,7 +659,6 @@ describe('confirmations raised on this computer', () => {
       controller.handle.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow', permissionUpdates }));
       expect(await controller.confirm(request)).toBe(true);
     }
-    // 远端的普通交互仍只登记同一操作，不建立本机的凭证授权。
     const remote = await controller.onRequest({ type: 'interaction', request: { ...request, kind: 'permission', requestId: 'remote' } });
     expect(remote?.type).toBe('interaction');
 
@@ -726,7 +683,6 @@ describe('exec-server relay gate', () => {
       .toEqual([{ kind: 'read', path: path.join(root, '.env') }]);
     expect(execServerActions('fs/getMetadata', { path: `file://${root}/.git` }, '/w')).toEqual([]);
     expect(execServerActions('initialize', {}, '/w')).toEqual([]);
-    // 只读操作按读取：walk 是目录级读取，open 只开只读句柄，canonicalize 只解析路径。
     const skills = path.join(root, '.agents', 'skills');
     expect(execServerActions('fs/walk', { path: pathToFileURL(skills).href, options: { maxDepth: 6 } }, '/w'))
       .toEqual([{ kind: 'read', path: skills, scope: 'tree' }]);
@@ -735,7 +691,6 @@ describe('exec-server relay gate', () => {
     expect(execServerActions('fs/open', { handleId: 'h2', mode: 'replace', path: pathToFileURL(path.join(root, 'a.png')).href }, '/w'))
       .toEqual([{ kind: 'write', path: path.join(root, 'a.png') }]);
     expect(execServerActions('fs/canonicalize', { path: pathToFileURL(skills).href }, '/w')).toEqual([]);
-    // 不认识的 fs 方法仍从严按写入。
     expect(execServerActions('fs/futureMethod', { path: pathToFileURL(skills).href }, '/w'))
       .toEqual([{ kind: 'write', path: skills }]);
   });
@@ -749,13 +704,11 @@ describe('exec-server relay gate', () => {
     const decide = (gate: ExecutorGate, method: string, params: Record<string, unknown>) =>
       execServerActions(method, params, '/w').map((action) => gate.authorize(action).ok);
 
-    // 计划模式：工作区里的 Skill 遍历与只读打开不再算写入。
     const plan = new ExecutorGate(new ExecutorWorkspace({ workingDir: project }), 'plan');
     expect(decide(plan, 'fs/walk', { path: skills })).toEqual([true]);
     expect(decide(plan, 'fs/open', { handleId: 'h1', path: agentsMd })).toEqual([true]);
     expect(decide(plan, 'fs/open', { handleId: 'h2', mode: 'replace', path: agentsMd })).toEqual([false]);
 
-    // 任务在子目录：上级目录的单文件读取照读取规则放行，递归遍历仍要本机确认。
     const sub = new ExecutorGate(new ExecutorWorkspace({ workingDir: client }), 'normal');
     expect(decide(sub, 'fs/open', { handleId: 'h1', path: agentsMd })).toEqual([true]);
     expect(decide(sub, 'fs/walk', { path: skills })).toEqual([false]);
@@ -774,16 +727,12 @@ describe('exec-server relay gate', () => {
     expect(approvalActionsFor({
       kind: 'permission', requestId: 'r', toolName: 'Edit', input: { file_path: 'src/a.ts' },
     }, workspace)).toEqual([{ kind: 'write', path: path.join(root, 'src/a.ts') }]);
-    // 受邀者任务里本机提供的 WebFetch：登记批准过的地址。
     expect(approvalActionsFor({
       kind: 'permission', requestId: 'r', toolName: 'mcp__cindy_exec__WebFetch', input: { url: ' http://10.0.0.5/wiki ', prompt: 'x' },
     }, workspace)).toEqual([{ kind: 'fetch', url: 'http://10.0.0.5/wiki' }]);
     expect(approvalActionsFor({ kind: 'ask_user_question', requestId: 'r', questions: [] }, workspace)).toEqual([]);
   });
 
-  // PR #11698: a generic ACP confirmation previously minted a local command or
-  // write grant from its arguments alone. This unit exercises the resulting
-  // grants and the real executor gate, which built-in-tool cases don't cover.
   it('records only the canonical operation shown on a plugin engine confirmation', () => {
     const workspace = new ExecutorWorkspace({ workingDir: root });
     const acp = { acpToolKind: 'other', acpOptions: [{ name: 'Allow', kind: 'allow_once' }] };
@@ -806,9 +755,6 @@ describe('exec-server relay gate', () => {
     expect(gate.authorize({ kind: 'write', path: target }).ok).toBe(false);
   });
 
-  // PR #11698: the controller must show and grant the cwd used by the executor.
-  // Existing grant checks only use the workspace root. One Bash in a different
-  // cwd exposes the mismatch through the real reverse-interaction handler.
   it('shows the live shell directory and binds the approval to it', async () => {
     const workspace = new ExecutorWorkspace({ workingDir: root });
     const cwd = path.join(root, 'project');
@@ -833,8 +779,6 @@ describe('exec-server relay gate', () => {
     expect(recordApproval).toHaveBeenCalledExactlyOnceWith({ kind: 'exec', command, cwd });
   });
 
-  // 回归测试：远程句柄需透传宿主机上报的 requiresRuntimeRecycleForExtraDirs，并在旧版宿主机省略该字段时
-  // 对 ACP 句柄按 negotiatedCapabilities.extraDirs 安全降级（缺省 true），且 onReconnected 不残留旧值。tier: unit。
   it('forwards requiresRuntimeRecycleForExtraDirs and falls back cleanly for older remote hosts', () => {
     const workspace = new ExecutorWorkspace({ workingDir: root });
     const makeController = (agentKind: 'acp' | 'claude-code', state: Record<string, unknown>) =>
@@ -847,7 +791,6 @@ describe('exec-server relay gate', () => {
         dispose: async () => undefined,
       });
 
-    // Explicit host flag wins over negotiatedCapabilities.
     expect(makeController('acp', {
       requiresRuntimeRecycleForExtraDirs: false,
       negotiatedCapabilities: { extraDirs: { supported: true } },
@@ -857,7 +800,6 @@ describe('exec-server relay gate', () => {
       negotiatedCapabilities: { extraDirs: { supported: false } },
     }).handle.requiresRuntimeRecycleForExtraDirs?.()).toBe(true);
 
-    // Older remote host omitting the flag: ACP falls back to negotiatedCapabilities.extraDirs (defaulting true).
     expect(makeController('acp', {
       negotiatedCapabilities: { extraDirs: { supported: true } },
     }).handle.requiresRuntimeRecycleForExtraDirs?.()).toBe(true);
@@ -866,10 +808,8 @@ describe('exec-server relay gate', () => {
     }).handle.requiresRuntimeRecycleForExtraDirs?.()).toBe(false);
     expect(makeController('acp', {}).handle.requiresRuntimeRecycleForExtraDirs?.()).toBe(true);
 
-    // Non-ACP remote engines never trigger ACP handshake recycling.
     expect(makeController('claude-code', {}).handle.requiresRuntimeRecycleForExtraDirs?.()).toBe(false);
 
-    // Reconnecting clears a stale flag when the new remote state omits it.
     const reconnecting = makeController('acp', {
       requiresRuntimeRecycleForExtraDirs: true,
       negotiatedCapabilities: { extraDirs: { supported: true } },
@@ -938,20 +878,15 @@ describe('wire payloads', () => {
     expect(payload.projectFiles.map((file) => file.path)).toEqual(['AGENTS.md']);
     expect(payload.mcpServers).toEqual(['cindy_memory']);
     expect(payload).not.toHaveProperty('groupAssigned');
-    // 供应商组分配的任务带防转圈标记；只认 true。
     const base = { sessionId: 's1', options: { model: 'm' }, workspace: { workingDir: '/p', platform: 'darwin' } };
     expect(decodeOpenPayload({ ...base, groupAssigned: true }).groupAssigned).toBe(true);
     expect(decodeOpenPayload({ ...base, groupAssigned: 'yes' })).not.toHaveProperty('groupAssigned');
-    // 组所在电脑替受邀者中转的任务带不透明的 relay 键；格式不对丢弃。
     expect(decodeOpenPayload({ ...base, relay: 'a1b2c3d4e5f60718293a4b5c6d7e8f90' }).relay).toBe('a1b2c3d4e5f60718293a4b5c6d7e8f90');
     expect(decodeOpenPayload({ ...base, relay: '../x' })).not.toHaveProperty('relay');
-    // 「需要换一台」：声明只认 true，凭证格式不对丢弃。
     expect(decodeOpenPayload({ ...base, acceptsGroupSwitch: true }).acceptsGroupSwitch).toBe(true);
     expect(decodeOpenPayload({ ...base, acceptsGroupSwitch: 1 })).not.toHaveProperty('acceptsGroupSwitch');
     expect(decodeOpenPayload({ ...base, groupSwitchToken: 'Zm9vYmFyYmF6cXV4MTIzNDU2' }).groupSwitchToken).toBe('Zm9vYmFyYmF6cXV4MTIzNDU2');
     expect(decodeOpenPayload({ ...base, groupSwitchToken: 'short' })).not.toHaveProperty('groupSwitchToken');
-    // 上级目录标记：被控端据此把「没有」的答成不存在，格式有任何不对都整段丢弃(按没带处理，照常逐个转发)，
-    // 不能把存在的路径答成不存在。
     const markers = { names: ['.git', '.codex-plugin'], levels: [{ up: 1, present: ['.git'] }, { up: 2, present: [] }] };
     expect(decodeOpenPayload({ ...base, ancestorMarkers: markers }).ancestorMarkers).toEqual(markers);
     for (const bad of [
@@ -973,7 +908,6 @@ describe('wire payloads', () => {
     expect(takeGroupSwitchState(state, offer)).toBe(state);
     expect(takeGroupSwitchState({ providerGroupSwitch: 'Zm9vYmFyYmF6cXV4MTIzNDU2' }, offer)).toBeNull();
     expect(takeGroupSwitchState({ providerGroupSwitch: 'Zm9vYmFyYmF6cXV4MTIzNDU2', model: 'm' }, offer)).toEqual({ model: 'm' });
-    // 格式不对的凭证丢弃，也不进状态。
     expect(takeGroupSwitchState({ providerGroupSwitch: { evil: true }, model: 'm' }, offer)).toEqual({ model: 'm' });
     expect(takeGroupSwitchState({ providerGroupSwitch: 'Zm9vYmFyYmF6cXV4MTIzNDU2' }, undefined)).toBeNull();
     expect(offered).toEqual(['Zm9vYmFyYmF6cXV4MTIzNDU2', 'Zm9vYmFyYmF6cXV4MTIzNDU2']);
@@ -995,8 +929,6 @@ describe('wire payloads', () => {
     expect(decoded.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(true);
   });
 
-  // #9263 unit: no previous wire roundtrip included the new IM origin. Both
-  // policy and Main-owned identity must survive; unknown origins must reject.
   it('preserves iMessage permission and identity and rejects undecodable origins', async () => {
     const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
     const origin = { kind: 'im', channel: 'imessage', taskId: 'guest-task' } as const;
@@ -1025,7 +957,6 @@ describe('wire payloads', () => {
       origin: { kind: 'im', channel: 'telegram' }, rawChannelText: '这啥情况', autoReviewReferences,
     });
 
-    // Malformed or oversized peer data is bounded, never forwarded as-is; older peers omit it.
     const tampered = await decodeSendOptions({ cindy: { mainOwned: {
       origin: { kind: 'im', channel: 'telegram' }, rawChannelText: 'x',
       autoReviewReferences: { attachments: { images: 'all' }, quotedMessages: [{ text: 'y'.repeat(10_000), extra: 'grant' }] },
@@ -1037,7 +968,6 @@ describe('wire payloads', () => {
     const legacy = await decodeSendOptions({ cindy: { mainOwned: { origin: { kind: 'im', channel: 'telegram' }, rawChannelText: 'x' } } }, callbacks);
     expect(legacy[MAIN_OWNED_SEND_CONTEXT]).toEqual({ origin: { kind: 'im', channel: 'telegram' }, rawChannelText: 'x' });
 
-    // Local Host attachment file paths must never cross the remote wire in either direction.
     const localBlob = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/abcd1234.mp4';
     const encodedWithPath = await encodeSendOptions({
       [MAIN_OWNED_SEND_CONTEXT]: {
@@ -1077,9 +1007,6 @@ describe('wire payloads', () => {
     });
   });
 
-  // PR #13355 review (unit): AUTO_REVIEW_USER_INTENT also travels on cindy wire and can carry
-  // currentUserReferences.readOnlyAttachmentPaths. Prior tests only checked mainOwned.autoReviewReferences;
-  // minimal object intents on encode and decode prove local paths and extra keys never cross the wire.
   it('strips readOnlyAttachmentPaths from AUTO_REVIEW_USER_INTENT on both encode and decode', async () => {
     const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange: () => {}, writeAttachment: async () => '' };
     const localBlob = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/abcd1234.mp4';

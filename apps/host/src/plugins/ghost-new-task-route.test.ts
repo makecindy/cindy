@@ -1,5 +1,3 @@
-// Integration. Run the shared new-task decision and production gateway in plain
-// Node. Latches separate admission, actual delivery and the plugin verdict.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -93,7 +91,6 @@ test('Host waits for wake, then checks hold in the actual dispatch segment', { t
   await f.waking;
   f.hold();
   f.ready();
-  // In a mutation the stale delivery must be answered so the failure is immediate.
   await Promise.race([result, f.delivered.then(hook => f.verdict(hook))]);
   await result;
   f.assertCounts({ sends: 0, writes: 0 });

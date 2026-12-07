@@ -1,14 +1,3 @@
-/**
- * 远程 Agent · 模型档位记忆的渲染端接线(2026-10-07 用户反馈:远程供应商的 effort 等设置
- * 重启或切走再切回就要重新选)。
- *
- * 起因:模型目录在另一台电脑时 ChatInput / 模型面板一概不读写记忆,草稿只靠进程内的「上一次
- * 选择」。这里锁住几条接线:
- *   1. Agent 在另一台电脑时,ChatInput 用本机为那台电脑记的那一份(远程控制仍不掺本机记忆);
- *   2. 面板浏览别的电脑的目录时,各行读写那台电脑的记忆;从本机选到另一台电脑时按目标电脑写;
- *   3. 草稿切模型按那台电脑的每模型档位还原;记忆按账号分区;
- *   4. 已建任务换模 / 换电脑(含下一条消息前再调档)时,档位记进模型所在目录的那份。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -34,7 +23,6 @@ describe('ChatInput:远程 Agent 的模型记忆', () => {
     const deviceLink = chatInputSource.indexOf('if (deviceLinkDeviceId) return undefined;', memo);
     const local = chatInputSource.indexOf('return LOCAL_MODEL_MEMORY;', memo);
     expect(agentDevice).toBeGreaterThan(memo);
-    // 那台电脑的来源 id 与被控电脑的不是一回事:先于被控电脑镜像判定。
     expect(mirror).toBeGreaterThan(agentDevice);
     expect(deviceLink).toBeGreaterThan(mirror);
     expect(local).toBeGreaterThan(deviceLink);
@@ -83,7 +71,6 @@ describe('ChatInput:远程 Agent 的模型记忆', () => {
     const remoteWrites = chatInputSource.indexOf("'maker:apply-new-maker-draft-pref'", start);
     expect(agentDeviceBranch).toBeGreaterThan(start);
     expect(remember).toBeGreaterThan(0);
-    // 分支在本机写入、写穿被控电脑之前 return,不掺本机预设与两边的新建任务记忆。
     const earlyReturn = chatInputSource.indexOf('return;', agentDeviceBranch + remember);
     expect(earlyReturn).toBeGreaterThan(agentDeviceBranch + remember);
     expect(localWrites).toBeGreaterThan(earlyReturn);

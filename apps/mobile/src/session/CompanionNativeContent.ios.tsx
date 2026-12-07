@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { HStack, RNHostView } from '@expo/ui/swift-ui';
 import { frame, onGeometryChange } from '@expo/ui/swift-ui/modifiers';
 
-/** Measure the native form row before asking Yoga for the content's height. */
 export function CompanionNativeContent({ children }: { children: ReactNode }) {
   const [width, setWidth] = useState(0);
   return <HStack modifiers={[

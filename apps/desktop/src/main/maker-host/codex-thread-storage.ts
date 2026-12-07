@@ -5,7 +5,6 @@ import { locateChildRollout, readCodexThreadStorageForArchiveAsync, prepareCodex
 import { CodexThreadLocations } from './codex-thread-locations.js';
 import { createCodexThreadStorage } from './codexThreadStorageCore.js';
 
-// Keep imported functions live across module cycles and late export replacements.
 const storage = createCodexThreadStorage({
   activeOwnerScopeKey: (...args) => activeOwnerScopeKey(...args),
   getActiveAppSession: (...args) => getActiveAppSession(...args),
@@ -17,12 +16,10 @@ const storage = createCodexThreadStorage({
   prepareExternalCodexSessionForResume: (...args) => prepareExternalCodexSessionForResume(...args),
 });
 
-/** Thread locations of the active owner, with the existing account-home layout. */
 export function ownerCodexThreadLocations(): CodexThreadLocations {
   return storage.ownerCodexThreadLocations();
 }
 
-/** Read existing canonical history without adopting, copying or recording it. */
 export async function readCodexThreadStorageReadOnly(threadId: string): Promise<
   { historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined
 > {

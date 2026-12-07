@@ -4,8 +4,6 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTaskManagementStore, DAY_MS } from '../store.js';
 
-// #10310, unit: override-file tests do not cover task retention surviving reset
-// or reopening. Minimal input is a restored task followed by a settings reset.
 const directories: string[] = [];
 afterEach(() => {
   for (const dir of directories.splice(0)) fs.rmSync(dir, { recursive: true, force: true });

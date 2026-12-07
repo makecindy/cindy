@@ -1,7 +1,3 @@
-/**
- * normalizeAttachmentsOss.test.ts — 被控端入方向物化:device-link 出方向 OSS 引用 →
- * presign-get 下载 → 写临时文件 → block.path 变本地路径 → 用后删 OSS。失败拒绝整条消息。
- */
 import assert from 'node:assert/strict';
 import { parseUserContent } from '../../renderer/lib/imageRef.js';
 
@@ -45,7 +41,6 @@ vi.mock('../imageCacheStore.desktop.js', () => ({
   collectSessionImageUrls: vi.fn(() => []),
 }));
 
-// cindy-media:媒体 mime 物化走总仓 ingest,mock 记调用。
 const BLOB_HASH = 'a'.repeat(64);
 const BLOB_URL = `cindy-media://blobs/${BLOB_HASH}.png`;
 const ingestMedia = vi.hoisted(() => vi.fn());
@@ -127,7 +122,6 @@ describe('peer attachment materialization', () => {
     });
     registry.activateCurrentOwner('sess-1', 'client-1', ownerId!);
 
-    // The edit only changes text; the attachment is already host-managed, so no new copy exists.
     const queued = enqueued.item as { files: unknown[]; persistedContent: string };
     const edited = await materializeQueuedOssAttachmentsDeferred('sess-1', {
       files: queued.files,
@@ -164,7 +158,6 @@ describe('peer attachment materialization', () => {
     });
     registry.activateCurrentOwner('sess-1', 'client-1', ownerId!);
 
-    // Edit keeps the first image and removes the second.
     const queued = enqueued.item as { files: unknown[]; persistedContent: string };
     const persisted = JSON.parse(queued.persistedContent) as { images: unknown[] };
     const edited = await materializeQueuedOssAttachmentsDeferred('sess-1', {
@@ -182,7 +175,6 @@ describe('peer attachment materialization', () => {
     expect(deleteBlobFile).toHaveBeenCalledWith(hashB, '.png');
     expect(deleteBlobFile).not.toHaveBeenCalledWith(hashA, '.png');
 
-    // Discarding the item later releases the kept attachment exactly once.
     await registry.discardClient('sess-1', 'client-1');
     expect(removeRefById.mock.calls).toEqual([['ref-b'], ['ref-a']]);
   });
@@ -211,7 +203,6 @@ describe('queued attachment cleanup regression', () => {
         ],
       }),
     ).rejects.toThrow();
-    // 拒绝路径清掉本地物化(cindy-media 引用),已成功的 OSS 保持可重试;坏对象本身立即删。
     expect(removeRefById).toHaveBeenCalledWith('ref-1');
     expect(removeRemote).toHaveBeenCalledWith('oss/second.pdf');
     expect(removeRemote).not.toHaveBeenCalledWith('oss/first.png');
@@ -262,7 +253,7 @@ describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () =
       content: Array<{ type: string; path?: string; mimeType?: string; pathOrigin?: string }>;
     })
       .content[1];
-    expect(block.path).toBe(destArg); // path 指向下载目标
+    expect(block.path).toBe(destArg);
     expect(block.mimeType).toBe('image/png');
     expect(block.pathOrigin).toBe('desktop-host');
     expect(removeRemote).toHaveBeenCalledWith('cindy/device-link/u/x.png');
@@ -297,7 +288,6 @@ describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () =
     });
     expect(removeRemote).not.toHaveBeenCalled();
 
-    // The compatibility exception ends when the download succeeds.
     downloadToFile.mockResolvedValueOnce(undefined);
     const cachedUrl = 'xdt-image://sess-1/old.txt';
     copyFromPath.mockResolvedValueOnce({ url: cachedUrl });
@@ -342,8 +332,6 @@ describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () =
 });
 
 describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persistedContent 一次性物化', () => {
-  // PR #6551: folder imports must use the same acceptance/rollback ownership as files.
-  // Minimal input: one archive referenced by both the agent payload and history (unit).
   it.each([false, true])('owns a folder through ordinary attachment materialization (extraction fails: %s)', async fails => {
     const ref = buildAttachmentOssRef({
       ossKey: 'oss/folder.bin', mimeType: CHAT_FOLDER_MIME,
@@ -374,7 +362,6 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     }
   });
   it('files[] 与 persistedContent 共用同一 OSS 引用 → 只下载/入库一次,删 OSS 一次;图片入总仓、非媒体走老缓存', async () => {
-    // 同一张图,控制端给 files[].url/path 与 persistedContent.images[].url 用了同一个 OSS 引用串。
     const imgRef = buildAttachmentOssRef({
       ossKey: 'oss/img.png',
       mimeType: 'image/png',
@@ -410,9 +397,7 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     const materialized = await materializeQueuedOssAttachmentsDeferred('sess-1', item);
     const out = materialized.item as typeof item;
 
-    // 每个 OSS 对象只下载一次(2 个),即使 files[] 与 persistedContent 各引用一次。
     expect(downloadToFile).toHaveBeenCalledTimes(2);
-    // 真实入口接受前不删 OSS:删除延迟到 cleanupAfterAcceptance。
     expect(removeRemote).not.toHaveBeenCalled();
     expect(typeof materialized.cleanupAfterAcceptance).toBe('function');
     materialized.cleanupAfterAcceptance?.();
@@ -420,8 +405,6 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     expect(removeRemote).toHaveBeenCalledWith('oss/img.png');
     expect(removeRemote).toHaveBeenCalledWith('oss/doc.pdf');
 
-    // 图片(媒体 mime)→ 总仓 ingest 一次,并直接挂 session-attachment 引用;
-    // pdf(非媒体)→ 维持老 image cache 落地(规则 25 边界)。
     expect(ingestMedia).toHaveBeenCalledTimes(1);
     expect(ingestMedia.mock.calls[0][0]).toMatchObject({
       mimeType: 'image/png',
@@ -429,13 +412,11 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     });
     expect(copyFromPath).toHaveBeenCalledTimes(1);
 
-    // files[]:图片喂 agent 走 url=cindy-media://(normalizeUserMessage 再解析)。
     const f = out.files as Array<{ url: string; path: string; base64?: unknown }>;
     expect(f[0].url).toBe(BLOB_URL);
     expect(f[0].path).toBe(`/blobs/${BLOB_HASH}.png`);
     expect(f[0].base64).toBeUndefined();
 
-    // persistedContent:images 引用走 url=cindy-media://(可渲染),files 引用走 path=老 cache 绝对路径。
     const pc = JSON.parse(out.persistedContent) as {
       images: Array<{ url: string }>;
       files: Array<{ path: string }>;
@@ -455,15 +436,13 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
       }),
     };
     const { item: out } = await materializeQueuedOssAttachmentsDeferred('sess-1', item);
-    expect(out).toBe(item); // 引用相等:零改动
+    expect(out).toBe(item);
     expect(downloadToFile).not.toHaveBeenCalled();
     expect(copyFromPath).not.toHaveBeenCalled();
     expect(removeRemote).not.toHaveBeenCalled();
   });
 
   it('images[].url 为被控端本机绝对路径图片(手机文件浏览器发送)→ 读字节入总仓改写为 cindy-media://,不删源文件', async () => {
-    // 手机文件浏览器「发送到会话」的远程图片:写侧只有 fs 路径,不物化的话
-    // coerceImageRef 只认托管协议,两端聊天记录都不渲染缩略图。
     const item = {
       clientId: 'c1',
       files: [{ path: '/workdir/assets/photo.png', mimeType: 'image/png', category: 'image' }],
@@ -479,7 +458,6 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     const materialized = await materializeQueuedOssAttachmentsDeferred('sess-1', item);
     const out = materialized.item as typeof item;
 
-    // 读源文件字节 → 总仓 ingest(带 session-attachment 引用);老缓存零参与。
     expect(readFile).toHaveBeenCalledWith('/workdir/assets/photo.png');
     expect(ingestMedia).toHaveBeenCalledTimes(1);
     expect(ingestMedia.mock.calls[0][0]).toMatchObject({
@@ -487,7 +465,6 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
       refs: [{ refKind: 'session-attachment', refId: 'sess-1', originSessionId: 'sess-1' }],
     });
     expect(copyFromPath).not.toHaveBeenCalled();
-    // 源文件是用户工作区文件:不走 OSS 下载,更不能删任何东西。
     expect(downloadToFile).not.toHaveBeenCalled();
     expect(removeRemote).not.toHaveBeenCalled();
 
@@ -495,13 +472,11 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
       images: Array<{ url: string; originalName: string }>;
     };
     expect(pc.images[0].url).toBe(BLOB_URL);
-    expect(pc.images[0].originalName).toBe('photo.png'); // spread 保留其余字段
-    // files[] 分支只处理 OSS 引用:裸路径原样(喂 agent 走 path 读文件)。
+    expect(pc.images[0].originalName).toBe('photo.png');
     const f = out.files as Array<{ path: string }>;
     expect(f[0].path).toBe('/workdir/assets/photo.png');
   });
 
-  // L337 / unit: raw paths cannot render as history thumbnails. Exercise the actual writer and history parser.
   it('ingests available images for tasks with uncertain locality and keeps unreadable historical references', async () => {
     const file = { url: '/fixture/notes.png', mimeType: 'image/png', originalName: 'notes.png' };
     const item = { persistedContent: JSON.stringify({ text: 'notes', images: [file] }) };
@@ -522,8 +497,6 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     expect(readFile).not.toHaveBeenCalled();
   });
 
-  // L337 / unit: a derived task may refer to a path on either computer. A failed
-  // image keeps its history reference without taking ownership of sibling blobs.
   it.each(['ingest', 'resolve'] as const)('retains only the original failed image after uncertain-location %s', async stage => {
     sessionRow.mockResolvedValue({ source: 'side-chat' });
     const images = ['first', 'failed', 'last'].map(name => ({
@@ -600,13 +573,11 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     vi.mocked(disk.access).mockClear();
     await expect(normalizeUserMessage('remote-task', remoteImage)).resolves.toEqual(remoteImage);
     expect(disk.access).not.toHaveBeenCalled();
-    // Even a pathOrigin hint cannot establish the execution site of an SSH task.
     const localImage = { type: 'image', path: '/desktop/pic.png', pathOrigin: 'desktop-host' };
     sessionRow.mockResolvedValueOnce({ remoteHostId: 'ssh' });
     const prepared = await materializeQueuedOssAttachmentsDeferred('remote-task', { files: [localImage] });
     expect(prepared.item).toMatchObject({ files: [localImage] });
     expect(disk.access).not.toHaveBeenCalled();
-    // One inline image must not exempt a separate path-backed chip with the same source.
     readFile.mockResolvedValueOnce(Buffer.from('selected image'));
     const selected = { ...localImage, path: '/workspace/selected.png' };
     const mixed = await materializeQueuedOssAttachmentsDeferred('local', {
@@ -633,7 +604,7 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
       }),
     };
     const { item: out } = await materializeQueuedOssAttachmentsDeferred('sess-1', item);
-    expect(out).toBe(item); // 无需物化:引用相等原样返回
+    expect(out).toBe(item);
     expect(copyFromPath).not.toHaveBeenCalled();
   });
 
@@ -648,7 +619,7 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     const materialized = await materializeQueuedOssAttachmentsDeferred('sess-1', item);
     const out = materialized.item as typeof item;
     const f = out.files as Array<{ url: string }>;
-    expect(f[0].url).toBe(imgRef); // 原引用保留
+    expect(f[0].url).toBe(imgRef);
     expect(removeRemote).not.toHaveBeenCalled();
   });
 

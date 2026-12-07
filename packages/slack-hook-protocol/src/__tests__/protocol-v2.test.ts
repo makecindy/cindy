@@ -1,12 +1,3 @@
-/**
- * slack-hook-protocol v2 增量帧测试:
- *   1. 新帧(bind.* / query.* / task.cancel)构造 -> 序列化 -> 解析 round-trip
- *   2. bind.update / query.response 的字段联动约束
- *   3. dispatch options.effort 与 turn.end cancelled 的扩展行为
- *   4. 老帧回归: v1 帧的解析行为不因扩展而变化(见 protocol.test.ts, 此处只
- *      验证"未知类型仍拒收"没有被扩展破坏)
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -27,7 +18,6 @@ import {
   type TurnEndPayload,
 } from '../index';
 
-/** 构造 -> 序列化 -> 解析, 断言等价并返回解析结果。 */
 function roundTrip(message: HookMessage): HookMessage {
   const parsed = parseHookMessage(serializeHookMessage(message));
   expect(parsed.ok, parsed.ok ? '' : parsed.error).toBe(true);
@@ -36,7 +26,6 @@ function roundTrip(message: HookMessage): HookMessage {
   return parsed.message;
 }
 
-/** 基于合法消息改坏字段, 断言解析失败且错误信息含关键词。 */
 function expectReject(mutated: unknown, keyword: string): void {
   const parsed = parseHookMessage(mutated);
   expect(parsed.ok).toBe(false);
@@ -77,7 +66,6 @@ const MODELS_RESPONSE: QueryResponsePayload = {
   ],
 };
 
-/** 旧版 desktop 应答: 无 permissionModes 字段(向后兼容基线)。 */
 const MODELS_RESPONSE_LEGACY: QueryResponsePayload = {
   queryId: 'q-legacy',
   kind: 'models',
@@ -95,8 +83,8 @@ const MODELS_RESPONSE_LEGACY: QueryResponsePayload = {
 
 describe('v2 新帧 round-trip', () => {
   it('bind.start(新端空 payload + 老端邮箱 payload 都 round-trip)', () => {
-    roundTrip(makeBindStart({})); // 阶段 4 新端: 空对象
-    roundTrip(makeBindStart({ email: 'cindy@example.com' })); // 老端识别用: email 仍可解析
+    roundTrip(makeBindStart({}));
+    roundTrip(makeBindStart({ email: 'cindy@example.com' }));
   });
 
   it('bind.update 全状态', () => {
@@ -104,7 +92,6 @@ describe('v2 新帧 round-trip', () => {
     roundTrip(
       makeBindUpdate({ state: 'none', slackUserId: null, slackUserName: null, message: null }),
     );
-    // pending 携带 OIDC 授权链接(不再是 slackUserId)
     roundTrip(
       makeBindUpdate({
         state: 'pending',
@@ -128,7 +115,6 @@ describe('v2 新帧 round-trip', () => {
         message: '该 workspace 未安装本 app',
       }),
     );
-    // failed 携带结构化 reason(可选字段; 未知取值也放行 —— 前向兼容)
     roundTrip(
       makeBindUpdate({
         state: 'failed',
@@ -202,9 +188,7 @@ describe('v2 新帧 round-trip', () => {
 describe('bind 帧字段联动', () => {
   it('bind.start email 可选; 携带时必须像邮箱', () => {
     const msg = makeBindStart({ email: 'cindy@example.com' });
-    // 空对象放行(新端形态)
     expect(parseHookMessage(JSON.stringify({ ...msg, payload: {} })).ok).toBe(true);
-    // 携带则粗校验
     expectReject({ ...msg, payload: { email: 'not-an-email' } }, 'email-like');
     expectReject({ ...msg, payload: { email: '' } }, 'email-like');
   });
@@ -215,7 +199,6 @@ describe('bind 帧字段联动', () => {
       { ...msg, payload: { ...CONFIRMED_UPDATE, slackUserId: null } },
       'slackUserId must be a non-empty string when state is confirmed',
     );
-    // pending 缺 authorizeUrl 拒收
     expectReject(
       {
         ...msg,
@@ -223,7 +206,6 @@ describe('bind 帧字段联动', () => {
       },
       'authorizeUrl must be a non-empty string when state is pending',
     );
-    // authorizeUrl 类型错误拒收
     expectReject(
       {
         ...msg,
@@ -248,7 +230,6 @@ describe('bind 帧字段联动', () => {
       },
       'message must be a non-empty string when state is failed',
     );
-    // reason 形状校验: 非 string|null 拒收; 未知字符串取值放行(前向兼容)
     expectReject(
       {
         ...msg,
@@ -317,7 +298,7 @@ describe('query 帧字段联动', () => {
   });
 
   it('models 条目 group 可选(旧桌面端缺席合法), present 时必须 string|null', () => {
-    const base = makeQueryResponse(MODELS_RESPONSE_LEGACY); // legacy fixture 无 group
+    const base = makeQueryResponse(MODELS_RESPONSE_LEGACY);
     roundTrip(base);
     const bad = structuredClone(MODELS_RESPONSE) as unknown as Record<string, unknown>;
     (bad.agents as Array<{ models: Array<Record<string, unknown>> }>)[0].models[0].group = 42;
@@ -328,7 +309,7 @@ describe('query 帧字段联动', () => {
   });
 
   it('models 条目 provider 可选(旧桌面端缺席合法), present 时必须 string|null', () => {
-    roundTrip(makeQueryResponse(MODELS_RESPONSE_LEGACY)); // legacy fixture 无 provider
+    roundTrip(makeQueryResponse(MODELS_RESPONSE_LEGACY));
     for (const provider of ['Cindy AI', null]) {
       const ok = structuredClone(MODELS_RESPONSE);
       ok.agents![0].models[0].provider = provider;
@@ -448,9 +429,6 @@ describe('turn.reopen(阶段 14: 收口后的续跑)', () => {
   });
 
   it('显式传 undefined 的可选值不得覆盖默认(否则序列化丢键 -> 收帧端拒收整帧)', () => {
-    // 调用方常写 `sessionId: maybeId`, 而 maybeId 可能是 undefined。若默认值被它
-    // 覆盖, JSON 序列化会把这个键整个删掉, 对端按"必填字段缺失"拒收 —— 续跑结果
-    // 就再也回不到渠道那条消息上。
     const msg = makeTurnReopen({
       requestId: 'r2',
       reopenOf: 'r1',
@@ -464,7 +442,6 @@ describe('turn.reopen(阶段 14: 收口后的续跑)', () => {
   });
 
   it('requestId 不得与 reopenOf 相同(换新 id 是本帧的前提)', () => {
-    // 复用同一个 id 会让 server 把续跑轮登记成它自己的前身, 幂等表状态不可推理。
     const msg = makeTurnReopen({ requestId: 'r2', reopenOf: 'r1', externalKey: 'k' });
     expectReject(
       { ...msg, payload: { ...msg.payload, reopenOf: 'r2' } },

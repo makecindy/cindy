@@ -78,7 +78,6 @@ export function WecomBotSection({
 }) {
   const controller = useWecomBot();
   const [routeSummary, setRouteSummary] = useImChannelSettingsSummary('wecom');
-  // The card body unmounts while collapsed; state read here and the unsaved URL outlive it.
   const wecomGroup = useWecomGroupNotificationSettings();
   const webhookDraft = useState('');
   return (
@@ -331,16 +330,13 @@ export function WecomBotSectionView({
   );
 }
 
-/** Shared group-webhook control; the cloud surface supplies a target-scoped controller. */
 export function WecomGroupNotificationSectionView({
   wecomGroup,
   webhookDraft,
   hint,
 }: {
   wecomGroup: ReturnType<typeof useWecomGroupNotificationSettings>;
-  /** Draft owned by a host that remounts this view (e.g. after a cloud list reload). */
   webhookDraft?: [string, (next: string) => void];
-  /** Replaces the unconfigured hint, e.g. to name the instance that stores the URL. */
   hint?: string;
 }) {
   const { t } = useTranslation();
@@ -475,7 +471,6 @@ export function useWecomListStatus(): { configured: boolean; tone: ImBotStatusTo
   };
 }
 
-/** 设置 → IM 机器人 → 企业微信。支持一键扫码创建与手动填写 Bot ID / Secret; 群通知(Webhook)与机器人连接相互独立。 */
 export function WecomBotSettings() {
   const bot = useWecomBot();
   const {
@@ -508,7 +503,6 @@ export function WecomBotSettings() {
     if (approved) await disconnect();
   }, [confirm, disconnect, t]);
 
-  // 扫码或手动保存凭证后进入个人机器人设置页（即使仍在连接中也保持可管理/重连）。
   useEffect(() => {
     if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
   }, [hasSavedCreds, nav]);

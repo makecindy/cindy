@@ -2,18 +2,12 @@ import { z } from "zod";
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import { okPayload } from "./_payload.js";
 
-/**
- * Teammate core topics outside the always-on core (cindy-bots-runtime.md §6「伙伴技能分层」). The core
- * prompt lists names and one line each; the full text is read with `read_teammate_skill` only when
- * the work needs it, so it stays out of every turn's context and reaches remote runtimes too.
- */
 export interface TeammateSkillText {
   name: string;
   description: string;
   body: string;
 }
 
-/** Core details: always available, read only when the work needs them. */
 export const TEAMMATE_CORE_TOPICS: Readonly<Record<string, TeammateSkillText>> = {
   tasks: {
     name: "tasks",
@@ -80,7 +74,6 @@ export const TEAMMATE_CORE_TOPICS: Readonly<Record<string, TeammateSkillText>> =
 
 const READ_NAMES = Object.keys(TEAMMATE_CORE_TOPICS);
 
-/** `read_teammate_skill`: the on-demand half of the teammate core. */
 export function registerTeammateSkillReader(registry: XdtHelperToolRegistry): void {
   registry.register({
     name: "read_teammate_skill",

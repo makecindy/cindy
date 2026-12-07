@@ -1,6 +1,3 @@
-/** Chat-stream video player. Keep the browser controls, including native video
- * fullscreen, so its icon, position, keyboard handling and playback stay native. */
-
 import { CHAT_FOCUS_CLASS } from './chatChrome';
 import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, VideoOff, Copy, Maximize2, Download } from 'lucide-react';
@@ -27,7 +24,6 @@ interface ChatVideoViewProps {
   src: string;
   filename: string;
   variant: ChatVideoVariant;
-  /** 远程(device-link)会话:把 src 改写成 cindy-remote-media:// 经 OSS 流式取;本地 / 不传 → 原样。 */
   sessionId?: string;
 }
 
@@ -39,11 +35,6 @@ const VARIANT_STYLES: Record<
   }
 > = {
   'tool-output': {
-    // 与 ChatImageView 'tool-output' 完全一致,确保混合 image/video 列表
-    // 视觉对齐。
-    // maxWidth 的 100% 档:消息列被右侧栏等压窄时跟随列宽缩,防溢出
-    // (50vw/40vh 相对窗口,列宽约束只有这档提供);maxHeight 收紧到
-    // min(40vh, 420px) 防竖版视频占半屏。与 ChatImageView 保持一致。
     style: { maxWidth: 'min(100%, 50vw, 480px)', maxHeight: 'min(40vh, 420px)', height: 'auto' },
     className: 'rounded-xl border border-[var(--msg-tool-card-border)] object-contain',
   },
@@ -54,7 +45,6 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
   const videoRef = useRef<HTMLVideoElement>(null);
   const [previewTime, setPreviewTime] = useState<number | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  // 远程会话改写到 cindy-remote-media://(OSS range 流式);本地原样。下游统一用 displaySrc。
   const displaySrc = useRemoteMediaUrl(src, sessionId);
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(
     videoRef,
@@ -64,7 +54,6 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
     setFailedSrc(null);
   }, [displaySrc]);
 
-  // Navigation and hidden/recycled rows must not leave an invisible player running.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -76,8 +65,6 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
     const onFullscreenChange = () => {
       const isFullscreen = document.fullscreenElement === video;
       if (wasFullscreen && !isFullscreen) {
-        // A hidden notification ignored during fullscreen may not repeat on
-        // exit. Resubscribe for a fresh sample of the restored inline bounds.
         observer.unobserve(video);
         observer.observe(video);
       }
@@ -98,8 +85,6 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
     };
   }, [displaySrc, failedSrc]);
 
-  // A transient failure should recover when the window/network becomes available;
-  // source patches also get a fresh player instead of inheriting an old failure.
   useEffect(() => {
     if (failedSrc !== displaySrc) return;
     const retry = () => setFailedSrc(null);
@@ -122,8 +107,6 @@ export function ChatVideoView({ src, filename, variant, sessionId }: ChatVideoVi
     setMenuPos(null);
   }
 
-  // 本机解不了的编码(典型:无 HEVC 解码的 Windows 上的 Seedance 2.5 1080p)只会走到这里,
-  // 文件本身是好的 —— 留一条"在文件夹中显示",用户才能交给系统播放器。
   if (failedSrc === displaySrc) {
     return (
       <VideoUnavailablePlaceholder
@@ -257,7 +240,6 @@ function VideoUnavailablePlaceholder({
       className={cn(
         'flex flex-col items-center justify-center gap-2',
         'rounded-xl border border-dashed',
-        // These tokens are HSL channels: `var(--border)` alone is invalid CSS and drew a black border.
         'border-border bg-muted',
         'p-4 text-muted-foreground',
       )}

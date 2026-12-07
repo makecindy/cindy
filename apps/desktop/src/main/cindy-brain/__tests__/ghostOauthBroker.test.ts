@@ -1,9 +1,3 @@
-/**
- * ghostOauthBroker 单测:XDT server 授权 broker 调用器的错误映射口径
- * (规则 14,deps 全假体,零 Electron / 零真网络)。
- * 核心回归面:登录层 401 与服务商拒绝 401 的区分——前者绝不能触发
- * invalidGrant(会连带作废用户的 refresh token)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { createGhostOauthBrokerClient, SUPPORTED_TOKEN_BROKERS } from '../ghostOauthBroker.js';
@@ -74,8 +68,6 @@ describe('createGhostOauthBrokerClient', () => {
   });
 
   it('登录层 401(TOKEN_EXPIRED / UNAUTHORIZED / INVALID_TOKEN / USER_NOT_FOUND)与未知 401 码 → 绝不判 invalidGrant', async () => {
-    // INVALID_TOKEN = server JWT secret 轮换 / 本地 token 损坏(authenticate 中间件),
-    // 全员性登录层故障,误判 invalidGrant 会连带销毁所有人的第三方授权(review P1-1)。
     for (const code of ['TOKEN_EXPIRED', 'UNAUTHORIZED', 'INVALID_TOKEN', 'USER_NOT_FOUND', 'SOME_FUTURE_CODE']) {
       const client = createGhostOauthBrokerClient({
         apiPost: vi.fn(async () => {
@@ -158,7 +150,6 @@ describe('createGhostOauthBrokerClient', () => {
       ok: false,
       error: 'EXCHANGE_FAILED',
     });
-    // 退役 slug 同样不放行、不打请求
     await expect(client.exchange('slack', { code: 'c', redirectUri: 'r' })).resolves.toMatchObject({
       ok: false,
       error: 'EXCHANGE_FAILED',
@@ -178,7 +169,6 @@ describe('createGhostOauthBrokerClient', () => {
       error: 'EXCHANGE_FAILED',
       invalidGrant: true,
     });
-    // 不认识的 401 码同样按登录层故障处理(fail-safe,不销毁授权)。
     const unknown = createGhostOauthBrokerClient({
       apiPost: vi.fn(async () => {
         throw apiError('SOME_FUTURE_CODE', 401);

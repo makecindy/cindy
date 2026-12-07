@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import type { DraftDirectoryRecoveryState } from './draftDirectoryRecovery';
 
-/** Persistent draft-local recovery; picker completion never submits the draft. */
 export function DraftDirectoryRecoveryNotice({
   state, onReselect, onCancel, disabled = false, goal = false,
 }: {

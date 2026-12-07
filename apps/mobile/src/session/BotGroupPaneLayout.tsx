@@ -13,7 +13,6 @@ import { useConversationTaskDrawer } from './useConversationTaskDrawer';
 import { buildWideSessionNavLayout } from './wideSessionNav';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 
-/** Group chats use the same drawer lifecycle and retained Home as task chats. */
 export function BotGroupPaneLayout({ children }: { children: ReactNode }) {
   const paneLayout = useSessionPaneLayout();
   const geometry = useAdaptiveWindow();
@@ -56,8 +55,6 @@ export function BotGroupPaneLayout({ children }: { children: ReactNode }) {
         motion={drawer.sessionListDrawerMotion}
         resize={layout.resizeBounds ? { bounds: layout.resizeBounds, onResize: preference.setWidth } : undefined} />
     </MessageHistoryOverlay>
-    {/* The side-by-side edge belongs to ResidentHomeListProvider, which also
-        holds this route: its drag band must cover both panes. */}
   </View>;
 }
 

@@ -1,8 +1,3 @@
-/**
- * deviceLinkModelMirror 单测:控制端「纯显示镜像」的读写 / scope 隔离 / replaceScope 全量 seed /
- * clearScope 清理 / makeMirrorAccessors 写穿回调。这是 device-link 模型列表双向同步在控制端的显示
- * 真相源,回归必须显式守住「按 scope 隔离、写镜像同时触发 onWrite」。
- */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   replaceScope,
@@ -30,7 +25,6 @@ describe('replaceScope / get*', () => {
     });
     expect(getMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'claude-opus-4-8')).toBe('high');
     expect(getMirrorFast(DRAFT, 'codex', 'openai', 'gpt-5.4')).toBe(true);
-    // 未记录 → undefined(可与 false 区分,供 ?? 兜底)
     expect(getMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'unknown')).toBeUndefined();
     expect(getMirrorFast(DRAFT, 'codex', 'openai', 'unknown')).toBeUndefined();
   });
@@ -40,12 +34,9 @@ describe('replaceScope / get*', () => {
       'claude-code:*': { effortByModel: { opus: 'xhigh' }, fastByModel: { opus: true } },
       'claude-code:anthropic': { effortByModel: { opus: 'high' }, fastByModel: { opus: false } },
     });
-    // 权威槽优先:同一模型换个来源也读到同一档,不会被来源副本拽回旧值。
     expect(getMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'opus')).toBe('xhigh');
     expect(getMirrorEffort(DRAFT, 'claude-code', 'xd', 'opus')).toBe('xhigh');
     expect(getMirrorFast(DRAFT, 'claude-code', 'xd', 'opus')).toBe(true);
-    // 被控端旧快照只写过来源槽(没有 `*`)→ 回落来源副本;没有该来源条目时仍为 undefined
-    // (旧快照本就是降级路径:能读多少算多少,不会跨来源乱借)。
     replaceScope(DRAFT, {
       'claude-code:anthropic': { effortByModel: { opus: 'high' }, fastByModel: { opus: false } },
     });
@@ -60,11 +51,9 @@ describe('replaceScope / get*', () => {
   });
 
   it('同值短路:乐观 setMirror 后,被控端 echo 原快照仍能纠回(失效同值缓存)', () => {
-    // 这是 replaceScope 同值短路最易错的点:乐观写后缓存必须失效,否则"echo 回旧值"会被误短路、纠不回。
     replaceScope(DRAFT, { 'claude-code:anthropic': { effortByModel: { opus: 'high' }, fastByModel: {} } });
-    setMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'opus', 'low'); // 控制端乐观写
+    setMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'opus', 'low');
     expect(getMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'opus')).toBe('low');
-    // 被控端 echo 回它的权威值(= 原 high,例如控制端写穿被拒/未落)→ 必须纠回,不能被同值缓存短路
     replaceScope(DRAFT, { 'claude-code:anthropic': { effortByModel: { opus: 'high' }, fastByModel: {} } });
     expect(getMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'opus')).toBe('high');
   });
@@ -103,10 +92,8 @@ describe('makeMirrorAccessors', () => {
     const onWrite = vi.fn();
     const acc = makeMirrorAccessors(DRAFT, onWrite);
     acc.setEffort('claude-code', 'anthropic', 'opus', 'high');
-    // 乐观镜像已写(getEffort 读回)
     expect(acc.getEffort('claude-code', 'anthropic', 'opus')).toBe('high');
     expect(getMirrorEffort(DRAFT, 'claude-code', 'anthropic', 'opus')).toBe('high');
-    // onWrite 收到正确入参(后续由调用方经隧道写穿被控端)
     expect(onWrite).toHaveBeenCalledWith('claude-code', 'anthropic', 'opus', { effort: 'high' });
   });
 
@@ -133,7 +120,6 @@ describe('makeMirrorAccessors', () => {
     const acc = makeMirrorAccessors(SESSION, onWrite);
     acc.setChoice?.('claude-code', 'anthropic', 'opus', 'high');
     expect(acc.getEffort('claude-code', 'anthropic', 'opus')).toBe('high');
-    // 权威槽跨来源共享:另一个来源读到同一档。
     expect(acc.getEffort('claude-code', 'xd', 'opus')).toBe('high');
     expect(onWrite).toHaveBeenCalledWith('claude-code', 'anthropic', 'opus', {
       effort: 'high',
@@ -143,7 +129,6 @@ describe('makeMirrorAccessors', () => {
 
   it('get* 透过 accessor 读对应 scope 的镜像(被控端 push 写入后能读到)', () => {
     const acc = makeMirrorAccessors(SESSION, vi.fn());
-    // 模拟被控端 push 经 makerChatStore 写镜像
     setMirrorEffort(SESSION, 'claude-code', 'anthropic', 'opus', 'medium');
     expect(acc.getEffort('claude-code', 'anthropic', 'opus')).toBe('medium');
   });

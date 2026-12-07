@@ -7,7 +7,6 @@ import type { AutomationsNativeHeaderProps } from './AutomationsNativeHeader';
 
 export type { AutomationsNativeHeaderProps } from './AutomationsNativeHeader';
 
-/** iOS owns search in the native UINavigationBar via `headerSearchBarOptions`. */
 export const usesNativeAutomationsSearchBar = true;
 
 export function AutomationsNativeHeader({
@@ -37,13 +36,11 @@ export function AutomationsNativeHeader({
       },
       set current(bar: SearchBarCommands | null) {
         current = bar;
-        // Stack options attach UISearchBar after initial effect; seed once without clobbering typing.
         if (latestQuery.current) bar?.setText(latestQuery.current);
       },
     };
   }, []);
 
-  // Explicitly clear native UISearchBar when "Clear Filters" resets search state from JS.
   useEffect(() => {
     if (searchResetToken === 0) return;
     searchBar.current?.clearText();

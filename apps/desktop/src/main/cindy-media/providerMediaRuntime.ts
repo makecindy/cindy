@@ -20,10 +20,8 @@ export interface ProviderMediaRuntimeModel {
 export interface ProviderVideoConnection {
   baseUrl: string;
   headers: Record<string, string>;
-  /** Opaque binding revision; never contains the source's credentials. */
   revision: string;
   imageProtocol?: 'gemini';
-  /** Native account adapters may resolve a namespaced catalog id at the wire boundary. */
   requestModelId?: string;
   onAuthRejected?(failure: { status: number; body: string }): Promise<unknown>;
   assertCurrent(): void;
@@ -51,7 +49,6 @@ interface ProviderMediaRuntime {
   resolveHttpConnection?(providerId: string, modelId: string, capability: MediaCapability, agent: AgentKind): ProviderVideoConnection | null | Promise<ProviderVideoConnection | null>;
   listModels(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
   listVideoModels?(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
-  /** Settings readiness; must include hidden models so the display switch stays togglable. */
   listExecutableModels?(): ProviderMediaRuntimeModel[];
   listExecutableVideoModels?(): ProviderMediaRuntimeModel[];
   resolveVideoConnection?(providerId: string, modelId: string, agent?: AgentKind): ProviderVideoConnection | null | Promise<ProviderVideoConnection | null>;
@@ -72,7 +69,6 @@ export function providerMediaGuideProtocol(target: { providerId: string; agent: 
   return runtime?.guideProtocol?.(target);
 }
 
-/** Compare normalized URLs before attaching a connection's managed credentials. */
 export function isMediaUrlWithinBase(url: string, baseUrl: string): boolean {
   try {
     const base = new URL(baseUrl);
@@ -110,7 +106,6 @@ export function resolveProviderVideoConnection(providerId: string, modelId: stri
   return runtime?.resolveVideoConnection?.(providerId, modelId, agent) ?? null;
 }
 
-/** Readiness only; dispatch still belongs to the image/video execution registries. */
 export function listReadyProviderMediaModels(): ProviderMediaRuntimeModel[] {
   return [
     ...(runtime?.listExecutableModels?.() ?? listProviderMediaModels()),

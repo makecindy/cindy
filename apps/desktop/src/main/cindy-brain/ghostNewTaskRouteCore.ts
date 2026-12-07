@@ -43,8 +43,6 @@ function modelName(route: GhostModelRoute, views: ProviderView[]) {
   return views.find(view => view.id === route.providerId)?.models[agentOf(route)]?.find(model => model.id === route.model)?.name ?? route.model;
 }
 
-/** Decide once before a task starts. Each launcher supplies its own installed
- * roster, control-point gateway and target-device ports. */
 export function createGhostNewTaskRouter(ports: RoutePorts) {
   return async function route(pluginId: string, data: GhostStartTaskPointData, scope?: RequestScope): Promise<GhostStartTaskRouteResult> {
     const owner = ports.ownerScope();
@@ -66,8 +64,6 @@ export function createGhostNewTaskRouter(ports: RoutePorts) {
       dispatched = true;
       return true;
     };
-    // An unpublished picker row cannot have a verdict. "block" is only the
-    // fallback discriminator here: this control point never blocks the send.
     const published = ghost && ports.readPublishedModels(ghost).some(model => model.id === data.modelId);
     const shouldDispatch = published && (!scope || resolutionCurrent());
     if (shouldDispatch) scope?.assertWritable();
@@ -77,8 +73,6 @@ export function createGhostNewTaskRouter(ports: RoutePorts) {
         ...(scope && { newTaskScope: { signal: scope.signal, dispatchCurrent, resolutionCurrent } }),
       })
       : { action: 'block' as const };
-    // The gateway's pause signal can settle the wake before its actual send
-    // guard runs. Report admission failure only for work that never dispatched.
     if (shouldDispatch && !dispatched && resolutionCurrent()) scope?.assertWritable();
 
     let local: ProviderView[] = [];

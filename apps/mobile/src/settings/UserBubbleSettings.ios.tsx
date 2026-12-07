@@ -3,7 +3,6 @@ import { ActionInfoRow } from "@/session/SettingsGroupRows";
 import { useUserBubbleAppearance } from "@/theme/userBubblePreference";
 import { useGuardedPush } from "@/utils/useGuardedPush";
 
-/** iOS 设置行:复用设置页的进入子页行,点按推入原生「我的消息气泡颜色」页。 */
 export function UserBubbleSettings() {
   const { t } = useTranslation();
   const push = useGuardedPush();

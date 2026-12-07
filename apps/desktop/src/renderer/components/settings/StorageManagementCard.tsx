@@ -1,21 +1,4 @@
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
-/**
- * StorageManagementCard — 关于页「存储空间」卡片。
- * ---------------------------------------------------------------------------
- * 组成:
- *   1. 占用总览(挂载时异步拉一次;数据在本地,拿到前不渲染 loading 骨架,
- *      规则 7:先拿数据再刷新显示);
- *   2. 两个固定缓存目录:打开目录或经破坏性确认后整目录清理;
- *   3. 媒体总仓清理:扫描(报数)→ 明细确认 → 执行 → 结果。发起扫描/清理时把
- *      composerDraftStore 全部草稿附件 URL 随参带给 main——草稿图是合法的
- *      零引用 blob,main 读不到 renderer 内存,不带就会被当垃圾清掉;
- *   4. 体检(对账):只报不删,异常计数展示,全量清单在 main 日志里。
- *
- * 无瞬态 loading(规则 7):扫描/体检/清理都是本地毫秒级操作,按钮文案与
- * 已显示的结果区块在操作期间保持不动,结果到达才一次性刷新——中间态文案
- * ("扫描中…")曾导致按钮宽度跳 + 区块拆装的闪烁(用户实测反馈)。防重复
- * 点击用 ref 标志,不产生任何视觉变化。
- */
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -110,9 +93,6 @@ type CleanPhase =
   | { kind: 'scanned'; scan: ScanResult }
   | { kind: 'done'; result: CleanupResult };
 
-/**
- * 占用总览卡片(纯展示):本页与云端设置页共用;云端页传入云实例的占用与自己的标题、说明。
- */
 export function StorageOverviewView({
   databaseBytes,
   mediaBytes,
@@ -138,9 +118,7 @@ export function StorageOverviewView({
   onRefresh: () => void;
   title?: ReactNode;
   description?: ReactNode;
-  /** 说明下方的补充行。 */
   children?: ReactNode;
-  /** 进度条改为表示别的占用(如另一台电脑的磁盘);不传时为数据库相对提醒阈值。 */
   usagePercent?: number | null;
   usageLabel?: string;
 }) {
@@ -368,7 +346,6 @@ export function StorageManagementCard() {
   const [warningThresholdGiB, setWarningThresholdGiB] = useState(10);
   const [phase, setPhase] = useState<CleanPhase>({ kind: 'idle' });
   const [reconcile, setReconcile] = useState<ReconcileResult | null>(null);
-  // in-flight 防重入标志(不进 state:操作期间界面零变化,见文件头)。
   const cleanupBusyRef = useRef(false);
   const reconcileBusyRef = useRef(false);
   const directoryCleanupBusyRef = useRef(false);
@@ -466,7 +443,6 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
-      // 操作期间不切任何 UI 状态:已显示的报告区块保持原样,新结果到达才替换。
       const scan = await window.electronAPI.cindyMediaStorage.scan({
         draftUrls: getAllDraftAttachmentUrls(),
       });
@@ -538,7 +514,6 @@ export function StorageManagementCard() {
 
   return (
     <StorageSectionFrame>
-      {/* 1. 占用总览置顶：先诊断，后操作 */}
       <SettingsSection>
         <StorageOverviewView
           databaseBytes={databaseBytes}
@@ -552,7 +527,6 @@ export function StorageManagementCard() {
         />
       </SettingsSection>
 
-      {/* 2. 媒体与缓存：行内直显容量 + 轻量图标打开目录 */}
       <SettingsSection
         title={t(storageManagementCardSettings.aboutStorageMediaSectionTitle.titleKey)}
         action={
@@ -632,7 +606,6 @@ export function StorageManagementCard() {
         </SettingsCard>
       </SettingsSection>
 
-      {/* 3. 存储位置：四项合并为同一分组卡，行间缩进分割线 */}
       <SettingsSection
         title={t(storageManagementCardSettings.aboutStorageLocationsSectionTitle.titleKey)}
         titleId={storageManagementCardSettings.aboutStorageLocationsSectionTitle.targetId}
@@ -650,10 +623,8 @@ export function StorageManagementCard() {
         </SettingsCard>
       </SettingsSection>
 
-      {/* 4. 自动归档 */}
       <TaskManagementSection />
 
-      {/* 5. 数据库与维护：单层分组卡，消灭卡中卡嵌套 */}
       <SettingsSection
         title={t(storageManagementCardSettings.aboutStorageDatabaseSectionTitle.titleKey)}
         action={
@@ -670,7 +641,6 @@ export function StorageManagementCard() {
             onWarningThresholdChange={setWarningThresholdGiB}
           />
 
-          {/* 清理:扫描 → 报数确认 → 执行 → 结果 */}
           <SettingsField
             title={<span id={storageManagementCardSettings.aboutStorageCleanupLabel.targetId}>{t(storageManagementCardSettings.aboutStorageCleanupLabel.titleKey)}</span>}
             hint={t(storageManagementCardSettings.aboutStorageCleanupLabel.descriptionKey)}
@@ -775,7 +745,6 @@ export function StorageManagementCard() {
             )}
           </SettingsField>
 
-          {/* 体检(对账,只报不删) */}
           <SettingsField
             title={<span id={storageManagementCardSettings.aboutStorageReconcileLabel.targetId}>{t(storageManagementCardSettings.aboutStorageReconcileLabel.titleKey)}</span>}
             hint={t(storageManagementCardSettings.aboutStorageReconcileLabel.descriptionKey)}
@@ -823,13 +792,11 @@ type DbSlimmingPhase =
   | { kind: 'done'; result: DbSlimmingResult };
 
 
-/** 存储空间页框架:页标题与说明 + 各分区。云实例设置复用同一框架。 */
 export function StorageSectionFrame({
   children,
   description,
 }: {
   children: ReactNode;
-  /** 另一台电脑的存储页用自己的说明。 */
   description?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -845,10 +812,8 @@ export function StorageSectionFrame({
   );
 }
 
-/** 「数据库」卡片内容的留白(与 SettingsField 一致),本机清理区与云实例阈值设置共用。 */
 export const STORAGE_DATABASE_BODY_CLASS = 'flex flex-col gap-3 px-4 py-4';
 
-/** 「数据库」分区:标题、占用(可选)与卡片。 */
 export function StorageDatabaseSection({
   usage,
   children,
@@ -856,7 +821,6 @@ export function StorageDatabaseSection({
 }: {
   usage?: string;
   children: ReactNode;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -927,7 +891,6 @@ function DatabaseSlimmingSection({
     const api = window.electronAPI?.localDb?.databaseSizeWarning;
     if (!api) return undefined;
     let cancelled = false;
-    // Serialize notification reads with writes so an older read cannot undo a save.
     const refreshSettings = () => {
       warningSettingsQueueRef.current = warningSettingsQueueRef.current.then(async () => {
         if (cancelled) return;
@@ -935,7 +898,6 @@ function DatabaseSlimmingSection({
           const settings = await api.getSettings();
           if (!cancelled) applyWarningSettings(settings);
         } catch {
-          // Keep the last known settings when the optional read is unavailable.
         }
       });
     };
@@ -947,7 +909,6 @@ function DatabaseSlimmingSection({
     };
   }, []);
 
-  // Blur-save may precede a reset click. Keep that user action order through persistence.
   const persistWarningSettings = (
     patch?: { thresholdGiB?: number; disabled?: boolean },
     blockControls = true,
@@ -956,7 +917,6 @@ function DatabaseSlimmingSection({
       ? warningThresholdEditVersionRef.current
       : undefined;
     const pending = warningSettingsQueueRef.current.then(async () => {
-      // Compare after earlier reads/writes, not at blur: a newer edit may undo an in-flight save.
       if (patch && patch.thresholdGiB === warningThresholdPersistedRef.current && patch.disabled === undefined) {
         if (savedDraftVersion === warningThresholdEditVersionRef.current) {
           warningThresholdDirtyRef.current = false;
@@ -1257,7 +1217,6 @@ function DatabaseSlimmingSection({
                 : t('settings.about.storage.dbSlimmingBackupDefaultLocation')}
             </span>
           </label>
-          {/* Read only when slimming runs: Checkbox, not Switch (DESIGN.md §4 Desktop settings controls). */}
           <Checkbox data-setting-id={storageManagementCardSettings.aboutStorageDbSlimmingLabel.id}
             id="db-slimming-backup-enabled"
             className="justify-self-end"
@@ -1545,7 +1504,6 @@ export function DatabaseWarningSettingsView({
       >
         {({ error, ...control }) => (
           <div className="flex items-center gap-1.5">
-            {/* Group reset sits left of the first control, only when customized (CONTROLS decision 3). */}
             <DefaultOverrideControls
               isCustomized={warningCustomized}
               disabled={warningSaving}

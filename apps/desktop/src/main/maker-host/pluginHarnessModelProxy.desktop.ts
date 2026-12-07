@@ -1,10 +1,3 @@
-/**
- * Desktop assembly for single-session host-routed plugin harness model proxies.
- *
- * Binds `pluginHarnessModelProxy.ts` to Desktop's live xAI OAuth account pool,
- * custom provider credential store, outbound fetch (proxy-aware), and owner scope guard.
- */
-
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { readCustomProviderHeaders, readCustomProviderKey } from '../secrets/providerSecretStore.js';

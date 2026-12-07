@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createCloudComputerClient（主进程云主机 list / power / reconnect 客户端）
- *   以及 shared/cloudComputer 的解析与状态推导。
- * - Bug/规则依据：2026-12-02 云主机卡片状态、开关机/重启与登录失效一键重连。
- * - 最小失败输入：403/404 降级 supported=false、非法 UUID/action/revision、409 状态冲突映射为 CLOUD_COMPUTER_STATE_CHANGED，与 Host 写入准入拒绝区分。
- * - tier：unit（注入 fake fetchApi，无真实网络请求）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient.js';
 import { createCloudComputerClient, type CloudComputerFetch } from '../cloudComputerClient.js';

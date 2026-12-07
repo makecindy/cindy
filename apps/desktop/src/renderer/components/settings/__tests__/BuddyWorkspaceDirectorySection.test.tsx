@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Test value (#10568): verifies BuddyWorkspaceDirectorySection in Settings > Storage renders
- * default/customized states, invokes choose/reset/open IPC handlers, and surfaces validation errors.
- * Unit tier; jsdom, no Electron window.
- */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BuddyWorkspaceSettingsState } from '../../../../shared/buddyWorkspaceSettings';

@@ -38,7 +38,6 @@ describe('GitHub setup UI', () => {
     await screen.findByText(`${key}.stages.preparing.title`);
     await screen.findByText(`${key}.stages.unavailable.title`);
     await screen.findByText(`${key}.done`, {}, { timeout: 2000 });
-    // The connected notification runs in a passive effect after the DOM commit.
     await waitFor(() => expect(connected).toHaveBeenCalledOnce());
   });
   it('ignores outside clicks during authorization but still allows explicit cancellation', async () => {
@@ -52,7 +51,6 @@ describe('GitHub setup UI', () => {
     } as any;
     render(<GithubSetupDialog onClose={close} />);
     await screen.findByText('ABCD-1234');
-    // Radix installs its document pointer listener after mount.
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
@@ -262,9 +260,6 @@ describe('GitHub setup UI', () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
-  // Production entry: GithubSetupDialog(initialAction="refresh", organization), GithubSetupRequestHost,
-  // and PR SAML guidance helpers. Coverage gap: prior UI tests only covered login/install stages and did
-  // not verify refresh options, SAML org hints, one-click copy+open, or gh-sso-required PR guidance (tier: unit).
   it('supports refresh mode with SAML org guidance, auto-copies device code on open, and maps gh-sso-required', async () => {
     const start = vi.fn(async () => ({
       phase: 'authorizing' as const,

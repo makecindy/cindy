@@ -139,15 +139,11 @@ describe('useProviderShareAgentDevices', () => {
       catalogPush?.({ deviceId: 'share:subscription', channel: 'maker:event', payload: {} });
     });
     expect(catalog.refresh.mock.calls).toEqual([['share:subscription', {}]]);
-    // A failed soft refresh leaves no authoritative cache, but another push
-    // must still retry the previously recognized subscription (never API peers).
     catalog.cached.delete('share:subscription');
     act(() => catalogPush?.({ deviceId: 'share:subscription', channel: 'maker:provider:changed', payload: {} }));
     expect(catalog.refresh.mock.calls).toEqual([['share:subscription', {}], ['share:subscription', {}]]);
   });
 
-  // Unit: the real received-share push listener must propagate a late denial for
-  // API catalogs as well as subscriptions; ordinary soft refresh stays selective.
   it('forwards an expired-directory notification for every active share, excluding paused and unknown shares', async () => {
     initial = [share({ shareId: 'subscription' }), share({ shareId: 'api' }), share({ shareId: 'paused', status: 'paused' })];
     const { result } = renderHook(() => useProviderShareAgentDevices());
@@ -158,8 +154,6 @@ describe('useProviderShareAgentDevices', () => {
       for (const id of ['subscription', 'api', 'paused', 'unknown'])
         catalogPush?.({ deviceId: `share:${id}`, channel: 'maker:provider:changed', payload });
     });
-    // A denial/expiry notification retires the display; it must not reopen the
-    // denied target. Ordinary provider-change pushes keep the soft refresh.
     expect(catalog.refresh.mock.calls).toEqual([
       ['share:subscription', payload, { retireOnly: true }],
       ['share:api', payload, { retireOnly: true }],
@@ -188,7 +182,6 @@ describe('useProviderShareAgentDevices', () => {
     expect(invoke).toHaveBeenCalledWith('host-b', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, [
       { includeCatalog: false },
     ]);
-    // host 的目录暂时读不到(catalog: null)不等于 host 没有加载分享；目录仍走既有分享读取。
     expect(result.current.isReceived('share:controller-only')).toBe(true);
   });
 
@@ -299,7 +292,6 @@ describe('useProviderShareAgentDevices', () => {
       expect(invoke).toHaveBeenCalledTimes(2);
       expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:' + available]);
 
-      // A partial response still carries authoritative pause/removal updates.
       invoke.mockResolvedValue({ ready: false, ...hostShares({ shareId: available, status: 'paused' }) });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       expect(result.current.devices).toEqual([]);
@@ -336,8 +328,6 @@ describe('useProviderShareAgentDevices', () => {
     await waitFor(() => expect(result.current.devices).toEqual([]));
   });
 
-  // Gap (2026-11-23): one timeout re-reading the controlled host's share list hid its shares until the
-  // next focus, so shares blinked in remote-control tasks. Minimal input: list, then a timeout refresh.
   it.each([
     ['[DEVICE_LINK_TIMEOUT] slow host', 1],
     ['[DEVICE_LINK_CHANNEL_NOT_ALLOWED] old host', 0],
@@ -389,7 +379,6 @@ describe('useProviderShareAgentDevices', () => {
     await act(async () => { linkPresence?.({ deviceId: 'host-b', online: true, remoteControlEnabled: true }); });
     expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
     expect(invoke).toHaveBeenCalledTimes(2);
-    // Busy/name updates on an already-online peer must not start another query.
     await act(async () => { linkPresence?.({ deviceId: 'host-b', online: true, remoteControlEnabled: true }); });
     expect(invoke).toHaveBeenCalledTimes(2);
     unmount();
@@ -519,8 +508,6 @@ describe('useProviderShareAgentDevices', () => {
       expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
       act(() => linkControlTarget?.({ deviceId: 'host-b', enabled: false, disabledControlDeviceIds: ['host-b'] }));
       expect(result.current.devices).toEqual([]);
-      // Received-list pushes recreate the read effect, but must not forget the
-      // local opt-out (including when a transiently empty list is repopulated).
       for (const list of [[...initial], [], [...initial]]) {
         await act(async () => { push?.(list); });
         expect(result.current.devices).toEqual([]);
@@ -616,7 +603,6 @@ describe('useProviderShareAgentDevices', () => {
       { deviceId: 'share:a', name: 'from Magi' },
       { deviceId: 'share:c', name: 'from Magi' },
     ]);
-    // 同一位分享者的同一个供应商第二份加序号；暂停的也算在内，序号不因暂停而变。
     expect(result.current.nameFor('share:b')).toBe('from Magi (2)');
     expect(JSON.stringify(result.current.devices)).not.toMatch(/Mac Mini|Studio|Laptop/);
     expect(result.current.nameFor('device-123')).toBeNull();
@@ -627,8 +613,6 @@ describe('useProviderShareAgentDevices', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  // Gap (2026-11-23 field report, 用户裁决「保留并标注」): a share whose owner computer flapped
-  // offline disappeared from some entries and came back. Minimal input: online → offline → online.
   it('keeps a share listed and marked while its owner computer is temporarily offline', async () => {
     initial = [share({ shareId: 'a' })];
     const { result } = renderHook(() => useProviderShareAgentDevices());
@@ -730,14 +714,12 @@ describe('useProviderShareAgentDevices', () => {
     expect(result.current.isReceived('share:plugin')).toBe(true);
 
     const picker = renderHook(() => useDevicesPluginEngines(['share:plugin']));
-    // Unread picker candidates stay idle on push until opened.
     await act(async () => {
       catalogPush?.({ deviceId: 'share:plugin', channel: 'maker:provider:changed', payload: {} });
       await Promise.resolve();
     });
     expect(invoke).not.toHaveBeenCalled();
 
-    // Once opened (loaded), a share catalog invalidation push refreshes the open picker immediately.
     await act(async () => { picker.result.current.read(); });
     await waitFor(() => expect(picker.result.current.catalogues.get('share:plugin')?.[0]?.models).toEqual(offeredModels));
     offeredModels = [{ id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite' }];

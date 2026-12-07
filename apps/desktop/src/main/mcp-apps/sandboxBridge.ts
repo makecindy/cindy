@@ -1,4 +1,3 @@
-/** This document owns the App transport. The top Renderer only observes UI state. */
 export function mcpAppDirectSandboxDocument(resourceUrl: string, bridgeUrl: string, scheme: 'light' | 'dark' = 'light'): string {
   const encode = (value: string) => JSON.stringify(value).replace(/</g, '\\u003c');
   const resource = new URL(resourceUrl);

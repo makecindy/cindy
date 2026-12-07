@@ -16,15 +16,12 @@ export function useSharedTaskApi() {
     },
     async request(path, options) {
       if (!options.isCurrent()) throw new SharedTaskScopeChangedError();
-      // 成员关系在官方服务,走自建中转时也不换地址。
       const legacy = () => apiFetch(path, { baseUrl: getOfficialDeviceLinkApiBaseUrl(), method: options.method,
         body: options.body, cache: 'no-store', timeoutMs: 12_000,
         assertCurrent() {
           if (!options.isCurrent()) throw new SharedTaskScopeChangedError();
         },
       });
-      // A test/old login can lack a device ID; only the existing official API
-      // is usable until Auth has supplied the physical device identity.
       return deviceId ? await requestMobileAgentNetSharedTask(path, options, context, legacy) ?? legacy() : legacy();
     },
     });

@@ -86,7 +86,6 @@ export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () 
         stop() {
           return stopping ??= (async () => {
             controller.abort();
-            // Stop must run while send may still be waiting for the vendor's receipt.
             if (reserved && dispatched) await input.drainLearnTurn(reserved);
             await dispatch.catch(() => undefined);
           })().catch(error => {

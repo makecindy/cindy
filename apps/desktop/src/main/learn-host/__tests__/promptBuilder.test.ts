@@ -69,8 +69,6 @@ describe('buildLearnPrompt', () => {
     expect(p).toContain('prefers concise');
     expect(p).toContain('never transplant a project-scoped rule');
     expect(p).toContain('PERSONALIZE');
-    // 无画像时省略段落(语言规则行仍会提及 USER PROFILE,按段落头判定),
-    // 个性化指令恒在
     const bare = buildLearnPrompt(base);
     expect(bare).not.toContain('USER PROFILE (durable facts');
     expect(bare).toContain('PERSONALIZE');
@@ -88,7 +86,6 @@ describe('buildLearnPrompt', () => {
     expect(p).toContain('REUSE ITS EXACT NAME');
     expect(p).toContain('do NOT read local');
     expect(p).not.toContain('read its SKILL.md');
-    // 缺省时两段都省略
     const bare = buildLearnPrompt(base);
     expect(bare).not.toContain('THE CURRENT CONVERSATION');
     expect(bare).not.toContain('INSTALLED SKILLS INDEX');
@@ -109,7 +106,6 @@ describe('buildLearnPrompt', () => {
     expect(buildLearnPrompt({ ...base, appLocale: 'zh-TW' })).toContain(
       'Reply in Traditional Chinese (繁體中文)',
     );
-    // locale 未知/缺省 → 回退 English
     expect(buildLearnPrompt(base)).toContain('Reply in English');
   });
 });

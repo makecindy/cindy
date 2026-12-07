@@ -27,7 +27,6 @@ export function ContextSheetGoalCreateForm({ busy, disabled = false, disabledHin
   const submit = () => {
     const value = text.get().trim();
     if (!value || busy || disabled) return;
-    // Untouched limits must defer to the remote machine's actual defaults.
     onSetGoal({ objective: value, ...(limitsTouched ? { limits } : {}) });
   };
   return <>
@@ -58,7 +57,6 @@ export function ContextSheetGoalCreateForm({ busy, disabled = false, disabledHin
         ...(disabled && disabledHint ? [accessibilityHint(disabledHint)] : []),
         accessibilityLabel(t('interaction.contextSheet.startGoal')),
       ]}>
-        {/* Size the native label so the button's visible face fills the row too. */}
         <VStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}>
           {busy ? <ProgressView modifiers={[tint(colors.ctaText)]} /> : <Text modifiers={[foregroundStyle(colors.ctaText)]}>{t('interaction.contextSheet.startGoal')}</Text>}
         </VStack>

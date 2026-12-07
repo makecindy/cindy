@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * scheduleRunReadSync — 「标记已读动作 → renderer 本地无条件刷新」回归。
- *
- * 覆盖的缺陷(2026-07 双实例红点卡死):main 的 markRunRead / markAllRunsRead
- * 在 DB 已是已读时 no-op 且不广播事件,跨实例过期的未读红点因此永远等不到
- * 'read' 事件、无法自愈。本模块保证动作发起方在 IPC settle 后无条件通知本地
- * 订阅者——即使 main 全程 no-op、甚至 IPC 抛错。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { refreshRemoteScheduleMirror } from '../../../device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '../../../device-link/remoteProjectsStore';
@@ -149,9 +140,6 @@ it('routes remote reads and the no-op refresh to the owning device only', async 
   } finally { off(); }
 });
 
-// PR #11796: production read-and-sync entry must report an unsuccessful mirror refresh,
-// even when another device read the run and there is no write to fail. Unit tier;
-// previous remote coverage only exercised successful transport + refresh.
 it.each(['gave-up', 'revoked', 'superseded'] as const)(
   'reports %s refresh failure for no-op and successful remote writes', async result => {
     stubScheduleApi({});
