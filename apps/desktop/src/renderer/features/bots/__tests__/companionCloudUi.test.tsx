@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Tooltip } from '@/components/ui/tooltip';
+import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
@@ -372,13 +373,17 @@ describe('CloudCompanionOfflineView', () => {
   const imageAttachment = { id: 'media-1', name: 'cat.png', category: 'image', mimeType: 'image/png',
     size: 3, url: 'xdt-file://local/?path=%2Ftmp%2Fcat.png', path: null };
   const restagedImage = { ...imageAttachment, url: 'xdt-file://local/?path=%2Ftmp%2Frestaged%2Fcat.png' };
-  const showImageMessage = (attachment = imageAttachment) => {
+  const showImageMessage = (attachment = imageAttachment, withSession = false) => {
     h.realAttachments = true;
     maker.getCompanionTranscript.mockResolvedValue({ messages: [
       { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
     ] });
     maker.getCompanionAttachment.mockResolvedValueOnce(attachment);
-    renderView();
+    if (withSession) {
+      render(<ChatSessionFileProvider value={{ sessionId: 'preview-attachment-fixture', workingDir: '/fixture', origin: { kind: 'local' } }}>
+        <CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />
+      </ChatSessionFileProvider>);
+    } else renderView();
     return screen.findByAltText('cat.png');
   };
 
@@ -421,6 +426,8 @@ describe('CloudCompanionOfflineView', () => {
     ['chat.media.copyImage', 'copyMediaToClipboard'],
     ['chat.media.revealImage', 'showItemInFolder'],
     ['chat.media.saveAs', 'saveMediaAs'],
+    ['chat.media.openWithApp', 'openMediaWithDefaultApp'],
+    ['chat.media.sendToChat', 'cacheMediaForSession'],
   ])('recovers an evicted companion image for its fullscreen %s action', async (label, method) => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-companion-preview-'));
     const original = path.join(directory, 'original.png');
@@ -429,12 +436,13 @@ describe('CloudCompanionOfflineView', () => {
     const statPath = vi.fn(async (filePath: string) => ({ kind: await fs.stat(filePath).then(() => 'file', () => 'missing') }));
     const action = vi.fn(async (params: { url?: string; filePath?: string }) => {
       const selected = params.filePath ?? new URL(params.url!).searchParams.get('path')!;
-      return { path: selected, bytes: await fs.readFile(selected, 'utf8').catch(() => null), success: true, canceled: true };
+      return { path: selected, bytes: await fs.readFile(selected, 'utf8').catch(() => null), success: true, canceled: true,
+        name: 'cat.png', ext: '.png', size: 15, mimeType: 'image/png', url: 'xdt-image://fixture/cat.png' };
     });
     Object.assign(window.electronAPI, { fsBrowse: { statPath }, [method]: action });
     try {
       await fs.writeFile(original, 'original pixels');
-      const initial = await showImageMessage({ ...imageAttachment, url: url(original) });
+      const initial = await showImageMessage({ ...imageAttachment, url: url(original) }, method === 'cacheMediaForSession');
       maker.getCompanionAttachment.mockImplementation(async () => {
         await fs.writeFile(fresh, 'restaged pixels');
         return { ...imageAttachment, url: url(fresh) };
@@ -464,6 +472,32 @@ describe('CloudCompanionOfflineView', () => {
       await Promise.allSettled([...maker.getCompanionAttachment.mock.results, ...action.mock.results].map(result => result.value));
       await fs.rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it.each(['resolves', 'rejects'])('silently drops an image action when recovery %s after unmount', async (outcome) => {
+    const open = vi.fn();
+    const statPath = vi.fn().mockResolvedValueOnce({ kind: 'file' }).mockResolvedValue({ kind: 'missing' });
+    Object.assign(window.electronAPI, { fsBrowse: { statPath }, saveMediaAs: open });
+    const image = await showImageMessage();
+    const pending = Promise.withResolvers<typeof restagedImage>();
+    maker.getCompanionAttachment.mockReturnValueOnce(pending.promise);
+    fireEvent.click(image);
+    const preview = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    fireEvent.load(preview);
+    fireEvent.contextMenu(preview, { clientX: 23, clientY: 25 });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.media.saveAs' }));
+    await waitFor(() => expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2));
+    cleanup();
+    await act(async () => {
+      if (outcome === 'resolves') pending.resolve(restagedImage);
+      else pending.reject(new Error('fixture temporarily offline'));
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(h.toast).not.toHaveBeenCalled();
   });
 
   it('remounts a readable embedded companion image when its display is retried', async () => {

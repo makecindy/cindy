@@ -373,6 +373,20 @@ for (const transition of ['changeOwner', 'changeDb'] as const) {
   });
 }
 
+test('attachment stage evicts externally removed files and maintains the quota', async t => {
+  const stage = createCompanionAttachmentStage();
+  t.after(async () => { await stage.dispose(); });
+  const persist = (index: number) => stage.persistForegroundFile(knownRoom, String(index), 'fixture.txt', 'text/plain', Buffer.from('x'), () => {});
+  const originals = Array.from({ length: 64 }, (_, index) => persist(index));
+  fs.unlinkSync(originals[0]!.path!);
+
+  const added = [persist(64), persist(65)];
+  assert.deepEqual(added.map(item => fs.readFileSync(item.path!, 'utf8')), ['x', 'x']);
+  assert.equal(stage.findForegroundFile(knownRoom, '0', 1), undefined);
+  assert.equal(stage.findForegroundFile(knownRoom, '1', 1), undefined);
+  assert.equal(fs.readdirSync(path.dirname(added[1]!.path!)).length, 64);
+});
+
 test('attachment uses room-scoped authorization and does not return the signed URL or write the profile', async t => {
   const f = await fixture(t);
   const fingerprint = f.fingerprint();

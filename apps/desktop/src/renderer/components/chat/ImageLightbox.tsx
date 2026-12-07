@@ -1229,11 +1229,17 @@ function ImageLightboxContent({
     setTimeout(() => onClose(), 200);
   }
 
+  const actionCancelled = () => !mountedRef.current || isClosingRef.current;
   const resolveActionSrc = resolveOpeningSource && index === gallery.start && currentSrc === src
     ? async () => {
-        const resolved = await resolveOpeningSource();
-        if (!mountedRef.current || isClosingRef.current) throw new Error('PREVIEW_CLOSED');
-        return resolved;
+        if (actionCancelled()) return undefined;
+        try {
+          const resolved = await resolveOpeningSource();
+          return actionCancelled() ? undefined : resolved;
+        } catch (error) {
+          if (!actionCancelled()) throw error;
+          return undefined;
+        }
       }
     : undefined;
   const { copyImage } = useImageClipboard(currentSrc, resolveActionSrc);
@@ -1274,6 +1280,7 @@ function ImageLightboxContent({
     setMenuPos(null);
     try {
       const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
       const res = await window.electronAPI.showItemInFolder(legacyMediaIpcParams(actionSrc));
       if (!res.success) toast.error(res.error ?? t('chat.media.openFolderFailed'));
     } catch (error) {
@@ -1308,19 +1315,23 @@ function ImageLightboxContent({
   }
 
   async function handleOpenWithApp(): Promise<void> {
+    setMenuPos(null);
     try {
-      await window.electronAPI.openMediaWithDefaultApp({ url: currentSrc });
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
+      await window.electronAPI.openMediaWithDefaultApp({ url: actionSrc });
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.openWithAppFailed'));
     }
-    setMenuPos(null);
   }
 
   async function handleSaveAs(): Promise<void> {
+    setMenuPos(null);
     try {
       // 有笔迹时另存"所见":烧录成 data: URL 交给同一个 save-as IPC
       // (main 侧 classify 原生支持 data:image),原图不动。
       let saveUrl = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (saveUrl === undefined) return;
       if (strokesRef.current.length > 0) {
         const { blob } = await materializeAnnotatedImage(saveUrl);
         saveUrl = await blobToDataUrl(blob);
@@ -1331,7 +1342,6 @@ function ImageLightboxContent({
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.saveFailed'));
     }
-    setMenuPos(null);
   }
 
   /**
@@ -1345,11 +1355,13 @@ function ImageLightboxContent({
     if (!chatSessionId) return;
     setMenuPos(null);
     try {
+      const actionSrc = resolveActionSrc ? await resolveActionSrc() : currentSrc;
+      if (actionSrc === undefined) return;
       const strokes = strokesRef.current;
       let attached: AttachedFile;
       if (
         strokes.length > 0 &&
-        (currentSrc.startsWith('xdt-image://') || currentSrc.startsWith('cindy-media://'))
+        (actionSrc.startsWith('xdt-image://') || actionSrc.startsWith('cindy-media://'))
       ) {
         // 带笔迹 + 会话缓存源(本会话历史图):零复制——直接**引用共享**原图,
         // 矢量笔迹随附件;烧录在发送消息时统一物化。cacheUrlShared 保证从
@@ -1357,7 +1369,7 @@ function ImageLightboxContent({
         // size/ext 在此为草稿期近似值(缓存文件名带扩展名,ext 推导通常准确;
         // size 未知记 0,托盘缩略图不展示大小)——发送物化时由
         // materializeAnnotatedAttachmentsForSend 更新为烧录图的准确值。
-        const ext = extractExt(currentSrc) || '.png';
+        const ext = extractExt(actionSrc) || '.png';
         const name = `annotated-${Date.now()}${ext}`;
         attached = {
           id: crypto.randomUUID(),
@@ -1367,7 +1379,7 @@ function ImageLightboxContent({
           size: 0,
           category: 'image',
           mimeType: getMimeType(ext, 'image'),
-          url: currentSrc,
+          url: actionSrc,
           originalName: name,
           cacheUrlShared: true,
           annotationStrokes: strokes.map((stroke) => ({ points: [...stroke.points] })),
@@ -1378,7 +1390,7 @@ function ImageLightboxContent({
         // 随附件惰性保存。本地源/data: 由 isDirectCacheable 预判;http/remote
         // 源 URL 无法预判 MIME,走 direct 失败后降级到这里。
         const rasterizeToAttachment = async (): Promise<AttachedFile> => {
-          const source = await loadImageSourceBase64(currentSrc);
+          const source = await loadImageSourceBase64(actionSrc);
           const { blob, mimeType } = await burnInAnnotations(source, [], 'image/png');
           const name = `image-${Date.now()}.png`;
           const cached = await window.electronAPI.cacheImageFromBuffer({
@@ -1406,14 +1418,14 @@ function ImageLightboxContent({
               : {}),
           };
         };
-        if (!isDirectCacheable(currentSrc)) {
+        if (!isDirectCacheable(actionSrc)) {
           attached = await rasterizeToAttachment();
         } else {
           // 其余源(xdt-file 四位图 / http / remote-media / base64 data:)或无
           // 笔迹:main 复制一份进会话缓存,附件私有(所有权隔离与既有行为一致)。
           try {
             const meta = await window.electronAPI.cacheMediaForSession({
-              url: currentSrc,
+              url: actionSrc,
               sessionId: chatSessionId,
             });
             attached = {

@@ -25,7 +25,7 @@ export function localImageFileParams(src: string): { url?: string; filePath?: st
 }
 
 /** Shared by inline images, attachment thumbnails and the preview toolbar. */
-export function useImageClipboard(src: string, resolveSrc?: () => Promise<string>) {
+export function useImageClipboard(src: string, resolveSrc?: () => Promise<string | undefined>) {
   const { t } = useTranslation();
   const localParams = localImageFileParams(src);
 
@@ -33,6 +33,7 @@ export function useImageClipboard(src: string, resolveSrc?: () => Promise<string
     let stage: 'read' | 'encode' | 'clipboard' = 'clipboard';
     try {
       const actionSrc = resolveSrc ? await resolveSrc() : src;
+      if (actionSrc === undefined) return;
       const actionParams = localImageFileParams(actionSrc);
       if (actionParams && strokes.length === 0) {
         // Preserve Finder/Explorer file-paste semantics for unannotated local images.
@@ -73,7 +74,9 @@ export function useImageClipboard(src: string, resolveSrc?: () => Promise<string
 
   async function revealImage(): Promise<void> {
     try {
-      const actionParams = resolveSrc ? localImageFileParams(await resolveSrc()) : localParams;
+      const actionSrc = resolveSrc ? await resolveSrc() : src;
+      if (actionSrc === undefined) return;
+      const actionParams = localImageFileParams(actionSrc);
       if (!actionParams) return;
       const result = await window.electronAPI.showItemInFolder(actionParams);
       if (!result.success) throw new Error(result.error || 'Image reveal failed');

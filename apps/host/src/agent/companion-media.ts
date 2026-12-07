@@ -16,6 +16,12 @@ export function createCompanionAttachmentStage() {
   let directory: string | undefined;
   const staged = new Map<string, { file: string; attachment: BotGroupAttachment }>();
   let stagedBytes = 0;
+  const discard = (key: string, entry: NonNullable<ReturnType<typeof staged.get>>) => {
+    try { fs.unlinkSync(entry.file); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    staged.delete(key);
+    stagedBytes -= entry.attachment.size;
+  };
   const ports: Required<Pick<ChatMediaPorts, 'findForegroundFile' | 'persistForegroundFile'>> = {
     findForegroundFile(roomId, mediaId, size) {
       const key = `${roomId}:${mediaId}`;
@@ -23,28 +29,19 @@ export function createCompanionAttachmentStage() {
       if (!hit) return undefined;
       const stat = fs.lstatSync(hit.file, { throwIfNoEntry: false });
       if (stat?.isFile() && stat.size === size && hit.attachment.size === size) return hit.attachment;
-      if (stat) fs.unlinkSync(hit.file);
-      staged.delete(key);
-      stagedBytes -= hit.attachment.size;
+      discard(key, hit);
       return undefined;
     },
     persistForegroundFile(roomId, mediaId, name, mimeType, bytes, assertCurrent) {
       assertCurrent();
       directory ??= fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-attachment-'));
       const key = `${roomId}:${mediaId}`;
-      const currentFile = staged.get(key);
-      if (currentFile && currentFile.attachment.size === bytes.length) return currentFile.attachment;
-      if (currentFile) {
-        fs.unlinkSync(currentFile.file);
-        staged.delete(key);
-        stagedBytes -= currentFile.attachment.size;
-      }
+      const currentFile = ports.findForegroundFile(roomId, mediaId, bytes.length);
+      if (currentFile) return currentFile;
       while (staged.size >= 64 || stagedBytes + bytes.length > 256 * 1024 * 1024) {
         const oldest = staged.entries().next().value;
         if (!oldest) throw new Error('INVALID_MEDIA_SIZE');
-        fs.unlinkSync(oldest[1].file);
-        staged.delete(oldest[0]);
-        stagedBytes -= oldest[1].attachment.size;
+        discard(...oldest);
       }
       const extensions: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg',
         'image/gif': '.gif', 'image/webp': '.webp' };
