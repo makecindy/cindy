@@ -11,14 +11,18 @@ import { radius, spacing, useThemedStyles, type ThemeColors } from '@/theme';
 import { androidUpdateSheetFrameWidth } from './androidUpdateSheetLayout';
 import { MobileNoticeBody } from './MobileNoticeBody';
 import { formatNoticeVersionDate } from './mobileReleaseNotes';
+import { writePreviewedNoticeVersion } from './mobileReleaseNoticeStorage';
 import {
   mobileUpdateNoticeStore,
+  registerPreviewedNoticeWriter,
   type MobileUpdateNoticeState,
   type MobileUpdateSheetEntry,
 } from './mobileUpdateNoticeStore';
 import { UpdateSheetHeader } from './UpdateSheetHeader';
 
 const SHEET_HORIZONTAL_PADDING = 20;
+
+registerPreviewedNoticeWriter((version) => writePreviewedNoticeVersion(version));
 
 /**
  * 方案 A 统一底部更新与公告 Sheet（与 AndroidUpdateSheet 同壳并挂载在根布局外层）：

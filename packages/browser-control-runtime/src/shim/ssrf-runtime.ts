@@ -54,6 +54,12 @@ export interface GuardedFetchOptions {
   }) => Dispatcher | undefined | Promise<Dispatcher | undefined>;
   /** DNS 与出口选择完成后、真正 dispatch 前的最后一道同步/异步资格复核。 */
   beforeDispatch?: () => void | Promise<void>;
+  /**
+   * 可选的同步准入闸：所有 await（DNS、出口选择、beforeDispatch）结束后，在调用
+   * fetch 的同一同步段里执行；抛错则本跳不派发。等待 beforeDispatch 本身也会让出
+   * 微任务，准入可能在那里失效，需要与派发原子的调用方传入此项。不传时行为不变。
+   */
+  dispatchGate?: () => void;
   /** Accepted for call-site compatibility; not used by the thin shell. */
   auditContext?: string;
   [extra: string]: unknown;
@@ -119,6 +125,12 @@ function awaitWithSignal<T>(
       },
     );
   });
+}
+
+function passDispatchGate(params: GuardedFetchOptions, signal: AbortSignal | undefined): void {
+  if (!params.dispatchGate) return;
+  signal?.throwIfAborted();
+  params.dispatchGate();
 }
 
 function guardSignal(params: GuardedFetchOptions): AbortSignal | undefined {
@@ -196,6 +208,7 @@ export async function fetchSingleHopWithSsrFGuard(
       redirect: 'manual' as const,
       dispatcher,
     };
+    passDispatchGate(params, signal);
     const response = (await undiciFetch(
       url.href,
       fetchOptions as unknown as Parameters<typeof undiciFetch>[1],
@@ -259,6 +272,7 @@ export async function fetchWithSsrFGuard(params: GuardedFetchOptions): Promise<G
         redirect: 'manual' as const,
         dispatcher,
       };
+      passDispatchGate(params, signal);
       const response = (await undiciFetch(
         url.href,
         fetchOptions as unknown as Parameters<typeof undiciFetch>[1],

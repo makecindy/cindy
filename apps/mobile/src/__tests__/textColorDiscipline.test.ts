@@ -346,3 +346,11 @@ describe('text color discipline', () => {
     expect(stale, '已修复的存量请从 KNOWN_PLACEHOLDER_DEBT 删除或调低次数').toEqual([]);
   });
 });
+
+// The contrast test mounts the actual selector label and back button. Also check
+// their wiring in the routed form, where the asynchronous device name is resolved.
+it('connects the new-task wallpaper controls to the active device and wallpaper', () => {
+  const route = readFileSync(join(ROOT, 'app/sessions/new.tsx'), 'utf8');
+  expect(route).toMatch(/testID="newSession\.deviceSelector"\s+label=\{selectedDeviceLabel\}\s+disclosure=\{deviceHasChoices\}/);
+  expect(route).toMatch(/<ScreenBackButton[^>]*style=\{\[styles\.backButton, readingSurface\]\}[^>]*testID="newSession\.backButton"/);
+});

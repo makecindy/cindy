@@ -13,20 +13,39 @@
  */
 
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import { inArray, isNotNull } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
+import { isExistingDirectory } from '../worktree/existingDirectory';
+import { createGitUnavailableCheck } from '../worktree/gitAvailability';
 import { gitExec } from '../worktree/gitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import { deleteSavepointRef, listSavepointRefs } from './savepointRefs';
 
 const log = createLogger('git-snapshot');
 
-/** 启动期对账最多探测的 distinct 工作目录数,避免超大会话库拖慢启动。 */
+/** 启动期对账最多用 git 探测的现存工作目录数,避免超大会话库拖慢启动。 */
 const RECONCILE_MAX_WORKDIRS = 200;
+/** 扫描 distinct workingDir 的总上限(含已删除目录的 stat 预检),防止大量历史已删工作树挤占真实仓库额度。 */
+const RECONCILE_MAX_DISTINCT_SCAN = 1_000;
+const RECONCILE_GIT_OPTS = {
+  timeoutMs: 5_000,
+  repairSafeDirectory: false,
+  extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+};
+
+export interface SavepointCleanupDeps {
+  isDirectory?: (dirPath: string) => Promise<boolean>;
+}
+
+type ResolveRepoRootResult =
+  | { kind: 'repo'; repoRoot: string }
+  | { kind: 'skip' }
+  | { kind: 'git-missing' };
 
 /**
  * 判定与 maker-host 的 defaultDetectRepoRoot 同口径:git 可用、是仓库、
@@ -34,25 +53,47 @@ const RECONCILE_MAX_WORKDIRS = 200;
  * 刻意不用 WorktreeManager.detectCwd:保持只依赖 gitExec / localDb 叶子模块,
  * 避免经 WorktreeManager → worktreeStore 绕回 localDb/ipc/sessions 的模块环。
  */
-async function resolveSavepointRepoRoot(workingDir: string): Promise<string | null> {
+async function resolveSavepointRepoRoot(
+  workingDir: string,
+  isGitUnavailable: (err: unknown) => Promise<boolean>,
+): Promise<ResolveRepoRootResult> {
+  const probeOpts = RECONCILE_GIT_OPTS;
   try {
-    const repoRoot = gitPathOutput((await gitExec(['rev-parse', '--show-toplevel'], workingDir)).stdout);
-    if (!repoRoot) return null;
-    const [gitDir, commonDir] = await Promise.all([
-      gitExec(['rev-parse', '--git-dir'], workingDir),
-      gitExec(['rev-parse', '--git-common-dir'], workingDir),
-    ]);
+    let repoRoot = '';
+    let gitDirRaw = '';
+    let commonDirRaw = '';
+    const combined = await gitExec(
+      ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir'],
+      workingDir,
+      probeOpts,
+    );
+    const recordSeparator = process.platform === 'win32' ? /\r?\n/ : '\n';
+    const lines = gitPathOutput(combined.stdout).split(recordSeparator);
+    if (lines.length === 3) {
+      [repoRoot, gitDirRaw, commonDirRaw] = lines;
+    } else {
+      repoRoot = gitPathOutput((await gitExec(['rev-parse', '--show-toplevel'], workingDir, probeOpts)).stdout);
+      if (!repoRoot) return { kind: 'skip' };
+      const [gitDir, commonDir] = await Promise.all([
+        gitExec(['rev-parse', '--git-dir'], workingDir, probeOpts),
+        gitExec(['rev-parse', '--git-common-dir'], workingDir, probeOpts),
+      ]);
+      gitDirRaw = gitPathOutput(gitDir.stdout);
+      commonDirRaw = gitPathOutput(commonDir.stdout);
+    }
+    if (!repoRoot || !gitDirRaw || !commonDirRaw) return { kind: 'skip' };
     // rev-parse 输出的相对路径以命令的 cwd(workingDir)为基准,与
     // WorktreeManager.detectCwd 同口径;用 repoRoot 作基准会在子目录场景
     // 下解析错。
     const isInsideWorktree =
-      path.resolve(workingDir, gitPathOutput(gitDir.stdout)) !==
-      path.resolve(workingDir, gitPathOutput(commonDir.stdout));
-    if (isInsideWorktree) return null;
-    return repoRoot;
-  } catch {
+      path.resolve(workingDir, gitDirRaw) !==
+      path.resolve(workingDir, commonDirRaw);
+    if (isInsideWorktree) return { kind: 'skip' };
+    return { kind: 'repo', repoRoot };
+  } catch (err) {
+    if (await isGitUnavailable(err)) return { kind: 'git-missing' };
     // git 不可用 / 非仓库 / 目录已被删除:都视为无可清理的保存点。
-    return null;
+    return { kind: 'skip' };
   }
 }
 
@@ -64,7 +105,10 @@ async function resolveSavepointRepoRoot(workingDir: string): Promise<string | nu
  * 无从定位,其残留 ref 留待该目录再次被会话使用时的下一轮对账。DB 查询失败
  * 整体跳过,宁可保留也不误删。
  */
-export async function reconcileSavepointRefsForDeletedSessions(): Promise<void> {
+export async function reconcileSavepointRefsForDeletedSessions(
+  deps?: SavepointCleanupDeps,
+): Promise<void> {
+  const isDirectory = deps?.isDirectory ?? isExistingDirectory;
   let rows: Array<{ id: string; status: string | null; workingDir: string | null }>;
   try {
     const db = getDbClient().drizzle;
@@ -85,14 +129,26 @@ export async function reconcileSavepointRefsForDeletedSessions(): Promise<void> 
     if (!row.workingDir || seenDirs.has(row.workingDir)) continue;
     seenDirs.add(row.workingDir);
     workDirs.push(row.workingDir);
-    if (workDirs.length >= RECONCILE_MAX_WORKDIRS) break;
+    if (workDirs.length >= RECONCILE_MAX_DISTINCT_SCAN) break;
   }
 
   const seenRepoRoots = new Set<string>();
+  const isGitUnavailable = createGitUnavailableCheck(gitExec, RECONCILE_GIT_OPTS);
+  let probedExistingDirs = 0;
+  let checkedDirs = 0;
   for (const workingDir of workDirs) {
+    if (probedExistingDirs >= RECONCILE_MAX_WORKDIRS) break;
+    if (++checkedDirs % 128 === 0) await setImmediate();
     try {
-      const repoRoot = await resolveSavepointRepoRoot(workingDir);
-      if (!repoRoot || seenRepoRoots.has(repoRoot)) continue;
+      // Pre-flight stat avoids spawning `git` with a deleted/non-directory cwd
+      // (which Node reports as an ambiguous `spawn ENOENT`).
+      if (!(await isDirectory(workingDir))) continue;
+      probedExistingDirs += 1;
+      const resolved = await resolveSavepointRepoRoot(workingDir, isGitUnavailable);
+      if (resolved.kind === 'git-missing') break;
+      if (resolved.kind !== 'repo') continue;
+      const { repoRoot } = resolved;
+      if (seenRepoRoots.has(repoRoot)) continue;
       seenRepoRoots.add(repoRoot);
 
       const refs = await listSavepointRefs(repoRoot);

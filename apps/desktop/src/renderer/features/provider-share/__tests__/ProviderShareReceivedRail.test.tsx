@@ -13,6 +13,7 @@ import { ProviderSharePasteButton } from '../ProviderSharePasteDialog';
 import { ProviderShareReceivedDetail, ProviderShareReceivedRailGroup } from '../ProviderShareReceivedRail';
 import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
+import { ProviderShareSourceContext, type ProviderShareSource } from '../providerShareSource';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -241,6 +242,25 @@ describe('ProviderShareReceivedDetail', () => {
         expect(toast.error).toHaveBeenCalled();
       }
       expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('offers no note on a read-only page, where the note would land on this computer', async () => {
+    const read = vi.fn(async () => ({ [share.shareId]: 'Office' }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read, setReceivedNote: vi.fn(), onReceivedNotesChanged: () => () => undefined,
+    });
+    setDataOwnerGeneration('invitee-A');
+    const readOnly: ProviderShareSource = { received: { received: [share], loaded: true }, command, readOnly: true };
+    try {
+      await act(async () => {
+        render(<ProviderShareSourceContext.Provider value={readOnly}><ProviderShareReceivedDetail share={share} /></ProviderShareSourceContext.Provider>);
+      });
+      expect(screen.getByText('providerShare.received.statusPaused')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /providerShare\.manage\.memberNote\./ })).toBeNull();
     } finally {
       cleanup();
       setDataOwnerGeneration(null);

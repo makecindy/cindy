@@ -10,6 +10,7 @@ import {
   type ProviderModelMemorySnapshot,
 } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChain.js';
+import { sanitizeLocalCustomModelGroupSelection } from '../../../desktop/src/shared/modelGroups.js';
 import { ownerScopedPath, isOwnerBoundaryPending } from '../../../desktop/src/main/ownerContext.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
@@ -76,8 +77,10 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     }
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
+  const selectedModelGroup = sanitizeLocalCustomModelGroupSelection(raw.selectedModelGroup);
   return {
     ...(selectedRoute ? { selectedRoute } : {}),
+    ...(selectedModelGroup ? { selectedModelGroup } : {}),
     lastByVendor,
     ...(isBooleanRecord(raw.modelChosenByVendor) ? { modelChosenByVendor: raw.modelChosenByVendor } : {}),
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
@@ -165,6 +168,29 @@ function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
 
 export async function applyHostNewMakerDraftPref(raw: unknown) {
   const pref = requireObject(raw);
+  const hasModelGroup = 'modelGroup' in pref && pref.modelGroup !== undefined;
+  let modelGroup: { type: 'route'; id: string } | null | undefined;
+  if (hasModelGroup) {
+    if (pref.active !== true || pref.taskProviderId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'modelGroup requires active draft without taskProviderId');
+    }
+    if (pref.modelGroup === null) {
+      modelGroup = null;
+    } else {
+      const valid = sanitizeLocalCustomModelGroupSelection(pref.modelGroup);
+      if (!valid) {
+        throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+      }
+      modelGroup = valid;
+    }
+  }
+  if (pref.agent === undefined && pref.modelId === undefined && hasModelGroup) {
+    await mutate(next => {
+      if (modelGroup === null) delete next.selectedModelGroup;
+      else next.selectedModelGroup = modelGroup;
+    });
+    return getHostNewMakerDefaults('claude-code');
+  }
   const agent = requireAgent(pref.agent);
   const providerId = pref.providerId === undefined ? undefined : requireString(pref.providerId, 'providerId');
   if (pref.active !== true && !providerId) throwIpcError('INVALID_PARAMS', 'providerId required');
@@ -240,6 +266,10 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         effort,
         fastMode: pref.fast,
       });
+    }
+    if (hasModelGroup) {
+      if (modelGroup === null) delete next.selectedModelGroup;
+      else next.selectedModelGroup = modelGroup;
     }
   });
   return getHostNewMakerDefaults(agent);

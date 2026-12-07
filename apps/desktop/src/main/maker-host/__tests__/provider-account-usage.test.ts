@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentKind, Provider } from '@cindy/model-providers';
+import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
   invalidateBailianCodingSession,
@@ -10,6 +11,7 @@ import {
   setBailianPersonalUsageAdapter,
   invalidateKimiAccountUsage,
   setAccountUsageOAuthReader,
+  setCopilotUsageCredentialReader,
   readKimiCodingAccountUsage,
   readMimoTokenPlanAccountUsage,
   readOpenCodeGoAccountUsage,
@@ -1683,5 +1685,136 @@ describe('Command Code subscription quota', () => {
     const rejected = await readProviderAccountUsage({ providerId: 'mimo-cn', forceRefresh: true });
     expect(rejected).toMatchObject({ status: 'unavailable', error: 'auth' });
     expect(await readProviderAccountUsage({ providerId: 'mimo-cn' })).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+});
+
+describe('Copilot local account quota', () => {
+  const now = Date.parse('2026-12-06T00:00:00Z');
+  const reset = '2027-01-01T00:00:00Z';
+  const oauth = providerPresetOAuth('github-copilot')!;
+  const provider = mkProvider({
+    id: 'copilot-quota-test',
+    auth: { method: 'oauth', oauth },
+    routing: {
+      pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+      codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' },
+    },
+  });
+  const req = { providerId: provider.id, agent: 'pi' as const };
+  const personal = {
+    copilot_plan: 'business',
+    token_based_billing: true,
+    quota_reset_date: reset,
+    quota_snapshots: { premium_interactions: {
+      entitlement: 100, remaining: 70.25, percent_remaining: 70.3, unlimited: false, has_quota: true,
+    } },
+  };
+
+  beforeEach(() => {
+    resetProviderAccountUsageForTest();
+    setAccountUsageProviderReader(id => id === provider.id ? provider : undefined);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'fixture-owner', generation: 1 }));
+    setAccountUsageNow(() => now);
+    setCopilotUsageCredentialReader(() => ({ key: 'fixture-github-oauth', generation: 1 }));
+  });
+  afterEach(resetProviderAccountUsageForTest);
+
+  it('preserves AI Credits and expiry, and keeps legacy request units separate', () => {
+    const quota = parseCopilotUsage(personal, now);
+    expect(quota).toMatchObject({ unit: 'credits', state: 'personal', used: 29.75, remaining: 70.25, percentRemaining: 70.3 });
+    expect(currentCopilotUsage(quota, Date.parse(reset))).toBeNull();
+    expect(parseCopilotUsage({ ...personal, token_based_billing: false }, now).unit).toBe('premiumRequests');
+    expect(parseCopilotUsage({ copilot_plan: 'free', quota_snapshots: {
+      chat: { entitlement: 50, remaining: 30, unlimited: false },
+    } }, now)).toMatchObject({ unit: 'chatRequests', used: 20, remaining: 30, percentRemaining: null });
+  });
+
+  it('uses the finite allowance basis and the precise per-quota reset', () => {
+    expect(parseCopilotUsage({ ...personal, token_based_billing: undefined, quota_reset_date_utc: '2027-01-02T00:00:00Z', quota_snapshots: {
+      premium_interactions: { entitlement: '1000', credits_used: '32.5', quota_remaining: 870.25,
+        quota_reset_at: Date.parse(reset) / 1000, percent_remaining: 87, unlimited: false, has_quota: false, token_based_billing: true },
+    } }, now)).toMatchObject({ state: 'personal', unit: 'credits', used: 129.75, remaining: 870.25, resetsAt: Date.parse(reset) });
+  });
+
+  it('skips unallocated premium quota and does not guess a missing organization pool', () => {
+    expect(parseCopilotUsage({ copilot_plan: 'free', quota_snapshots: {
+      premium_interactions: { entitlement: '0', unlimited: false, remaining: 0 },
+      chat: { entitlement: 50, remaining: 30, unlimited: false },
+    } }, now)).toMatchObject({ unit: 'chatRequests', state: 'personal', used: 20, remaining: 30 });
+    expect(parseCopilotUsage({ ...personal, quota_snapshots: {} }, now)).toMatchObject({ state: 'unknown', percentRemaining: null });
+  });
+
+  it('keeps shared-pool status without inventing personal numbers', () => {
+    expect(parseCopilotUsage({ ...personal, quota_snapshots: {
+      premium_interactions: { unlimited: true, entitlement: -1, remaining: 0, percent_remaining: 100, has_quota: false },
+    } }, now)).toMatchObject({ state: 'shared', hasQuota: false, used: null, remaining: null, percentRemaining: null });
+    expect(() => parseCopilotUsage({ message: 'error' }, now)).toThrow();
+  });
+
+  it('only sends the existing OAuth credential to the fixed official endpoint, locally', async () => {
+    const fetch = vi.fn(async () => jsonRes(personal));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage(req, undefined, false)).toEqual({ status: 'unsupported' });
+    expect(await readProviderAccountUsage({ ...req, agent: 'codex' })).toEqual({ status: 'unavailable', error: 'no-credentials' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'ready', snapshot: { kind: 'copilot-quota' } });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(COPILOT_USAGE_ENDPOINT, expect.objectContaining({
+      headers: { Authorization: 'Bearer fixture-github-oauth', Accept: 'application/json' },
+      redirect: 'error',
+    }));
+  });
+
+  it('reads a GitHub Enterprise account from its own company domain', async () => {
+    const enterprise = mkProvider({
+      id: 'copilot-ghe-test',
+      auth: { method: 'oauth', oauth: githubCopilotOAuth('acme.ghe.com') },
+      routing: { pi: { upstream: 'https://copilot-api.acme.ghe.com', authStrategy: 'oauth-token' } },
+    });
+    setAccountUsageProviderReader(id => id === enterprise.id ? enterprise : undefined);
+    const fetch = vi.fn(async () => jsonRes(personal));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage({ providerId: enterprise.id, agent: 'pi' })).toMatchObject({
+      status: 'ready', dashboardUrl: 'https://acme.ghe.com/settings/copilot',
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://api.acme.ghe.com/copilot_internal/user', expect.anything());
+  });
+
+  it('discards a late response after the OAuth login generation changes', async () => {
+    let generation = 1;
+    setCopilotUsageCredentialReader(() => ({ key: 'fixture-github-oauth', generation }));
+    let complete!: (response: Response) => void;
+    const fetch = vi.fn(() => new Promise<Response>(resolve => { complete = resolve; }));
+    setAccountUsageFetch(fetch);
+    const pending = readProviderAccountUsage(req);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    generation++;
+    complete(jsonRes(personal));
+    expect(await pending).toEqual({ status: 'unavailable', error: 'updating' });
+    setAccountUsageFetch(async () => jsonRes({ message: 'Unauthorized' }, 401));
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+
+  it.each([
+    [{ 'retry-after': '120' }, now + 120_000],
+    [{ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 180) }, now + 180_000],
+  ] as const)('backs off from a GitHub 403 with throttling headers %j', async (headers, retryAt) => {
+    const fetch = vi.fn(async () => jsonRes({}, 403, headers));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'rate-limited', retryAt });
+    expect(await readProviderAccountUsage({ ...req, forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'throttled', retryAt });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a GitHub 403 without throttling headers as an auth error', async () => {
+    setAccountUsageFetch(async () => jsonRes({}, 403));
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+
+  it('backs off after an upstream rate limit without inventing remaining quota', async () => {
+    const fetch = vi.fn(async () => jsonRes({}, 429, { 'retry-after': '120' }));
+    setAccountUsageFetch(fetch);
+    expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'rate-limited', retryAt: now + 120_000 });
+    expect(await readProviderAccountUsage({ ...req, forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'throttled', retryAt: now + 120_000 });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 });

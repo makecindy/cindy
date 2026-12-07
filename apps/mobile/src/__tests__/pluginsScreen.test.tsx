@@ -2055,6 +2055,18 @@ it("looks for computers again when the market is refreshed without one", async (
   await act(async () => { await shownMarket().refresh(); });
   expect(fixture.devicesRefresh).toHaveBeenCalledTimes(1);
 });
+it("filters the phone market by purpose within the chosen source", async () => {
+  marketWire(request => request.input?.read === "capabilities" ? { catalogPaging: true }
+    : request.input?.query?.cursor ? marketPage([{ ...marketItem("new-art-tool", "Art"), marketCategory: "creative" }])
+    : { ...marketPage([marketItem("new-plugin", "New plugin")]), nextCursor: "second" });
+  await openMarket();
+  await act(async () => shownMarket().setCategory("creative"));
+  expect(shownMarket().items.map((item: any) => item.name)).toEqual(["Art"]);
+  expect(shownMarket().total).toBe(1);
+  await act(async () => shownMarket().setCategory("other"));
+  expect(shownMarket().items.map((item: any) => item.name)).toEqual(["New plugin"]);
+});
+
 it("asks to update an older computer instead of reading its whole market", async () => {
   const requests = marketWire((request) => {
     // Real wire shape: dispatch sends IPC_ERROR and unwrapInvoke throws the bare "[CODE] message".

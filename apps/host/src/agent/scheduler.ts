@@ -1,4 +1,10 @@
 import { scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import {
+  authorizeSavedCindyGroupSchedule,
+  beginScheduledCindyGroupDelivery,
+  scheduledCindyGroupTarget,
+} from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
+import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
@@ -17,7 +23,7 @@ import { resolveTeammateScheduleModel } from '../../../desktop/src/main/schedule
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
@@ -39,6 +45,7 @@ import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionF
 import { readUpdateRelaunchScheduleBusy } from '../../../desktop/src/main/updateRelaunchSafety.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { readTaskMoveStateSafely, taskMoveInputMessage } from '../../../desktop/src/main/task-migration/moveFence.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 import {
   assertScheduleFileCleanupAdmitted,
@@ -84,6 +91,9 @@ export interface HostSchedulerPorts extends TaskPorts {
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
+  recoverBoundModelGroup?(sessionId: string, modelGroupId: string, options: {
+    signal?: AbortSignal; assertCurrent(): void;
+  }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   /** Project scheduling is available only with the companion owner and model ports. */
@@ -97,6 +107,9 @@ export interface HostSchedulerPorts extends TaskPorts {
   readyWaitMs?: number;
   /** Active owner's plugin skill projection target (`<approvalStateRoot>/agent-skills/skills` + confirmed registry lookup). */
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
+  /** Group chat service for Cindy group scheduled delivery. */
+  getGroupChatService?: () => GroupChatAgentService | null | undefined;
+  listScheduleGroupRooms?: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'];
 }
 
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
@@ -291,6 +304,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
+          ...(ports.recoverBoundModelGroup ? {
+            recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
+              assertFireWritable();
+              return ports.recoverBoundModelGroup!(sessionId, modelGroupId, { signal, assertCurrent: assertFireWritable });
+            },
+          } : {}),
           async applyPiModelSelectionUnderLock(...args) {
             assertFireWritable();
             const result = await ports.applyPiModelSelectionUnderLock(assertFireWritable, ...args);
@@ -372,6 +391,28 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return beginScheduledFeishuDelivery({ ...plan, notify: { ...plan.notify, desktop: saved.notify.desktop } },
               id, signal, load, kind, assertFireWritable);
           },
+          cindyGroupDeliveryUnavailable: () => i18n.t('scheduler.groupDelivery.CONNECTION'),
+          scheduledCindyGroupTarget: async plan =>
+            (await scheduledCindyGroupTarget(plan, () => ports.getGroupChatService?.())) !== null,
+          async beginCindyGroupDelivery(plan, id, signal, load) {
+            assertFireWritable();
+            const saved = await load();
+            assertFireWritable();
+            if (!saved) return;
+            const delivery = await beginScheduledCindyGroupDelivery(
+              { ...plan, notify: { ...plan.notify, desktop: saved.notify.desktop } },
+              id,
+              signal,
+              load,
+              () => ports.getGroupChatService?.(),
+              assertFireWritable,
+            );
+            return {
+              hasTarget: delivery.targetRoute !== null,
+              finish: delivery.finish,
+              advancePersistentBinding: delivery.advancePersistentBinding,
+            };
+          },
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
           remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
@@ -400,6 +441,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           releaseWorktree: releaseCancelledScheduledWorktree,
           isManagedScheduledTarget,
           restoreScheduledTarget,
+          // A desktop's move fence outlives the desktop: the copy it moved away stays read-only here.
+          taskMoveBlock: (sessionId) => {
+            const moved = readTaskMoveStateSafely(sessionId);
+            return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
+          },
         }),
         scriptRunner: new ScriptScheduleRunner({
           ...deps, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
@@ -634,16 +680,28 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   // the operation can touch SQLite. Owner and readiness guards are identical to the
   // remote path, which keeps its own assertPublicScheduleSource rule.
   const localOperationsFor = (enforceHold: boolean) => {
+    const withScheduler = createWithScheduler(enforceHold);
+    const getService = () => ports.getGroupChatService?.();
     const local = createScheduleOperations({
-      withScheduler: createWithScheduler(enforceHold),
+      withScheduler,
       isRemoteInvoke: () => false,
       captureRequestGuard: captureScheduledOwnerGuard,
       hookPathDeps: hookScript,
       broadcast: ports.publish,
       warn: message => ports.logger.warn?.(message),
+      onGroupDeliverySaved: enforceHold
+        ? plan => authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted)
+        : undefined,
+    });
+    const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({
+      withScheduler, getService,
+      listRooms: ports.listScheduleGroupRooms ?? (async () => []),
+      broadcast: ports.publish,
+      assertWritable: assertScheduleFileCleanupAdmitted,
     });
     return {
       ...local,
+      ...groupDeliveryUi,
       // The window's automation form has no desktop-notification control and
       // always sends its Desktop default. Save the routes this Host delivers,
       // as project rows do, instead of refusing the whole automation.
@@ -736,6 +794,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         supportsScheduleAgentDeviceSelection: ready && !!ports.agentLocation,
         supportsScheduleLocalModelSelection: ready,
         supportsScheduleModelGroup: ready,
+        supportsScheduleGroupDelivery: ready,
         supportsScheduleDesktopNotification,
       };
     },

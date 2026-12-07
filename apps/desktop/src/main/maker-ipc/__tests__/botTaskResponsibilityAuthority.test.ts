@@ -29,11 +29,11 @@ const js = ts.transpileModule(
 function fixture(role: string) {
   const sqlite = new Database(':memory:');
   sqlite.exec(`
-    CREATE TABLE sessions(id TEXT, source TEXT, status TEXT, remote_host_id TEXT, orca_role TEXT);
+    CREATE TABLE sessions(id TEXT, source TEXT, status TEXT, remote_host_id TEXT, orca_role TEXT, orca_remote_lead TEXT);
     CREATE TABLE bot_profiles(id TEXT, status TEXT);
     CREATE TABLE bot_session_links(id TEXT, session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER);
-    INSERT INTO sessions VALUES ('caller','bot','active',NULL,NULL),('created','desktop','active',NULL,NULL),
-      ('human','desktop','active',NULL,NULL),('remote','bot','active','host',NULL);
+    INSERT INTO sessions VALUES ('caller','bot','active',NULL,NULL,NULL),('created','desktop','active',NULL,NULL,NULL),
+      ('human','desktop','active',NULL,NULL,NULL),('remote','bot','active','host',NULL,NULL);
     INSERT INTO bot_profiles VALUES ('hihi','active');
   `);
   sqlite.prepare("INSERT INTO bot_session_links VALUES ('link', ?, ?, ?, NULL)").run('caller', 'hihi', role);

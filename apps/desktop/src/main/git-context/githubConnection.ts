@@ -1,9 +1,26 @@
-import type { GithubConnectionState } from '../../shared/githubSetup.js';
+import {
+  normalizeGithubOrganization,
+  type GithubConnectionState,
+  type GithubSetupMode,
+  type GithubSetupOpenRequest,
+  type GithubSetupStartOptions,
+} from '../../shared/githubSetup.js';
+import type { GithubDeviceFlowResult } from './githubSetup.js';
+
+const deviceFlowFailures = {
+  busy: { errorCode: 'GITHUB_DEVICE_FLOW_BUSY', message: 'A GitHub sign-in is already active on this computer. If you started it, complete authorization with the code from the original conversation or dialog. Otherwise wait for it to finish or expire. Do not share the code or cancel someone else\'s sign-in.' },
+  cancelled: { errorCode: 'SETUP_CANCELLED', message: 'GitHub sign-in was cancelled.' },
+  connected: { errorCode: 'GITHUB_CONNECTION_UNAVAILABLE', message: 'GitHub sign-in finished, but the credential could not be verified. Check the GitHub account on this computer.' },
+  failed: { errorCode: 'GITHUB_DEVICE_FLOW_FAILED', message: 'GitHub CLI could not start or complete authorization. Check connectivity and the GitHub CLI setup on this computer before trying again.' },
+  'missing-cli': { errorCode: 'GITHUB_CLI_MISSING', message: 'GitHub CLI is not available on this computer. Install gh there before trying again.' },
+  timeout: { errorCode: 'GITHUB_DEVICE_FLOW_TIMEOUT', message: 'GitHub CLI did not provide a device code in time. This attempt was stopped; check connectivity and try again once.' },
+  unavailable: { errorCode: 'GITHUB_DEVICE_FLOW_UNAVAILABLE', message: 'GitHub device authorization is not available on this computer. Check the host configuration.' },
+} satisfies Record<Exclude<GithubDeviceFlowResult['status'], 'challenge'>, { errorCode: string; message: string }>;
 
 /** Verify the effective credential without returning credentials or remote error bodies. */
 export async function githubConnection(deps: {
   readGh(): Promise<string | null>;
-  readFallback(): string | null;
+  readFallback(): string | null | Promise<string | null>;
   readApp?(): Promise<string | null>;
   fetch: typeof fetch;
 }): Promise<GithubConnectionState> {
@@ -22,7 +39,7 @@ export async function githubConnection(deps: {
     }
     if (!token) {
       source = 'token';
-      token = deps.readFallback();
+      token = await deps.readFallback();
     }
     if (!token) {
       return appReadFailed ? { status: 'network', source: 'github-app' } : { status: 'missing' };
@@ -56,12 +73,19 @@ export async function githubConnection(deps: {
 /**
  * connect_account for a plugin that signs in through this computer's GitHub login (`gh-cli` secrets,
  * such as the GitHub plugin). Ready when the sign-in works; otherwise Cindy opens its own GitHub
- * sign-in dialog and the task waits for the user there. Never returns or asks for credentials.
+ * sign-in dialog and/or starts the shared Device Flow (essential for SAML SSO refresh and IM/mobile
+ * channels where a desktop popup is not visible). Never returns or asks for credentials.
  */
 export async function connectGithubSignInResult(
   ghostId: string,
   reauthorize: boolean,
-  deps: { readConnection(): Promise<GithubConnectionState>; openSignIn(): boolean },
+  deps: {
+    readConnection(): Promise<GithubConnectionState>;
+    openSignIn?(request?: GithubSetupOpenRequest): boolean | Promise<boolean>;
+    startDeviceFlow?(options?: GithubSetupStartOptions): Promise<GithubDeviceFlowResult>;
+    preferDeviceFlow?: boolean;
+    organization?: string;
+  },
 ): Promise<Record<string, unknown>> {
   let connection = await deps.readConnection();
   if (!reauthorize && connection.status === 'network') connection = await deps.readConnection();
@@ -80,12 +104,68 @@ export async function connectGithubSignInResult(
       message: 'GitHub is signed in on this computer. No plugin business operation was executed; platform permissions are verified only by the requested operation.',
     };
   }
-  const opened = deps.openSignIn();
-  return {
-    ok: false, errorCode: 'GITHUB_SIGN_IN_REQUIRED', ghostId, signInOpened: opened,
+  const mode: GithubSetupMode = reauthorize ? 'refresh' : 'login';
+  const organization = normalizeGithubOrganization(deps.organization);
+  const setupOptions: GithubSetupStartOptions | undefined =
+    mode === 'refresh' || organization
+      ? { ...(mode === 'refresh' ? { mode } : {}), ...(organization ? { organization } : {}) }
+      : undefined;
+
+  const signInRequired = {
+    ok: false, errorCode: 'GITHUB_SIGN_IN_REQUIRED', ghostId,
     ...(connection.status === 'connected' ? {} : { connection: connection.status }),
-    message: opened
-      ? 'Cindy opened its GitHub sign-in on this computer. Tell the user to finish it there, then continue the original task. Do not request tokens in chat or retry this call in a loop.'
-      : 'Ask the user to sign in to GitHub in Cindy (the GitHub plugin\'s page, or the PR status next to the task title). Do not request tokens in chat.',
+  };
+  const opened = !deps.preferDeviceFlow && await deps.openSignIn?.(setupOptions) === true;
+  if (opened || (!deps.preferDeviceFlow && !deps.startDeviceFlow)) {
+    const ssoNote = organization
+      ? ` On GitHub's authorization page, make sure to click Authorize next to the "${organization}" organization (SAML SSO).`
+      : '';
+    return {
+      ...signInRequired, signInOpened: opened,
+      message: opened
+        ? `Cindy opened its GitHub sign-in on this computer. Tell the user to finish it there, then continue the original task.${ssoNote} Do not request tokens in chat or retry this call in a loop.`
+        : `Ask the user to sign in to GitHub in Cindy (the GitHub plugin's page, or the PR status next to the task title).${ssoNote} Do not request tokens in chat.`,
+    };
+  }
+
+  let deviceResult: GithubDeviceFlowResult = { status: 'unavailable' };
+  if (deps.startDeviceFlow) {
+    try {
+      deviceResult = await deps.startDeviceFlow(setupOptions);
+    } catch {
+      deviceResult = { status: 'failed' };
+    }
+  }
+  if (deviceResult.status === 'connected') {
+    const verified = await deps.readConnection();
+    if (verified.status === 'connected') {
+      return {
+        ok: true,
+        status: 'ready',
+        ghostId,
+        login: verified.login,
+        message: 'GitHub is signed in on this computer. No plugin business operation was executed; platform permissions are verified only by the requested operation.',
+      };
+    }
+  }
+
+  if (deviceResult.status !== 'challenge') {
+    return { ok: false, ghostId, signInOpened: false, ...deviceFlowFailures[deviceResult.status] };
+  }
+  const verificationUrl = 'https://github.com/login/device';
+  const { userCode } = deviceResult;
+  const ssoStep = organization
+    ? `On the authorization page, click Authorize next to the "${organization}" organization (SAML SSO), then approve GitHub CLI.`
+    : 'If accessing a SAML SSO-enforced organization, click Authorize next to that organization on the page before approving GitHub CLI.';
+  return {
+    ...signInRequired,
+    signInOpened: false,
+    deviceAuthorization: {
+      verificationUrl,
+      userCode,
+      mode,
+      ...(organization ? { organization } : {}),
+    },
+    message: `Cindy started GitHub device authorization on this computer. Ask the user to open ${verificationUrl}, enter one-time code ${userCode}, and finish authorization. ${ssoStep} Do not ask for tokens in chat or retry this call in a loop.`,
   };
 }

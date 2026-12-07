@@ -13,6 +13,7 @@ import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
 // Execute the production IPC handler while injecting only its host services.
@@ -109,6 +110,25 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
   };
   new Function(...Object.keys(bindings), program)(...Object.values(bindings));
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);
+}
+
+export function createInputResumeHarness(coordinator: AgentInputCoordinator, sharedTask = false) {
+  const end = source.indexOf('  ipcMain.handle(MAKER_INVOKE.IMAGES_RETRY,', stopEnd);
+  if (end < stopEnd) throw new Error('INPUT_RESUME handler not found');
+  const program = transpileModule(source.slice(stopEnd, end), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  type Handler = (event: unknown, sessionId: string, options?: unknown) => Promise<AgentInputProjection>;
+  let handler!: Handler;
+  const bindings = {
+    ipcMain: { handle: (_channel: string, callback: Handler) => { handler = callback; } },
+    MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
+    isDeviceLinkInvoke: () => sharedTask, assertRemoteInputControlBoundary: async () => {},
+    getDeviceLinkInvokeContext: () => ({ sharedTask }), applySessionExecutionPause,
+    sessionExecutionInteractions: undefined,
+  };
+  new Function(...Object.keys(bindings), program)(...Object.values(bindings));
+  return (sessionId: string, options?: unknown) => handler({}, sessionId, options);
 }
 
 export function createInputStopHarness(harness: { coordinator: AgentInputCoordinator; abortSession: (id: string) => Promise<void> }, options: {

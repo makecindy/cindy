@@ -371,6 +371,7 @@ async function peerRequest(
   body: unknown,
   credential?: string,
   preSend?: () => void,
+  expectedErrors?: readonly { status: number }[],
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
@@ -387,6 +388,7 @@ async function peerRequest(
       cache: 'no-store',
       logLabel: API_PREFIX,
       redactErrorDetails: true,
+      ...(expectedErrors ? { expectedErrors } : {}),
       onRetryAfter: (retryAt) => { observedRetryAt = retryAt; },
       allowedRedactedErrorCodes: [
         'NOT_FOUND', 'CONFLICT', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'BAD_REQUEST', 'RATE_LIMITED',
@@ -397,13 +399,22 @@ async function peerRequest(
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid provider share response');
     return value as Record<string, unknown>;
   } catch (error) {
+    const rawStatus = error && typeof error === 'object'
+      ? ((error as { statusCode?: unknown; status?: unknown }).statusCode ?? (error as { status?: unknown }).status)
+      : undefined;
+    const rawCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
     try {
       rethrowProviderShareError(error);
     } catch (mappedError) {
-      if (observedRetryAt !== undefined && mappedError && typeof mappedError === 'object') {
+      if (mappedError && typeof mappedError === 'object') {
         const row = mappedError as { statusCode?: unknown; retryAt?: unknown };
-        if (row.statusCode === undefined) row.statusCode = 429;
-        if (row.retryAt === undefined) row.retryAt = observedRetryAt;
+        if (observedRetryAt !== undefined) {
+          if (row.statusCode === undefined) row.statusCode = 429;
+          if (row.retryAt === undefined) row.retryAt = observedRetryAt;
+        } else if (pathname.startsWith('/availability/') && row.statusCode === undefined) {
+          if (rawStatus === 400 || rawStatus === 404 || rawStatus === 409) row.statusCode = rawStatus;
+          else if (rawCode === 'CONFLICT') row.statusCode = 409;
+        }
       }
       throw mappedError;
     }
@@ -1086,13 +1097,14 @@ export async function crossRegionAvailabilityRequest(
   action: string,
   body: unknown,
   preSend?: () => void,
+  expectedErrors?: readonly { status: number }[],
 ): Promise<unknown> {
   preSend?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend, expectedErrors);
   preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;

@@ -1964,6 +1964,53 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
       resetPluginEnginesStoreForTests();
     }
   });
+
+  // 2026-12-06 用户要求：纯宿主路由 Harness（如 Grok Harness，含未安装 CLI 态）不进入「模型供应商」列表
+  // 且不响应 ?pluginEngine= 深链；自带账号/模型的 Antigravity（Google Gemini）与 DeepSeek Harness 照常保留。
+  // tier: unit。
+  it('excludes pure host-routed harnesses (even when unavailable) while keeping Antigravity accounts and standalone engines', async () => {
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+    const grokUnavailable = {
+      key: 'grok-acp:grok',
+      providerId: 'acp-plugin:grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      availability: { state: 'unavailable', reason: 'not-installed', message: 'Grok CLI not installed' },
+      models: [],
+      permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+      defaultPermissionMode: 'ask',
+      hostModelRoutingDeclared: true,
+    };
+    const grokReady = {
+      ...grokUnavailable,
+      key: 'grok-acp:grok-ready',
+      providerId: 'acp-plugin:grok-acp:grok-ready',
+      harnessId: 'grok-ready',
+      name: 'Grok Ready',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const agyWithAccounts = {
+      ...agy,
+      accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+    };
+    try {
+      serveEngines(async () => [agyWithAccounts, grokUnavailable, grokReady]);
+      renderAt('?tab=providers&pluginEngine=grok-acp%3Agrok');
+      await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      const rows = screen.getAllByTestId('plugin-engine-provider-row');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.getAttribute('data-plugin-engine')).toBe('agy-plugin:agy');
+      expect(screen.queryByText('Grok Harness')).toBeNull();
+      expect(screen.queryByText('Grok Ready')).toBeNull();
+      expect(openedEngine()).toBeNull();
+      expect(anthropicCurrent()).toBe('true');
+    } finally {
+      cleanup();
+      resetPluginEnginesStoreForTests();
+    }
+  });
 });
 
 /**

@@ -178,6 +178,7 @@ export interface VisiblePluginSummary {
   /** Full workflow-owned nickname; omitted by older servers. */
   displayAuthor?: string | null;
   /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   /** Plugin 的来源范围。 */
   scope: PluginScope;
@@ -208,6 +209,7 @@ export interface VisiblePluginDetail {
   /** Full workflow-owned nickname; omitted by older servers. */
   displayAuthor?: string | null;
   /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   /** Plugin 的来源范围。 */
   scope: PluginScope;
@@ -451,6 +453,7 @@ function parseVisiblePluginBase(
   /** Full workflow-owned nickname; omitted by older servers. */
   displayAuthor?: string | null;
   /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   scope: PluginScope;
   namespace?: string | null;
@@ -479,6 +482,8 @@ function parseVisiblePluginBase(
       raw.description === null ? null : string(raw.description, `${path}.description`, 300),
     author: raw.author === null ? null : string(raw.author, `${path}.author`),
     ...(raw.displayAuthor === undefined ? {} : { displayAuthor: raw.displayAuthor === null ? null : string(raw.displayAuthor, `${path}.displayAuthor`, 100) }),
+    ...(scope === 'public' && typeof raw.marketCategory === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(raw.marketCategory)
+      ? { marketCategory: raw.marketCategory } : {}),
     ...(raw.publisherKind === undefined ? {} : { publisherKind: raw.publisherKind as 'official' | 'personal' | null }),
     scope,
     ...identity,

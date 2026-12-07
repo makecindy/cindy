@@ -230,6 +230,21 @@ export function hasGhostSummonFulfillment(
   );
 }
 
+/** Task plugin UI is omitted from shared conversation images. */
+export function GhostTaskCardFrame({ children, className, label }: {
+  children: ReactNode;
+  className?: string;
+  label?: string;
+}) {
+  return <div {...{ [SHARE_SOURCE_ATTR]: '' }} className={cn('max-w-full', className)}
+    role={label ? 'group' : undefined} aria-label={label}>{children}</div>;
+}
+
+export function GhostTaskCardPanel({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn('mt-2 rounded-xl border px-3 py-2.5', className)}
+    style={{ borderColor: 'var(--border-default)' }}>{children}</div>;
+}
+
 /**
  * 召唤标注展示数据:发送期追加段解析出的 command / mention 之外,再加一种
  * semantic——消息没有任何追加段、AI 纯靠语义自主召唤(只有 ghostId 清单,
@@ -602,7 +617,7 @@ export function GhostSummonCard({
 
   // 分享图不带插件标注(同来源标签):整行连同分隔线一起移除,气泡与普通消息一致。
   return (
-    <div {...{ [SHARE_SOURCE_ATTR]: '' }} className={cn('max-w-full', className)}>
+    <GhostTaskCardFrame className={className}>
       <GhostSummonReview ghosts={isHostCapability ? [] : cardGhosts.map(ghost => ({ name: ghost.name, ghost: ghost.installedGhost }))}>
       <button
         type="button"
@@ -647,10 +662,7 @@ export function GhostSummonCard({
       </button>
       </GhostSummonReview>
       <Collapse open={expanded}>
-        <div
-          className="mt-2 rounded-xl border px-3 py-2.5"
-          style={{ borderColor: 'var(--border-default)' }}
-        >
+        <GhostTaskCardPanel>
           {(badgeCommand || versionLabel) && (
             <div className="mb-2 flex items-center gap-2">
               {badgeCommand && (
@@ -701,8 +713,8 @@ export function GhostSummonCard({
               {t('chat.ghostSummon.semanticNote')}
             </div>
           )}
-        </div>
+        </GhostTaskCardPanel>
       </Collapse>
-    </div>
+    </GhostTaskCardFrame>
   );
 }

@@ -111,12 +111,15 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
 
   it("routes settings pickers through the pull-down on Android", () => {
     const settings = readSource("app/settings.tsx");
+    const appearance = readSource("app/settings/appearance.tsx");
     // 只按 MenuView 是否可用分流,不按平台:Android 与 iOS 同走系统下拉,自绘 sheet / Alert 仅作回退。
     expect(settings).not.toMatch(/Platform\.OS\s*===\s*['"]ios['"]/);
-    expect(settings).toContain("onPress={usesNativePullDownMenu() ? () => undefined : openAppearancePicker}");
+    expect(appearance).not.toMatch(/Platform\.OS\s*===\s*['"]ios['"]/);
+    expect(appearance).toContain("onPress={usesNativePullDownMenu() ? () => undefined : openAppearancePicker}");
+    expect(appearance.match(/<NativePullDownMenu/g)).toHaveLength(1);
     expect(settings).toContain("onPress={usesNativePullDownMenu() ? () => undefined : openLanguagePicker}");
     expect(settings).toContain("onPress={usesNativePullDownMenu() ? () => undefined : () => openClassicalPicker('script')}");
     expect(settings).toContain("onPress={usesNativePullDownMenu() ? () => undefined : () => openClassicalPicker('style')}");
-    expect(settings.match(/<NativePullDownMenu/g)).toHaveLength(4);
+    expect(settings.match(/<NativePullDownMenu/g)).toHaveLength(3);
   });
 });

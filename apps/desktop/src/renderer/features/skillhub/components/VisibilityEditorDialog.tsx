@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
  * 归属由新服务根据当前 membership 固定：个人 Skill 只允许
  * public/private，组织 Skill 只允许 public/shared。客户端不再提供归属转移。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Globe, Lock, Users, X } from 'lucide-react';
@@ -16,7 +16,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSkillhubIdentityPolicy } from '../hooks/useSkillhubIdentityPolicy';
 
 import { VisibilityCard } from '../PublishDialog';
-import { marketActionErrorMessage } from '../lib/marketErrors';
+import { marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
 
 export type VisibilityTier = 'public' | 'team' | 'private';
 
@@ -55,6 +55,7 @@ export function VisibilityEditorDialog({
   // 避免"先弹出矮窗再撑开"的跳变(设计规范:拿到数据后一次成型)。
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tier, setTier] = useState<VisibilityTier>(currentTier);
 
@@ -101,6 +102,8 @@ export function VisibilityEditorDialog({
   const handleSave = async () => {
     const publishVisibility = tier === 'team' ? 'DEPARTMENT_SCOPED' : tier.toUpperCase();
     if (!identityPolicy.allowedVisibilities.includes(publishVisibility as 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE')) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const visibility = tier === 'team' ? 'shared' as const : tier;
@@ -110,11 +113,18 @@ export function VisibilityEditorDialog({
           ? 'team' as const
           : undefined;
       // 归属由服务端根据当前 membership 固定，客户端只修改可见性。
-      const visRes = await window.electronAPI.skillhub.setPublishedVisibility({
-        name: skillName,
-        visibility,
-        previousCatalogScope,
-      });
+      let visRes: Awaited<ReturnType<typeof window.electronAPI.skillhub.setPublishedVisibility>>;
+      try {
+        visRes = await window.electronAPI.skillhub.setPublishedVisibility({
+          name: skillName,
+          visibility,
+          previousCatalogScope,
+        });
+      } catch (err) {
+        const failure = marketActionFailure(err);
+        toast.error(marketActionErrorMessage(failure.error, failure.errorCode));
+        return;
+      }
       if (!visRes.success) {
         toast.error(marketActionErrorMessage(visRes.error, visRes.errorCode));
         return;
@@ -125,6 +135,7 @@ export function VisibilityEditorDialog({
       onOpenChange(false);
       onSaved();
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

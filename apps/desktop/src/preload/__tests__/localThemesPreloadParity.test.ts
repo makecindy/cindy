@@ -23,7 +23,7 @@ describe('localThemes preload parity', () => {
   it('finds every window preload that exposes local themes', () => {
     expect(localThemesBlocks().map(item => item.file)).toEqual(expect.arrayContaining([
       'cloudLoginWindowPreload.ts', 'preload.ts', 'remoteDesktopViewerPreload.ts', 'resourceUsagePreload.ts',
-      'screenshotPageBridge.ts', 'sidebarWindowPreload.ts',
+      'screenshotPageBridge.ts', 'sidebarWindowPreload.ts', 'voiceInputOverlayPreload.ts',
     ]));
   });
 

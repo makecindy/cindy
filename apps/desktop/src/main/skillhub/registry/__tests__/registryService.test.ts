@@ -28,6 +28,7 @@ let readManifest: typeof import('../registryService.js').readManifest;
 let getInstall: typeof import('../registryService.js').getInstall;
 let listAllInstalls: typeof import('../registryService.js').listAllInstalls;
 let updateCatalogScopeForSkill: typeof import('../registryService.js').updateCatalogScopeForSkill;
+let commitGuardedInstall: typeof import('../registryService.js').commitGuardedInstall;
 
 beforeEach(async () => {
   vi.resetModules();
@@ -42,6 +43,7 @@ beforeEach(async () => {
   getInstall = svc.getInstall;
   listAllInstalls = svc.listAllInstalls;
   updateCatalogScopeForSkill = svc.updateCatalogScopeForSkill;
+  commitGuardedInstall = svc.commitGuardedInstall;
 });
 
 import type { StoredInstall, StoredManifest } from '../types.js';
@@ -252,6 +254,27 @@ describe('updateInstall', () => {
     await expect(
       updateInstall('my-skill', '/nonexistent/path', { version: '2' }),
     ).rejects.toMatchObject({ code: 'REGISTRY_IO_FAILED' });
+  });
+});
+
+it('prepares a guarded update with the legacy publication scope without migrating other installs', async () => {
+  const skillName = 'my-skill';
+  const otherPath = path.join(userDataDir, 'other-project', '.claude', 'skills', skillName);
+  const legacy = makeEntry({ origin: 'published', authorId: 'legacy-author' });
+  fs.mkdirSync(path.dirname(manifestPath(skillName)), { recursive: true });
+  fs.writeFileSync(manifestPath(skillName), JSON.stringify({
+    schemaVersion: 1, skillName, installs: { [globalPath]: legacy, [otherPath]: legacy },
+  }));
+
+  await commitGuardedInstall(skillName, globalPath, () => {}, previous => {
+    expect(previous).toMatchObject({ origin: 'published', catalogScope: 'team', authorId: 'legacy-author' });
+    return { ...previous!, version: '4' };
+  });
+
+  const stored = readJson(manifestPath(skillName)) as StoredManifest;
+  expect(stored.installs).toEqual({
+    [globalPath]: { ...legacy, version: '4', catalogScope: 'team', catalogScopeMigrated: true },
+    [otherPath]: legacy,
   });
 });
 

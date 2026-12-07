@@ -28,6 +28,8 @@ describe('companion home registry', () => {
     expect(listener).toHaveBeenCalledOnce();
     expect([homes.isHomeHere('a'), homes.isHomeHere('b'), homes.isHomeHere('c'), homes.isHomeHere('unknown')])
       .toEqual([true, false, true, true]);
+    expect([homes.isShadowed('a'), homes.isShadowed('b'), homes.isShadowed('c'), homes.isShadowed('unknown')])
+      .toEqual([false, true, false, false]);
     expect(homes.homeOf('b')).toBe('other');
     expect(homes.homeOf('unknown')).toBeUndefined();
     expect(homes.actorIdFor('c')).toBe('actor-c');

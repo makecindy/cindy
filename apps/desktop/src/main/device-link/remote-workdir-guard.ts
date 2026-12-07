@@ -21,6 +21,9 @@
  * worktree:create / 远程 `/cmd` 仍只接受本地目录。空 / 非法 / 不存在 / 非目录路径仍拒绝。
  */
 
+import * as os from 'node:os';
+import path from 'node:path';
+
 import { isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
@@ -39,12 +42,42 @@ export type RemoteWorkingDirRejectionReason =
   'invalid' | 'not-found' | 'not-directory' | 'unavailable' | 'timeout' | 'ambiguous';
 
 export type RemoteWorkingDirCheckResult =
-  | { allowed: true; source: 'filesystem' }
+  | { allowed: true; source: 'filesystem'; workingDir?: string }
   | { allowed: false; reason: RemoteWorkingDirRejectionReason };
 
 export interface RemoteDirectoryProbeOptions {
   stat?: RemoteDirectoryStat;
   timeoutMs?: number;
+  homeDir?: string;
+  pathApi?: Pick<typeof path, 'resolve'>;
+}
+
+/**
+ * 将本机 `~` / `~/...` / `~\...` 形态的工作目录展开为当前用户主目录下的绝对路径。
+ *
+ * - `~`、`~/`、`~\` → `homeDir`
+ * - `~/foo`、`~\foo` → `pathApi.resolve(homeDir, 'foo')`（多斜杠 `~//foo` 先剥除前导分隔符，避免跳出主目录）
+ * - `~other/foo`、普通绝对路径、普通相对路径或含控制字符路径 → 原样返回
+ */
+export function expandLocalHomeWorkingDir(
+  raw: string,
+  options?: {
+    homeDir?: string;
+    pathApi?: Pick<typeof path, 'resolve'>;
+  },
+): string {
+  const trimmed = raw.trim();
+  if (
+    /[\r\n\0]/.test(trimmed) ||
+    (trimmed !== '~' && !trimmed.startsWith('~/') && !trimmed.startsWith('~\\'))
+  ) {
+    return raw;
+  }
+  const home = (options?.homeDir ?? os.homedir()).trim();
+  if (!home) return raw;
+  const pathApi = options?.pathApi ?? path;
+  const rest = trimmed === '~' ? '' : trimmed.slice(2).replace(/^[/\\]+/, '');
+  return rest ? pathApi.resolve(home, rest) : pathApi.resolve(home);
 }
 
 export interface RemoteWorkingDirGuardContext {
@@ -81,12 +114,15 @@ export function createRemoteWorkingDirGuard(
     if (explicitHost != null && (typeof explicitHost !== 'string' || !explicitHost.trim())) {
       return { allowed: false, reason: 'invalid' };
     }
-    const checkSsh = async (hostId: string): Promise<RemoteWorkingDirGuardValue> => {
-      if (context.agentDeviceId != null || /[\r\n\0]/.test(dir)) {
+    const checkSsh = async (
+      hostId: string,
+      targetDir: string = dir,
+    ): Promise<RemoteWorkingDirGuardValue> => {
+      if (context.agentDeviceId != null || /[\r\n\0]/.test(targetDir)) {
         return { allowed: false, reason: 'invalid' };
       }
       try {
-        const workingDir = await deps.probeSshWorkingDirectory(hostId, dir);
+        const workingDir = await deps.probeSshWorkingDirectory(hostId, targetDir);
         return { allowed: true, source: 'ssh', remoteHostId: hostId, workingDir };
       } catch (error) {
         // SSH readiness errors already use the public IPC protocol and redact local paths.
@@ -100,17 +136,28 @@ export function createRemoteWorkingDirGuard(
     if (explicitHost === null || context.agentDeviceId != null || (!local.allowed && local.reason === 'invalid')) {
       return local;
     }
-    let hosts: string[];
+    const expandedDir = expandLocalHomeWorkingDir(dir, probeOptions);
+    const expandedNormalized = normalizeWorkingDirForStorage(expandedDir);
+    let origHosts: string[];
+    let expandedHosts: string[] = [];
     try {
-      hosts = [...new Set(await deps.findSshHosts(normalized))];
+      origHosts = [...new Set(await deps.findSshHosts(normalized))];
+      if (expandedNormalized && expandedNormalized !== normalized) {
+        expandedHosts = [...new Set(await deps.findSshHosts(expandedNormalized))];
+      }
     } catch {
       // Without the lookup we cannot tell a local path from an ambiguous SSH workspace.
       return { allowed: false, reason: 'unavailable' };
     }
+    const hosts = [...new Set([...origHosts, ...expandedHosts])];
     if (hosts.length > 1 || (hosts.length > 0 && local.allowed)) {
       return { allowed: false, reason: 'ambiguous' };
     }
-    return hosts.length === 1 ? checkSsh(hosts[0]) : local;
+    if (hosts.length === 1) {
+      const targetDir = origHosts.includes(hosts[0]) ? dir : expandedDir;
+      return checkSsh(hosts[0], targetDir);
+    }
+    return local;
   };
 }
 
@@ -137,14 +184,19 @@ export async function probeRemoteDirectory(
   options: RemoteDirectoryProbeOptions = {},
 ): Promise<RemoteWorkingDirCheckResult> {
   const timeoutMs = options.timeoutMs ?? REMOTE_WORKDIR_PROBE_TIMEOUT_MS;
-  const normalized = normalizeWorkingDirForStorage(dir);
+  const resolvedDir = expandLocalHomeWorkingDir(dir, options);
+  const normalized = normalizeWorkingDirForStorage(resolvedDir);
   if (!normalized) return { allowed: false, reason: 'invalid' };
+  const allowedResult: RemoteWorkingDirCheckResult =
+    resolvedDir !== dir
+      ? { allowed: true, source: 'filesystem', workingDir: resolvedDir }
+      : { allowed: true, source: 'filesystem' };
   if (!options.stat) {
     try {
-      const result = await workdirProbeHostClient.probe(dir, normalized, timeoutMs);
+      const result = await workdirProbeHostClient.probe(resolvedDir, normalized, timeoutMs);
       if (!result.ok) return { allowed: false, reason: classifyStatError({ code: result.code }) };
       return result.isDirectory
-        ? { allowed: true, source: 'filesystem' }
+        ? allowedResult
         : { allowed: false, reason: 'not-directory' };
     } catch (err) {
       const code =
@@ -159,11 +211,11 @@ export async function probeRemoteDirectory(
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const rawProbe = Promise.resolve().then(() => options.stat!(dir));
+  const rawProbe = Promise.resolve().then(() => options.stat!(resolvedDir));
   const probe = rawProbe.then<RemoteWorkingDirCheckResult, RemoteWorkingDirCheckResult>(
     (entry) =>
       entry.isDirectory()
-        ? { allowed: true, source: 'filesystem' }
+        ? allowedResult
         : { allowed: false, reason: 'not-directory' },
     (err) => ({ allowed: false, reason: classifyStatError(err) }),
   );
@@ -181,7 +233,8 @@ export async function checkRemoteWorkingDir(
   dir: string,
   probeOptions: RemoteDirectoryProbeOptions = {},
 ): Promise<RemoteWorkingDirCheckResult> {
-  if (!normalizeWorkingDirForStorage(dir)) return { allowed: false, reason: 'invalid' };
+  const resolvedDir = expandLocalHomeWorkingDir(dir, probeOptions);
+  if (!normalizeWorkingDirForStorage(resolvedDir)) return { allowed: false, reason: 'invalid' };
   // 所有本地目录都必须确认当前仍可访问,避免历史记录让断线网络盘绕过超时。
   return await probeRemoteDirectory(dir, probeOptions);
 }

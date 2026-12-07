@@ -84,7 +84,7 @@ function createWsState() {
     lifecycleGeneration: 0,
     conflictTransitionGeneration: null as number | null,
     lifecycleAnnouncementEnabled: true,
-    pendingOfflineNotice: false,
+    pendingOfflineNoticeOwner: null as string | null,
     botOpenId: null as string | null,
     strangerNoticeAt: new Map<string, number>(),
     inboundInFlight: new Map<string, { generation: number }>(),
@@ -181,7 +181,7 @@ export const QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS = 4500;
 // existing reconnect flow instead of dropping inbound messages indefinitely.
 const FEISHU_WS_PING_TIMEOUT_SECONDS = 30;
 
-function emitRendererStatus(): void {
+export function emitRendererStatus(): void {
   feishuEvents.emit('status', {
     status: S().currentStatus,
     error: S().currentError,
@@ -220,7 +220,7 @@ export function getCurrentBotAppId(): string | null {
 
 export function setLifecycleAnnouncement(enabled: boolean): void {
   S().lifecycleAnnouncementEnabled = enabled;
-  if (!enabled) S().pendingOfflineNotice = false;
+  if (!enabled) S().pendingOfflineNoticeOwner = null;
   getLog().info(`[feishu/wsClient] lifecycleAnnouncement set to ${enabled}`);
 }
 
@@ -604,6 +604,8 @@ interface StopOptions {
   announceOffline?: boolean;
   /** Clear the owner after any offline notice, before broadcasting idle. */
   clearOwnerBeforeIdle?: boolean;
+  beforeTeardown?: () => void;
+  afterTeardown?: () => void;
   /** Publish the account that will start immediately after this stop completes. */
   nextAccount?: Pick<BotCredentials, 'appId' | 'service'>;
   /** Logical logout/shutdown: old in-flight topic leases must never survive. */
@@ -615,13 +617,10 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
   const pendingAccount = opts.nextAccount
     ? { appId: opts.nextAccount.appId, service: opts.nextAccount.service }
     : null;
-  if (opts.discardPendingTopicLeases) {
-    // Explicit logout wins over any stale replacement intent.
-    S().pendingStartAccount = null;
-  } else if (pendingAccount) {
-    S().pendingStartAccount = pendingAccount;
-  }
   try {
+    opts.beforeTeardown?.();
+    if (opts.discardPendingTopicLeases) S().pendingStartAccount = null;
+    else if (pendingAccount) S().pendingStartAccount = pendingAccount;
     await stopCurrentClient(opts);
   } catch (err) {
     if (pendingAccount && S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
@@ -630,15 +629,14 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
 }
 
 async function stopCurrentClient(opts: StopOptions): Promise<void> {
+  const log = getLog();
   S().connectionRetry.reset();
   S().botOpenIdRetry.reset();
   S().retryStart = null;
-  const log = getLog();
-  const stoppedGeneration = S().lifecycleGeneration;
   if (opts.discardPendingTopicLeases) {
     S().topicLeaseDiscardThroughGeneration = Math.max(
       S().topicLeaseDiscardThroughGeneration,
-      stoppedGeneration,
+      S().lifecycleGeneration,
     );
   }
   // Close the logical ingress gate before awaiting the offline announcement.
@@ -657,25 +655,8 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     S().client &&
     (S().currentStatus === 'connected' || S().currentStatus === 'reconnecting')
   ) {
-    const timeoutMs = opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS;
-    let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    try {
-      await Promise.race([
-        announceLifecycle('offline'),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            resolve();
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-    if (timedOut) {
-      log.warn(`[feishu/wsClient] offline announcement timed out after ${timeoutMs}ms`);
-    }
+    const announcement = announceOfflineWithTimeout(opts.offlineTimeoutMs ?? DEFAULT_OFFLINE_ANNOUNCE_TIMEOUT_MS);
+    if (!opts.beforeTeardown) await announcement;
   } else {
     log.info(
       `[feishu/wsClient] offline announcement skipped status=${S().currentStatus} hasClient=${S().client ? 'yes' : 'no'}`,
@@ -706,7 +687,7 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
   S().inboundInFlight.clear();
   outbound.unbindClient();
   if (opts.clearOwnerBeforeIdle) {
-    S().pendingOfflineNotice = false;
+    S().pendingOfflineNoticeOwner = null;
     ownerGuard.clear();
   }
   if (!opts.keepStatus) {
@@ -714,9 +695,29 @@ async function stopCurrentClient(opts: StopOptions): Promise<void> {
     S().currentService = null;
     setStatus('idle');
   }
+  opts.afterTeardown?.();
 }
 
 // ── lifecycle announcement ────────────────────────────────────────────────────
+
+async function announceOfflineWithTimeout(timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      announceLifecycle('offline'),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          getLog().warn(`[feishu/wsClient] offline announcement timed out after ${timeoutMs}ms`);
+          resolve();
+        }, timeoutMs);
+      }),
+    ]);
+  } catch {
+    getLog().warn('[feishu/wsClient] offline announcement failed');
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function announceLifecycle(phase: 'online' | 'offline'): Promise<void> {
   const log = getLog();
@@ -742,13 +743,13 @@ async function announceLifecycle(phase: 'online' | 'offline'): Promise<void> {
   }
 
   // 离线补发提醒属于同一类生命周期通知:关闭后不记待发标记(与 Discord 口径一致)。
-  if (phase === 'offline') S().pendingOfflineNotice = true;
+  if (phase === 'offline') S().pendingOfflineNoticeOwner = owner;
 
   const text =
     phase === 'online' ? transportMessages.lifecycle.online : transportMessages.lifecycle.offline;
   try {
     log.info(`[feishu/wsClient] announceLifecycle ${phase}: sending to ...${owner.slice(-8)}`);
-    const res = await outbound.sendText(owner, text);
+    const res = await (phase === 'offline' ? outbound.sendDirectText(owner, text) : outbound.sendText(owner, text));
     log.info(
       `[feishu/wsClient] announceLifecycle ${phase}: sent messageId=...${res.messageId.slice(-8)}`,
     );
@@ -970,8 +971,9 @@ async function processClaimedMessage(
       return;
     }
 
-    if (S().pendingOfflineNotice) {
-      S().pendingOfflineNotice = false;
+    const pendingOfflineNoticeOwner = S().pendingOfflineNoticeOwner;
+    S().pendingOfflineNoticeOwner = null;
+    if (pendingOfflineNoticeOwner === senderOpenId) {
       try {
         await outbound.sendText(senderOpenId, transportMessages.lifecycle.offlineNotice);
       } catch (err) {

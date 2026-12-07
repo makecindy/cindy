@@ -107,6 +107,32 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
     }
     return apis;
   }
+  // Inspect only the PNG signature and IHDR in the request copy. Pi keeps
+  // the original image for replay with a different model.
+  function grokImageContext(model: any, context: any) {
+    if (model.api !== 'openai-responses' || !['grok-4.7', 'xai/grok-4.7'].includes(model.id)) return context;
+    const account = model.headers?.['x-cindy-pi-provider-id'];
+    if (model.provider !== 'xai' && !(account && model.provider === 'xai-' + account)
+      && !/^https:\/\/api\.x\.ai\/v1\/?$/.test(model.baseUrl)) return context;
+    let changed = false;
+    const messages = context.messages.map((message: any) => {
+      if (!['toolResult', 'user'].includes(message.role) || !Array.isArray(message.content)) return message;
+      let replaced = false;
+      const content = message.content.map((block: any) => {
+        if (block?.type !== 'image' || block.mimeType !== 'image/png' || typeof block.data !== 'string') return block;
+        const header = Buffer.from(block.data.slice(0, 32), 'base64');
+        if (header.length !== 24 || header.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452') return block;
+        const width = header.readUInt32BE(16);
+        const height = header.readUInt32BE(20);
+        if (!width || !height || width * height >= 512) return block;
+        replaced = true;
+        changed = true;
+        return { type: 'text', text: '[PNG omitted: ' + width + ' × ' + height + ' pixels, below the 512-pixel minimum for Grok 4.7.]' };
+      });
+      return replaced ? { ...message, content } : message;
+    });
+    return changed ? { ...context, messages } : context;
+  }
   function responsesOptions(model: any, options: any) {
     if (model.api !== 'openai-responses') return options;
     const functionCalls = new Set<unknown>();
@@ -152,9 +178,9 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
         const api = getApiProvider(model.api);
         if (!api) throw new Error('The selected native provider API is unavailable');
         const nativeModel = { ...model, provider: alias.provider };
-        const nativeContext = { ...context, messages: context.messages.map((message: any) =>
+        const nativeContext = grokImageContext(nativeModel, { ...context, messages: context.messages.map((message: any) =>
           message.role === 'assistant' && message.provider === alias.id
-            ? { ...message, provider: alias.provider } : message) };
+            ? { ...message, provider: alias.provider } : message) });
         const token = typeof options?.apiKey === 'string' ? options.apiKey.trim() : '';
         const placeholderKey = !token || ['pi-native-keyless', 'cindy-pi-provider-auth-placeholder', 'cindy-local-provider'].includes(token);
         const gatewayKey = token && !placeholderKey
@@ -258,7 +284,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       const provider = new Proxy({}, { get(_target, property) {
         if (property === 'stream' || property === 'streamSimple') {
           return (model: any, context: any, options: any) => {
-            const invoke = (next: any) => original[property].call(original, model, context, responsesOptions(model, next));
+            const invoke = (next: any) => original[property].call(original, model, grokImageContext(model, context), responsesOptions(model, next));
             const request = (next: any) => observeResponses ? observeResponsesRequest(model, next, invoke, ctx) : invoke(next);
             return wrapCache ? apis!.lazyStream(model, async () =>
               cacheRecovery.wrap(model, options, request, original.id)) : request(options);

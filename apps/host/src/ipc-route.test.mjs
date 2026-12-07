@@ -17,7 +17,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { request as httpRequest } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
@@ -28,8 +29,10 @@ import {
 import { createHostServer } from './server.mjs';
 import { createHostIpcRoute } from './ipc-route.mjs';
 import {
-  HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, mergeHostIpcBindings,
+  HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, hostIpcResultFields, mergeHostIpcBindings,
 } from './ipc-bindings/index.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from './assembly/manifest.ts';
+import { testAssemblyContext } from './test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { createWebAuth } from './web-auth.mjs';
 import { projectHostAuthState } from './auth-state.ts';
@@ -43,6 +46,9 @@ import { lifoCleanup } from './test-support/cleanup.mjs';
 import { createFakeMaker } from './test-support/input-queue-maker.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostAutoTitle } from './agent/auto-title.ts';
+import { createHostHarnessBinaries } from './agent/harness-binary.ts';
+import { createHostHarnessVersionReader } from './agent/harness-version.ts';
+import { AGENT_BINARY_LAYOUT } from '../../desktop/src/main/agent-binaries/binaryStatus.ts';
 import { holdError } from './agent/profile-hold.ts';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { createHostProvisionalSessionCommit } from './agent/provisional-session-commit.ts';
@@ -82,6 +88,131 @@ async function serve(t, deps) {
 
 const pinned = (extra = {}) => ({ authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'host-a',
   'x-cindy-ipc-contract': hostIpcFingerprint(ENTRY), ...extra });
+
+// Unit with real HTTP, binary selection and subprocesses. A newer verified
+// install appears after selection while the hold rejects every write admission.
+// The owner changes during a gated CDN read so the egress must drop that reply.
+test('About reads the selected Host engine over HTTP during hold and drops replies across owners', {
+  skip: process.platform === 'win32' ? 'Fixture uses POSIX executable scripts' : false,
+  timeout: 20_000,
+}, async context => {
+  const t = lifoCleanup(context);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-engine-read-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const inheritedCodexHome = path.join(root, 'original-codex-home');
+  const savedCodexHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = inheritedCodexHome;
+  t.after(() => {
+    if (savedCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = savedCodexHome;
+  });
+  const putBinary = (kind, version) => {
+    const layout = AGENT_BINARY_LAYOUT[kind];
+    const dir = path.join(profile, layout.installSubdir, version);
+    const binary = path.join(dir, layout.binaryName);
+    fs.mkdirSync(path.dirname(binary), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.verified'), '');
+    fs.writeFileSync(binary, `#!/bin/sh\n[ "$1" = --version ] || exit 3\n[ -d "$CODEX_HOME" ] || exit 4\nprintf fixture > "$CODEX_HOME/probe"\nprintf '%s\\n' '${version}'\n`, { mode: 0o700 });
+    return binary;
+  };
+  const selected = putBinary('codex', '1.0.0');
+  const pi = putBinary('pi', '3.0.0');
+  const binaries = createHostHarnessBinaries({ userDataDir: () => profile, harnessRoot: () => root, onUnavailable: assert.fail });
+  let ready = false;
+  let owner = OWNER;
+  const manifestRequests = [];
+  const concurrentChecks = Promise.withResolvers();
+  const inflight = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let onManifestRequest = () => concurrentChecks.promise;
+  const channels = path.join(profile, 'update-channel-settings.json');
+  fs.writeFileSync(channels, '{"enableBeta":true}');
+  const manifestServer = createHttpServer(async (req, res) => {
+    manifestRequests.push(req.url);
+    await onManifestRequest();
+    const asset = { version: '2.0.0', file: 'fixture.tar.gz', size: 1, sha256: 'a'.repeat(64) };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ app: { version: '1.0.0' }, codexPackage: asset, pi: { ...asset, version: '3.1.0' } }));
+  });
+  await new Promise(resolve => manifestServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { concurrentChecks.resolve(); release.resolve(); manifestServer.close(); manifestServer.closeAllConnections(); });
+  const readHarnessVersion = createHostHarnessVersionReader({
+    binaries, isRuntimeReady: () => ready, profileDir: profile,
+    manifestBaseUrl: () => 'http://127.0.0.1:' + manifestServer.address().port,
+  });
+  let onlineReads = 0;
+  const entry = findHostIpcEntry('maker:agent:binary-version');
+  const route = createHostIpcRoute({ instanceId: 'host-a', entries: [entry],
+    bindings: createHostIpcFamilyBindings({ ...STUB_BINDINGS_DEPS, readHarnessVersion(kind, checkLatest, signal) {
+      const read = readHarnessVersion(kind, checkLatest, signal);
+      if (checkLatest && ++onlineReads === 2) concurrentChecks.resolve();
+      return read;
+    } })['maker-binary-version'],
+    readOwnerStamp: () => owner,
+    assertWritable: () => { throw holdError({ kind: 'desktop-active', pid: 42 }); },
+  });
+  const server = createHostServer({ token: TOKEN, instanceId: 'host-a', probe: () => ({}), isOwnerReady: () => true, ipcRoute: route });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  let ipcReply;
+  const proxy = createHostIpcProxy({
+    token: TOKEN, baseUrl: 'http://127.0.0.1:' + server.address().port, instanceId: 'host-a',
+    readOwner: () => ({ ...OWNER, canEnterApp: true }), applyAuthState() {},
+    async fetch(url, init) {
+      const response = await fetch(url, init);
+      if (String(url).endsWith(hostIpcPath(entry.channel))) {
+        ipcReply = { status: response.status, body: await response.clone().json() };
+      }
+      return response;
+    },
+  });
+  const read = (...args) => proxy.invoke(entry, args);
+  assert.equal((await read('codex')).error, 'binary_not_ready');
+  assert.equal((await binaries.resolve()).codex, selected);
+  ready = true;
+  putBinary('codex', '9.0.0');
+  const fingerprint = () => fs.readdirSync(profile, { recursive: true, withFileTypes: true })
+    .map(entry => {
+      const file = path.join(entry.parentPath, entry.name);
+      return [path.relative(profile, file), entry.isDirectory() ? null : createHash('sha256').update(fs.readFileSync(file)).digest('hex')];
+    }).sort();
+  const before = fingerprint();
+  assert.deepEqual(await read('codex'), {
+    kind: 'codex', binaryPath: selected, version: '1.0.0',
+    latestVersion: null, updateAvailable: false, latestCheckFailed: false,
+  });
+  assert.deepEqual(manifestRequests, []);
+  const [codexResult, piResult] = await Promise.all([
+    read('codex', { checkLatest: true }), read('pi', { checkLatest: true }),
+  ]);
+  assert.deepEqual(codexResult, {
+    kind: 'codex', binaryPath: selected, version: '1.0.0',
+    latestVersion: '2.0.0', updateAvailable: true, latestCheckFailed: false,
+  });
+  assert.equal(piResult.binaryPath, pi);
+  assert.equal(piResult.version, '3.0.0');
+  assert.equal(piResult.latestVersion, '3.1.0');
+  assert.deepEqual(manifestRequests, [`/manifest-${process.platform}-${process.arch}-beta.json`]);
+  assert.deepEqual(fingerprint(), before);
+  assert.equal(fs.existsSync(inheritedCodexHome), false);
+
+  // A device channel change while checking invalidates the old CDN reply.
+  onManifestRequest = () => { inflight.resolve(); return release.promise; };
+  const staleChannel = read('codex', { checkLatest: true });
+  await inflight.promise;
+  fs.writeFileSync(channels, '{"enableBeta":false}');
+  release.resolve();
+  assert.equal((await staleChannel).latestCheckFailed, true);
+
+  // Actively switch owners after the Host received another manifest request.
+  onManifestRequest = async () => {
+    owner = { dataOwnerId: 'owner-2', ownerGeneration: OWNER.ownerGeneration + 1 };
+  };
+  await assert.rejects(read('codex', { checkLatest: true }), /OWNER_CHANGED/);
+  assert.equal(ipcReply.status, 409);
+  assert.equal(ipcReply.body.error.code, 'owner_scope_changed');
+});
 
 test('admission runs in order and the handler only runs for an admitted call', { timeout: TEST_TIMEOUT_MS }, async t => {
   const documents = [];
@@ -255,7 +386,10 @@ test('a result outside the contract is still returned, but logged as result_mism
 });
 
 const STUB_BINDINGS_DEPS = {
+  getBuiltinApiKeyPresence: () => undefined,
+  builtinApiKeyWrites: {},
   taskProjections: {},
+  ownerLocations: { profileDir: os.tmpdir(), homeDir: os.tmpdir(), appDataDir: os.tmpdir(), getAccountUser: () => null },
   getBotModelChain: () => { throw new Error('bot model chain store is not available in this stub'); },
   getImProjectionPorts: async () => ({ providers: [] }),
   prepareImDefaultSettingsChange: async () => {},
@@ -314,18 +448,83 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
+  agentResourceSettings: { isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
+  subscriptionPoolQuota: { readUsage: async () => undefined, isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
+  pluginAuthor: {
+    fetch: async () => ({}),
+    pluginBaseUrl: () => '',
+    authBaseUrl: () => '',
+    clientVersion: () => '0.0.0',
+    ownerKey: () => null,
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+  },
+  providerCatalog: {
+    listPresets: () => [],
+    getModelRegistry: () => ({}),
+    scanLocalCli: async () => [],
+    getPendingClaudeStartupProbe: () => undefined,
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+  },
+  agentBinaries: {
+    piKernel: () => ({ state: async () => ({}), check: async () => ({}), install: async () => ({}) }),
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+    assertWritable: () => {},
+    profileHoldGeneration: () => 0,
+  },
 };
 
+// The registry families are served from two places while main.ts wiring moves into
+// assembly/: the inline map and the manifest. Minimal failure: a family in neither, in both, or
+// listed twice in the manifest. Tier: runner, in-process.
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
-  const families = createHostIpcFamilyBindings(STUB_BINDINGS_DEPS);
-  assert.deepEqual(Object.keys(families), Object.keys(HOST_IPC_FAMILIES));
+  const inline = createHostIpcFamilyBindings(STUB_BINDINGS_DEPS);
+  const manifest = HOST_FAMILY_ASSEMBLY.map(entry => entry.family);
+  assert.deepEqual(manifest, [...manifest].sort(), 'manifest sorted by family name');
+  assert.deepEqual(manifest.filter(family => Object.hasOwn(inline, family)), [], 'no family both inline and in the manifest');
+  assert.deepEqual([...Object.keys(inline), ...manifest].sort(), Object.keys(HOST_IPC_FAMILIES));
+  const families = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext(), { ...inline });
+  assert.throws(() => assembleHostFamilies([{ family: 'x', resultFields: {}, bind: () => ({}) }], testAssemblyContext(), { x: {} }), /family x is wired twice/);
   for (const [family, bindings] of Object.entries(families)) {
     assert.deepEqual(Object.keys(bindings).sort(), HOST_IPC_FAMILIES[family].map(entry => entry.channel).sort(), family);
   }
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   // Every registered entry bound, none left unsupported: the route's own startup check passes.
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
-    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS) }));
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
+});
+
+// Run a probe family alongside the production manifest through the production
+// factory. Minimal failure: createHostIpcBindings skips the manifest, binds a family with a copy
+// of the ctx main.ts built, or hostIpcResultFields drops or silently overrides manifest fields.
+// Tier: runner, in-process.
+test('createHostIpcBindings serves a manifest family with the ctx main.ts built, and its result fields join the table', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const runtime = { owner: 'owner-probe-a' };
+  const ctx = testAssemblyContext({ runtime });
+  const bound = [];
+  const probe = {
+    family: 'assembly-probe',
+    resultFields: { 'assembly-probe:get': { result: { owner: 'required' } } },
+    bind: (given) => {
+      bound.push(given);
+      return { 'assembly-probe:get': ([suffix]) => ({ owner: `${given.ownerId()}${suffix}` }) };
+    },
+  };
+  const table = createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, [...HOST_FAMILY_ASSEMBLY, probe]);
+  assert.equal(bound.length, 1);
+  assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
+  assert.deepEqual(Object.keys(table).sort(),
+    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx)), 'assembly-probe:get'].sort());
+  runtime.owner = 'owner-probe-b';
+  assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
+
+  const fields = hostIpcResultFields([...HOST_FAMILY_ASSEMBLY, probe]);
+  assert.deepEqual(fields['assembly-probe:get'], probe.resultFields['assembly-probe:get']);
+  assert.deepEqual({ ...fields, 'assembly-probe:get': undefined }, { ...HOST_IPC_RESULT_FIELDS, 'assembly-probe:get': undefined });
+  const inlineChannel = Object.keys(HOST_IPC_RESULT_FIELDS)[0];
+  assert.throws(() => hostIpcResultFields([{ ...probe, resultFields: { [inlineChannel]: {} } }]), /declared twice/);
 });
 
 // Type half: the ResultFields tables in ipc-bindings/ stop type checking when the
@@ -371,7 +570,7 @@ test('desktop proxy and Host route agree over real HTTP with the production bind
   let owner = OWNER;
   const events = [];
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, assertWritable: () => {}, log: event => events.push(event),
-    bindings: createHostIpcBindings({ ...STUB_BINDINGS_DEPS, getLiveSession: id => (id === 'running' ? live : undefined) }) });
+    bindings: createHostIpcBindings({ ...STUB_BINDINGS_DEPS, getLiveSession: id => (id === 'running' ? live : undefined) }, testAssemblyContext()) });
   const server = createHostServer({ token: TOKEN, instanceId: 'host-a', probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true, ipcRoute: route, getAuthState: () => ({ ...owner, canEnterApp: true }) });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -709,11 +908,12 @@ async function taskProjectionFixture(t, { persistMessage = async () => {}, proje
         commitProvisional,
         runAutoTitle: titles.runAutoTitle,
         isTurnRunning: queue.isTurnRunning,
+        isTurnContinuationPending: queue.isTurnContinuationPending,
         isLiveTurnRunning: queue.isLiveTurnRunning,
         capturePiSkillPreparation: queue.capturePiSkillPreparation,
         preparePiSkillRuntime: queue.preparePiSkillRuntime,
       },
-    }),
+    }, testAssemblyContext()),
   });
   const request = await serve(t, { ipcRoute, commitProvisionalSession: commitProvisional,
     profileHold: queue.profileHoldReason });

@@ -63,6 +63,7 @@ const mocks = vi.hoisted(() => ({
   setSessionFastMode: vi.fn(),
   setSessionEffort: vi.fn(),
   executePreRunHook: vi.fn(),
+  movedTask: vi.fn(),
   isSessionInTurn: vi.fn(() => false),
 }));
 
@@ -111,6 +112,11 @@ vi.mock('../../maker-ipc/register.js', () => ({
 
 vi.mock('../workdir-resolver', () => ({
   resolveWorkingDir: mocks.resolveWorkingDir,
+}));
+
+vi.mock('../../task-migration/moveFence', () => ({
+  readTaskMoveStateSafely: mocks.movedTask,
+  taskMoveInputMessage: () => 'TASK_MOVING: please wait',
 }));
 
 vi.mock('../runners/_shared', async (importOriginal) => {
@@ -556,9 +562,43 @@ beforeEach(() => {
   mocks.getSessionProvider.mockReturnValue(null);
   mocks.setSessionProvider.mockReset();
   mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: false });
+  mocks.movedTask.mockReset();
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
+  it('defers a queue rejection from the move fence even when the move has already failed', async () => {
+    const session = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const { runner, notifier } = createRunnerHarness(session.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule({ recurring: false }), { ...createFireContext(), timed: true });
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+
+    enqueueLast(queue).onPersistedFailure?.('TASK_MOVING: please wait', false);
+
+    await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'task-moving' });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  it.each(['preparing', 'accepted'] as const)('defers an enqueued one-shot when its task starts moving (%s)', async (phase) => {
+    const session = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const { runner, notifier } = createRunnerHarness(session.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule({ recurring: false }), { ...createFireContext(), timed: true });
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    mocks.movedTask.mockReturnValue({ state: 'moving', deviceId: 'studio', sessionId: 'new-task' });
+
+    if (phase === 'preparing') {
+      await queue.acceptRaw();
+    } else {
+      await expect(enqueueLast(queue).onAccepted({ permissionMode: 'ask', planMode: false }))
+        .rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
+    }
+    await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'task-moving' });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
   // Unit: a terminal agent event alone used to mark the automation successful even when delivery failed.
   it.each(['refusal', 'silent-completion', 'silent-run', 'prepare-error', 'desktop'] as const)(
     'settles the queued model turn separately from Feishu delivery: %s', async mode => {
@@ -595,6 +635,41 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally { begin.mockRestore(); match.mockRestore(); }
   });
 
+  it.each([
+    { result: '  NO_REPLY  ', group: true, stop: true },
+    { result: 'The literal NO_REPLY is documented', group: true, stop: false },
+    { result: 'NO_REPLY', group: false, stop: false },
+  ])('settles a Feishu-bound run with Cindy delivery=$group: $result', async ({ result, group, stop }) => {
+    const feishu = await import('../feishuDelivery.js');
+    const cindy = await import('../cindyGroupDelivery.js');
+    const match = vi.spyOn(feishu, 'scheduledFeishuTarget').mockReturnValue('official');
+    const finishFeishu = vi.fn(async () => undefined);
+    const finishCindy = vi.fn(async () => undefined);
+    const beginFeishu = vi.spyOn(feishu, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish: finishFeishu, release: vi.fn() });
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
+      targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
+      finish: finishCindy, advancePersistentBinding: vi.fn(),
+    });
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, notifier } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule(group ? { groupDelivery: { groupId, sender: 'assistant' } } : {});
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => false } as unknown as Scheduler);
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'text', data: { text: result, isFinal: true, isFullText: true }, source: 'claude-code' });
+      h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code' });
+      expect((await fire).resultText).toBe(stop ? undefined : result);
+      expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      else expect(beginCindy).not.toHaveBeenCalled();
+      if (stop) expect(notifier.notify).not.toHaveBeenCalled();
+    } finally { beginCindy.mockRestore(); beginFeishu.mockRestore(); match.mockRestore(); }
+  });
+
   // #10802 / unit: before accept there is no Session event listener. The
   // scheduler must settle from the queued failure callback, not its later poll.
   // Only the real typed snapshot deadline is handed to #10834's backoff recovery;
@@ -617,8 +692,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const snapshots = new GitSnapshotCoordinator({
       snapshotTimeoutMs: 50, recordTurnAttempt, readAutoSnapshotEnabled: () => false,
       detectRepoRoot: vi.fn(), getSessionContext: vi.fn(), resolveAnchor: vi.fn(),
-      getLastUserPrompt: vi.fn(), createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: { ...createLogger(), debug: vi.fn() },
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
+      logger: { ...createLogger(), debug: vi.fn() },
     });
     const vendorSend = vi.fn();
     const persisted = vi.fn();
