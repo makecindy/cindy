@@ -30,7 +30,6 @@ export class LearnRunStore {
   /** 写串行化:并发 put()(如多个 revision watcher)排队落盘,避免共用
    *  tmp 文件互相 rename 覆盖(review 修正)。 */
   private writeChain: Promise<void> = Promise.resolve();
-  private commitRevision = 0;
 
   load(): Promise<void> {
     const file = this.file;
@@ -42,11 +41,9 @@ export class LearnRunStore {
   private async loadCommitted(file: HostRunFile): Promise<void> {
     file.assertReadable();
     if (!this.loadPromise) {
-      const revision = this.commitRevision;
       this.loadPromise = file.read().then(raw => {
         file.assertReadable();
-        const committed = parseCommittedRuns(raw);
-        if (revision === this.commitRevision) this.runs = committed;
+        this.runs = parseCommittedRuns(raw);
       }).catch(error => {
         this.loadPromise = null;
         throw error;
@@ -91,6 +88,7 @@ export class LearnRunStore {
   async put(run: LearnRunPublic): Promise<void> {
     const file = this.file;
     if ('update' in file) {
+      if (this.loadPromise) await this.loadPromise;
       let next = this.runs;
       file.update(raw => {
         next = parseCommittedRuns(raw).set(run.runId, structuredClone(run));
@@ -98,7 +96,6 @@ export class LearnRunStore {
         return { schemaVersion: 1, runs: [...next.values()].sort(byNewest) };
       });
       this.runs = next;
-      this.commitRevision++;
       return;
     }
     this.runs.set(run.runId, run);

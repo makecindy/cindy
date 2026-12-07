@@ -188,12 +188,17 @@ test('the persisted Learn grant is consumed once and the guarded SQL commit refu
   const totals = f.raw.prepare('SELECT total_changes()').pluck();
   const before = totals.get();
   const pending = consume(request, 'instance');
+  const refused = assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
   await reachedClaim.promise;
   f.hold();
   releaseClaim.resolve();
-  assert.equal((await pending).ok, false);
+  await refused;
+  await assert.rejects(consume(request, 'instance'), { code: 'PRECONDITION_FAILED' });
   assert.equal(totals.get(), before);
   f.release();
+  f.switchOwner('B');
+  await assert.rejects(consume(request, 'instance'), { code: 'OWNER_CHANGED' });
+  f.switchOwner('A', scope.database);
   const next = f.open();
   const current = bindLearnInvocationGrantConsumer(next.database.client, next.assertWrite);
   assert.equal((await current(request, 'old-instance')).ok, false);
@@ -306,6 +311,29 @@ test('Learn returns detached cache objects and checks the owner of direct store 
   assert.throws(() => scope.store.list(), { code: 'OWNER_CHANGED' });
   await assert.rejects(Promise.resolve().then(() => scope.store.load()), { code: 'OWNER_CHANGED' });
   await assert.rejects(scope.staging.collectProposalFiles(scope.root), { code: 'OWNER_CHANGED' });
+});
+
+test('a Learn put on the same store waits for an in-flight history read', async t => {
+  const f = fixture(t);
+  const writer = f.open();
+  await writer.store.put(storedRun);
+  const file = path.join(writer.root, 'runs.json');
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    if (args[0] === file) { entered.resolve(); await release.promise; }
+    return open(...args);
+  });
+  const listing = writer.list();
+  await Promise.race([entered.promise, listing]);
+  const updated = { ...storedRun, status: 'failed' as const };
+  const saving = writer.store.put(updated);
+  const beforeRelease = fs.readFileSync(file, 'utf8');
+  release.resolve();
+  await Promise.all([listing, saving]);
+  assert.deepEqual(JSON.parse(beforeRelease).runs, [storedRun]);
+  assert.deepEqual(await writer.list(), [updated]);
 });
 
 test('a read paused before open refuses a different inode even at the same history name', async t => {

@@ -1,6 +1,7 @@
 import type { StartSkillLearningParams } from '@cindy/mcps';
 import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 
+import { isIpcError } from '../../shared/ipc-errors.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import {
@@ -97,6 +98,7 @@ function matchesInvocation(
 export function createLearnInvocationGrantConsumer(
   readLatestUserInvocation: ReadLatestUserInvocation,
   consumeUserInvocation: ConsumeUserInvocation,
+  shouldPropagateError?: (error: unknown) => boolean,
 ): (
   request: StartSkillLearningParams,
   sessionInstanceId: string | undefined,
@@ -106,6 +108,7 @@ export function createLearnInvocationGrantConsumer(
     try {
       latest = await readLatestUserInvocation(request.callerSessionId);
     } catch (error) {
+      if (shouldPropagateError?.(error)) throw error;
       return {
         ok: false,
         errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' : 'INTERNAL',
@@ -158,6 +161,7 @@ export function createLearnInvocationGrantConsumer(
         sessionInstanceId,
       );
     } catch (error) {
+      if (shouldPropagateError?.(error)) throw error;
       return {
         ok: false,
         errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' : 'INTERNAL',
@@ -279,5 +283,6 @@ export function bindLearnInvocationGrantConsumer(dbClient: DbClient, assertCurre
     },
     (sessionId, messageId, instanceId) =>
       consumeUserInvocation(dbClient, sessionId, messageId, instanceId, assertCurrent),
+    error => isIpcError(error) && (error.code === 'OWNER_CHANGED' || error.code === 'PRECONDITION_FAILED'),
   );
 }
