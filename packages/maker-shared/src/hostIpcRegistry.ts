@@ -58,6 +58,7 @@ export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
   readonly nativeHostInstance?: string;
+  readonly focus?: HostIpcFocusRequest;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;
@@ -117,6 +118,26 @@ export const HOST_IPC_PROTOCOL = 1;
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
+export const HOST_IPC_FOCUS_CHANNEL = 'ghosts:session-focused';
+export const HOST_IPC_FOCUS_HEADER = 'x-cindy-ipc-focus';
+
+export interface HostIpcFocusRequest {
+  readonly generation: number;
+  readonly ticket?: string;
+}
+
+export function isHostIpcFocusTicket(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
+}
+
+export function readHostIpcFocusRequest(value: unknown): HostIpcFocusRequest | undefined {
+  if (typeof value !== 'string') return;
+  const [sequence, ticket, extra] = value.split(':');
+  if (!sequence || !/^[1-9][0-9]{0,15}$/.test(sequence) || extra !== undefined
+    || (ticket !== undefined && !isHostIpcFocusTicket(ticket))) return;
+  const generation = Number(sequence);
+  if (Number.isSafeInteger(generation)) return { generation, ticket };
+}
 export const HOST_INSTANCE_HEADER = 'x-cindy-host-instance';
 export const HOST_IPC_CONTRACT_HEADER = 'x-cindy-ipc-contract';
 export const HOST_IPC_DEFAULT_TIMEOUT_MS = 30_000;

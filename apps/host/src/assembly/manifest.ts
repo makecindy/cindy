@@ -3,6 +3,7 @@ import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
 import { companionCloudAssembly } from './companion-cloud.js';
+import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
@@ -20,7 +21,7 @@ import { remoteSshAssembly } from './remote-ssh.js';
 
 export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   companionCloudAssembly,
-  gitGithubFamily, imBindingsAssembly, makerAgentBinariesFamily, makerAgentResourceSettingsFamily, makerAuxiliaryModelsFamily,
+  ghostsFamily, gitGithubFamily, imBindingsAssembly, makerAgentBinariesFamily, makerAgentResourceSettingsFamily, makerAuxiliaryModelsFamily,
   makerGoalAssembly, makerProviderAuthFamily, makerSubscriptionPoolFamily, ownerLocationResetAssembly, pluginAuthorFamily,
   providerCatalogFamily, providerCustomFamily, remoteSshAssembly,
 ];

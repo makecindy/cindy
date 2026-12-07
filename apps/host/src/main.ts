@@ -2946,6 +2946,7 @@ const hostAssemblyContext = createHostAssemblyContext({
       ? claudeStartupProbe.done : undefined,
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
+  getGhostsIpcService: () => ghostsIpcService,
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -3003,7 +3004,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {

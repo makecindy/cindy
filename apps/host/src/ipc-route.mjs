@@ -2,6 +2,8 @@ import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
   HOST_IPC_CALLER_DOCUMENT_HEADER,
+  HOST_IPC_FOCUS_CHANNEL,
+  HOST_IPC_FOCUS_HEADER,
   HOST_IPC_ENTRIES,
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
@@ -11,6 +13,8 @@ import {
   isOwnerLocationChooser,
   hostIpcFingerprint,
   isHostIpcOwnerStamp,
+  isHostIpcFocusTicket,
+  readHostIpcFocusRequest,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
@@ -107,6 +111,13 @@ export function createHostIpcRoute(deps) {
     if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
       return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
     }
+    const focusHeader = headers[HOST_IPC_FOCUS_HEADER];
+    const focus = channel === HOST_IPC_FOCUS_CHANNEL && focusHeader !== undefined
+      ? readHostIpcFocusRequest(focusHeader) : undefined;
+    if (channel === HOST_IPC_FOCUS_CHANNEL && focusHeader !== undefined && (!focus || !callerDocument || !trustedNativeClient)) {
+      return reject(400, 'INVALID_PARAMS', 'Invalid focus confirmation');
+    }
+    const clearsDocumentFocus = focus && !focus.ticket && body.args[0] === null;
     let checkReply;
     const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
@@ -114,6 +125,7 @@ export function createHostIpcRoute(deps) {
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
+      ...(focus ? { focus } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
@@ -133,7 +145,7 @@ export function createHostIpcRoute(deps) {
       }
     };
     try {
-      if (hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
+      if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
@@ -151,7 +163,8 @@ export function createHostIpcRoute(deps) {
     if (!ownerIsCurrent(ctx.owner)) {
       return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
     }
-    const mismatch = checkHostIpcValue(entry.result, result, 'result');
+    const mismatch = focus && !focus.ticket && isHostIpcFocusTicket(result)
+      ? undefined : checkHostIpcValue(entry.result, result, 'result');
     return {
       status: 200, body: { ok: true, result }, mismatch, checkReply,
       replyScopeIsCurrent: isReplyCurrent || requestReplyChecks.length || getHostIpcReplyChecks(ctx)
@@ -165,6 +178,8 @@ export function createHostIpcRoute(deps) {
       return {
         protocol: HOST_IPC_PROTOCOL,
         instanceId: deps.instanceId ?? '',
+        ...(byChannel.has(HOST_IPC_FOCUS_CHANNEL) && !unsupported.has(HOST_IPC_FOCUS_CHANNEL)
+          ? { focusConfirmation: true } : {}),
         entries: entries
           .filter(entry => !unsupported.has(entry.channel) && entry.audience.includes('local'))
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),

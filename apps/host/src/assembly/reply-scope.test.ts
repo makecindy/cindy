@@ -64,7 +64,7 @@ test('every git-github channel is registered with the GitHub family scope', () =
   const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['companion-cloud', 'git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth', 'owner-location-resets', 'provider-custom', 'remote-ssh']);
+    ['companion-cloud', 'ghosts', 'git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth', 'owner-location-resets', 'provider-custom', 'remote-ssh']);
 });
 
 test('each directory write is claimed only by the owner-location-resets family', () => {
@@ -92,6 +92,17 @@ test('the auxiliary-model, Claude sign-in and custom provider families claim eve
   for (const { replyChannels } of HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels)) {
     for (const channel of replyChannels!) assert.equal(typeof scopes(channel), 'function', channel);
   }
+});
+
+test('each ghost projection and focus reply has one scope in the production assembly', () => {
+  const ctx = testAssemblyContext();
+  const scopes = createHostReplyScopes(ctx);
+  const ghosts = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'ghosts')!;
+  for (const channel of ['ghosts:session-focused', 'ghosts:ui-prompts', 'ghosts:models:list']) {
+    assert.equal(scopes(channel)?.(), true, channel);
+  }
+  assert.equal(scopes('ghosts:reload'), undefined);
+  assert.throws(() => createHostReplyScopes(ctx, [...HOST_FAMILY_ASSEMBLY, ghosts]), /two reply scopes/);
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {
