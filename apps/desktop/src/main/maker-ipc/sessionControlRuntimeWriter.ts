@@ -1,4 +1,5 @@
-import type { AgentKind, Effort } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
+import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
@@ -56,10 +57,16 @@ export function createKeepSessionTaskChoice({
   };
 }
 
-type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
+type RuntimeWriter<Kind extends EngineKind> = (
+  input: Parameters<SessionControlServiceDeps['setSessionRuntime']>[0],
+) => Promise<SessionRuntimeSetResult<AgentKind | Kind>>;
+
+type RuntimeRoutePorts<Kind extends EngineKind> = Pick<SessionRuntimeSelectionPorts,
   'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'> & {
   keepSessionTaskChoice: ReturnType<typeof createKeepSessionTaskChoice>;
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;
+  /** Optional fallback profile reader for plugin-engine (acp) tasks switching off onto a built-in harness. */
+  readAcpSessionRuntimeProfiles?: (sessionId: string) => Promise<{ effective: ToolRuntimeProfile<Kind> } | null>;
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
   applySessionRuntimeSelection: ApplySessionRuntimeSelection;
@@ -93,19 +100,19 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';
       };
-    }) => Promise<SessionRuntimeSetResult>;
-  }) => Promise<SessionRuntimeSetResult>;
+    }) => Promise<SessionRuntimeSetResult<AgentKind | Kind>>;
+  }) => Promise<SessionRuntimeSetResult<AgentKind | Kind>>;
 };
 
 /** The runtime writer of the session control service. The selection function is bound lazily
  * because register.ts replaces its startup implementation after assembling this service. */
-export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): SessionControlServiceDeps['setSessionRuntime'] {
+export function createSessionControlRuntimeWriter<Kind extends EngineKind = AgentKind>(ports: RuntimeRoutePorts<Kind>): RuntimeWriter<Kind> {
   const { agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
-    keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
+    keepSessionTaskChoice, readSessionRuntimeProfiles, readAcpSessionRuntimeProfiles, readUsableAgentDeviceProviders,
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
     isSelfDeviceId, settlePendingRuntimeControlIfIdle, applyModelGroup } = ports;
-  const writeConcrete: SessionControlServiceDeps['setSessionRuntime'] = async ({
-    targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding,
+  const writeConcrete: RuntimeWriter<Kind> = async ({
+    targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding, builtinSourceOnly,
   }) => {
     const normalizedAgentDeviceId =
       typeof patch.agentDeviceId === 'string' && isSelfDeviceId?.(patch.agentDeviceId)
@@ -137,13 +144,15 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
     const revisesStagedSelection = normalizedPatch.harness === undefined && normalizedPatch.agentDeviceId === undefined &&
       stagedSelectionProfile(agentSwitchPending.get(targetSessionId)) !== null;
     if (normalizedPatch.harness !== undefined || normalizedPatch.agentDeviceId !== undefined || revisesStagedSelection) {
-      return keepAsTaskChoice(await setSessionRuntimeHarness({
+      return keepAsTaskChoice(await setSessionRuntimeHarness<AgentKind | Kind>({
         withSessionLock: withSendToSessionLock,
         ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
         generation: (id) => getSessionRuntimeControlSnapshot(id).generation,
         pendingRevision: (id) => agentSwitchPending.revision!(id),
         pending: (id) => agentSwitchPending.get(id),
-        read: async (id) => (await readSessionRuntimeProfiles(id))?.effective ?? null,
+        read: async (id) => (await readSessionRuntimeProfiles(id))?.effective
+          ?? (builtinSourceOnly ? null : (await readAcpSessionRuntimeProfiles?.(id))?.effective)
+          ?? null,
         resolve: async (profile, explicit) => {
           const reroute = profile.agentDeviceId ? undefined
             : await assertModelRouteUsable(profile.agentKind, profile.model, profile.providerId);
@@ -301,7 +310,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
         beforeMutation: input.beforeMutation,
         ...(input.patch.effort !== undefined ? { effort: input.patch.effort } : {}),
         ...(input.patch.fastMode !== undefined ? { fastMode: input.patch.fastMode } : {}),
-        writeConcrete,
+        writeConcrete: (choice) => writeConcrete({ ...choice, builtinSourceOnly: input.builtinSourceOnly }),
       });
     }
     return writeConcrete(input);

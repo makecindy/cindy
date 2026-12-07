@@ -11,7 +11,7 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 /** Persisted route as the store returns it: every field normalized, no length cap on stored text. */
-const BOT_MODEL_ROUTE: HostIpcSchema = {
+export const BOT_MODEL_ROUTE: HostIpcSchema = {
   type: 'object',
   properties: {
     harness: { type: 'string', enum: ['claude', 'codex', 'pi', 'acp'] },

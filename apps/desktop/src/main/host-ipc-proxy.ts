@@ -39,6 +39,8 @@ import {
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
   checkHostIpcValue,
+  findHostIpcEntry,
+  hostIpcAccessForArgs,
   hostIpcFingerprint,
   hostIpcPath,
   type HostIpcEntry,
@@ -68,10 +70,11 @@ export interface HostIpcProxyDeps {
   readonly log?: (message: string, meta?: Record<string, unknown>) => void;
 }
 
-interface CallerDocument { readonly id: string; readonly signal: AbortSignal }
+interface CallerScope { readonly id?: string; readonly signal: AbortSignal }
+interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
-  invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): Promise<unknown>;
+  invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   /** Forget the negotiated manifest; the next call negotiates again (e.g. after the event stream reconnects). */
   invalidate(): void;
 }
@@ -91,6 +94,11 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
 );
 
+const GROUP_SCHEDULE_CHANNELS = new Set([
+  'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
+  'maker:schedule:list-runs', 'maker:schedule:update',
+]);
+
 const HOST_STOPPING = 'host_stopping';
 
 export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
@@ -106,13 +114,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
-    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerDocument;
+    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerScope;
     /** The handler may keep working after it accepts the request (run-now). */
     acceptedWork?: boolean;
   }): Promise<Reply> {
     const controller = new AbortController();
     const document = options.document;
     document?.signal.throwIfAborted();
+    let payload: string | undefined;
+    try { payload = JSON.stringify(body ?? null); }
+    catch { throw createIpcError('INVALID_PARAMS', 'Host request could not be encoded'); }
     const signal = document ? AbortSignal.any([controller.signal, document.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), options.timeoutMs);
     if (options.acceptedWork) waitingForAcceptedWork.add(controller);
@@ -125,10 +136,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
-          ...(document ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
+          ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
-        body: JSON.stringify(body ?? null),
+        body: payload,
       });
       const text = await response.text();
       let parsed: unknown = null;
@@ -356,13 +367,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     entry: HostIpcEntry,
     args: readonly unknown[],
     owner: HostIpcOwnerView,
-    document?: CallerDocument,
+    document?: CallerScope,
     explicitInstance?: string,
   ): Promise<unknown> {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const fingerprint = hostIpcFingerprint(entry);
     const offered = await negotiated(instance);
+    if (GROUP_SCHEDULE_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (entry.access === 'write') {
+        const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
+        if (input && typeof input === 'object' && 'groupDelivery' in input) {
+          if (extended) throw unsupported(extended);
+          throw unsupported(entry);
+        }
+      }
+    }
+    const fingerprint = hostIpcFingerprint(entry);
     document?.signal.throwIfAborted();
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
     // JSON.stringify turns trailing `undefined` array elements into `null`, which would fail
@@ -399,11 +422,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: deps.readOwner() };
+      const access = hostIpcAccessForArgs(entry, args);
       try {
         return await attempt(entry, args, before.owner, document);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (entry.access !== 'read') {
+        if (access !== 'read') {
           // Never replay a write automatically, and only clear cached attachment
           // state if it still belongs to the failed instance so concurrent calls
           // that already moved to a newer Host are never clobbered.
@@ -461,22 +485,36 @@ export function registerHostIpcProxies(input: {
   readonly proxy: HostIpcProxy;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
+  readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
   const entries = input.entries ?? HOST_IPC_ENTRIES;
+  const outboxCommand = entries.find(entry => entry.channel === 'maker:bot-group:outbox-command');
   // One signal cancels every in-flight invocation for the old document. The
   // next document receives a fresh token even when its WebContents is reused.
-  const documents = new WeakMap<IpcMainInvokeEvent['sender'], { id: string; abort: AbortController }>();
-  const newDocument = () => ({ id: randomUUID(), abort: new AbortController() });
+  type Document = { id: string; abort: AbortController; outboxOwner?: unknown };
+  const documents = new WeakMap<IpcMainInvokeEvent['sender'], Document>();
+  const newDocument = (): Document => ({ id: randomUUID(), abort: new AbortController() });
   function currentDocument(sender: IpcMainInvokeEvent['sender']) {
     let document = documents.get(sender);
     if (document) return document;
     document = newDocument();
     documents.set(sender, document);
-    const revoke = () => documents.get(sender)?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
+    const revoke = () => {
+      const closing = documents.get(sender);
+      if (!closing || closing.abort.signal.aborted) return;
+      closing.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
+      // Release even after the claim HTTP response completed. Host scopes this
+      // command to the old document and keeps sends that already started.
+      if (outboxCommand && closing.outboxOwner) {
+        void input.proxy.invoke(outboxCommand, [{ action: 'release', owner: closing.outboxOwner }],
+          { id: closing.id, signal: new AbortController().signal }).catch(() => undefined);
+      }
+    };
     sender.once('destroyed', () => { revoke(); documents.delete(sender); });
+    sender.on('render-process-gone', revoke);
     sender.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
       if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) revoke();
     });
@@ -497,8 +535,13 @@ export function registerHostIpcProxies(input: {
     input.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
-      const { id, abort } = currentDocument(event.sender);
-      return input.proxy.invoke(entry, args, { id, signal: abort.signal });
+      const current = currentDocument(event.sender);
+      if (entry === outboxCommand) {
+        const command = args[0] as { action?: unknown; owner?: unknown } | undefined;
+        if (command?.action === 'claim') current.outboxOwner = command.owner;
+      }
+      const document = { id: current.id, signal: current.abort.signal };
+      return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
     });
   }
   return entries.map((entry) => entry.channel);

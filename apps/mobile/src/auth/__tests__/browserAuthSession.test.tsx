@@ -18,6 +18,7 @@ const native = vi.hoisted(() => ({
   writeSecure: vi.fn(),
   logoutCleanup: vi.fn(),
   unregisterPush: vi.fn(),
+  clearAnalyticsConsent: vi.fn(async () => {}),
   clearSpeaker: vi.fn(),
   retrySpeaker: vi.fn(),
   appStates: new Set<(state: string) => void>(),
@@ -41,6 +42,7 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock('expo-router', () => ({ useRouter: () => ({ replace: native.replaceRoute }) }));
+vi.mock('@/session/projectIconDiskCacheExpo', () => ({ clearProjectIconDiskCache: async () => {} }));
 vi.mock('../../../app/(auth)/login', () => ({
   LoginScreen: ({ onClose }: { onClose?: () => void }) => { native.closeAccount = onClose; return null; },
 }));
@@ -131,7 +133,7 @@ vi.mock('@/auth/ssoOrgHistory', () => ({ rememberSsoOrgIdentifier: async () => {
 vi.mock('@/auth/canaryChannelSync', () => ({}));
 vi.mock('@/auth/xdOrgBetaDefault', () => ({}));
 vi.mock('@/analytics/mobileTapdb', () => ({ setTapdbUser: async () => {}, clearTapdbUser: async () => {}, stopMobileTapdbReporting: async () => {} }));
-vi.mock('@/analytics/analyticsConsentStore', () => ({ clearAnalyticsConsent: async () => {} }));
+vi.mock('@/analytics/analyticsConsentStore', () => ({ clearAnalyticsConsent: native.clearAnalyticsConsent }));
 vi.mock('@/notifications/pushNotifications', () => ({ unregisterPushTokenBestEffort: native.unregisterPush }));
 vi.mock('@/session/agentCapabilitiesCache', () => ({ resetAgentCapabilitiesCache: async () => {} }));
 vi.mock('@/session/composerPaletteCache', () => ({ resetComposerPaletteCache: async () => {} }));
@@ -248,6 +250,7 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.writeSecure.mockReset().mockImplementation(async (key: string, value: string) => { native.storage.set(key, value); });
     native.logoutCleanup.mockReset();
     native.unregisterPush.mockReset();
+    native.clearAnalyticsConsent.mockClear();
     native.clearSpeaker.mockReset().mockResolvedValue(undefined);
     native.retrySpeaker.mockReset().mockResolvedValue(undefined);
     native.deleteSecure.mockReset().mockImplementation(async (key: string) => { native.storage.delete(key); });
@@ -1114,6 +1117,23 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     await start();
     await emitLink(callbackUrl());
     expect(auth.loginState?.step).toBe('sso-verification');
+  });
+
+  it('revokes consent immediately and keeps saved-account activation behind pending logout cleanup', async () => {
+    let finishUnregister!: () => void;
+    native.unregisterPush.mockImplementationOnce(() => new Promise<void>(resolve => { finishUnregister = resolve; }));
+    let logout!: Promise<void>;
+    await act(async () => { logout = auth.logout(); });
+    expect(finishUnregister).toBeDefined();
+    expect(native.clearAnalyticsConsent).toHaveBeenCalledOnce();
+    let settled = false;
+    let activation!: Promise<unknown>;
+    await act(async () => {
+      activation = auth.switchAccount('missing-account').catch(error => error).finally(() => { settled = true; });
+    });
+    expect(settled).toBe(false);
+    await act(async () => { finishUnregister(); await logout; });
+    await expect(activation).resolves.toMatchObject({ code: 'SAVED_ACCOUNT_NOT_FOUND' });
   });
 
   it.each(['logout', 'terminateSession'] as const)('fences OAuth before %s awaits cleanup', async action => {

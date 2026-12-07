@@ -37,6 +37,7 @@ import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import {
@@ -218,8 +219,8 @@ async function createBatch5aHarness(t) {
     fires,
     baseUrl,
     invoke: (channel, ...args) => proxy.invoke(findHostIpcEntry(channel, MAKER_SCHEDULE_IPC), args),
-    rawList: async owner => {
-      const entry = findHostIpcEntry('maker:schedule:list', MAKER_SCHEDULE_IPC);
+    invokeRaw: async (channel, args, owner = routeOwner) => {
+      const entry = findHostIpcEntry(channel, MAKER_SCHEDULE_IPC);
       const response = await fetch(baseUrl + '/api/ipc/' + encodeURIComponent(entry.channel), {
         method: 'POST',
         headers: {
@@ -228,7 +229,7 @@ async function createBatch5aHarness(t) {
           [HOST_INSTANCE_HEADER]: 'host-batch5a',
           [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
         },
-        body: JSON.stringify({ args: [], owner }),
+        body: JSON.stringify({ args, owner }),
       });
       return { status: response.status, body: await response.json() };
     },
@@ -250,7 +251,7 @@ async function createBatch5aHarness(t) {
 }
 
 /** Real production scheduler for guard regressions (no Agent ever fires). */
-async function createProductionSchedulerHarness(t) {
+async function createProductionSchedulerHarness(t, groupPorts = {}) {
   t = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5a-prod-'));
   const sqlite = new Database(path.join(profileDir, 'scheduler.db'));
@@ -352,6 +353,7 @@ async function createProductionSchedulerHarness(t) {
   let holdFrom = Number.POSITIVE_INFINITY;
   const unusable = () => { throw new Error('This fixture does not run an Agent'); };
   const runtime = createHostScheduler({
+    ...groupPorts,
     readyWaitMs: 50,
     profileHold: () => {
       holdCalls += 1;
@@ -455,6 +457,52 @@ const CREATE_INPUT = {
   notify: { desktop: true, feishu: false },
 };
 
+test('Host window owns group delivery consent; remote or edited content requires confirmation', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const groupId = '20000000-0000-4000-8000-000000000100';
+  const groupDelivery = { groupId, sender: 'assistant' };
+  const local = { actorId: 'buddy-local', botId: 'local', actorKind: 'bot', status: 'active', isOwned: true, name: 'Local' };
+  const remote = { ...local, actorId: 'buddy-remote', botId: 'remote', name: 'Remote' };
+  let beforeLookup;
+  const service = {
+    canPostAsGroupBuddy: actorId => actorId === local.actorId,
+    resolveGroupActorTarget: async input => {
+      beforeLookup?.();
+      return { ok: true, ...input, actorId: 'assistant-1', actorName: 'Cindy', groupName: 'Fixture Group' };
+    },
+  };
+  const h = await createProductionSchedulerHarness(t, {
+    getGroupChatService: () => service,
+    listScheduleGroupRooms: async () => [
+      { id: groupId, name: 'Fixture Group', supportsGroupAssistant: true, assistantEnabled: true, members: [local, remote] },
+      { id: 'other', name: 'Other', supportsGroupAssistant: true, assistantEnabled: false, members: [remote] },
+      { id: 'legacy-with-companion', name: 'Legacy group with a companion', members: [local] },
+      { id: 'legacy-without-sender', name: 'Legacy group without a sender', members: [remote] },
+    ],
+  });
+  const writes = h.runtime.localWriteOperations;
+  const read = writes['maker:schedule:group-delivery'];
+  const created = await writes['maker:schedule:create']({ ...CREATE_INPUT, groupDelivery });
+  assert.equal((await read(created.id)).state, 'authorized');
+  await writes['maker:schedule:update'](created.id, { prompt: 'Changed result' });
+  const preview = await read(created.id);
+  assert.equal(preview.state, 'confirm');
+  beforeLookup = () => h.setHeld(true);
+  await assert.rejects(() => read(created.id, preview.token), { code: 'PRECONDITION_FAILED' });
+  beforeLookup = undefined;
+  h.setHeld(false);
+  assert.equal((await read(created.id)).state, 'confirm');
+  assert.equal((await read(created.id, preview.token)).state, 'authorized');
+  const remotePlan = await h.runtime.operations['maker:schedule:create']({
+    ...CREATE_INPUT, groupDelivery, notify: { desktop: false, feishu: false },
+  });
+  assert.equal((await read(remotePlan.id)).state, 'confirm');
+  const companions = [{ botId: local.botId, name: local.name }];
+  assert.deepEqual(await h.runtime.localOperations['maker:schedule:group-delivery-targets'](), [
+    { id: groupId, name: 'Fixture Group', assistantEnabled: true, eligibleBuddies: companions },
+    { id: 'legacy-with-companion', name: 'Legacy group with a companion', assistantEnabled: false, eligibleBuddies: companions },
+  ]);
+});
+
 test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread channels with zero result_mismatch', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createBatch5aHarness(t);
 
@@ -472,6 +520,18 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
 
   const updated = await h.invoke('maker:schedule:update', created.id, { name: 'Morning report' });
   assert.equal(updated.name, 'Morning report');
+
+  const groupDelivery = { groupId: '20000000-0000-4000-8000-000000000100', sender: 'assistant' };
+  assert.deepEqual((await h.invoke('maker:schedule:update:v2', created.id, { groupDelivery })).groupDelivery, groupDelivery);
+  const legacyGet = await h.invokeRaw('maker:schedule:get', [created.id]);
+  assert.equal(legacyGet.status, 200);
+  assert.equal(Object.hasOwn(legacyGet.body.result, 'groupDelivery'), false);
+  assert.deepEqual((await h.invoke('maker:schedule:list:v2'))[0].groupDelivery, groupDelivery);
+  assert.equal(Object.hasOwn(await h.invoke('maker:schedule:pause', created.id), 'groupDelivery'), false);
+  await h.invoke('maker:schedule:resume', created.id);
+  assert.deepEqual((await h.invoke('maker:schedule:get:v2', created.id)).groupDelivery, groupDelivery);
+  await h.invoke('maker:schedule:update:v2', created.id, { groupDelivery: null });
+  assert.equal((await h.invoke('maker:schedule:get:v2', created.id)).groupDelivery, undefined);
 
   const ran = await h.invoke('maker:schedule:run-now', created.id);
   assert.match(ran.runId, /^id-/);
@@ -592,7 +652,7 @@ test('maker-schedule: owner switch and account boundary return stable typed erro
   h.setBoundaryPending(false);
 
   // A stale ingress stamp is rejected by the route before any handler runs.
-  const stale = await h.rawList({ dataOwnerId: 'someone-else', ownerGeneration: 1 });
+  const stale = await h.invokeRaw('maker:schedule:list', [], { dataOwnerId: 'someone-else', ownerGeneration: 1 });
   assert.equal(stale.status, 409);
   assert.equal(stale.body.error.code, 'owner_scope_changed');
 
@@ -996,6 +1056,29 @@ test('maker-schedule: run-now keeps finishing its background run after the clien
   const result = await pending;
   assert.equal(typeof result.runId, 'string');
   assert.deepEqual(runStatuses(), ['success'], 'the terminal status must still land after the disconnect');
+});
+
+test('maker-schedule: an automation left on a task a desktop moved away never runs on the Host', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const operations = production.runtime.localWriteOperations;
+  production.sqlite.prepare("INSERT INTO sessions (id, status, agent_kind, working_dir) VALUES ('moved-task', 'active', 'claude-code', ?)")
+    .run(production.profileDir);
+  const created = await operations['maker:schedule:create']({
+    name: 'Left behind', prompt: 'Keep going', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, agentKind: 'claude-code', workingDir: production.profileDir,
+    targetSessionId: 'moved-task', useWorktree: false, notify: { desktop: false, feishu: false },
+  });
+  // The desktop confirmed the move and exited before it removed this automation.
+  const moveId = crypto.randomUUID();
+  atomicWriteFileSync(path.join(ownerScopedUserDataPath('task-copies'), 'records', 'moved-task.json'), JSON.stringify({
+    kind: 'outgoing', id: moveId, sessionId: 'moved-task', targetDeviceId: 'other-computer',
+    targetSessionId: moveId, stage: 'complete', move: true, workingDir: production.profileDir,
+  }));
+  await operations['maker:schedule:run-now'](created.id);
+  const runs = production.sqlite.prepare('SELECT status, result_text AS resultText FROM schedule_runs WHERE schedule_id = ?')
+    .all(created.id);
+  assert.deepEqual(runs.map(run => run.status), ['skipped']);
+  assert.match(runs[0].resultText, /^TASK_MOVED: .*other-computer::/);
 });
 
 test('maker-schedule: create accepts a new local task whose own modelAgentDeviceId key is undefined', { timeout: TEST_TIMEOUT_MS }, async t => {

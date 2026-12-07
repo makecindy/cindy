@@ -170,7 +170,7 @@ function assertTitleIpcCaller(event: Electron.IpcMainInvokeEvent): void {
 const PREDICTION_RECENT_MESSAGE_LIMIT = 6;
 
 /** 预测请求:素材(messages / workingDir)一律由 main 从 DB 读取，不信任 renderer 上报内容。
- * completionRevision 来自本次运行期真实收到的 lastTurnEndedAt push，main 再与 DB 权威值
+ * completionRevision 来自完成通知或已打开会话的 lastTurnEndedAt 快照，main 再与 DB 权威值
  * 复核并作为跨窗口幂等键；turnGen 仅保留 renderer 侧请求代次。 */
 /** 'acp' = 插件引擎任务：推荐与标题一样只用辅助模型链，不经任何引擎。 */
 type PredictionAgentKind = AgentKind | 'acp';
@@ -338,8 +338,8 @@ async function predictPromptForCompletedRevision(
     if (cached.workingDir !== (sessionRow.workingDir ?? null) || cached.agentKind !== agentKind) return null;
     return validateResult(cached.promise);
   }
-  // Opening a completed remote task may reuse a live host prediction, but must
-  // not turn historical navigation into a new paid model request.
+  // An explicit cache lookup ends here on a miss. Reopening the latest completed
+  // reply can also request generation and share its promise with other clients.
   if (request.cacheOnly) return null;
   if (cached?.ownerScope === ownerScope && cached.revision > completionRevision) {
     return null;
@@ -403,6 +403,7 @@ async function predictPromptForCompletedRevision(
     );
     if (activeOwnerScopeKey() !== ownerScope) return null;
     if (latestTurnIsPendingCompletion()) throw new PromptPredictionPendingError();
+    if (material.recent.at(-1)?.role !== 'assistant') return null;
     const messages = material.recent.map((message) => ({
       role: message.role,
       content: message.text,

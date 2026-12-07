@@ -46,6 +46,7 @@ import {
 import { toast } from '@/lib/toast';
 import { buildProjectDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
+import { useProjectLocated } from '@/state/pendingProjectFocus';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList } from '../SessionEntryList';
 import type { SessionClickHandler } from '../SessionItem';
@@ -285,6 +286,7 @@ const ProjectHeader = memo(function ProjectHeader({
 }: ProjectHeaderProps) {
   const FolderIcon = isCollapsed ? Folder : FolderOpen;
   const { t } = useTranslation();
+  const located = useProjectLocated(project.projectKey);
   // remote 项目复用本地专属入口（在文件管理器打开 / 复制深链 / 同步 Codex）会按本机
   // 路径误操作或丢失 host 身份，故这些入口对 remote 一律隐藏；host-aware 版本后续单独迭代。
   const isRemote = project.scope === 'remote';
@@ -405,6 +407,8 @@ const ProjectHeader = memo(function ProjectHeader({
           isEditingName ? 'cursor-text' : 'cursor-pointer',
           'transition-colors',
           !isEditingName && 'hover:bg-sidebar-item-hover',
+          // 命令面板回车、项目链接定位到这里时亮一下悬停底色再淡出(见 markProjectLocated)。
+          located && 'bg-sidebar-item-hover',
         )}
       >
         {/* 仅收起时汇总运行态,避免与展开的子任务同时呼吸(动画挂 wrapper)。 */}

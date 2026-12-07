@@ -111,6 +111,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
+import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
 import { HomeRosterProvider } from './HomeRosterContext';
 import { createDisclosureListCell, DisclosureGroupView, DisclosureItem, ListDisclosureScope, useDisclosurePrepare, useListDisclosureTransition } from './listDisclosureTransition';
@@ -138,7 +139,7 @@ import { sessionPaneLayout } from './sessionPaneLayout';
 import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
-import { HomeProjectMachineLabel } from '@/session/HomeProjectMachineLabel';
+import { HomeProjectMachineLabel, isHomeProjectMachineLabelVisible } from '@/session/HomeProjectMachineLabel';
 import { buildHomeProjectMachineIdentities, type HomeProjectMachineIdentity } from '@/session/homeProjectMachineIdentity';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
 import {
@@ -384,6 +385,7 @@ import { createScheduleIndexDeferRegistry } from '@/session/scheduleIndexDefer';
 import {
   latestMobileSessionRow,
   resolveMobileCollapsedGroupStatus,
+  resolveMobileSessionRowRightSlots,
   resolveMobileSessionRowStatus,
 } from '@/session/sessionRightStatus';
 import { SessionRightSpinner } from '@/session/SessionRightSpinner';
@@ -680,12 +682,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 首页列表持久缓存按账号键控(401 掉线换号不串数据);首页仅登录后可达,user 理应非空。
   const homeCacheUserId = user?.id ?? '';
   const {
+    availabilityVersion,
     connectionEpoch,
     connectionIssue,
     getConnectionState,
     getDeviceConnections,
     getPresenceAvailability,
     invoke,
+    lastPresenceBatch,
     lastPresenceSnapshot,
     presenceVersion,
     recoveringDeviceIds,
@@ -695,6 +699,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     subscribe,
     unsubscribe,
   } = useDeviceLink();
+  const availabilityPresenceVersion = availabilityVersion ?? presenceVersion;
   const revokedDevices = useRevokedDevices();
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
@@ -777,6 +782,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const presenceFreshnessRef = useRef(createPresenceFreshnessTracker());
   // 最近一次已登记 freshness 的快照对象:presence effect 因其它依赖变化重跑时,旧快照不能再算「新」。
   const lastPresenceSnapshotProcessedRef = useRef<PresenceSnapshot | null>(null);
+  const lastPresenceBatchProcessedRef = useRef<readonly PresenceSnapshot[] | null>(null);
   // loadHome 完成时刻的 ref 镜像:首页列表缓存的种入回调用它判断「fresh 是否已先到」,
   // 避免极端竞态下(AsyncStorage 比整轮 loadHome 还慢)用缓存复活已被 removeDevice 清掉的 shard。
   const lastSyncedAtRef = useRef<number | null>(null);
@@ -1064,10 +1070,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   useLayoutEffect(() => {
     if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
     publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
-      scheduleIndex,
       ownedSharedSessions,
     });
-  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, scheduleIndex, ownedSharedSessions]);
+  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions]);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
 
   // Clear the entire account-owned Home projection before paint. The generation ref is already
@@ -1090,6 +1095,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     scheduleEventVersionsRef.current.clear();
     presenceFreshnessRef.current = createPresenceFreshnessTracker();
     lastPresenceSnapshotProcessedRef.current = null;
+    lastPresenceBatchProcessedRef.current = null;
     lastSyncedAtRef.current = null;
     restoredSelectionUnvalidatedRef.current = false;
     retryingDeviceIdsRef.current.clear();
@@ -2393,28 +2399,49 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // a device roster must not synthesize a single-device list or write identity cache from
     // ambient presence snapshots; they fetch the authoritative roster on first focus.
     if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;
-    if (lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot) {
+    const snapshots = lastPresenceBatch?.length ? lastPresenceBatch : [lastPresenceSnapshot];
+    const isFreshBatch = lastPresenceBatch?.length
+      ? lastPresenceBatchProcessedRef.current !== lastPresenceBatch
+      : lastPresenceSnapshotProcessedRef.current !== lastPresenceSnapshot;
+    if (isFreshBatch) {
+      lastPresenceBatchProcessedRef.current = lastPresenceBatch?.length ? lastPresenceBatch : null;
       lastPresenceSnapshotProcessedRef.current = lastPresenceSnapshot;
       markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);
+      for (const snap of snapshots) {
+        if (snap.deviceId !== lastPresenceSnapshot.deviceId) {
+          markPresenceFresh(presenceFreshnessRef.current, snap.deviceId);
+        }
+      }
     }
-    const result = patchDeviceViewsWithPresence(
-      devicesRef.current,
-      lastPresenceSnapshot,
-      selfDeviceId,
-    );
-    const reconciled = reconcileDeviceViews(result.devices);
+    let nextDevices: readonly DeviceView[] = devicesRef.current;
+    let anyChanged = false;
+    const becameControllableDevices: DeviceView[] = [];
+    for (const snap of snapshots) {
+      const result = patchDeviceViewsWithPresence(
+        nextDevices,
+        snap,
+        selfDeviceId,
+      );
+      nextDevices = result.devices;
+      if (result.changed) anyChanged = true;
+      if (result.device && result.becameControllable) {
+        becameControllableDevices.push(result.device);
+      }
+    }
+    const reconciled = reconcileDeviceViews(nextDevices);
     devicesRef.current = reconciled.devices;
-    if (result.changed || reconciled.viewsChanged) setDevices(reconciled.devices);
-    const hydratedDevice = result.device
-      ? reconciled.devices.find((device) => device.deviceId === result.device?.deviceId) ?? result.device
-      : null;
-    if (!hydratedDevice || !result.becameControllable || !isCurrentHomeSyncTarget(hydratedDevice.deviceId)) return;
-    void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
-      if (hydrateResult.superseded) return;
-      if (hydrateResult.failure) setError(hydrateResult.failure);
-      else setError(null);
-    });
-  }, [deviceIdentityCacheReady, hydrateDeviceSessions, isCurrentHomeSyncTarget, lastPresenceSnapshot, reconcileDeviceViews, selfDeviceId]);
+    if (anyChanged || reconciled.viewsChanged) setDevices(reconciled.devices);
+    for (const candidate of becameControllableDevices) {
+      const hydratedDevice =
+        reconciled.devices.find((device) => device.deviceId === candidate.deviceId) ?? candidate;
+      if (!isCurrentHomeSyncTarget(hydratedDevice.deviceId)) continue;
+      void hydrateDeviceSessions(hydratedDevice).then((hydrateResult) => {
+        if (hydrateResult.superseded) return;
+        if (hydrateResult.failure) setError(hydrateResult.failure);
+        else setError(null);
+      });
+    }
+  }, [deviceIdentityCacheReady, hydrateDeviceSessions, isCurrentHomeSyncTarget, lastPresenceBatch, lastPresenceSnapshot, reconcileDeviceViews, selfDeviceId]);
 
   // Auto-heal revoked access: a host only signals a re-grant by accepting a fresh request, so on
   // every (re)connect silently re-probe each revoked device. The one-row invoke clears the
@@ -2995,9 +3022,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => buildHomeProjectMachineIdentities(home, {
       getPresenceAvailability, unresponsiveDevices, revokedDevices,
     }, groupByDevice),
-    // Presence is read through a stable getter; its version/connection epoch must
-    // refresh icons even when the page-local device list has not changed.
-    [home, groupByDevice, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
+    // Presence is read through a stable getter; availability version / connection epoch must
+    // refresh icons without rebuilding on relay/direct route-only presenceVersion ticks.
+    [home, groupByDevice, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices],
   );
   const disconnectedDeviceIds = useMemo(() => {
     const ids = new Set<string>();
@@ -3014,7 +3041,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       }
     }
     return ids;
-  }, [visibleDevices, getPresenceAvailability, presenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
+  }, [visibleDevices, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, unresponsiveDevices, revokedDevices]);
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -3549,17 +3576,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     openNewSession(undefined, suggestion, taskSuggestionsDeviceId);
   }, [openNewSession, taskSuggestionsDeviceId]);
 
+  const logoutMountedRef = useRef(true);
+  useEffect(() => () => { logoutMountedRef.current = false; }, []);
+
   const logout = useCallback(async () => {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
       await auth.logout();
+      if (!logoutMountedRef.current) return;
       // Same landing as settings and the partner entries, without relying on the outer auth redirect.
+      dismissStackToRoot(router);
       router.replace('/login');
     } catch (error) {
-      Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      if (logoutMountedRef.current) {
+        Alert.alert(t('devices.list.alert.actionFailed'), formatRemoteError(error));
+      }
     } finally {
-      setLoggingOut(false);
+      if (logoutMountedRef.current) setLoggingOut(false);
     }
   }, [auth, loggingOut, router, t]);
 
@@ -4437,12 +4471,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     lastInboxPendingCountRef.current = inboxPendingCount;
   }, [inboxPendingCount]);
-  const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
+  const pluginCatalogTargetsRaw = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
     return session.source === 'plugin-page' && deviceId && !isSharedTaskPeer(deviceId) &&
       (!selectedDeviceId || selectedDeviceId === deviceId)
       ? [[deviceId, { deviceId, deviceName: deviceDisplayName(deviceId, session.deviceLinkDeviceName) }] as const] : [];
   })).values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId)), [homeSessions, selectedDeviceId]);
+  const pluginCatalogTargets = useStableValue(
+    pluginCatalogTargetsRaw,
+    (before, after) => before.length === after.length
+      && before.every((item, index) => item.deviceId === after[index]?.deviceId
+        && item.deviceName === after[index]?.deviceName),
+  );
   const homeListContent = (
     <HomeRowDisplayContext.Provider value={rowDisplay}>
     <HomeListViewportContext.Provider value={childViewport}>
@@ -4535,7 +4575,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             </View>
             <View style={[styles.sessionListContent, index === sharedRows.length - 1 && styles.sessionListContentNoDivider]}>
               <View style={styles.sessionTitleRow}>
-                <Text style={styles.sessionTitle} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
+                <Text style={[styles.sessionTitle, styles.sessionTitleFill]} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
               </View>
             </View>
           </Pressable>; })}</DisclosureItem>}
@@ -5976,6 +6016,7 @@ function ProjectRow({
       });
     return configureReorderDragPan(pan);
   }, [displayTitle, kind, onDragEnd, onDragMove, onDragStart, project.key, project.sessionCount]);
+  const hasProjectTrailingDecor = projectMuted || isHomeProjectMachineLabelVisible(machineIdentity);
   const header = (
     <Pressable
       accessibilityHint={reorderable ? t('devices.list.menu.projectOrderManualTip') : undefined}
@@ -6041,7 +6082,12 @@ function ProjectRow({
         )}
       </SessionStatusPulse>
       <View style={styles.projectLabel}>
-        <Text style={[styles.projectTitle, styles.projectFolderTitle]} numberOfLines={1}>{project.title}</Text>
+        <Text
+          style={[styles.projectTitle, hasProjectTrailingDecor && styles.projectFolderTitle]}
+          numberOfLines={1}
+        >
+          {project.title}
+        </Text>
         {projectMuted ? (
           <BellOff
             color={colors.textTertiary}
@@ -6578,8 +6624,10 @@ function HomeSessionRowInner({
   const attention = item.pendingInteractionCount > 0
     || (item.scheduleInfo?.unreadCount ?? 0) > 0
     || item.liveActivity?.attention === true;
-  // 右侧状态槽(替代时间位):与桌面侧栏同一套五档优先级与色表
+  // 右侧状态槽:与桌面侧栏同一套五档优先级与色表
   // (error 红 > awaiting TapTap 蓝 > running spinner > 完成未读绿 > 时间)。
+  // 双行列表 / 置顶卡片下沉到第二行预览右下角、不遮挡标题行任务信息(对齐桌面 SessionCard);
+  // 单行模式无第二行,留在标题行尾替代任务信息(对齐桌面 SessionItem)。
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
   const groupChevronVisible = !!group && !selectionMode;
@@ -6616,6 +6664,39 @@ function HomeSessionRowInner({
   // 零消息会话没有摘要。此时不要保留双行列表的空白第二行；仅开启自动化图标的定时任务
   // 仍占用右下状态槽，因此继续使用双行布局。置顶区已分组表达置顶，行内不再重复画图钉。
   const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);
+  const { showTitleMeta, statusRow } = resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine);
+  // 统一 18×18 定位槽(对齐桌面 size-4 槽的做法):点(10)与 spinner(15)
+  // 尺寸不同,裸放会导致两者横/纵中心不一致,先居中到同一槽再谈对齐。
+  // 槽在各自归属行常驻挂载:状态切换(开始运行、转圈 → 完成点等)时新指示轻微缩放淡入。
+  const rightStatusIndicator = (
+    <StatusSwap
+      statusKey={rightStatus === 'time' ? null : rightStatus}
+      style={[
+        styles.sessionRightStatusCell,
+        statusRow === 'preview' && pinnedView === 'card' && styles.pinnedCardTrailing,
+      ]}
+    >
+      {rightStatus === 'time' ? null : rightStatus === 'running' ? (
+        // 与桌面右槽完全同款:lucide Loader2/LoaderCircle 圆弧 + 1s 匀速旋转
+        // (对齐 Tailwind animate-spin),中性色 —— running 的橙色语义由行首
+        // vendor icon 呼吸表达。
+        <SessionRightSpinner testID={`home.sessionRightStatus.running.${item.session.id}`} />
+      ) : (
+        <View
+          accessibilityLabel={rightStatus === 'error' ? t('devices.list.a11y.taskError') : rightStatus === 'awaiting' ? t('devices.list.a11y.awaitingYou') : t('devices.list.a11y.doneUnread')}
+          accessibilityRole="image"
+          style={[styles.sessionRightDot, {
+            backgroundColor: rightStatus === 'error'
+              ? colors.statusError
+              : rightStatus === 'awaiting'
+                ? colors.statusAwaiting
+                : colors.statusDone,
+          }]}
+          testID={`home.sessionRightStatus.${rightStatus}.${item.session.id}`}
+        />
+      )}
+    </StatusSwap>
+  );
   const canOpenOptions = !selectionMode && !group && !!swipe && conversationSearchAllowsLocalWrites(item);
   const accessibilityActions = [
     ...(canMoveUp && onMoveDirection ? [{ name: 'moveUp', label: t('message.queue.moveUp') }] : []),
@@ -6749,7 +6830,7 @@ function HomeSessionRowInner({
           <View style={[styles.sessionTitleRow, groupChevronVisible && styles.sessionTitleRowGroupHit]}>
             <View style={[styles.sessionTitleCluster, groupChevronVisible && styles.sessionTitleClusterGroupHit]}>
               <Text
-                style={styles.sessionTitle}
+                style={[styles.sessionTitle, !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
                 ellipsizeMode="tail"
                 numberOfLines={1}
                 testID={titleTestIDPrefix === 'deviceDetail.sessionRowTitle'
@@ -6854,35 +6935,13 @@ function HomeSessionRowInner({
             ) : rowIdentity.showTeammate && !group && followers[0] ? (
               <TaskFollowMark follower={followers[0]} testID={`home.sessionFollowMark.${item.session.id}`} />
             ) : null}
-            {rightStatus === 'time' ? (
-              // 任务信息(显示菜单勾选):时间 / PR / worktree / Token / 费用,按勾选顺序。
-              // 状态点 / spinner 优先占这一格,与桌面信息槽让位规则一致。
+            {showTitleMeta ? (
+              // 任务信息(显示菜单勾选):时间 / PR / Token / 费用,按勾选顺序。
+              // 双行列表 / 置顶卡片把状态指示器下沉到第二行右下角,第一行常显任务信息(对齐桌面 SessionCard);
+              // 单行模式无第二行,由状态点 / spinner 优先占这一格(对齐桌面 SessionItem)。
               <HomeSessionInfoMeta item={item} textStyle={styles.sessionTime} />
             ) : null}
-            {/* 统一 18×18 定位槽(对齐桌面 size-4 槽的做法):点(10)与 spinner(15)
-                尺寸不同,裸放会导致两者横/纵中心不一致,先居中到同一槽再谈对齐。
-                槽常驻挂载:状态切换(开始运行、转圈 → 完成点等)时新指示轻微缩放淡入。 */}
-            <StatusSwap statusKey={rightStatus === 'time' ? null : rightStatus} style={styles.sessionRightStatusCell}>
-              {rightStatus === 'time' ? null : rightStatus === 'running' ? (
-                // 与桌面右槽完全同款:lucide Loader2/LoaderCircle 圆弧 + 1s 匀速旋转
-                // (对齐 Tailwind animate-spin),中性色 —— running 的橙色语义由行首
-                // vendor icon 呼吸表达。
-                <SessionRightSpinner testID={`home.sessionRightStatus.running.${item.session.id}`} />
-              ) : (
-                <View
-                  accessibilityLabel={rightStatus === 'error' ? t('devices.list.a11y.taskError') : rightStatus === 'awaiting' ? t('devices.list.a11y.awaitingYou') : t('devices.list.a11y.doneUnread')}
-                  accessibilityRole="image"
-                  style={[styles.sessionRightDot, {
-                    backgroundColor: rightStatus === 'error'
-                      ? colors.statusError
-                      : rightStatus === 'awaiting'
-                        ? colors.statusAwaiting
-                        : colors.statusDone,
-                  }]}
-                  testID={`home.sessionRightStatus.${rightStatus}.${item.session.id}`}
-                />
-              )}
-            </StatusSwap>
+            {statusRow === 'title' ? rightStatusIndicator : null}
           </View>
           {showPreviewLine ? (
             // 组行的标题行向下撑进预览行 7pt 给箭头热区;预览行只有文字和图标,不接触摸,
@@ -6908,7 +6967,7 @@ function HomeSessionRowInner({
               {showScheduleIcon || showOrcaRemoteOrigin || showDerivedTaskIcon ? (
                 // 组行与单次自动化会话行同款标记:Timer 放右下(时间下方的尾部图标位),
                 // 行首保留正常的会话状态图标(项目微标 / 运行态)。
-                <View style={styles.sessionTrailingIcons}>
+                <View style={[styles.sessionTrailingIcons, pinnedView === 'card' && styles.pinnedCardTrailing]}>
                   {showScheduleIcon ? (
                     <AutomationTimerIcon
                       paused={scheduleStopped}
@@ -6939,6 +6998,7 @@ function HomeSessionRowInner({
                   ) : null}
                 </View>
               ) : null}
+              {statusRow === 'preview' ? rightStatusIndicator : null}
             </View>
           ) : null}
         </View>
@@ -7126,8 +7186,8 @@ function AutomationGroupPreviewText({ item, sessionCount, style, testID }: {
   );
 }
 
-// 状态提醒点已移到行右侧(替代时间位,与桌面一致),行首图标只保留 vendor 标识 +
-// running 呼吸 + 草稿铅笔,不再叠角标点。
+// 状态提醒点位于行右侧(双行在预览行右下角、单行在标题行尾替代任务信息,与桌面一致),
+// 行首图标只保留项目/引擎标识 + running 呼吸 + 草稿铅笔,不再叠角标点。
 
 function pullDownActionsEqual(a: readonly NativePullDownAction[], b: readonly NativePullDownAction[]): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -7492,6 +7552,7 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   },
   // 置顶区收尾线:回 XD-Maker 原版 hairline(换肤卡片化曾置 0,通栏回退一并恢复)。
   pinnedCardPreview: { height: 2 * lineHeight.subtitle },
+  pinnedCardTrailing: { alignSelf: 'flex-end', minHeight: lineHeight.bodySmall },
   pinnedCard: {
     height: 'auto',
     marginHorizontal: spacing.md,
@@ -7625,7 +7686,8 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
     flex: 1,
   },
 
-  // 右侧状态槽(替代时间位):18×18 定位槽把点与 spinner 居中到同一锚点;
+  // 右侧状态槽:18×18 定位槽把点与 spinner 居中到同一锚点;
+  // 双行列表 / 置顶卡片落在预览行右下角,单行模式留在标题行尾替代任务信息。
   // 点 10px(桌面 size-2=8px,手机屏幕密度高、观看距离远,放大一档保证可辨识,
   // 2026-07 产品模拟器实测拍板)。
   sessionRightStatusCell: {

@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({ fromWebContents: vi.fn() }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: mocks.fromWebContents } }));
 
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
+  HOST_IPC_CONTRACT_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
@@ -149,6 +149,29 @@ async function startHalfOpenHost(entry: HostIpcEntry = ENTRY, fingerprint = FING
 const rejection = (code: string): Reply => ({ status: 409, body: { ok: false, error: { code, message: code } } });
 
 describe('host IPC proxy', () => {
+  it('waits past the default deadline for a sent SkillHub install and never replays its unknown result', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, proxy } = fakeHost();
+      const entry = findHostIpcEntry('skillhub:install')!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+      const sent = Promise.withResolvers<AbortSignal>();
+      host.replies.push(({ signal }) => {
+        sent.resolve(signal);
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      });
+      const outcome = expect(proxy().invoke(entry, [{ name: 'fixture' }])).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+      const signal = await sent.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(240_000);
+      await outcome;
+      expect(host.ipc).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('forwards with the instance, contract and owner stamp, and restores typed Host errors', async () => {
     const { host, proxy } = fakeHost();
     const unpinned = proxy(null);
@@ -181,6 +204,23 @@ describe('host IPC proxy', () => {
       args: [{ cleared: null, value: 'x' }],
       owner: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
     });
+  });
+
+  it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:update')!;
+    const extended = findHostIpcEntry('maker:schedule:update:v2')!;
+    const args = ['saved', { groupDelivery: null }];
+    const old = fakeHost();
+    old.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(old.proxy().invoke(legacy, args)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(old.host.ipc).toHaveLength(0);
+
+    const current = fakeHost();
+    current.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    current.host.offered.set(extended.channel, hostIpcFingerprint(extended));
+    await current.proxy().invoke(legacy, args);
+    expect(current.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(extended));
+    expect(current.host.ipc[0]?.body.args).toEqual(args);
   });
 
   it('sends the real edit form as clear keys on update and drops them on create', async () => {
@@ -481,6 +521,21 @@ describe('host IPC proxy', () => {
     // Channels without that contract keep the internal-failure fallback.
     host.rawOnce.push({ status: 504, text: 'gateway timeout' });
     await expect(client.invoke(ENTRY, ['parent'])).rejects.toMatchObject({ code: 'INTERNAL' });
+  });
+
+  it('does not retry a local Skill import whose reply was lost after dispatch', async () => {
+    const { host, proxy } = fakeHost();
+    const entry = findHostIpcEntry('skillhub:import-local')!;
+    host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    const committed = vi.fn();
+    host.replies.push(() => {
+      committed();
+      throw new TypeError('socket closed before sending the reply');
+    });
+    await expect(proxy().invoke(entry, [{ grantToken: 'fixture-grant' }]))
+      .rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+    expect(committed).toHaveBeenCalledOnce();
+    expect(host.ipc).toHaveLength(1);
   });
 
   it('keeps a negotiation failure before sending as a connection failure', async () => {

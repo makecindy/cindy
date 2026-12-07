@@ -113,6 +113,7 @@ import {
 import { changesBetween, PrFollowWatch } from './prFollowWatch';
 import { PrMergedAutoSync } from './prMergedAutoSync.js';
 import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js';
+import { isExistingDirectory } from '../worktree/existingDirectory.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 import {
@@ -286,12 +287,13 @@ async function findLocalBaseReposForPr(query: PrStatusQuery): Promise<string[]> 
       continue;
     }
     if (!row.workingDir || !path.isAbsolute(row.workingDir)) continue;
+    if (!(await isExistingDirectory(row.workingDir))) continue;
     try {
       const commonDir = (
         await gitExec(
           ['rev-parse', '--path-format=absolute', '--git-common-dir'],
           row.workingDir,
-          { timeoutMs: 3_000, extraEnv: { LC_ALL: 'C' } },
+          { timeoutMs: 3_000, repairSafeDirectory: false, extraEnv: { LC_ALL: 'C' } },
         )
       ).stdout.trim();
       if (commonDir) {

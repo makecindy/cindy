@@ -27,6 +27,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { fetchJsonWithTimeout, downloadToFileWithTimeout, createDownloadProgressLogger } from '../shared/fetch-with-timeout.mjs';
@@ -103,6 +104,34 @@ function readCachedVersion() {
   }
 }
 
+function readCache() {
+  try {
+    return JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Fail closed when mutable GitHub release metadata no longer matches the reviewed pin. */
+export function assertPinnedRuntimeAsset(cache, meta, version, platformKey, assetName) {
+  if (!cache || cache.version !== version) {
+    throw new Error(`Codex runtime pin missing for ${platformKey}@${version}`);
+  }
+  const pin = cache.runtimeAssets?.[platformKey];
+  const asset = (meta.assets || []).find((candidate) => candidate.name === assetName);
+  const liveSha256 = normalizeExpectedSha256(asset?.digest);
+  if (!pin || !asset || !liveSha256 || liveSha256 !== pin.sha256) {
+    throw new Error(`Codex runtime asset digest does not match pin for ${platformKey}@${version}`);
+  }
+  if (asset.browser_download_url !== pin.url) {
+    throw new Error(`Codex runtime asset URL does not match pin for ${platformKey}@${version}`);
+  }
+  if (pin.size != null && asset.size !== pin.size) {
+    throw new Error(`Codex runtime asset size does not match pin for ${platformKey}@${version}`);
+  }
+  return asset;
+}
+
 function runtimeAssetPins(meta, version) {
   return Object.fromEntries(PLATFORMS.map(({ key, asset: assetName }) => {
     const asset = (meta.assets || []).find((candidate) => candidate.name === assetName);
@@ -166,12 +195,20 @@ function targetsExist(version, targets) {
 async function extractTarGz(archivePath, destDir) {
   // 把 archive 通过 stdin 喂给 tar，并用 cwd 切到 destDir——避开 GNU tar 在 Windows 上
   // 把含冒号的路径（如 "C:\..."、"E:\..."）误判为远程主机的坑。tar 在 Win10+ / macOS 都自带。
-  return new Promise((resolve, reject) => {
-    const child = spawn('tar', ['-xzf', '-'], { cwd: destDir, stdio: ['pipe', 'inherit', 'inherit'] });
-    child.on('error', reject);
-    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited with code ${code}`))));
-    fs.createReadStream(archivePath).pipe(child.stdin);
+  const child = spawn('tar', ['-xzf', '-'], { cwd: destDir, stdio: ['pipe', 'inherit', 'inherit'] });
+  const exit = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited with code ${code}`))));
   });
+  // tar 提前退出时 stdin 会 EPIPE；走 pipeline 让错误变成 reject，而不是打崩调用进程。
+  const input = pipeline(fs.createReadStream(archivePath), child.stdin);
+  try {
+    await Promise.all([input, exit]);
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await Promise.allSettled([input, exit]);
+    throw error;
+  }
 }
 
 /**
@@ -327,8 +364,11 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   const entry = PLATFORMS.find((p) => p.key === platformKey);
   if (!entry) throw new Error(`Unknown platform key for codex: ${platformKey}`);
   const meta = await fetchReleaseMeta(`rust-v${version}`);
-  // install 链路（ensure-agent-binaries）有 CDN 兜底，开启吞吐守卫尽早切换
-  await downloadAsset(meta, version, platformKey, entry.asset, entry.binFile, { force, throughputGuard: true });
+  // 门禁只在本机平台跑二进制，其余平台的 pin 也要与同一份 release 元数据一致才放行。
+  const cache = readCache();
+  for (const { key, asset } of PLATFORMS) assertPinnedRuntimeAsset(cache, meta, version, key, asset);
+  // 独立 Codex CLI 没有 CDN 兜底，不开吞吐守卫
+  await downloadAsset(meta, version, platformKey, entry.asset, entry.binFile, { force });
   promoteOnePlatform(version, platformKey, entry.binFile);
 }
 
