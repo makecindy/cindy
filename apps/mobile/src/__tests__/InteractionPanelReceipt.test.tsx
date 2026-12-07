@@ -905,6 +905,18 @@ it('reads recommended options without markers and keeps original labels through 
   }
 });
 
+// #16380: the mobile history card should render each free-text JSON answer as one item.
+it('displays JSON array text verbatim in settled free-input questions', async () => {
+  const classification = classifyAskUserCard({
+    status: 'answered',
+    questions: [{ question: 'Empty array?' }, { question: 'Numbers?' }],
+    answers: { 'Empty array?': '[]', 'Numbers?': '[1,2]' },
+  });
+  await act(async () => root.render(<AskUserHistoryCard classification={classification} />));
+  expect(host.querySelector('[data-testid="message.askUserCard.item.0"]')?.textContent).toContain('✓[]');
+  expect(host.querySelector('[data-testid="message.askUserCard.item.1"]')?.textContent).toContain('✓[1,2]');
+});
+
 // P3-3: an expired question can contain both model options and literal user text
 // with the same annotation. Exercise the real history card and its follow-up receipt. Tier: unit.
 it('marks only offered answers in history and sends the original follow-up option', async () => {

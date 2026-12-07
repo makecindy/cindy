@@ -114,6 +114,25 @@ describe('interaction shared model', () => {
     expect(items(JSON.stringify([label, custom]))).toEqual([label, custom]);
   });
 
+  // Desktop and mobile history both classify the persisted answer against its question.
+  it('keeps free-input text literal while decoding stored multi-select answers', () => {
+    const question = { id: 'data', question: '请输入 JSON 数组' };
+    for (const value of ['[]', '[1,2]', '测试', '  []  ']) {
+      const card = classifyAskUserCard({
+        status: 'answered', questions: [question], answers: { data: value },
+      });
+      expect(card.kind).toBe('answered');
+      expect(card.items[0]).toMatchObject({ status: 'answered', answerItems: [value] });
+    }
+
+    const multi = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ ...question, multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] }],
+      answers: { data: '["A","B"]' },
+    });
+    expect(multi.items[0]).toMatchObject({ status: 'answered', answerItems: ['A', 'B'] });
+  });
+
   // Unit regression: existing question presentation tests only covered prose.
   // Bug: review questions hid the only way to open their evidence.
   // exercise the shared presentation entry, including punctuation and unsafe links.

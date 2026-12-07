@@ -371,6 +371,21 @@ describe('AskUserQuestionPrompt action labels', () => {
     );
   });
 
+  // #16380: exercise the desktop history bubble with persisted free-text answers.
+  it('displays JSON array text verbatim in settled free-input questions', () => {
+    const view = render(createElement(AskUserQuestionBubble, {
+      sessionId: 's1',
+      message: {
+        clientId: 'json', id: 'json', role: 'ask_user', content: '', askUserStatus: 'answered',
+        askUserQuestions: [{ question: 'Empty array?' }, { question: 'Numbers?' }],
+        askUserAnswers: { 'Empty array?': '[]', 'Numbers?': '[1,2]' },
+      },
+    }));
+    expect(view.getByText('[]')).toBeTruthy();
+    expect(view.getByText('[1,2]')).toBeTruthy();
+    expect(view.queryByText('Skipped')).toBeNull();
+  });
+
   it('renders partial 1-of-4 history accurately with collaborator attribution and safe inline follow-up', async () => {
     const onFollowUp = vi.fn(async () => true);
     const keep = '[Recommended] Keep';

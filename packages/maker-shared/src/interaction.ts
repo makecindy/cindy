@@ -1655,6 +1655,8 @@ export function isAskUserDecisionCancelled(decision: Record<string, unknown>): b
 export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];
+  // A free-input question stores literal text, even when it looks like a list.
+  if (question && !question.multiSelect && !question.options?.length) return [answer];
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
