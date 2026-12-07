@@ -165,6 +165,7 @@ import type { ModelPricingCatalog } from '../../../shared/regionalMoney';
 import { buildProviderSections } from './sourceSwitch';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
+import { shouldReadLocalAnthropicPool } from './modelSelectorPoolAttribution';
 
 // 短刷新（尤其 auto-refresh cooldown 命中）不应让状态行参与 MorphPopover 的首帧量高：
 // 否则它在 220ms 开场内消失后，settle 补量会把面板再缩一次，形成“先变大再变小”。
@@ -1458,10 +1459,16 @@ function ModelSelectorContentView({
   // while this machine has Anthropic configured, but its pool cannot describe that
   // remote device's runtime account selection.
   const localProviderGroups = useLocalProviderGroups();
-  const poolAttributionEnabled =
-    !deviceId && !taskStarted && !mixedCatalog &&
-    localProviderGroups.anthropic === undefined &&
-    localProviders.providers.some((provider) => provider.id === 'anthropic' && provider.connected && !provider.suspended);
+  const poolAttributionEnabled = shouldReadLocalAnthropicPool({
+    hasConnectedLocalAnthropic: localProviders.providers.some(
+      (provider) => provider.id === 'anthropic' && provider.connected && !provider.suspended,
+    ),
+    localAnthropicGroupPresent: localProviderGroups.anthropic !== undefined,
+    deviceId,
+    taskStarted,
+    mixedCatalog,
+    sshProviderFilterActive: excludeChatBridgedCodex === true,
+  });
   const poolAttributionScope = poolAttributionEnabled
     ? `local-new:${localProviders.providers.map((provider) => provider.id).join(',')}`
     : 'legacy';
