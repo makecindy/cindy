@@ -8736,6 +8736,9 @@ export class PiAgent extends BaseAgent {
                     type: 'done',
                     data: {
                       type: 'pi/managed_package_receipt',
+                      // 成功回执与 translator 的 done 同契约:带显式 status,
+                      // 宿主的轮终计划收敛依赖它区分成功/失败(Greptile P2)。
+                      status: 'completed',
                       result: '',
                       usage: {
                         inputTokens: 0,
@@ -8799,6 +8802,8 @@ export class PiAgent extends BaseAgent {
                       type: 'done',
                       data: {
                         type: 'pi/extension_command',
+                        // 同上:成功回执带显式 status,避免被宿主按失败兜底收敛。
+                        status: 'completed',
                         result,
                         usage: {
                           inputTokens: 0,
