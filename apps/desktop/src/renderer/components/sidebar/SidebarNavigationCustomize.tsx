@@ -54,10 +54,10 @@ const newDraft = (resetting = false): CustomizeDraft => ({
 export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomizeProps) {
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
-  const { routeCapable, sidebarVisible } = useGhostMainViews();
+  const { declared, sidebarVisible } = useGhostMainViews();
   const defaultTopAppIds = [
     ...new Set(
-      [...routeCapable, ...sidebarVisible]
+      [...declared, ...sidebarVisible]
         .filter((item) => item.defaultAtTop)
         .map((item) => appEntryId(item.instanceId)),
     ),

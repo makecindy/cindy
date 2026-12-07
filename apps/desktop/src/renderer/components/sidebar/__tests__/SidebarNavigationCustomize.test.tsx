@@ -17,6 +17,7 @@ type MainViewMock = { defaultAtTop?: boolean; ghostId: string; instanceId: strin
 const OWNER = 'owner-1';
 const PREFS_KEY = `sidebar-navigation:v2.owner.${OWNER}`;
 const mainViewsMock = vi.hoisted(() => ({
+  declared: undefined as MainViewMock[] | undefined,
   routeCapable: [] as MainViewMock[],
   sidebarVisible: [] as MainViewMock[],
 }));
@@ -29,7 +30,7 @@ const SITES: MainViewMock = { ghostId: 'xd-sites', instanceId: 'xd-sites', title
 
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
   useGhostMainViews: () => ({
-    declared: mainViewsMock.routeCapable,
+    declared: mainViewsMock.declared ?? mainViewsMock.routeCapable,
     routeCapable: mainViewsMock.routeCapable,
     sidebarVisible: mainViewsMock.sidebarVisible,
   }),
@@ -78,6 +79,7 @@ beforeEach(() => {
   localStorage.clear();
   navigationTesting.resetArrivals();
   navigationTesting.resetPrefsCache();
+  mainViewsMock.declared = undefined;
   mainViewsMock.routeCapable = [];
   mainViewsMock.sidebarVisible = [];
   visibilityMock.write.mockClear();
@@ -595,6 +597,40 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
 
   // 3) Untouched hidden org default (only in routeCapable): toggling another entry or Reset never writes false for it.
   mainViewsMock.routeCapable = [hiddenOrg];
+  mainViewsMock.sidebarVisible = [];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { search: false, 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
+  view.unmount();
+
+  // 4) Disabled org defaultAtTop plugin: uncheck, disable in another window (remains only in declared), then Done -> persists false override.
+  const disabledOrg = { ...SITES, instanceId: '_ns__acme__disabled', title: 'DisabledOrg', defaultAtTop: true };
+  mainViewsMock.declared = [org, disabledOrg];
+  mainViewsMock.routeCapable = [org];
+  mainViewsMock.sidebarVisible = [org];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  mainViewsMock.routeCapable = [];
+  mainViewsMock.sidebarVisible = [];
+  view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  // 5) Untouched disabled org default (only in declared): editing another entry or Reset never writes false for it.
+  mainViewsMock.declared = [disabledOrg];
+  mainViewsMock.routeCapable = [];
   mainViewsMock.sidebarVisible = [];
   view = render(<SidebarNavigationCustomize onDone={() => {}} />);
   fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
