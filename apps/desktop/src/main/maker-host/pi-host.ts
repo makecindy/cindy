@@ -1,3 +1,4 @@
+import { readMemorySettings } from './memory-settings-store.js';
 import { createPiAuthAdapter } from './pi-auth.js';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
@@ -209,6 +210,7 @@ export { composePiSystemPrompt } from './runtimeConfigsCore.js';
 
 function buildDesktopPiRuntimeConfig(): AgentRuntimeConfig {
   return withCloudPluginOauthPrompt(buildPiRuntimeConfig({
+    readMemorySettings,
     ripgrepPath: getRipgrepBinaryPath(),
     userDataPath: app.getPath('userData'),
     endpoint: () => isAnthropicCompatProxyHandleReady() ? getClaudeEndpoint() : undefined,

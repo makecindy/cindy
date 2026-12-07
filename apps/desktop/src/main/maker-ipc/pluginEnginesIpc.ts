@@ -43,6 +43,8 @@ import {
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
 /**
@@ -133,7 +135,7 @@ function enginePermissionModes(harness: PluginHarness): Pick<PluginEngineView, '
  * (and Electron) in with it. Until it is supplied, no engine reads as opened.
  */
 export interface PluginEngineRemoteUseAccess {
-  read(harness: Pick<PluginHarness, 'key' | 'remoteWorkspace' | 'guestWorkspace'>): NonNullable<PluginEngineView['remoteUse']>;
+  read(harness: PluginHarness): NonNullable<PluginEngineView['remoteUse']>;
   set(key: string, enabled: boolean): Promise<NonNullable<PluginEngineView['remoteUse']>>;
   onChange(listener: () => void): () => void;
 }
@@ -488,14 +490,19 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     // A task of this computer names itself (2026-11-23): its account's usage, not the original
     // login's. A phone or another computer may name a task this computer does not know (its Agent
     // runs elsewhere); that keeps the engine-level read. Older hosts ignore the argument.
-    const request = task && typeof task === 'object' ? task as { sessionId?: unknown; hosted?: unknown } : undefined;
+    const request = task && typeof task === 'object' ? task as { sessionId?: unknown; hosted?: unknown; hostedForDeviceId?: unknown } : undefined;
     const sessionId = request?.sessionId;
     if (typeof sessionId === 'string' && sessionId && sessionId.length <= 256 && opts.readTaskUsage) {
       const engine = getPluginHarnessRegistry().list().find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, ''));
       if (engine?.accounts?.methods.length) {
         if (request?.hosted === true) {
+          if (!isRemote) {
+            const peer = request.hostedForDeviceId;
+            if (!isPluginTaskAgentDeviceId(peer) || isProviderShareAgentDeviceId(peer)) return null;
+            return opts.readTaskUsage(key, hostSessionIdFor(peer, sessionId), { fallbackToOriginal: false });
+          }
           const caller = getDeviceLinkInvokeContext();
-          if (!isRemote || !caller || readDeviceLinkModelSelectionOrigin() !== 'owner') return null;
+          if (!caller || readDeviceLinkModelSelectionOrigin() !== 'owner') return null;
           return opts.readTaskUsage(key, hostSessionIdFor(caller.controllerDeviceId, sessionId), { fallbackToOriginal: true });
         }
         return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });

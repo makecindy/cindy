@@ -20,7 +20,7 @@ const deviceFlowFailures = {
 /** Verify the effective credential without returning credentials or remote error bodies. */
 export async function githubConnection(deps: {
   readGh(): Promise<string | null>;
-  readFallback(): string | null;
+  readFallback(): string | null | Promise<string | null>;
   readApp?(): Promise<string | null>;
   fetch: typeof fetch;
 }): Promise<GithubConnectionState> {
@@ -39,7 +39,7 @@ export async function githubConnection(deps: {
     }
     if (!token) {
       source = 'token';
-      token = deps.readFallback();
+      token = await deps.readFallback();
     }
     if (!token) {
       return appReadFailed ? { status: 'network', source: 'github-app' } : { status: 'missing' };

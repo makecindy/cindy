@@ -199,6 +199,7 @@ function MissingPluginAction({ plugin, onReady }: { plugin: ScheduleMissingPlugi
   // A record without a namespace names the root source, never "any source".
   const target = {
     ghostId: plugin.ghostId,
+    installSource: 'schedule_recovery_guide' as const,
     namespace: plugin.namespace ?? null,
     ...(plugin.pluginId ? { marketPluginId: plugin.pluginId } : {}),
   };

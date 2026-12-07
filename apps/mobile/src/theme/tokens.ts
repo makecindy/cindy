@@ -228,6 +228,12 @@ export interface ThemeColors {
   swipeActionArchive: string;
   /** swipe 按钮上的文字/图标色:两个主题都是白(按钮底色恒为深色系,不能用会反相的 ctaText) */
   swipeActionText: string;
+  /** 未连接账号头像的去饱和中性色（配合 `mixBlendMode: 'saturation'` 将照片转为纯黑白）。 */
+  avatarMonochromeDesaturate: string;
+  /** 未连接照片头像的轻度中性压暗层，柔化高光并作为旧版 Android 无 blendMode 时的降级遮罩。 */
+  avatarMonochromePhotoVeil: string;
+  /** 未连接首字母头像的轻度中性雾面层，在浅/深色玻璃圆钮上与已连接态拉开层次。 */
+  avatarMonochromeMonogramVeil: string;
   /** 登录皮肤色板(light/dark 二态;暗色实现 PR 起随主题切换,见 LoginSkinColors) */
   login: LoginSkinColors;
 }
@@ -534,6 +540,9 @@ export const lightColors: ThemeColors = {
   swipeActionNeutral: '#8e8e93',
   swipeActionArchive: '#3b82f6',
   swipeActionText: '#fbfbfa',
+  avatarMonochromeDesaturate: '#808080',
+  avatarMonochromePhotoVeil: 'rgba(15, 15, 14, 0.14)',
+  avatarMonochromeMonogramVeil: 'rgba(15, 15, 15, 0.06)',
   login: loginPalettes.light,
 };
 
@@ -640,6 +649,9 @@ export const darkColors: ThemeColors = {
   swipeActionNeutral: '#636366',
   swipeActionArchive: '#3b82f6',
   swipeActionText: '#fbfbfa',
+  avatarMonochromeDesaturate: '#808080',
+  avatarMonochromePhotoVeil: 'rgba(6, 6, 6, 0.24)',
+  avatarMonochromeMonogramVeil: 'rgba(255, 255, 255, 0.05)',
   login: loginPalettes.dark,
 };
 
@@ -681,12 +693,13 @@ export function resolveThemeColors(mode: ThemeMode, colorBlindFriendly: boolean)
 }
 
 /**
- * 首页账号头像光环配色（DESIGN.md §2 Gradient System 登记例外，2026-12-05 负责人裁决 A2-Full，
+ * 首页账号头像光环配色（DESIGN.md §2 Gradient System 登记例外，2026-12-07 更新，
  * 只服务 `HomeConnectionAvatar`）。
- * - 连接中（`comet`）：复用桌面端 Stop 工作中光环 `.composer-send-beam`（composer.md）同款 8 色彗星谱
- *   与 3.4s 慢速旋转工艺；辨色友好色板收敛为橙金族（25°–55°），core 锚定 `warningFg`。
- * - 已连接：彗星边转边淡出后彻底退场，不再保留常驻绿圈、内沿柔晕或高光层。
- * - 离线照片态（`offlinePhoto`）：在满幅照片外沿用柔和暗衬 + 亮虚线保可读性，无图首字母或图加载失败态仍用 `textTertiary`。
+ * - 连接中 / 重连中（`comet`）：头像本体保持纯黑白去色，外沿复用桌面端 Stop 工作中光环
+ *   `.composer-send-beam` 同款 8 色彗星谱与 3.4s 慢速旋转；辨色友好色板收敛为橙金族（25°–55°），
+ *   core 锚定 `warningFg`。
+ * - 已连接：彗星边转边淡出后彻底退场，头像恢复饱满全彩，不保留常驻光环。
+ * - 离线：头像纯黑白去色（无图首字母淡化），不绘制任何外框。
  * 几何见下方 `homeAvatarRingGeometry`。
  */
 export interface HomeAvatarCometPalette {
@@ -702,8 +715,6 @@ export interface HomeAvatarCometPalette {
 
 export interface HomeAvatarRingPalette {
   comet: HomeAvatarCometPalette;
-  /** 满幅照片离线时的双层虚线色（柔和暗底衬 + 高对比亮虚线）。 */
-  offlinePhoto: { dash: string; halo: string };
 }
 
 /** 桌面端 `.composer-send-beam` 登记的 8 色彗星光谱（尾端绿 → 青 → 蓝 → 紫 → 粉 → 红 → 头部暖橙）。 */
@@ -719,7 +730,6 @@ const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, 
         headRim: '#FFFFFF', headBloom: '#FF7828',
         rimOpacity: 0.90, washOpacity: 0.56, headRimOpacity: 0.62, headBloomOpacity: 0.40,
       },
-      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
     },
     dark: {
       comet: {
@@ -727,7 +737,6 @@ const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, 
         headRim: '#FFFFFF', headBloom: '#FF7828',
         rimOpacity: 0.94, washOpacity: 0.64, headRimOpacity: 0.68, headBloomOpacity: 0.44,
       },
-      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
     },
   },
   friendly: {
@@ -737,7 +746,6 @@ const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, 
         headRim: '#FFFFFF', headBloom: accessibleStatusInks.light.attention,
         rimOpacity: 0.90, washOpacity: 0.54, headRimOpacity: 0.60, headBloomOpacity: 0.38,
       },
-      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.34)' },
     },
     dark: {
       comet: {
@@ -745,7 +753,6 @@ const homeAvatarRingPalettes: Record<'standard' | 'friendly', Record<ThemeMode, 
         headRim: '#FFFFFF', headBloom: accessibleStatusInks.dark.attention,
         rimOpacity: 0.94, washOpacity: 0.62, headRimOpacity: 0.66, headBloomOpacity: 0.42,
       },
-      offlinePhoto: { dash: '#FFFFFF', halo: 'rgba(0, 0, 0, 0.40)' },
     },
   },
 };
@@ -1003,8 +1010,8 @@ export const iconStroke = {
 
 /**
  * 首页账号头像满幅光环几何（Android 顶栏 compact 32pt、iOS 顶栏与抽屉 regular 44pt；
- * 2026-12-05 负责人裁决 A2-Full）。`inset = 0` 使照片直接铺满圆形外沿、消除白缝套娃；
- * 连接中彗星细边 `cometRim` 贴齐外沿向内晕染，不越界裁切；已连接后完全退场，不保留常驻光环。
+ * 2026-12-07 更新）。`inset = 0` 使照片直接铺满圆形外沿、消除白缝套娃；
+ * 连接中 / 重连中彗星细边 `cometRim` 贴齐黑白头像外沿向内晕染；离线不画外框，已连接后完全退场。
  */
 export const homeAvatarRingGeometry = {
   compact: {
@@ -1014,8 +1021,6 @@ export const homeAvatarRingGeometry = {
     washInnerStroke: 2.4,
     washOuterOffset: 4.0,
     washOuterStroke: 2.6,
-    offlineStroke: 1.4,
-    offlineHaloStroke: 2.6,
   },
   regular: {
     inset: 0,
@@ -1024,8 +1029,6 @@ export const homeAvatarRingGeometry = {
     washInnerStroke: 3.0,
     washOuterOffset: 5.2,
     washOuterStroke: 3.4,
-    offlineStroke: 1.6,
-    offlineHaloStroke: 3.0,
   },
 } as const;
 

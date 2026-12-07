@@ -1026,6 +1026,49 @@ describe('Codex official OAuth host isolation', () => {
     }
   });
 
+  it('leaves the local configuration generation unchanged when admission expires during retirement', async () => {
+    const agent = new CodexAgent(isolatedDeps());
+    const { promise: closing, resolve: signalClosing } = Promise.withResolvers<void>();
+    const { promise: resume, resolve: finishClose } = Promise.withResolvers<void>();
+    try {
+      await agent.startSession({ sessionId: 'hold-during-retire', model: 'gpt-5.4', workingDir: '/repo' });
+      const transport = createdTransports[0];
+      const close = transport.close.bind(transport);
+      vi.spyOn(transport, 'close').mockImplementationOnce(async (reason) => {
+        signalClosing();
+        await resume;
+        await close(reason);
+      });
+      const guard = await agent.beginLocalHostCredentialChange('provider snapshot changed', { allLocalHosts: true, forceRetire: true });
+      const configurationKey = 'local-mcp-refresh';
+      const before = agent['hostGenerations'].get(configurationKey);
+      const refusal = new Error('profile admission expired');
+      let held = false;
+      try {
+        const retirement = guard.retireActiveHost(() => { if (held) throw refusal; });
+        const outcome = retirement.catch(error => error);
+        await Promise.race([closing, retirement]);
+        held = true;
+        finishClose();
+        expect(await outcome).toBe(refusal);
+        expect(transport.closed).toBe(true);
+        expect(agent['hostGenerations'].get(configurationKey)).toBe(before);
+      } finally {
+        guard.release();
+      }
+      const next = await agent.beginLocalHostCredentialChange('next provider change', { allLocalHosts: true, forceRetire: true });
+      try {
+        await next.retireActiveHost();
+        expect(agent['hostGenerations'].get(configurationKey)).not.toBe(before);
+      } finally {
+        next.release();
+      }
+    } finally {
+      finishClose();
+      await agent.dispose();
+    }
+  });
+
   it.each([false, true])('supersedes an in-flight scoped creation at the configuration boundary (review=%s)', async (reviewMode) => {
     MockCodexTransport.userAgent = 'mock-codex/0.156.0';
     if (reviewMode) MockCodexTransport.onCreate = (transport) => transport.setMockResponse('config/read', { result: { config: { cli_auth_credentials_store: 'ephemeral', mcp_servers: { node_repl: { command: 'synthetic-node-repl' } } } } });
@@ -2354,9 +2397,10 @@ describe('CodexAgent permissions', () => {
         keyOverride: 'local-review:session-review',
       }),
     );
-    expect(host.request).toHaveBeenCalledWith(Method.ExperimentalFeatureEnablementSet, {
-      enablement: { memories: false },
-    });
+    expect(host.request.mock.calls.map(([method, params]) => [method, params])).toContainEqual([
+      Method.ExperimentalFeatureEnablementSet,
+      { enablement: { memories: false } },
+    ]);
 
     const threadStart = host.request.mock.calls.find(
       ([method]) => method === Method.ThreadStart,
@@ -12233,9 +12277,13 @@ describe('CodexAgent MCP thread context hooks', () => {
   it('applies instance-bound MCP URLs to both thread/start and thread/resume', async () => {
     const buildConfig = (sessionInstanceId?: string) => ({
       'mcp_servers.cindy_ghosts.url': `http://127.0.0.1:47100/mcp/cindy_ghosts?instance=${sessionInstanceId}`,
+      'mcp_servers.orca_worker_bridge.url': 'http://127.0.0.1:47100/mcp/worker',
+      'mcp_servers.orca_worker_bridge.enabled': false,
     });
 
-    const startAgent = new CodexAgent(createDeps());
+    const startDeps = createDeps();
+    const startInfo = vi.spyOn(startDeps.logger, 'info');
+    const startAgent = new CodexAgent(startDeps);
     const startHost = installFakeHost(startAgent, undefined, {
       buildSessionMcpConfig: buildConfig,
     });
@@ -12250,8 +12298,13 @@ describe('CodexAgent MCP thread context hooks', () => {
     )?.[1] as { config?: Record<string, unknown> };
     expect(startHost.getSessionMcpConfig).toHaveBeenCalledWith('instance-start', expect.objectContaining({ vendorOptions: expect.any(Object) }));
     expect(startParams.config).toMatchObject(buildConfig('instance-start'));
+    expect(startInfo).toHaveBeenCalledWith('session startup context footprint', expect.objectContaining({
+      engine: 'codex', mcpServerCount: 1, mcpServerNames: ['cindy_ghosts'],
+    }));
 
-    const resumeAgent = new CodexAgent(createDeps());
+    const resumeDeps = createDeps();
+    const resumeInfo = vi.spyOn(resumeDeps.logger, 'info');
+    const resumeAgent = new CodexAgent(resumeDeps);
     const resumeHost = installFakeHost(resumeAgent, undefined, {
       buildSessionMcpConfig: buildConfig,
     });
@@ -12268,6 +12321,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(resumeHost.getSessionMcpConfig).toHaveBeenCalledWith('instance-resume', expect.objectContaining({ vendorOptions: expect.any(Object) }));
     expect(resumeParams.config).toMatchObject(buildConfig('instance-resume'));
     expect(resumeParams.config).not.toEqual(startParams.config);
+    expect(resumeInfo).toHaveBeenCalledWith('session startup context footprint', expect.objectContaining({
+      engine: 'codex', mcpServerCount: 1, mcpServerNames: ['cindy_ghosts'],
+    }));
 
     await startHandle.close();
     await resumeHandle.close();
@@ -21476,6 +21532,48 @@ describe('CodexAgent MCP thread context hooks', () => {
     } finally {
       await handle.close();
       nowSpy.mockRestore();
+    }
+  });
+
+  it.each(['error', 'turn/completed'])('publishes a later tool-round sample and reports the rejected prompt before idle (%s)', async channel => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({ sessionId: 'local-document', model: 'fixture', workingDir: '/repo' });
+    const handlers = host.getThreadHandlers()!;
+    const threadId = 'start-thread-id';
+    const turnId = 'document-turn';
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of handle.events()) events.push(event); })();
+    try {
+      handlers.turnStarted!({ threadId, turn: { id: turnId } });
+      for (const [inputTokens, cumulative] of [[29432, 29432], [33375, 62807]]) {
+        handlers.tokenUsageUpdated!({ threadId, turnId, tokenUsage: {
+          modelContextWindow: 40960,
+          total: { totalTokens: cumulative, inputTokens: cumulative, outputTokens: 0, cachedInputTokens: 0 },
+          last: { totalTokens: inputTokens, inputTokens, outputTokens: 0, cachedInputTokens: 0 },
+        } });
+      }
+      await waitForExpectation(() => expect(events).toContainEqual(expect.objectContaining({
+        type: 'status', data: expect.objectContaining({ contextTokens: 33375, isRunning: true }),
+      })));
+      const measured = { type: 'exceed_context_size_error', n_ctx: 40960, n_prompt_tokens: 41007 };
+      const body = JSON.stringify({ error: { code: 'upstream_error', message: JSON.stringify({ error: measured }) } });
+      const message = `unexpected status 400 Bad Request: ${body}, url: http://localhost/v1/responses`;
+      const terminalStart = events.length;
+      if (channel === 'error') handlers.error!({ threadId, turnId, willRetry: false, error: { message } });
+      else handlers.turnCompleted!({ threadId, turn: { id: turnId, status: 'failed', error: { message } } });
+      expect(handle.getUsageSnapshot()).toMatchObject({ contextTokens: 41007, contextWindow: 40960 });
+      await waitForExpectation(() => expect(events).toContainEqual(expect.objectContaining({
+        type: 'status', data: expect.objectContaining({ contextTokens: 41007, isRunning: false }),
+      })));
+      const terminal = events.slice(terminalStart);
+      const errorIndex = terminal.findIndex(event => event.type === 'error' && (event.data as { isTerminal?: boolean }).isTerminal);
+      const idleIndex = terminal.findIndex(event => event.type === 'status' && !(event.data as { isRunning: boolean }).isRunning);
+      expect(errorIndex).toBeGreaterThanOrEqual(0);
+      expect(idleIndex).toBeGreaterThan(errorIndex);
+      if (channel === 'error') expect(handle.getUsageSnapshot().tokenUsage).toBe(62807);
+    } finally {
+      await handle.close();
     }
   });
 

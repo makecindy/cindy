@@ -136,6 +136,20 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+async function sameNormalizedPath(a: string, b: string): Promise<boolean> {
+  const norm = (value: string) => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  if (norm(a) === norm(b)) return true;
+  try {
+    const [realA, realB] = await Promise.all([fs.realpath(a), fs.realpath(b)]);
+    return norm(realA) === norm(realB);
+  } catch {
+    return false;
+  }
+}
+
 // Checkout and quarantine markers do not own the session's canonical path.
 const metadataOnlyWrite = { syncDb: false };
 
@@ -1348,6 +1362,45 @@ async function createWorktreeInner(
       // The new-task picker sends short local names and full remote refs.
       const localRef = `refs/heads/${sourceBranch}`;
       if (await revParseCommit(baseRepo, localRef)) sourceBranch = localRef;
+    }
+
+    // 1b. Idempotent replay by (sessionId, recoveryKey): if a previous remote create
+    // already committed its worktree and only the reply was lost on weak network,
+    // return the exact existing metadata instead of spawning a duplicate worktree.
+    if (recoveryKey) {
+      const existing = store.get(req.sessionId);
+      if (existing) {
+        const sameOwner = existing.ownerStamp?.dataOwnerId === owner.dataOwnerId;
+        const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
+        const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
+        const sameBranch = sameKey
+          && (existing.sourceBranch === sourceBranch || existing.sourceBranch === req.sourceBranch);
+        if (sameKey && sameRepo && sameBranch && !existing.quarantinePath && (await pathExists(existing.path))) {
+          if (options?.awaitFullCheckout) {
+            releaseRepoQueue();
+            await ensureBackgroundCheckoutReady(req.sessionId, signal);
+          }
+          throwIfCreateAborted(signal);
+          options?.assertWriteAllowed?.();
+          worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
+          options?.assertCurrent?.();
+          const latest = store.get(req.sessionId);
+          if (latest && latest.ownerStamp?.dataOwnerId === owner.dataOwnerId
+            && latest.recoveryKey === recoveryKey && latest.path === existing.path
+            && latest.baseRepo === existing.baseRepo && latest.sourceBranch === existing.sourceBranch
+            && !latest.quarantinePath && (await pathExists(latest.path))) {
+            log.info(`[worktree:create] idempotent replay reused existing worktree for session ${req.sessionId}`);
+            return { ok: true, meta: latest };
+          }
+        }
+        return {
+          ok: false,
+          error: {
+            kind: 'unknown',
+            message: '该任务已关联其他 worktree，或其目录已不可用',
+          },
+        };
+      }
     }
 
     // 2. branches — sourceBranch 既可以是本地分支(常规 schedule),也可以是

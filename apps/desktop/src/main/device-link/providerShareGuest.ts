@@ -223,6 +223,15 @@ function membershipConfirmedRegions(rt: Runtime): Region[] {
     ...getMembershipConfirmedCrossRegionReceivedRegions()];
 }
 
+/**
+ * 可以据此清掉「信任 {分享者}」的区域。本区名单也会带来对方区域的 Agent-Net 分享，旧版本把这类信任
+ * 记在分享者区域下；只凭对方区域确认就清，会在重启时(本区名单还没回来)误删。所以本区名单确认之前
+ * 不清任何区域，与供应商组的成员清理同一口径。
+ */
+function trustCleanupConfirmedRegions(rt: Runtime): Region[] {
+  return rt.listConfirmed ? membershipConfirmedRegions(rt) : [];
+}
+
 function isShareLocallyUnavailable(rt: Runtime, shareId: string): boolean {
   return rt.unavailable.has(shareId) || rt.continuity.isUnavailable(shareId);
 }
@@ -287,7 +296,7 @@ function emitChanged(rt: Runtime): Promise<void> | void {
     rt.knownMembers.set(share.shareId, share.memberId);
   }
   const notified = JSON.stringify([fingerprint, confirmedRegions(rt), isCrossRegionReceivedComplete(), [...unavailable]]);
-  const pruning = pruneProviderShareGuestPrefs(new Set(received.map(share => share.shareId)), membershipConfirmedRegions(rt));
+  const pruning = pruneProviderShareGuestPrefs(new Set(received.map(share => share.shareId)), trustCleanupConfirmedRegions(rt));
   const notify = () => {
     if (!current(rt)) return;
     const changed = notified !== notifiedFingerprint;

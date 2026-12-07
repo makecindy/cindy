@@ -1,4 +1,6 @@
+import { copilotUsageDashboard, type CopilotUsageSnapshot } from './copilotUsage';
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
+import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
 import type { BailianCodingUsageSnapshot } from './bailianCodingUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
@@ -74,8 +76,10 @@ export type ProviderAccountUsageSnapshot =
   | StepFunPlanUsageSnapshot
   | CommandCodeUsageSnapshot
   | BailianPersonalUsageSnapshot
+  | QianfanPersonalUsageSnapshot
   | BailianCodingUsageSnapshot
-  | MimoTokenPlanUsageSnapshot;
+  | MimoTokenPlanUsageSnapshot
+  | CopilotUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {
@@ -141,6 +145,8 @@ export const ZHIPU_CODING_PLAN_USAGE_URL = 'https://www.bigmodel.cn/coding-plan/
 
 /** 按官方端点选择看板，不从界面语言或 Cindy 区域推断账号所属网站。 */
 export function getProviderAccountUsageDashboardUrl(upstream: string): string | undefined {
+  const copilotDashboard = copilotUsageDashboard(upstream);
+  if (copilotDashboard) return copilotDashboard;
   try {
     switch (new URL(upstream).origin) {
       case 'https://api.kimi.com':

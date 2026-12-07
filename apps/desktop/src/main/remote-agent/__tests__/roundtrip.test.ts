@@ -10,6 +10,14 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createLiziMcpProviders } from '@cindy/mcps';
+import { createPiEnvironment } from '../../mcp-integrations/piEnvironment.js';
+import { createCodexHttpBridgeRuntime } from '../../mcp-integrations/codexHttpBridge.js';
+import { createSwitchedSessionBootstrap } from '../../maker-ipc/agentSwitchDepsCore.js';
+import * as sessionDb from '../../localDb/client/current.js';
 
 import type {
   AgentEvent,
@@ -21,7 +29,7 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, Session,
+import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -376,6 +384,100 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  // #15971: main-process creation and relocation can both omit the memory flag.
+  // Exercise the controller's bridge context and the options received by the hosted agent.
+  it.each([
+    ['controller enabled', true, undefined, true],
+    ['fresh project', true, undefined, true],
+    ['task disabled', true, false, false],
+    ['controller disabled', false, undefined, false],
+    ['missing companion profile', true, undefined, false],
+    ['dialogue', true, undefined, false],
+  ] as const)('resolves project memory on the task computer: %s', async (name, enabled, override, expected) => {
+    const host = createHost();
+    const invoke = makeDeps(host).invoke;
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: enabled,
+      resolveStorageDir: scope => path.join(scope, '.memory'),
+      sqliteFactory: file => new Database(file),
+    });
+    const bridge = createPiEnvironment(createCodexHttpBridgeRuntime({ appServerIds: () => [], appBindingLogger: historyLogger }));
+    const providers = createLiziMcpProviders({ memory: { getManager: () => memory } });
+    const prepareMcpBridge = vi.fn(bridge.getPiExtraSpawnConfig);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
+      canInheritProjectMemory: async () => name !== 'fresh project' && name !== 'missing companion profile',
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
+        workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
+      } });
+      expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
+        memoryEnabled: expected, ...(expected ? { memoryScopeKey: project } : {}),
+      }));
+      expect(hostedStartOptions(hostInputs[0]).makerMemoryEnabled === true).toBe(expected);
+      expect(hostInputs[0].mcpServers.includes('cindy_memory')).toBe(expected);
+      if (expected && name === 'controller enabled') {
+        const { url, token } = hostInputs[0].tunnel;
+        const client = new Client({ name: 'project-memory-test', version: '1' });
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp/cindy_memory'), {
+            requestInit: { headers: { authorization: 'Bearer ' + token } },
+          }));
+          const write = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_write', args: {
+            type: 'project', name: 'roundtrip', title: 'Round trip', description: 'Remote write', body: 'Saved on the task computer.',
+          } } });
+          expect(write.isError).not.toBe(true);
+          const filename = 'project_roundtrip.md';
+          expect(fs.readFileSync(path.join(project, '.memory', filename), 'utf8')).toContain('Saved on the task computer.');
+          const read = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_read', args: { filename } } });
+          expect(read.isError).not.toBe(true);
+          expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+        } finally { await client.close(); }
+        await handle.close();
+        handle = undefined;
+        const row = { id: 'memory-task', agentKind: 'cc', workingDir: project, workspaceKind: 'project', projectDir: project, model: 'm' };
+        const query = { select: () => query, from: () => query, where: () => query, limit: async () => [row] };
+        const db = vi.spyOn(sessionDb, 'getDbClient').mockReturnValue({ drizzle: query } as unknown as ReturnType<typeof sessionDb.getDbClient>);
+        try {
+          await createSwitchedSessionBootstrap({
+            getActiveAppSession, buildCreateOptsWithStderr: opts => opts, resolveSwitchedSessionVendorOptions: () => undefined,
+            synthesizeOrcaVendorOptionsFromDb: vi.fn(), readSessionExtraDirsFromDb: async () => [],
+            directoryGrantsForRuntime: () => ({}), readSessionWritableDirsFromDb: async () => [],
+            ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
+            bootstrapSession: async opts => {
+              expect(opts.workspaceKind).toBe('project');
+              handle = await start({ agentKind: opts.agentKind, deviceId: 'agent-computer',
+                options: { ...opts, model: 'm', sessionId: opts.id } });
+            },
+          })(row.id);
+          const reopened = hostInputs.at(-1)!;
+          expect(reopened.mcpServers).toContain('cindy_memory');
+          const restoredClient = new Client({ name: 'restored-project-memory', version: '1' });
+          try {
+            await restoredClient.connect(new StreamableHTTPClientTransport(new URL(reopened.tunnel.url + '/mcp/cindy_memory'), {
+              requestInit: { headers: { authorization: 'Bearer ' + reopened.tunnel.token } },
+            }));
+            const read = await restoredClient.callTool({ name: 'call_tool', arguments: {
+              name: 'memory_read', args: { filename: 'project_roundtrip.md' },
+            } });
+            expect(read.isError).not.toBe(true);
+            expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+          } finally { await restoredClient.close(); }
+        } finally { db.mockRestore(); }
+      }
+    } finally {
+      await handle?.close();
+      host.dispose();
+      await bridge.shutdownPiEnvironment();
+      memory.dispose();
+    }
+  });
   // Production Host/Controller in the existing loopback tier. A run and
   // checkpoint ID from the first peer cannot authorize a live read on the
   // second peer, and rejecting the first peer's stale checkpoint leaves the
@@ -1736,6 +1838,97 @@ describe('remote agent round trip', () => {
         await handle.close({ reason: 'navigation' });
       }
     } finally { await host.dispose(); }
+  });
+
+  // #15984: the saved budget reaches the agent computer's built-in engine, and a model switch's
+  // budget is settled against that computer's route before the engine sees it.
+  it.each(['claude-code', 'codex', 'pi'] as const)('uses the bound %s route and saved budget for a model switch', async (agentKind) => {
+    const modelCalls: unknown[][] = [];
+    const nativeSwitch = vi.fn(async () => ({ model: 'small-window', effort: null, fastMode: false as const }));
+    const previewModelSwitch = vi.fn(async (_model: string, opts?: { providerId?: string | null }) => ({
+      action: opts?.providerId === 'bound-route' ? 'hot' as const : 'unavailable' as const,
+      targetContextWindow: 800_000, windowVerified: true,
+    }));
+    const settle = vi.fn((_kind: string, providerId: string | null, model: string, budget: number): number | null =>
+      providerId === 'bound-route' ? Math.min(budget, model === 'small-window' ? 200_000 : 800_000) : null);
+    const host = createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInputs.push(input);
+        return { ...fakeHostedAgent(input), async setModel(...args: unknown[]) { modelCalls.push(args); },
+          async requiresModelSwitchRebuild() { return false; }, applyHostedRuntimeSelection: nativeSwitch, previewModelSwitch };
+      },
+      settleContextWindowBudget: settle,
+      readHostedSessionProvider: () => 'bound-route',
+      providerAccess: {
+        resolve: async (_kind, _model, providerId) => {
+          if (providerId === 'closed-route') return null;
+          return providerId === 'route-alias' ? 'bound-route' : providerId ?? 'open-route';
+        },
+        isAllowed: () => true,
+      },
+      runtimeSelectionDeviceId: () => 'agent-computer',
+      isControllerAuthorized: () => authorized, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await makeDeps(host).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    const handle = await start({ agentKind, deviceId: 'agent-computer', options: {
+      sessionId: 'budget-switch', workingDir: project, model: 'm', contextWindowBudget: 1_000_000,
+    } });
+    try {
+      expect(hostInputs.at(-1)!.options.contextWindowBudget).toBe(800_000);
+      await handle.setModel!('m', { effort: 'high' });
+      expect(modelCalls.at(-1)).toEqual(['m', { effort: 'high', contextWindowBudget: 800_000 }]);
+      expect(await handle.requiresModelSwitchRebuild!('small-window')).toBe(true);
+      const selection = { providerId: 'bound-route', remoteRuntimeAxes: { effort: null, fastMode: false } };
+      expect(await handle.requiresModelSwitchRebuild!('small-window', selection)).toBe(true);
+      expect(settle).toHaveBeenLastCalledWith(agentKind, 'bound-route', 'small-window', 1_000_000);
+      await expect(handle.requiresModelSwitchRebuild!('m', { providerId: 'closed-route', contextWindowBudget: null }))
+        .rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+      if (agentKind !== 'pi') {
+        await expect(handle.setModel!('small-window', selection)).rejects.toThrow('requires restarting');
+        expect(nativeSwitch).not.toHaveBeenCalled();
+        expect(modelCalls).toHaveLength(1);
+        await expect(handle.setModel!('m', { contextWindowBudget: null })).rejects.toThrow('requires restarting');
+        expect(await handle.requiresModelSwitchRebuild!('m')).toBe(false);
+        await handle.close({ reason: 'navigation' });
+        const reopened = await start({ agentKind, deviceId: 'agent-computer', options: {
+          sessionId: 'budget-switch', workingDir: project, model: 'small-window', contextWindowBudget: 1_000_000,
+        } });
+        try {
+          expect(hostInputs.at(-1)!.options.contextWindowBudget).toBe(200_000);
+          expect(await reopened.requiresModelSwitchRebuild!('m')).toBe(true);
+        } finally {
+          await reopened.close({ reason: 'navigation' });
+        }
+      } else {
+        await expect(handle.previewModelSwitch!('m', { providerId: 'closed-route', contextWindowBudget: null }))
+          .rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+        expect(previewModelSwitch).not.toHaveBeenCalled();
+        for (const options of [{}, { contextWindowBudget: 500_000 }, { contextWindowBudget: null }]) {
+          await expect(handle.previewModelSwitch!('m', { providerId: 'route-alias', ...options }))
+            .resolves.toMatchObject({ action: 'hot' });
+          expect(previewModelSwitch).toHaveBeenLastCalledWith('m', {
+            providerId: 'bound-route', contextWindowBudget: options.contextWindowBudget === undefined ? 800_000 : options.contextWindowBudget,
+          });
+        }
+        await handle.setModel!('small-window', { contextWindowBudget: 500_000 });
+        expect(modelCalls.at(-1)).toEqual(['small-window', { contextWindowBudget: 200_000 }]);
+        await handle.setModel!('m');
+        expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: 500_000 }]);
+        await handle.setModel!('m', { providerId: 'route-alias', contextWindowBudget: null });
+        expect(modelCalls.at(-1)).toEqual(['m', { providerId: 'bound-route', contextWindowBudget: null }]);
+        expect(await handle.requiresModelSwitchRebuild!('m', { providerId: 'route-alias', contextWindowBudget: 500_000 })).toBe(true);
+        expect(settle).toHaveBeenLastCalledWith('pi', 'bound-route', 'm', 500_000);
+      }
+    } finally {
+      await handle.close({ reason: 'navigation' });
+      await host.dispose();
+    }
   });
 
   // 跨电脑执行时 MCP 桥由本机准备：V2 伙伴的 MCP 白名单只作快照(目录读不出时为空)，不能把普通任务的 MCP 过滤掉；
@@ -3682,6 +3875,7 @@ describe('shared startup lease budget', () => {
     const generation = '11111111-1111-4111-8111-111111111111';
     const calls: Array<{ device: string; op: string; method?: string; model?: string; callId?: string; sessionId?: string; generation?: string; runId?: string }> = [];
     const wireCalls: Array<{ method?: string; args: unknown }> = [];
+    const openOptions: Array<Record<string, unknown> | undefined> = [];
     const runs = new Map<string, Run>();
     const sessions = new Map<string, string>();
     const disposed: string[] = [];
@@ -3736,7 +3930,8 @@ describe('shared startup lease budget', () => {
     vi.spyOn(RemoteAgentPoller.prototype, 'unregister').mockImplementation(() => {});
     const remoteInvoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
       const request = args[0] as { op: string; method?: string; sessionId?: string; generation?: string; admissionId?: string; preferredExecutorDeviceId?: string;
-        runId?: string; callId?: string; requestId?: string; payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true } } };
+        runId?: string; callId?: string; requestId?: string;
+        payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true; options?: Record<string, unknown> } } };
       calls.push({ device, ...request });
       if (device === owner && state.ownerOffline) throw Object.assign(new Error('owner offline'), { code: 'NOT_CONNECTED' });
       // remoteBackgroundInvoke resolves `share:` before any transport and throws the share's own state.
@@ -3779,6 +3974,7 @@ describe('shared startup lease budget', () => {
             message: '[REMOTE_AGENT_INVALID] this shared task is not authorized on this computer' } };
         }
         sessions.set(request.runId!, request.payload!.json!.sessionId);
+        openOptions.push(request.payload!.json!.options);
         mcpSessions.add(request.payload!.json!.sessionId);
         if (state.loseOpenAck) return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'open acknowledgement lost' } };
       }
@@ -3826,7 +4022,7 @@ describe('shared startup lease budget', () => {
     historyOpenLink.mockResolvedValue(undefined);
     historyCloseEpoch.mockReturnValue(0);
     historyCrossRegion.mockReturnValue(false);
-    return { owner, target, generation, state, calls, wireCalls, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
+    return { owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
       open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string) => start({ agentKind: 'codex', deviceId,
         options: { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) } }) };
@@ -5029,6 +5225,34 @@ describe('shared startup lease budget', () => {
         f.emit(reopened, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
         await flush();
       }
+    } finally { await handle.close(); }
+  });
+
+  // #15984: the task budget reaches the agent computer, and a reconnect opens with the
+  // budget sent at the latest model switch rather than the one the task started with.
+  it('carries the task budget to the agent computer and reconnects with the latest one', async () => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.start({ agentKind: 'codex', deviceId: f.owner, options: {
+      sessionId: 'historical', workingDir: project, model: 'm', contextWindowBudget: 1_000_000 } });
+    const reconnect = async () => {
+      f.emit([...f.runs.values()].at(-1)!, { t: 'closed', reason: 'ended', idleReclaimed: true });
+      await flush();
+      await handle.send({ type: 'user', content: 'reconnect after reclaim' });
+      const reopened = [...f.runs.values()].at(-1)!;
+      f.emit(reopened, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      await flush();
+    };
+    try {
+      expect(f.openOptions.at(-1)?.contextWindowBudget).toBe(1_000_000);
+      await reconnect();
+      expect(f.openOptions.at(-1)?.contextWindowBudget).toBe(1_000_000);
+      await handle.setModel!('m', { contextWindowBudget: 400_000 });
+      await reconnect();
+      expect(f.openOptions.at(-1)?.contextWindowBudget).toBe(400_000);
+      // null: the target route carries no budget, so the reconnect falls back to the default window.
+      await handle.setModel!('m', { contextWindowBudget: null });
+      await reconnect();
+      expect(f.openOptions.at(-1)).not.toHaveProperty('contextWindowBudget');
     } finally { await handle.close(); }
   });
 

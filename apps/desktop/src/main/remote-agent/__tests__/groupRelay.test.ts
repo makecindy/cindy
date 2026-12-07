@@ -26,7 +26,7 @@ import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandle
 import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHandle';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { LineSplitter } from '../eventLog';
-import { relayConnId, relayKeyFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
+import { relayConnId, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
@@ -53,6 +53,7 @@ interface Started {
   input: HostedStartInput;
   sends: unknown[];
   modelChanges: unknown[][];
+  modelProbes: unknown[][];
   /** 让这台上的 Agent 发出一个事件。 */
   emit(event: AgentEvent): void;
   /** 这台上是否正在运行一轮(写进状态)。 */
@@ -105,6 +106,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
         input,
         sends: [],
         modelChanges: [],
+        modelProbes: [],
         running: false,
         emit(event) {
           queue.push(event);
@@ -131,6 +133,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
         },
         async steer() {},
         async setModel(...args: unknown[]) { record.modelChanges.push(args); },
+        requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
         async abort() {},
         isTurnRunning: () => record.running,
         async close() {},
@@ -514,6 +517,14 @@ describe('provider group relay for shared users', () => {
     try {
       const { client, started } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
       if (operation === 'model') {
+        await expect(client.call('requiresModelSwitchRebuild', ['not-shared', { contextWindowBudget: null }]))
+          .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+        await expect(client.call('requiresModelSwitchRebuild', ['claude-sonnet', {
+          providerId: 'shared-provider', contextWindowBudget: null,
+        }])).resolves.toBe(false);
+        expect(env.memberStarted.mini[0].modelProbes).toEqual([
+          ['claude-sonnet', { providerId: 'anthropic-2', contextWindowBudget: null }],
+        ]);
         await expect(client.call('setModel', ['not-shared', {}])).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
         expect(env.memberStarted.mini[0].modelChanges).toHaveLength(0);
         await client.call('setModel', ['claude-sonnet', {}]);
@@ -881,7 +892,15 @@ describe('provider group relay for shared users', () => {
     expect(env.memberStarted.studio).toHaveLength(1);
     expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', MEMBER_MINI, expect.any(Error), 'claude-opus');
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
+    const archive = { op: 'worker-archive', sessionId: relaySessionIdFor(GUEST_A, SESSION) };
+    await expect(env.owner.handle(GUEST_A, { ...archive, sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    await expect(env.members.mini.handle(OWNER_DEVICE, archive)).rejects.toThrow(/cannot be confirmed/);
     await client.close('close', 'navigation');
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(archive.sessionId) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { ...archive, runId: successor })).resolves.toMatchObject({ runtimeClosed: true });
   });
 
   it('moves on to the next computer when this computer was picked but its agent does not start', async () => {
@@ -1870,6 +1889,28 @@ describe('provider group relay for shared users', () => {
       await pending?.catch(() => undefined);
       host.dispose();
     }
+  });
+
+  // #16159: the latest route may be shared even though the sending device
+  // belongs to the owner. Its open invalidates the previous native receipt.
+  it('retires the cached Worker receipt when a same-account controller opens a shared route', async () => {
+    const member = fakeAgentHost('member', [], { trust: () => 'owner' });
+    const target = { op: 'worker-archive', sessionId: 'worker' };
+    const open = async (id: string, extra = {}) => {
+      await member.handle(OWNER_DEVICE, { op: 'open', runId: id, agentKind: 'claude-code',
+        payload: { json: openPayload(target.sessionId, extra) } });
+      await waitForStarted(member, OWNER_DEVICE, id);
+    };
+    try {
+      const native = runId();
+      await open(native);
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).resolves.toMatchObject({ runtimeClosed: true });
+      const shared = runId();
+      await open(shared, { relay: relayKeyFor(GUEST_A), groupAssigned: true });
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
+      await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+    } finally { await member.dispose(); }
   });
 
   it('runs a relayed task from a same-account computer as a shared user, never with owner trust', async () => {
@@ -4013,6 +4054,14 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
     // MINI must never be opened again for the paused resume.
     expect(env.memberStarted.mini).toHaveLength(1);
+    await expect(env.owner.handle(GUEST_A, { op: 'worker-archive', sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    const memberSession = relaySessionIdFor(GUEST_A, SESSION);
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(memberSession) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { op: 'worker-archive', sessionId: memberSession, runId: successor }))
+      .resolves.toMatchObject({ runtimeClosed: true });
     expect(stream.some((item) => typeof item.state.providerGroupSwitch === 'string')).toBe(true);
   });
 

@@ -69,6 +69,7 @@ export interface NewSessionCreationPreparationInput {
   worktreeAccountId: string;
   creatingWorktree: boolean;
   allowDialogueRecovery?: boolean;
+  requiresModelRouteResolution?: boolean;
   worktreeIntent: WorktreeCreateIntentSnapshot;
   isCurrentOwner: () => boolean;
   ensureDeviceAlive: () => boolean;
@@ -164,7 +165,14 @@ export async function reserveNewSessionCreation(
       found = null;
     }
     if (!isCurrentOwner() || !ensureDeviceAlive()) return;
-    if (found) {
+    const deletedOriginalReplaced = Boolean(
+      found
+      && found.id === recovering.item.sessionId
+      && found.status === "deleted"
+      && recovering.creation?.cancelled
+      && sessionId !== recovering.item.sessionId,
+    );
+    if (found && !deletedOriginalReplaced) {
       if (found.id !== recovering.item.sessionId || found.status !== "active") {
         // Keep the input editable when the original ID names a non-active task.
         throw new Error(t("session.screen.firstMessageNotSent"));
@@ -205,6 +213,7 @@ export async function reserveNewSessionCreation(
     throw new Error(t("session.outbox.legacyPlanRecovery"));
   let persistSubmittedDialogue: ((draft: NewSessionDraft) => Promise<boolean>) | undefined;
   if (useDurableCreation) {
+    const keepEditable = !!(recovering || input.attachmentEntry || input.requiresModelRouteResolution || effectiveDraft.modelGroup);
     const firstRecord: DurableOutboxRecord = {
       version: 1,
       accountId: authOwnerAtCreate.accountKey,
@@ -213,15 +222,15 @@ export async function reserveNewSessionCreation(
         ? { storageSessionId: recoveryIdentity.storageSessionId }
         : {}),
       createdAt: recovering?.createdAt ?? input.attachmentEntry?.startedAt ?? Date.now(),
-      state: recovering || input.attachmentEntry ? "failed" : "queued",
-      suspended: !!recovering || creatingWorktree || !!input.attachmentEntry,
+      state: keepEditable ? "failed" : "queued",
+      suspended: keepEditable || creatingWorktree,
       uploads: [],
       creation: {
         draft: effectiveDraft,
         deviceName: selectedDeviceName,
         // Replacing a restored draft does not hand it to the background pipeline.
         // Keep its recovery intent durable until the creation pipeline takes over.
-        ...(recovering || input.attachmentEntry ? { editReady: true } : {}),
+        ...(keepEditable ? { editReady: true } : {}),
         ...(creatingWorktree
           ? { originalWorkingDir: effectiveDraft.workingDir }
           : {}),
@@ -281,11 +290,13 @@ export async function reserveNewSessionCreation(
     };
     if (
       input.allowDialogueRecovery &&
+      !input.requiresModelRouteResolution &&
       !recovering &&
       !creatingWorktree &&
       effectiveDraft.workspaceKind === "dialogue" &&
       !effectiveDraft.agentDeviceId &&
       !effectiveDraft.pluginEngine &&
+      !effectiveDraft.modelGroup &&
       !input.attachmentEntry && !pendingSources.length && sendAttachments.length === 0
     ) {
       persistSubmittedDialogue = (draft) =>

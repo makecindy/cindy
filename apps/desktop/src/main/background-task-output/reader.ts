@@ -98,20 +98,23 @@ export async function readBackgroundTaskOutputTail(
 /** 会话侧的后台任务登记(活跃本地会话才有);SSH 远程工作区会话不提供。 */
 export interface BackgroundTaskOutputSource {
   listBackgroundTasks(): ReadonlyArray<{ taskId: string; outputFile?: string }>;
+  /** 运行中或最近结束的任务的输出文件(有界登记);不提供时只认运行中的任务。 */
+  findBackgroundTaskOutputFile?(taskId: string): string | undefined;
 }
 
 /**
- * 按 (会话, 任务) 读取运行中后台命令的输出尾部。路径只取自会话的任务登记,调用方
- * 无法指定;会话不可用、任务已终态或没有登记输出文件 → unavailable。
+ * 按 (会话, 任务) 读取后台命令的输出尾部。路径只取自会话的任务登记(运行中,或本会话
+ * 最近结束的少量任务),调用方无法指定;会话不可用、任务不在登记里或没有输出文件 →
+ * unavailable。
  */
 export async function readSessionBackgroundTaskOutputTail(
   source: BackgroundTaskOutputSource | undefined,
   taskId: unknown,
 ): Promise<BackgroundTaskOutputTailResult> {
   if (typeof taskId !== 'string' || !taskId) return { ok: false, reason: 'forbidden' };
-  const outputFile = source
-    ?.listBackgroundTasks()
-    .find((task) => task.taskId === taskId)?.outputFile;
+  const outputFile =
+    source?.findBackgroundTaskOutputFile?.(taskId) ??
+    source?.listBackgroundTasks().find((task) => task.taskId === taskId)?.outputFile;
   if (!outputFile) return { ok: false, reason: 'unavailable' };
   return readBackgroundTaskOutputTail(outputFile);
 }

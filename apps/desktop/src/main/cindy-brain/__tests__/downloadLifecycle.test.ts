@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
-import { activeOwnerScopeKey, commitVolatileAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
+import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 import { configureUserDataDir } from '../../userDataPath.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
@@ -23,7 +23,7 @@ import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.deskt
 import { createDesktopGhostUninstallDataCleanup } from '../ghostUninstallData.desktop.js';
 import { createGhostUninstallDataCleanup } from '../ghostUninstallDataCore.js';
 import { GhostHandoffStore } from '../handoffStore.js';
-import { projectPluginInstallationSource, projectPluginPublishingSource } from '../pluginPublishingSource.js';
+import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource } from '../pluginPublishingSource.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
@@ -161,6 +161,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     ledger: { removeRefs: async () => 0 }, forgetGhostRecentUsage: () => null,
     forgetGhostRecommendations: noop, extinguishGhostUnread: noop, badgeSlotSingleton: null,
     broadcastGhostsChanged: noop,
+    captureManagedPluginOperation: () => () => { events.push('uninstall-reported'); },
   });
   const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true });
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
@@ -168,7 +169,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   expect(fs.existsSync(privateDir)).toBe(true);
   finish(); await result;
   expect(fs.existsSync(privateDir)).toBe(failed);
-  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed']);
+  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', 'uninstall-reported']);
 });
 
 const createDesktopUninstall = createGhostProductionCallbacks<{
@@ -225,7 +226,9 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
       brainRootDir: () => ownerScopedUserDataPath('cindy-brain'), getResolvedMainLocale: () => 'en',
       loadGhostTrustRegistry: () => ({}), isTrustedBundledSource: () => false,
       listBuiltinSeedIds: () => [], builtinSeedRootDirs: () => [], readBuiltinSeededIds: () => [],
-      getPluginMarketLedger: () => marketLedger, projectPluginInstallationSource, projectPluginPublishingSource,
+      getPluginMarketLedger: () => marketLedger, getActiveAppSession,
+      resolveDefaultInstallSubject: (session: { dataOwnerId: string | null }) => session.dataOwnerId,
+      projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource,
       getGhostSetupManifestTracker: () => ({ seed: noop }), log,
       pluginDownloads: download, getGhostHandoffStore: () => handoff,
       captureGhostMutationOwner: activeOwnerScopeKey, isSameGhostMutationOwner: (ownerScope: string) => ownerScope === scope,

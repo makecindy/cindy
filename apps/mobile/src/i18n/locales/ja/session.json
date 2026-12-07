@@ -375,6 +375,8 @@
     "createFailedNotice": "セッションの作成に失敗しました：{{message}}",
     "backToEdit": "編集に戻る",
     "retry": "再試行",
+    "changeModel": "モデルを変更",
+    "useProjectFolder": "プロジェクトフォルダを使用",
     "firstMessageNotSent": "最初のメッセージは送信されませんでした。内容は入力欄に復元されました。",
     "attachmentsNotCarriedBack": "{{count}} 件の添付は復元できませんでした。もう一度追加してください。",
     "pendingAttachmentsNotCarriedBack": "選択中またはアップロード中の添付は復元できませんでした。もう一度追加してください。",
@@ -1066,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "このセッションの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+    "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
     "textPendingSnapshot": "このセッションの worktree「{{name}}」には未適用の変更スナップショットがあります。",
     "restoreAction": "worktree を復元",
     "applySnapshotAction": "変更を適用",

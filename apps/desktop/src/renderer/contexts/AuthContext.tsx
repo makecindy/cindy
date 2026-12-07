@@ -346,6 +346,8 @@ export function AuthProvider({
         && state.dataOwnerId === null
         && state.ownerGeneration !== activeDataOwnerGenerationRef.current;
       const ownerBoundaryCommitted = ownerChanged || committedNullOwnerProjection;
+      const memoryOwnerRecommitted = !pendingSignedOutProjection && state.dataOwnerId !== null
+        && state.ownerGeneration !== activeDataOwnerGenerationRef.current;
       if (pendingSignedOutProjection) pendingOwnerProjectionRef.current = true;
       // A same-owner push can arrive while an auth boundary is still waiting
       // for IPC. The pre-commit fence temporarily publishes null, so letting
@@ -403,7 +405,7 @@ export function AuthProvider({
           && state.user?.membershipKind === 'org',
       );
       if (chatEmbeddingOwnerChanged) void refreshChatEmbeddingFromMain();
-      if (ownerBoundaryCommitted || ownerRollbackProjection) {
+      if (ownerBoundaryCommitted || ownerRollbackProjection || memoryOwnerRecommitted) {
         setMemorySettingsOwner(state.dataOwnerId);
         void bootstrapMemorySettingsFromMain();
       }

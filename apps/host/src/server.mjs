@@ -15,12 +15,12 @@ import path from 'node:path';
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
-import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
+import { HOST_IM_STATUS_INVALIDATED, isImBindingReadChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, hostIpcPath, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -94,11 +94,13 @@ export function createHostServer(input) {
   let shimBuild;
   let stopping = false;
   let ownerPaused = false;
+  let ownerDrainGeneration = 0;
   let activeRequests = 0;
   const drainWaiters = new Set();
   const ownerRequests = new Set();
   let logoutFlight;
   let authDrain;
+  const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
   const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => deps.releaseAuthCaller?.(caller));
   const log = deps.serverLog ?? createLogger('host-server');
@@ -113,6 +115,7 @@ export function createHostServer(input) {
   };
   const logout = () => {
     if (logoutFlight) return logoutFlight;
+    ownerDrainGeneration++;
     // The owner boundary's stop comes first (agent/owner-boundary.ts): a turn that fails on the
     // teardown below is an interruption, not an ended turn with an error row. Once begun, the boundary
     // must reach dispose: whatever fails before it, deps.logout() still runs (its runOwnerBoundary
@@ -133,6 +136,7 @@ export function createHostServer(input) {
   };
   const server = createServer(async (request, response) => {
     activeRequests++;
+    const ingressOwnerDrain = ownerDrainGeneration;
     let finishOwnerRequest;
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -252,7 +256,7 @@ export function createHostServer(input) {
           && expected.ownerGeneration === ingress.ownerGeneration);
         const ownerAdmissionFailure = () => {
           if (clientCall && !matchesOwner(deps.readOwnerStamp?.())) return 'owner_scope_changed';
-          if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) return 'owner_runtime_unavailable';
+          if (ownerRequestUnavailable()) return 'owner_runtime_unavailable';
           return null;
         };
         const rejectUnavailableOwner = () => {
@@ -371,10 +375,12 @@ export function createHostServer(input) {
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
         if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
-          const documentFromUntrusted = expectedInstance !== undefined
-            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined && !isTrustedNativeClient();
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
+          const imBindingRead = isImBindingReadChannel(channel);
+          const trustedNativeClient = isTrustedNativeClient();
+          const documentFromUntrusted = (imBindingRead || (expectedInstance !== undefined
+            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined)) && !trustedNativeClient;
           if (nativeUninstallDrain && body?.args?.[0]?.phase !== 'settle') {
             send(response, 409, { error: 'owner_runtime_unavailable' });
             return;
@@ -390,12 +396,21 @@ export function createHostServer(input) {
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           let routed;
           try {
-            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal, trustedNativeClient: isTrustedNativeClient() });
+            routed = await deps.ipcRoute.handle({
+              channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
+              signal: controller.signal, trustedNativeClient,
+              ...(imBindingRead && trustedNativeClient && {
+                ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
+              }),
+            });
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
           }
-          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
+          if (!response.writableEnded && !response.destroyed) {
+            const result = routed.finalizeReply?.() ?? routed;
+            send(response, result.status, result.body);
+          }
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
@@ -440,7 +455,8 @@ export function createHostServer(input) {
             !matchesCurrent || !matchesSubscription
           );
           const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
-            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'))
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
+              || event.channel === SKILLHUB_PUBLISH_PROGRESS))
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;
@@ -468,6 +484,28 @@ export function createHostServer(input) {
           }
         }
 
+        const unsubscribeNativeProgress = versioned && url.searchParams.get('nativeSkillProgress') === '1'
+          && isTrustedNativeClient() ? deps.events.subscribeNativeProgress?.(event => {
+            if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES
+              || !isTrustedNativeClient()) return;
+            // Only installation progress belongs on this subscription; other native events never
+            // ride it into a window.
+            if (!event?.progress || typeof event.progress !== 'object') return;
+            // Installation progress carries the initiating owner and is written here, not in the
+            // replayable stream. Compare it with the Host's authoritative owner on every frame: a
+            // switch or hold must not hand the previous account's skill names and paths to a new
+            // owner's connection, and a connection that subscribed for another owner gets nothing.
+            // A connection without an owner subscription has no claim to the event either.
+            const current = deps.readSessionOwnerStamp?.();
+            const stamp = event.ownerStamp;
+            if (!current?.dataOwnerId || typeof requestedOwner !== 'string'
+              || stamp?.dataOwnerId !== current.dataOwnerId
+              || stamp.ownerGeneration !== current.ownerGeneration
+              || requestedOwner !== current.dataOwnerId
+              || requestedGeneration !== current.ownerGeneration) return;
+            response.write('data: ' + JSON.stringify({ ...event, type: 'host_skill_progress' }) + '\n\n');
+            response.flush?.();
+          }) : undefined;
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { response.end(); return; }
@@ -496,6 +534,7 @@ export function createHostServer(input) {
           revoke();
           clearInterval(keepAlive);
           unsubscribe();
+          unsubscribeNativeProgress?.();
         });
         return;
       }
@@ -614,7 +653,10 @@ export function createHostServer(input) {
       await Promise.all([cancelPendingAuth(), drained]);
     }
   };
-  const freezeOwnerRequests = () => { ownerPaused = true; };
+  const freezeOwnerRequests = () => {
+    if (!ownerPaused) ownerDrainGeneration++;
+    ownerPaused = true;
+  };
   const pauseOwnerRequests = () => {
     freezeOwnerRequests();
     deps.platformClient?.()?.close();

@@ -89,6 +89,7 @@ export {
   getManagedWorktreeReadinessForSession,
   restoreMissingManagedWorktreeForSession,
   restoreWorktreeForSession,
+  setWorktreeFreshStartListener,
   type WorktreeRestoreStatus,
   type WorktreeRestoreResult,
 } from './restore';

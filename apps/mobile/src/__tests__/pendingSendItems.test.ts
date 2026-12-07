@@ -818,3 +818,69 @@ it('decodes only attributed forwarded pending bubbles', () => {
   expect(item.persistedContent).toBe(content);
   expect(pendingSendBubbleText(queued('human', content))).toBe(content);
 });
+
+describe('lag-resilient ordering and creation failure deduplication', () => {
+  it('places an already host-accepted outbox message before newer queued and unsent messages while history lags', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    const items = build({
+      queue: [queued('msg-b', 'second message')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first message', deliveryAccepted: true, dispatching: true, sentAt: queuedAt - 1_000 }),
+        outboxItem('msg-c', { text: 'third message', sentAt: queuedAt + 1_000 }),
+      ],
+    });
+    expect(items.map((entry) => [entry.clientId, entry.phase])).toEqual([
+      ['msg-a', 'accepted'],
+      ['msg-b', 'queued'],
+      ['msg-c', 'sending'],
+    ]);
+  });
+
+  it('never promotes a newer accepted message ahead of an earlier queued message when ACK arrives before projection', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    const items = build({
+      queue: [queued('msg-a', 'earlier queued message')],
+      outbox: [
+        outboxItem('msg-b', { text: 'newer acked before projection', deliveryAccepted: true, dispatching: true, sentAt: queuedAt + 1_000 }),
+      ],
+    });
+    expect(items.map((entry) => [entry.clientId, entry.phase])).toEqual([
+      ['msg-a', 'queued'],
+      ['msg-b', 'accepted'],
+    ]);
+  });
+
+  it('preserves same-phone outbox order for accepted items even under clock skew', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    // msg-a is in queue; msg-b follows msg-a in outbox (ACK arrived before projection)
+    // with a skewed earlier sentAt -> must STILL stay after msg-a.
+    const ackBeforeProjection = build({
+      queue: [queued('msg-a', 'first')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first', deliveryAccepted: true, dispatching: true, sentAt: queuedAt }),
+        outboxItem('msg-b', { text: 'second', deliveryAccepted: true, dispatching: true, sentAt: queuedAt - 5_000 }),
+      ],
+    });
+    expect(ackBeforeProjection.map((entry) => entry.clientId)).toEqual(['msg-a', 'msg-b']);
+
+    // msg-a precedes msg-b in outbox (msg-a drained from queue, msg-b still queued)
+    // even with a skewed later sentAt -> must STILL stay before msg-b.
+    const drainedBeforeQueued = build({
+      queue: [queued('msg-b', 'second')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first', deliveryAccepted: true, dispatching: true, sentAt: queuedAt + 5_000 }),
+        outboxItem('msg-b', { text: 'second', deliveryAccepted: true, dispatching: true, sentAt: queuedAt }),
+      ],
+    });
+    expect(drainedBeforeQueued.map((entry) => entry.clientId)).toEqual(['msg-a', 'msg-b']);
+  });
+
+  it('forwards hideFailureNotice and marks creation-notice-owned failed rows non-interactive', () => {
+    const [item] = build({
+      outbox: [outboxItem('first', { failed: true, errorText: 'worktree conflict', hideFailureNotice: true })],
+    });
+    expect(item.phase).toBe('failed');
+    expect(item.hideFailureNotice).toBe(true);
+    expect(isPendingSendItemSelected(item, 'first')).toBe(false);
+  });
+});

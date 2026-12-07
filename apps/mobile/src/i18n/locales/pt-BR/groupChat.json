@@ -501,6 +501,9 @@
     "hintMany_many": "Novas respostas em {{count}} tópicos",
     "hintMany_other": "Novas respostas em {{count}} tópicos",
     "syncingHistory": "Carregando tópicos anteriores…",
+    "loadMore": "Carregar mais tópicos",
+    "loadingMore": "Carregando mais tópicos…",
+    "loadFailed": "Falha ao carregar, tentar novamente",
     "rootKind": {
       "task": "Tarefa",
       "image": "Imagem",

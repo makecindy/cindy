@@ -317,6 +317,7 @@ export interface Transport {
    * the WebSocket itself is opened and pinged by the host (workerSocket.ts).
    */
   relayRoute?(): RelayRoute | null;
+  relayUdpRttMs?(): number | null;
   /** Current non-sensitive NAT/candidate diagnostics summary for troubleshooting direct-connect failures. */
   diagnostics?(): TransportDiagnostics;
 }

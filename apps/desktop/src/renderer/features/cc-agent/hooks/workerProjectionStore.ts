@@ -13,10 +13,19 @@ import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/
 
 const log = createLogger('workerProjectionStore');
 
+export interface WorkerBotIdentity {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+}
+
 export interface WorkerInfo {
   workerId: string;
   sessionId: string;
   role: string;
+  /** Companion identity when this Worker is backed by a teammate. */
+  bot?: WorkerBotIdentity;
   /** 'acp' = 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)；providerId 指出是哪一个引擎。 */
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   /** Current provider identity; absent when the task host cannot supply it. */
@@ -188,14 +197,30 @@ function getEntry(leadSessionId: string): LeadEntry {
   return entry;
 }
 
+function mapWorkerBot(raw: unknown): WorkerBotIdentity | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || !value.name) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    avatar: typeof value.avatar === 'string' ? value.avatar : '🤖',
+    avatarColor: typeof value.avatarColor === 'string' ? value.avatarColor : 'violet',
+  };
+}
+
 function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
   const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
   const model = identity ?? session;
+  const bot = mapWorkerBot(raw.bot);
   return {
     workerId: raw.id as string,
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
+    ...(bot ? { bot } : {}),
     agent:
       model?.agentKind === 'codex' ? 'codex'
         : model?.agentKind === 'pi' ? 'pi'

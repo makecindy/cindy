@@ -825,7 +825,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return assertOutbound;
   }
 
-  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal) {
+  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal, beforeDispatch?: () => void) {
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
     const check = () => { assertOutbound(); assertRequestCurrent?.(); };
     check();
@@ -837,7 +837,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache, cancelBeforeWrite });
+      { preSend: check, background: true, noResultCache, cancelBeforeWrite, beforeDispatch });
     // A poll can contain new requests for files, commands or MCP on this
     // computer. Recheck the same authority before the poller consumes them.
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
@@ -2308,6 +2308,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
+    },
+    invokePluginManagement(peer: string, args: unknown[], guards: { preSend(): void; beforeDispatch?(): void }) {
+      return invokeSameAccountDevice(peer, REMOTE_RESOURCE_INVOKE_CHANNEL, args, true, guards.preSend,
+        undefined, undefined, guards.beforeDispatch);
     },
     captureRemoteAgentAccess: (peer: string) => captureSameAccountDeviceAccess(peer, true),
     invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {

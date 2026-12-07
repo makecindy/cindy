@@ -34,7 +34,7 @@ export function useMixedBalanceSnapshot<T>(
   deviceId: string, routeIds: readonly string[], visible: boolean,
   calculate: (nowMs: number, readings: ReadonlyMap<string, number>) => { value: T; nextResetAtMs: number | null },
 ): T | null {
-  const { invoke, status, connectionEpoch } = useDeviceLink();
+  const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
   const key = routeIds.join('\u0001');
   const binding = `${deviceId}\u0002${key}`;
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
@@ -161,7 +161,7 @@ export function useBalancePools(hostDeviceId: string, targets: readonly BalanceP
   pools: ReadonlyMap<string, BalancePool>;
   settled: boolean;
 } {
-  const { invoke, status, connectionEpoch } = useDeviceLink();
+  const { invoke, status, connectionEpoch } = useDeviceLink(hostDeviceId || undefined);
   const key = [...new Set(targets
     .filter((target) => !(target.deviceId && isProviderShareAgentDeviceId(target.deviceId)))
     .map((target) => balancePoolKey(target.deviceId, target.providerId)))].sort().join('\u0001');

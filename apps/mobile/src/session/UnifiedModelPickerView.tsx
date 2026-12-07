@@ -16,8 +16,9 @@ import { ErrorNotice } from "@/components/ErrorNotice";
  * 外观保持 Android：SheetModal + SheetSurface 单 Modal 内导航、RN 自绘分组行与主题 token。
  */
 import type { ReactNode } from "react";
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
+import { FloatingSheetContext } from "@/platform/AdaptiveWindowContext";
 import {
   Brain,
   ChevronDown,
@@ -248,6 +249,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
             accessibilityLabel={quickLabel}
             actions={quickActions}
             disabled={disabled}
+            keepMountedWhenDisabled
             onAction={applyQuick}
             testID={`${testID}.quickMenu`}
           >
@@ -434,6 +436,19 @@ function Row({
   );
 }
 
+function SecondarySheetLayer({ children }: { children: ReactNode }) {
+  const styles = useThemedStyles(makeStyles);
+  const floating = useContext(FloatingSheetContext);
+  return (
+    <View
+      pointerEvents={floating ? "box-none" : "auto"}
+      style={floating ? styles.secondaryLayerFloating : styles.secondaryLayer}
+    >
+      {children}
+    </View>
+  );
+}
+
 export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -451,6 +466,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const [snap, setSnap] = useState<ContextSheetSnap>("half");
   const [page, setPage] = useState<Page>(null);
   const [effortExpanded, setEffortExpanded] = useState(false);
+  const [pendingFast, setPendingFast] = useState<boolean | "ultrafast" | null>(null);
+  const [pendingAgent, setPendingAgent] = useState<UnifiedMobilePickerViewProps["options"] extends { agents: readonly (infer A)[] } | undefined ? A | null : null>(null);
   /** 哪一组的额度明细展开着(分组 key)；换来源、搜索时收起。 */
   const [quotaOpen, setQuotaOpen] = useState<string | null>(null);
   useEffect(() => {
@@ -554,39 +571,75 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [p.query, p.filter, activeSubTab]);
   const initialScrollPending = useRef(true);
+  const initialScrollCancelled = useRef(false);
   const initialScrollAttempts = useRef(0);
+  const initialScrollTargetOffset = useRef(0);
+  const initialScrollFrame = useRef<number | null>(null);
   const initialScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectedIndex = modelItems.findIndex(item =>
     (item.kind === "model" || item.kind === "pluginModel" || item.kind === "modelGroup" || item.kind === "favoriteModelGroup") && item.row.selected);
   const cancelInitialScroll = () => {
+    initialScrollCancelled.current = true;
     initialScrollPending.current = false;
+    initialScrollTargetOffset.current = 0;
+    if (initialScrollFrame.current !== null) cancelAnimationFrame(initialScrollFrame.current);
+    initialScrollFrame.current = null;
     if (initialScrollTimer.current !== null) clearTimeout(initialScrollTimer.current);
     initialScrollTimer.current = null;
   };
   const scrollToSelected = () => {
     if (!p.visible || !initialScrollPending.current || selectedIndex < 0 || !modelListRef.current) return;
     initialScrollPending.current = false;
+    if (initialScrollTimer.current !== null) {
+      clearTimeout(initialScrollTimer.current);
+      initialScrollTimer.current = null;
+    }
     modelListRef.current.scrollToIndex({ index: selectedIndex, viewPosition: 0.5, animated: false });
   };
+  const handleContentSizeChange = (_width: number, height: number) => {
+    if (!initialScrollPending.current) return;
+    if (initialScrollFrame.current !== null) return;
+    if (initialScrollTargetOffset.current > 0 && height < initialScrollTargetOffset.current) return;
+    scrollToSelected();
+  };
   useEffect(() => {
+    initialScrollCancelled.current = false;
     initialScrollPending.current = true;
     initialScrollAttempts.current = 0;
+    initialScrollTargetOffset.current = 0;
     return cancelInitialScroll;
   }, [p.visible]);
   useEffect(() => {
+    if (!p.visible || initialScrollCancelled.current) return;
+    initialScrollPending.current = true;
+    initialScrollAttempts.current = 0;
+    initialScrollTargetOffset.current = 0;
     // The first frame lets the sheet and any freshly loaded model rows mount.
-    const frame = requestAnimationFrame(scrollToSelected);
+    const frame = requestAnimationFrame(() => {
+      initialScrollFrame.current = null;
+      scrollToSelected();
+    });
+    initialScrollFrame.current = frame;
     return () => {
       cancelAnimationFrame(frame);
+      if (initialScrollFrame.current === frame) initialScrollFrame.current = null;
       if (initialScrollTimer.current !== null) clearTimeout(initialScrollTimer.current);
       initialScrollTimer.current = null;
     };
-  }, [p.visible, selectedIndex, p.filter]);
+  }, [p.visible, selectedIndex, p.filter, activeSubTab]);
   // 与 iOS 同口径:重新打开或切换设置对象都回到主页。
   useEffect(() => {
     setPage(null);
     setEffortExpanded(false);
+    setPendingFast(null);
+    setPendingAgent(null);
   }, [p.visible, p.options?.row.key, p.pluginEngineOptions?.row.key]);
+  useEffect(() => {
+    if (!p.busy && (pendingFast !== null || pendingAgent !== null)) {
+      setPendingFast(null);
+      setPendingAgent(null);
+    }
+  }, [p.busy, pendingFast, pendingAgent]);
   useEffect(() => {
     if (p.visible) setSnap("half");
   }, [p.visible]);
@@ -609,6 +662,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   }, [showSecondary]);
   const isFavorite = options?.isFavorite ?? !!options?.row.favorite;
   const config = options?.row.config;
+  const displayedAgent = config ? (pendingAgent ?? config.agent) : undefined;
+  const displayedFast = config ? (pendingFast ?? config.fast) : false;
   const back = page ? () => setPage(null) : p.onBack;
   const title = page === "harness" ? t("models.unified.harness") : p.title;
 
@@ -747,7 +802,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       <MobileProviderMark {...tab.providerMark} color={ink} />
     ) : null;
   // 一个来源里的那一层页签：一排图标加名字的胶囊，放不下就横向滑动。
-  const subTabs = p.subTabs && !searching && !showSecondary ? (
+  const subTabs = p.subTabs && !searching ? (
     <ScrollView
       accessibilityLabel={p.subTabs.label}
       contentContainerStyle={styles.subTabs}
@@ -851,6 +906,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               onPress={() => {
                 const cap = options.row.entry.capabilities[agent];
                 if (!cap) return;
+                setPendingAgent(agent);
+                setPendingFast(false);
                 options.onChange({
                   ...config,
                   agent,
@@ -860,7 +917,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 });
                 setPage(null);
               }}
-              selected={config.agent === agent && !(options.hostRoutedHarnesses?.some((h) => h.selected))}
+              selected={displayedAgent === agent && !(options.hostRoutedHarnesses?.some((h) => h.selected))}
               testID={`${p.testID}.harness.${agent}`}
               title={mobileAgentLabel(agent)}
             />
@@ -983,7 +1040,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             disabled={p.busy}
             leading={
               <MobileAgentMark
-                agentKind={config.agent}
+                agentKind={displayedAgent ?? config.agent}
                 color={colors.textSecondary}
                 size={iconSize.action}
               />
@@ -998,35 +1055,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 strokeWidth={iconStroke.regular}
               />
             }
-            value={mobileAgentLabel(config.agent)}
+            value={mobileAgentLabel(displayedAgent ?? config.agent)}
           />
           {effortRow}
           {options.fastCapable &&
-          options.row.entry.capabilities[config.agent]
+          !options.row.entry.capabilities[config.agent]
             ?.supportsUltrafastMode ? (
-            <>
-              {(["standard", "fast", "ultrafast"] as const).map((speed) => {
-                const value =
-                  speed === "ultrafast" ? "ultrafast" : speed === "fast";
-                return (
-                  <Row
-                    key={speed}
-                    disabled={p.busy}
-                    title={t(`models.options.speed.${speed}`)}
-                    onPress={() => options.onChange({ ...config, fast: value })}
-                    trailing={
-                      config.fast === value ? (
-                        <Check
-                          size={iconSize.action}
-                          color={colors.textPrimary}
-                        />
-                      ) : null
-                    }
-                  />
-                );
-              })}
-            </>
-          ) : options.fastCapable ? (
             <View style={styles.row}>
               <View style={styles.leading}>{icon(Zap, true)}</View>
               <Text numberOfLines={1} style={[styles.rowTitle, styles.rowMain]}>
@@ -1035,14 +1069,39 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               <NativeSwitch
                 accessibilityLabel={t("models.options.fastMode")}
                 disabled={p.busy}
-                onValueChange={(fast) => options.onChange({ ...config, fast })}
-                seedColor={colors.cta}
+                onValueChange={(fast) => {
+                  setPendingFast(fast);
+                  options.onChange({ ...config, fast });
+                }}
+                seedColor={colors.inputCaret}
                 testID={`${p.testID}.fast`}
-                value={!!config.fast}
+                value={!!displayedFast}
               />
             </View>
           ) : null}
         </Group>
+        {options.fastCapable &&
+        options.row.entry.capabilities[config.agent]?.supportsUltrafastMode ? (
+          <Group title={t("models.options.speed.label")}>
+            {(["standard", "fast", "ultrafast"] as const).map((speed) => {
+              const value =
+                speed === "ultrafast" ? "ultrafast" : speed === "fast";
+              return (
+                <Row
+                  key={speed}
+                  disabled={p.busy}
+                  selected={displayedFast === value}
+                  testID={`${p.testID}.speed.${speed}`}
+                  title={t(`models.options.speed.${speed}`)}
+                  onPress={() => {
+                    setPendingFast(value);
+                    options.onChange({ ...config, fast: value });
+                  }}
+                />
+              );
+            })}
+          </Group>
+        ) : null}
         {!options.editingFavorite ? (
           <>
             <Text style={styles.footnote} testID={`${p.testID}.configState`}>
@@ -1053,18 +1112,20 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               )}
             </Text>
             {options.canReset ? (
-              <Group>
-                <Row
-                  title={t("models.unified.restoreRecommended")}
-                  onPress={options.onReset}
-                  disabled={p.busy}
-                  testID={`${p.testID}.reset`}
-                />
-              </Group>
+              <>
+                <Group>
+                  <Row
+                    title={t("models.unified.restoreRecommended")}
+                    onPress={options.onReset}
+                    disabled={p.busy}
+                    testID={`${p.testID}.reset`}
+                  />
+                </Group>
+                <Text style={styles.footnote}>
+                  {t("models.unified.resetScopeHint")}
+                </Text>
+              </>
             ) : null}
-            <Text style={styles.footnote}>
-              {t("models.unified.resetScopeHint")}
-            </Text>
           </>
         ) : null}
         {options.price ? (
@@ -1383,6 +1444,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         {effortMenu ? (
           <NativePullDownMenu
             accessibilityLabel={quickA11yLabel}
+            keepMountedWhenDisabled
             actions={[
               {
                 id: "effort",
@@ -1505,6 +1567,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           {onQuickEffort ? (
             <NativePullDownMenu
               accessibilityLabel={quickA11yLabel}
+              keepMountedWhenDisabled
               actions={[
                 {
                   id: "effort",
@@ -1725,6 +1788,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             accessibilityLabel={quickLabel(row)}
             actions={quickActions(row, quick)}
             disabled={disabled}
+            keepMountedWhenDisabled
             onAction={(id) => applyQuick(row, quick, id)}
             testID={`${testID}.quickMenu`}
           >
@@ -2123,11 +2187,13 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     data={modelItems}
                     extraData={quotaOpen}
                     onScrollBeginDrag={cancelInitialScroll}
-                    onContentSizeChange={scrollToSelected}
+                    onContentSizeChange={handleContentSizeChange}
                     onScrollToIndexFailed={({ index, averageItemLength }) => {
                       if (++initialScrollAttempts.current > 5) return;
+                      const targetOffset = averageItemLength * index;
                       initialScrollPending.current = true;
-                      modelListRef.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
+                      initialScrollTargetOffset.current = targetOffset;
+                      modelListRef.current?.scrollToOffset({ offset: targetOffset, animated: false });
                       if (initialScrollTimer.current !== null) clearTimeout(initialScrollTimer.current);
                       initialScrollTimer.current = setTimeout(scrollToSelected, 50);
                     }}
@@ -2163,7 +2229,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         </SheetSurface>
       </View>
       {showSecondary ? (
-        <View style={styles.secondaryLayer}>
+        <SecondarySheetLayer>
           <SheetSurface
             backAccessibilityLabel={
               page ? undefined : t("models.picker.backToModels")
@@ -2190,7 +2256,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     ? pluginEngineSettingsPage
                     : null}
           </SheetSurface>
-        </View>
+        </SecondarySheetLayer>
       ) : null}
     </SheetModal>
   );
@@ -2221,6 +2287,14 @@ function makeStyles(colors: ThemeColors) {
       left: 0,
       right: 0,
       bottom: 0,
+    },
+    secondaryLayerFloating: {
+      position: "absolute",
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      justifyContent: "center",
     },
     listHeader: {
       gap: spacing.sm,

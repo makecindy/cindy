@@ -49,6 +49,8 @@ interface Props {
   onSelect: (s: Schedule) => void;
   /** 右键菜单的 Pause/Resume 动作；与 RunHistoryPane ⋯ 菜单同行为。 */
   onTogglePause?: (s: Schedule) => void | Promise<void>;
+  /** 右键菜单：创建副本 / 复制到其他设备。 */
+  onDuplicate?: (s: Schedule) => void | Promise<void>;
   /** 右键菜单的 Delete 动作；调用方负责弹二次确认。 */
   onDelete?: (s: Schedule) => void | Promise<void>;
   /**
@@ -92,6 +94,7 @@ export function TaskListCell({
   unreadCount = 0,
   onSelect,
   onTogglePause,
+  onDuplicate,
   onDelete,
   onRename,
   onPromoteToProject,
@@ -118,6 +121,7 @@ export function TaskListCell({
   const canEditProject = !!onEditProjectSchedule && isProjectSchedule;
   const canCloneToUser = !!onCloneToUser && isProjectSchedule;
   const canRemoveProject = !!onRemoveProjectSchedule && isProjectSchedule;
+  const canDuplicate = !!onDuplicate;
   const hasUnreadRuns = unreadCount > 0;
   const legacyDesktopFalseAsOff = window.electronAPI?.hostConnection?.client !== 'browser';
   const cindyNotifyMode = effectiveScheduleCindyNotifyMode(s.notify, {
@@ -136,6 +140,7 @@ export function TaskListCell({
       // 任一动作回调都没传就不弹菜单（外层未启用右键功能时直接走默认浏览器菜单）
       if (
         !onTogglePause &&
+        !canDuplicate &&
         !canDelete &&
         !canRename &&
         !canPromote &&
@@ -150,6 +155,7 @@ export function TaskListCell({
     },
     [
       onTogglePause,
+      canDuplicate,
       canDelete,
       canRename,
       canPromote,
@@ -293,9 +299,10 @@ export function TaskListCell({
       onKeyDown={handleKeyDown}
       onContextMenu={handleContextMenu}
       className={cn(
-        'group relative flex cursor-pointer flex-col gap-1 rounded-xl px-[14px] py-3',
+        'group relative flex cursor-pointer flex-col gap-0.5 rounded-lg px-3 py-2',
         'outline-none transition-colors',
         'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+        isPaused && !selected && 'opacity-70',
         selected
           ? 'bg-[var(--chat-input-chip-bg)]'
           : 'hover:bg-[var(--surface-hover)] dark:hover:bg-[var(--settings-btn-secondary-hover-bg)]',
@@ -478,6 +485,12 @@ export function TaskListCell({
                 <Pause size={13} strokeWidth={2} className="mr-2" />
               )}
               {isPausedSch ? t('scheduler.cell.menu.resume') : t('scheduler.cell.menu.pause')}
+            </DropdownMenuItem>
+          )}
+          {canDuplicate && (
+            <DropdownMenuItem onSelect={() => void onDuplicate(s)}>
+              <Copy size={13} strokeWidth={2} className="mr-2" />
+              {t('scheduler.cell.menu.duplicate')}
             </DropdownMenuItem>
           )}
           {canPromote && (

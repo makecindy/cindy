@@ -62,7 +62,11 @@ const h = vi.hoisted(() => ({
   prepareSharedTaskClosure: vi.fn(async (_sessionId: string, _database: unknown): Promise<{ sessionId: string; marker: number; rowIds: number[] } | null> => null),
   rollbackSharedTaskClosure: vi.fn(async (_database: unknown, _prepared: unknown) => undefined),
   finalizeSharedTaskClosure: vi.fn(async (_database: unknown, _prepared: unknown) => undefined),
-  commitBotProfileDeletion: vi.fn(async (): Promise<{ status: 'archived' | 'deleted'; sessionIds: string[] }> => ({ status: 'archived', sessionIds: [] })),
+  commitBotProfileDeletion: vi.fn(async (): Promise<{
+    status: 'archived' | 'deleted';
+    sessionIds: string[];
+    sessionStates: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>;
+  }> => ({ status: 'archived', sessionIds: [], sessionStates: [] })),
   tapWindowBroadcast: vi.fn(),
   windows: [] as Array<{
     trusted?: boolean;
@@ -484,7 +488,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.commitBotProfileDeletion.mockReset();
   h.relocate.mockImplementation(async () => ({ persistedSdkSessionId: null }));
-  h.commitBotProfileDeletion.mockResolvedValue({ status: 'archived', sessionIds: [] });
+  h.commitBotProfileDeletion.mockResolvedValue({ status: 'archived', sessionIds: [], sessionStates: [] });
   h.closeSession.mockClear();
   h.routeLock.mockImplementation(async (_sessionId, task) => task());
   h.touchRecentWorkdir.mockImplementation(async () => true);
@@ -971,23 +975,77 @@ describe('local-db:sessions:update handler wiring', () => {
       .rejects.toThrow('write failed');
     expect(getAttentionCount()).toBe(2);
 
-    h.commitBotProfileDeletion.mockResolvedValueOnce({ sessionIds: ['bot-task'], status: 'deleted' });
+    h.commitBotProfileDeletion.mockResolvedValueOnce({
+      sessionIds: ['bot-task'],
+      status: 'deleted',
+      sessionStates: [{ id: 'bot-task', status: 'deleted', source: 'desktop' }],
+    });
     await deleteBotProfileAndDetachSessionsInDb('bot', ['bot-task'], false);
     expect(getAttentionCount()).toBe(1);
   });
 
   it('preserves attention when Bot history is retained or the owner changes', async () => {
     markSessionNeedsAttention('bot-task');
-    h.commitBotProfileDeletion.mockResolvedValueOnce({ sessionIds: ['bot-task'], status: 'archived' });
+    h.commitBotProfileDeletion.mockResolvedValueOnce({
+      sessionIds: ['bot-task'],
+      status: 'archived',
+      sessionStates: [{ id: 'bot-task', status: 'archived', source: 'desktop' }],
+    });
     await deleteBotProfileAndDetachSessionsInDb('bot', ['bot-task'], true);
     expect(getAttentionCount()).toBe(1);
 
     h.captureOwnerScope = true;
     h.commitBotProfileDeletion.mockImplementationOnce(async () => {
       h.ownerCurrent = false;
-      return { sessionIds: ['bot-task'], status: 'deleted' };
+      return {
+        sessionIds: ['bot-task'],
+        status: 'deleted',
+        sessionStates: [{ id: 'bot-task', status: 'deleted', source: 'desktop' }],
+      };
     });
     await deleteBotProfileAndDetachSessionsInDb('bot', ['bot-task'], false);
+    expect(getAttentionCount()).toBe(1);
+  });
+
+  // #16278 / #10688: a single keepTaskHistory=true deletion commits mixed
+  // per-session terminal states (blank canonical tasks and hidden lanes stay
+  // source='bot' and become 'deleted', interacted tasks become archived desktop
+  // history, and project tasks retain their original source). Broadcasts and
+  // attention clearing must follow each task's committed state.
+  it('broadcasts and cleans up per-session committed states during Bot deletion', async () => {
+    markSessionNeedsAttention('bot-blank');
+    markSessionNeedsAttention('bot-used');
+    markSessionNeedsAttention('bot-lane');
+    h.commitBotProfileDeletion.mockResolvedValueOnce({
+      sessionIds: ['bot-used', 'bot-blank', 'bot-lane', 'project-sched'],
+      status: 'archived',
+      sessionStates: [
+        { id: 'bot-used', status: 'archived', source: 'desktop' },
+        { id: 'bot-blank', status: 'deleted', source: 'bot' },
+        { id: 'bot-lane', status: 'deleted', source: 'bot' },
+        { id: 'project-sched', status: 'archived', source: 'scheduler' },
+      ],
+    });
+
+    await deleteBotProfileAndDetachSessionsInDb(
+      'bot',
+      ['bot-used', 'bot-blank', 'bot-lane'],
+      true,
+      ['project-sched'],
+    );
+
+    const patches = h.tapWindowBroadcast.mock.calls
+      .filter((call) => call[0] === 'local-db:sessions:patched')
+      .map((call) => call[1] as { sessionId?: string; patch?: Record<string, unknown> });
+    expect(patches).toEqual(
+      expect.arrayContaining([
+        { sessionId: 'bot-used', patch: { status: 'archived', source: 'desktop' } },
+        { sessionId: 'bot-blank', patch: { status: 'deleted', source: 'bot' } },
+        { sessionId: 'bot-lane', patch: { status: 'deleted', source: 'bot' } },
+        { sessionId: 'project-sched', patch: { status: 'archived', source: 'scheduler' } },
+      ]),
+    );
+    // Only soft-deleted sessions clear attention; retained archived history keeps it.
     expect(getAttentionCount()).toBe(1);
   });
 
@@ -2166,6 +2224,7 @@ describe('local-db:sessions:update handler wiring', () => {
     h.commitBotProfileDeletion.mockResolvedValue({
       status: keepTaskHistory ? 'archived' : 'deleted',
       sessionIds: ['bot-local', 'bot-local'],
+      sessionStates: [{ id: 'bot-local', status: keepTaskHistory ? 'archived' : 'deleted', source: 'desktop' }],
     });
 
     await deleteBotProfileAndDetachSessionsInDb('bot-1', ['bot-local'], keepTaskHistory);

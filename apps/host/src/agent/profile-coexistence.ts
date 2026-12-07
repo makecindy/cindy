@@ -100,7 +100,7 @@ type ReportRound = (round: number, elapsedMs: number, result: StartupScanResult)
  * treats it). Throws when the registry exists but cannot be read, as the desktop's scan does.
  */
 export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts = nodeProfileScanPorts,
-  clock: StartupScanClock = startupClock) {
+  clock: StartupScanClock = startupClock, { includeClients = false } = {}) {
   const identities = new Map<string, ProcessIdentitySnapshot>();
 
   // Capture only the provenance the shared scanner actually read. Its canonical/backup
@@ -136,7 +136,7 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
       },
       readProcessIdentity: pid => identityFor(pid, registrations.get(pid)),
     }), profileDir);
-    return new Map(live.filter(pid => !registrations.get(pid)?.client).map(pid => [pid, registrations.get(pid)!]));
+    return new Map(live.filter(pid => includeClients || !registrations.get(pid)?.client).map(pid => [pid, registrations.get(pid)!]));
   }
 
   async function scanRound(previous?: Map<number, Registration>) {
@@ -343,6 +343,35 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
   refreshPlugins(): Promise<void> | undefined;
   setState(state: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] }): void;
   onInputReleased(): void;
+}
+
+/**
+ * The input gate main.ts gives the monitor. Entering the hold notifies `holds` in the same
+ * synchronous step, before slower shutdowns: work admitted before the hold (a SkillHub package PUT
+ * in flight) aborts before its answer is delivered (skills/skillhub-publication.ts).
+ */
+export function createHostProfileHoldInput(ports: {
+  queue: { isHeldForDesktop(): boolean; releaseDesktopHold(): Promise<boolean> };
+  /** Hold the input queue with this message (main.ts: also stops the companion runtime once). */
+  hold(message: string): void;
+  holds: { notify(): void };
+  /** After the fan-out: slower shutdowns (Telegram). */
+  afterHold(): void;
+  /** Awaited before the queue reopens; false keeps it held. */
+  mayRelease(): Promise<boolean>;
+}): HostProfileCoexistenceOptions['input'] {
+  return {
+    isHeldForDesktop: () => ports.queue.isHeldForDesktop(),
+    holdForDesktop: message => {
+      ports.hold(message);
+      ports.holds.notify();
+      ports.afterHold();
+    },
+    async releaseDesktopHold() {
+      if (!await ports.mayRelease()) return false;
+      return ports.queue.releaseDesktopHold();
+    },
+  };
 }
 
 /** The input and plugin gates share the actual monitor's scan and rebuild boundaries. */

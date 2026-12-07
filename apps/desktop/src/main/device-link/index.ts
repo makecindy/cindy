@@ -873,6 +873,18 @@ type OpenLinkInFlightEntry = {
 const openLinkInFlight = new Map<string, OpenLinkInFlightEntry>();
 /** 对端已对本机撤权：自动 recover/probe 不得再 openLink；用户显式重试可清掉。 */
 const revokedByRemote = new Set<string>();
+let peerAccessRevision = 0;
+
+/** Cache partitions for model location discovery also change when an explicit reopen succeeds. */
+export function getPeerAccessRevision(deviceId?: string): string {
+  if (deviceId === undefined) return String(peerAccessRevision);
+  return `${getRemoteLinkCloseEpoch(deviceId)}:${revokedByRemote.has(deviceId)}`;
+}
+
+/** The peer has withdrawn this computer's outbound access. Independent of inbound control. */
+export function isAccessRevokedByPeer(deviceId: string): boolean {
+  return revokedByRemote.has(deviceId);
+}
 const orcaCatalogAuthority = createOrcaCatalogAuthority({
   readClient: () => client,
   targetAllowed: deviceId => deviceId !== client?.getSelfDeviceId() && isPeerControlAvailable(deviceId) &&
@@ -1732,11 +1744,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       warn: (...args) => log.warn(...args),
       error: (...args) => log.error(...args),
     },
-    // 弱网收紧:默认 20s ping × (2+1) tick 要 ~60s 才判死半开连接,期间所有请求黑洞。
-    // 15s ping 把判死缩到 ~45s;不动 pongMissLimit——高延迟链路(实测响应性可达 ~10s)
-    // 下更激进的宽限会把「慢但活着」误判成死链,造成重连循环(mobile 用 10s×1 是因为
-    // 手机端 TCP 半开假活远比桌面常见,桌面不照搬)。
-    timing: { pingIntervalMs: 15_000 },
+    // 维持 15s 心跳。单独给 pong 留足一个请求的 30s 超时预算；实测约 10s
+    // 的弱网仍可继续工作，持续慢 pong 的重连则由逐步拉长的在线门槛限制。
+    timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 },
     // peer ACK 耗尽时，幂等的 local-db 读请求交给 linkRecovery 快速重开并只重试一次；
     // 写请求与长执行请求保持原有 in-flight 语义，避免重复副作用。
     peerResetReadRetry: true,
@@ -2441,13 +2451,16 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
       primaryPeerRestartObserver.onLinkClose(env.src, reason);
-      if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
+      if (reason !== 'transport-timeout') {
+        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
+        invalidateProviderMetadataContinuity(env.src);
+      }
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
+        if (!revokedByRemote.has(env.src)) peerAccessRevision++;
         revokedByRemote.add(env.src);
         linkedShareUpgrade?.cancelPeer(env.src);
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         // That device's SSH host here stays listed but is marked unavailable.
         sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);
@@ -2955,6 +2968,7 @@ function teardownActiveLink(): void {
   presenceAvailableByDevice.clear();
   presenceRemoteDesktopByDevice.clear();
   presenceControlDisabledByDevice.clear();
+  if (revokedByRemote.size) peerAccessRevision++;
   revokedByRemote.clear();
   sharedHostStreams.clear();
   // 词典同步驱动是进程级的,**不随单次链路起停**:多实例仲裁的 demote → acquire
@@ -3809,7 +3823,7 @@ export async function openRemoteLink(
         throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting to reconnect');
       }
       daemonOutboundLinks.add(deviceId);
-      revokedByRemote.delete(deviceId);
+      if (revokedByRemote.delete(deviceId)) peerAccessRevision++;
       if (!isProviderSharePeer(deviceId)) {
         replayActiveSubscriptions(`daemon-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
       }
@@ -3822,7 +3836,7 @@ export async function openRemoteLink(
       undefined,
       { preSend: assertHandshakeAllowed },
     );
-    revokedByRemote.delete(deviceId);
+    if (revokedByRemote.delete(deviceId)) peerAccessRevision++;
     return accepted;
   };
   // 结算所有权由 tracker.guardInvoke 统一声明(第一个 settle 的 guard 打标,

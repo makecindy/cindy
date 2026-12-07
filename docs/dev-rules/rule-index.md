@@ -18,6 +18,7 @@
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | 修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前 | 路径 |
 | [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前 | 路径 |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | 修改自动更新服务或统一下载器传输/重试/超时逻辑之前 | 路径 |
+| [上下文预算、引擎能力矩阵与 Prompt Cache 守门](context-budget-and-capabilities.md) | 调整会话上下文注入、MCP 工具面门控、系统提示词分段、工具默认返回上限或新增上下文瘦身 PR 之前 | 路径 |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | 修改凭证存储、safeStorage、OAuth/CLI 登录、userData 落盘或临时目录之前 | 路径 |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | 修改 `apps/desktop/src/main/localDb/`、schema 或 Drizzle migration 之前 | 路径 |
 | [Desktop 开发与验证](desktop-development.md) | 启动/重启/调试 Desktop 或修改 `ui:check` 工具之前 | 路径 |
@@ -52,6 +53,7 @@
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | `packages/maker-core/src/agents/acp/**`<br>`packages/maker-core/src/types/common.ts`<br>`packages/device-link/src/modelFavorites.ts`<br>`apps/desktop/src/main/cindy-brain/pluginHarnesses.ts`<br>`apps/desktop/src/main/plugin-engine-accounts/**`<br>`apps/desktop/src/main/maker-ipc/{pluginEngineSessionAdmission,sessionAgentSwitchHandler,pluginEnginesIpc}*`<br>`apps/desktop/src/shared/{agentKindConversion,pluginEngines,pluginModelPicker}.ts` |
 | [架构原则与不变量](architecture-invariants.md) | `apps/host/**`<br>`apps/desktop/src/main/**/*.desktop.ts`<br>`apps/desktop/src/main/**/*Core.ts`<br>`apps/desktop/src/main/maker-ipc/**`<br>`apps/desktop/src/main/layout/**`<br>`apps/desktop/src/shared/layoutTree.ts`<br>`apps/desktop/src/renderer/panels/registry.ts`<br>`apps/desktop/src/renderer/features/cc-agent/**`<br>`apps/desktop/src/renderer/features/right-sidebar/plugins/orca-workers/**`<br>`apps/mobile/src/session/HomeSurface.tsx`<br>`packages/maker-shared/src/liveTaskPriority.ts` |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | `apps/desktop/cindy-updater/**`<br>`apps/desktop/src/main/downloader/**`<br>`apps/desktop/src/main/update*.ts` |
+| [上下文预算、引擎能力矩阵与 Prompt Cache 守门](context-budget-and-capabilities.md) | `packages/maker-core/src/agents/shared/context-{footprint,capability-matrix}.ts`<br>`apps/desktop/src/main/mcp-integrations/{codexEnvironment,piEnvironment,sessionMcpGating,ghost}.ts` |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | `apps/desktop/src/main/secrets/**`<br>`apps/desktop/src/main/**/*{C,c}redential*.ts`<br>`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`<br>`apps/mobile/src/auth/secureStorage.ts` |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | `apps/desktop/src/main/localDb/**`<br>`apps/desktop/drizzle/**`<br>`apps/desktop/drizzle.config.ts` |
 | [Desktop 开发与验证](desktop-development.md) | `scripts/restart-desktop-remote.mjs`<br>`scripts/desktop-dev-runner.mjs`<br>`scripts/dev-terminal.mjs`<br>`apps/desktop/scripts/ui-page/**` |

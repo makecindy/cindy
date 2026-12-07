@@ -79,6 +79,8 @@ import {
   getDraft,
   getDraftForOwnerPreferenceSync,
   applyPluginEngineDraftRoute,
+  applyRemoteDraftModelGroupPreference,
+  applyRemoteDraftPluginEnginePreference,
   subscribeDraft,
   setEffortForModel,
   setFastModeForModel,
@@ -373,6 +375,8 @@ export function App() {
         selectDraftAgent,
         taskProviderId,
         appDefaultSelection,
+        modelGroup,
+        deviceId,
       }) => {
         if (appDefaultSelection) {
           if (applyAppDefaultModelSelectionAndSyncMemory(appDefaultSelection)) {
@@ -380,18 +384,42 @@ export function App() {
           }
           return;
         }
-        if (agent === 'acp') {
-          if (active) applyPluginEngineDraftRoute({ providerId, modelId, effort });
+        if (!agent) {
+          if (active && modelGroup !== undefined) {
+            applyRemoteDraftModelGroupPreference(modelGroup);
+          }
           return;
         }
+        const resolvedProviderId = providerId ?? '';
+        const resolvedModelId = modelId ?? '';
+        if (agent === 'acp') {
+          if (active && resolvedProviderId && resolvedModelId) {
+            if (selectDraftAgent) {
+              applyRemoteDraftPluginEnginePreference({
+                providerId: resolvedProviderId,
+                modelId: resolvedModelId,
+                effort,
+                ...(deviceId ? { deviceId } : {}),
+              });
+            } else {
+              applyPluginEngineDraftRoute({
+                providerId: resolvedProviderId,
+                modelId: resolvedModelId,
+                effort,
+              });
+            }
+          }
+          return;
+        }
+        if (!resolvedModelId) return;
         const vendor = agentKindToVendor(agent);
         if (active && taskProviderId && markModelChoice !== false) {
           // 控制端在本机任务里只换了模型:按本机自己的新建默认判断是否写回(同本机换模)。
           patchVendorPrefsFromTaskModelSwitch(
             vendor,
             {
-              model: modelId,
-              providerId: providerId || null,
+              model: resolvedModelId,
+              providerId: resolvedProviderId || null,
               ...(effort !== undefined ? { effort: effort as Effort } : {}),
             },
             taskProviderId,
@@ -415,26 +443,29 @@ export function App() {
               // pushActiveDraftPref、以及旧控制端换模都走这条 wire。丢掉 model
               // 会让被控端 lastByVendor 停在旧模型。选模标记由 store 的
               // preserving 路径单独守住,这里只负责同步当前活动值。
-              model: modelId,
-              providerId: providerId || null,
+              model: resolvedModelId,
+              providerId: resolvedProviderId || null,
               ...(effort !== undefined ? { effort: effort as Effort } : {}),
             }, { selectVendor: selectDraftAgent });
+          }
+          if (modelGroup !== undefined) {
+            applyRemoteDraftModelGroupPreference(modelGroup);
           }
         }
         if (effort !== undefined) {
           if (markModelChoice === true || (active && markModelChoice !== false)) {
-            setProviderModelChoice(agent, providerId, modelId, effort as Effort);
+            setProviderModelChoice(agent, resolvedProviderId, resolvedModelId, effort as Effort);
           } else {
-            setProviderModelEffort(agent, providerId, modelId, effort as Effort);
+            setProviderModelEffort(agent, resolvedProviderId, resolvedModelId, effort as Effort);
           }
-          if (active) setEffortForModel(modelId, effort as Effort); // 旧层兜底保持一致
+          if (active) setEffortForModel(resolvedModelId, effort as Effort); // 旧层兜底保持一致
         }
         if (fast !== undefined) {
-          setProviderModelFast(agent, providerId, modelId, fast);
-          if (active) setFastModeForModel(modelId, fast); // 旧层兜底保持一致
+          setProviderModelFast(agent, resolvedProviderId, resolvedModelId, fast);
+          if (active) setFastModeForModel(resolvedModelId, fast); // 旧层兜底保持一致
         }
         if (thinking !== undefined) {
-          setProviderModelThinking(agent, providerId, modelId, thinking);
+          setProviderModelThinking(agent, resolvedProviderId, resolvedModelId, thinking);
         }
       },
     );

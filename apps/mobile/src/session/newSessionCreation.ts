@@ -56,7 +56,7 @@ import {
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
-import { isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
 import { mergeAttachmentsWithinLimit } from './attachments';
 import { composerDocumentProjectedText, textComposerDocument } from './composerDocument';
@@ -168,7 +168,7 @@ export interface NewSessionCreationParams {
   sleep?: (ms: number) => Promise<void>;
   /**
    * 建链完成后、鉴权终检与 createSession 之前解析被控电脑的模型组/合并供应商路由：
-   * 让新建页不必在导航前阻塞等待远端选路 RPC；返回 null 时沿用原草稿。
+   * 让新建页不必在导航前等待选路 RPC。null 表示未解析；cancelled 表示本次创建已失效。
    */
   resolveModelRoute?: (draft: NewSessionDraft) => Promise<{
     draft: NewSessionDraft;
@@ -176,7 +176,7 @@ export interface NewSessionCreationParams {
     revalidateDraftAfterAuth?: NewSessionCreationParams['revalidateDraftAfterAuth'];
     authGateHint?: string;
     onSessionCreated?: NewSessionCreationParams['onSessionCreated'];
-  } | null>;
+  } | null | 'cancelled'>;
   /**
    * 会话在被控电脑上建成后调用一次(重跑管线不再调用)：经模型组选的来源要请那台记下任务用着谁、
    * 提交选路记录并在任务里写说明(model-groups.md §6.3)。返回 Promise 时会在首条消息入队前有界等待，抛错不影响创建。
@@ -791,6 +791,10 @@ export async function withNewSessionCreationRemoval<T>(
     dismissRecoveredPrecreatedSession({ sessionId, deviceId });
   };
   try {
+    const unresolvedCreation = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
+      && record.item.sessionId === sessionId && hasUncreatedHostSession(record)
+      && !canDiscardUncreatedSession(record) && !isDurableOutboxSettled(record));
+    if (unresolvedCreation) throw new Error(i18n.t('session.new.worktreeCleanupPending'));
     const prepared = localFailure ? await prepareNewSessionCreationForEdit(sessionId) : null;
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
     if (!isCurrent()) return;
@@ -1527,7 +1531,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       emit();
     }
     const { maker, openLink, subscribe } = params.transport;
-    if (params.transport.handoffFirstMessage) {
+    if (params.transport.handoffFirstMessage && !params.resolveModelRoute && !task.draft.modelGroup) {
       const record = getCurrentMobileOutboxRecords().find(record => record.deviceId === params.deviceId
         && record.item.sessionId === sessionId && record.item.clientId === task.firstMessageClientId);
       if (!task.enteredWithAttachments && record?.creation?.editReady && isDurableEditRecord(record)) {
@@ -1556,6 +1560,10 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       const routed = await params.resolveModelRoute(task.draft);
       assertTaskOwnerCurrent(task);
       if (tasks.get(sessionId) !== task) return;
+      if (routed === 'cancelled') {
+        cancelStaleOwnerTask(task);
+        return;
+      }
       if (routed) {
         if (routed.draft !== task.draft) {
           const record = getCurrentMobileOutboxRecords().find(record => record.deviceId === params.deviceId
@@ -1588,6 +1596,9 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
           params.onSessionCreated = routed.onSessionCreated;
         }
       }
+    }
+    if (task.draft.modelGroup && !task.modelRouteResolved) {
+      throw new Error(i18n.t('session.screen.createFailedDefault'));
     }
     const freshUnauthenticated = (async (): Promise<{ unauthenticated: boolean; fresh: DeviceProvidersPayload | null } | null> => {
       if (!isTaskOwnerCurrent(task)) return null;
@@ -1872,6 +1883,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
     // 完成:task 移除后会话页守卫解除,由会话页 effect 触发一轮完整 syncSession。
     finishTask(task);
   } catch (err) {
+    if (tasks.get(sessionId) !== task) return;
     if (isStaleNewSessionOwnerError(err) || !isTaskOwnerCurrent(task)) {
       cancelStaleOwnerTask(task);
       return;

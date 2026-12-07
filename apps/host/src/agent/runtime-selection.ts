@@ -141,6 +141,7 @@ import {
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -201,6 +202,7 @@ export interface HostRuntimeSelectionDeps {
   };
   /** The providers the Host can route to, as its model settings list them. */
   listProviderViews(): Promise<ProviderView[]>;
+  getSshCodex?(): { listProviders(hostId: string): Promise<ProviderView[]> } | undefined;
   /** The Host's profile directory (the desktop's app.getPath('userData')). */
   userDataDir: string;
   /** A route's configured window with a task's window budget (start-options). */
@@ -315,10 +317,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     () => ({ listProviders: () => deps.listProviderViews() });
   const verdictForModelRoute = (agent: AgentKind, model: string, providerId: string | null) =>
     verdictForModelRouteWithProviders(() => deps.listProviderViews(), agent, model, providerId);
+  const listSshCodexProviders = async (hostId: string) => {
+    if (!deps.getSshCodex) throwIpcError('UNSUPPORTED_CAPABILITY', 'SSH Codex catalog is unavailable');
+    const codex = deps.getSshCodex();
+    if (!codex) throwIpcError('PRECONDITION_FAILED', 'Host SSH runtime is not ready');
+    return codex.listProviders(hostId);
+  };
   const assertModelRouteUsable: SessionRuntimeSelectionPorts['assertModelRouteUsable'] =
     (agent, model, providerId, remoteHostId, unavailableCode) => assertModelRouteUsableWith(explicitPorts<Parameters<typeof assertModelRouteUsableWith>[0]>({
-      // The Host refuses SSH tasks before any of this runs (send-preflight.ts).
-      listSshCodexProviders: async () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution'),
+      listSshCodexProviders,
       verdictForModelRoute,
     }), agent, model, providerId, remoteHostId, unavailableCode);
   // register.ts bootstrapSession's start admission of a runtime (localRouteAdmission.ts), with the
@@ -501,7 +508,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getSessionRow: readAgentSwitchSessionRow,
     getLiveSession: sessionId => maker().getSession(sessionId),
     closeSession: sessionId => maker().closeSession(sessionId, 'agent-switch'),
-    listMessagesForHandoff: (sessionId, after) => listMessagesForAgentHandoff(sessionId, null, after, 'replay'),
+    listMessagesForHandoff: (sessionId, after, visibleProgressOnly) => listMessagesForAgentHandoff(sessionId, null, after, visibleProgressOnly ? 'visible-progress' : 'replay'),
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(
@@ -1006,18 +1013,44 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
 
+  const hasActiveScheduledModelBaseline = (raw: string | null | undefined): boolean => {
+    if (!raw) return false;
+    const parsed = parseScheduledModelBaseline(raw);
+    return !parsed || !parsed.pendingBotProfileVersion;
+  };
+  const readPendingBotProfileBaseline = async (sessionId: string): Promise<string | null> => {
+    const row = await getSessionRowSnapshot(sessionId);
+    const raw = row?.scheduledModelBaseline ?? null;
+    if (!raw) return null;
+    return parseScheduledModelBaseline(raw)?.pendingBotProfileVersion ? raw : null;
+  };
   const canUseModelGroupOverloadFallback = async (sessionId: string): Promise<boolean> => {
     if (!deps.modelGroups?.readAutoSwitchMode) return false;
     const row = await getSessionRowSnapshot(sessionId);
-    if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
+    if (!row || row.status !== 'active' || hasActiveScheduledModelBaseline(row.scheduledModelBaseline)) return false;
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     return (await deps.modelGroups.readAutoSwitchMode(sessionId)) === 'enabled';
   };
-  const tryChannelModelGroupOverloadFallback = createChannelModelGroupOverloadFallback<Session>({
+  const tryChannelModelGroupOverloadFallback = createChannelModelGroupOverloadFallback({
     canUseModelGroupOverloadFallback,
     isSessionBusy: (sessionId) => deps.inputQueue.isTurnRunning(sessionId) || maker().getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
+    readPreSwitchToken: async (sessionId) => {
+      const staged = pendingSwitches.get(sessionId);
+      return {
+        pendingBotProfileBaseline: await readPendingBotProfileBaseline(sessionId),
+        configStagedIntent: staged?.configStaged ? staged : undefined,
+      };
+    },
+    onSwitched: async (sessionId, preSwitch) => {
+      if (preSwitch.configStagedIntent && pendingSwitches.get(sessionId) === preSwitch.configStagedIntent) {
+        pendingSwitches.clear(sessionId);
+      }
+      if (preSwitch.pendingBotProfileBaseline) {
+        await updateScheduledPreference(sessionId, null, preSwitch.pendingBotProfileBaseline).catch(() => false);
+      }
+    },
     log: deps.log,
   });
 

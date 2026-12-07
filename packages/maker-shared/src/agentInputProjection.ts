@@ -74,6 +74,24 @@ export function isCodexResumeNotReadyProjectionError(error: string): boolean {
   return error.includes(CODEX_RESUME_NOT_READY_MARKER);
 }
 
+/**
+ * Projection error of a send the host refused because the task's working directory (including
+ * a recycled worktree it could not rebuild) is unavailable. Clients use it to recheck the
+ * worktree restore state instead of parsing localized event text.
+ */
+export function isWorkdirMissingProjectionError(error: string | null | undefined): boolean {
+  return typeof error === 'string' && error.startsWith('WORKDIR_MISSING: ');
+}
+
+export function worktreeRestoreRecheckKey(error: string | null | undefined, recovery: unknown): string | null {
+  if (!isWorkdirMissingProjectionError(error)) return null;
+  if (recovery && typeof recovery === 'object' && 'kind' in recovery && recovery.kind === 'queue-head'
+    && 'workdirFailureId' in recovery && typeof recovery.workdirFailureId === 'string' && recovery.workdirFailureId) {
+    return recovery.workdirFailureId;
+  }
+  return error ?? null;
+}
+
 /** Maximum copied target-message text kept in one Composer reference. */
 export const AGENT_MESSAGE_REFERENCE_MAX_CHARS = 12_000;
 
@@ -729,6 +747,30 @@ export function readAgentInputReferences(
 
 function oneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
+}
+
+const MESSAGE_REFERENCE_LABEL_MAX = 240;
+
+/** The compact label shared by the rich chip and collapsed-message projection. */
+export function visibleAgentReferenceLabel(reference: AgentInputReference, messageFallback: string, sessionFallback: string): string {
+  if (reference.kind === 'message') {
+    const text =
+      oneLine(reference.text ?? '') || messageFallback;
+    return text.length <= MESSAGE_REFERENCE_LABEL_MAX
+      ? text
+      : `${text.slice(0, MESSAGE_REFERENCE_LABEL_MAX - 1)}…`;
+  }
+  if (reference.kind === 'session') {
+    return oneLine(reference.title ?? '') || sessionFallback;
+  }
+  if (reference.kind === 'project') return oneLine(reference.name) || reference.workingDir;
+  if (reference.kind === 'browser-tab') return oneLine(reference.title ?? '') || reference.url;
+  if (reference.kind === 'desktop-window') {
+    return oneLine(reference.title ?? '') || oneLine(reference.appName);
+  }
+  if (reference.kind === 'bot') return oneLine(reference.name) || reference.botId;
+  if (reference.kind === 'todo') return oneLine(reference.title) || reference.todoId;
+  return oneLine(reference.label) || reference.resourceId;
 }
 
 function quotedMetadata(value: string): string {
