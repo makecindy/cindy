@@ -1,4 +1,3 @@
-/** Main-only page approvals. No Agent rule store and no persistence. */
 type Grant = {
   sessionId: string;
   serverId: string;
@@ -47,7 +46,6 @@ export function onPagePermissionSessionChanged(
     listeners.delete(listener);
   };
 }
-/** Called only after the ordinary session mutation commits, with its owner fence intact. */
 export function pagePermissionSessionChanged(sessionId: string, patch: Record<string, unknown>) {
   if ('planModeEnabled' in patch || 'clearedAt' in patch || ('status' in patch && patch.status !== 'active'))
     pagePermissionGrants.clearSession(sessionId);

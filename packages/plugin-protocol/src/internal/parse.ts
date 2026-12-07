@@ -1,6 +1,3 @@
-/** plugin-protocol 包内共享的响应解析原语；仅供包内模块使用，不进入对外导出面。 */
-
-/** Plugin HTTP 响应违反共享契约时由解析器抛出的错误。 */
 export class PluginProtocolError extends Error {
   constructor(message: string) {
     super(message);
@@ -57,7 +54,6 @@ export function httpsUrl(value: unknown, path: string, max = 8_192): string {
   return text;
 }
 
-/** 列表接口的不透明分页游标：非空、有界，客户端原样回传，不解析内部结构。 */
 export function nextCursor(value: unknown, path: string): string | null {
   if (value === null) return null;
   if (typeof value !== 'string' || value.length === 0 || value.length > 4_096) {

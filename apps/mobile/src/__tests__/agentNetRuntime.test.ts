@@ -1,10 +1,3 @@
-/** Production runtime registration -> real attachment entry. Known V2 offline
- * errors must prevent plaintext, while V1 sharing stays usable. The media-player
- * suite mocks agentNetRuntime and manually installed a backend, so it could not
- * catch the production callback swallowing errors. This suite loads the real
- * runtime once; native/notification/transport boundaries are inert memory fakes.
- * Unit tier: one scoped offline destination and one V1-only route, no I/O/waits.
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { AppState } from 'react-native';
@@ -43,7 +36,6 @@ vi.mock('@/device-link/agentNetNative', () => ({
 }));
 vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: fake.identity, clearMobileAgentNetIdentity: vi.fn(), currentMobileAgentNetIdentity: () => null,
   currentMobileAgentNetModeIdentity: () => fake.modeIdentity }));
-// The real signed statement (agentNetMode.ts) is loaded with vi.importActual below; its signer imports expo-crypto.
 vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.agentNetOnly ? { signing: { agentNet: { certificate: {} } } } : null,
   getSelfHostedRelayRouteGeneration: () => fake.routeGeneration, isAgentNetOnlyRoute: () => fake.agentNetOnly,
@@ -68,7 +60,7 @@ import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
   isMobileAgentNetDirectoryPending, mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged,
-  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory } from '@/device-link/agentNetRuntime';
+  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory, verifyMobileAgentNetTransportProof } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -116,9 +108,6 @@ it.each([false, true])('publishes only a live directory, including when it arriv
   }
 });
 
-// Unit: the actual attachment gate used to select OSS while the native socket or relay hello
-// was still opening. One cached peer can send while a second waits; a cancelled or stale
-// upload must settle even if native startup never answers.
 it.each(['ready', 'abort', 'account', 'route', 'disabled', 'refused', 'offline', 'timeout', 'preferences'] as const)('prepares a cold encrypted attachment through %s', async mode => {
   vi.useFakeTimers();
   fake.enabled = true;
@@ -194,8 +183,6 @@ it.each(['ready', 'abort', 'account', 'route', 'disabled', 'refused', 'offline',
   }
 });
 
-// Unit: one foreground directory refresh serves both peers. An older socket closing during the next open
-// must not release an upload waiting on that replacement's directory.
 it('uses a cached peer during foreground refresh and keeps a replacement open independent of the old socket', async () => {
   vi.useFakeTimers();
   fake.enabled = true;
@@ -241,8 +228,6 @@ it('uses a cached peer during foreground refresh and keeps a replacement open in
   } finally { stopMobileAgentNetRuntime(); vi.useRealTimers(); }
 });
 
-// Unit: the legacy grant can return after the account, relay or encryption policy changes.
-// Both attachment entry points must reject that grant before handing file bytes to storage.
 it.each(['body', 'file'] as const)('discards a legacy grant received after a scope change for a %s attachment', async entry => {
   const apiFetch = vi.fn(async () => {
     if (entry === 'body') { fake.onlyEncrypted = true; fake.preferencesGeneration++; for (const notify of fake.preferenceListeners) notify(); }
@@ -275,8 +260,6 @@ it('keeps the actual legacy upload path for a scoped peer with no V2 route', asy
   expect(apiFetch).toHaveBeenCalledOnce(); expect(put).toHaveBeenCalledOnce();
 });
 
-// A retained V2 identity survives directory removal. Absence of its current
-// certificate is not evidence that this ordinary peer can safely use plaintext.
 it.each([false, true])('handles an ordinary peer missing a certificate without downgrading known V2 (known=%s)', async known => {
   fake.enabled = true;
   const socket = new EventEmitter() as any;
@@ -299,13 +282,6 @@ it.each([false, true])('handles an ordinary peer missing a certificate without d
   }
 });
 
-/** Production Mobile startup + real PortableSocket/RoutedDeviceLinkClient.
- * Agent-Net's V1 parity rule: a relay outage with no directory must not disable
- * a healthy legacy link. Earlier media tests stubbed socket startup; Portable
- * recovery tests supplied a cached remote peer. Minimal input: our valid local
- * certificate, no cache, and one failed V2 connection. Unit: signed certificates
- * and real routing, only native transport and WebSocket I/O are in-memory fakes.
- */
 it('opens a legacy link with no cached directory while the V2 relay is offline, without admitting unknown V2 peers', async () => {
   fake.enabled = true;
   const identity = generateIdentity('phone'), { bootstrap } = createPrivateNetwork('Offline mobile', identity);
@@ -361,9 +337,6 @@ it('fences the original account while the selected media module loads asynchrono
   expect(upload).not.toHaveBeenCalled(); expect(legacy).not.toHaveBeenCalled();
 });
 
-// Production socket startup must use the original V2 transport with the toggle
-// off. With opt-in, even a never-answering UDP lookup cannot delay startup.
-// Unit tier: one forced route, in-memory relay and native boundaries.
 it.each([false, true])('keeps forced V2 startup independent of UDP discovery (enabled=%s)', async enabled => {
   fake.agentNetOnly = true;
   fake.enabled = enabled;
@@ -397,9 +370,6 @@ it.each([false, true])('keeps forced V2 startup independent of UDP discovery (en
   }
 });
 
-// The admission rule must exclude a still-certified peer missing from the
-// official Device Link response, even on the first socket open. V2 directory
-// display tests cannot exercise this startup boundary. Unit with raw HTTP fake.
 it('applies the raw official Device Link list before opening the Agent-Net socket', async () => {
   fake.enabled = true;
   const events = new EventEmitter();
@@ -417,13 +387,6 @@ it('applies the raw official Device Link list before opening the Agent-Net socke
   } finally { socket.close(); }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机 `openMobileAgentNetSocket`（DeviceLinkProvider 主连接的 createWebSocket 原样调用）：被移除过的手机
- *   不打开 Agent-Net 连接，开关被关掉并记下「被移除」（设置里提示重新打开即可重新加入），这次运行走 Device Link。
- * - 依据：2026-11-26 现场与用户定「被删后默认关掉，再打开就重新加入」：被删后重新登录的手机 Device Link 照常，但账号设备列表里
- *   没有它，同账号的电脑在 Agent-Net 上都拦它，开着 Agent-Net 的手机一台电脑都连不上、干等十几秒；身份被撤销时同样。
- * - 现有覆盖缺口：上一条只验证列表变成准入规则，没看列表里缺的是自己；撤销只在「仅使用加密连接」时走「已移除」。
- * - 最小失败输入：设备列表里只有别的电脑；身份准备回 DEVICE_REVOKED；列表读不到；开着「仅使用加密连接」。tier：unit，内存桩。 */
 it('turns Agent-Net off as removed when the account list no longer has this phone or its identity was revoked', async () => {
   fake.enabled = true;
   const events = new EventEmitter();
@@ -437,7 +400,6 @@ it('turns Agent-Net off as removed when the account list no longer has this phon
   for (const [name, list, identityAnswer, removed] of [
     ['not on the account list', { devices: [{ deviceId: 'desktop' }] }, identity, true],
     ['identity revoked', { devices: [{ deviceId: 'phone' }] }, revoked, true],
-    // Not a removal: the list cannot be read now, or this phone is on it.
     ['list unreadable', new Error('AGENT_NET_NETWORK_ERROR'), identity, false],
     ['on the list', { devices: [{ deviceId: 'phone' }, { deviceId: 'desktop' }] }, identity, false],
   ] as const) {
@@ -448,14 +410,13 @@ it('turns Agent-Net off as removed when the account list no longer has this phon
       await expect(open(), name).rejects.toThrow('AGENT_NET_IDENTITY_REFUSED');
       expect(fake.open, name).not.toHaveBeenCalled();
       expect(fake.setPreferences, name).toHaveBeenCalledExactlyOnceWith({ enabled: false, removed: true });
-      expect(mobileAgentNetIdentityRefused(), name).toBe(true); // The retry of this connection goes to Device Link.
+      expect(mobileAgentNetIdentityRefused(), name).toBe(true);
     } else {
       await expect(open(), name).resolves.toBe(socket);
       expect(fake.setPreferences, name).not.toHaveBeenCalled();
       socket.close();
     }
   }
-  // Live 4410 from the official relay also turns the switch off as removed (and stays off-hands under 「仅使用加密连接」).
   stopMobileAgentNetRuntime(); fake.onlyEncrypted = false; fake.setPreferences.mockClear(); fake.open.mockClear();
   fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }] }); fake.identity.mockResolvedValue(identity);
   await expect(open()).resolves.toBe(socket);
@@ -464,8 +425,6 @@ it('turns Agent-Net off as removed when the account list no longer has this phon
   expect(fake.setPreferences).toHaveBeenCalledExactlyOnceWith({ enabled: false, removed: true });
   socket.close();
 
-  // 「仅使用加密连接」: never turned off (that would fall back to unencrypted Device Link); "removed", with 「重新加入」, instead.
-  // After 「重新加入」 clears the refusal, membership resets so the next connect re-reads the list instead of looping on the old one.
   stopMobileAgentNetRuntime(); fake.onlyEncrypted = true; fake.setPreferences.mockClear(); fake.open.mockClear();
   fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'desktop' }] }); fake.identity.mockResolvedValue(identity);
   await expect(open()).rejects.toBeInstanceOf(DeviceLinkRegistrationRemovedError);
@@ -481,15 +440,6 @@ it('turns Agent-Net off as removed when the account list no longer has this phon
   stopMobileAgentNetRuntime();
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机 `openMobileAgentNetSocket` 与 `notifyMobileAgentNetNetworkChanged`。
- *   ① 官方设备列表请求与身份准备并行启动（不等 Keystore 准备完才发 HTTP），且在打开 socket 前收口准入规则；
- *   ② 同账号同局域网 IP 后台重开时传入上次已验证的直连 UDP 候选与 `deferRelay: true`；
- *   ③ 本机局域网 IP 变化或收到 `routeChanged: true` 物理切网通知后，立即清空旧私网直连候选，不再向新网络重拨旧内网地址。
- * - Bug／规则依据：2026-11-21 真机（Redmi K40）冷启动串行瀑布多耗约 440 ms，后台 20s 回前台因丢弃上次验证过的直连地址每次重走中转握手多耗约 400 ms；
- *   同时故障半径要求私网记忆地址仅限本进程同本地 IP，切网或退登立即失效。
- * - 现有覆盖缺口：已有测试只验证 `peerRule` 结果，未验证并行启动顺序、同 IP 直连地址复用及切网失效边界。
- * - 最小失败输入：1 台同账号桌面设备、两次同 IP 打开、一次换 IP 打开与一次 `routeChanged` 打开。tier：unit，内存桩，无计时器等待。 */
 it('starts the official device-list check in parallel with identity setup and scopes remembered direct addresses to the same local route', async () => {
   fake.enabled = true;
   const phone = generateIdentity('phone'), desktop = generateIdentity('desktop-lan');
@@ -532,7 +482,6 @@ it('starts the official device-list check in parallel with identity setup and sc
     const second = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
     expect(openedOptions[1]?.deferRelay).toBe(true);
     expect(openedOptions[1]?.initialCandidates?.get('desktop-lan')).toEqual({ address: '192.168.1.10', port: 41000 });
-    // Public direct candidates remembered on Wi-Fi must also clear when the local route IP changes (e.g. Wi-Fi -> 5G).
     openedOptions[1]?.onDirectAddress?.('desktop-lan', { address: '203.0.113.10', port: 41000 });
     second?.close();
 
@@ -553,21 +502,6 @@ it('starts the official device-list check in parallel with identity setup and sc
   }
 });
 
-/** 测试价值
- * - 生产入口与可观察结果：手机 `openMobileAgentNetSocket` 与 `isMobileAgentNetActive` 在身份被 Agent-Net 永久撤销时的回退。
- *   当 WebSocket 握手被服务端直接断开（`AGENT_NET_SOCKET_ERROR`）、进程因本地目录缓存仍打开离线 `AgentNetSocket` 时，
- *   一次 `/directory` 探针确认 403 后立即记录 `mobileAgentNetIdentityRefused` 并以 `1006` 关闭该虚活连接，使主连接回退到
- *   Device Link（未重登时暴露真实 `4410` 已移除提示，已重登时恢复正常连接）；纯离线（`status: 0`）不误标被拒。
- * - Bug／规则依据：2026-11-21 Redmi K40 真机被从设备列表删除后，服务端 `server.ts` 对已撤销身份执行 `socket.destroy()`，
- *   手机因 `cachedDirectory` 保持虚活显示「Relay 已连接」，掩盖 `4410` 且重登后仍卡死；对齐桌面端 `agent-net-device-removal.md`。
- * - 现有覆盖缺口：已有离线用例没有 `api.directory` 403 与 0 状态码对照，未覆盖手机身份被拒后的回退。
- * - 最小失败输入：1 次离线（`status: 0`）保持 Agent-Net 开启 + 1 次被拒（`status: 403`）关闭虚活连接并切回 Device Link。
- * - tier：unit，真实 `AgentNetSocket.openWithBindings`，内存传输，无计时器等待；约 15 毫秒。
- *
- * 2026-11-30 补：被拒后手机签给电脑的「开没开 Agent-Net」声明（真实 `mobileAgentNetTransportProof`，Device Link 建链时带上）
- * 必须说「没开」，并在手机诊断日志里记下服务的回答。现场：开关开着时被拒，手机仍签「开着」，Lizi 与 XDMacS 对它的每个 Device
- * Link 请求都回 92 字节的「Encrypted transport required」，XDMBP 丢掉它的建链（15 秒超时）；手机日志里没有任何被拒的记录。
- * 修复前被拒两行的声明为 true、日志里没有原因。 */
 it.each([
   ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false, null],
   ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true, 'DEVICE_REVOKED'],
@@ -617,7 +551,6 @@ it.each([
   try {
     if (mode === 'deferred-403') {
       const seed = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
-      // Seed a remembered direct LAN candidate on the same IP so the next open uses `deferRelay: true`.
       fake.open.mock.calls.at(-1)![0].onDirectAddress?.('desktop-lan', { address: '192.168.1.10', port: 41000 });
       seed?.close();
       directory.mockClear();
@@ -640,7 +573,6 @@ it.each([
       expect(isMobileAgentNetActive()).toBe(true);
       socket?.close();
     }
-    // Running on Device Link after a refusal it says "off"; 「仅使用加密连接」 has no Device Link and keeps "on".
     expect(saysOn()).toBe(!(shouldRefuse && !fake.onlyEncrypted));
     const refusals = logged.filter(entry => entry.args[0] === 'agent-net refused this phone; running on Device Link');
     expect(refusals).toEqual(loggedReason ? [{ level: 'warn', args: [expect.any(String), { reason: loggedReason }] }] : []);
@@ -650,15 +582,6 @@ it.each([
   }
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：手机 `openMobileAgentNetSocket` 在官方网络下补充对向官方区域 STUN（经 `configureStunServers`），
- *   保持 `configureUdpServer` 仅指向主中转；不阻塞建链。
- * - Bug／规则依据：双区官方 STUN 探测在手机端同样生效且不破坏既有自建中转隔离。
- * - 现有覆盖缺口：已有 mobile 测试仅覆盖 `private.example.test` 自建路由，未验证官方双区 STUN 路径。
- * - 最小失败输入：官方 `https://agent-net.cindy.com.cn` 建链，双区 `/api/agent-net/info` 均返回 STUN。
- * - tier：unit（内存桩与 mock fetch，无真实网络或等待）。
- */
 it('supplements peer official region STUN on mobile official network without changing relayUdpServer', async () => {
   fake.enabled = true;
   fake.agentNetOnly = false;
@@ -720,16 +643,6 @@ it('supplements peer official region STUN on mobile official network without cha
   }
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：`openMobileAgentNetSocket` 优先经原生 `localIpAddresses` 采集全网卡 IPv4/IPv6（含蜂窝与 Tailscale），
- *   旧二进制缺失时无缝回退 `expo-network`；并在原生支持 `resolveHost` 时把 Fake-IP 避让解析器交给 `NativeTransport.create`。
- * - Bug／规则依据：`expo-network` 在 iOS 上写死只读 `AF_INET && en*`，丢掉蜂窝/VPN/IPv6；移动端原未传 `resolveUdpServer`，
- *   透明代理 Fake-IP `198.18.0.0/15` 会污染 STUN 与中转 UDP。
- * - 现有覆盖缺口：既有测试仅验证单 IP 记忆与日志，未验证全网卡候选清洗、OTA 回退及 Fake-IP DoH 避让。
- * - 最小失败输入：原生返回混合多网卡地址与 Fake-IP 解析结果，随后在无原生能力时回退 `expo-network`。
- * - tier：unit（内存桩与 mock fetch，无真实网络或等待）。
- */
 it('enumerates multi-interface local candidates with OTA fallback and wires Fake-IP DoH bypass into NativeTransport', async () => {
   fake.enabled = true;
   fake.agentNetOnly = false;
@@ -755,7 +668,6 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
     newTransportEngine: async () => ({ destroy: vi.fn() }),
   });
 
-  // 1) Native multi-interface IPv4 + IPv6 + Fake-IP DoH bypass
   fake.nativeLocalIps = async () => [
     '192.168.68.59',
     '100.64.0.12',
@@ -788,7 +700,6 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
     vi.unstubAllGlobals();
   }
 
-  // 2) Older OTA binary without localIpAddresses / resolveHost falls back to expo-network cleanly
   fake.nativeLocalIps = null;
   fake.nativeResolveHost = null;
   vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.1.77');
@@ -803,8 +714,6 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
   }
 });
 
-// Regression: slow /api/device-link/devices must not stall Agent-Net socket open for 3 full seconds;
-// bounding pre-open wait to 1s still enforces peer restrictions and mid-open self-removal if the list arrives later.
 it('bounds pre-open device-list wait to 1s while still enforcing a late removal response', async () => {
   vi.useFakeTimers();
   fake.enabled = true;
@@ -820,7 +729,6 @@ it('bounds pre-open device-list wait to 1s while still enforcing a late removal 
   };
   fake.identity.mockResolvedValue(mockIdentity);
 
-  // Case 1: device list arrives AFTER socket finishes opening -> 1s bound triggers open, late list restricts peers.
   let resolveDevices!: (value: { devices: { deviceId: string }[] }) => void;
   fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
     resolveDevices = resolve;
@@ -854,7 +762,6 @@ it('bounds pre-open device-list wait to 1s while still enforcing a late removal 
     stopMobileAgentNetRuntime();
   }
 
-  // Case 2: device list arrives WHILE openWithBindings is in flight and omits this phone -> post-open check closes with 4410.
   let resolveDevices2!: (value: { devices: { deviceId: string }[] }) => void;
   let resolveOpen2!: (value: unknown) => void;
   fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
@@ -888,13 +795,6 @@ it('bounds pre-open device-list wait to 1s while still enforcing a late removal 
   }
 });
 
-// 测试价值（弱网优化 PR-5：移动端中转建连失败节流日志与恢复日志）
-// - 生产入口与可观察结果：`openMobileAgentNetSocket` 向 `AgentNetSocket.openWithBindings` 注册的 `onRelayConnectFailed` /
-//   `onRelayConnected` 回调将中转建连失败（仅脱敏错误码、尝试次数与退避时长）节流写入 `mobileDebugLog`（第 1、3、10、20... 次），
-//   恢复连接时写一条 `agent-net relay connected`，解决弱网全程 0 日志的盲区且避免日志风暴。
-// - Bug／规则依据：2026-12-07 航班弱网 iPhone 3 小时 0 条 agent-net 日志。
-// - 现有覆盖缺口：已有测试未覆盖中转建连失败节流与恢复连接诊断上报。
-// - 最小失败输入：连续触发 10 次 `onRelayConnectFailed` 与 1 次 `onRelayConnected`。tier：unit。
 it('logs throttled agent-net relay connect failures and recovery via mobileDebugLog', async () => {
   fake.enabled = true;
   fake.rawFetch.mockResolvedValueOnce({ devices: [{ deviceId: 'phone' }] });
@@ -951,6 +851,60 @@ it('logs throttled agent-net relay connect failures and recovery via mobileDebug
         args: ['agent-net relay connected', { attempt: 11, via: 'websocket' }],
       },
     ]);
+  } finally {
+    setMobileDebugSink(undefined);
+    stopMobileAgentNetRuntime();
+  }
+});
+
+it('logs structured rate-limited warnings when verifyMobileAgentNetTransportProof rejects a known peer', async () => {
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(),
+    close: vi.fn(),
+    knowsPeer: (peer: string) => peer === 'mac-peer',
+    certificateFor: () => ({
+      deviceId: 'mac-peer',
+      identity: { signingKey: 'invalid-signing-key', transportKey: 'invalid-transport-key' },
+    }),
+  });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  fake.open.mockResolvedValue(socket);
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }, { deviceId: 'mac-peer' }] });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => {
+    logs.push({ level, scope, args });
+  });
+  try {
+    await openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    expect(verifyMobileAgentNetTransportProof('mac-peer', 'req-1', undefined)).toBe(false);
+    expect(verifyMobileAgentNetTransportProof('mac-peer', 'req-2', undefined)).toBe(false);
+    const warns = logs.filter((entry) => entry.args[0] === 'agent-net transport attestation rejected');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toMatchObject({
+      level: 'warn',
+      scope: 'device-link',
+      args: ['agent-net transport attestation rejected', expect.objectContaining({
+        reason: 'missing-proof',
+        hasCert: true,
+        hasProof: false,
+      })],
+    });
   } finally {
     setMobileDebugSink(undefined);
     stopMobileAgentNetRuntime();

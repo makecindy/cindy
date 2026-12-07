@@ -21,7 +21,6 @@ vi.mock('react-i18next', () => ({
         : options?.value !== undefined ? `${options.value} ${key}` : key,
     i18n: { language: 'en' },
   }),
-  // 页面经批量更新控制器引 @/i18n,其 init 链路需要这些导出。
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -120,7 +119,6 @@ const mainViewPlugin: GhostPluginListItem = {
   mainViewTitle: 'Workspace',
 };
 
-/** 未读角标点:AttentionDot 渲染的 aria-hidden 圆点,颜色走 `--card-status-*` token。 */
 const unreadDot = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('span[aria-hidden][class*="--card-status-"]');
 
@@ -145,7 +143,6 @@ const marketPlugin: PluginMarketItem = {
 };
 
 describe('GhostPluginCard', () => {
-  // 未读是模块级 store,用例间必须互不串味。
   afterEach(() => __resetGhostUnreadForTest());
 
   it('opens plugin details from the whole card for a command plugin', () => {
@@ -156,7 +153,6 @@ describe('GhostPluginCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filo Google' }));
     expect(onManage).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
-    // 指令型主按钮仍是「对话」,不随整卡改成详情。
     expect(screen.getByRole('button', { name: 'settings.ghosts.page.chatAria' })).toBeTruthy();
   });
 
@@ -271,7 +267,6 @@ describe('GhostPluginCard', () => {
     expect(onUpdate).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
     expect(onManage).not.toHaveBeenCalled();
-    // 有更新时不显示「已是最新」。
     expect(screen.queryByText(/upToDate/)).toBeNull();
   });
 
@@ -401,8 +396,6 @@ describe('GhostPluginCard', () => {
     expect((update as HTMLButtonElement).disabled).toBe(true);
   });
 
-  // 更新进行中：圆环原位替换「更新到」按钮（按钮隐形占位，右列宽度不变）；失败后按钮变「重试」，
-  // 圆环停在原处写失败原因。依据 verified-downloads.md「下载进度与界面」插件更新进度。
   it('swaps the update pill for the progress ring while updating and offers a retry after failure', () => {
     __resetPluginInstallProgressForTest();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -425,12 +418,10 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.updateAria' })).toBeNull();
 
     act(() => failPluginInstallProgress(marketPlugin.pluginId, 'Download timed out'));
-    // The card keeps the short word; the reason stays on hover and for screen readers.
     const ring = screen.getByRole('progressbar');
     expect(ring.textContent).toBe('settings.ghosts.updateAll.statusFailed');
     expect(ring.querySelector('[title]')?.getAttribute('title')).toBe('Download timed out');
     expect(ring.getAttribute('aria-valuetext')).toContain('Download timed out');
-    // Retry is a square icon button (tooltip "Retry") so the failed state is no wider than the pill.
     const retry = screen.getByRole('button', { name: 'settings.ghosts.page.updateAria' });
     expect(retry.textContent).toBe('');
     fireEvent.click(retry);
@@ -482,7 +473,6 @@ describe('GhostPluginCard', () => {
       />,
     );
 
-    // 启用开关收进详情页(设计定稿):卡片上不再有 switch。
     expect(screen.queryByRole('switch')).toBeNull();
     const row = screen.getByRole('button', { name: 'Filo Google' });
     expect(row.classList.contains('opacity-60')).toBe(false);
@@ -540,7 +530,6 @@ describe('GhostPluginCard', () => {
     expect(fallbackIcon?.parentElement?.className).toContain('var(--surface-elevated)');
   });
 
-  // ── 未读角标(badge 槽)────────────────────────────────────────────
   it('无未读时不画点,描述位仍是静态描述', () => {
     const { container } = render(
       <GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />,
@@ -554,11 +543,9 @@ describe('GhostPluginCard', () => {
     const { container } = render(
       <GhostPluginCard item={commandPlugin} onPrimary={vi.fn()} onManage={vi.fn()} />,
     );
-    // 静态绿点(2026-11-11 D-06:不再呼吸),绿色走 done token。
     const dot = unreadDot(container);
     expect(dot).toBeTruthy();
     expect(dot?.className).toContain('var(--card-status-done)');
-    // 摘要顶替静态描述:静态描述用户早读过了,"新内容是什么"才是这一刻的信息。
     expect(screen.getByText('2 封新邮件')).toBeTruthy();
     expect(screen.queryByText('Google services')).toBeNull();
   });
@@ -613,8 +600,6 @@ describe('MarketPluginCard', () => {
     }
   });
 
-  // Unit: tooltips receive pointer events above the compact card's sibling hit
-  // target. A click must still open detail exactly once, without installing.
   it.each([false, true])('opens detail from downloads with compact=%s and keeps installation separate', compact => {
     const onSelect = vi.fn();
     const onInstall = vi.fn();
@@ -637,8 +622,6 @@ describe('MarketPluginCard', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  // 用户确认：推荐也展示可信身份和已有下载统计；公开社区保持匿名。
-  // unit：现有真实卡片入口缺少 compact 分支的身份、统计和匿名保护覆盖。
   it('shows identity and exact download counts on recommendations without publishing community names', () => {
     const { rerender } = render(<MarketPluginCard compact
       item={{ ...marketPlugin, downloadStatistics: { requestCount: '9007199254740993' } }}
@@ -793,7 +776,6 @@ describe('MarketPluginCard', () => {
     expect(container.querySelector('button button')).toBeNull();
   });
 
-  // Unit: a sorted row uses the supplied display value even when legacy statistics exist.
   it('uses server metric labels for sorted rows and hides missing or invalid values', async () => {
     const item = { ...marketPlugin, downloadStatistics: { requestCount: '12480' }, sortValue: 286849 };
     const props = { busy: false, onSelect: vi.fn(), onIconLoadError: vi.fn() };

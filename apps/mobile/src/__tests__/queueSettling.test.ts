@@ -1,11 +1,3 @@
-/**
- * 落定中判定的纯函数测试。
- *
- * 这份判定原来内联在会话页的 layout effect 里,只能事后 setState 补气泡——那要多走一次
- * render 才落地,队列减少的同一帧屏幕上就没有气泡了(实测 trace:queue=0 settling=0 先
- * 亮一帧,新建会话必然命中)。抽成纯函数后 render 阶段与 effect 共用同一份判据,这里锁住
- * 判据本身,防止两边漂移。
- */
 import { describe, expect, it } from 'vitest';
 import { computeVanishedQueueItems, mergeSettlingItems } from '@/session/queueSettling';
 

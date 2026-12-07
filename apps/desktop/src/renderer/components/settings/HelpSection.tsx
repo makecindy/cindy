@@ -18,7 +18,6 @@ export function HelpSection({ onAskHelp }: HelpSectionProps) {
 
   return (
     <SettingsSection variant="page" title={t('settings.help.title')} description={t('settings.help.description')}>
-      {/* 几张说明卡同属一组，彼此 14px */}
       <SettingsSection>
         <SettingsCard>
           <SettingsBlock>
@@ -89,7 +88,6 @@ export function HelpSection({ onAskHelp }: HelpSectionProps) {
           </SettingsCard>
         ) : null}
 
-        {/* 与上面几张说明卡同一套标题样式,不换成 SettingsRow */}
         <SettingsCard>
           <SettingsBlock>
             <div className="flex items-center justify-between gap-3">

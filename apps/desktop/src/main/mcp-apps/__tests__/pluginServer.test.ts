@@ -13,9 +13,6 @@ import {
   type PluginPageCall,
 } from '../pluginPageCall.js';
 
-// Production SDK + virtual server, not a mock transport. Existing HTTP host tests cannot
-// protect the new main.js dispatch authority. Minimal failure: an app call without a
-// one-use Host ticket, a model-only tool, or a revoked version. Tier: unit, no I/O.
 const clients: Client[] = [];
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
@@ -94,8 +91,6 @@ async function fixture() {
   };
 }
 describe('plugin virtual App server', () => {
-  // Unit: real SDK resource/bridge/runner. A named installed page must work
-  // without a legacy-page registry entry or an Agent permission interaction.
   it.each([null, 'task', 'plugin-task'])('opens and calls a named plugin page outside legacy page approval (%s)', async sessionId => {
     const pageSession = sessionId === 'plugin-task';
     const caller = pageSession ? 'device:browser-provider' : 'renderer:1';
@@ -129,8 +124,6 @@ describe('plugin virtual App server', () => {
       expect(authorizeTool).not.toHaveBeenCalled();
     } finally { await host.reset(); }
   });
-  // Unit: real native-action Host -> SDK server -> one-use grant. Existing page
-  // ticket cases do not originate in native composer input; no local path may enter args.
   it.each([null, 'task'])('runs a native action without Agent approval and preserves its source ticket (%s)', async sessionId => {
     const { client, grants } = await fixture();
     const owner = {};
@@ -218,8 +211,6 @@ describe('plugin virtual App server', () => {
   });
 });
 
-// A1: fast progress updates must not flood the View or survive a finished call.
-// Unit tier; virtual clock exercises the production relay's 200ms boundary.
 it('coalesces progress and drops queued updates after call completion', async () => {
   vi.useFakeTimers();
   try {
@@ -235,9 +226,6 @@ it('coalesces progress and drops queued updates after call completion', async ()
   } finally { vi.useRealTimers(); }
 });
 
-// A2: production file projection must issue capabilities only for card-supplied
-// references, bind them to one View and revoke both new reads and active streams.
-// Existing virtual MCP tests contain no file authority. Unit tier, in-memory IO.
 it('issues opaque per-View file URLs and rejects other plugin references and stale reads', async () => {
   let current = true, exists = true;
   const uri = 'library:images/photo.png';
@@ -274,9 +262,6 @@ it('issues opaque per-View file URLs and rejects other plugin references and sta
   another.close();
 });
 
-// Chat file handoff: card attachments sign only this instance's live copies; a
-// deleted or foreign copy stays as name/size so the View still opens. Rule:
-// plugin-security-and-authoring.md §4. Unit tier, real store + file access.
 it('signs live handoff copies and keeps unavailable attachments unsigned', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -301,10 +286,7 @@ it('signs live handoff copies and keeps unavailable attachments unsigned', async
     expect(other).toEqual(link(foreign));
     const url = signed!._meta!['cindy/file'].url;
     expect(await (await files.read(url.split('/').pop()!, new Request(url))).text()).toBe('a,b');
-    // Handoff links expire by design, so a result echoing one never blocks the card;
-    // other unavailable links (Library, media) keep the strict rejection.
     expect(await files.project({ content: [link(deleted)] })).toEqual({ content: [link(deleted)] });
-    // An echoed link that carried an earlier URL loses it once the copy is gone.
     expect(await files.project([{ ...link(deleted), _meta: { 'cindy/file': { url: 'stale' }, note: 1 } }]))
       .toEqual([{ ...link(deleted), _meta: { note: 1 } }]);
     await expect(files.project([{ type: 'resource_link', name: 'x', uri: 'library:missing.csv' }])).rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
@@ -314,9 +296,6 @@ it('signs live handoff copies and keeps unavailable attachments unsigned', async
   }
 });
 
-// Sliding expiry (product decision): a copy in use stays; only 7 days without a
-// link issued or a page read deletes it. Settings listing is not use. Unit tier,
-// real store with an injected clock + the real page file path.
 it('renews handoff copies on page use and drops the link after 7 unused days', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -356,9 +335,6 @@ it('renews handoff copies on page use and drops the link after 7 unused days', a
   }
 });
 
-// PR #7924 legacy compatibility: business content arrays are not MCP blocks.
-// Unit through the production adapter + real SDK transport; earlier fixtures
-// only returned standard text blocks, so malformed wire results went unnoticed.
 const legacyBusinessResult = { content: [{ id: 1 }], count: 1 };
 const standardPageResult = { content: [{ type: 'text', text: 'public' }], _meta: { page: 'private' } };
 it.each([

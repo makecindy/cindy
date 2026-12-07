@@ -1,15 +1,3 @@
-/**
- * Test value:
- * - Entry point & observable behavior: MobileVoiceCallController driving the full-duplex
- *   companion realtime voice call protocol over Device-Link and Agent-Net (`device-link:voice:call`
- *   + `device-link:voice:call:event`) and the native audio bridge.
- * - Rules/bugs covered: cold-update native binary capability degradation (`unsupported_native`),
- *   older Desktop host degradation (`CHANNEL_NOT_ALLOWED` -> `unsupported_host`), 1-in-flight
- *   uplink PCM coalescing, barge-in truncation with `playedMs`, auto-reconnect cues & uplink gating,
- *   mid-call mic recovery (2 attempts), AskUser question routing, local exit/farewell countdown,
- *   local voiceprint speaker gate notice, and background/host-disconnect teardown.
- * - Tier: unit (pure controller with injected fake native audio & transport).
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DL_VOICE_CALL_CHANNEL,
@@ -181,7 +169,6 @@ describe('MobileVoiceCallController', () => {
       args: [{ op: 'start', callId: 'call-1', botId: 'bot-1', sessionId: 'sess-1', locale: 'zh-CN' }],
     });
 
-    // Two 1,280-byte chunks coalesce to 2,560 bytes (~80ms) before flushing one uplink frame.
     h.getAudioCallbacks()!.onChunk(makePcmChunk(1280));
     expect(h.invokes.filter((i) => (i.args?.[0] as { op?: string })?.op === 'audio')).toHaveLength(0);
     h.getAudioCallbacks()!.onChunk(makePcmChunk(1280));
@@ -194,7 +181,6 @@ describe('MobileVoiceCallController', () => {
       inputGeneration: 1,
     });
 
-    // Downlink audio chunk transitions preparing -> speaking -> listening on playback finish.
     h.emitPush({
       callId: 'call-1',
       event: {
@@ -212,15 +198,12 @@ describe('MobileVoiceCallController', () => {
     h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-1', level: 0.7, playedMs: 320 });
     expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0.7 });
 
-    // A follow-up response starting on the server while item-1 is still playing must NOT
-    // clobber the active 'speaking' phase with 'thinking'.
     h.emitPush({
       callId: 'call-1',
       event: { type: 'realtime-thinking' },
     });
     expect(h.controller.getSnapshot().phase).toBe('speaking');
 
-    // Interrupt sends playedMs returned by native stopPlayback.
     await h.controller.interrupt();
     expect(h.controller.getSnapshot().phase).toBe('listening');
     expect(h.invokes.at(-1)?.args?.[0]).toEqual({
@@ -229,7 +212,6 @@ describe('MobileVoiceCallController', () => {
       position: { itemId: 'item-1', playedMs: 640 },
     });
 
-    // Mute blocks uplink and advances inputGeneration from Desktop reply.
     await h.controller.toggleMute();
     expect(h.controller.getSnapshot().muted).toBe(true);
     expect(h.audioHandle.setCaptureMuted).toHaveBeenCalledWith(true);
@@ -237,11 +219,9 @@ describe('MobileVoiceCallController', () => {
     await Promise.resolve();
     expect(h.invokes.filter((i) => (i.args?.[0] as { op?: string })?.op === 'audio')).toHaveLength(1);
 
-    // Keepalive ping fires every 15s.
     await vi.advanceTimersByTimeAsync(15_000);
     expect(h.invokes.some((i) => (i.args?.[0] as { op?: string })?.op === 'ping')).toBe(true);
 
-    // End stops hardware and notifies Desktop.
     await h.controller.end();
     expect(h.controller.getSnapshot().phase).toBe('idle');
     expect(h.audioHandle.stop).toHaveBeenCalled();
@@ -277,7 +257,6 @@ describe('MobileVoiceCallController', () => {
     expect(h.audioHandle.playCue).toHaveBeenCalledWith('disconnect');
     expect(h.audioHandle.stopPlayback).toHaveBeenCalled();
 
-    // Uplink suppressed while reconnecting.
     h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
     await Promise.resolve();
     expect(h.invokes.filter((i) => (i.args?.[0] as { op?: string })?.op === 'audio')).toHaveLength(0);
@@ -336,7 +315,6 @@ describe('MobileVoiceCallController', () => {
     await vi.advanceTimersByTimeAsync(60);
     expect(h.getAudioStartCount()).toBe(3);
 
-    // Third stall exhausts recovery budget.
     h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
     await Promise.resolve();
     expect(h.controller.getSnapshot()).toMatchObject({
@@ -357,7 +335,6 @@ describe('MobileVoiceCallController', () => {
     await h.controller.start();
     expect(h.invokes.some((i) => (i.args?.[0] as { op?: string })?.op === 'set-question')).toBe(true);
 
-    // Utterance while question is pending routes to the question card.
     h.emitPush({
       callId: 'call-1',
       event: { type: 'utterance', id: 'u-1', text: '选第一个方案' },
@@ -367,7 +344,6 @@ describe('MobileVoiceCallController', () => {
     questionPending = false;
     h.controller.refreshQuestion();
 
-    // Farewell starts 5s countdown, cancelled when user speaks again.
     h.emitPush({
       callId: 'call-1',
       event: { type: 'utterance', id: 'u-2', text: '好的拜拜' },
@@ -385,7 +361,6 @@ describe('MobileVoiceCallController', () => {
     });
     expect(h.controller.getSnapshot().exitCountdown).toBeNull();
 
-    // Explicit exit command ends immediately.
     h.emitPush({
       callId: 'call-1',
       event: { type: 'utterance', id: 'u-3', text: '结束语音' },
@@ -403,7 +378,6 @@ describe('MobileVoiceCallController', () => {
     expect(h.controller.getSnapshot().phase).toBe('paused');
     expect(h.audioHandle.stop).toHaveBeenCalled();
 
-    // Reconnect from paused, then simulate host disconnect.
     await h.controller.start();
     expect(h.controller.getSnapshot().phase).toBe('listening');
     h.controller.handleHostDisconnected();
@@ -446,7 +420,6 @@ describe('MobileVoiceCallController', () => {
     expect(h.controller.getSnapshot().muted).toBe(true);
     (h.audioHandle.setCaptureMuted as ReturnType<typeof vi.fn>).mockClear();
 
-    // Unmuting stays muted until Desktop finishes waking from realtimeStandby; duplicate taps coalesce.
     const unmutePromise = h.controller.toggleMute();
     const duplicatePromise = h.controller.toggleMute();
     await Promise.resolve();
@@ -454,7 +427,6 @@ describe('MobileVoiceCallController', () => {
     expect(h.controller.getSnapshot().muted).toBe(true);
     expect(h.audioHandle.setCaptureMuted).not.toHaveBeenCalled();
 
-    // Audio arriving while Desktop is still waking must NOT be uploaded.
     h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
     await Promise.resolve();
     expect(
@@ -468,7 +440,6 @@ describe('MobileVoiceCallController', () => {
     expect(h.controller.getSnapshot().muted).toBe(false);
     expect(h.audioHandle.setCaptureMuted).toHaveBeenCalledWith(false);
 
-    // Subsequent audio carries the updated inputGeneration (3) returned by Desktop wake.
     h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
     await Promise.resolve();
     const audioCalls = (h.controller as unknown as { deps: MobileVoiceCallControllerDeps }).deps.invoke as ReturnType<typeof vi.fn>;
@@ -484,14 +455,12 @@ describe('MobileVoiceCallController', () => {
     const listener = vi.fn();
     h.controller.subscribe(listener);
 
-    // Listening PCM chunks should not spam level snapshot updates while the phone screen is locked.
     for (let i = 0; i < 4; i += 1) {
       vi.advanceTimersByTime(100);
       h.getAudioCallbacks()!.onChunk(makePcmChunk(640));
     }
     expect(listener).not.toHaveBeenCalled();
 
-    // First playback level still transitions phase -> 'speaking', subsequent ticks stay silent.
     h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-bg', level: 0.6, playedMs: 120 });
     expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0 });
     expect(listener).toHaveBeenCalledTimes(1);
@@ -500,7 +469,6 @@ describe('MobileVoiceCallController', () => {
     h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-bg', level: 0.3, playedMs: 360 });
     expect(listener).toHaveBeenCalledTimes(1);
 
-    // Unlocking the phone resumes live level updates immediately.
     emitLevel = true;
     h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-bg', level: 0.75, playedMs: 480 });
     expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0.75 });
@@ -509,7 +477,6 @@ describe('MobileVoiceCallController', () => {
   });
 
   it('starts ordinary local sessions without botId, classifies v1 invalid_request as unsupported_host, and handles speech mode finishUtterance', async () => {
-    // Ordinary local session in speech mode: omits botId on start and supports finishUtterance.
     const invokeSpeech = vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
       const req = args?.[0] as { op?: string } | undefined;
       if (req?.op === 'start') {
@@ -539,7 +506,6 @@ describe('MobileVoiceCallController', () => {
     expect(startReq.op).toBe('start');
     expect('botId' in startReq).toBe(false);
 
-    // Host-driven realtime-interrupt in speech mode stops local playback without echoing interrupt back.
     h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'sp-1', level: 0.5, playedMs: 120 });
     h.emitPush({ callId: 'call-1', event: { type: 'realtime-interrupt', throughResponse: 1 } });
     await Promise.resolve();
@@ -548,14 +514,12 @@ describe('MobileVoiceCallController', () => {
       invokeSpeech.mock.calls.some(([, , a]) => (a?.[0] as { op?: string })?.op === 'interrupt'),
     ).toBe(false);
 
-    // finishUtterance sends op: 'finish-utterance'.
     await h.controller.finishUtterance();
     expect(
       invokeSpeech.mock.calls.some(([, , a]) => (a?.[0] as { op?: string })?.op === 'finish-utterance'),
     ).toBe(true);
     await h.controller.end();
 
-    // Older Desktop v1 host returning invalid_request for ordinary session classifies as unsupported_host.
     const legacy = makeHarness({
       botId: undefined,
       invoke: vi.fn(async () => {
@@ -570,8 +534,6 @@ describe('MobileVoiceCallController', () => {
   });
 
   it('orders native entry chime before opening greeting, respects playInteractionSound & screen-reader suppression, and degrades on older hosts', async () => {
-    // 1. Default enabled on new host: native playCue('connected') runs first (zero mic reopen),
-    //    then play-opening-greeting invokes strictly after the post-chime delay.
     const invokeNew = vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
       const req = args?.[0] as { op?: string } | undefined;
       if (req?.op === 'start') {
@@ -611,7 +573,6 @@ describe('MobileVoiceCallController', () => {
     expect(h.getAudioStartCount()).toBe(1);
     await h.controller.end();
 
-    // 2. Host playInteractionSound: false suppresses all cues and triggers greeting immediately (0ms).
     const invokeMutedCue = vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
       const req = args?.[0] as { op?: string } | undefined;
       if (req?.op === 'start') {
@@ -639,7 +600,6 @@ describe('MobileVoiceCallController', () => {
     ).toHaveLength(1);
     await noCue.controller.end();
 
-    // 3. VoiceOver/TalkBack active on phone (shouldPlayOpeningGreeting: false): keeps entry chime, suppresses spoken greeting.
     invokeNew.mockClear();
     const screenReader = makeHarness({
       invoke: invokeNew as unknown as MobileVoiceCallControllerDeps['invoke'],
@@ -654,7 +614,6 @@ describe('MobileVoiceCallController', () => {
     ).toBe(false);
     await screenReader.controller.end();
 
-    // 4. User speaks before post-chime delay expires -> cancels opening greeting cleanly.
     invokeNew.mockClear();
     const earlySpeech = makeHarness({
       invoke: invokeNew as unknown as MobileVoiceCallControllerDeps['invoke'],
@@ -668,7 +627,6 @@ describe('MobileVoiceCallController', () => {
     ).toBe(false);
     await earlySpeech.controller.end();
 
-    // 5. Older Desktop host omitting openingGreeting/playInteractionSound: plays cue by default and sends zero play-opening-greeting RPCs.
     const olderHost = makeHarness();
     await olderHost.controller.start();
     vi.advanceTimersByTime(500);

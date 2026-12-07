@@ -172,13 +172,6 @@ describe('queueMessageToComposerEditDraft', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：队列消息恢复到编辑器文档时，强制引号的 mention 仍恢复成可编辑 chip。
-  // - Bug／规则依据：当前 PR 的 Codex P1（标点邻接 token 在队列重编辑时丢失 mention）。
-  // - 现有覆盖缺口：已有用例只使用裸 mention；没有覆盖为标点序列化的强制引号形式。
-  // - 最小失败输入：`@"src/app.ts", please` 加 file mention 元数据必须恢复 chip 与逗号正文。
-  // - tier：unit；直接调用队列恢复公开入口，使用内存消息数据。
-  // - 实测耗时：整文件 0.73s；未新建测试文件。
   it('restores a force-quoted mention followed by punctuation', () => {
     const entry = queuedMessage();
     entry.text = '@"src/app.ts", please';

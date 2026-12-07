@@ -5,8 +5,6 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), error: vi.fn() }),
 }));
 
-// 真实服务入口的 unit 回归：旧服务重复初始化且不回放快照；推送后的旧返回会倒退身份。
-// 相邻 AuthContext 测试替换了服务，无法覆盖此顺序。最小输入是未完成初始化 + 一次新推送。
 const signedOut: AuthState = {
   user: null,
   mode: 'signed-out',
@@ -99,9 +97,6 @@ describe('renderer auth service', () => {
     expect(service.getSnapshot()).toEqual(local);
   });
 
-  // Unit: isolated mock startup broadcasts pending generation 0, then returns
-  // committed generation 1 without another push. The old version-only guard
-  // discarded that completion forever; the existing tests only use older replies.
   it.each(['local', 'signed-out'] as const)('accepts a newer committed %s generation after a pending push', async (mode) => {
     const service = createAuthService();
     const pending = service.initialize();
@@ -141,8 +136,6 @@ describe('renderer auth service', () => {
     expect(createAuthService().getSnapshot()).toBeNull();
   });
 
-  // 甲 (2026-11-17), unit on the real service: the Host's start-failure reason survives normalization; a code
-  // this build does not know reads as HOST_START_FAILED (a newer Host); every other state keeps its exact shape.
   it('keeps the Host start-failure reason, and only that, across normalization', async () => {
     const service = createAuthService();
     const listener = vi.fn();

@@ -10,14 +10,6 @@ import type {
   PushOwnerStamp,
 } from '@cindy/device-link';
 
-/**
- * Local bridge protocol between the independent Cindy Remote Daemon
- * and attached Cindy runtimes (Cindy Desktop Electron or cindy-host).
- *
- * Security invariant: loopback / user-private socket only, authenticated with
- * a 0600 per-profile bearer token and instance ID. Never exposed off-host.
- */
-
 export const REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION = 1 as const;
 export const REMOTE_DAEMON_SUPPORTED_PROTOCOL_VERSIONS = [1] as const;
 export const REMOTE_DAEMON_VERSION = '0.1.0';
@@ -82,18 +74,6 @@ export type RemoteDaemonEdgeRevokeReason =
   | 'disabled'
   | 'user';
 
-/**
- * Revocable, remote-connection-only edge authorization passed from an attached
- * Cindy runtime (Desktop or Host) to the independent Remote Daemon.
- *
- * Security boundary (Scheme B-精简):
- * - NEVER contains account refresh tokens (`refreshToken` / `accountRefreshToken`).
- * - `agent-net` & `self-hosted-relay`: revocable device-scoped credentials (device
- *   certificate or self-hosted relay credential) that survive Cindy restarts and can
- *   be revoked per-device (`DEVICE_REVOKED` / 4410 / logout).
- * - `delegated-relay`: legacy official V1 relay compatibility using a short-lived
- *   access token kept STRICTLY IN MEMORY ONLY (never persisted to disk).
- */
 export type RemoteDaemonEdgeConfig =
   | {
       mode: 'agent-net';
@@ -103,11 +83,9 @@ export type RemoteDaemonEdgeConfig =
       rootPublicKey: string;
       signingPrivateKey: string;
       transportPrivateKey: string;
-      /** Optional fallback relay WS URL when Agent-Net is unreachable. */
       fallbackWsUrl?: string;
       fallbackAuthorizationScheme?: 'Bearer' | 'CindyRelay';
       fallbackRelayIdentity?: { relayId: string; deviceId: string; ownerPublicKey: string; signingSeed: string };
-      /** Memory-only short-lived fallback token; never persisted to disk. */
       fallbackAccessToken?: string;
       fallbackExpiresAt?: number;
     }
@@ -179,11 +157,9 @@ export interface StageUpgradeRequest {
   version: string;
   sourceDir: string;
   sha256: string;
-  /** Optional explicit flag for downgrade testing; production upgrades are strictly monotonic. */
   allowSameOrOlder?: boolean;
 }
 
-/** Messages sent from Cindy Desktop / cindy-host upstream to Remote Daemon over /ws/upstream. */
 export type UpstreamToDaemonMessage =
   | {
       type: 'hello';
@@ -192,7 +168,6 @@ export type UpstreamToDaemonMessage =
       appVersion: string;
       pid: number;
       desktopVideoIce?: true;
-      /** Same-account business capabilities supported by this attached upstream. */
       capabilities?: string[];
     }
   | {
@@ -213,7 +188,6 @@ export type UpstreamToDaemonMessage =
       linkGeneration?: number;
     }
   | {
-      /** Phone system notification delivered on the daemon-owned edge. */
       type: 'notify';
       payload: NotifyPayload;
     }
@@ -269,7 +243,6 @@ export type UpstreamToDaemonMessage =
       id: string;
     };
 
-/** Messages sent from Remote Daemon to attached Cindy Desktop / cindy-host upstream. */
 export type DaemonToUpstreamMessage =
   | {
       type: 'welcome';

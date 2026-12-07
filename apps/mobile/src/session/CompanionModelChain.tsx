@@ -34,7 +34,6 @@ import type { CompanionModelGroup, ProfileValues } from './companionProfileData'
 import type { TFunction } from 'i18next';
 import { useRemoteAgentCatalogs } from './useRemoteAgentCatalogs';
 export type { CompanionModelRoute } from '@cindy/maker-shared/model-route';
-/** 来源数 · 选法 · 推理强度，与 Desktop 选择器里模型组那一行同一写法。 */
 function modelGroupHint(group: CompanionModelGroup, t: TFunction): string {
   return [t('models.modelGroups.sourceCount', { count: group.sources }), group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
     group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : '',
@@ -49,13 +48,11 @@ export function readCompanionModelChain(value: unknown): CompanionModelRoute[] {
     return normalized.every((row): row is CompanionModelRoute => row !== null) ? normalized : [];
   } catch { return []; }
 }
-// 伙伴只用一个模型(2026-11-26 用户裁决取消备用，想自动换来源就选智能路由)：默认只编辑这一个。旧版电脑存着的备用项原样带回，不在这里列出。
 export function CompanionModelChain({ deviceId, values, onChange, onPick, disabled, modelGroups, pushRefreshActive = true }: { deviceId: string; values: ProfileValues; onChange(values: ProfileValues): void; onPick(index: number): void; disabled: boolean; modelGroups?: CompanionModelGroup[]; pushRefreshActive?: boolean }) {
   const { t } = useTranslation(); const { colors } = useTheme();
   const catalog = useDeviceProviders(deviceId);
   const link = useDeviceLink();
   const maker = useMobileMakerTransport(deviceId);
-  // Only a ready catalog for this device may name a route. Never borrow a cached other-device account.
   const providers = catalog.ready ? catalog.providers : [];
   const chain = readCompanionModelChain(values.modelChain);
   const remotePluginEngineDeviceIds = chain.flatMap(route => route.harness === 'acp' && route.agentDeviceId ? [route.agentDeviceId] : []);
@@ -162,7 +159,6 @@ export function CompanionModelPicker({
   onClose(): void;
   onClosed(): void;
   onSelect(route: CompanionModelRoute): boolean;
-  /** The host computer's model groups; absent from older hosts. */
   modelGroups?: CompanionModelGroup[];
   pushRefreshActive?: boolean;
 }) {
@@ -248,7 +244,6 @@ export function CompanionModelPicker({
     if (!value) throw new Error('Capabilities unavailable');
     return value;
   }, [maker]);
-  // 选组只记下组；这一项暂以原来的内置模型(原本是插件引擎或新加的一项优先用组里第一个内置来源，无内置兜底时沿用当前项)作存下的具体模型，保存时伙伴所在的电脑换成组此刻会选的来源。
   const selectGroup = useCallback((id: string) => {
     const group = modelGroups?.find(item => item.id === id);
     const base = route?.model && route.harness !== 'acp'
@@ -324,6 +319,5 @@ export function CompanionModelPicker({
     unified={unified}
     onSelectFlatModel={NOOP} onSelectProviderRow={NOOP} permissionOptions={EMPTY_PERMISSION_OPTIONS} activePermissionMode="ask" onSelectPermissionMode={NOOP} hidePermissionTrigger keyboardAvoidingBehavior="padding" />;
 }
-// §3 roles: row titles / options 16/22 medium.
 const styles = StyleSheet.create({ row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 },
   title: { fontSize: typeScales.body, lineHeight: lineHeights.body, fontWeight: fontWeight.medium } });

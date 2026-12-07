@@ -448,12 +448,6 @@ export async function detectDefaultHandlerFromOsAsync(options?: {
   return parseDefaultHandler(platform, await run('/usr/bin/xdg-settings', ['get', 'default-web-browser']));
 }
 
-/**
- * Async equivalent of `resolveSourceBrowserFromOs` for IPC handlers so main
- * never blocks on sync I/O while computing the browser real-profile mode will
- * actually launch. Follows the exact same `CHROMIUM_KINDS` and default-handler
- * precedence as `launch.ts`.
- */
 export async function resolveSourceBrowserFromOsAsync(options?: {
   platform?: NodeJS.Platform;
   home?: string;

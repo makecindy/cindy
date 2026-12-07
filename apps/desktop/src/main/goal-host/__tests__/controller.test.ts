@@ -31,7 +31,6 @@ import type {
   SessionLike,
 } from '../types';
 
-// Execute the same production factory used by Desktop with in-memory IO.
 function productionSteer(
   session: FakeSession,
   deliver: (payload?: unknown) => Promise<void>,
@@ -66,8 +65,6 @@ function productionSteer(
   };
   return createMakerSteerTransaction(deps as unknown as MakerSteerTransactionDeps);
 }
-
-// ── decideNextGoalState (pure) ───────────────────────────────────────────────
 
 const BASE: GoalCounters = {
   status: 'active',
@@ -161,7 +158,6 @@ describe('decideNextGoalState', () => {
     expect(d.shouldFire).toBe(true);
   });
 
-  // ── token budget guard (仅设了预算时生效) ──
   it('stops at the token budget when budgetTokens is set', () => {
     const prev: GoalCounters = { ...BASE, tokensUsed: 900, budgetTokens: 1000 };
     const d = decideNextGoalState(prev, outcome({ verdict: { status: 'continue', reason: '' }, tokensThisTurn: 150 }));
@@ -178,7 +174,6 @@ describe('decideNextGoalState', () => {
     expect(d.shouldFire).toBe(true);
   });
 
-  // ── max turns guard (仅设了 maxTurns 时生效) ──
   it('stops at max turns when maxTurns is set', () => {
     const prev: GoalCounters = { ...BASE, turnsUsed: 9, maxTurns: 10 };
     const d = decideNextGoalState(prev, outcome({ verdict: { status: 'continue', reason: '' } }));
@@ -195,7 +190,6 @@ describe('decideNextGoalState', () => {
     expect(d.shouldFire).toBe(true);
   });
 
-  // ── empty-turn (noProgress) guard (仅设了 noProgressLimit 时生效) ──
   it('increments no-progress streak on empty turns and pauses at noProgressLimit', () => {
     const prev: GoalCounters = { ...BASE, noProgressStreak: 2, noProgressLimit: 3 };
     const d = decideNextGoalState(prev, outcome({ sawToolUse: false, verdict: { status: 'continue', reason: '' } }));
@@ -219,7 +213,6 @@ describe('decideNextGoalState', () => {
   });
 });
 
-// ── deriveObjectiveFromAnswers (pure, Option B) ──────────────────────────────
 describe('deriveObjectiveFromAnswers', () => {
   it('returns the single answer for a clean single-question single-select', () => {
     expect(deriveObjectiveFromAnswers({ '你想做什么?': '整理工作环境' })).toBe('整理工作环境');
@@ -240,7 +233,6 @@ describe('deriveObjectiveFromAnswers', () => {
   });
 });
 
-// ── questionsLookLikeGoalClarification (pure, Option B 确定性标记) ─────────────
 describe('questionsLookLikeGoalClarification', () => {
   it('is true when some option label equals the current objective verbatim', () => {
     expect(
@@ -268,8 +260,6 @@ describe('questionsLookLikeGoalClarification', () => {
     expect(questionsLookLikeGoalClarification([{}], '想想')).toBe(false);
   });
 });
-
-// ── GoalController (integration with fakes) ──────────────────────────────────
 
 class FakeSession implements SessionLike {
   readonly id: string;
@@ -329,7 +319,6 @@ class FakeSession implements SessionLike {
     this.listener?.(event);
   }
 
-  /** 模拟一整轮 goal turn:可选 tool_use → text(含裁决) → status(tokens) → done(origin)。 */
   emitGoalTurn(opts: { toolUse?: boolean; verdictJson?: string; tokens?: number; origin?: 'goal' | 'user' }): void {
     const originKind = opts.origin ?? 'goal';
     if (opts.toolUse) {
@@ -342,7 +331,6 @@ class FakeSession implements SessionLike {
     this.emit({ type: 'done', data: {}, turnOrigin: { kind: originKind } as never });
   }
 
-  /** 模拟一轮以终止型 error 收尾的 goal turn(turnOrigin 同 done,见 session.ts:524)。 */
   emitErrorTurn(data: Record<string, unknown>): void {
     this.emit({
       type: 'error',
@@ -383,7 +371,6 @@ class FakeStorage implements GoalStorageLike {
   }
 }
 
-// 让 finalizeTurn(async)→ scheduleContinuation(setTimeout 0)→ fireTurn(async)整条链 drain。
 const tick = () => new Promise((r) => setTimeout(r, 10));
 
 const DEFAULT_LIMITS: GoalLimits = { maxTurns: 20, budgetTokens: null, noProgressLimit: 3 };
@@ -398,9 +385,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
   const userMessages: Array<{ sessionId: string; content: string; updated?: boolean }> = [];
   const stopped = vi.fn();
   const userDispatched = vi.fn();
-  // 可变:测试按需设置"账号是否受限 + resetAt"。
   let accountLimit: AccountLimitInfo | null = null;
-  // 可变:模拟"会话已关闭 / 此刻 hydrate 不出来"(ensureSession 返回 undefined)。
   let hydratable = true;
   const deps: GoalControllerDeps = {
     storage,
@@ -508,7 +493,6 @@ describe('GoalController', () => {
     } finally { await h.controller.dispose(); }
   });
 
-  // ── setGoal / updateGoal ──
   it('blocks an unconfirmed dispatch without retrying duplicate Goal work', async () => {
     const local = makeController();
     vi.spyOn(local.session, 'send').mockImplementation(async (
@@ -716,7 +700,6 @@ describe('GoalController', () => {
     const oldSession = new FakeSession('s1', 'claude-code');
     const switchedSession = new FakeSession('s1', 'codex');
     let live: FakeSession = oldSession;
-    // deferred switch commit:关旧 live session + spawn 目标引擎 → maker.getSession 换新对象。
     const acquirePendingAgentSwitch = vi.fn(async () => {
       live = switchedSession;
       return () => {};
@@ -727,7 +710,6 @@ describe('GoalController', () => {
       acquirePendingAgentSwitch,
     });
 
-    // setGoal 先在 oldSession 上挂 listener,首轮 fireTurn 落实切换 → listener 必须迁到 switchedSession。
     await local.controller.setGoal({
       sessionId: 's1',
       objective: 'finish on the new engine',
@@ -735,7 +717,6 @@ describe('GoalController', () => {
     });
     expect(switchedSession.sends).toHaveLength(1);
 
-    // 旧引擎已关闭并 detach:往旧 session 发终止事件不应再推进目标(否则说明 listener 没迁走)。
     oldSession.emitGoalTurn({
       toolUse: true,
       verdictJson: '```json\n{"goal_status":"complete","reason":"stale"}\n```',
@@ -745,7 +726,6 @@ describe('GoalController', () => {
     expect(local.completions).toHaveLength(0);
     expect(await local.storage.get('s1')).not.toBeNull();
 
-    // 新引擎 turn 的 done 事件必须进 finalizeTurn → 目标正常收口,不再永远卡在 active。
     switchedSession.emitGoalTurn({
       toolUse: true,
       verdictJson: '```json\n{"goal_status":"complete","reason":"green"}\n```',
@@ -797,7 +777,6 @@ describe('GoalController', () => {
       expect(onUndispatchedUserTurn).toHaveBeenCalledWith('s1');
       expect(await local.storage.get('s1')).toMatchObject({ status: 'active', turnsUsed: 0 });
 
-      // Generic idle continuation signals must not shorten the rejection backoff.
       await local.controller.maybeContinueActiveGoal('s1');
       await vi.advanceTimersByTimeAsync(499);
       expect(local.session.sends).toHaveLength(1);
@@ -872,7 +851,6 @@ describe('GoalController', () => {
           turnsUsed: 0,
         });
 
-        // Opening an already managed Goal must not bypass the preserved timer.
         await local.controller.resumeOnOpen('s1');
         expect(local.session.sends).toHaveLength(1);
         await vi.advanceTimersByTimeAsync(499);
@@ -1457,15 +1435,12 @@ describe('GoalController', () => {
   });
 
   it('setGoal create resolves agentKind from the ensured (resumed) session for a dormant Codex session (no claude-code fallback)', async () => {
-    // reviewer #354:重启后 dormant —— getSession 返回空,ensureSession 才把 Codex 会话 resume 出来。
-    // /goal 命令与 setGoal IPC 都可能不带 agentKind,必须从活化后的会话推导,否则会错存成 claude-code
-    // → getAccountLimit 读错账号配额快照。
     const storage = new FakeStorage();
     const codexSession = new FakeSession('s1', 'codex');
     const deps: GoalControllerDeps = {
       storage,
-      getSession: () => undefined, // dormant:此刻没有 live session
-      ensureSession: async () => codexSession, // resume 出真正的 Codex 会话
+      getSession: () => undefined,
+      ensureSession: async () => codexSession,
       isSessionInTurn: () => false,
       stopActiveGoalTurn: () => {},
       emitStatus: () => {},
@@ -1480,7 +1455,7 @@ describe('GoalController', () => {
       persistUserMessage: async () => {},
     };
     const controller = new GoalController({ ...deps, onIntervention: onUiSessionIntervention });
-    await controller.setGoal({ sessionId: 's1', objective: '修一修' }); // 不带 agentKind
+    await controller.setGoal({ sessionId: 's1', objective: '修一修' });
     expect((await storage.get('s1'))?.agentKind).toBe('codex');
   });
 
@@ -1615,14 +1590,12 @@ describe('GoalController', () => {
   it('buildFirstTurnDirective tells the agent to use AskUserQuestion when concerned, mentions the budget, and keeps a blocked fallback', () => {
     const text = buildFirstTurnDirective('do the thing', { maxTurns: 20 });
     expect(text).toContain('AskUserQuestion');
-    expect(text).toContain('20 turns'); // tells the model the current budget so it can judge it
+    expect(text).toContain('20 turns');
     expect(text).toContain('"goal_status":"blocked"');
-    expect(text).toContain('goal_status'); // verdict contract still present
-    expect(text).not.toContain('goal_assessment'); // no custom block anymore
+    expect(text).toContain('goal_status');
+    expect(text).not.toContain('goal_assessment');
   });
 
-  // Unit, docs/plans/acp-plugin-bridge.md (user decision 2026-11-25): plugin engines have no
-  // AskUserQuestion, so their first Goal turn skips the clarification step and its refined_objective.
   it('first plugin engine goal turn pursues the goal as written, without the clarification step', async () => {
     const pluginSession = new FakeSession('s1', 'acp');
     const local = makeController({ getSession: () => pluginSession, ensureSession: async () => pluginSession });
@@ -1644,21 +1617,18 @@ describe('GoalController', () => {
 
   it('buildFirstTurnDirective routes a vague goal to AskUserQuestion and reserves blocked for danger/credential', () => {
     const text = buildFirstTurnDirective('think about it', { maxTurns: null });
-    // 含糊/开放目标 → 用 AskUserQuestion 确认(而非默默猜或 stall)
     expect(text).toContain('AskUserQuestion');
     expect(text.toLowerCase()).toContain('vague');
-    // blocked 仅保留给危险 / 不可逆 / 凭证 / 权限,不因"含糊"就 blocked
     expect(text).toContain('credential');
     expect(text).toContain('never a reason to block');
   });
 
   it('首轮裁决块模板带 refined_objective 字段;续轮不带', () => {
-    // 关键:refined_objective 必须长在"end with EXACTLY this block"的模板里,模型才会可靠带上。
     const first = buildFirstTurnDirective('think about it', { maxTurns: null });
     expect(first).toContain('"refined_objective"');
     const cont = buildContinuationDirective('think about it', null);
     expect(cont).not.toContain('refined_objective');
-    expect(cont).toContain('goal_status'); // 续轮仍有裁决块
+    expect(cont).toContain('goal_status');
   });
 
   it('updateGoal changes objective on an active goal without changing counters or firing an extra turn', async () => {
@@ -2031,7 +2001,6 @@ describe('GoalController', () => {
     });
   });
 
-  // ── active-goal lifecycle ──
   it('setGoal persists active state and fires the first turn (goal origin)', async () => {
     await startGoal(h);
     expect((await h.storage.get('s1'))?.status).toBe('active');
@@ -2042,22 +2011,18 @@ describe('GoalController', () => {
   });
 
   it('does not drop the first turn when the session is busy at creation — retries until idle and still fires as a FIRST turn', async () => {
-    // 新建会话后 agent 可能仍在 spawn/init,isTurnRunning() 瞬时为真。
     h.session.running = true;
     await startGoal(h, 'think about it');
-    // 首轮撞 busy:不发送,但已重排重试(旧实现会直接丢弃首轮 → 目标卡死)。
-    await tick(); // 重试 tick:仍 busy → 再次重排,不发送
+    await tick();
     expect(h.session.sends).toHaveLength(0);
     expect((await h.storage.get('s1'))?.status).toBe('active');
     expect((await h.storage.get('s1'))?.turnsUsed).toBe(0);
-    // 会话空闲后,重试应发出首轮(buildFirstTurnDirective:含 AskUserQuestion 约定),而非续轮。
     h.session.running = false;
     await tick();
     expect(h.session.sends).toHaveLength(1);
     expect(h.session.sends[0].content).toContain('[Goal] Work autonomously toward this goal');
     expect(h.session.sends[0].content).toContain('AskUserQuestion');
     expect(h.session.sends[0].content).not.toContain('[Goal] Continue working toward this goal');
-    // #3 回归:目标文案只在创建时落一次,busy 重试重发首轮不得重复落库。
     expect(h.userMessages.filter((m) => m.content === 'think about it').length).toBe(1);
   });
 
@@ -2070,7 +2035,6 @@ describe('GoalController', () => {
     oldEvent({ type: 'tool_use', data: { name: 'Bash' } });
     oldEvent({ type: 'text', data: { text: '```json\n{"goal_status":"complete"}\n```', isFinal: true } });
     oldEvent({ type: 'status', data: { isRunning: false, tokenUsage: 900 } });
-    // An SDK continuation boundary is not the end of the old product turn.
     oldEvent({ type: 'done', data: {}, turnContinuationId: 1 });
     await tick();
     expect(h.session.sends).toHaveLength(0);
@@ -2085,7 +2049,6 @@ describe('GoalController', () => {
     expect(h.userMessages).toHaveLength(1);
     expect(h.completions).toHaveLength(0);
 
-    // A late duplicate cannot pause the newly dispatched Goal turn either.
     oldEvent({ type: 'done', data: {} });
     await tick();
     expect(h.session.sends).toHaveLength(1);
@@ -2173,7 +2136,6 @@ describe('GoalController', () => {
       h.session.emit({ type: 'done', data: {}, sessionTurnGeneration: 7 });
     };
     const deliver = vi.fn(async () => {
-      // The vendor can emit done before acknowledging the steer RPC.
       finishOldTurn();
       await tick();
     });
@@ -2219,7 +2181,6 @@ describe('GoalController', () => {
       inputHandoffNoteDelivered: delivered,
     });
     await steer('s1', 'hello from someone else', sendOpts);
-    // Neither closes the card nor claims a note was handled for this message.
     expect(noteFor).not.toHaveBeenCalled();
     expect(delivered).not.toHaveBeenCalled();
   });
@@ -2306,8 +2267,6 @@ describe('GoalController', () => {
   it('continues to a second turn when the verdict is continue', async () => {
     await startGoal(h);
     h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"continue","reason":"wip"}\n```', tokens: 100 });
-    // 固定 10ms tick 在慢 CI(Windows runner)上不够续轮走完异步链,改用有界
-    // 轮询等到续轮真正发出,消除调度抖动依赖。
     await vi.waitFor(() => expect(h.session.sends).toHaveLength(2));
     expect((await h.storage.get('s1'))?.turnsUsed).toBe(1);
     expect((await h.storage.get('s1'))?.tokensUsed).toBe(100);
@@ -2362,7 +2321,7 @@ describe('GoalController', () => {
 
   it('rewrites the objective when a goal turn reports refined_objective, persists an updated marker, and continues with the new goal', async () => {
     await startGoal(h, 'think about it');
-    const sendsAfterFirst = h.session.sends.length; // 首轮已发
+    const sendsAfterFirst = h.session.sends.length;
     h.session.emitGoalTurn({
       toolUse: true,
       verdictJson:
@@ -2371,26 +2330,22 @@ describe('GoalController', () => {
     });
     await vi.waitFor(() => expect(h.session.sends).toHaveLength(sendsAfterFirst + 1));
     const st = await h.storage.get('s1');
-    expect(st?.objective).toBe('梳理当前工作:列出待办并标注优先级'); // 目标被确定性改写
+    expect(st?.objective).toBe('梳理当前工作:列出待办并标注优先级');
     expect(st?.status).toBe('active');
     expect(st?.turnsUsed).toBe(1);
-    // 落了一条「目标已更新」标记(updated:true),内容是改写后的目标
     expect(
       h.userMessages.some((m) => m.updated === true && m.content === '梳理当前工作:列出待办并标注优先级'),
     ).toBe(true);
-    // 续轮已发,且用的是改写后的目标
     expect(h.session.sends.at(-1)?.content).toContain('梳理当前工作:列出待办并标注优先级');
   });
 
   it('does not let refined_objective overwrite a goal already clarified instantly by Option B (no double change)', async () => {
     await startGoal(h, '想想');
-    // B 即时改写:这次 AskUserQuestion 的选项含原目标「想想」verbatim → 确认是目标澄清问题。
     await h.controller.applyClarificationAnswer('s1', { q: '整理工作环境' }, [
       { options: [{ label: '想想' }, { label: '整理工作环境' }] },
     ]);
     expect((await h.storage.get('s1'))?.objective).toBe('整理工作环境');
     const markersAfterB = h.userMessages.filter((m) => m.updated === true).length;
-    // 回合末模型又回报了一个不同的 refined_objective → 因 B 已澄清,C 不再改写(避免二次跳变)。
     h.session.emitGoalTurn({
       toolUse: true,
       verdictJson:
@@ -2398,8 +2353,8 @@ describe('GoalController', () => {
       tokens: 10,
     });
     await tick();
-    expect((await h.storage.get('s1'))?.objective).toBe('整理工作环境'); // 仍是 B 的值,未被 C 覆盖
-    expect(h.userMessages.filter((m) => m.updated === true).length).toBe(markersAfterB); // 无新增标记
+    expect((await h.storage.get('s1'))?.objective).toBe('整理工作环境');
+    expect(h.userMessages.filter((m) => m.updated === true).length).toBe(markersAfterB);
   });
 
   it('does not rewrite the objective when refined_objective equals the current goal', async () => {
@@ -2412,23 +2367,20 @@ describe('GoalController', () => {
     });
     await tick();
     expect((await h.storage.get('s1'))?.objective).toBe('ship the feature');
-    // 相同目标 → 不落额外的更新标记
     expect(h.userMessages.filter((m) => m.updated === true).length).toBe(markersBefore);
   });
 
   it('enforces a per-goal maxTurns set at activation', async () => {
     await startGoal(h);
     await h.controller.updateGoal('s1', { maxTurns: 1 });
-    // 第一轮 continue → turnsUsed 到 1 == maxTurns 1 → budgetLimited,不再续
     h.session.emitGoalTurn({ toolUse: true, verdictJson: '```json\n{"goal_status":"continue","reason":"wip"}\n```' });
     await tick();
     expect((await h.storage.get('s1'))?.status).toBe('budgetLimited');
-    expect(h.session.sends).toHaveLength(1); // 无续轮
+    expect(h.session.sends).toHaveLength(1);
   });
 
   it('Codex goal turn counts per-turn done.data.usage, not the cumulative status snapshot, against the token budget', async () => {
     await startGoal(h);
-    // 模拟 Codex 一轮:status 带"累积上下文快照"(大),done 带 per-turn 真实量(小)。
     h.session.emit({ type: 'tool_use', data: { name: 'Bash' } } as never);
     h.session.emit({ type: 'text', data: { text: '```json\n{"goal_status":"continue","reason":"wip"}\n```', isFinal: true } } as never);
     h.session.emit({ type: 'status', data: { status: 'Done', isRunning: false, tokenUsage: 100000 } } as never);
@@ -2438,7 +2390,6 @@ describe('GoalController', () => {
       turnOrigin: { kind: 'goal' },
     } as never);
     await tick();
-    // 取 per-turn 的 200+50=250,而不是 status 的 100000 累积快照。
     expect((await h.storage.get('s1'))?.tokensUsed).toBe(250);
   });
 
@@ -2447,16 +2398,11 @@ describe('GoalController', () => {
     h.session.emit({ type: 'tool_use', data: { name: 'Bash' } } as never);
     h.session.emit({ type: 'text', data: { text: '```json\n{"goal_status":"continue","reason":"wip"}\n```', isFinal: true } } as never);
     h.session.emit({ type: 'status', data: { status: 'Done', isRunning: false, tokenUsage: 777 } } as never);
-    // Claude done.data 是 SDKResultMessage(无 promptTokens/completionTokens)→ 不覆盖,沿用 status。
     h.session.emit({ type: 'done', data: { usage: { input_tokens: 700, output_tokens: 77 } }, turnOrigin: { kind: 'goal' } } as never);
     await tick();
     expect((await h.storage.get('s1'))?.tokensUsed).toBe(777);
   });
 
-  // Unit, docs/plans/acp-plugin-bridge.md (Goals on plugin engines): a plugin engine sends no
-  // end-of-turn status, so its turns counted 0 tokens and a token budget never stopped the goal.
-  // Minimal input: one turn whose done carries the ACP prompt-result usage.
-  // #13373: verification may end with a terminal error after a billed prompt.
   it.each(['done', 'error'] as const)('plugin engine goal turn counts its prompt-result usage on %s', async (type) => {
     await startGoal(h);
     await h.controller.updateGoal('s1', { budgetTokens: 1000 });
@@ -2488,7 +2434,7 @@ describe('GoalController', () => {
     expect(h.completions[0].summary.tokensUsed).toBe(42);
     expect(h.completions[0].summary.reason).toBe('green');
     expect(h.updates.at(-1)).toEqual({ sessionId: 's1', goal: null });
-    expect(h.session.sends).toHaveLength(1); // no continuation
+    expect(h.session.sends).toHaveLength(1);
     expect(h.stopped).toHaveBeenCalledExactlyOnceWith('s1', 1000);
   });
 
@@ -2522,8 +2468,6 @@ describe('GoalController', () => {
     const sendsBeforePause = h.session.sends.length;
     const pausePromise = h.controller.pauseGoal('s1');
 
-    // 模拟 Stop 之后立刻到达旧 turn 的终态。即使 pause 的 DB 读仍悬着，listener
-    // 也必须已经摘掉，不能让 idle 兜底再 fire 一轮。
     h.session.emitGoalTurn({
       toolUse: true,
       verdictJson: '```json\n{"goal_status":"continue","reason":"late done"}\n```',
@@ -2531,7 +2475,6 @@ describe('GoalController', () => {
     await tick();
     expect(h.session.sends).toHaveLength(sendsBeforePause);
 
-    // 打开会话触发的 dormant resume 也不能越过正在落盘的 Stop 边界。
     await h.controller.resumeOnOpen('s1');
     expect(h.session.sends).toHaveLength(sendsBeforePause);
 
@@ -2550,7 +2493,6 @@ describe('GoalController', () => {
     await expect(h.controller.pauseGoal('s1')).rejects.toThrow('goal storage unavailable');
     expect((await h.storage.get('s1'))?.status).toBe('active');
 
-    // GET_GOAL_STATUS 会 fire-and-forget 调 resumeOnOpen；失败的 Stop 仍必须挡住它。
     await h.controller.resumeOnOpen('s1');
     expect(h.session.sends).toHaveLength(sendsBeforeStop);
 
@@ -2801,8 +2743,6 @@ describe('GoalController', () => {
     await startGoal(local);
     const sendsBeforeStop = local.session.sends.length;
 
-    // continue 裁决会在账号限额查询处跨 async 边界。Stop 必须让这条旧 finalize
-    // 失效，查询回来后不能再以旧 active 快照覆盖 pauseGoal 写下的 paused。
     local.session.emitGoalTurn({
       toolUse: true,
       verdictJson: '```json\n{"goal_status":"continue","reason":"late finalize"}\n```',
@@ -3136,12 +3076,11 @@ describe('GoalController', () => {
     const sendsBeforeResume = local.session.sends.length;
 
     sessionInTurn = true;
-    await local.controller.pauseGoal('s1'); // 连续第二次 Stop 也必须保留同一取消边界。
+    await local.controller.pauseGoal('s1');
     await local.controller.resumeGoal('s1');
     expect((await local.storage.get('s1'))?.status).toBe('paused');
     expect(local.session.sends).toHaveLength(sendsBeforeResume);
 
-    // 旧 abort terminal 在 cancelled boundary 期间没有 listener，不能结算到下一代。
     local.session.emitErrorTurn({ message: 'AbortError: interrupted' });
     sessionInTurn = false;
     await local.controller.resumeGoal('s1');
@@ -3161,7 +3100,7 @@ describe('GoalController', () => {
       let sessionInTurn = true;
       const local = makeController({ isSessionInTurn: () => sessionInTurn });
       await local.storage.set(seededGoal({ status, lastReason: 'waiting for old turn to settle' }));
-      await local.controller.pauseGoal('s1'); // Explicit Stop leaves a cancelled lifecycle boundary.
+      await local.controller.pauseGoal('s1');
       const sendsBeforeResume = local.session.sends.length;
 
       await local.controller.resumeGoal('s1');
@@ -3176,8 +3115,6 @@ describe('GoalController', () => {
         });
       }
       sessionInTurn = false;
-      // Production wires reconciliation, provider close, and every product-terminal event to
-      // this observer. A close/retry followed by a late terminal tail must still coalesce once.
       await Promise.all([
         local.controller.maybeContinueActiveGoal('s1'),
         local.controller.maybeContinueActiveGoal('s1'),
@@ -3213,12 +3150,12 @@ describe('GoalController', () => {
     await local.controller.pauseGoal('s1');
 
     await local.controller.resumeGoal('s1');
-    await local.controller.maybeContinueActiveGoal('s1'); // schedules the deferred retry timer
+    await local.controller.maybeContinueActiveGoal('s1');
     local.controller.cancelDeferredManualResume('s1');
-    local.controller.cancelDeferredManualResume('s1'); // repeated close/teardown is idempotent
+    local.controller.cancelDeferredManualResume('s1');
 
     sessionInTurn = false;
-    await local.controller.maybeContinueActiveGoal('s1'); // late idle from a reused session id
+    await local.controller.maybeContinueActiveGoal('s1');
     await tick();
 
     expect((await local.storage.get('s1'))?.status).toBe('paused');
@@ -3253,7 +3190,6 @@ describe('GoalController', () => {
       expect(local.session.sends).toHaveLength(1);
       expect(local.notices).toEqual([]);
 
-      // active 已真正落库后，旧 quota-reset timer 必须被清掉，不能再启动第二轮。
       await vi.advanceTimersByTimeAsync(1_000);
       await Promise.resolve();
       expect(local.session.sends).toHaveLength(1);
@@ -3281,7 +3217,6 @@ describe('GoalController', () => {
       await local.controller.resumeActiveGoals();
       await local.controller.resumeGoal('s1');
 
-      // resetAt 先到，但 deferred Resume 的 boundary 仍占着 turns；原 timer 会被消费。
       await vi.advanceTimersByTimeAsync(1_000);
       await Promise.resolve();
       expect((await local.storage.get('s1'))?.status).toBe('usageLimited');
@@ -3297,7 +3232,6 @@ describe('GoalController', () => {
       expect(local.notices).toEqual([{ sessionId: 's1', kind: 'usage-resumed' }]);
       expect(local.session.sends).toHaveLength(1);
 
-      // 重复 close / terminal tail 不得再建一条 reset timer 或启动第二轮。
       await vi.advanceTimersByTimeAsync(0);
       await Promise.resolve();
       expect(local.notices).toHaveLength(1);
@@ -3509,11 +3443,10 @@ describe('GoalController', () => {
   });
 
   it('resumeOnOpen activates a dormant active goal (attach + fire) when the conversation is opened', async () => {
-    // 模拟重启后 dormant:有 active 目标行,但没挂 listener、没 fire。
     await h.storage.set(seededGoal({ status: 'active', objective: 'keep going', turnsUsed: 0 }));
     expect(h.session.sends).toHaveLength(0);
     await h.controller.resumeOnOpen('s1');
-    expect(h.session.sends.length).toBeGreaterThanOrEqual(1); // 已活化并续了一轮
+    expect(h.session.sends.length).toBeGreaterThanOrEqual(1);
     expect(h.session.sends.at(-1)?.content).toContain('keep going');
   });
 
@@ -3714,7 +3647,6 @@ describe('GoalController', () => {
       acquireCount += 1;
       if (acquireCount === 1) {
         return () => {
-          // 模拟 resumeOnOpen 释放锁后，queued SET_MODEL 立即关闭刚确保的 session。
           live = undefined;
         };
       }
@@ -3745,11 +3677,9 @@ describe('GoalController', () => {
   });
 
   it('resumeOnOpen is a no-op for non-active goals and for goals already being managed', async () => {
-    // paused → 不自动续(走手动 resume)
     await h.storage.set(seededGoal({ status: 'paused', objective: 'p' }));
     await h.controller.resumeOnOpen('s1');
     expect(h.session.sends).toHaveLength(0);
-    // active 且已在管(setGoal 已挂 listener + 发首轮)→ resumeOnOpen 不重复 fire
     const h2 = makeController();
     await h2.controller.setGoal({ sessionId: 's1', objective: 'managed' });
     const n = h2.session.sends.length;
@@ -3758,7 +3688,7 @@ describe('GoalController', () => {
   });
 
   it('maybeContinueActiveGoal does not overlap an accepted Goal turn before provider running state arrives', async () => {
-    await h.controller.maybeContinueActiveGoal('s1'); // 无 goal → no-op
+    await h.controller.maybeContinueActiveGoal('s1');
     expect(h.session.sends).toHaveLength(0);
     await startGoal(h);
     const before = h.session.sends.length;
@@ -3824,7 +3754,7 @@ describe('GoalController', () => {
     await startGoal(local);
     const attempts = ensureInputReady.mock.calls.length;
     await tick();
-    expect(ensureInputReady).toHaveBeenCalledTimes(attempts); // no blocked-boundary polling
+    expect(ensureInputReady).toHaveBeenCalledTimes(attempts);
     expect(local.session.sends).toHaveLength(0);
     if (action === 'pause') await local.controller.pauseGoal('s1');
     else await local.controller.clearGoal('s1');
@@ -3848,7 +3778,6 @@ describe('GoalController', () => {
     expect(await h.storage.get('s1')).toMatchObject({ status: 'active', turnsUsed: 1, tokensUsed: 15 });
   });
 
-  // ── applyClarificationAnswer(Option B:答完卡片即时改写目标)──
   it('applyClarificationAnswer rewrites the objective on the first turn, persists an updated marker, and emits', async () => {
     await h.storage.set(seededGoal({ status: 'active', objective: '想想', turnsUsed: 0 }));
     await h.controller.applyClarificationAnswer('s1', { '你想让我做什么?': '整理工作环境' }, [
@@ -4036,14 +3965,12 @@ describe('GoalController', () => {
   });
 
   it('applyClarificationAnswer does NOT rewrite for an arbitrary first-turn work question (no verbatim-goal option)', async () => {
-    // reviewer #354:模型首轮问个普通工作问题(选项是环境名,不含原目标 verbatim)→ 不得被当成目标改写。
     await h.storage.set(seededGoal({ status: 'active', objective: '修复登录 bug', turnsUsed: 0 }));
     await h.controller.applyClarificationAnswer('s1', { '用哪个环境?': 'staging' }, [
       { options: [{ label: 'staging' }, { label: 'prod' }] },
     ]);
     expect((await h.storage.get('s1'))?.objective).toBe('修复登录 bug');
     expect(h.userMessages.some((m) => m.updated === true)).toBe(false);
-    // 标记未被消耗:后续真正的目标澄清问题仍能改写。
     await h.controller.applyClarificationAnswer('s1', { q: '整理登录模块测试' }, [
       { options: [{ label: '修复登录 bug' }, { label: '整理登录模块测试' }] },
     ]);
@@ -4074,12 +4001,10 @@ describe('GoalController', () => {
       { options: [{ label: '想想' }, { label: '整理工作环境' }] },
     ]);
     expect((await h.storage.get('s1'))?.objective).toBe('整理工作环境');
-    // 同一轮里模型又问了一个工作型问题 → 不得再覆盖目标(clarificationApplied 已封)
     await h.controller.applyClarificationAnswer('s1', { q2: '/some/dir' }, [
       { options: [{ label: '/some/dir' }, { label: '/other' }] },
     ]);
     expect((await h.storage.get('s1'))?.objective).toBe('整理工作环境');
-    // setGoal 新建/编辑会重置闸门 → 可再次澄清
     await h.controller.setGoal({ sessionId: 's1', objective: '新目标' });
     await h.controller.applyClarificationAnswer('s1', { q: '具体化的新目标' }, [
       { options: [{ label: '新目标' }, { label: '具体化的新目标' }] },
@@ -4205,8 +4130,6 @@ describe('GoalController', () => {
       });
       vi.spyOn(local.storage, 'get').mockImplementationOnce(() => blockedFinalizeGet);
 
-      // The input coordinator can start the queued user turn as soon as it observes this
-      // terminal event, while GoalController's async persistence finalization is still pending.
       if (terminalEvent === 'done') {
         local.session.emitGoalTurn({
           toolUse: true,
@@ -4311,7 +4234,6 @@ describe('GoalController', () => {
     expect(local.updates.at(-1)).toEqual({ sessionId: 's1', goal: null });
   });
 
-  // ── updateGoal(纯代码改目标 / 上限,不写默认 override) ──
   it('updateGoal resumes a budgetLimited max-turns goal when the new maxTurns allows more turns', async () => {
     await h.storage.set(seededGoal({ status: 'budgetLimited', turnsUsed: 5, maxTurns: 5, lastReason: 'max turns reached' }));
     const updated = await h.controller.updateGoal('s1', { maxTurns: 6 });
@@ -4361,14 +4283,13 @@ describe('GoalController', () => {
   });
 
   it('updateGoal transitions an active goal to budgetLimited (and stops it) when maxTurns is lowered below turnsUsed', async () => {
-    // reviewer #354:把安全上限调到已被当前用量超过 → 立即停,不允许再多跑一轮。
     await h.storage.set(seededGoal({ status: 'active', maxTurns: 10, turnsUsed: 5 }));
     const sendsBefore = h.session.sends.length;
     const res = await h.controller.updateGoal('s1', { maxTurns: 3 });
     await tick();
     expect(res?.status).toBe('budgetLimited');
     expect((await h.storage.get('s1'))?.status).toBe('budgetLimited');
-    expect(h.session.sends.length).toBe(sendsBefore); // 不触发新一轮
+    expect(h.session.sends.length).toBe(sendsBefore);
   });
 
   it('rechecks the latest counters before lowering an active maxTurns to budgetLimited', async () => {
@@ -4472,8 +4393,6 @@ describe('GoalController', () => {
   });
 
   it('fireTurn preflight stops at budgetLimited instead of sending when the goal is already over a lowered budget', async () => {
-    // active 但 turnsUsed 已超 maxTurns(模拟限额被调小后调度链仍触达 fireTurn);经 setGoal 编辑路径
-    // 触达 fireTurn —— preflight 预算守卫应拦下、不发轮(reviewer #354)。
     await h.storage.set(seededGoal({ status: 'active', maxTurns: 3, turnsUsed: 5 }));
     const sendsBefore = h.session.sends.length;
     await h.controller.setGoal({ sessionId: 's1', objective: '继续推进' });
@@ -4528,7 +4447,6 @@ describe('GoalController', () => {
     expect(h.session.sends).toHaveLength(1);
   });
 
-  // ── usageLimited(账号用量受限)──
   it('a confirmed reset resumes an existing quota wait once before the natural reset time', async () => {
     h.setAccountLimit({ limited: true, resetAtMs: 3_601_000 });
     await startGoal(h);
@@ -4551,18 +4469,17 @@ describe('GoalController', () => {
   });
 
   it('reactive: a usage-limit turn error → usageLimited with resetAt, no continuation', async () => {
-    h.setAccountLimit({ limited: true, resetAtMs: 3_601_000 }); // 远未来 → 不在测试窗口自动续
+    h.setAccountLimit({ limited: true, resetAtMs: 3_601_000 });
     await startGoal(h);
     h.session.emitErrorTurn({ sdkError: 'rate_limit', message: 'rate limit reached' });
     await tick();
     const st = await h.storage.get('s1');
     expect(st?.status).toBe('usageLimited');
     expect(st?.usageResetAt).toBe(3_601_000);
-    expect(h.session.sends).toHaveLength(1); // 无续轮
+    expect(h.session.sends).toHaveLength(1);
   });
 
   it('reactive: prefers the reset time carried by the error over the account snapshot', async () => {
-    // Claude 订阅:账号快照(LiteLLM 预算)读不到 5h 窗口,只有错误带的重置时刻可用。
     h.setAccountLimit(null);
     await startGoal(h);
     h.session.emitErrorTurn({ sdkError: 'rate_limit', message: "You've hit your session limit", usageResetAt: 7_201_000 });
@@ -4592,7 +4509,6 @@ describe('GoalController', () => {
   });
 
   it('reactive: ignores the snapshot reset time when the snapshot does not show the limit', async () => {
-    // 未用满窗口的重置时刻与这次限流无关:不排期,留待手动 resume。
     h.setAccountLimit({ limited: false, resetAtMs: 3_601_000 });
     await startGoal(h);
     h.session.emitErrorTurn({ errorStatus: 429, message: 'Too many requests' });
@@ -4603,7 +4519,6 @@ describe('GoalController', () => {
   });
 
   it('leaves the reset time written in the error text to the host (only trusted for subscriptions)', async () => {
-    // 报错原文里的时刻要由注入端按会话订阅家族判定;非订阅来源的 Retry-After 不能直接排期。
     const getAccountLimit = vi.fn(async () => null);
     const local = makeController({ getAccountLimit });
     try {
@@ -4639,7 +4554,6 @@ describe('GoalController', () => {
   });
 
   it('shared task: a wait that becomes shared does not auto resume at the reset time', async () => {
-    // 报错时尚未共享(排了恢复),到点时已在共享。
     const isSessionShared = vi.fn(() => isSessionShared.mock.calls.length > 1);
     const local = makeController({ isSessionShared });
     try {
@@ -4663,7 +4577,7 @@ describe('GoalController', () => {
     await tick();
     const st = await h.storage.get('s1');
     expect(st?.status).toBe('usageLimited');
-    expect(h.session.sends).toHaveLength(1); // 本应续跑,但被改判,不续
+    expect(h.session.sends).toHaveLength(1);
   });
 
   it.each([false, true])('auto-resumes at resetAt: posts a usage-resumed notice and continues (deferred hydration: %s)', async (deferHydration) => {
@@ -4681,21 +4595,19 @@ describe('GoalController', () => {
       },
     });
     try {
-      local.setAccountLimit({ limited: true, resetAtMs: 1000 }); // == now → real timer, delay 0
+      local.setAccountLimit({ limited: true, resetAtMs: 1000 });
       await startGoal(local);
       restoring = true;
       local.session.emitErrorTurn({ sdkError: 'rate_limit' });
 
       if (deferHydration) {
         await vi.waitFor(() => expect(ensurePending).toBe(true));
-        // Even after the old 10ms wait, hydration can still be pending legitimately.
         await tick();
         expect(local.notices).toEqual([]);
         expect(await local.storage.get('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: 1000 });
         expect(local.session.sends).toHaveLength(1);
       }
 
-      // Observe the entire chain, not just the first notice or elapsed wall time.
       const resumed = vi.waitFor(async () => {
         expect(local.notices).toEqual([{ sessionId: 's1', kind: 'usage-resumed' }]);
         const st = await local.storage.get('s1');
@@ -4794,13 +4706,7 @@ describe('GoalController', () => {
     expect(h.session.sends.length).toBe(before + 1);
   });
 
-  // ── 上游模型没容量(与账号限流分开)──
-  //
-  // 自动续跑的 timer 路径本身已由上面的 usageLimited 用例覆盖(同一条路径),
-  // 这里只锁"过载能拿到可用的 resetAt"——它才是此前 529 停在原地等人手动 resume
-  // 的根因。
   it('reactive: an upstream-capacity turn error → usageLimited with a short resume window', async () => {
-    // 账号**没有**被限流：过载分支必须自己给出 resetAt，不能依赖账号快照。
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await startGoal(h);
     h.session.emitErrorTurn({
@@ -4808,11 +4714,10 @@ describe('GoalController', () => {
     });
     await tick();
     const st = await h.storage.get('s1');
-    // 关键：不是 blocked（Codex 的 at capacity 此前会被判真错）、也不是 resetAt=null。
     expect(st?.status).toBe('usageLimited');
-    expect(st?.usageResetAt).toBe(1000 + 60_000); // now() + OVERLOAD_RESUME_DELAY_MS
+    expect(st?.usageResetAt).toBe(1000 + 60_000);
     expect(st?.lastReason).toBe('model service at capacity');
-    expect(h.session.sends).toHaveLength(1); // 不立即续轮
+    expect(h.session.sends).toHaveLength(1);
   });
 
   it('persists a stable reason for a tool-loop terminal error', async () => {
@@ -4830,8 +4735,6 @@ describe('GoalController', () => {
   });
 
   it('prefers the overload window over the account snapshot for a 529 turn error', async () => {
-    // 529 同时命中限流判定。若先走限流分支，就会采用账号快照的 resetAt（这里是
-    // 远未来），目标要等一小时才自动续——实际只需等一分钟。
     h.setAccountLimit({ limited: true, resetAtMs: 3_601_000 });
     await startGoal(h);
     h.session.emitErrorTurn({ message: 'Authorization: [REDACTED]', errorStatus: 529 });
@@ -4843,9 +4746,6 @@ describe('GoalController', () => {
   });
 
   it('stops auto-resuming after consecutive overload turns, even with no budget limits set', async () => {
-    // 生产默认就是 maxTurns=null / budgetTokens=null（见 goal-settings-store），而
-    // 过载轮既不产出 token 也不推进 noProgressStreak——三道预算护栏一道都拦不住。
-    // 没有专用计数器时，这里会每分钟自动续一轮直到天荒地老。
     const noLimits = makeController({
       getDefaults: () => ({ maxTurns: null, budgetTokens: null, noProgressLimit: null }),
     });
@@ -4862,10 +4762,6 @@ describe('GoalController', () => {
       expect(st0?.noProgressLimit).toBeNull();
 
       const overload = { message: 'Selected model is at capacity. Please try a different model.' };
-      // 每轮：过载 → usageLimited（排自动续跑）→ 手动走一次自动续跑路径 → 再过载。
-      // resumeGoal({auto:true}) 是 autoResumeFromUsageLimit 实际走的调用，它**不得**
-      // 清零计数，否则闸门永远不会触发。
-      // 上限含义是「最多这么多个连续过载轮」：前 MAX-1 轮可恢复，第 MAX 轮就停。
       for (let i = 0; i < MAX_CONSECUTIVE_OVERLOAD_TURNS - 1; i += 1) {
         noLimits.session.emitErrorTurn(overload);
         await tick();
@@ -4873,7 +4769,6 @@ describe('GoalController', () => {
         await noLimits.controller.resumeGoal('s1', { auto: true });
         await tick();
       }
-      // 第 MAX 次连续过载：不再当可恢复态，转 blocked 停止自动续跑。
       noLimits.session.emitErrorTurn(overload);
       await tick();
       const st = await noLimits.storage.get('s1');
@@ -4885,7 +4780,6 @@ describe('GoalController', () => {
   });
 
   it('a manual resume clears the consecutive overload streak', async () => {
-    // 用户显式恢复 = 给一次干净的重来机会；否则被掐停的目标一恢复就立刻又撞上限。
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await startGoal(h);
     const overload = { message: 'Selected model is at capacity.' };
@@ -4896,7 +4790,6 @@ describe('GoalController', () => {
       await h.controller.resumeGoal('s1', { auto: true });
       await tick();
     }
-    // 手动恢复（无 auto）→ 计数清零，下一次过载重新被当作可恢复态。
     h.session.emitErrorTurn(overload);
     await tick();
     expect((await h.storage.get('s1'))?.status).toBe('blocked');
@@ -4909,10 +4802,6 @@ describe('GoalController', () => {
   });
 
   it('announces capacity recovery, not a quota reset, after an overload backoff', async () => {
-    // 过载与账号限流共用 usageLimited 状态和同一个自动续跑 timer。账号从没被限流
-    // 时报「额度已重置」是假信息（review #844 codex P1）。
-    // 直接驱动 autoResumeFromUsageLimit：它是 timer 回调本体，而过载的等待窗口是
-    // 固定 60s、无法像限额那样用 resetAtMs 压到 0 来触发。
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await startGoal(h);
     h.session.emitErrorTurn({ message: 'Selected model is at capacity.' });
@@ -4929,9 +4818,6 @@ describe('GoalController', () => {
   });
 
   it('skips the resume notice when the goal budget is already exhausted', async () => {
-    // resumeGoal → fireTurn 的 preflight 预算守卫会立刻把目标转成 budgetLimited、
-    // 一轮都不发。先落卡片的话, 会话里永久留下一句根本没发生过的重试
-    // (review #844 codex P1)。
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await h.controller.setGoal({
       sessionId: 's1',
@@ -4942,7 +4828,6 @@ describe('GoalController', () => {
     h.session.emitErrorTurn({ message: 'Selected model is at capacity.' });
     await tick();
     expect((await h.storage.get('s1'))?.status).toBe('usageLimited');
-    // 这一轮已经把 maxTurns 用满。
     expect((await h.storage.get('s1'))?.turnsUsed).toBe(1);
     h.notices.length = 0;
 
@@ -4951,17 +4836,11 @@ describe('GoalController', () => {
     ).autoResumeFromUsageLimit('s1');
     await tick();
 
-    // 一条提示都不该落库, 状态直接转成 budgetLimited。
     expect(h.notices).toEqual([]);
     expect((await h.storage.get('s1'))?.status).toBe('budgetLimited');
   });
 
   it('keeps the goal usageLimited when the session cannot be hydrated at resume time', async () => {
-    // 第二种"这条重试根本没发生": 到点时会话已关闭 / hydrate 不出来。resumeGoal 忽略
-    // ensureSession 的结果照样转 active, 而 fireTurn 拿不到 session 就直接 return ——
-    // 既没有 listener 也没有续跑 timer, 目标停在 active 不动, 卡片却说"正在重试目标"
-    // (review #844 codex P1)。要求: 不落卡片, 原样留在 usageLimited(可恢复态,
-    // 存档的 usageResetAt 会在下次启动时被重排)。
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await startGoal(h);
     h.session.emitErrorTurn({ message: 'Selected model is at capacity.' });
@@ -4971,7 +4850,6 @@ describe('GoalController', () => {
     expect(resetAtBefore).not.toBeNull();
     h.notices.length = 0;
 
-    // 到点了, 但此刻 hydrate 不出 live session。
     h.setHydratable(false);
     await (
       h.controller as unknown as { autoResumeFromUsageLimit(id: string): Promise<void> }
@@ -4981,10 +4859,8 @@ describe('GoalController', () => {
     expect(h.notices).toEqual([]);
     const after = await h.storage.get('s1');
     expect(after?.status).toBe('usageLimited');
-    // 可恢复:重排 timer 靠的就是它。
     expect(after?.usageResetAt).toBe(resetAtBefore);
 
-    // 会话回来之后再到点 → 照常落卡片续跑。
     h.setHydratable(true);
     await (
       h.controller as unknown as { autoResumeFromUsageLimit(id: string): Promise<void> }
@@ -4995,10 +4871,6 @@ describe('GoalController', () => {
   });
 
   it('finalizes an exhausted budget even when the session cannot be hydrated', async () => {
-    // 预算耗尽的目标不需要 live session 就能收口: fireTurn 的预算 preflight 跑在
-    // ensureSession 之前, 会转成 budgetLimited(终态)并 stopSession。把 no-live-session
-    // 守卫排在它前面, 这种目标会停在 usageLimited + 已过期的 usageResetAt, 直到手动 resume
-    // 或进程重启才收口(review #844 codex P1)。
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await h.controller.setGoal({
       sessionId: 's1',
@@ -5009,24 +4881,20 @@ describe('GoalController', () => {
     h.session.emitErrorTurn({ message: 'Selected model is at capacity.' });
     await tick();
     expect((await h.storage.get('s1'))?.status).toBe('usageLimited');
-    expect((await h.storage.get('s1'))?.turnsUsed).toBe(1); // 这一轮已把 maxTurns 用满
+    expect((await h.storage.get('s1'))?.turnsUsed).toBe(1);
     h.notices.length = 0;
 
-    // 到点了, 而且此刻 hydrate 不出 live session。
     h.setHydratable(false);
     await (
       h.controller as unknown as { autoResumeFromUsageLimit(id: string): Promise<void> }
     ).autoResumeFromUsageLimit('s1');
     await tick();
 
-    // 一条卡片都不落(那次重试确实没发生), 但状态必须收口成终态。
     expect(h.notices).toEqual([]);
     expect((await h.storage.get('s1'))?.status).toBe('budgetLimited');
   });
 
   it('setGoal gives a replacement objective its own overload budget', async () => {
-    // 连续过载计数是 per-goal 状态。换目标不清零的话，上一个目标撞上限变 blocked
-    // 后，新目标第一次容量错误就直接 blocked、拿不到自己的重试预算（review #844 P1）。
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await startGoal(h);
     const overload = { message: 'Selected model is at capacity.' };
@@ -5041,17 +4909,14 @@ describe('GoalController', () => {
     await tick();
     expect((await h.storage.get('s1'))?.status).toBe('blocked');
 
-    // 换一个新目标（setGoal 的替换既有目标路径）。
     await h.controller.setGoal({ sessionId: 's1', objective: 'a fresh goal', agentKind: 'claude-code' });
     await tick();
     h.session.emitErrorTurn(overload);
     await tick();
-    // 新目标应拿到完整预算 → 仍是可恢复的 usageLimited，不是 blocked。
     expect((await h.storage.get('s1'))?.status).toBe('usageLimited');
   });
 
   it('still treats a real account rate limit as a usage limit', async () => {
-    // 回归防线：过载判定不得把真限额抢走，否则限额会被缩成一分钟反复重撞。
     h.setAccountLimit({ limited: true, resetAtMs: 3_601_000 });
     await startGoal(h);
     h.session.emitErrorTurn({ sdkError: 'rate_limit', message: 'rate limit reached' });
@@ -5062,8 +4927,6 @@ describe('GoalController', () => {
   });
 
 });
-
-// ── dispose / GoalControllerDisposedError ───────────────────────────────────
 
 describe('GoalController moved goals', () => {
   it('keeps a moved goal with its progress, paused until the task continues, and never replaces one', async () => {
@@ -5087,7 +4950,6 @@ describe('GoalController moved goals', () => {
       startedAt: 100,
     });
     expect(local.updates.at(-1)?.goal).toMatchObject({ status: 'paused', turnsUsed: 4 });
-    // No objective message and no turn: the move's own continuation comes first.
     expect(local.userMessages).toEqual([]);
     expect(local.session.sends).toEqual([]);
     expect(await local.controller.importMovedGoal({ ...moved, objective: 'other' })).toBe(false);
@@ -5097,8 +4959,6 @@ describe('GoalController moved goals', () => {
   it('never writes a moved goal after disposal, and disposal drains an import already writing', async () => {
     const moved = seededGoal({ objective: 'ship the release', status: 'active' });
 
-    // Account switch while the existing-goal lookup is pending: storage resolves the
-    // current DB per call, so the write must not happen at all.
     const switched = makeController();
     let releaseGet!: (state: GoalState | null) => void;
     const blockedGet = new Promise<GoalState | null>((resolve) => {
@@ -5113,8 +4973,6 @@ describe('GoalController moved goals', () => {
     await switchedDisposal;
     expect(upsertSpy).not.toHaveBeenCalled();
 
-    // Writes already started belong to the outgoing owner: disposal waits for every one,
-    // including an overlapping import still writing after another has finished.
     const writing = makeController();
     const originalUpsert = writing.storage.upsert.bind(writing.storage);
     const releases: Array<() => void> = [];
@@ -5153,7 +5011,6 @@ describe('GoalController disposal', () => {
     const h = makeController();
     await startGoal(h);
     h.controller.dispose();
-    // resumeGoal with auto:true returns early when turns map is empty (no throw).
     await expect(h.controller.resumeGoal('s1', { auto: true })).resolves.toBeUndefined();
   });
 
@@ -5161,8 +5018,6 @@ describe('GoalController disposal', () => {
     const h = makeController();
     await startGoal(h);
     h.controller.dispose();
-    // clearGoal does not call assertActive — it is a safe cleanup operation.
-    // After dispose it should not throw; the turns map is already empty.
     await expect(h.controller.clearGoal('s1')).resolves.toBeUndefined();
   });
 
@@ -5197,12 +5052,10 @@ describe('GoalController disposal', () => {
   it('dispose clears turns and listeners', async () => {
     const h = makeController();
     await startGoal(h);
-    // Start a turn to register listeners.
     h.session.emitGoalTurn({ toolUse: true, tokens: 100 });
     await new Promise((r) => setTimeout(r, 0));
     const updatesBefore = h.updates.length;
     h.controller.dispose();
-    // After dispose, no more status updates should be emitted.
     h.session.emitGoalTurn({ toolUse: true, tokens: 200 });
     await new Promise((r) => setTimeout(r, 0));
     expect(h.updates.length).toBe(updatesBefore);
@@ -5211,7 +5064,7 @@ describe('GoalController disposal', () => {
   it('dispose is idempotent', () => {
     const h = makeController();
     h.controller.dispose();
-    h.controller.dispose(); // should not throw
+    h.controller.dispose();
   });
 
   it('drains a create marker before disposal completes', async () => {

@@ -2,16 +2,13 @@ import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { validateCspDomains } from './appCsp.js';
 import { parseGhostHostUi, parseStoredGhostHostUi, type GhostHostUi } from './hostUi.js';
 import { GHOST_TOOLS_MAX } from './internal/toolsLimit.js';
-/** First release with plugin pages; authoring floor, never a client install gate. */
 export const PLUGIN_UI_MIN_CINDY_VERSION = '0.1.122-beta';
 export interface GhostUiResource {
   uri: string;
   file: string;
   csp?: { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
   prefersBorder?: boolean;
-  /** Only the Host button; does not limit App requestDisplayMode. */
   hostFullscreenButton?: boolean;
-  /** Optional inline placeholder in CSS pixels; ignored by older Hosts. */
   initialHeight?: number;
   domain?: string;
   permissions?: { camera?: Record<string, never>; microphone?: Record<string, never>; geolocation?: Record<string, never>; clipboardWrite?: Record<string, never> };
@@ -31,7 +28,6 @@ export function ghostMcpAppsValidationError(raw: unknown): string {
   }
   return 'mcpApps.ui 页面或工具声明无效，页面域名必须在 network.hosts 内';
 }
-/** Cindy manifest envelope; unknown extensions remain data, never grant authority. */
 export function parseGhostMcpApps(raw: unknown, tools: readonly { name: string }[], hosts: readonly string[], safePath: (value: unknown) => boolean): GhostMcpApps | null {
   if (!object(raw)) return null;
   const ui = raw.ui === undefined ? undefined : parseGhostUi(raw.ui, tools, hosts, safePath);
@@ -57,7 +53,6 @@ export function parseGhostUi(
         (resource.domain !== undefined && typeof resource.domain !== 'string')) return null;
     if (invalidInitialHeight(resource.initialHeight)) {
       if (source === 'package') return null;
-      // Keep the approved snapshot intact. Only the runtime copy loses the invalid hint.
       if (resources === raw.resources) resources = raw.resources.slice();
       const { initialHeight: _ignored, ...page } = resource;
       resources[index] = page;
@@ -78,10 +73,7 @@ export function parseGhostUi(
             const url = new URL(origin.replace(/:\*(\/?)$/, ':443$1'));
             const hostname = url.hostname.toLowerCase();
             if (!hosts.some(pattern => {
-              // network.hosts validates exact origins in canonical URL.origin form.
-              // Do not let the wildcard-port placeholder match an exact grant.
               if (pattern.includes('://')) return !wildcardPort && !hostname.includes('*') && pattern === url.origin;
-              // Keep historical hostname-only matching for domain declarations.
               return hostname === pattern || (pattern.startsWith('*.') && hostname.endsWith(pattern.slice(1)) && hostname.length > pattern.length - 1);
             })) return null;
           }
@@ -97,7 +89,6 @@ export function parseGhostUi(
   }
   return (resources === raw.resources ? raw : { ...raw, resources }) as unknown as GhostUiNeeds;
 }
-/** Only valid declarations grant page authority, including on historical read paths. */
 export function getPluginToolUi(manifest: UiManifest): GhostUiNeeds | undefined {
   if ((manifest.schemaVersion !== undefined && manifest.schemaVersion !== 3) || !object(manifest.mcpApps)) return;
   const tools = manifest.tools ?? [];
@@ -115,7 +106,6 @@ export function getPluginHostUi(manifest: UiManifest): GhostHostUi | undefined {
     new Set(tools.map(tool => (tool as { name: string }).name))) ?? undefined;
 }
 
-/** Preserve only historical mcpApps data; every other validation rule still applies. */
 export function validateWithStoredMcpApps<R extends { ok: boolean; manifest?: { mcpApps?: unknown } }>(
   value: unknown, validate: (value: unknown) => R,
 ): R {
@@ -138,8 +128,6 @@ export function pluginUiDomains(manifest: UiManifest): string[] {
 export function pluginUiPermissionsExpand(previous: UiManifest, next: UiManifest): boolean {
   const previousUi = getPluginToolUi(previous), nextUi = getPluginToolUi(next);
   const remaining = [...(previousUi?.resources ?? [])];
-  // URI is an author's identifier, not a permission. A rename with the same file
-  // retains its baseline; each old resource can cover only one new resource.
   for (const resource of [...(nextUi?.resources ?? [])].sort((a, b) =>
     Number(previousUi?.resources.some(old => old.uri === b.uri)) - Number(previousUi?.resources.some(old => old.uri === a.uri)))) {
     let index = remaining.findIndex(old => old.uri === resource.uri);

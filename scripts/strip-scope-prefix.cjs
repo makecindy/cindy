@@ -1,22 +1,3 @@
-/**
- * Post-migration cleanup: remove redundant `[scope]` prefixes from log call
- * messages, where `[scope]` matches the file's createLogger scope name
- * (case-insensitive).
- *
- * Examples (file with scope `updateService`):
- *   log.info('[updateService] foo')         → log.info('foo')
- *   log.info('[UpdateService] foo: %s', x)  → log.info('foo: %s', x)
- *   log.info(`[updateService] foo`)         → log.info(`foo`)
- *   log.info('[updateService]', err)        → log.info(err)         (bare prefix arg dropped)
- *
- * Preserved (prefix doesn't equal scope):
- *   log.info('[Startup] foo')               (sub-tag)
- *   log.info('[feishuBot/replyClient] foo') (more info than scope)
- *
- * Idempotent. Run from repo root:
- *   node scripts/strip-scope-prefix.cjs
- */
-
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -61,9 +42,6 @@ function stripPrefixes(filePath) {
   let src = original;
   let count = 0;
 
-  // Pattern A: log.X(<quote>[scope] <stuff>...)
-  //   Strip the `[scope] ` part. Keeps the rest of the string arg intact.
-  //   Quote can be ', ", or `.
   const reA = new RegExp(
     `(\\blog\\.(?:trace|debug|info|warn|error|fatal)\\(\\s*(['"\`]))\\[${escScope}\\]\\s+`,
     'gi',
@@ -73,9 +51,6 @@ function stripPrefixes(filePath) {
     return prefix;
   });
 
-  // Pattern B: log.X(<quote>[scope]<quote> [, ...] )
-  //   The first arg is JUST the prefix — drop the whole first arg.
-  //   If it was the only arg, leave an empty string so the call still type-checks.
   const reB = new RegExp(
     `\\blog\\.(trace|debug|info|warn|error|fatal)\\(\\s*(['"\`])\\[${escScope}\\]\\2(\\s*,\\s*|\\s*\\))`,
     'gi',

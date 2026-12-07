@@ -37,7 +37,6 @@ function mount(read: ReadMemorySettings) {
   }));
 }
 
-// 生产设置页。损坏设置返回失败时，空窗口缓存不能让开关冒充已启用。
 it('hides the default switch on a read failure and retries the authoritative settings', async () => {
   const read = vi.fn<ReadMemorySettings>()
     .mockRejectedValueOnce(new Error('Settings unreadable')).mockResolvedValue(ready);

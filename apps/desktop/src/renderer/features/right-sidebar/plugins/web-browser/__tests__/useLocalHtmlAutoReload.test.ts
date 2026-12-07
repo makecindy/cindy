@@ -146,8 +146,6 @@ describe('useLocalHtmlAutoReload', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
-  // Unit: the real hook must still reload after old detail rows are retired.
-  // Existing cases only append messages, so their numeric boundary never shifts.
   it.each([false, true])('reloads after older rows disappear (mounted while running=%s)', alreadyRunning => {
     const reload = vi.fn();
     const oldRows = ['old-call', 'old-result', 'old-answer'].map(clientId => ({
@@ -164,7 +162,6 @@ describe('useLocalHtmlAutoReload', () => {
     setTurnState(true, [userMessage, edit]);
     setTurnState(false, [userMessage, edit]);
     expect(reload).toHaveBeenCalledTimes(1);
-    // Automatic continuation without another user row must not reuse that edit.
     setTurnState(true, [userMessage, edit]);
     setTurnState(false, [userMessage, edit]);
     expect(reload).toHaveBeenCalledTimes(1);

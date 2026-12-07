@@ -1,4 +1,3 @@
-// Shim: openclaw/plugin-sdk/string-coerce-runtime → vendored normalization-core.
 export {
   hasNonEmptyString,
   normalizeLowercaseStringOrEmpty,

@@ -19,9 +19,6 @@ export interface McpAppNativeDocument {
 }
 let swept = false;
 
-// A fitting resource iframe can still take the WKWebView's pan for a 2px
-// rounding difference. WebKit gives the drag to the parent only with both axes
-// clipped. Leave real overflow and the author's scroll containers alone.
 const IOS_INLINE_SCROLL = `<script data-cindy-ios-scroll>
 document.addEventListener('DOMContentLoaded', () => {
   // WebKit zooms a small focused text field beyond the fixed native card slot.
@@ -73,8 +70,6 @@ document.addEventListener('DOMContentLoaded', () => {
 }, { once: true });
 </script>`;
 
-// Only geometry leaves the resource. The existing sandbox checks its window and
-// origin; the native View consumes this notification locally, before MCP routing.
 export const MCP_APP_FOCUS_SCRIPT = `<script data-cindy-mobile-focus>
 (()=>{
  let scheduled=false;
@@ -170,9 +165,6 @@ export const MCP_APP_FOCUS_SCRIPT = `<script data-cindy-mobile-focus>
 })();
 </script>`;
 
-// Android's WebStorage.deleteOrigin does not clear localStorage and has no
-// completion callback. Run in the new App origin, before any untrusted HTML,
-// and do not navigate to that HTML until IndexedDB deletion has completed.
 export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><script>
 (async()=>{
   localStorage.clear();
@@ -188,7 +180,6 @@ export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><
 })().catch(()=>{});
 </script>`;
 
-/** Reuse the installed loopback server; different ports give proxy and App distinct origins. */
 export async function prepareMcpAppNativeDocument(
   document: McpAppDocument,
   bridgeKey: string,
@@ -206,7 +197,6 @@ export async function prepareMcpAppNativeDocument(
           try {
             child.delete();
           } catch {
-            /* OS cache eviction remains the fallback. */
           }
         }
       }
@@ -287,7 +277,6 @@ export async function prepareMcpAppNativeDocument(
     return {
       source: { uri: proxyUrl },
       resourceUrl,
-      // Each server bootstraps its HttpOnly cookie then redirects to its one manifest entry.
       documentUrls: [
         proxyUrl,
         new URL("/proxy.html", proxyUrl).href,

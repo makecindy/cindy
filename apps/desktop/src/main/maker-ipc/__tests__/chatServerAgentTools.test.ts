@@ -8,16 +8,6 @@ import { createChatServerAgentTools } from '../chatServerAgentTools.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
 
-/*
-测试价值
-- 生产入口与可观察结果：createChatServerAgentTools + createGroupChatToolCallbacks + createGroupToolAuthorityRegistry + SQLite DbClient；验证群列表单次请求、群名与默认群上下文解析（@Cindy 任务、群任务卡、Bot 群专线、Orca Worker 继承）、云端全文检索与旧服回退、消息上下文/批量/话题归一化读取、人类本人身份发言/引用防循环（不自动唤醒被引用 Bot）、新建/回复话题并贴回主群、点/撤表情及非本人群轮次硬拦截。
-- Bug／规则依据：docs/dev-rules/server-channel-review.md（禁止 list_groups 触发 N+1 snapshot）、docs/product-rules/bot-group-chat.md（群里人类身份发言与话题贴回卡片契约）、群消息全场景以人类身份读写搜产品裁决。
-- 现有覆盖缺口：chatServer.test.ts 覆盖 UI/IPC 群聊流程，未覆盖 Agent 群消息工具适配层、跨群/单群搜索与旧版服务端降级、引用回复人类防死循环 mentions:[selfId] 及 Orca Worker 群上下文继承与权限继承。
-- 最小失败输入：1) send_group_message 引用 Bot 消息时若误走 withReplyRecipient 会把 Bot 加入 mentions 造成循环触发；2) reply_group_thread 传入话题子楼层 ID 未归一到根消息；3) 非 owner 的群专线（mode='tools'/'chat'）或其派生的 Orca Worker 越权代本人发消息。
-- tier：unit（内存 SQLite inline worker + 内存 fake ChatRequest，无真实网络或外部进程）
-- 实测耗时：< 0.5s（见本轮 vitest 实测输出）
-*/
-
 const SELF_ID = '10000000-0000-4000-8000-000000000001';
 const PEER_HUMAN_ID = '10000000-0000-4000-8000-000000000002';
 const BOT_ACTOR_ID = '10000000-0000-4000-8000-000000000003';
@@ -496,7 +486,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
     expect(h.requests.map(r => r.route)).toEqual(['/conversations?limit=100']);
 
-    // Default group resolution from @Cindy group task, Orca worker of @Cindy, and group task card:
     expect(await h.callbacks.getGroup({ callerSessionId: 'cindy-group-session' })).toMatchObject({
       ok: true,
       group_id: ROOM_ALPHA,
@@ -511,13 +500,11 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       group_id: ROOM_BETA,
     });
 
-    // Substring group name resolution from a Bot private chat:
     expect(await h.callbacks.getGroup({ callerSessionId: 'bot-private', groupId: '设计评审' })).toMatchObject({
       ok: true,
       group_id: ROOM_BETA,
     });
 
-    // Ordinary task with no group context requires group_id:
     expect(await h.callbacks.getGroup({ callerSessionId: 'ordinary-task' })).toMatchObject({
       ok: false,
       errorCode: 'GROUP_REQUIRED',
@@ -545,11 +532,9 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
     expect(h.requests.some(r => r.route.startsWith(`/conversations/${ROOM_ALPHA}/messages/search?`))).toBe(true);
 
-    // Cross-group search when group_id is omitted:
     await h.callbacks.searchMessages({ callerSessionId: 'bot-private', query: '索引' });
     expect(h.requests.some(r => r.route.startsWith('/messages/search?'))).toBe(true);
 
-    // Legacy server fallback (`messageSearch: 0`):
     h.setSupportsMessageSearch(false);
     const legacyRes = await h.callbacks.searchMessages({
       callerSessionId: 'bot-private',
@@ -589,7 +574,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       anchor_seq: '11',
     });
 
-    // Passing a child reply ID to thread_root_id normalizes automatically to the thread root:
     const threadView = await h.callbacks.readMessages({
       callerSessionId: 'cindy-group-session',
       threadRootId: MSG_THREAD_REPLY_1,
@@ -612,7 +596,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   it('writes messages, quotes, new/existing thread replies, main-chat shares, and reactions strictly as human selfId without waking unmentioned bots', async () => {
     const h = createHarness();
 
-    // 1. Quote-replying to a Bot message WITHOUT mention_actor_ids must keep mentions=[SELF_ID] (no auto-adding BOT_ACTOR_ID!)
     const quotedSend = await h.callbacks.sendMessage({
       callerSessionId: 'cindy-group-session',
       text: '收到，我来跟进发布。',
@@ -632,7 +615,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       content: [expect.objectContaining({ namespace: 'cindy.quote' }), { type: 'text', text: '收到，我来跟进发布。' }],
     });
 
-    // 2. Non-admin mention_all is rejected when allow_member_mention_all is false:
     expect(
       await h.callbacks.sendMessage({
         callerSessionId: 'cindy-group-session',
@@ -641,7 +623,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       }),
     ).toMatchObject({ ok: false, errorCode: 'ALL_HUMANS_MENTION_FORBIDDEN' });
 
-    // 3. Starting a brand-new thread on a main-chat message (`MSG_MAIN_BOT` has replyCount=0):
     h.requests.length = 0;
     const newThread = await h.callbacks.replyThread({
       callerSessionId: 'cindy-group-session',
@@ -655,7 +636,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       author_actor_id: SELF_ID,
     });
 
-    // 4. Replying to an existing thread via a child reply ID + sharing to main chat:
     h.requests.length = 0;
     const replyAndShare = await h.callbacks.replyThread({
       callerSessionId: 'cindy-group-session',
@@ -677,7 +657,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     )!;
     expect(sharePost.body).toMatchObject({ mentions: [SELF_ID] });
 
-    // 5. Add and remove emoji reaction as human selfId:
     expect(
       await h.callbacks.setReaction({
         callerSessionId: 'cindy-group-session',
@@ -700,7 +679,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   it('blocks non-owner group turns and workers spawned from them while allowing live owner group turns', async () => {
     const h = createHarness();
 
-    // Non-owner `tools` turn on `lane-guest`: blocked both directly and via its Orca worker!
     releases.push(
       authorityRegistry.registerGroupToolAuthority('lane-guest', {
         botId: 'bot-nova',
@@ -720,7 +698,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
     expect(h.requests).toEqual([]);
 
-    // Owner-triggered turn on `lane-owner`: allowed and automatically defaults `group_id` to `ROOM_ALPHA`!
     releases.push(
       authorityRegistry.registerGroupToolAuthority('lane-owner', {
         botId: 'bot-nova',
@@ -737,7 +714,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   });
 
   it('rechecks live group grants immediately before external writes and preserves accepted reply when main-chat share fails', async () => {
-    // 1. Revoking an owner lane grant mid-flight (during recentSnapshot) must abort BEFORE any POST leaves the process.
     let active = true;
     releases.push(
       authorityRegistry.registerGroupToolAuthority('lane-owner', {
@@ -760,7 +736,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(aborted).toMatchObject({ ok: false, errorCode: 'GROUP_AUTHORIZATION_REQUIRED' });
     expect(revokedHarness.requests.filter(r => r.method === 'POST')).toEqual([]);
 
-    // 2. When `alsoShareToMain=true` and the share POST returns 503, preserve the accepted reply ID, call changed(), and return share_error.
     const shareFailHarness = createHarness({
       onSharePost: () => {
         throw new ChatResponseError('TEMPORARILY_UNAVAILABLE', 503);
@@ -787,13 +762,11 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   });
 
   it('avoids snapshot fan-out on cloud search and handles legacy search filters, errors, partial coverage, and pagination cursors', async () => {
-    // 1. Cloud cross-group search must NEVER download or subscribe to room snapshots.
     const cloudHarness = createHarness({ supportsMessageSearch: true });
     const cloudRes = await cloudHarness.callbacks.searchMessages({ callerSessionId: 'bot-private', query: '索引' });
     expect(cloudRes).toMatchObject({ ok: true, server_search: true });
     expect(cloudHarness.snapshotCalls).toEqual([]);
 
-    // 2. Legacy single-room search applies hasMedia/from/to locally and preserves raw-page tail cursor even when filtered below limit.
     const olderText = makeMessage({
       id: '30000000-0000-4000-8000-000000000070',
       seq: '20',
@@ -832,7 +805,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
     expect(legacyFilterHarness.snapshotCalls).toEqual([]);
 
-    // 3. Legacy search propagates RATE_LIMITED when every searched room fails.
     const rateLimitHarness = createHarness({
       supportsMessageSearch: false,
       legacySearchOverride: () => {
@@ -850,7 +822,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       errorCode: 'RATE_LIMITED',
     });
 
-    // 4. Legacy cross-group search marks coverage incomplete when >6 rooms exist or one room fails.
     const extraRooms = Array.from({ length: 6 }, (_, idx) =>
       makeRoom(`20000000-0000-4000-8000-00000000001${idx}`, `额外群 ${idx + 1}`),
     );
@@ -876,7 +847,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       failed_groups: [{ group_id: ROOM_BETA }],
     });
 
-    // 5. Legacy list_group_threads keeps unreturned thread roots reachable when page < 100 has more roots than limit.
     const r3 = makeMessage({ id: '30000000-0000-4000-8000-000000000083', seq: '33', authorId: SELF_ID, content: [{ type: 'text', text: 'T3' }], replyCount: 2 });
     const r2 = makeMessage({ id: '30000000-0000-4000-8000-000000000082', seq: '32', authorId: SELF_ID, content: [{ type: 'text', text: 'T2' }], replyCount: 1 });
     const r1 = makeMessage({ id: '30000000-0000-4000-8000-000000000081', seq: '31', authorId: SELF_ID, content: [{ type: 'text', text: 'T1' }], replyCount: 3 });
@@ -894,7 +864,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       next_before_seq: '33',
     });
 
-    // 6. Legacy cross-group search marks truncated hits as incomplete even when <= 6 rooms all succeed.
     const truncHarness = createHarness({
       supportsMessageSearch: false,
       legacySearchOverride: roomId => [
@@ -928,7 +897,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       next_cursor: null,
     });
 
-    // 7. read_group_messages preserves raw page oldest_seq/newest_seq even when all messages on the page are hidden by shownMessages.
     const hiddenNotice = makeMessage({
       id: '30000000-0000-4000-8000-000000000099',
       seq: '99',
@@ -959,8 +927,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       newest_seq: '99',
     });
 
-    // 8. Search without room snapshots passes undefined (unknown) for assistantDeviceId so a legacy
-    //    executor_unavailable notice without an explicit reason is not dropped for its own requester.
     const ownLegacyNotice = makeMessage({
       id: '30000000-0000-4000-8000-000000000100',
       seq: '100',
@@ -1007,7 +973,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       ]),
     });
 
-    // 9. Cloud list_group_threads applies shownMessages visibility filtering to both root and latestReply.
     const visibleRoot = makeMessage({
       id: MSG_MAIN_USER,
       seq: '10',
@@ -1062,9 +1027,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       ],
     });
 
-    // 10. send_group_message preserves the first-submitted quote payload by idempotency_key so retries
-    //     after a lost receipt recover even if the quoted message is later deleted or edited, while
-    //     re-checking live authorization and never replaying for a conflicting text.
     const seenPosts: Array<Record<string, unknown>> = [];
     let failNextPost = true;
     const idemHarness = createHarness({
@@ -1087,7 +1049,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(firstAttempt.ok).toBe(false);
     expect(seenPosts).toHaveLength(1);
 
-    // Delete the quoted message before retrying with the same idempotency_key.
     const alphaMsgs = idemHarness.messagesByRoom.get(ROOM_ALPHA)!;
     const quotedIdx = alphaMsgs.findIndex(m => m.id === MSG_MAIN_USER);
     alphaMsgs[quotedIdx] = makeMessage({ ...alphaMsgs[quotedIdx]!, deleted: true, content: [] });
@@ -1106,7 +1067,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(seenPosts).toHaveLength(2);
     expect(seenPosts[1]).toEqual(seenPosts[0]);
 
-    // Conflicting text with the same idempotency_key must NOT replay the old payload.
     const conflictAttempt = await idemHarness.callbacks.sendMessage({
       callerSessionId: 'cindy-group-session',
       text: '换了完全不同的内容',
@@ -1171,7 +1131,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   it('supports as_teammate companion posting via X-Chat-Actor and scheduled assistant/bot delivery without waking bots', async () => {
     const h = createHarness();
 
-    // 1. Companion DM posts as its own bot actor when asTeammate=true.
     const botSend = await h.callbacks.sendMessage({
       callerSessionId: 'bot-private',
       groupId: ROOM_ALPHA,
@@ -1186,7 +1145,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     const botPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
     expect(botPost?.actorId).toBe(BOT_ACTOR_ID);
 
-    // 2. Companion DM replies in thread as its own bot actor.
     const botReply = await h.callbacks.replyThread({
       callerSessionId: 'bot-private',
       groupId: ROOM_ALPHA,
@@ -1204,7 +1162,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       BOT_ACTOR_ID,
     );
 
-    // 3. Ordinary or archived-bot sessions cannot use asTeammate=true, and bots cannot mentionAll.
     expect(
       await h.callbacks.sendMessage({
         callerSessionId: 'ordinary-task',
@@ -1241,7 +1198,6 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       }),
     ).toMatchObject({ ok: false, errorCode: 'ALL_HUMANS_MENTION_FORBIDDEN' });
 
-    // 4. Session binding resolution, actor target resolution, & scheduled delivery (assistant + bot) resolve human @mentions only.
     expect(h.service.resolveSessionGroupBinding('cindy-group-session')).toEqual({
       groupId: ROOM_ALPHA,
       threadRootId: MSG_MAIN_USER,

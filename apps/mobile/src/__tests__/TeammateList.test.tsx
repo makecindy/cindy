@@ -51,7 +51,6 @@ import { palettes } from '@/theme/tokens';
 import { wallpaperReadingFill } from '@/theme/wallpaper';
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import * as markdown from '../session/messageMarkdown';
-/** The task home section's rows: the same entries and row renderer, without the section chrome. */
 function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
   const entries = useTeammateEntries(props.items, props.groups?.items);
   const render = useTeammateRowRenderer(props);
@@ -82,7 +81,6 @@ it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);
   expect(node.textContent).toContain('devices.resources.hostOffline');
-  // Desktop parity: the cached reply stays readable while the host is offline.
   expect(node.textContent).toContain('Last reply');
 });
 it('shows readable message previews rather than Markdown delimiters or link targets', async () => {
@@ -127,7 +125,6 @@ it('falls back to the description, then an invitation, and flags a teammate that
     onSelect: vi.fn() })));
   expect(node.textContent).toContain('Weekly reports');
   expect(node.textContent).toContain('devices.companions.startChat');
-  // Attention reads as words before the preview (no colored flag in the time slot).
   const flags = node.querySelectorAll('[data-testid="teammate.attention"]');
   expect(flags).toHaveLength(1);
   expect(flags[0].textContent).toBe('Needs attention · ');
@@ -152,8 +149,6 @@ it('shows the computer name only when two teammates share a name, on the title l
   expect(node.textContent).toContain('· Office iMac');
 });
 
-// #7237 / unit: two equally named teammates on ID-as-name hosts. The existing
-// named-host case missed identical fallback suffixes; press must keep its host.
 it('distinguishes unnamed teammate hosts in visible and accessible labels', async () => {
   const rows = ['host-b', 'host-a'].map(deviceId => ({ ...item, key: `${deviceId}:bot`,
     host: { deviceId, deviceName: deviceId } }));
@@ -210,12 +205,6 @@ it('keeps a cloud companion quiet while its main computer looks offline: no offl
   expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')).toBeNull();
 });
 
-/**
- * Performance regression through the production row renderer (unit, no timing budget):
- * existing visual cases never refresh a roster with new-but-equal objects/callbacks.
- * Two rows and one changed reply suffice to expose unnecessary native-row renders;
- * clicking the retained row must still navigate with the latest resource and handler.
- */
 it('only redraws the changed teammate after a roster refresh and opens the latest resource', async () => {
   const parse = vi.spyOn(markdown, 'parseMobileMarkdownInlines');
   const second = { ...item, key: 'host:second', item: { ...item.item,
@@ -225,7 +214,6 @@ it('only redraws the changed teammate after a roster refresh and opens the lates
   h.rowRenders = [];
   parse.mockClear();
   const fresh = structuredClone([item, second]);
-  // A new revision/link is navigation data, even when no visible field changed.
   fresh[1].item.revision = '2';
   fresh[1].item.links = [{ rel: 'conversation', target: { kind: 'session', sessionId: 'latest' } }] as any;
   const latestSelect = vi.fn();
@@ -241,15 +229,12 @@ it('only redraws the changed teammate after a roster refresh and opens the lates
   await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.second"]')!.click());
   expect(latestSelect).toHaveBeenCalledExactlyOnceWith(fresh[1]);
   expect(firstSelect).not.toHaveBeenCalled();
-  // The ordering helper deduplicates by retaining the last resource snapshot.
   const duplicate = { ...fresh[1], item: { ...fresh[1].item, revision: '3' } };
   await act(async () => root.render(el(Rows, { items: [...fresh, duplicate], isOnline: () => true, onSelect: latestSelect })));
   await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.second"]')!.click());
   expect(latestSelect).toHaveBeenLastCalledWith(duplicate);
 });
 
-// A retained row must still reflect live interaction, read acknowledgement and
-// connectivity changes; none changes the cached preview's Markdown input.
 it('updates waiting, unread and connection states without reparsing the reply', async () => {
   const parse = vi.spyOn(markdown, 'parseMobileMarkdownInlines');
   const waiting = { ...item, item: { ...item.item,
@@ -271,8 +256,6 @@ it('updates waiting, unread and connection states without reparsing the reply', 
   expect(parse).not.toHaveBeenCalled();
 });
 
-// Inbox (2026-11-20 user decision): the row and the inbox share this state, but the inbox asks for
-// it quietly. Without that an offline computer's teammates would all be listed as needing the user.
 it('does not turn an unreachable computer into a request when asked quietly, yet keeps an unread reply', () => {
   const state = (quiet: boolean) => teammateRowState(item as never, { online: false, connected: false, quiet,
     activities: new Map(), userId: 'owner', language: 'en' }).status;

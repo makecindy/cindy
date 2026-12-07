@@ -44,9 +44,6 @@ type RegionPlan = {
   retiring?: Promise<void>;
 };
 
-/** Signaling adapter shared by both viewer shells. It retains the region plan
- * for the lease; the WebView / native receiver own the existing retry timers.
- */
 export class RemoteDesktopViewerMedia {
   private attempt: MediaAttempt | null = null;
   private plan: RegionPlan | null = null;
@@ -55,7 +52,6 @@ export class RemoteDesktopViewerMedia {
     private readonly deps: {
       request: DesktopViewerRequest;
       loadIce: (attemptId: string) => Promise<DesktopVideoIceConfig>;
-      /** Registers a direct (STUN-only) media attempt with the host bridge when `loadIce` is skipped. */
       beginDirect?: (attemptId: string) => Promise<unknown> | void;
       send: (message: object) => void;
       current: () => {
@@ -98,7 +94,6 @@ export class RemoteDesktopViewerMedia {
   fallback(message: Record<string, unknown>): boolean {
     const attempt = this.attempt;
     if (message.attemptId === undefined) return true;
-    // Unsupported runtimes report failure before requesting ICE configuration.
     if (!attempt) return message.reason === "unsupported";
     if (attempt.id !== message.attemptId) return false;
     const plan = this.plan?.lease === attempt.lease ? this.plan : null;
@@ -143,8 +138,6 @@ export class RemoteDesktopViewerMedia {
             )
               throw new Error("DESKTOP_VIDEO_STOPPED");
           };
-          // The viewer has already closed its PC. The host can still be gathering
-          // primary candidates; never hand out backup credentials before its ACK.
           retiringPlan.retiring = this.deps
             .request<unknown>(
               {
@@ -192,8 +185,6 @@ export class RemoteDesktopViewerMedia {
     const lease = current.lease.lease;
     const currentRoute: RemoteDesktopConnectionRoute = current.route ?? "auto";
     if (message.type === "iceConfig") {
-      // Requests originate in the ordered local media bridge. Suppress a
-      // repeat even if the last attempt has already failed or been retired.
       if (this.lastConfig?.id === id && this.lastConfig.lease === lease)
         return true;
       this.lastConfig = { id, lease };
@@ -258,7 +249,6 @@ export class RemoteDesktopViewerMedia {
           }
         }
         const config = await this.deps.loadIce(id);
-        // The receiver already started with its STUN deadline if it offered first.
         if (!valid() || attempt.offerStarted) return true;
         const latest = this.deps.current();
         if (!latest || latest.lease.lease !== lease) return true;
@@ -332,7 +322,6 @@ export class RemoteDesktopViewerMedia {
         return true;
       attempt.offerStarted = true;
       if (this.plan?.retiring) {
-        // Bridge deadline: don't start a new host PC while closing the old one.
         send({ type: "fallback", retry: true });
         return true;
       }

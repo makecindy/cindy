@@ -50,7 +50,6 @@ function projectBuckets(rows: readonly PluginUsageBucketV2[], encoding: PluginUs
 
 type SendContext = [target: PluginUsageReportTarget, signal: AbortSignal, guard: () => void];
 
-/** One schedule per owner. Retry entries retain their original wire identity and value. */
 export class PluginUsageBuckets {
   private readonly lanes = new Map<string, Lane>();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -207,7 +206,6 @@ export class PluginUsageBuckets {
         bytes += addedBytes;
       }
       if (!rows.length) {
-        // A legacy server receives only legacy events; oversize rows back off as before.
         retry = lane.sealed.size > 0;
         return;
       }

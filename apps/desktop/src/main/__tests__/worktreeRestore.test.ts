@@ -1,7 +1,3 @@
-/**
- * restore.ts 回归(P1):worktree 回收后的状态查询与一键恢复。
- * 路径存在性走真实 fs(tmp 目录),git/db/store 全 mock。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import fsSync from 'node:fs';
@@ -553,9 +549,6 @@ describe('worktree restore', () => {
     );
   });
 
-  // PR #10836: Multibox automatically carries a local, nonignored config before stash
-  // apply. Native-only fixtures missed that collision with the stash's third parent.
-  // Real restore entry, minimum untracked config + pending stash; unit with external Git fake.
   it.each([false, true])('restores a legacy Multibox config snapshot, preserving a later edit=%s', async (edited) => {
     fsSync.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
     gitExecMock.mockImplementation(async (args: string[]) => {
@@ -591,9 +584,6 @@ describe('worktree restore', () => {
     }
   });
 
-  // Regression (#14454 review): when legacy snapshot apply fails after Multibox restore,
-  // retrying enters the existing-directory branch and previously dropped multibox/multiboxEnv.
-  // Real entry: restoreWorktreeForSession; unit tier with fake Git I/O.
   it('preserves multibox and multiboxEnv when retrying legacy restore after a failed snapshot apply', async () => {
     fsSync.writeFileSync(path.join(baseRepo, '.multibox.toml'), '[carry]\n');
     let snapshotFailOnce = true;
@@ -636,7 +626,6 @@ describe('worktree restore', () => {
     expect(storeDelMock).toHaveBeenCalledWith('s1');
     expect(storeSetMock).not.toHaveBeenCalled();
 
-    // Retry once user resolves the snapshot conflict: enters the present-directory branch.
     await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({
       ok: true,
       snapshotApplied: true,
@@ -691,18 +680,12 @@ describe('worktree restore', () => {
     expect(gitExecMock).not.toHaveBeenCalled();
   });
 
-  // Regression: one unreadable recycle journal made restore-status and every send of the task
-  // throw `invalid worktree recycle record`, so the whole task stopped working.
-  // PR #14932 (unit): a corrupt pending record plus a legacy snapshot also must not
-  // report ready through the send preflight. The healthy-journal tests miss this fallback.
   it.each([
     { name: 'restored, registered, directory present', raw: { version: 1, phase: 'restored' }, status: 'present', readiness: 'ready' },
     { name: 'removing, registered, directory present', raw: { version: 1, phase: 'removing' }, status: 'gone', readiness: 'retry' },
     { name: 'truncated JSON, registered, directory present', raw: '{"version":1,"pha', status: 'gone', readiness: 'retry' },
     { name: 'pending with legacy snapshot ref', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref' },
     { name: 'pending with legacy auto-stash', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash' },
-    // A failed ref, stash or consumed-ref read is unknown. Once Git responds, the next
-    // preflight must still check for the snapshot rather than reuse a cached ready.
     { name: 'pending with snapshot ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'ref' },
     { name: 'pending with auto-stash probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'stash', failedProbe: 'stash' },
     { name: 'pending with consumed ref probe failure', raw: { version: 1, phase: 'pending' }, status: 'present', readiness: 'retry', legacySnapshot: 'ref', failedProbe: 'consumed' },
@@ -1252,7 +1235,6 @@ describe('worktree restore', () => {
   describe('send-time fresh start and failure reporting', () => {
     const freshResult = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
 
-    /** Rebuild `xdt/wt1` from its local branch; the Store returns what restore registered. */
     function rebuildable(options: { addFails?: () => boolean; afterAdd?: () => Promise<void> } = {}) {
       let registered: { branch: string } | null = null;
       storeSetMock.mockImplementation(async (_id: string, meta: { branch: string }) => { registered = meta; });
