@@ -6959,7 +6959,8 @@
           "join": "加入别的中转",
           "useOfficial": "切回官方中转",
           "editHost": "修改设置",
-          "deploy": "部署到我的服务器"
+          "deploy": "部署到我的服务器",
+          "docker": "Docker 部署"
         },
         "host": {
           "title": "在这台电脑上开启中转",
@@ -7112,7 +7113,9 @@
           "OWNER_UNAVAILABLE": "「{{device}}」没有回应。请确认它开着 Cindy 并已联网，或请它分享链接给你。",
           "RELAY_UNAVAILABLE": "「{{device}}」已经不在用这个中转了。",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "暂时连不上 Cindy 账号服务，读不到你账号下的中转。可以请对方分享链接给你。",
-          "SHARE_UNSUPPORTED": "这个中转属于其他账号，还不能分享给其他账号使用。请对方开启 Agent-Net（服务器上的中转需升级到最新版本）后重新分享。"
+          "SHARE_UNSUPPORTED": "这个中转属于其他账号，还不能分享给其他账号使用。请对方开启 Agent-Net（服务器上的中转需升级到最新版本）后重新分享。",
+          "SETUP_TOKEN_INVALID": "一次性认领码不正确。请核对容器环境变量或首次启动日志里的 SETUP_TOKEN。",
+          "ALREADY_INITIALIZED": "这个 Docker 中转已完成过初始化，不能再次认领。要重新初始化，请先清空它的数据卷再重启容器。"
         },
         "deploy": {
           "title": "部署到我的服务器",
@@ -7235,7 +7238,8 @@
           "sharedBy": "{{name}} 分享",
           "sharedByOther": "其他账号分享",
           "ownDevicesHint": "你的其他电脑和手机登录同一账号后会直接看到这个中转，点切换即可加入，不需要链接。给其他账号用，点中转右边的分享。",
-          "sharedOwnDevicesHint": "你的其他电脑和手机登录同一账号后会直接看到这个中转，点切换即可加入。它们只能连接你自己的设备。"
+          "sharedOwnDevicesHint": "你的其他电脑和手机登录同一账号后会直接看到这个中转，点切换即可加入。它们只能连接你自己的设备。",
+          "kindDocker": "Docker 中转"
         },
         "dialog": {
           "steps": {
@@ -7274,7 +7278,27 @@
           "upgradeForSharing": "升级后可分享给其他账号",
           "connection": "这台电脑的连接",
           "connectionEncrypted": "对方也开启 Agent-Net 时端到端加密",
-          "connectionLegacy": "未端到端加密"
+          "connectionLegacy": "未端到端加密",
+          "dockerUpgradeHint": "拉取新镜像并重启容器即可升级"
+        },
+        "docker": {
+          "title": "连接 Docker 中转",
+          "hint": "先在服务器或 1Panel 用官方镜像拉起容器并配置 HTTPS 反向 Proxy，再在这里填写域名和一次性认领码。私钥只保存在这台电脑上。",
+          "composeToggle": "查看最小 docker-compose.yml 示例",
+          "composeHint": "留空 SETUP_TOKEN 时，容器首次启动会随机生成一串认领码并输出到日志。1Panel 反向 Proxy 指向 127.0.0.1:18080，并放行对应 UDP 端口。",
+          "copyCompose": "复制配置",
+          "copied": "已复制",
+          "address": "HTTPS 域名",
+          "addressPlaceholder": "例如 relay.example.com",
+          "addressHint": "其他设备连接中转用的域名或公网 IP，需先配置好 HTTPS 反向 Proxy。",
+          "token": "一次性认领码",
+          "tokenPlaceholder": "填写 SETUP_TOKEN",
+          "tokenHint": "来自容器环境变量 SETUP_TOKEN 或首次启动日志；认领成功后立即失效。",
+          "defaultName": "Docker 中转",
+          "submit": "连接并初始化",
+          "done": "Docker 中转已初始化。在「连接线路」里切换到它即可开始使用。",
+          "blockedTip": "服务器已运行 Docker 或 1Panel 时，可直接用 Docker 镜像部署。",
+          "removeDescription": "只会移除这台电脑上的记录，不会停止或删除服务器上的 Docker 容器。"
         }
       },
       "title": "远程连接",

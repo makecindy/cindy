@@ -6959,7 +6959,8 @@
           "join": "別のリレーに参加",
           "useOfficial": "公式リレーに戻す",
           "editHost": "設定を変更",
-          "deploy": "自分のサーバーにデプロイ"
+          "deploy": "自分のサーバーにデプロイ",
+          "docker": "Docker でデプロイ"
         },
         "host": {
           "title": "このコンピュータでリレーを開始",
@@ -7112,7 +7113,9 @@
           "OWNER_UNAVAILABLE": "「{{device}}」から応答がありません。そのコンピュータで Cindy が起動していてオンラインか確認するか、共有リンクを送ってもらってください。",
           "RELAY_UNAVAILABLE": "「{{device}}」はこのリレーをもう使っていません。",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Cindy のアカウントサービスに接続できないため、アカウントのリレーを読み込めません。代わりに共有リンクを送ってもらってください。",
-          "SHARE_UNSUPPORTED": "このリレーはほかのアカウントのもので、まだほかのアカウントとは共有できません。相手に Agent-Net をオンにして（サーバー上のリレーは最新版に更新して）から、もう一度共有してもらってください。"
+          "SHARE_UNSUPPORTED": "このリレーはほかのアカウントのもので、まだほかのアカウントとは共有できません。相手に Agent-Net をオンにして（サーバー上のリレーは最新版に更新して）から、もう一度共有してもらってください。",
+          "SETUP_TOKEN_INVALID": "ワンタイム設定トークンが一致しません。コンテナの SETUP_TOKEN または初回起動ログを確認してください。",
+          "ALREADY_INITIALIZED": "この Docker リレーは初期化済みです。再初期化するにはデータボリュームを空にしてコンテナを再起動してください。"
         },
         "deploy": {
           "title": "自分のサーバーにデプロイ",
@@ -7235,7 +7238,8 @@
           "sharedBy": "{{name}} が共有",
           "sharedByOther": "ほかのアカウントが共有",
           "ownDevicesHint": "ほかのコンピュータやスマホは、同じアカウントでサインインするとこのリレーが表示され、リンクなしで切り替えられます。別のアカウントに使ってもらうには、リレーの右にある共有をクリックしてください。",
-          "sharedOwnDevicesHint": "同じアカウントでサインインしたほかのパソコンやスマートフォンにもこのリレーが表示され、切り替えるだけで参加できます。接続できるのは自分のデバイスだけです。"
+          "sharedOwnDevicesHint": "同じアカウントでサインインしたほかのパソコンやスマートフォンにもこのリレーが表示され、切り替えるだけで参加できます。接続できるのは自分のデバイスだけです。",
+          "kindDocker": "Docker リレー"
         },
         "dialog": {
           "steps": {
@@ -7274,7 +7278,27 @@
           "upgradeForSharing": "更新するとほかのアカウントと共有できます",
           "connection": "このパソコンの接続",
           "connectionEncrypted": "相手も Agent-Net を使うときはエンドツーエンド暗号化",
-          "connectionLegacy": "エンドツーエンド暗号化なし"
+          "connectionLegacy": "エンドツーエンド暗号化なし",
+          "dockerUpgradeHint": "新しいイメージを取得してコンテナを再起動すると更新できます"
+        },
+        "docker": {
+          "title": "Docker リレーを接続",
+          "hint": "サーバーや 1Panel で公式コンテナを起動して HTTPS リバースプロキシを設定し、ドメインとワンタイム設定トークンを入力します。秘密鍵はこのコンピュータにのみ保存されます。",
+          "composeToggle": "最小の docker-compose.yml 例を表示",
+          "composeHint": "SETUP_TOKEN を空にすると初回起動ログにランダムなトークンが出力されます。HTTPS を 127.0.0.1:18080 へ転送し、対応する UDP ポートを開放してください。",
+          "copyCompose": "Compose をコピー",
+          "copied": "コピー済み",
+          "address": "HTTPS ドメイン",
+          "addressPlaceholder": "例: relay.example.com",
+          "addressHint": "HTTPS リバースプロキシ経由で他端末が接続するドメインまたは公開 IP。",
+          "token": "ワンタイム設定トークン",
+          "tokenPlaceholder": "SETUP_TOKEN を入力",
+          "tokenHint": "コンテナの SETUP_TOKEN 環境変数または初回起動ログに記載。初期化後に無効化されます。",
+          "defaultName": "Docker リレー",
+          "submit": "接続して初期化",
+          "done": "Docker リレーを初期化しました。「接続ルート」で切り替えると利用できます。",
+          "blockedTip": "Docker や 1Panel を利用中のサーバーでは、Docker イメージで直接デプロイできます。",
+          "removeDescription": "このコンピュータ上の記録のみ削除します。サーバー上の Docker コンテナは停止・削除されません。"
         }
       },
       "title": "リモート接続",

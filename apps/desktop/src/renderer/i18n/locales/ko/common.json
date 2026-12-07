@@ -6959,7 +6959,8 @@
           "join": "다른 중계에 참여",
           "useOfficial": "공식 중계로 돌아가기",
           "editHost": "설정 변경",
-          "deploy": "내 서버에 배포"
+          "deploy": "내 서버에 배포",
+          "docker": "Docker로 배포"
         },
         "host": {
           "title": "이 컴퓨터에서 중계 시작",
@@ -7112,7 +7113,9 @@
           "OWNER_UNAVAILABLE": "'{{device}}'에서 응답이 없습니다. 그 컴퓨터에서 Cindy가 켜져 있고 온라인인지 확인하거나 공유 링크를 받아 주세요.",
           "RELAY_UNAVAILABLE": "'{{device}}'은(는) 더 이상 이 중계를 쓰지 않습니다.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Cindy 계정 서비스에 연결할 수 없어 내 계정의 중계를 불러오지 못했습니다. 대신 공유 링크를 받아 주세요.",
-          "SHARE_UNSUPPORTED": "이 중계는 다른 계정의 것이며 아직 다른 계정과 공유할 수 없습니다. 상대에게 Agent-Net를 켠 뒤(서버의 중계는 최신 버전으로 업그레이드한 뒤) 다시 공유해 달라고 하세요."
+          "SHARE_UNSUPPORTED": "이 중계는 다른 계정의 것이며 아직 다른 계정과 공유할 수 없습니다. 상대에게 Agent-Net를 켠 뒤(서버의 중계는 최신 버전으로 업그레이드한 뒤) 다시 공유해 달라고 하세요.",
+          "SETUP_TOKEN_INVALID": "일회용 설정 토큰이 일치하지 않습니다. 컨테이너 환경 변수 SETUP_TOKEN 또는 첫 실행 로그를 확인하세요.",
+          "ALREADY_INITIALIZED": "이 Docker 릴레이는 이미 초기화되었습니다. 다시 설정하려면 데이터 볼륨을 비운 뒤 컨테이너를 재시작하세요."
         },
         "deploy": {
           "title": "내 서버에 배포",
@@ -7235,7 +7238,8 @@
           "sharedBy": "{{name}} 님이 공유",
           "sharedByOther": "다른 계정이 공유",
           "ownDevicesHint": "내 다른 컴퓨터와 휴대폰은 같은 계정으로 로그인하면 이 중계가 보이고 링크 없이 전환할 수 있습니다. 다른 계정이 쓰게 하려면 중계 오른쪽의 공유를 누르세요.",
-          "sharedOwnDevicesHint": "같은 계정으로 로그인한 다른 컴퓨터와 휴대폰에도 이 중계가 보이며, 전환하면 바로 참여합니다. 연결할 수 있는 것은 내 기기뿐입니다."
+          "sharedOwnDevicesHint": "같은 계정으로 로그인한 다른 컴퓨터와 휴대폰에도 이 중계가 보이며, 전환하면 바로 참여합니다. 연결할 수 있는 것은 내 기기뿐입니다.",
+          "kindDocker": "Docker 릴레이"
         },
         "dialog": {
           "steps": {
@@ -7274,7 +7278,27 @@
           "upgradeForSharing": "업그레이드하면 다른 계정과 공유할 수 있습니다",
           "connection": "이 컴퓨터의 연결",
           "connectionEncrypted": "상대도 Agent-Net을 사용하면 종단 간 암호화",
-          "connectionLegacy": "종단 간 암호화 안 됨"
+          "connectionLegacy": "종단 간 암호화 안 됨",
+          "dockerUpgradeHint": "새 이미지를 받아 컨테이너를 재시작하면 업데이트됩니다"
+        },
+        "docker": {
+          "title": "Docker 릴레이 연결",
+          "hint": "서버나 1Panel에서 공식 컨테이너를 실행하고 HTTPS 리버스 프록시를 설정한 뒤 도메인과 일회용 설정 토큰을 입력하세요. 개인 키는 이 컴퓨터에만 보관됩니다.",
+          "composeToggle": "최소 docker-compose.yml 예시 보기",
+          "composeHint": "SETUP_TOKEN을 비워 두면 첫 실행 시 무작위 토큰이 로그에 출력됩니다. HTTPS를 127.0.0.1:18080으로 전달하고 해당 UDP 포트를 열어 두세요.",
+          "copyCompose": "Compose 복사",
+          "copied": "복사됨",
+          "address": "HTTPS 도메인",
+          "addressPlaceholder": "예: relay.example.com",
+          "addressHint": "다른 기기가 HTTPS 리버스 프록시를 통해 접속할 도메인 또는 공인 IP입니다.",
+          "token": "일회용 설정 토큰",
+          "tokenPlaceholder": "SETUP_TOKEN 입력",
+          "tokenHint": "컨테이너 SETUP_TOKEN 환경 변수 또는 첫 실행 로그의 값입니다. 초기화 즉시 비활성화됩니다.",
+          "defaultName": "Docker 릴레이",
+          "submit": "연결 및 초기화",
+          "done": "Docker 릴레이가 초기화되었습니다. 연결 경로에서 전환해 사용할 수 있습니다.",
+          "blockedTip": "서버에 Docker 또는 1Panel이 이미 실행 중이면 Docker 이미지로 바로 배포할 수 있습니다.",
+          "removeDescription": "이 컴퓨터의 기록만 제거합니다. 서버의 Docker 컨테이너는 계속 실행됩니다."
         }
       },
       "title": "원격 연결",

@@ -1,0 +1,26 @@
+# Cindy self-hosted relay (device-link + private Agent-Net) for Docker / 1Panel.
+#
+# Quick start:
+#   1. Replace PUBLIC_URL with your HTTPS domain (terminated by 1Panel OpenResty / Nginx / Caddy).
+#   2. Optionally set SETUP_TOKEN (leave blank to auto-generate one on first startup in container logs).
+#   3. Run `docker compose up -d`, configure reverse proxy to `http://127.0.0.1:${PORT:-18080}`,
+#      and allow UDP `${UDP_PORT:-3479}` in your firewall.
+#   4. Open Cindy Desktop -> Settings -> Remote -> Self-hosted Relay -> Connect Docker Relay,
+#      and enter your domain + SETUP_TOKEN to finish one-time initialization.
+
+services:
+  cindy-relay:
+    image: ${CINDY_RELAY_IMAGE:-ghcr.io/makecindy/cindy-relay:latest}
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL, e.g. https://relay.example.com}
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      UDP_PORT: ${UDP_PORT:-3479}
+    volumes:
+      - cindy-relay-data:/var/lib/cindy-relay
+    ports:
+      - "127.0.0.1:${PORT:-18080}:8080"
+      - "${UDP_PORT:-3479}:${UDP_PORT:-3479}/udp"
+
+volumes:
+  cindy-relay-data:

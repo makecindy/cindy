@@ -7021,7 +7021,8 @@
           "join": "Anderem Relay beitreten",
           "useOfficial": "Zurück zum Cindy-Relay wechseln",
           "editHost": "Einstellungen ändern",
-          "deploy": "Auf meinem Server bereitstellen"
+          "deploy": "Auf meinem Server bereitstellen",
+          "docker": "Mit Docker bereitstellen"
         },
         "host": {
           "title": "Relay auf diesem Computer ausführen",
@@ -7174,7 +7175,9 @@
           "OWNER_UNAVAILABLE": "„{{device}}“ hat nicht geantwortet. Prüfe, ob Cindy dort geöffnet und online ist, oder lass dir einen Freigabelink schicken.",
           "RELAY_UNAVAILABLE": "„{{device}}“ verwendet dieses Relay nicht mehr.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Der Cindy-Kontodienst ist gerade nicht erreichbar, daher lassen sich die Relays deines Kontos nicht laden. Lass dir stattdessen einen Freigabelink schicken.",
-          "SHARE_UNSUPPORTED": "Dieses Relay gehört einem anderen Konto und kann noch nicht mit anderen Konten geteilt werden. Bitte die Person, Agent-Net zu aktivieren (ein Relay auf ihrem Server braucht die neueste Version) und es erneut zu teilen."
+          "SHARE_UNSUPPORTED": "Dieses Relay gehört einem anderen Konto und kann noch nicht mit anderen Konten geteilt werden. Bitte die Person, Agent-Net zu aktivieren (ein Relay auf ihrem Server braucht die neueste Version) und es erneut zu teilen.",
+          "SETUP_TOKEN_INVALID": "Das einmalige Setup-Token stimmt nicht. Prüfe SETUP_TOKEN in der Container-Umgebung oder im Startprotokoll.",
+          "ALREADY_INITIALIZED": "Dieses Docker-Relay ist bereits initialisiert. Leere das Daten-Volume und starte den Container neu, um es neu einzurichten."
         },
         "deploy": {
           "title": "Auf meinem Server bereitstellen",
@@ -7297,7 +7300,8 @@
           "sharedBy": "Geteilt von {{name}}",
           "sharedByOther": "Von einem anderen Konto geteilt",
           "ownDevicesHint": "Deine anderen Computer und Smartphones sehen dieses Relay, sobald sie mit demselben Konto angemeldet sind, und können ohne Link wechseln. Um es einem anderen Konto bereitzustellen, klicke neben dem Relay auf Teilen.",
-          "sharedOwnDevicesHint": "Deine anderen Computer und Smartphones sehen dieses Relay, sobald sie mit demselben Konto angemeldet sind, und können darauf wechseln. Sie erreichen nur deine eigenen Geräte."
+          "sharedOwnDevicesHint": "Deine anderen Computer und Smartphones sehen dieses Relay, sobald sie mit demselben Konto angemeldet sind, und können darauf wechseln. Sie erreichen nur deine eigenen Geräte.",
+          "kindDocker": "Docker-Relay"
         },
         "dialog": {
           "steps": {
@@ -7336,7 +7340,27 @@
           "upgradeForSharing": "Nach dem Update mit anderen Konten teilbar",
           "connection": "Verbindung dieses Computers",
           "connectionEncrypted": "Ende-zu-Ende-verschlüsselt, wenn die Gegenseite auch Agent-Net nutzt",
-          "connectionLegacy": "Nicht Ende-zu-Ende-verschlüsselt"
+          "connectionLegacy": "Nicht Ende-zu-Ende-verschlüsselt",
+          "dockerUpgradeHint": "Zum Aktualisieren neues Image ziehen und Container neu starten"
+        },
+        "docker": {
+          "title": "Docker-Relay verbinden",
+          "hint": "Starte den offiziellen Container auf deinem Server oder in 1Panel hinter einem HTTPS-Reverse-Proxy und gib hier Domain und Setup-Token ein. Private Schlüssel bleiben auf diesem Computer.",
+          "composeToggle": "Minimales docker-compose.yml anzeigen",
+          "composeHint": "Ohne SETUP_TOKEN erzeugt der Container beim ersten Start ein zufälliges Token im Protokoll. Leite HTTPS an 127.0.0.1:18080 weiter und gib den UDP-Port frei.",
+          "copyCompose": "Compose kopieren",
+          "copied": "Kopiert",
+          "address": "HTTPS-Domain",
+          "addressPlaceholder": "z. B. relay.example.com",
+          "addressHint": "Domain oder öffentliche IP über deinen HTTPS-Reverse-Proxy.",
+          "token": "Einmaliges Setup-Token",
+          "tokenPlaceholder": "SETUP_TOKEN eingeben",
+          "tokenHint": "Aus der Umgebungsvariable SETUP_TOKEN oder dem ersten Startprotokoll. Wird nach der Initialisierung deaktiviert.",
+          "defaultName": "Docker-Relay",
+          "submit": "Verbinden und initialisieren",
+          "done": "Docker-Relay initialisiert. Wähle es unter Verbindungsroute aus.",
+          "blockedTip": "Läuft Docker oder 1Panel bereits auf diesem Server? Nutze stattdessen das Docker-Image.",
+          "removeDescription": "Entfernt nur den Eintrag auf diesem Computer. Der Docker-Container läuft weiter."
         }
       },
       "title": "Remote-Verbindung",

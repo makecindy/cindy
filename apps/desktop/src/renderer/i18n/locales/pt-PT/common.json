@@ -7100,7 +7100,8 @@
           "join": "Aderir a outro relay",
           "useOfficial": "Voltar ao relay da Cindy",
           "editHost": "Alterar definições",
-          "deploy": "Implementar no meu servidor"
+          "deploy": "Implementar no meu servidor",
+          "docker": "Implementar com Docker"
         },
         "host": {
           "title": "Executar um relay neste computador",
@@ -7255,7 +7256,9 @@
           "OWNER_UNAVAILABLE": "«{{device}}» não respondeu. Verifique se a Cindy está aberta e online nesse computador, ou peça uma ligação de partilha.",
           "RELAY_UNAVAILABLE": "«{{device}}» já não usa este relay.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Não foi possível contactar o serviço de contas da Cindy, pelo que os relays da sua conta não foram carregados. Pode pedir uma ligação de partilha.",
-          "SHARE_UNSUPPORTED": "Este relay pertence a outra conta e ainda não pode ser partilhado com outras contas. Peça que ativem o Agent-Net (um relay no servidor também precisa da versão mais recente) e o partilhem de novo."
+          "SHARE_UNSUPPORTED": "Este relay pertence a outra conta e ainda não pode ser partilhado com outras contas. Peça que ativem o Agent-Net (um relay no servidor também precisa da versão mais recente) e o partilhem de novo.",
+          "SETUP_TOKEN_INVALID": "O token único de configuração não corresponde. Verifique SETUP_TOKEN no ambiente ou nos registos iniciais do contentor.",
+          "ALREADY_INITIALIZED": "Este relay Docker já está inicializado. Limpe o volume de dados e reinicie o contentor para recomeçar."
         },
         "deploy": {
           "title": "Implementar no meu servidor",
@@ -7378,7 +7381,8 @@
           "sharedBy": "Partilhado por {{name}}",
           "sharedByOther": "Partilhado por outra conta",
           "ownDevicesHint": "Os seus outros computadores e telemóveis veem este relay com sessão iniciada na mesma conta e podem mudar para ele sem ligação. Para que outra conta o use, clique em Partilhar junto ao relay.",
-          "sharedOwnDevicesHint": "Os seus outros computadores e telemóveis veem este relay com sessão iniciada na mesma conta e podem mudar para ele. Só chegam aos seus próprios dispositivos."
+          "sharedOwnDevicesHint": "Os seus outros computadores e telemóveis veem este relay com sessão iniciada na mesma conta e podem mudar para ele. Só chegam aos seus próprios dispositivos.",
+          "kindDocker": "Relay Docker"
         },
         "dialog": {
           "steps": {
@@ -7420,7 +7424,27 @@
           "upgradeForSharing": "Atualize para partilhar com outras contas",
           "connection": "Ligação deste computador",
           "connectionEncrypted": "Encriptada ponto a ponto quando o outro lado também usa o Agent-Net",
-          "connectionLegacy": "Sem encriptação ponto a ponto"
+          "connectionLegacy": "Sem encriptação ponto a ponto",
+          "dockerUpgradeHint": "Transfira a nova imagem e reinicie o contentor para atualizar"
+        },
+        "docker": {
+          "title": "Ligar relay Docker",
+          "hint": "Inicie o contentor oficial no seu servidor ou no 1Panel atrás de um proxy inverso HTTPS e introduza aqui o domínio e o token único. As chaves privadas permanecem neste computador.",
+          "composeToggle": "Ver exemplo mínimo de docker-compose.yml",
+          "composeHint": "Deixe SETUP_TOKEN vazio para gerar um token aleatório nos registos no primeiro arranque. Encaminhe HTTPS para 127.0.0.1:18080 e abra a porta UDP.",
+          "copyCompose": "Copiar Compose",
+          "copied": "Copiado",
+          "address": "Domínio HTTPS",
+          "addressPlaceholder": "ex.: relay.example.com",
+          "addressHint": "Domínio ou IP público usado pelos outros dispositivos através do proxy inverso HTTPS.",
+          "token": "Token único de configuração",
+          "tokenPlaceholder": "Introduzir SETUP_TOKEN",
+          "tokenHint": "Da variável SETUP_TOKEN ou dos registos iniciais do contentor. Desativado imediatamente após a inicialização.",
+          "defaultName": "Relay Docker",
+          "submit": "Ligar e inicializar",
+          "done": "Relay Docker inicializado. Mude para ele em Rota de ligação para começar a utilizar.",
+          "blockedTip": "O servidor já utiliza Docker ou 1Panel? Implemente diretamente com a imagem Docker.",
+          "removeDescription": "Remove apenas o registo neste computador. O contentor Docker no servidor continua em execução."
         }
       },
       "title": "Ligação remota",

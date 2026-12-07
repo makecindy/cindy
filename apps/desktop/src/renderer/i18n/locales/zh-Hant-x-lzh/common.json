@@ -6959,7 +6959,8 @@
           "join": "入他處中繼",
           "useOfficial": "歸官方中繼",
           "editHost": "改設定",
-          "deploy": "部署於我之伺服器"
+          "deploy": "部署於我之伺服器",
+          "docker": "以 Docker 署之"
         },
         "host": {
           "title": "於此機開中繼",
@@ -7112,7 +7113,9 @@
           "OWNER_UNAVAILABLE": "「{{device}}」無應。請確其開 Cindy 且已連網，或請其分享連結予君。",
           "RELAY_UNAVAILABLE": "「{{device}}」已不用此中繼。",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "暫連不上 Cindy 帳號之服務，不得讀君帳號下之中繼。可請對方分享連結予君。",
-          "SHARE_UNSUPPORTED": "此中繼屬他帳號，尚不能分享於他帳號。請對方啟 Agent-Net（伺服器上之中繼須升至最新版）後重新分享。"
+          "SHARE_UNSUPPORTED": "此中繼屬他帳號，尚不能分享於他帳號。請對方啟 Agent-Net（伺服器上之中繼須升至最新版）後重新分享。",
+          "SETUP_TOKEN_INVALID": "初啟符契不合。請察容器之 SETUP_TOKEN 或初啟錄。",
+          "ALREADY_INITIALIZED": "此 Docker 中轉既立，不可復認。欲重立者，先淨其卷而後重啟。"
         },
         "deploy": {
           "title": "部署於我之伺服器",
@@ -7235,7 +7238,8 @@
           "sharedBy": "{{name}} 所分享",
           "sharedByOther": "他帳號所分享",
           "ownDevicesHint": "君他處之機與手機，登同一帳號即見此中繼，切換即入，無需連結。欲予他帳號用之，點中繼右側之分享。",
-          "sharedOwnDevicesHint": "君他處之機與手機，登同一帳號即見此中繼，切換即入。彼等唯連君己之裝置。"
+          "sharedOwnDevicesHint": "君他處之機與手機，登同一帳號即見此中繼，切換即入。彼等唯連君己之裝置。",
+          "kindDocker": "Docker 中轉"
         },
         "dialog": {
           "steps": {
@@ -7274,7 +7278,27 @@
           "upgradeForSharing": "升級後可分享於他帳號",
           "connection": "此機之連線",
           "connectionEncrypted": "對方亦啟 Agent-Net 時端對端加密",
-          "connectionLegacy": "未端對端加密"
+          "connectionLegacy": "未端對端加密",
+          "dockerUpgradeHint": "換新鏡而重啟容器即可更易"
+        },
+        "docker": {
+          "title": "接 Docker 中轉",
+          "hint": "先以官鏡啟容器於器或 1Panel，並備 HTTPS 反向 Proxy，復於此書域與初啟符契。私鑰唯存本機。",
+          "composeToggle": "觀簡略 docker-compose.yml 範式",
+          "composeHint": "虛 SETUP_TOKEN，則初啟自生符契並載於錄。反向 Proxy 導至 127.0.0.1:18080，並通對應 UDP 埠。",
+          "copyCompose": "錄其文",
+          "copied": "已錄",
+          "address": "HTTPS 域址",
+          "addressPlaceholder": "如 relay.example.com",
+          "addressHint": "他器所通之域址或公網 IP，須先備 HTTPS 反向 Proxy。",
+          "token": "初啟符契",
+          "tokenPlaceholder": "書 SETUP_TOKEN",
+          "tokenHint": "取自容器 SETUP_TOKEN 或初啟錄，既成即廢。",
+          "defaultName": "Docker 中轉",
+          "submit": "接而立之",
+          "done": "Docker 中轉既立，於「連線路徑」擇之即用。",
+          "blockedTip": "器中既行 Docker 或 1Panel，可徑以 Docker 鏡署之。",
+          "removeDescription": "唯去本機所記，不絕亦不刪器上之 Docker 容器。"
         }
       },
       "title": "遠端連線",

@@ -7006,7 +7006,8 @@
           "join": "Gabung ke relay lain",
           "useOfficial": "Kembali ke relay resmi",
           "editHost": "Ubah setelan",
-          "deploy": "Terapkan ke server milikmu"
+          "deploy": "Terapkan ke server milikmu",
+          "docker": "Deploy dengan Docker"
         },
         "host": {
           "title": "Jalankan relay di komputer ini",
@@ -7159,7 +7160,9 @@
           "OWNER_UNAVAILABLE": "“{{device}}” tidak merespons. Pastikan Cindy terbuka dan online di sana, atau minta tautan berbagi.",
           "RELAY_UNAVAILABLE": "“{{device}}” tidak lagi memakai relay ini.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Layanan akun Cindy tidak dapat dijangkau saat ini, jadi relay di akunmu tidak dapat dimuat. Minta tautan berbagi saja.",
-          "SHARE_UNSUPPORTED": "Relay ini milik akun lain dan belum bisa dibagikan ke akun lain. Minta pemiliknya menyalakan Agent-Net (relay di servernya juga perlu versi terbaru), lalu bagikan ulang."
+          "SHARE_UNSUPPORTED": "Relay ini milik akun lain dan belum bisa dibagikan ke akun lain. Minta pemiliknya menyalakan Agent-Net (relay di servernya juga perlu versi terbaru), lalu bagikan ulang.",
+          "SETUP_TOKEN_INVALID": "Token pengaturan sekali pakai tidak cocok. Periksa SETUP_TOKEN di lingkungan kontainer atau log awal.",
+          "ALREADY_INITIALIZED": "Relay Docker ini sudah diinisialisasi. Kosongkan volume datanya lalu mulai ulang kontainer untuk mengatur ulang."
         },
         "deploy": {
           "title": "Terapkan ke server milikmu",
@@ -7282,7 +7285,8 @@
           "sharedBy": "Dibagikan {{name}}",
           "sharedByOther": "Dibagikan akun lain",
           "ownDevicesHint": "Komputer dan ponsel lainmu yang masuk ke akun yang sama akan langsung melihat relay ini dan bisa beralih tanpa tautan. Untuk memakainya di akun lain, klik Bagikan di sebelah kanan relay.",
-          "sharedOwnDevicesHint": "Komputer dan ponsel lainmu yang masuk ke akun yang sama akan langsung melihat relay ini dan bisa beralih ke sana. Perangkat itu hanya bisa menjangkau perangkatmu sendiri."
+          "sharedOwnDevicesHint": "Komputer dan ponsel lainmu yang masuk ke akun yang sama akan langsung melihat relay ini dan bisa beralih ke sana. Perangkat itu hanya bisa menjangkau perangkatmu sendiri.",
+          "kindDocker": "Relay Docker"
         },
         "dialog": {
           "steps": {
@@ -7321,7 +7325,27 @@
           "upgradeForSharing": "Perbarui agar bisa dibagikan ke akun lain",
           "connection": "Koneksi komputer ini",
           "connectionEncrypted": "Terenkripsi ujung ke ujung jika pihak lain juga memakai Agent-Net",
-          "connectionLegacy": "Tidak terenkripsi ujung ke ujung"
+          "connectionLegacy": "Tidak terenkripsi ujung ke ujung",
+          "dockerUpgradeHint": "Tarik image terbaru dan mulai ulang kontainer untuk memperbarui"
+        },
+        "docker": {
+          "title": "Hubungkan relay Docker",
+          "hint": "Jalankan kontainer resmi di server atau 1Panel di balik reverse Proxy HTTPS, lalu masukkan domain dan token pengaturan sekali pakai di sini. Kunci privat tetap di komputer ini.",
+          "composeToggle": "Lihat contoh docker-compose.yml minimal",
+          "composeHint": "Kosongkan SETUP_TOKEN agar kontainer membuat token acak di log saat pertama kali berjalan. Arahkan Proxy HTTPS ke 127.0.0.1:18080 dan buka port UDP.",
+          "copyCompose": "Salin Compose",
+          "copied": "Tersalin",
+          "address": "Domain HTTPS",
+          "addressPlaceholder": "mis. relay.example.com",
+          "addressHint": "Domain atau IP publik yang diakses perangkat lain lewat reverse Proxy HTTPS.",
+          "token": "Token pengaturan sekali pakai",
+          "tokenPlaceholder": "Masukkan SETUP_TOKEN",
+          "tokenHint": "Dari variabel SETUP_TOKEN atau log awal kontainer. Langsung dinonaktifkan setelah inisialisasi.",
+          "defaultName": "Relay Docker",
+          "submit": "Hubungkan dan Inisialisasi",
+          "done": "Relay Docker siap. Beralih ke relay ini di Rute Koneksi untuk mulai memakai.",
+          "blockedTip": "Server sudah menjalankan Docker atau 1Panel? Deploy langsung dengan image Docker.",
+          "removeDescription": "Hanya menghapus catatan di komputer ini. Kontainer Docker di server tetap berjalan."
         }
       },
       "title": "Koneksi jarak jauh",

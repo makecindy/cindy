@@ -7100,7 +7100,8 @@
           "join": "Unirse a otro retransmisor",
           "useOfficial": "Volver al retransmisor de Cindy",
           "editHost": "Cambiar configuración",
-          "deploy": "Implementar en mi servidor"
+          "deploy": "Implementar en mi servidor",
+          "docker": "Desplegar con Docker"
         },
         "host": {
           "title": "Ejecutar un retransmisor en esta computadora",
@@ -7255,7 +7256,9 @@
           "OWNER_UNAVAILABLE": "«{{device}}» no respondió. Comprueba que Cindy esté abierto y en línea allí, o pide un enlace para compartir.",
           "RELAY_UNAVAILABLE": "«{{device}}» ya no usa este retransmisor.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "No se puede conectar con el servicio de cuentas de Cindy, así que no se pueden cargar los retransmisores de tu cuenta. Puedes pedir un enlace para compartir.",
-          "SHARE_UNSUPPORTED": "Este retransmisor pertenece a otra cuenta y todavía no se puede compartir con otras cuentas. Pide que activen Agent-Net (un retransmisor en su servidor también necesita la última versión) y lo compartan de nuevo."
+          "SHARE_UNSUPPORTED": "Este retransmisor pertenece a otra cuenta y todavía no se puede compartir con otras cuentas. Pide que activen Agent-Net (un retransmisor en su servidor también necesita la última versión) y lo compartan de nuevo.",
+          "SETUP_TOKEN_INVALID": "El token de configuración no coincide. Revisa SETUP_TOKEN en el entorno o en los registros iniciales del contenedor.",
+          "ALREADY_INITIALIZED": "Este relay de Docker ya está inicializado. Limpia su volumen de datos y reinicia el contenedor para empezar de nuevo."
         },
         "deploy": {
           "title": "Implementar en mi servidor",
@@ -7378,7 +7381,8 @@
           "sharedBy": "Compartido por {{name}}",
           "sharedByOther": "Compartido por otra cuenta",
           "ownDevicesHint": "Tus otras computadoras y teléfonos ven este retransmisor al iniciar sesión con la misma cuenta y pueden cambiarse a él sin enlace. Para que otra cuenta lo use, haz clic en Compartir junto al retransmisor.",
-          "sharedOwnDevicesHint": "Tus otras computadoras y teléfonos ven este retransmisor al iniciar sesión en la misma cuenta y pueden cambiar a él. Solo llegan a tus propios dispositivos."
+          "sharedOwnDevicesHint": "Tus otras computadoras y teléfonos ven este retransmisor al iniciar sesión en la misma cuenta y pueden cambiar a él. Solo llegan a tus propios dispositivos.",
+          "kindDocker": "Relay Docker"
         },
         "dialog": {
           "steps": {
@@ -7420,7 +7424,27 @@
           "upgradeForSharing": "Actualiza para compartir con otras cuentas",
           "connection": "Conexión de esta computadora",
           "connectionEncrypted": "Cifrada de extremo a extremo si el otro lado también usa Agent-Net",
-          "connectionLegacy": "Sin cifrado de extremo a extremo"
+          "connectionLegacy": "Sin cifrado de extremo a extremo",
+          "dockerUpgradeHint": "Descarga la nueva imagen y reinicia el contenedor para actualizar"
+        },
+        "docker": {
+          "title": "Conectar relay de Docker",
+          "hint": "Inicia el contenedor oficial en tu servidor o en 1Panel detrás de un proxy inverso HTTPS y escribe aquí el dominio y el token de configuración. Las claves privadas permanecen en este equipo.",
+          "composeToggle": "Ver ejemplo mínimo de docker-compose.yml",
+          "composeHint": "Si dejas SETUP_TOKEN vacío, el contenedor genera uno en los registros al iniciar por primera vez. Redirige HTTPS a 127.0.0.1:18080 y abre el puerto UDP.",
+          "copyCompose": "Copiar Compose",
+          "copied": "Copiado",
+          "address": "Dominio HTTPS",
+          "addressPlaceholder": "p. ej. relay.example.com",
+          "addressHint": "Dominio o IP pública a través de tu proxy inverso HTTPS.",
+          "token": "Token único de configuración",
+          "tokenPlaceholder": "Introduce SETUP_TOKEN",
+          "tokenHint": "Desde la variable SETUP_TOKEN o los registros iniciales del contenedor. Se desactiva al terminar.",
+          "defaultName": "Relay Docker",
+          "submit": "Conectar e inicializar",
+          "done": "Relay de Docker inicializado. Cámbialo en Ruta de conexión para usarlo.",
+          "blockedTip": "¿El servidor ya usa Docker o 1Panel? Despliega directamente con la imagen de Docker.",
+          "removeDescription": "Solo elimina el registro en este equipo. El contenedor de Docker en el servidor sigue funcionando."
         }
       },
       "title": "Conexión remota",

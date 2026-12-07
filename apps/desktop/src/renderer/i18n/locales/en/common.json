@@ -7020,7 +7020,8 @@
           "join": "Join another relay",
           "useOfficial": "Switch back to Cindy relay",
           "editHost": "Change settings",
-          "deploy": "Deploy to my server"
+          "deploy": "Deploy to my server",
+          "docker": "Deploy with Docker"
         },
         "host": {
           "title": "Run a relay on this computer",
@@ -7173,7 +7174,9 @@
           "OWNER_UNAVAILABLE": "“{{device}}” didn’t respond. Make sure Cindy is open and online there, or ask for a share link.",
           "RELAY_UNAVAILABLE": "“{{device}}” is no longer using this relay.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Can’t reach the Cindy account service right now, so your account’s relays can’t be loaded. You can ask for a share link instead.",
-          "SHARE_UNSUPPORTED": "This relay belongs to another account and can’t be shared with other accounts yet. Ask them to turn on Agent-Net (a relay on their server also needs the latest version) and share it again."
+          "SHARE_UNSUPPORTED": "This relay belongs to another account and can’t be shared with other accounts yet. Ask them to turn on Agent-Net (a relay on their server also needs the latest version) and share it again.",
+          "SETUP_TOKEN_INVALID": "The one-time setup token doesn’t match. Check SETUP_TOKEN in the container environment or first-run logs.",
+          "ALREADY_INITIALIZED": "This Docker relay is already initialized and can’t be claimed again. Clear its data volume and restart the container to start fresh."
         },
         "deploy": {
           "title": "Deploy to my server",
@@ -7296,7 +7299,8 @@
           "sharedBy": "Shared by {{name}}",
           "sharedByOther": "Shared by another account",
           "ownDevicesHint": "Your other computers and phones see this relay once signed in to the same account and can switch to it without a link. To let another account use it, click Share next to the relay.",
-          "sharedOwnDevicesHint": "Your other computers and phones see this relay once signed in to the same account and can switch to it. They reach only your own devices."
+          "sharedOwnDevicesHint": "Your other computers and phones see this relay once signed in to the same account and can switch to it. They reach only your own devices.",
+          "kindDocker": "Docker relay"
         },
         "dialog": {
           "steps": {
@@ -7335,7 +7339,27 @@
           "upgradeForSharing": "Upgrade to share with other accounts",
           "connection": "This computer’s connection",
           "connectionEncrypted": "End-to-end encrypted when the other side also uses Agent-Net",
-          "connectionLegacy": "Not end-to-end encrypted"
+          "connectionLegacy": "Not end-to-end encrypted",
+          "dockerUpgradeHint": "Pull a newer image and restart the container to update"
+        },
+        "docker": {
+          "title": "Connect a Docker relay",
+          "hint": "Start the official container on your server or 1Panel behind an HTTPS reverse proxy, then enter its domain and one-time setup token here. Private keys stay on this computer.",
+          "composeToggle": "View minimal docker-compose.yml example",
+          "composeHint": "Leave SETUP_TOKEN empty to generate a random token in the container logs on first start. Proxy HTTPS traffic to 127.0.0.1:18080 and allow the matching UDP port.",
+          "copyCompose": "Copy Compose",
+          "copied": "Copied",
+          "address": "HTTPS domain",
+          "addressPlaceholder": "e.g. relay.example.com",
+          "addressHint": "Domain or public IP other devices use to reach the relay through your HTTPS reverse proxy.",
+          "token": "One-time setup token",
+          "tokenPlaceholder": "Enter SETUP_TOKEN",
+          "tokenHint": "From the container’s SETUP_TOKEN environment variable or first-run logs. Disabled immediately after initialization.",
+          "defaultName": "Docker relay",
+          "submit": "Connect and Initialize",
+          "done": "Docker relay initialized. Switch to it under Connection Route to start using it.",
+          "blockedTip": "Already running Docker or 1Panel on this server? Deploy with the Docker image instead.",
+          "removeDescription": "Removes the record from this computer only. The Docker container on your server keeps running."
         }
       },
       "title": "Remote Connection",

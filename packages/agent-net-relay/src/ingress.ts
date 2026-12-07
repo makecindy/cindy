@@ -1,19 +1,53 @@
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { clientAddressOf, plainAddress, trustedProxies } from './clientAddress.js';
 
-export function createLoopbackIngress(base: string, matchesPath: (path: string) => boolean = () => true, protocol: 'http' | 'https' = 'http') {
+export interface LoopbackIngressOptions {
+  /** Preserve external X-Forwarded-Proto/Host/For headers from trusted reverse proxies (e.g. OpenResty/Nginx). */
+  trustProxy?: boolean;
+  trustedProxy?: (address: string) => boolean;
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function forwardedProto(req: IncomingMessage): 'http' | 'https' | undefined {
+  const first = headerValue(req.headers['x-forwarded-proto'])?.split(',')[0]?.trim().toLowerCase();
+  if (first === 'https' || first === 'wss') return 'https';
+  if (first === 'http' || first === 'ws') return 'http';
+  return undefined;
+}
+
+export function createLoopbackIngress(
+  base: string,
+  matchesPath: (path: string) => boolean = () => true,
+  protocol: 'http' | 'https' = 'http',
+  options?: LoopbackIngressOptions,
+) {
   const target = new URL(base);
   if (target.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(target.hostname)
     || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
     throw new Error('AGENT_NET_INGRESS_REQUIRES_LOOPBACK');
   }
+  const trusted = options?.trustProxy ? (options.trustedProxy ?? trustedProxies()) : null;
   const sockets = new Set<Duplex>();
   const requests = new Set<ReturnType<typeof request>>();
   const matches = (req: IncomingMessage) => matchesPath(req.url ?? '');
   const forward = (req: IncomingMessage) => {
+    const peer = plainAddress(req.socket.remoteAddress ?? '');
+    const fromTrustedProxy = trusted !== null && trusted(peer);
+    const forwardedFor = fromTrustedProxy
+      ? clientAddressOf(req.socket.remoteAddress, req.headers['x-forwarded-for'], trusted)
+      : (req.socket.remoteAddress ?? '');
+    const forwardedHost = fromTrustedProxy
+      ? (headerValue(req.headers['x-forwarded-host'])?.split(',')[0]?.trim() || req.headers.host || '')
+      : (req.headers.host ?? '');
     const outgoing = request({ hostname: target.hostname.replace(/^\[|\]$/g, ''), port: target.port,
       path: req.url, method: req.method, headers: { ...req.headers,
-        'x-forwarded-for': req.socket.remoteAddress ?? '', 'x-forwarded-proto': protocol, 'x-forwarded-host': req.headers.host ?? '' } });
+        'x-forwarded-for': forwardedFor,
+        'x-forwarded-proto': fromTrustedProxy ? (forwardedProto(req) ?? protocol) : protocol,
+        'x-forwarded-host': forwardedHost } });
     requests.add(outgoing); outgoing.once('close', () => requests.delete(outgoing));
     return outgoing;
   };

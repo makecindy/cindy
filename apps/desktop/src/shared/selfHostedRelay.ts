@@ -32,6 +32,7 @@ export type SelfHostedRelayCommand =
   | { type: 'cancel-join' }
   | { type: 'use-official' }
   | { type: 'deploy'; sshHostId: string; address: string; name: string; replaceExisting: boolean }
+  | { type: 'claim-docker'; address: string; name: string; setupToken: string }
   | { type: 'upgrade-deployment'; relayId: string }
   | { type: 'uninstall-deployment'; relayId: string; removeData: boolean }
   | { type: 'forget-deployment'; relayId: string }
@@ -78,6 +79,9 @@ export type RelayDeployErrorCode =
   | 'NOT_REACHABLE'
   | 'AGENT_NET_START_FAILED'
   | 'AGENT_NET_VERIFY_FAILED'
+  | 'SETUP_TOKEN_INVALID'
+  | 'ALREADY_INITIALIZED'
+  | 'RATE_LIMITED'
   | 'BUNDLE_MISSING'
   | 'DEPLOY_FAILED';
 
@@ -183,6 +187,8 @@ export type SelfHostedRelayServerCheck =
 export interface SelfHostedRelayDeploymentView {
   relayId: string;
   sshHostId: string;
+  /** 部署方式:缺省为经 SSH 部署的宿主机 systemd 服务;`docker` 为手动部署并认领的 Docker 容器。 */
+  kind?: 'ssh' | 'docker';
   address: string;
   baseUrl: string;
   name: string;
@@ -263,6 +269,15 @@ export function relayBaseUrlForAddress(address: string): string {
   return address.includes(':') ? `https://[${address}]` : `https://${address}`;
 }
 
+export function normalizeDockerRelayAddress(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || /^http:\/\//i.test(trimmed)) return null;
+  const withoutScheme = trimmed.replace(/^https:\/\//i, '').replace(/\/+$/, '');
+  return normalizeRelayAddress(withoutScheme);
+}
+
+export const DOCKER_SETUP_TOKEN_MIN_LENGTH = 8;
+export const DOCKER_SETUP_TOKEN_MAX_LENGTH = 256;
 function parsePeerAgentNetRequest(raw: unknown): PeerAgentNetRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
@@ -351,6 +366,16 @@ export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayComman
       const name = normalizeRelayName(raw.name);
       if (!address || !name) return null;
       return { type: 'deploy', sshHostId: raw.sshHostId, address, name, replaceExisting: raw.replaceExisting };
+    }
+    case 'claim-docker': {
+      if (typeof raw.address !== 'string' || typeof raw.setupToken !== 'string') return null;
+      const address = normalizeDockerRelayAddress(raw.address);
+      const name = normalizeRelayName(raw.name);
+      const setupToken = raw.setupToken.trim();
+      if (!address || !name || setupToken.length < DOCKER_SETUP_TOKEN_MIN_LENGTH || setupToken.length > DOCKER_SETUP_TOKEN_MAX_LENGTH) {
+        return null;
+      }
+      return { type: 'claim-docker', address, name, setupToken };
     }
     case 'uninstall-deployment': {
       const relayId = relayIdOf(raw);

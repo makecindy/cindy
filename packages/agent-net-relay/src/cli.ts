@@ -20,7 +20,7 @@ const logger: RelayLogger = Object.fromEntries(['info', 'warn', 'error'].map((le
 const safeCodes = new Set(['ENOENT', 'EACCES', 'EPERM', 'EADDRINUSE', 'EADDRNOTAVAIL', 'EINVAL',
   'ERR_OSSL_PEM_NO_START_LINE', 'ERR_OSSL_X509_KEY_VALUES_MISMATCH', 'ERR_OSSL_UNSUPPORTED']);
 const safeReasons = new Set(['DATA_DIRECTORY_REQUIRED', 'TLS_CERT_AND_KEY_REQUIRED_TOGETHER',
-  'GATEWAY_TLS_MATERIAL_REQUIRED', 'INVALID_TLS_MATERIAL', 'INVALID_PORT',
+  'GATEWAY_TLS_MATERIAL_REQUIRED', 'INVALID_TLS_MATERIAL', 'INVALID_PORT', 'INVALID_TRUSTED_PROXY',
   'INVALID_SHARING_AUTH_REGION', 'SHARING_AUTH_ISSUER_REQUIRED', 'INVALID_BOOTSTRAP',
   'BOOTSTRAP_IDENTITY_MISMATCH', 'SELF_HOSTED_BOOTSTRAP_REQUIRED', 'INVALID_STUN_HOST']);
 let stage = 'arguments';
@@ -33,7 +33,11 @@ try {
   const cert = value('--tls-cert'); const key = value('--tls-key');
   if (!!cert !== !!key) throw new Error('TLS_CERT_AND_KEY_REQUIRED_TOGETHER');
   const legacyUpstream = value('--legacy-upstream'), tlsMaterialFile = value('--tls-material');
-  if (!!legacyUpstream !== !!tlsMaterialFile) throw new Error('GATEWAY_TLS_MATERIAL_REQUIRED');
+  const gatewayPlainHttp = args.includes('--gateway-plain-http');
+  if (tlsMaterialFile && (!legacyUpstream || gatewayPlainHttp)) throw new Error('GATEWAY_TLS_MATERIAL_REQUIRED');
+  if (legacyUpstream && !tlsMaterialFile && !gatewayPlainHttp) throw new Error('GATEWAY_TLS_MATERIAL_REQUIRED');
+  const gatewayTrustProxy = args.includes('--gateway-trust-proxy');
+  const trustedProxyList = value('--trusted-proxies')?.split(',').map((entry) => entry.trim()).filter(Boolean);
   const readMaterial = async () => {
     const parsed = JSON.parse(await readFile(tlsMaterialFile!, 'utf8')) as { cert?: unknown; key?: unknown };
     if (typeof parsed.cert !== 'string' || typeof parsed.key !== 'string') throw new Error('INVALID_TLS_MATERIAL');
@@ -52,6 +56,7 @@ try {
     notify: await createNotificationBridge(readNotificationBridgeConfig()),
     dataDir: path.resolve(data), bootstrap, mode: 'self-hosted', host: value('--host') ?? '127.0.0.1',
     port: port('--port') ?? 0, udpHost: value('--udp-host'), udpPort: port('--udp-port'), stunHost: value('--stun-host'), publicUrl: value('--public-url'),
+    ...(trustedProxyList?.length ? { trustedProxies: trustedProxyList } : {}),
     ...(cert && key ? { tls: { cert: await readFile(cert), key: await readFile(key) } } : {}), logger,
     ...(authIssuer ? { sharing: createAgentNetSharingAuth({ issuer: authIssuer,
       jwksUrl: value('--auth-jwks-url'), region: authRegion as 'cn' | 'global',
@@ -60,9 +65,13 @@ try {
   let gateway: Awaited<ReturnType<typeof startRelayGateway>> | null = null;
   try {
     stage = 'gateway';
-    if (legacyUpstream && material) gateway = await startRelayGateway({ host: value('--gateway-host') ?? '0.0.0.0', port: port('--gateway-port') ?? 443,
-      legacyUrl: legacyUpstream, agentNetUrl: relay.url, tls: material,
-      turnSocket: args.includes('--paired-turn') ? '/run/cindy-relay-turn.sock' : undefined });
+    if (legacyUpstream && (material || gatewayPlainHttp)) gateway = await startRelayGateway({
+      host: value('--gateway-host') ?? '0.0.0.0',
+      port: port('--gateway-port') ?? (material ? 443 : 8080),
+      legacyUrl: legacyUpstream, agentNetUrl: relay.url,
+      ...(material ? { tls: material } : {}),
+      ...(gatewayTrustProxy ? { trustProxy: true, trustedProxies: trustedProxyList } : {}),
+      turnSocket: material && args.includes('--paired-turn') ? '/run/cindy-relay-turn.sock' : undefined });
   } catch (error) { await relay.close(); throw error; }
   let reloading = false;
   const timer = gateway && tlsMaterialFile ? setInterval(() => {

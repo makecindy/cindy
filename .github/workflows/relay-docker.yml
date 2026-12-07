@@ -1,0 +1,129 @@
+name: Self-hosted relay Docker image
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Relay Docker {0}', github.ref_name) || github.event.pull_request.title }}
+
+# Builds the single-container Cindy self-hosted relay image (device-link + private Agent-Net).
+# Pull requests always build and smoke-test the image without pushing.
+# Release tags (v*) or explicit workflow_dispatch with push=true publish to GHCR.
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push image to ghcr.io/<owner>/cindy-relay
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/relay-docker.yml'
+      - 'deploy/self-hosted-relay/**'
+      - 'packages/device-link-relay/**'
+      - 'packages/agent-net-relay/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-docker-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build & verify relay image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Bundle self-hosted relay targets
+        run: |
+          pnpm --filter @cindy/device-link-relay bundle
+          pnpm --filter @cindy/agent-net-relay bundle
+
+      - name: Run relay and entrypoint tests
+        run: |
+          node --test deploy/self-hosted-relay/entrypoint.test.mjs
+          pnpm --filter @cindy/agent-net-relay test
+          pnpm --filter @cindy/device-link-relay test
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            -f deploy/self-hosted-relay/Dockerfile \
+            -t cindy-relay:ci \
+            .
+
+      - name: Smoke-test waiting-for-claim mode
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d \
+            -e PUBLIC_URL=https://relay.example.com \
+            -e SETUP_TOKEN=ci-smoke-token-123456 \
+            -p 127.0.0.1:18080:8080 \
+            cindy-relay:ci)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18080/health >/tmp/relay-health.json 2>/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          grep -q '"waiting-for-claim"' /tmp/relay-health.json
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/)
+          test "$status" = "404"
+
+      - name: Push image to GHCR
+        if: >-
+          github.event_name != 'pull_request' &&
+          (startsWith(github.ref, 'refs/tags/v') || inputs.push == true)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          owner_lower=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner_lower}/cindy-relay"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+          tags=(-t "${image}:sha-${SHA:0:12}")
+          if [ "$REF_TYPE" = "tag" ]; then
+            version="${REF_NAME#v}"
+            tags+=(-t "${image}:${version}")
+            if ! printf '%s' "$version" | grep -q '-'; then
+              tags+=(-t "${image}:latest")
+            fi
+          else
+            tags+=(-t "${image}:edge")
+          fi
+
+          docker buildx create --name cindy-relay-builder --use
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            -f deploy/self-hosted-relay/Dockerfile \
+            "${tags[@]}" \
+            --push \
+            .
