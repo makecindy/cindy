@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { resetDispatchClaimState } from '../orcaDispatchClaims.js';
+import { noteLeadDispatchFact, resetDispatchClaimState } from '../orcaDispatchClaims.js';
 import {
   currentTurnSeq,
   evaluateTurnGate,
@@ -118,6 +118,53 @@ describe('evaluateTurnGate: 凭据层', () => {
         finalText: '`wake_kind=wormholed`',
       }),
     ).toBeDefined();
+  });
+
+  it('asks for a wording fix instead of a second dispatch when this turn already dispatched', async () => {
+    noteLeadDispatchFact('lead-1', {
+      workerId: 'worker-1',
+      workerLabel: 'developer2',
+      dispatchId: 'dispatch-1',
+      turnGeneration: 1,
+      turnSeq: 1,
+      delivery: 'queued',
+      queuedMessageId: 'queued-1',
+      at: Date.now(),
+    });
+
+    const reason = await evaluateTurnGate({
+      leadSessionId: 'lead-1',
+      turnSeq: 1,
+      finalText: '`wake_kind=dispatched`',
+    });
+
+    // 本轮真派过活：只能对照凭据改说法，再叫它派一次就是重复派活。
+    expect(reason).toContain('This turn did dispatch');
+    expect(reason).toContain('dispatch-1');
+    expect(reason).toContain('do not dispatch again');
+    expect(reason).not.toContain('Either dispatch now');
+  });
+
+  it('still offers both ways out when the dispatch receipt belongs to another turn', async () => {
+    noteLeadDispatchFact('lead-1', {
+      workerId: 'worker-1',
+      workerLabel: 'developer2',
+      dispatchId: 'dispatch-1',
+      turnGeneration: 1,
+      turnSeq: 1,
+      delivery: 'direct',
+      at: Date.now(),
+    });
+
+    const reason = await evaluateTurnGate({
+      leadSessionId: 'lead-1',
+      turnSeq: 2,
+      finalText: '`wake_kind=dispatched`',
+    });
+
+    // 上一轮派过不能替这一轮圆场：本轮没派就还是两条出路。
+    expect(reason).toContain('Either dispatch now');
+    expect(reason).not.toContain('This turn did dispatch');
   });
 });
 

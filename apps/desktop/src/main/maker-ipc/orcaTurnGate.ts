@@ -1,7 +1,9 @@
 import {
   consumeDispatchClaimReminderForTurn,
+  dispatchFactInTurn,
   findUnbackedDispatchClaim,
   resetDispatchClaimState,
+  type LeadDispatchFact,
   type UnbackedDispatchClaim,
 } from './orcaDispatchClaims.js';
 
@@ -74,13 +76,34 @@ export function forgetTurnGate(sessionId?: string): void {
   handledBySession.delete(sessionId);
 }
 
-/** 拦下收口时回灌给模型的说明。 */
-function unbackedClaimReason(claim: UnbackedDispatchClaim): string {
-  return [
+/**
+ * 拦下收口时回灌给模型的说明。
+ *
+ * 两个分支的差别是「这一轮到底派没派出去」：
+ * - 没派出去：给出两条出路——现在派，或者明说没派；
+ * - 真派出去过、只是回执值写错：只能让它对照真凭据改说法，再叫它派一次就是重复派活。
+ * 真凭据只写投递方式与 id，不替协议值编一个 wake_kind。
+ */
+function unbackedClaimReason(
+  claim: UnbackedDispatchClaim,
+  dispatchedThisTurn: LeadDispatchFact | undefined,
+): string {
+  const lines = [
     '[Orca host] You cited a dispatch result value the protocol never issues.',
     `You wrote \`${claim.label}=${claim.token}\`; no dispatch returns that value.`,
-    'Either dispatch now with send_to_worker, or say plainly that nothing was dispatched.',
-  ].join('\n');
+  ];
+  if (dispatchedThisTurn) {
+    const delivery =
+      dispatchedThisTurn.delivery === 'queued'
+        ? `queued as \`${dispatchedThisTurn.queuedMessageId ?? 'a queued message'}\``
+        : 'delivered directly';
+    lines.push(
+      `This turn did dispatch: \`${dispatchedThisTurn.workerLabel}\` (\`${dispatchedThisTurn.dispatchId}\`, ${delivery}). Correct the wording to match that receipt; do not dispatch again.`,
+    );
+  } else {
+    lines.push('Either dispatch now with send_to_worker, or say plainly that nothing was dispatched.');
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -116,5 +139,5 @@ export async function evaluateTurnGate(input: {
   markTurnGateHandled(input.leadSessionId, input.turnSeq);
   // 每个回合只提醒一次：第二次收口即便还写着同一个值也放行，不把会话卡在这里。
   if (!consumeDispatchClaimReminderForTurn(input.leadSessionId, input.turnSeq)) return undefined;
-  return unbackedClaimReason(claim);
+  return unbackedClaimReason(claim, dispatchFactInTurn(input.leadSessionId, input.turnSeq));
 }

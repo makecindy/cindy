@@ -177,6 +177,22 @@ export function dispatchFactsForTurnSeq(
 }
 
 /**
+ * 本回合真实派出去的第一条凭据；没有就返回 undefined。
+ *
+ * 提醒文案要靠它分岔：本轮真派过活、只是把回执值写错时，叫模型再派一次是错的。
+ * 只认本回合序列，翻不到上一轮的凭据——那会让「上一轮派过」替这一轮圆场。
+ */
+export function dispatchFactInTurn(
+  leadSessionId: string,
+  turnSeq: number,
+): LeadDispatchFact | undefined {
+  const ledger = ledgers.get(leadSessionId);
+  if (!ledger || turnSeq <= 0) return undefined;
+  const cutoff = Date.now() - FACT_RETENTION_MS;
+  return ledger.facts.find((fact) => fact.turnSeq === turnSeq && fact.at >= cutoff);
+}
+
+/**
  * 这个回合还能不能提醒。额度只按宿主轮次序列：一轮一次。
  *
  * 与 consumeDispatchClaimReminder 的代次额度平行：回合门在 Stop hook 上运行，事件
