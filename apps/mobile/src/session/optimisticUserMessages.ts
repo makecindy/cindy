@@ -1,7 +1,7 @@
 import type { QueuedRemoteMessage, RemoteMessage } from './types';
 import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
-import { isOutboxHostTimelineRow, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
+import { findOutboxHistoryInsertionIndex, isOutboxHostTimelineRow, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
 import { remoteMessageCompletesTurn } from './messageNormalize';
 import { pendingSendBubbleText } from './pendingSendItems';
 
@@ -171,27 +171,17 @@ export function projectOptimisticUserMessages(
     const entry = optimistic[index];
     const nextSend = optimistic[index + 1];
     const echo = result.findIndex((message) => message.clientId === entry.message.clientId);
+    if (echo >= 0 && entry.usesTimelineAnchor && !entry.historyAnchor && result[echo].role === 'user') {
+      minAnchoredIndex = Math.max(minAnchoredIndex, echo + 1);
+      continue;
+    }
     const message = echo < 0 ? entry.message : result.splice(echo, 1)[0];
     if (echo >= 0 && echo < minAnchoredIndex) minAnchoredIndex--;
     if (echo < 0 && !entry.historyAnchor) syntheticRows.add(message);
 
     if (entry.historyAnchor) {
-      const anchorMs = Date.parse(entry.historyAnchor.createdAt);
-      const anchorRowid = entry.historyAnchor.rowid;
-      let insertAt = result.length;
-      if (Number.isFinite(anchorMs)) {
-        for (let i = minAnchoredIndex; i < result.length; i++) {
-          const row = result[i];
-          if (syntheticRows.has(row) || !isOutboxHostTimelineRow(row)) continue;
-          const rowMs = Date.parse(row.createdAt);
-          if (!Number.isFinite(rowMs)) continue;
-          const rowid = typeof row.rowid === 'number' && Number.isFinite(row.rowid) ? row.rowid : undefined;
-          if (rowMs > anchorMs || (rowMs === anchorMs && rowid !== undefined && rowid > anchorRowid)) {
-            insertAt = i;
-            break;
-          }
-        }
-      }
+      const insertAt = findOutboxHistoryInsertionIndex(result, minAnchoredIndex, entry.historyAnchor,
+        (row) => syntheticRows.has(row) ? undefined : readOutboxTimelineOrder(row));
       result.splice(insertAt, 0, message);
       minAnchoredIndex = insertAt + 1;
       continue;
@@ -212,6 +202,7 @@ export function projectOptimisticUserMessages(
     let after = anchored ? minAnchoredIndex - 1 : -1;
     let matchedId = false;
     let hasComparableHostRow = false;
+    let liveTail = -1;
     for (let i = 0; i < result.length; i++) {
       const row = result[i];
       const hostRow = anchored && !syntheticRows.has(row) && isOutboxHostTimelineRow(row);
@@ -219,17 +210,20 @@ export function projectOptimisticUserMessages(
         after = Math.max(after, i);
         matchedId = true;
       }
-      if (hasAfterMs && hostRow) {
-        const rowMs = Date.parse(row.createdAt);
-        if (Number.isFinite(rowMs)) {
+      if (hasAfterMs && !syntheticRows.has(row)) {
+        const order = readOutboxTimelineOrder(row);
+        if (order === 'live') {
+          if (i >= minAnchoredIndex && liveTail < 0) liveTail = i;
+        } else if (order) {
           hasComparableHostRow = true;
-          if (rowMs <= afterMs) after = Math.max(after, i);
+          if (order.ms <= afterMs) after = Math.max(after, i);
         }
       }
     }
     if (anchored && !matchedId && !hasComparableHostRow) {
-      result.push(message);
-      minAnchoredIndex = result.length;
+      const insertAt = liveTail < 0 ? result.length : liveTail;
+      result.splice(insertAt, 0, message);
+      minAnchoredIndex = insertAt + 1;
       continue;
     }
     // Switching is applied after enqueue but before this send. Its boundary

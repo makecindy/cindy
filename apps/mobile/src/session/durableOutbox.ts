@@ -72,11 +72,47 @@ export function isDurableOutboxTimelineAnchor(value: unknown): value is DurableO
   );
 }
 
-export function isOutboxHostTimelineRow(row: Pick<RemoteMessage, 'id' | 'clientId' | 'agentMeta'>): boolean {
-  return !row.id.startsWith('mobile-system-')
-    && !row.clientId.startsWith('mobile-system-')
-    && row.agentMeta?.isStreaming !== true
-    && row.agentMeta?.streaming !== true;
+type OutboxTimelineRow = Pick<RemoteMessage, 'id' | 'clientId' | 'agentMeta'>;
+
+function isOutboxLocalTimelineRow(row: OutboxTimelineRow): boolean {
+  return row.id.startsWith('mobile-system-') || row.clientId.startsWith('mobile-system-');
+}
+
+function isOutboxStreamingTimelineRow(row: OutboxTimelineRow): boolean {
+  return row.agentMeta?.isStreaming === true || row.agentMeta?.streaming === true;
+}
+
+export function isOutboxHostTimelineRow(row: OutboxTimelineRow): boolean {
+  return !isOutboxLocalTimelineRow(row) && !isOutboxStreamingTimelineRow(row);
+}
+
+export type OutboxTimelineOrder = { ms: number; rowid?: number } | 'live' | undefined;
+
+export function readOutboxTimelineOrder(row: OutboxTimelineRow & Pick<RemoteMessage, 'createdAt' | 'rowid'>): OutboxTimelineOrder {
+  if (isOutboxLocalTimelineRow(row)) return undefined;
+  const rowid = typeof row.rowid === 'number' && Number.isFinite(row.rowid) ? row.rowid : undefined;
+  if (rowid === undefined && isOutboxStreamingTimelineRow(row)) return 'live';
+  const ms = Date.parse(row.createdAt);
+  return Number.isFinite(ms) ? { ms, rowid } : undefined;
+}
+
+export function findOutboxHistoryInsertionIndex<Row>(
+  rows: readonly Row[], start: number, anchor: DurableHistoryAnchor, readOrder: (row: Row) => OutboxTimelineOrder,
+): number {
+  const anchorMs = Date.parse(anchor.createdAt);
+  if (!Number.isFinite(anchorMs)) return rows.length;
+  let liveTail = rows.length;
+  for (let index = start; index < rows.length; index++) {
+    const order = readOrder(rows[index]);
+    if (order === 'live') liveTail = Math.min(liveTail, index);
+    else if (order) {
+      if (order.ms > anchorMs || (order.ms === anchorMs && order.rowid !== undefined && order.rowid > anchor.rowid)) {
+        return index;
+      }
+      liveTail = rows.length;
+    }
+  }
+  return liveTail;
 }
 
 /** Capture a clock-skew-free send boundary for idle sends; busy follow-ups stay at the tail until history confirms. */

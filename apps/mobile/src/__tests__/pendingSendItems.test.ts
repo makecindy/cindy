@@ -446,6 +446,49 @@ describe('reply before user echo', () => {
     expect(merged.indexOf(pending[0])).toBe(1);
   });
 
+  it.each(['observed history', 'empty task'])('keeps the host echo in place after offline enqueue with %s', (boundary) => {
+    const olderReply = row('older-reply', 'assistant', 1);
+    const desktopSend = { ...row('desktop-send', 'user', 3), rowid: 2 };
+    const desktopReply = { ...row('desktop-reply', 'assistant', 4), rowid: 3 };
+    const mobileEcho = { ...row('mobile-send', 'user', 4), rowid: 4 };
+    const mobileReply = { ...row('mobile-reply', 'assistant', 4), rowid: 5 };
+    const timelineAnchor = boundary === 'observed history' ? { afterCreatedAt: olderReply.createdAt } : { firstInSession: true as const };
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [], timelineAnchor,
+      item: buildOutboxItem({ clientId: mobileEcho.clientId, sessionId, text: 'sent offline', permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
+    };
+    const source = [olderReply, desktopSend, desktopReply, mobileEcho, mobileReply];
+    const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
+    expect(projectOptimisticUserMessages(source, slots)).toEqual(source);
+  });
+
+  it.each([
+    { role: 'assistant', exact: true, clock: '2020-01-01' },
+    { role: 'thinking', exact: true, clock: '2030-01-01' },
+    { role: 'assistant', exact: false, clock: '2020-01-01' },
+    { role: 'thinking', exact: false, clock: '2030-01-01' },
+  ] as const)('puts the send before live $role without trusting its $clock timestamp (exact=$exact)', ({ role, exact, clock }) => {
+    const card = row('mobile-system-help', 'system', 7);
+    const live = { ...row('live', role, 6), content: { text: 'Live activity' }, createdAt: new Date(clock).toISOString(), agentMeta: { isStreaming: true } };
+    const source = [card, live];
+    const message = row('sent', 'user', 3);
+    const anchor = exact
+      ? { historyAnchor: { createdAt: message.createdAt, rowid: 3 } }
+      : { timelineAnchor: { afterCreatedAt: row('cached-before', 'assistant', 2).createdAt } };
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'alice', deviceId: 'dev', createdAt: 1, state: 'host-owned', uploads: [], ...anchor,
+      item: buildOutboxItem({ clientId: message.clientId, sessionId, text: 'sent', permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] }),
+    };
+    const slots = mergeAnchoredOutboxOptimisticUsers([], [record], sessionId, NO_IDS, NO_IDS);
+    expect(projectOptimisticUserMessages(source, slots).map((item) => item.clientId)).toEqual([card.clientId, message.clientId, live.clientId]);
+
+    const beforeLive = buildMobileMessageRenderItems([card]);
+    const liveItems = buildMobileMessageRenderItems([live], { isSessionStreaming: true });
+    const pending = build({ outbox: [outboxItem(message.clientId, { deliveryAccepted: true, dispatching: true, ...anchor })] });
+    expect(liveItems.length).toBeGreaterThan(0);
+    expect(mergePendingSendItems([...beforeLive, ...liveItems], pending, NO_IDS)).toEqual([...beforeLive, ...pending, ...liveItems]);
+  });
+
   it('moves the host anchor cursor back when the next send removes an echo ahead of it', () => {
     const first = { ...row('first', 'user', 2), rowid: 3 };
     const next = { ...row('next', 'user', 3), rowid: 4 };

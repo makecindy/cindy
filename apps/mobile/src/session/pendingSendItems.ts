@@ -32,7 +32,7 @@ import {
   stripChatQuoteMarkerLines,
 } from '@cindy/maker-shared/chat-quotes';
 import { i18n } from '@/i18n';
-import { isOutboxHostTimelineRow } from '@/session/durableOutbox';
+import { findOutboxHistoryInsertionIndex, isOutboxHostTimelineRow, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
 import type { MobileOutboxDisplayItem, MobileOutboxThumb } from '@/session/sessionOutbox';
 import {
   buildVisibleSentInlineTokens,
@@ -192,52 +192,41 @@ function isAgentSwitchRenderItem(item: MobileMessageRenderItem | undefined): boo
   return item?.type === 'message' && item.message.source.role === 'agent_switch';
 }
 
-function renderItemHostTimeMs(item: MobileMessageRenderItem): number {
-  switch (item.type) {
-    case 'message':
-    case 'thinking':
-      return isOutboxHostTimelineRow(item.message.source) ? Date.parse(item.message.source.createdAt) : NaN;
-    case 'tool_group':
-    case 'tool_media':
-      return Date.parse(item.tools[0]?.source.createdAt ?? '');
-    case 'todo':
-    case 'agent_task':
-      return Date.parse(item.createdAt ?? '');
-    case 'work_group':
-      if (typeof item.startedAtMs === 'number' && Number.isFinite(item.startedAtMs)) return item.startedAtMs;
-      for (const child of item.children) {
-        const ms = renderItemHostTimeMs(child);
-        if (Number.isFinite(ms)) return ms;
-      }
-      return NaN;
-    case 'subagent_group':
-      for (const child of item.childItems) {
-        const ms = renderItemHostTimeMs(child);
-        if (Number.isFinite(ms)) return ms;
-      }
-      return NaN;
-    case 'pending_send':
-      return item.historyAnchor ? Date.parse(item.historyAnchor.createdAt) : NaN;
-    case 'fork_origin':
-    case 'bot_started_tasks':
-      return NaN;
-  }
+function timelineOrderAt(ms: number, rowid?: number): OutboxTimelineOrder {
+  return Number.isFinite(ms) ? { ms, rowid } : undefined;
 }
 
-function renderItemHostRowid(item: MobileMessageRenderItem): number | undefined {
+function renderGroupTimelineOrder(items: readonly MobileMessageRenderItem[]): OutboxTimelineOrder {
+  let hasLive = false;
+  for (const child of items) {
+    const order = renderItemTimelineOrder(child);
+    if (order === 'live') hasLive = true;
+    else if (order) return order;
+  }
+  return hasLive ? 'live' : undefined;
+}
+
+function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineOrder {
   switch (item.type) {
     case 'message':
     case 'thinking':
-      return typeof item.message.source.rowid === 'number' && Number.isFinite(item.message.source.rowid)
-        ? item.message.source.rowid : undefined;
+      return readOutboxTimelineOrder(item.message.source);
     case 'tool_group':
     case 'tool_media': {
-      const rowid = item.tools[0]?.source.rowid;
-      return typeof rowid === 'number' && Number.isFinite(rowid) ? rowid : undefined;
+      const source = item.tools[0]?.source;
+      return source ? readOutboxTimelineOrder(source) : undefined;
     }
+    case 'todo':
+    case 'agent_task':
+      return timelineOrderAt(Date.parse(item.createdAt ?? ''));
+    case 'work_group':
+      return (item.deferred ? timelineOrderAt(item.startedAtMs ?? NaN) : undefined) ?? renderGroupTimelineOrder(item.children);
+    case 'subagent_group':
+      return renderGroupTimelineOrder(item.childItems);
     case 'pending_send':
-      return item.historyAnchor?.rowid;
-    default:
+      return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
+    case 'fork_origin':
+    case 'bot_started_tasks':
       return undefined;
   }
 }
@@ -286,20 +275,7 @@ function insertAnchoredOutboxItems(
 
   for (const item of anchored) {
     if (item.historyAnchor) {
-      const anchorMs = Date.parse(item.historyAnchor.createdAt);
-      const anchorRowid = item.historyAnchor.rowid;
-      let insertAt = result.length;
-      if (Number.isFinite(anchorMs)) {
-        for (let index = minCursor; index < result.length; index += 1) {
-          const itemMs = renderItemHostTimeMs(result[index]);
-          if (!Number.isFinite(itemMs)) continue;
-          const itemRowid = renderItemHostRowid(result[index]);
-          if (itemMs > anchorMs || (itemMs === anchorMs && itemRowid !== undefined && itemRowid > anchorRowid)) {
-            insertAt = index;
-            break;
-          }
-        }
-      }
+      const insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
       result.splice(insertAt, 0, item);
       minCursor = insertAt + 1;
       continue;
@@ -321,6 +297,7 @@ function insertAnchoredOutboxItems(
     let afterIndex = minCursor - 1;
     let matchedId = false;
     let hasComparableHostItem = false;
+    let liveTail = -1;
     for (let index = minCursor; index < result.length; index += 1) {
       const candidate = result[index];
       if (idSet && renderItemMatchesClientIds(candidate, idSet)) {
@@ -328,14 +305,19 @@ function insertAnchoredOutboxItems(
         matchedId = true;
       }
       if (hasAfterMs) {
-        const candidateMs = renderItemHostTimeMs(candidate);
-        if (Number.isFinite(candidateMs)) {
+        const order = renderItemTimelineOrder(candidate);
+        if (order === 'live') {
+          if (liveTail < 0) liveTail = index;
+        } else if (order) {
           hasComparableHostItem = true;
-          if (candidateMs <= afterMs) afterIndex = Math.max(afterIndex, index);
+          if (order.ms <= afterMs) afterIndex = Math.max(afterIndex, index);
         }
       }
     }
-    if (!matchedId && !hasComparableHostItem) continue;
+    if (!matchedId && !hasComparableHostItem) {
+      if (liveTail < 0) continue;
+      afterIndex = liveTail - 1;
+    }
     while (
       result[afterIndex + 1]?.type === 'bot_started_tasks'
       || isAgentSwitchRenderItem(result[afterIndex + 1])
