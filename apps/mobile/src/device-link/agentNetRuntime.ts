@@ -1,5 +1,5 @@
 import * as Network from 'expo-network';
-import { AppState } from 'react-native';
+import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate, resolveUdpServerPortable,
   type SessionConfig, type SessionHandle,
@@ -700,7 +700,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       } catch { if (current?.socket === socket) schedule(true); }
       finally { renewing = false; }
     };
-    const foreground = AppState.addEventListener('change', state => { if (state === 'active') {
+    const foreground = subscribeAppForegroundState(state => { if (state === 'active') {
       void renew();
       if (current?.socket === socket && scopeCurrent()) trackMediaDirectory(socket.refreshDirectory());
     } });
