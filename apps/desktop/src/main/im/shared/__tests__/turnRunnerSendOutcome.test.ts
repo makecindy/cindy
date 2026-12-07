@@ -8169,6 +8169,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       };
       const switchedHarness = createSessionHarness(async () => ({ accepted: true }), 'sess-im-offline-switch');
       const createSessionSpy = vi.fn(async () => {
+        expect(coldLockHeld).toBe(true);
         if (currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
         return switchedHarness.session;
       });
@@ -8188,8 +8189,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         findActiveSession: vi.fn(async () => currentRow),
         peekSessionById: vi.fn(async () => currentRow),
       };
-      const tryModelGroupOverloadFallback = vi.fn(async () => {
+      const tryModelGroupOverloadFallback = vi.fn(async (_sessionId: string, { isCurrent }: { isCurrent?: () => boolean }) => {
         expect(coldLockHeld).toBe(false);
+        expect(isCurrent?.()).toBe(true);
         currentRow = { ...currentRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
         return {
           outcome: 'switched' as const,
@@ -8225,6 +8227,29 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           }),
         );
         expect(createSessionSpy).toHaveBeenCalledTimes(2);
+        expect(switchedHarness.send).toHaveBeenCalledTimes(1);
+        expect(coldLockHeld).toBe(false);
+
+        currentRow = { ...baseOfflineRow, id: 'sess-im-offline-switch' };
+        tryModelGroupOverloadFallback.mockImplementationOnce(async (_sessionId, { isCurrent }) => {
+          expect(coldLockHeld).toBe(false);
+          expect(await switchRunner.stopActiveTurn({ botContextId: 'bot-offline', userId: 'ou_offline_user' }))
+            .toEqual({ stopped: true, droppedQueued: 0 });
+          expect(isCurrent?.()).toBe(false);
+          return { outcome: 'switched', sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Mac Studio' } };
+        });
+        await switchRunner.disposeAllSessions();
+        const aborted = await switchRunner.dispatchAgentTurn({
+          botContextId: 'bot-offline',
+          userId: 'ou_offline_user',
+          text: '取消切换',
+          attachments: [],
+          userMessageId: 'msg-im-offline-switch-cancel',
+          queueMode: 'external',
+          beforeProviderStart: async () => undefined,
+        });
+        expect(aborted).toEqual({ kind: 'rejected', reason: 'aborted' });
+        expect(createSessionSpy).toHaveBeenCalledTimes(3);
         expect(switchedHarness.send).toHaveBeenCalledTimes(1);
         expect(coldLockHeld).toBe(false);
       } finally {

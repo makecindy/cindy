@@ -111,13 +111,14 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
     const attemptToken = nextFallbackAttemptToken++;
     let fallbackSession: RuntimeSession | null = null;
     try {
-      const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible
+      const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible || options.locationUnavailable
         ? {
             retrySameSource: false,
             accountUnavailable: options.accountUnavailable === true,
             hasImages: options.hasImages,
             ...(options.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
             ...(options.locationUnavailable ? { locationUnavailable: true as const } : {}),
+            ...(!modelGroupEligible ? { botOnly: true as const } : {}),
             ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
           }
         : undefined;

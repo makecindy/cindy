@@ -339,6 +339,7 @@ export interface ModelGroupRecovery {
   providerGroupExhausted?: true;
   /** The current remote computer or share location is offline/unreachable: skip every candidate on that location. */
   locationUnavailable?: true;
+  botOnly?: true;
   /**
    * Zero-output channel replay clientId: when a cross-engine switch builds a handoff for a turn whose
    * user message is already persisted and will be replayed verbatim on the new engine, pass its clientId

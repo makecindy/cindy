@@ -570,6 +570,22 @@ describe('createChannelModelGroupOverloadFallback', () => {
     expect(isChannelStartupFallbackCandidateError(closedErr)).toBe(false);
     expect(isChannelStartupFallbackCandidateError(new Error('SQLITE_BUSY: database is locked'))).toBe(false);
 
+    for (const errorData of [new Error('connect ECONNRESET'), { errorStatus: 503, message: 'gateway error' }]) {
+      expect(isChannelStartupFallbackCandidateError(errorData)).toBe(false);
+      for (const modelGroupAutoSwitch of [true, false]) {
+        expect(decideChannelFallbackRecovery({
+          errorData,
+          sameSourceAttempt: 0,
+          hasOutput: false,
+          hadInTurnOverloadRetry: false,
+          canSwitchAccount: false,
+          modelGroupAutoSwitch,
+          botFallback: true,
+          fromStartupFailure: true,
+        })).toEqual({ action: 'stop' });
+      }
+    }
+
     const decision = decideChannelFallbackRecovery({
       errorData: offlineErr,
       sameSourceAttempt: 0,
@@ -623,6 +639,20 @@ describe('createChannelModelGroupOverloadFallback', () => {
       }),
       'unavailable',
       undefined,
+    );
+
+    const runBotFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => false,
+      canUseBotFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      log: { warn: vi.fn() },
+    });
+    await runBotFallback('bot-offline', { hasImages: false, allowBotFallback: true, locationUnavailable: true });
+    expect(maybeApply).toHaveBeenLastCalledWith(
+      'bot-offline', 1, expect.any(Number), true, expect.any(Function),
+      expect.objectContaining({ locationUnavailable: true, botOnly: true }), 'fallback', undefined,
     );
   });
 });

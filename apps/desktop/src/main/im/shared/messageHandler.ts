@@ -545,6 +545,14 @@ export function createMessageHandler(
         (!adapter.prepareAgentTurnText ? event.replyContext : undefined);
       const turnArgs: ImRunAgentTurnArgs = {
         ...(event.assertCurrent ? { beforeProviderStart: async () => { event.assertCurrent?.(); } } : {}),
+        isInputCurrent: () => {
+          try {
+            event.assertCurrent?.();
+            return event.delivery?.isCancelled?.() !== true;
+          } catch {
+            return false;
+          }
+        },
         ...(notificationSessionId ? {
           notificationSessionId,
           revalidateNotificationReply: async () => {
@@ -637,6 +645,7 @@ export function createMessageHandler(
           },
         });
         if (dispatch.kind === 'busy') event.delivery.defer();
+        else if (dispatch.kind === 'rejected' && dispatch.reason === 'aborted') event.delivery.accept();
         else if (dispatch.kind === 'rejected') {
           const text = dispatch.notice ?? (dispatch.reason === 'missing_auth' ? ui.agent.apiKeyMissing
             : dispatch.reason === 'companion_unavailable'

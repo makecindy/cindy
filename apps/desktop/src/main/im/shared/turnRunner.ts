@@ -589,6 +589,7 @@ type DefaultRouteTargetResolution =
 export interface ImRunAgentTurnArgs {
   /** Revalidate the ingress lease immediately before provider start, including internally queued sends. */
   beforeProviderStart?: () => Promise<void>;
+  isInputCurrent?: () => boolean;
   sourceDescription?: string;
   /**
    * 本条消息的渠道来源事实。turnRunner 按 adapter 的展示渠道（飞书 / Lark …）
@@ -962,6 +963,7 @@ export function createTurnRunner(
    *  the cache, both spawn a maker session, and the second clobbers the first
    *  in `sessionStates`. */
   const wiringInFlight = new Map<string, Promise<SessionState>>();
+  const preWireTurns = new Set<{ sessionId: string; userId: string; scopeKey?: string; attached: boolean; cancelled: boolean }>();
   // New wiring must not adopt a replacement that a disposed preparation owns.
   const runtimePreparations = new Map<string, Promise<void>>();
   // Maker bounds its wait, not native teardown. Keep exact old-close ownership
@@ -1303,6 +1305,7 @@ export function createTurnRunner(
     },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
+    const account = captureImAccountGeneration();
     // 个人机器人的群成员轮次(交给伙伴回复时按伙伴规则, 不算)。
     const guestCapped = isPersonalGuest(args);
     // 群成员的轮次必须带渠道的群轮次策略(最高自动审批); 渠道漏挂时不按会话档位放行。
@@ -1418,19 +1421,31 @@ export function createTurnRunner(
     const cold = deps.prepareUnhealthySession && deps.acquirePendingAgentSwitch
       && !sessionStates.has(target.row.id) && !wiringInFlight.has(target.row.id)
       && !getMaker().getSession(target.row.id);
-    if (cold && deps.acquirePendingAgentSwitch) {
-      let release: (() => void) | undefined;
-      const releaseOnce = () => { const held = release; release = undefined; held?.(); };
-      const id = target.row.id;
-      try {
-        let refreshed: ImSessionRow;
+    const id = target.row.id;
+    const preWireTurn = { sessionId: id, userId, scopeKey, attached: target.attached, cancelled: false };
+    const isCurrent = () => !preWireTurn.cancelled && account !== null && isImAccountGenerationCurrent(account)
+      && args.isInputCurrent?.() !== false;
+    preWireTurns.add(preWireTurn);
+    let release: (() => void) | undefined;
+    const releaseOnce = () => { const held = release; release = undefined; held?.(); };
+    const hasImages = attachments.some((att) => att.kind === 'image');
+    const acquirePreWireLock = async (channelOwned: boolean) => {
+      release = await deps.acquirePendingAgentSwitch?.(id, {
+        channelOwned,
+        ...(hasImages ? { hasImages: true } : {}),
+      });
+    };
+    const finishPreWire = () => {
+      preWireTurns.delete(preWireTurn);
+      releaseOnce();
+    };
+    try {
+      let refreshed: ImSessionRow | undefined;
+      if (cold) {
         try {
           if ((!target.attached && !target.notificationReply && !target.botOwned) || target.botOwned?.lane === 'channel')
             coldWiringVendorOptions.set(id, adapter.buildVendorOptions(userId, target.scopeKey));
-          release = await deps.acquirePendingAgentSwitch(id, {
-            channelOwned: !target.attached && !target.notificationReply && !target.botOwned,
-            ...(attachments.some((att) => att.kind === 'image') ? { hasImages: true } : {}),
-          });
+          await acquirePreWireLock(!target.attached && !target.notificationReply && !target.botOwned);
           const current = await repo.peekSessionById(id);
           if (!current) throw new Error(`session ${id} missing after cold route preparation`);
           refreshed = current;
@@ -1451,21 +1466,20 @@ export function createTurnRunner(
           }
           return { kind: 'rejected', reason: normalized.reason, ...(friendly ? { notice: friendly } : {}) };
         }
-        return await dispatchPreparedAgentTurn(args, { ...target, authChecked: false }, {
-          row: refreshed, release: releaseOnce,
-        });
-      } finally {
-        releaseOnce();
-        coldWiringVendorOptions.delete(id);
       }
+      return await dispatchPreparedAgentTurn(args, cold ? { ...target, authChecked: false } : target, {
+        row: refreshed, release: releaseOnce, reacquire: () => acquirePreWireLock(false), isCurrent, finish: finishPreWire,
+      });
+    } finally {
+      finishPreWire();
+      if (cold) coldWiringVendorOptions.delete(id);
     }
-    return dispatchPreparedAgentTurn(args, target);
   }
 
   async function dispatchPreparedAgentTurn(
     args: Parameters<typeof dispatchAgentTurnInternal>[0],
     target: RouteTarget,
-    cold?: { row: ImSessionRow; release(): void },
+    preWire: { row?: ImSessionRow; release(): void; reacquire(): Promise<void>; isCurrent(): boolean; finish(): void },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     // 个人机器人的群成员轮次(落在伙伴任务上的按伙伴规则): 排队时记下, 渠道策略不可跳过。
@@ -1474,7 +1488,8 @@ export function createTurnRunner(
     // Keep the entry row for title/new-conversation decisions; use the refreshed execution
     // row for authentication and wiring after a recovery clears its native id.
     const row = target.row;
-    let activeRow = cold?.row ?? row;
+    const cold = Boolean(preWire.row);
+    let activeRow = preWire.row ?? row;
     let routeRow = effectiveRuntimeAuthRow(activeRow);
     const coldCompanion = target.botOwned && (!!cold || (!sessionStates.has(row.id)
       && !wiringInFlight.has(row.id) && !getMaker().getSession(row.id)));
@@ -1482,6 +1497,64 @@ export function createTurnRunner(
     let followTarget: ImDefaultRoute | null | undefined = null;
     let deferAuthToModelGroup = false;
     let preWireFallbackAttempts = 0;
+    const abortBeforeWiring = async (turn?: TurnState): Promise<ImTurnDispatch> => {
+      preWire.release();
+      if (turn) await completeTurnCallbackAfterAck(turn);
+      else await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
+      return { kind: 'rejected', reason: 'aborted' };
+    };
+    const recoverPreWire = async (error: unknown, stage: 'remote-auth' | 'wiring') => {
+      if (!preWire.isCurrent() || !deps.tryModelGroupOverloadFallback || !isChannelStartupFallbackCandidateError(error)) return null;
+      const [modelGroupAutoSwitch, botFallback] = await Promise.all([
+        deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false),
+        deps.canUseBotRuntimeFallback?.(row.id).catch(() => false),
+      ]);
+      const decision = decideChannelFallbackRecovery({
+        errorData: error,
+        sameSourceAttempt: 0,
+        totalAttempt: preWireFallbackAttempts,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch,
+        botFallback,
+        fromStartupFailure: true,
+      });
+      if (decision.action !== 'switch-model-group' || !preWire.isCurrent()) return null;
+      preWire.release();
+      let fallbackResult: ChannelModelGroupOverloadFallbackResult;
+      try {
+        fallbackResult = await deps.tryModelGroupOverloadFallback(row.id, {
+          hasImages: attachments.some((att) => att.kind === 'image'),
+          accountUnavailable: decision.accountUnavailable,
+          ...(decision.locationUnavailable ? { locationUnavailable: true } : {}),
+          providerGroupExhausted: decision.providerGroupExhausted,
+          fallbackReason: decision.cause,
+          allowBotFallback: decision.allowBotFallback,
+          isCurrent: preWire.isCurrent,
+        });
+      } catch (fallbackErr) {
+        log.warn(
+          `[${channel}/turn] ${stage} Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+        );
+        return null;
+      }
+      if (fallbackResult.outcome !== 'switched' || !preWire.isCurrent()) return null;
+      let refreshed: ImSessionRow | null;
+      try {
+        await preWire.reacquire();
+        if (!preWire.isCurrent()) return null;
+        refreshed = await repo.peekSessionById(row.id);
+      } catch (error) {
+        if (!preWire.isCurrent()) return null;
+        throw error;
+      }
+      if (!preWire.isCurrent()) return null;
+      if (!refreshed) throw createSessionUnavailableError('SESSION_CLOSED', 'Session closed during startup recovery');
+      preWireFallbackAttempts += 1;
+      return refreshed;
+    };
+    if (!preWire.isCurrent()) return abortBeforeWiring();
     // 伙伴任务(主任务 / channel 专线)用伙伴自己的模型链, 不跟随渠道默认。
     const sharedSession =
       target.attached || target.notificationReply === true || target.botOwned?.lane === 'canonical';
@@ -1507,58 +1580,15 @@ export function createTurnRunner(
             }
           : routeRow;
         const auth = await checkImRouteAuthDetailed(authRow, undefined, authCheckDeps());
+        if (!preWire.isCurrent()) return abortBeforeWiring();
         if (auth.ok) break;
-        if (
-          auth.remoteError &&
-          deps.tryModelGroupOverloadFallback &&
-          isChannelStartupFallbackCandidateError(auth.remoteError)
-        ) {
-          const [modelGroupAutoSwitch, botFallback] = await Promise.all([
-            deps.canUseModelGroupOverloadFallback
-              ? deps.canUseModelGroupOverloadFallback(row.id).catch(() => false)
-              : Promise.resolve(false),
-            deps.canUseBotRuntimeFallback
-              ? deps.canUseBotRuntimeFallback(row.id).catch(() => false)
-              : Promise.resolve(false),
-          ]);
-          const decision = decideChannelFallbackRecovery({
-            errorData: auth.remoteError,
-            sameSourceAttempt: 0,
-            totalAttempt: preWireFallbackAttempts,
-            hasOutput: false,
-            hadInTurnOverloadRetry: false,
-            canSwitchAccount: false,
-            modelGroupAutoSwitch,
-            botFallback,
-            fromStartupFailure: true,
-          });
-          if (decision.action === 'switch-model-group') {
-            cold?.release();
-            let fallbackResult: ChannelModelGroupOverloadFallbackResult | null = null;
-            try {
-              fallbackResult = await deps.tryModelGroupOverloadFallback(row.id, {
-                hasImages: attachments.some((att) => att.kind === 'image'),
-                accountUnavailable: decision.accountUnavailable,
-                ...(decision.locationUnavailable ? { locationUnavailable: true } : {}),
-                providerGroupExhausted: decision.providerGroupExhausted,
-                fallbackReason: decision.cause,
-                allowBotFallback: decision.allowBotFallback,
-              });
-            } catch (fallbackErr) {
-              log.warn(
-                `[${channel}/turn] pre-wire remote auth Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
-              );
-            }
-            if (fallbackResult?.outcome === 'switched') {
-              preWireFallbackAttempts += 1;
-              followTarget = null;
-              const refreshed = await repo.peekSessionById(row.id);
-              if (refreshed) {
-                activeRow = refreshed;
-                routeRow = effectiveRuntimeAuthRow(refreshed);
-              }
-              continue;
-            }
+        if (auth.remoteError && !followTarget) {
+          const refreshed = await recoverPreWire(auth.remoteError, 'remote-auth');
+          if (!preWire.isCurrent()) return abortBeforeWiring();
+          if (refreshed) {
+            activeRow = refreshed;
+            routeRow = effectiveRuntimeAuthRow(refreshed);
+            continue;
           }
         }
         // 冷会话持有租约时，发前切源已经跑过；落定来源仍缺授权就直接拒绝。
@@ -1769,12 +1799,13 @@ export function createTurnRunner(
       }
     }
     let state: SessionState;
-    let wiringFallbackAttempts = preWireFallbackAttempts;
     while (true) {
+      if (!preWire.isCurrent()) return abortBeforeWiring(turn);
       try {
         state = await ensureSessionWired(wireTarget, userId);
         break;
       } catch (err) {
+        if (!preWire.isCurrent()) return abortBeforeWiring(turn);
         if (isCredentialModeSwitchBusyError(err)) {
           if (args.queueMode === 'internal') {
             const consumed = (await args.onEarlyReject?.('credential_mode_switch', ui.agent.credentialBusy)) ?? false;
@@ -1788,69 +1819,12 @@ export function createTurnRunner(
           }
           return { kind: 'busy', reason: 'credential_mode_switch' };
         }
-        if (
-          deps.tryModelGroupOverloadFallback &&
-          isChannelStartupFallbackCandidateError(err)
-        ) {
-          const [modelGroupAutoSwitch, botFallback] = await Promise.all([
-            deps.canUseModelGroupOverloadFallback
-              ? deps.canUseModelGroupOverloadFallback(row.id).catch(() => false)
-              : Promise.resolve(false),
-            deps.canUseBotRuntimeFallback
-              ? deps.canUseBotRuntimeFallback(row.id).catch(() => false)
-              : Promise.resolve(false),
-          ]);
-          const decision = decideChannelFallbackRecovery({
-            errorData: err,
-            sameSourceAttempt: 0,
-            totalAttempt: wiringFallbackAttempts,
-            hasOutput: false,
-            hadInTurnOverloadRetry: false,
-            canSwitchAccount: false,
-            modelGroupAutoSwitch,
-            botFallback,
-            fromStartupFailure: true,
-          });
-          if (decision.action === 'switch-model-group') {
-            // Release cold-start send lock before maybeApplySessionRuntimeFallback (which acquires it).
-            cold?.release();
-            let fallbackResult: ChannelModelGroupOverloadFallbackResult | null = null;
-            try {
-              fallbackResult = await deps.tryModelGroupOverloadFallback(row.id, {
-                hasImages: attachments.some((att) => att.kind === 'image'),
-                accountUnavailable: decision.accountUnavailable,
-                ...(decision.locationUnavailable ? { locationUnavailable: true } : {}),
-                providerGroupExhausted: decision.providerGroupExhausted,
-                fallbackReason: decision.cause,
-                allowBotFallback: decision.allowBotFallback,
-              });
-            } catch (fallbackErr) {
-              log.warn(
-                `[${channel}/turn] cold-wiring Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
-              );
-            }
-            if (fallbackResult?.outcome === 'switched') {
-              wiringFallbackAttempts += 1;
-              turn.overloadRetryCount += 1;
-              const refreshed = await repo.peekSessionById(row.id);
-              if (refreshed) {
-                wireTarget = {
-                  ...wireTarget,
-                  row: {
-                    ...wireTarget.row,
-                    agentKind: refreshed.agentKind,
-                    model: refreshed.model,
-                    effort: refreshed.effort,
-                    fastMode: refreshed.fastMode,
-                    providerId: refreshed.providerId,
-                    agentDeviceId: refreshed.agentDeviceId ?? null,
-                    sdkSessionId: refreshed.sdkSessionId,
-                  },
-                };
-              }
-              continue;
-            }
-          }
+        const refreshed = await recoverPreWire(err, 'wiring');
+        if (!preWire.isCurrent()) return abortBeforeWiring(turn);
+        if (refreshed) {
+          turn.overloadRetryCount = preWireFallbackAttempts;
+          wireTarget = { ...wireTarget, row: refreshed };
+          continue;
         }
         const friendly = await formatPersonalImFailureMessage(err, wireTarget.row.id, {
           modelLabel: wireTarget.row.model,
@@ -1882,7 +1856,8 @@ export function createTurnRunner(
 
     // The regular dispatch path takes the same lock again; release the cold-start lease
     // only after wiring has consumed the refreshed route, including on all early exits.
-    cold?.release();
+    preWire.release();
+    if (!preWire.isCurrent()) return abortBeforeWiring(turn);
     await repoTouchUserSent(row.id);
 
     // 接管 session 首条消息自动改 title — 对齐 desktop new maker (makerChatStore
@@ -2008,6 +1983,8 @@ export function createTurnRunner(
         : {}),
     };
 
+    if (!preWire.isCurrent()) return abortBeforeWiring(turn);
+    preWire.finish();
     // A new authenticated input resumes the existing FIFO after a subscription rejection.
     const resumeQueued = state.waitingForAuthRetry;
     state.waitingForAuthRetry = false;
@@ -6251,6 +6228,9 @@ export function createTurnRunner(
    * 仅对 attached=true 的 sessionStates entry 生效, 其他情况 noop。
    */
   function detachFromSession(sessionId: string): void {
+    for (const turn of preWireTurns) {
+      if (turn.sessionId === sessionId && turn.attached) turn.cancelled = true;
+    }
     const state = sessionStates.get(sessionId);
     if (!state?.attached) return;
     if (state.queue.length > 0) {
@@ -6289,6 +6269,7 @@ export function createTurnRunner(
   }
 
   function disposeAllSessions(): Promise<void> {
+    for (const turn of preWireTurns) turn.cancelled = true;
     const aborts: Promise<void>[] = [];
     for (const [, state] of sessionStates) {
       // `queue` only contains turns dispatched by this IM orchestrator. An
@@ -6441,8 +6422,15 @@ export function createTurnRunner(
     const target = args.notificationSessionId
       ? await resolveNotificationTarget(args.notificationSessionId, scopeKey)
       : await resolveExistingRouteTarget(botContextId, userId, scopeKey);
+    let stoppedBeforeWiring = false;
+    for (const turn of preWireTurns) {
+      if (turn.sessionId !== target?.row.id || turn.cancelled) continue;
+      if (args.notificationSessionId && (turn.userId !== userId || turn.scopeKey !== scopeKey)) continue;
+      turn.cancelled = true;
+      stoppedBeforeWiring = true;
+    }
     const state = target ? sessionStates.get(target.row.id) : undefined;
-    if (!state) return { stopped: false, droppedQueued: 0 };
+    if (!state) return { stopped: stoppedBeforeWiring, droppedQueued: 0 };
     const current = getMaker().getSession(state.makerSession.id);
     if (args.notificationSessionId) {
       const matches = (turn: TurnState) => turn.userId === userId && turn.scopeKey === scopeKey;
@@ -6453,7 +6441,7 @@ export function createTurnRunner(
         void completeTurnCallbackAfterAck(item.turn);
       }
       const active = state.queue[0];
-      if (!active || !matches(active)) return { stopped: removed.length > 0, droppedQueued: removed.length };
+      if (!active || !matches(active)) return { stopped: stoppedBeforeWiring || removed.length > 0, droppedQueued: removed.length };
       active.stopRequested = true;
       active.terminalKind = 'aborted';
       active.permissionWait?.abort();
@@ -6466,7 +6454,7 @@ export function createTurnRunner(
     }
     const running =
       state.queue.length > 0 || state.sendQueue.length > 0 || current?.isTurnRunning();
-    if (!running) return { stopped: false, droppedQueued: 0 };
+    if (!running) return { stopped: stoppedBeforeWiring, droppedQueued: 0 };
     const droppedQueued = state.sendQueue.length;
     // 先清排队再 abort — abort 触发的 done/error 会走 maybeDispatchNextQueued,
     // 队列不清空的话下一条排队消息会在中止后立刻自动派发。
@@ -6500,6 +6488,9 @@ export function createTurnRunner(
    * conversation thread). Idempotent.
    */
   async function disposeOneSession(sessionId: string): Promise<void> {
+    for (const turn of preWireTurns) {
+      if (turn.sessionId === sessionId) turn.cancelled = true;
+    }
     const state = sessionStates.get(sessionId);
     if (!state) return;
     state.disposalIntent = 'runtime';
@@ -6611,7 +6602,7 @@ export function createTurnRunner(
     prewireAttachedSession,
     detachFromSession,
     hasActiveWork() {
-      if (wiringInFlight.size > 0 || runtimePreparations.size > 0) return true;
+      if (preWireTurns.size > 0 || wiringInFlight.size > 0 || runtimePreparations.size > 0) return true;
       for (const state of sessionStates.values()) {
         if (
           state.queue.length > 0 ||

@@ -1248,6 +1248,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         ...turnInput,
         attachments: payload.attachments,
         queueMode: 'external',
+        isInputCurrent: () => !signal.aborted,
         beforeProviderStart: async () => {
           if (signal.aborted) throw new Error('WECHAT_CONNECTION_STOPPED');
           const accepted = await this.#requireStore().markAccepted(task.bindingEpoch, task.id);

@@ -425,7 +425,7 @@ export function isChannelStartupFallbackCandidateError(
   const signals = extractChannelTurnErrorSignals(errorData, errorReason);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
   if (isChannelOverloadError(errorData, errorReason)) return true;
-  if (isBotCandidateUnavailable(signals)) return true;
+  if (signals.reason === 'provider-rejected-before-dispatch' && signals.errorStatus === 429) return true;
   const scope = modelGroupFailureScope(signals);
   return scope !== null && scope !== 'transient';
 }
@@ -482,6 +482,9 @@ export function decideChannelFallbackRecovery(input: {
   random?: () => number;
 }): ChannelFallbackRecoveryDecision {
   if (isNonFallbackControlError(input.errorData)) return { action: 'stop' };
+  if (input.fromStartupFailure && !isChannelStartupFallbackCandidateError(input.errorData, input.errorReason)) {
+    return { action: 'stop' };
+  }
   const signals = extractChannelTurnErrorSignals(input.errorData, input.errorReason);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return { action: 'stop' };
   const forceContinuation =

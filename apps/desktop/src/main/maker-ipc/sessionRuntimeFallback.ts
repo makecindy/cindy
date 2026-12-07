@@ -67,7 +67,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
     control: { pending: unknown; generation: number; visitedRoutes: FallbackPick['visitedRoutes']; coolingRoutes?: readonly string[]; fallbackHop: number };
   } | null>;
   canApplyAutomaticRuntimeSelection(sessionId: string, generation: number): boolean;
-  readBotFallbackCandidate(sessionId: string, current: FallbackRouteProfile): Promise<{
+  readBotFallbackCandidate(sessionId: string, current: FallbackRouteProfile, unavailableDeviceId?: string): Promise<{
     isBot: boolean;
     candidate: FallbackRouteProfile | null;
     routeLocked?: boolean;
@@ -173,7 +173,8 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       // Bot routes are explicit and ordered. They switch on the first recoverable
       // failure and never depend on the generic Session fallback toggle/catalog
       // guesser. Ordinary Sessions keep their existing second-attempt behavior.
-      const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective);
+      const unavailableDeviceId = groupRecovery?.locationUnavailable ? profiles.effective.agentDeviceId || undefined : undefined;
+      const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective, unavailableDeviceId);
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       let expectedGeneration = profiles.control.generation;
       let currentForFallback: FallbackRouteProfile = profiles.effective;
@@ -195,7 +196,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           control.generation,
         );
       };
-      const group = groupRecovery
+      const group = groupRecovery && !groupRecovery.botOnly
         ? await readGroupCandidate(profiles.effective, profiles.control, groupRecovery)
         : null;
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
@@ -310,7 +311,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           }
         }
         if (!botFallback.isBot) return false;
-        const next = await readBotFallbackCandidate(sessionId, currentForFallback);
+        const next = await readBotFallbackCandidate(sessionId, currentForFallback, unavailableDeviceId);
         candidate = next.candidate;
         return candidate !== null;
       };

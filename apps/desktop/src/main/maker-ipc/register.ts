@@ -21877,6 +21877,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     current: FallbackRouteProfile,
     controlSessionId = sessionId,
     eligibleForSchedule?: (route: BotModelRoute) => boolean,
+    unavailableDeviceId?: string,
   ): Promise<{ isBot: boolean; candidate: FallbackRouteProfile | null; routeLocked?: boolean }> => {
     const [row] = await getDbClient()
       .drizzle.select({
@@ -21928,6 +21929,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // A route that failed this task a few minutes ago is tried last (model-groups.md §4.2).
     const select = (visited: readonly string[]) => selectBotFallbackRoute(
       chain, currentRoute, visited, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
+      unavailableDeviceId,
     );
     const fresh = control.coolingRoutes.length > 0 ? select([...control.visitedRoutes, ...control.coolingRoutes]) : null;
     const { route, routeLocked } = fresh?.route ? fresh : select(control.visitedRoutes);
@@ -22183,7 +22185,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     maker,
     readSessionRuntimeProfiles: (sessionId) => readSessionRuntimeProfiles(sessionId),
     canApplyAutomaticRuntimeSelection: (sessionId, generation) => canApplyAutomaticRuntimeSelection(sessionId, generation),
-    readBotFallbackCandidate: (sessionId, current) => readBotFallbackCandidate(sessionId, current),
+    readBotFallbackCandidate: (sessionId, current, unavailableDeviceId) =>
+      readBotFallbackCandidate(sessionId, current, sessionId, undefined, unavailableDeviceId),
     readModelGroupFallbackCandidate: async (sessionId, current, visited, recovery, generation) => {
       const row = await getSessionRowSnapshot(sessionId);
       const binding = row && await activeModelGroupBinding(sessionId, row);
