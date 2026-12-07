@@ -41,6 +41,7 @@ function view(target: HostTree, path: string): HostTree {
 
 function merge(target: HostTree, source: HostTree): void {
   for (const [key, value] of Object.entries(source)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const existing = target[key];
     if (isTree(value) && isTree(existing)) merge(existing, value);
     else target[key] = value;

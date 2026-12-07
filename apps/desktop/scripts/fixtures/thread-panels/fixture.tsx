@@ -31,9 +31,11 @@ const actionRoot = { ...root, authorKind: 'user' as const, isSelf: true,
 const actionReplies = [
   { ...root, id: 'reply-bot', sequence: 2, content: '已核对，说明完整。' },
   { ...actionRoot, id: 'reply-self', sequence: 3, content: '好的。' },
+  // Consecutive self reply within 5 minutes merges under `reply-self`: only the top header check stays, tracking this latest reply.
+  { ...actionRoot, id: 'reply-self-continued', sequence: 4, content: '补充一条跟进说明。', readByOthers: false },
   // The attribution avatar consumes row width even though the bubble's max-width is percentage based.
   ...[false, true].map((withReactions, index) => ({ ...actionRoot,
-    id: withReactions ? 'reply-mask-reactions' : 'reply-mask', sequence: 4 + index,
+    id: withReactions ? 'reply-mask-reactions' : 'reply-mask', sequence: 5 + index,
     content: '这是一条由伙伴代答的长消息，需要保留归属头像、已读标记和可点击的外侧操作栏。'.repeat(3),
     maskAttribution: { self: { id: 'me', name: 'You', avatarUrl: null },
       companion: { id: bot.id, name: bot.name, avatarUrl: null }, sourceMessageId: 'root' },

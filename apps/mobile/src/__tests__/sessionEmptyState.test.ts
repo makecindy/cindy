@@ -5,7 +5,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
-import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import {
   resolveSessionMessageEmptyState,
   type SessionMessageEmptyStateInput,
@@ -49,25 +49,30 @@ function findSync(node: ts.Node) {
 }
 findSync(detailSource);
 
-// PR #6381: the banner expires DEVICE_UNRESPONSIVE after recovery, while all
-// three list modes still hid feedback using the raw error. Existing policy
-// tests did not exercise those render branches. Unit: execute their real JSX
-// expressions through failure → recovery, with a previously synced empty list.
-it('uses the same effective failure for empty-state suppression and every pending placeholder', () => {
+// Optimistic policy: suppressed transient/unresponsive errors keep the pending
+// syncing placeholder instead of blanking the list, while actionable errors
+// suppress the empty state and yield to ConnectionBanner.
+it('uses the same visible failure for empty-state suppression and every pending placeholder', () => {
   const bindings: Record<string, unknown> = {
     error: '[DEVICE_UNRESPONSIVE] circuit open', deviceUnresponsive: true,
-    resolveEffectiveConnectionError, shouldSuppressRemoteListEmptyState,
+    resolveVisibleConnectionError, shouldSuppressRemoteListEmptyState,
     syncedListQueryScope: 'current', listQueryScope: 'current', loading: false,
     indexedSearch: { status: 'idle' }, React, RemoteListSyncingPlaceholder: 'syncing',
   };
   const evaluate = (code: string) => new Function(...Object.keys(bindings), code)(...Object.values(bindings));
-  for (const recovering of [true, false]) {
-    bindings.deviceUnresponsive = recovering;
+  for (const [error, deviceUnresponsive, hasVisibleFailure] of [
+    ['[DEVICE_UNRESPONSIVE] circuit open', true, false],
+    ['[DEVICE_UNRESPONSIVE] circuit open', false, false],
+    ['[INVOKE_TIMEOUT] timed out', false, false],
+    ['[INTERNAL] failed', false, true],
+  ] as const) {
+    bindings.error = error;
+    bindings.deviceUnresponsive = deviceUnresponsive;
     bindings.effectiveError = evaluate(presentation.get('effectiveError')!);
-    expect(evaluate(presentation.get('suppressListEmptyState')!)).toBe(recovering);
+    expect(evaluate(presentation.get('suppressListEmptyState')!)).toBe(hasVisibleFailure);
     for (const code of pendingPlaceholders) {
       const element = evaluate(code);
-      expect(element === null).toBe(recovering);
+      expect(element === null).toBe(hasVisibleFailure);
       if (element) expect(element.type).toBe('syncing');
     }
   }
@@ -90,7 +95,7 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
     const bindings = {
       deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef,
       getMobileAuthOwner, isMobileAuthOwnerCurrent, readTeammateTasks,
-      requestedListFilter: listQueryScope.filter, automationScopeKey: null, statusFilter: listQueryScope.filter,
+      requestedListFilter: listQueryScope.filter, automationScopeKey: null, includeScheduleHistory: false, statusFilter: listQueryScope.filter,
       remoteListStatusFilter: (filter: string) => filter,
       LIST_LIMIT: 200, invoke, subscribe: async () => undefined,
       withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
@@ -106,7 +111,7 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
       },
       remoteScheduleEventStore: { clearDeviceMirrorInvalidation: () => undefined },
       invalidateOfflineScheduleIndexFailureFor: () => undefined,
-      getScheduleIndexInvalidationVersion: () => 0,
+      isCurrentSessionScheduleIndex: () => true,
       loadSharedSessionScheduleIndex: async () => new Map(), maker: {}, canLoadScheduleIndex: () => true,
       setScheduleIndex: () => undefined, setLastSyncedAt: () => undefined,
       setSyncedListQueryScope: (value: unknown) => { syncedScope = value; },
@@ -159,9 +164,9 @@ describe('session message empty presentation', () => {
     historyNotCachedMessage: zhMessages.renderer.historyNotCached,
   };
 
-  it('explains uncached offline history immediately', () => {
+  it('stays optimistic when only the phone link is stopped instead of blaming the computer', () => {
     expect(resolveSessionMessageEmptyState({ ...input, status: 'stopped' })).toEqual({
-      syncingWhileEmpty: false, emptyMessage: '历史消息尚未缓存，连接电脑后同步',
+      syncingWhileEmpty: true, emptyMessage: undefined,
     });
   });
 
@@ -173,12 +178,13 @@ describe('session message empty presentation', () => {
     });
     view.setNetworkAvailable(false);
     await view.restoreCachedView(async () => ({ ...view.getSnapshot(), ready: true }));
-    expect(resolveSessionMessageEmptyState({ ...input, status: 'stopped', historySnapshot: view.getSnapshot() }))
+    expect(resolveSessionMessageEmptyState({ ...input, status: 'online', targetAvailable: false, historySnapshot: view.getSnapshot() }))
       .toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
 
   it.each([
     { status: 'connecting', presence: null, syncing: true, copy: undefined },
+    { status: 'stopped', presence: false, syncing: true, copy: undefined },
     { status: 'online', presence: false, syncing: false, copy: '历史消息尚未缓存，连接电脑后同步' },
   ] as const)('distinguishes $status with presence=$presence from confirmed unavailability', ({ status, presence, syncing, copy }) => {
     expect(resolveSessionMessageEmptyState({ ...input, status, targetAvailable: presence }))

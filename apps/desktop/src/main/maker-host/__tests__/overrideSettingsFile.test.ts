@@ -386,6 +386,26 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
+  it('compacts an oversized atomic commit only when explicitly requested', async () => {
+    const original = JSON.stringify({ enabled: false });
+    const nested = { a: 1, b: 2 };
+    const compact = JSON.stringify({ enabled: false, nested });
+    const { dir, file, store } = createTempStore(undefined, { maxBytes: Buffer.byteLength(compact) });
+    try {
+      fs.writeFileSync(file, original);
+      await expect(store.commitAtomic({ set: { nested } })).rejects.toThrow(/byte limit/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+
+      await store.commitAtomic({ set: { nested } }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(compact);
+
+      await store.commitAtomic({ clear: ['nested'] }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(JSON.stringify({ enabled: false }, null, 2));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reuses the initial stat snapshot when caching a readable file', () => {
     const { dir, file, store } = createTempStore();
     const statSync = vi.spyOn(fs, 'statSync');

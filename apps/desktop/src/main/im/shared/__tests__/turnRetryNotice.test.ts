@@ -9,12 +9,16 @@ import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '..
 import { setMainLocale } from '../../../i18n.desktop';
 
 import {
+  extractRemoteAgentErrorCode,
   isQuotaExhaustionFailure,
+  isRemoteAgentFailure,
   openAiSubscriptionReconnectNotice,
   overloadFailureNotice,
   overloadRetryNotice,
   countsAsInTurnOverloadRetry,
   quotaFailureNoticePrefix,
+  remoteAgentFailureLogReason,
+  subscriptionAccountErrorNotice,
   terminalErrorText,
   turnRetryNotice,
 } from '../turnRetryNotice';
@@ -538,10 +542,134 @@ it.each(['telegram', 'wechat'])('explains review quota to %s and strips the fall
   expect(permissionPromptDescription(request)).toBe('Source');
 });
 
+// #16251 invariant: structured subscription quota errors localize with reset time for IM surfaces,
+// never leak secrets, and keep raw structured messages untouched when terminalErrorText runs without
+// IM options (scheduler run persistence needs the machine-readable code & resetAtMs).
+describe('subscriptionAccountErrorNotice (#16251)', () => {
+  it('localizes SUBSCRIPTION_ACCOUNT_LIMITED with future resetAtMs and redacts arbitrary trailing text', () => {
+    const resetAtMs = Date.now() + 7_200_000;
+    const err = new Error(
+      `[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${resetAtMs}\nsecret=tok-12345`,
+    );
+    const localized = subscriptionAccountErrorNotice(err);
+    expect(localized).toContain('订阅账号用量已达上限');
+    expect(localized).toContain('重置');
+    expect(localized).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+    expect(localized).not.toContain('tok-12345');
+    expect(localized).not.toContain(String(resetAtMs));
+
+    // IM terminalErrorText with options returns localized guidance; scheduler persistence without options preserves raw code.
+    expect(terminalErrorText({ message: err.message }, { surface: 'personal' })).toBe(localized);
+    expect(terminalErrorText({ message: err.message })).toBe(err.message);
+  });
+
+  it('returns null for ordinary internal errors', () => {
+    expect(subscriptionAccountErrorNotice(new Error('ordinary internal error'))).toBeNull();
+    expect(subscriptionAccountErrorNotice(null)).toBeNull();
+  });
+});
+
 it('keeps unrelated providers, status codes and generic 401s out of subscription recovery', () => {
   const data = { errorStatus: 401, message: 'unauthorized_unknown' };
   expect(openAiSubscriptionReconnectNotice(data, 'openai')).toContain('ChatGPT');
   expect(openAiSubscriptionReconnectNotice(data, 'custom-openai')).toBeNull();
   expect(openAiSubscriptionReconnectNotice({ ...data, errorStatus: 403 }, 'openai')).toBeNull();
   expect(openAiSubscriptionReconnectNotice({ ...data, message: 'invalid API key' }, 'openai')).toBeNull();
+});
+
+// Production entry: terminalErrorText / extractRemoteAgentErrorCode / remoteAgentFailureLogReason.
+// Gap: raw [REMOTE_AGENT_OFFLINE] diagnostics leaked directly into Feishu/IM replies instead of
+// localized, device-named, surface-appropriate recovery guidance. Tier: unit.
+describe('远端电脑与设备互联终态错误本地化', () => {
+  const OFFLINE_RAW =
+    '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1';
+
+  it('official Feishu offline error names the cached device, suggests Cindy or /new, and strips raw diagnostics', () => {
+    expect(isRemoteAgentFailure(OFFLINE_RAW)).toBe(true);
+    expect(extractRemoteAgentErrorCode(`LAZY_CREATE_FAILED: ${OFFLINE_RAW}`)).toBe('REMOTE_AGENT_OFFLINE');
+    expect(remoteAgentFailureLogReason(OFFLINE_RAW)).toBe('remote_agent_offline');
+
+    const text = terminalErrorText(new Error(OFFLINE_RAW), {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Cindy’s Mac mini',
+      botLabel: '飞书',
+      modelLabel: 'Claude Opus 4.6',
+      taskLabel: 'Cindy（285484a6）',
+    });
+    expect(text).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+    expect(text).toContain('来源：飞书 · 模型：Claude Opus 4.6');
+    expect(text).toContain('任务：Cindy（285484a6）');
+    expect(text).toContain('发 /new 开启新任务');
+    expect(text).not.toContain('REMOTE_AGENT_OFFLINE');
+    expect(text).not.toContain('requestedTarget=');
+    expect(text).not.toContain('maker:remote-agent:v1');
+
+    setMainLocale('en');
+    const enText = terminalErrorText(new Error(OFFLINE_RAW), {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Cindy’s Mac mini',
+      botLabel: 'Feishu',
+      modelLabel: 'Claude Opus 4.6',
+      taskLabel: 'Cindy (285484a6)',
+    });
+    expect(enText).toContain('“Cindy’s Mac mini”');
+    expect(enText).toContain('send /new to start a new task');
+    expect(enText).not.toContain('REMOTE_AGENT_OFFLINE');
+  });
+
+  it('tailors recovery hints by surface (personal /model vs official without /new) and covers named access-denied/unresponsive', () => {
+    const personal = terminalErrorText(OFFLINE_RAW, {
+      surface: 'personal',
+      supportsModelCommand: true,
+      deviceLabel: 'Mac Studio',
+    });
+    expect(personal).toContain('「Mac Studio」');
+    expect(personal).toContain('/model');
+    expect(personal).not.toContain('/new');
+
+    const officialNoNew = terminalErrorText(OFFLINE_RAW, {
+      surface: 'official',
+      supportsNewCommand: false,
+    });
+    expect(officialNoNew).toContain('运行 Agent 的电脑当前离线');
+    expect(officialNoNew).toContain('在 Cindy 里打开这个任务更换模型');
+    expect(officialNoNew).not.toContain('/new');
+    expect(officialNoNew).not.toContain('/model');
+
+    const denied = terminalErrorText('[REMOTE_AGENT_ACCESS_DENIED] denied', {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Office Mac',
+    });
+    expect(denied).toContain('未获准远程访问电脑「Office Mac」');
+
+    const unresponsive = terminalErrorText('[REMOTE_AGENT_UNRESPONSIVE] paused', {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Office Mac',
+    });
+    expect(unresponsive).toContain('运行 Agent 的电脑「Office Mac」多次未响应');
+  });
+
+  it('localizes share, limit and timeout codes while never exposing raw i18n keys for unknown codes', () => {
+    expect(terminalErrorText('[REMOTE_AGENT_SHARE_PAUSED] owner paused')).toContain('对方已暂停对你的分享');
+    expect(terminalErrorText('[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] too many')).toContain('远程任务数已达上限');
+    expect(remoteAgentFailureLogReason('[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] too many')).toBe('remote_agent_device_limit');
+
+    const timeout = terminalErrorText('[REMOTE_AGENT_TIMEOUT] timed out', {
+      surface: 'official',
+      supportsNewCommand: true,
+      deviceLabel: 'Office Mac',
+    });
+    expect(timeout).toContain('运行 Agent 的电脑还没回复');
+    expect(timeout).not.toContain('/new');
+
+    const unknown = '[REMOTE_AGENT_FUTURE_UNRECOGNIZED] raw detail';
+    expect(isRemoteAgentFailure(unknown)).toBe(false);
+    expect(remoteAgentFailureLogReason(unknown)).toBeNull();
+    expect(terminalErrorText(unknown)).toBe(unknown);
+    expect(terminalErrorText(unknown)).not.toContain('chat.remoteError.');
+  });
 });

@@ -1,11 +1,12 @@
 import { resolveWorkerCreationDefaults, type OrcaWorkerCreateRequest, type WorkerDefaultsResolution } from './orcaWorkerDefaults';
 import type { OrcaRemoteWorkerCompanionSummary } from '@cindy/device-link';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
-import type { WorkerWorktreeRequest, WorkerOwnedWorktree, WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerWorktreeRequest, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
+import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
@@ -239,6 +240,7 @@ export type OrcaWorkerCreationErrorCode =
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'NO_PROVIDER_FOR_AGENT'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'DEVICE_LINK_ACCESS_REVOKED'
   | 'BUSY'
   /** 指定的运行设备或 Worker 的 Agent 所在电脑离线、未开启远程控制或调用失败。 */
   | 'REMOTE_AGENT_DEVICE_UNREACHABLE'
@@ -371,7 +373,7 @@ export type OrcaRemoteWorkerOpenResult =
   | {
       ok: false;
       errorCode: Extract<OrcaWorkerCreationErrorCode,
-        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'NOT_FOUND' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
+        `REMOTE_AGENT_${string}` | 'DEVICE_LINK_ACCESS_REVOKED' | 'PROVIDER_ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'NOT_FOUND' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
         'REMOTE_WORKDIR_NOT_FOUND' | 'REMOTE_WORKDIR_NOT_DIRECTORY' | 'REMOTE_WORKDIR_INVALID' | 'REMOTE_WORKDIR_UNAVAILABLE'>;
       message: string;
     };
@@ -931,26 +933,28 @@ function leadProviderGroupFollowCandidate(
 
 const SHARE_ROUTE_REJECTION = /\[(REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILABLE|LEGACY_DISABLED))\]/;
 
-/** 读不到 Worker 的 Agent 所在电脑的目录：分享保留具体原因，其余按那台连不上。 */
+/** 保留模型位置明确返回的路由、分享和撤权原因；其余目录读取失败按电脑不可达。 */
 export function agentDeviceCatalogFailure(err: unknown): {
   ok: false;
-  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}`>;
+  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}` | 'DEVICE_LINK_ACCESS_REVOKED' | 'PROVIDER_ROUTE_UNAVAILABLE'>;
   message: string;
 } {
   const message = err instanceof Error ? err.message : String(err);
+  if (message.startsWith('[PROVIDER_ROUTE_UNAVAILABLE]')) {
+    return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message };
+  }
   const share = SHARE_ROUTE_REJECTION.exec(message)?.[1] as
     | 'REMOTE_AGENT_SHARE_PAUSED'
     | 'REMOTE_AGENT_SHARE_REMOVED'
     | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
     | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
     | undefined;
-  return share
-    ? { ok: false, errorCode: share, message: `the shared provider for this Worker is not available: ${message}` }
-    : {
-        ok: false,
-        errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
-        message: `the computer that would run this Worker's Agent is not reachable: ${message}`,
-      };
+  if (share) return { ok: false, errorCode: share, message: `the shared provider for this Worker is not available: ${message}` };
+  return revokedWorkerModelAccess(err) ?? {
+    ok: false,
+    errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+    message: `the computer that would run this Worker's Agent is not reachable: ${message}`,
+  };
 }
 
 export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): OrcaWorkerCreationService {
@@ -1411,18 +1415,20 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(workerLocation.agentDeviceId ? { agentDeviceId: workerLocation.agentDeviceId } : {}),
         });
       } catch (err) {
+        const revoked = workerLocation.agentDeviceId && revokedWorkerModelAccess(err);
+        if (revoked) return revoked;
         return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: err instanceof Error ? err.message : String(err) };
       }
       let pluginWorkingDir = lead.workingDir ?? '';
       if (params.workingDir !== undefined) {
         const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
         if (!requested || requested.length > 4096 || requested.includes('\0') || !path.isAbsolute(requested)) {
-          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir must be an existing absolute directory on the Worker host' };
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirInvalid };
         }
         try {
           pluginWorkingDir = await deps.resolveWorkerWorkingDir(requested, lead);
         } catch {
-          return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+          return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
         }
       }
       // worktree 与内置 Worker 同一套(Lead 在本机项目里时由 finishWorkerCreation 检出)。
@@ -1544,12 +1550,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       const requested = typeof params.workingDir === 'string' ? params.workingDir : '';
       const paths = lead.remoteHostId ? path.posix : path;
       if (!requested || requested.length > 4096 || requested.includes('\0') || !paths.isAbsolute(requested)) {
-        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir must be an existing absolute directory on the Worker host' };
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirInvalid };
       }
       try {
         workingDir = await deps.resolveWorkerWorkingDir(requested, lead);
       } catch {
-        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
       }
     }
 
@@ -1941,7 +1947,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           try {
             workingDir = await deps.resolveWorkerWorkingDir(workingDir, workerLead);
           } catch {
-            return { ok: false, errorCode: 'INVALID_PARAMS', message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started' };
+            return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
           }
           ownedWorktree = deps.getWorkerWorktree!(workerSessionId);
           if (!ownedWorktree) throw new Error('Worker worktree ownership metadata is unavailable');

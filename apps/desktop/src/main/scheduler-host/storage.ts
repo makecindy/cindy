@@ -15,7 +15,7 @@ import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cos
  *   - snake↔camel 全部走 `localDb/mapper.ts`，本文件不写字段转换代码。
  */
 
-import { eq, gte, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
+import { asc, eq, gte, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
@@ -121,6 +121,28 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
     END
     ELSE 0 END
   )`;
+}
+
+export interface ScheduleSidebarIndexRunsOptions {
+  /**
+   * Opt-in compact projection for remote/mobile sidebar badges:
+   * - keeps all active sessions plus a small bounded window of recent archived sessions
+   *   (excluding deleted and stale archived history);
+   * - restricts unread and unresolved-failure queries to active sessions (skipping aborted,
+   *   recovered, and unbound rows unused by mobile sidebar badges);
+   * - drops fields unused by sidebar badges (`workingDir`, `projectConfigId`, `scheduleSource`,
+   *   `costAttribution`, `canSwitchPluginEngine`, `preRunTransientQuiet`) and caps `errorMsg`.
+   */
+  compact?: boolean;
+}
+
+export const COMPACT_SIDEBAR_INDEX_RECENT_ARCHIVED_LIMIT = 50;
+export const COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS = 512;
+
+function truncateCompactScheduleErrorMsg(errorMsg: string | null | undefined): string | undefined {
+  if (typeof errorMsg !== 'string' || errorMsg.length === 0) return undefined;
+  if (errorMsg.length <= COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS) return errorMsg;
+  return errorMsg.slice(0, COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS);
 }
 
 export interface ScheduleSidebarIndexRun {
@@ -271,6 +293,20 @@ function legacyTitleWhere() {
     eq(sessions.source, 'scheduler'),
     sql`${sessions.title} LIKE ${`${LEGACY_SCHEDULE_TITLE_PREFIX}%`}`,
   );
+}
+
+function selectLegacySidebarSessions(db: SchedulerDrizzleDb, compact: boolean) {
+  return db
+    .select({
+      id: sessions.id,
+      title: sessions.title,
+      workspaceKind: sessions.workspaceKind,
+      workingDir: sessions.workingDir,
+      updatedAt: sessions.updatedAt,
+    })
+    .from(sessions)
+    .where(compact ? and(legacyTitleWhere(), eq(sessions.status, 'active')) : legacyTitleWhere())
+    .orderBy(asc(sessions.id));
 }
 
 function legacyScheduleNameFromSessionTitle(title: string): string | null {
@@ -448,27 +484,54 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   private sidebarIndexGeneration = 0;
-  private sidebarIndexCache: {
+  private sidebarIndexCaches: Partial<Record<'full' | 'compact', {
     generation: number;
     revision: string;
     runs: ScheduleSidebarIndexRun[];
-  } | null = null;
-  private sidebarIndexInFlight: {
+  }>> = {};
+  private sidebarIndexInFlights: Partial<Record<'full' | 'compact', {
     generation: number;
     promise: Promise<ScheduleSidebarIndexRun[]>;
-  } | null = null;
+  }>> = {};
 
   private bumpSidebarIndexCache(): void {
     this.sidebarIndexGeneration += 1;
-    this.sidebarIndexCache = null;
-    this.sidebarIndexInFlight = null;
+    this.sidebarIndexCaches = {};
+    this.sidebarIndexInFlights = {};
   }
 
-  private async readSidebarIndexRevision(): Promise<string> {
+  private async readSidebarIndexRevision(compact = false): Promise<string> {
     const db = this.getDb();
-    const [latest] = await db
-      .select({ n: sql<number>`count(*)`.mapWith(Number) })
-      .from(scheduleSessionLatestRuns);
+    let latestRevision: string;
+    if (compact) {
+      // Compact mode filters by sessions.status (active vs recent archived), so session
+      // archive/unarchive/delete transitions must advance the revision even when schedule
+      // tables themselves did not change.
+      const [latest] = await db
+        .select({
+          n: sql<number>`count(*)`.mapWith(Number),
+          activeN: sql<number>`coalesce(sum(case when ${sessions.status} = 'active' then 1 else 0 end), 0)`.mapWith(Number),
+          archivedN: sql<number>`coalesce(sum(case when ${sessions.status} = 'archived' then 1 else 0 end), 0)`.mapWith(Number),
+          activeFiredSum: sql<number>`coalesce(sum(case when ${sessions.status} = 'active' then ${scheduleSessionLatestRuns.firedAt} else 0 end), 0)`.mapWith(Number),
+          archivedFiredSum: sql<number>`coalesce(sum(case when ${sessions.status} = 'archived' then ${scheduleSessionLatestRuns.firedAt} else 0 end), 0)`.mapWith(Number),
+          maxSessionUpdatedAt: sql<number>`coalesce(max(${sessions.updatedAt}), 0)`.mapWith(Number),
+        })
+        .from(scheduleSessionLatestRuns)
+        .leftJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id));
+      latestRevision = [
+        latest?.n ?? 0,
+        latest?.activeN ?? 0,
+        latest?.archivedN ?? 0,
+        latest?.activeFiredSum ?? 0,
+        latest?.archivedFiredSum ?? 0,
+        latest?.maxSessionUpdatedAt ?? 0,
+      ].join(',');
+    } else {
+      const [latest] = await db
+        .select({ n: sql<number>`count(*)`.mapWith(Number) })
+        .from(scheduleSessionLatestRuns);
+      latestRevision = String(latest?.n ?? 0);
+    }
     const [runStats] = await db
       .select({
         n: sql<number>`count(*)`.mapWith(Number),
@@ -496,7 +559,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       })
       .from(schedules);
     return [
-      latest?.n ?? 0,
+      latestRevision,
       runStats?.n ?? 0,
       runStats?.maxFired ?? 0,
       runStats?.maxRead ?? 0,
@@ -981,17 +1044,19 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * - 非最新 running 不携带 sessionId，只参与运行标记对账。
    * - 内部例行任务在 SQL 内排除，避免未读历史随运行次数累积到公共侧栏内存中。
    */
-  async listSidebarIndexRuns(): Promise<ScheduleSidebarIndexRun[]> {
-    if (
-      this.sidebarIndexInFlight &&
-      this.sidebarIndexInFlight.generation === this.sidebarIndexGeneration
-    ) {
-      return this.sidebarIndexInFlight.promise;
+  async listSidebarIndexRuns(options?: ScheduleSidebarIndexRunsOptions): Promise<ScheduleSidebarIndexRun[]> {
+    const compact = options?.compact === true;
+    const mode = compact ? 'compact' : 'full';
+    const inFlight = this.sidebarIndexInFlights[mode];
+    if (inFlight && inFlight.generation === this.sidebarIndexGeneration) {
+      return inFlight.promise;
     }
     const generation = this.sidebarIndexGeneration;
     const promise = runAsBackgroundDbRpc(async () => {
-    const revision = await this.readSidebarIndexRevision();
-    const cached = this.sidebarIndexCache;
+    const db = this.getDb();
+    const compactLegacySessions = compact ? await selectLegacySidebarSessions(db, true) : undefined;
+    const revision = JSON.stringify([await this.readSidebarIndexRevision(compact), compactLegacySessions]);
+    const cached = this.sidebarIndexCaches[mode];
     if (
       generation === this.sidebarIndexGeneration &&
       cached &&
@@ -999,119 +1064,287 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     ) {
       return cached.runs;
     }
-    const db = this.getDb();
-    const projection = {
-      runId: scheduleRuns.id,
-      scheduleId: schedules.id,
-      scheduleName: schedules.name,
-      scheduleStatus: schedules.status,
-      scheduleSource: schedules.source,
-      nextFireAt: schedules.nextFireAt,
-      workingDir: schedules.workingDir,
-      projectConfigId: schedules.projectConfigId,
-      sessionId: scheduleRuns.sessionId,
-      status: scheduleRuns.status,
-      costAttribution: scheduleRuns.costAttribution,
-      readAt: scheduleRuns.readAt,
-      firedAt: scheduleRuns.firedAt,
-      finishedAt: scheduleRuns.finishedAt,
-      canSwitchPluginEngine: canSwitchRunPluginEngine(),
-      failureRecovered: failureRecoveredSql('schedule_runs'),
-      failureKind: failureKindSql('schedule_runs'),
-      errorMsg: scheduleRuns.errorMsg,
-      preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
-          AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
-      preRunTransientQuiet: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.transientQuiet') = 1 END`,
-      prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
-      missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
-        THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
-    };
-    // 依次执行而非 Promise.all 并发 5 路：SQLite 单线程执行，并发派发只会占满
-    // backgroundInFlight/backgroundQueued 配额并阻塞前台写入插队。
-    const latestSessionRows = await db
-      .select(projection)
-      .from(scheduleSessionLatestRuns)
-      .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(and(isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()));
-    const unreadRows = await db
-      .select(projection)
-      .from(scheduleRuns)
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(inArray(scheduleRuns.id, recentUnreadRunIds))
-      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
-    const runningRows = await db
-      .select(projection)
-      .from(scheduleRuns)
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
-    const latestFailedRows = await db
-      .select(projection)
-      .from(scheduleSessionLatestRuns)
-      .innerJoin(
-        scheduleRuns,
-        eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
-      )
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(publicScheduleRunWhere());
-    const latestRealFailedRows = await db
-      .select(projection)
-      .from(scheduleSessionLatestRuns)
-      .innerJoin(
-        scheduleRuns,
-        eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
-      )
-      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-      .where(publicScheduleRunWhere());
-    const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
-    // SQL 按 fired_at 新→旧截 200 条；组装仍把其中较旧的未读放前面，红点累计后再用尾部最新映射裁决归属。
-    const unreadOldestFirst = unreadRows.slice().reverse();
-    const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
-    const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
-    const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
-      if (retainedRunIds.has(row.runId)) return false;
-      retainedRunIds.add(row.runId);
-      return true;
-    });
-    const rows = [
-      ...unreadOldestFirst.filter((row) => !latestRunIds.has(row.runId)),
-      ...retainedFailureRows,
-      ...runningRows
-        .filter((row) => !latestRunIds.has(row.runId))
-        .map((row) => ({ ...row, sessionId: null })),
-      ...latestSessionRows,
-    ];
+    let indexedRuns: ScheduleSidebarIndexRun[];
+    if (compact) {
+      const compactProjection = {
+        runId: scheduleRuns.id,
+        scheduleId: schedules.id,
+        scheduleName: schedules.name,
+        scheduleStatus: schedules.status,
+        scheduleSource: schedules.source,
+        nextFireAt: schedules.nextFireAt,
+        sessionId: scheduleRuns.sessionId,
+        status: scheduleRuns.status,
+        readAt: scheduleRuns.readAt,
+        firedAt: scheduleRuns.firedAt,
+        finishedAt: scheduleRuns.finishedAt,
+        failureRecovered: failureRecoveredSql('schedule_runs'),
+        failureKind: failureKindSql('schedule_runs'),
+        errorMsg: scheduleRuns.errorMsg,
+        preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
+            AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
+        prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
+        missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
+      };
+      const compactArchivedProjection = {
+        runId: scheduleRuns.id,
+        scheduleId: schedules.id,
+        scheduleName: schedules.name,
+        scheduleStatus: schedules.status,
+        scheduleSource: schedules.source,
+        sessionId: scheduleRuns.sessionId,
+        status: scheduleRuns.status,
+        readAt: scheduleRuns.readAt,
+        firedAt: scheduleRuns.firedAt,
+        failureRecovered: failureRecoveredSql('schedule_runs'),
+      };
+      const activeLatestRows = await db
+        .select(compactProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'active'), isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()))
+        // Deterministic order so contentTag (notModified) and InvokeDelta patches stay stable
+        // even when SQLite picks an index ordered by sessions.updated_at.
+        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
+      const recentArchivedRows = await db
+        .select(compactArchivedProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'archived'), isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()))
+        .orderBy(desc(scheduleSessionLatestRuns.firedAt), desc(scheduleSessionLatestRuns.sessionId))
+        .limit(COMPACT_SIDEBAR_INDEX_RECENT_ARCHIVED_LIMIT);
+      const unreadRows = await db
+        .select(compactProjection)
+        .from(scheduleRuns)
+        .innerJoin(sessions, eq(scheduleRuns.sessionId, sessions.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(
+          inArray(scheduleRuns.id, recentUnreadRunIds),
+          eq(sessions.status, 'active'),
+          inArray(scheduleRuns.status, ['success', 'failed', 'interrupted']),
+          sql`NOT ${failureRecoveredSql('schedule_runs')}`,
+        ))
+        .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
+      const runningRows = await db
+        .select(compactProjection)
+        .from(scheduleRuns)
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()))
+        .orderBy(asc(scheduleRuns.id));
+      const latestFailedRows = await db
+        .select(compactProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'active'), publicScheduleRunWhere()))
+        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
+      const latestRealFailedRows = await db
+        .select(compactProjection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(sessions.status, 'active'), publicScheduleRunWhere()))
+        .orderBy(asc(scheduleSessionLatestRuns.sessionId));
 
-    const indexedRuns = rows.map((row) => ({
-      runId: row.runId,
-      scheduleId: row.scheduleId,
-      scheduleName: row.scheduleName,
-      scheduleStatus: row.scheduleStatus,
-      scheduleSource: toScheduleSource(row.scheduleSource),
-      nextFireAt: row.nextFireAt ?? undefined,
-      workingDir: row.workingDir ?? undefined,
-      projectConfigId: row.projectConfigId ?? undefined,
-      sessionId: row.sessionId ?? undefined,
-      status: row.status,
-      costAttribution: row.costAttribution ?? undefined,
-      readAt: row.readAt ?? undefined,
-      firedAt: row.firedAt ?? undefined,
-      ...(row.canSwitchPluginEngine && row.sessionId ? { canSwitchPluginEngine: true as const } : {}),
-      ...(row.status === 'failed' || row.status === 'interrupted' ? {
-        finishedAt: row.finishedAt ?? undefined,
-        failureRecovered: Boolean(row.failureRecovered),
-        failureKind: row.failureKind,
-        ...(row.status === 'failed' && row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
-        ...(row.status === 'failed' && row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
-        errorMsg: row.errorMsg ?? undefined,
-        prCheckDiagnosis: row.prCheckDiagnosis ? readPrCheckDiagnosis(JSON.parse(row.prCheckDiagnosis)) : undefined,
-        ...missingPluginField(row.missingPlugin),
-      } : {}),
-    }));
+      const latestRunIds = new Set([
+        ...activeLatestRows.map((row) => row.runId),
+        ...recentArchivedRows.map((row) => row.runId),
+      ]);
+      const unreadOldestFirst = unreadRows.slice().reverse();
+      const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
+      const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
+      const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
+        if (retainedRunIds.has(row.runId)) return false;
+        retainedRunIds.add(row.runId);
+        return true;
+      });
+      const mapCompactActiveRow = (row: (typeof activeLatestRows)[number]): ScheduleSidebarIndexRun | null => {
+        if (toScheduleSource(row.scheduleSource) === 'bot') return null;
+        const isFailure = row.status === 'failed' || row.status === 'interrupted';
+        const recovered = isFailure && Boolean(row.failureRecovered);
+        return {
+          runId: row.runId,
+          scheduleId: row.scheduleId,
+          scheduleName: row.scheduleName,
+          scheduleStatus: row.scheduleStatus,
+          ...(row.scheduleStatus === 'active' && row.nextFireAt != null ? { nextFireAt: row.nextFireAt } : {}),
+          ...(row.sessionId != null ? { sessionId: row.sessionId } : {}),
+          status: row.status,
+          ...(row.readAt != null ? { readAt: row.readAt } : {}),
+          ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
+          ...(recovered ? { failureRecovered: true } : {}),
+          ...(isFailure && !recovered ? {
+            ...(row.finishedAt != null ? { finishedAt: row.finishedAt } : {}),
+            ...(row.failureKind ? { failureKind: row.failureKind } : {}),
+            ...(row.status === 'failed' ? {
+              ...(row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
+              ...(truncateCompactScheduleErrorMsg(row.errorMsg) !== undefined
+                ? { errorMsg: truncateCompactScheduleErrorMsg(row.errorMsg) }
+                : {}),
+              ...(row.prCheckDiagnosis ? { prCheckDiagnosis: readPrCheckDiagnosis(JSON.parse(row.prCheckDiagnosis)) } : {}),
+              ...missingPluginField(row.missingPlugin),
+            } : {}),
+          } : {}),
+        };
+      };
+      const mapCompactArchivedRow = (row: (typeof recentArchivedRows)[number]): ScheduleSidebarIndexRun | null => {
+        if (toScheduleSource(row.scheduleSource) === 'bot') return null;
+        const isFailure = row.status === 'failed' || row.status === 'interrupted';
+        const recovered = isFailure && Boolean(row.failureRecovered);
+        return {
+          runId: row.runId,
+          scheduleId: row.scheduleId,
+          scheduleName: row.scheduleName,
+          scheduleStatus: row.scheduleStatus,
+          ...(row.sessionId != null ? { sessionId: row.sessionId } : {}),
+          status: row.status,
+          ...(row.readAt != null ? { readAt: row.readAt } : {}),
+          ...(row.firedAt != null ? { firedAt: row.firedAt } : {}),
+          ...(recovered ? { failureRecovered: true } : {}),
+        };
+      };
+      // Put active latest mappings at the tail so ownership arbitration and any tunnel cap
+      // always preserve active sessions ahead of recent archived entries.
+      const mapped: Array<ScheduleSidebarIndexRun | null> = [
+        ...unreadOldestFirst.filter((row) => !latestRunIds.has(row.runId)).map(mapCompactActiveRow),
+        ...retainedFailureRows.map(mapCompactActiveRow),
+        ...runningRows
+          .filter((row) => !latestRunIds.has(row.runId))
+          .map((row) => mapCompactActiveRow({ ...row, sessionId: null })),
+        ...recentArchivedRows.slice().reverse().map(mapCompactArchivedRow),
+        ...activeLatestRows.map(mapCompactActiveRow),
+      ];
+      indexedRuns = mapped.filter((run): run is ScheduleSidebarIndexRun => run !== null);
+    } else {
+      const projection = {
+        runId: scheduleRuns.id,
+        scheduleId: schedules.id,
+        scheduleName: schedules.name,
+        scheduleStatus: schedules.status,
+        scheduleSource: schedules.source,
+        nextFireAt: schedules.nextFireAt,
+        workingDir: schedules.workingDir,
+        projectConfigId: schedules.projectConfigId,
+        sessionId: scheduleRuns.sessionId,
+        status: scheduleRuns.status,
+        costAttribution: scheduleRuns.costAttribution,
+        readAt: scheduleRuns.readAt,
+        firedAt: scheduleRuns.firedAt,
+        finishedAt: scheduleRuns.finishedAt,
+        canSwitchPluginEngine: canSwitchRunPluginEngine(),
+        failureRecovered: failureRecoveredSql('schedule_runs'),
+        failureKind: failureKindSql('schedule_runs'),
+        errorMsg: scheduleRuns.errorMsg,
+        preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
+            AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
+        preRunTransientQuiet: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.transientQuiet') = 1 END`,
+        prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
+        missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
+      };
+      // 依次执行而非 Promise.all 并发 5 路：SQLite 单线程执行，并发派发只会占满
+      // backgroundInFlight/backgroundQueued 配额并阻塞前台写入插队。
+      const latestSessionRows = await db
+        .select(projection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()));
+      const unreadRows = await db
+        .select(projection)
+        .from(scheduleRuns)
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(inArray(scheduleRuns.id, recentUnreadRunIds))
+        .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
+      const runningRows = await db
+        .select(projection)
+        .from(scheduleRuns)
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
+      const latestFailedRows = await db
+        .select(projection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId)),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(publicScheduleRunWhere());
+      const latestRealFailedRows = await db
+        .select(projection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(publicScheduleRunWhere());
+      const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
+      // SQL 按 fired_at 新→旧截 200 条；组装仍把其中较旧的未读放前面，红点累计后再用尾部最新映射裁决归属。
+      const unreadOldestFirst = unreadRows.slice().reverse();
+      const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
+      const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
+      const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
+        if (retainedRunIds.has(row.runId)) return false;
+        retainedRunIds.add(row.runId);
+        return true;
+      });
+      const rows = [
+        ...unreadOldestFirst.filter((row) => !latestRunIds.has(row.runId)),
+        ...retainedFailureRows,
+        ...runningRows
+          .filter((row) => !latestRunIds.has(row.runId))
+          .map((row) => ({ ...row, sessionId: null })),
+        ...latestSessionRows,
+      ];
+
+      indexedRuns = rows.map((row) => ({
+        runId: row.runId,
+        scheduleId: row.scheduleId,
+        scheduleName: row.scheduleName,
+        scheduleStatus: row.scheduleStatus,
+        scheduleSource: toScheduleSource(row.scheduleSource),
+        nextFireAt: row.nextFireAt ?? undefined,
+        workingDir: row.workingDir ?? undefined,
+        projectConfigId: row.projectConfigId ?? undefined,
+        sessionId: row.sessionId ?? undefined,
+        status: row.status,
+        costAttribution: row.costAttribution ?? undefined,
+        readAt: row.readAt ?? undefined,
+        firedAt: row.firedAt ?? undefined,
+        ...(row.canSwitchPluginEngine && row.sessionId ? { canSwitchPluginEngine: true as const } : {}),
+        ...(row.status === 'failed' || row.status === 'interrupted' ? {
+          finishedAt: row.finishedAt ?? undefined,
+          failureRecovered: Boolean(row.failureRecovered),
+          failureKind: row.failureKind,
+          ...(row.status === 'failed' && row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
+          ...(row.status === 'failed' && row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
+          errorMsg: row.errorMsg ?? undefined,
+          prCheckDiagnosis: row.prCheckDiagnosis ? readPrCheckDiagnosis(JSON.parse(row.prCheckDiagnosis)) : undefined,
+          ...missingPluginField(row.missingPlugin),
+        } : {}),
+      }));
+    }
 
     const linkedSessionIds = new Set(
       indexedRuns.map((run) => run.sessionId).filter((id): id is string => Boolean(id)),
@@ -1120,16 +1353,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const legacySessions =
       scheduleByLegacyKey.size === 0
         ? []
-        : await db
-            .select({
-              id: sessions.id,
-              title: sessions.title,
-              workspaceKind: sessions.workspaceKind,
-              workingDir: sessions.workingDir,
-              updatedAt: sessions.updatedAt,
-            })
-            .from(sessions)
-            .where(legacyTitleWhere());
+        : compactLegacySessions ?? await selectLegacySidebarSessions(db, false);
     const legacyRuns: ScheduleSidebarIndexRun[] = [];
 
     for (const session of legacySessions) {
@@ -1144,8 +1368,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         }),
       );
       if (!schedule) continue;
+      if (compact && schedule.source === 'bot') continue;
 
-      legacyRuns.push({
+      legacyRuns.push(compact ? {
+        runId: `${LEGACY_SESSION_RUN_ID_PREFIX}${session.id}`,
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        scheduleStatus: schedule.status,
+        ...(schedule.status === 'active' && schedule.nextFireAt !== undefined ? { nextFireAt: schedule.nextFireAt } : {}),
+        sessionId: session.id,
+        status: 'success',
+        readAt: session.updatedAt,
+      } : {
         runId: `${LEGACY_SESSION_RUN_ID_PREFIX}${session.id}`,
         scheduleId: schedule.id,
         scheduleName: schedule.name,
@@ -1164,15 +1398,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
     const runs = [...indexedRuns, ...legacyRuns].filter((run) => run.scheduleSource !== 'bot');
     if (generation === this.sidebarIndexGeneration) {
-      this.sidebarIndexCache = { generation, revision, runs };
+      this.sidebarIndexCaches[mode] = { generation, revision, runs };
     }
     return runs;
     }).finally(() => {
-      if (this.sidebarIndexInFlight?.promise === promise) {
-        this.sidebarIndexInFlight = null;
+      if (this.sidebarIndexInFlights[mode]?.promise === promise) {
+        delete this.sidebarIndexInFlights[mode];
       }
     });
-    this.sidebarIndexInFlight = { generation, promise };
+    this.sidebarIndexInFlights[mode] = { generation, promise };
     return promise;
   }
 

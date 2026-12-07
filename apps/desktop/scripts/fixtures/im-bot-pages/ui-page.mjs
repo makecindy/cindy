@@ -109,6 +109,18 @@ export default {
     if (ui.data.listOnly) return;
     await page.locator('[data-im-bot-row="personal"]').click();
     await page.getByText(await ui.t('settings.imBot.sections.connection'), { exact: true }).waitFor();
+    if (ui.data.open === 'wecom' && ui.data.wecomState) {
+      const groups = page.locator('[data-im-chat-card="wecom"]');
+      for (const tail of ['120456', '987654']) {
+        const name = await ui.t('chat.userMessage.sourceIds.group', { id: `…${tail}` });
+        const row = groups.getByRole('button', { name: await ui.t('settings.imBot.chats.expandAria', { name }) });
+        await row.click();
+        const members = groups.getByRole('checkbox');
+        await members.check();
+        await members.uncheck();
+        await groups.locator(`[data-im-chat="wrk-fixture-${tail}"] button[aria-expanded="true"]`).click();
+      }
+    }
     if (ui.data.deeper === 'chats') {
       const card = page.locator('[data-im-chat-card="telegram"]');
       await card.getByText('产品讨论组').waitFor();

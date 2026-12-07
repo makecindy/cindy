@@ -19,10 +19,20 @@ import {
   resolveAgentSessionReadHint,
   projectPersistedAgentFacingUserText,
   readAgentInputReferences,
+  worktreeRestoreRecheckKey,
   type AgentInputReference,
 } from '../agentInputProjection.js';
 
 const QUOTE_MARKER = '> <!-- cindy-composer-quote -->';
+
+it('keys worktree rechecks by failure occurrence and falls back to the error for older hosts', () => {
+  const error = 'WORKDIR_MISSING: working directory is missing';
+  const recovery = { kind: 'queue-head', clientId: 'queued', workdirFailureId: 'first' };
+  expect(worktreeRestoreRecheckKey(error, recovery)).toBe('first');
+  expect(worktreeRestoreRecheckKey(error, { ...recovery, workdirFailureId: 'second' })).toBe('second');
+  expect(worktreeRestoreRecheckKey(error, { kind: 'queue-head', clientId: 'queued' })).toBe(error);
+  expect(worktreeRestoreRecheckKey('NOT_FOUND: session was removed', recovery)).toBeNull();
+});
 
 describe('Codex resume projection marker', () => {
   it('recognizes the marker inside the existing host-send failure envelope', () => {

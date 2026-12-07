@@ -22,7 +22,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopP
 vi.mock('../../subscription-accounts/runtime.js', () => ({ refreshSubscriptionPool: vi.fn() }));
 vi.mock('../../subscription-accounts/apiKeyMembers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../subscription-accounts/apiKeyMembers.js')>()),
-  apiKeyPoolMembers: () => [], apiKeyMemberForConnection: () => undefined,
+  apiKeyPoolMembers: () => [], apiKeyMemberForConnection: () => undefined, migratedLocalAccountGroup: () => false,
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: vi.fn(() => 'owner-a'),
@@ -991,5 +991,128 @@ describe('provider management on a cloud instance under maintenance', () => {
     gate.preparing = true;
     await expect(handleProviderManagementRequest(request)).resolves.toMatchObject({ result: expect.anything() });
     expect(gate.inFlight).toBe(0);
+  });
+});
+
+/*
+ * 4G-6a 表征：组命令的业务体从 ipc.ts 搬到零 Electron 的 ipcCore.ts 之前，这几个动作没有测试。
+ * - 生产入口：executeProviderGroupCommand（桌面 ipcMain handler 与 6b 起的 Host 绑定共用）。
+ * - 依据：batch4g6-plan.md §7，搬移前后行为必须一致；同一份用例在搬移前的 main 上同样通过。
+ * - 最小失败输入：额度刷新不再只回 id/identity/usage，或对未纳入的账号也刷新；移出账号时不按旧值守卫写、
+ *   不修剪绑定、不发变更；测试连接对未纳入的账号也发探测；换号建议不按任务转交。
+ * - tier：单元，进程内替身，不联网、不写资料。
+ */
+describe('provider group account and rebalance actions (characterization)', () => {
+  const model = { id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null };
+  const subscription = (id: string) => ({ id, name: id, source: 'builtin', auth: { method: 'oauth' },
+    subscriptionPool: 'openai', connected: true, models: {}, routing: {} }) as ProviderView;
+  const api = (id: string) => ({ id, name: id, source: 'user', auth: { method: 'apiKey' }, agents: ['codex'],
+    connected: true, models: { codex: [model] }, routing: { codex: {
+      upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses',
+    } } }) as ProviderView;
+  const pool = (): ProviderGroupConfig => ({ members: [], localAccountIds: ['work-key'] } as unknown as ProviderGroupConfig);
+  function accounts(groups: Record<string, ProviderGroupConfig>) {
+    const d = deps([], groups.openai ?? null);
+    d.listLocalAccounts = vi.fn(async () => [subscription('openai'), subscription('spare'), api('work-key'), api('lab-key')]);
+    d.listGroups = () => groups;
+    return d;
+  }
+
+  it('refreshes the quota of an included subscription account and returns only id, identity and usage', async () => {
+    const d = accounts({ openai: pool() });
+    const refresh = vi.fn(async () => ({ accounts: [
+      { id: 'openai', identity: { email: 'a@example.test' }, usage: { percent: 12 }, token: 'never-returned' },
+    ] }));
+    d.refreshAccountQuota = refresh as unknown as ProviderGroupCommandDeps['refreshAccountQuota'];
+    await expect(executeProviderGroupCommand(d, { action: 'account-quota', providerId: 'openai', accountId: 'openai' }))
+      .resolves.toEqual([{ id: 'openai', identity: { email: 'a@example.test' }, usage: { percent: 12 } }]);
+    expect(refresh).toHaveBeenCalledWith('openai', true);
+    for (const accountId of ['spare', 'work-key']) {
+      await expect(executeProviderGroupCommand(d, { action: 'account-quota', providerId: 'openai', accountId }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+    }
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes an account with the prior group as the guard, then prunes bindings and reports the change', async () => {
+    const d = accounts({ openai: pool() });
+    const prior = d.readGroup('openai');
+    await expect(executeProviderGroupCommand(d, { action: 'account-remove', providerId: 'openai', accountId: 'work-key' }))
+      .resolves.toEqual({ ok: true });
+    expect(d.writeGroup).toHaveBeenCalledWith('openai', { ...prior, localAccountIds: [] }, prior);
+    expect(d.pruneBindings).toHaveBeenCalledWith('openai', new Set());
+    expect(d.changed).toHaveBeenCalledWith('openai');
+    await expect(executeProviderGroupCommand(d, { action: 'account-remove', providerId: 'openai', accountId: 'lab-key' }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(d.writeGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('tests only an included, connected API-key account of the group', async () => {
+    const d = accounts({ openai: pool() });
+    const probe = vi.fn<NonNullable<ProviderGroupCommandDeps['probeAccount']>>(async () => ({ ok: true }));
+    d.probeAccount = probe;
+    await expect(executeProviderGroupCommand(d, { action: 'account-test', providerId: 'openai', accountId: 'work-key', agent: 'codex' }))
+      .resolves.toEqual({ ok: true });
+    expect(probe).toHaveBeenCalledWith('work-key', 'codex');
+    for (const accountId of ['lab-key', 'openai']) {
+      await expect(executeProviderGroupCommand(d, { action: 'account-test', providerId: 'openai', accountId }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+    }
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(d.writeGroup).not.toHaveBeenCalled();
+  });
+
+  it('hands the rebalance suggestion of a task to the runtime and returns it unchanged', async () => {
+    const d = deps([]);
+    const suggestion = { memberKey: MINI.key, reason: 'quota' };
+    d.rebalanceSuggestion = vi.fn(async () => suggestion) as unknown as ProviderGroupCommandDeps['rebalanceSuggestion'];
+    expect(parseProviderGroupCommand({ action: 'rebalance-suggestion', sessionId: 's1' })).toEqual({ action: 'rebalance-suggestion', sessionId: 's1' });
+    expect(await executeProviderGroupCommand(d, { action: 'rebalance-suggestion', sessionId: 's1' })).toBe(suggestion);
+    expect(d.rebalanceSuggestion).toHaveBeenCalledWith('s1');
+    expect(() => parseProviderGroupCommand({ action: 'rebalance-suggestion', sessionId: '../s1' })).toThrow('INVALID_PARAMS');
+  });
+});
+
+/*
+ * 4G-6a 新增端口 allowsRepairWrites：读动作顺带的落盘（get 核对转分享、account-detail 迁移旧版账号组）
+ * 可以关掉，6b 的 Host 在桌面接管资料期间据此做到读路径零写。
+ * - 生产入口：executeProviderGroupCommand；桌面不传这个端口，行为不变（下面第一个分支）。
+ * - 最小失败输入：端口返回 false 时仍调 refreshIfStale 或 migrateLocalAccounts，或不传时不再调用。
+ * - tier：单元，进程内替身。
+ */
+describe('read actions skip their repair writes when the caller does not allow them', () => {
+  it('get still projects the reshare summary but only checks it again when repairs are allowed', async () => {
+    const reshare = { summary: vi.fn(() => ({ approved: 1, pending: 0, rejected: 0 }) as never), refreshIfStale: vi.fn() };
+    for (const [allowed, refreshes] of [[undefined, 1], [true, 1], [false, 0]] as const) {
+      const d = deps([], { members: [SHARED] } as unknown as ProviderGroupConfig);
+      d.reshare = reshare;
+      reshare.refreshIfStale.mockClear();
+      if (allowed !== undefined) d.allowsRepairWrites = () => allowed;
+      d.router.view = vi.fn(async (providerId: string) => ({ providerId, config: { members: [SHARED] }, members: [{ key: SHARED.key }] })) as never;
+      const view = await executeProviderGroupCommand(d, { action: 'get', providerId: 'anthropic' });
+      expect(view).toMatchObject({ members: [{ key: SHARED.key, reshare: { approved: 1 } }] });
+      expect(reshare.refreshIfStale, `allowed=${allowed}`).toHaveBeenCalledTimes(refreshes);
+    }
+  });
+
+  it('account-detail migrates a legacy account group only when repairs are allowed', async () => {
+    const api = (id: string) => ({ id, name: id, source: 'user', auth: { method: 'apiKey' }, agents: ['codex'], connected: true,
+      models: { codex: [{ id: 'm', name: 'm', contextWindow: 1, efforts: [], defaultEffort: null }] },
+      routing: { codex: { upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } } }) as ProviderView;
+    const legacy = { members: [], localAccountIds: ['lab-key'] } as unknown as ProviderGroupConfig;
+    for (const [allowed, migrations] of [[undefined, 1], [false, 0]] as const) {
+      const d = deps([], legacy);
+      d.listLocalAccounts = vi.fn(async () => [api('work-key'), api('lab-key')]);
+      d.listGroups = () => ({ 'work-key': legacy });
+      const migrate = vi.fn(async () => {});
+      d.migrateLocalAccounts = migrate as unknown as ProviderGroupCommandDeps['migrateLocalAccounts'];
+      if (allowed !== undefined) d.allowsRepairWrites = () => allowed;
+      await expect(executeProviderGroupCommand(d, { action: 'account-detail', providerId: 'work-key' })).resolves.toMatchObject({
+        group: { providerId: 'work-key', config: legacy },
+      });
+      expect(migrate, `allowed=${allowed}`).toHaveBeenCalledTimes(migrations);
+      if (migrations) expect(migrate).toHaveBeenCalledWith('work-key', legacy);
+      expect(d.writeGroup).not.toHaveBeenCalled();
+    }
   });
 });

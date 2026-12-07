@@ -165,6 +165,7 @@ const enterpriseQuota = createHostEnterpriseQuotaReader({
 const answerCalls = [];
 const consumedResets = [];
 const catalogInvokes = [];
+let modelSourceRevoked = false;
 let relay;
 let host;
 let controller;
@@ -290,6 +291,7 @@ before(async () => {
     modelCatalog: {
       invoke: async (deviceId, channel, invokeArgs) => {
         catalogInvokes.push({ deviceId, channel, invokeArgs });
+        if (modelSourceRevoked) return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
         return { ok: true, result: [{ id: 'xd', name: 'Cindy AI', models: {} }] };
       },
     },
@@ -672,6 +674,17 @@ test('model-catalog:read and model-favorites get/apply/CAS/push work end-to-end'
   assert.equal(catalog.ok, true, JSON.stringify(catalog));
   assert.equal(catalog.result[0].id, 'xd');
   assert.equal(catalogInvokes.length, 1);
+  modelSourceRevoked = true;
+  try {
+    const denied = await controller.invoke('host', {
+      channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
+      args: [{ op: 'read', agentDeviceId: 'peer-mac', channel: 'maker:provider:list', args: [] }],
+    });
+    assert.equal(denied.ok, false);
+    assert.match(denied.error.message, /DEVICE_LINK_ACCESS_REVOKED.*model computer.*task computer/i);
+  } finally {
+    modelSourceRevoked = false;
+  }
 
   const badCatalog = await controller.invoke('host', {
     channel: CONTROLLED_MODEL_CATALOG_CHANNEL,
@@ -760,6 +773,15 @@ test('ghosts:composer-list, maker:plugins:list, and maker:answer-plugin-call:v1 
   assert.equal(composerList.result[0].iconRef, iconTag);
   assert.equal(composerList.result[0].iconDataUrl, undefined, 'known icon must be omitted');
   assert.equal(JSON.stringify(composerList.result).includes('private-plugin-dir'), false);
+
+  const omitIconsComposerList = await controller.invoke('host', {
+    channel: GHOST_COMPOSER_LIST_CHANNEL,
+    args: [sampleProjectDir, { iconRefs: 1, omitIcons: true }],
+  });
+  assert.equal(omitIconsComposerList.ok, true, JSON.stringify(omitIconsComposerList));
+  assert.equal(omitIconsComposerList.result[0].iconRef, iconTag);
+  assert.equal(omitIconsComposerList.result[0].iconDataUrl, undefined, 'omitIcons must skip inline icon');
+  assert.equal(omitIconsComposerList.result[0].manifest.tools?.length, 1);
 
   const badComposer = await controller.invoke('host', {
     channel: GHOST_COMPOSER_LIST_CHANNEL,

@@ -35,7 +35,7 @@ import {
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
-import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -91,11 +91,14 @@ import { useTranslation } from 'react-i18next';
 
 import { useAuth } from '@/contexts/AuthContext';
 import {
+  beginPendingCreatedTaskWorkspace,
+  endPendingCreatedTaskWorkspace,
   getLastCreatedTaskWorkspace,
   getLastDeviceTaskWorkspace,
   rememberCreatedTaskWorkspace,
   rememberDeviceTaskWorkspace,
   resolveDeviceSwitchWorkspace,
+  type PendingCreatedTaskWorkspaceToken,
 } from '@/state/lastCreatedTaskWorkspace';
 import {
   getRecentDeviceUsage,
@@ -393,8 +396,9 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
-import { rememberRemoteDraftDefaults, forgetRemoteDraftDefaults } from './remoteDraftDefaultsCache';
-import { nextRemoteDraftEngine } from './remoteDraftEngineFollow';
+import { getCachedRemoteSelectedAgentKind, getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, forgetRemoteDraftDefaults } from './remoteDraftDefaultsCache';
+import { isRemoteDraftEngineFollowSettled, isRemoteDraftEngineManuallySelected, nextRemoteDraftEngine } from './remoteDraftEngineFollow';
+import { resolveDraftModelPending, shouldApplyControlledDraftMirror } from './draftModelPending';
 import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import {
   useAgentCapabilities,
@@ -1288,6 +1292,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       workingDir: effectiveWorkingDir,
     });
   }, [dataOwnerId, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName, effectiveRemoteHostId, effectiveWorkingDir]);
+  const beginPendingCreatedWorkspace = useCallback(
+    (): PendingCreatedTaskWorkspaceToken | null =>
+      beginPendingCreatedTaskWorkspace(dataOwnerId, {
+        deviceId: effectiveDeviceLinkDeviceId ?? null,
+        deviceName: effectiveDeviceLinkDeviceName,
+        remoteHostId: effectiveRemoteHostId,
+        workingDir: effectiveWorkingDir,
+      }),
+    [dataOwnerId, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName, effectiveRemoteHostId, effectiveWorkingDir],
+  );
   /**
    * 远程控制下新建任务(建到被控电脑上)时,Agent 同样可以在第三台电脑运行(与手机新建任务、
    * 远程控制的已建任务同一套):新版按被控电脑的路由目录提供;旧版仍依赖供应商目录的
@@ -1406,6 +1420,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ownerGeneration: DataOwnerGeneration;
     choice: WorkdirModelChoice;
   } | null>(null);
+  const [pendingWorkdirModelRestore, setPendingWorkdirModelRestore] = useState(false);
   const localModelGroupsRef = useRef<{ allowed: boolean; config: ModelGroupsConfig }>({
     allowed: false,
     config: MODEL_GROUPS_DEFAULTS,
@@ -1415,6 +1430,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     (options?: { keepRestoredOverlay?: boolean }) => {
       dirPickBeforeSignatureRef.current = null;
       pendingWorkdirRestoreRef.current = null;
+      setPendingWorkdirModelRestore(false);
       if (!options?.keepRestoredOverlay) {
         setRestoredWorkdirModel(null);
       }
@@ -1469,29 +1485,51 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const controlledPluginEnginesAllowed =
     isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId) && !effectiveRemoteHostId;
   const pluginEngineList = usePluginEngines(pluginEnginesAllowed);
-  const pluginEnginesSettled = usePluginEnginesSettled();
+  const pluginEnginesSettled = usePluginEnginesSettled(pluginEnginesAllowed);
   const controlledPluginCatalogue = useRemotePluginEngines(
     controlledPluginEnginesAllowed ? effectiveDeviceLinkDeviceId : undefined,
     'once',
   );
   const [remoteDraftPluginEngine, setRemoteDraftPluginEngine] = useState<{
     deviceId: string;
-    selection: PluginEngineSelection;
+    selection: PluginEngineSelection | null;
+    manual?: boolean;
   } | null>(() => {
     const recovered = (location.state as {
-      remotePluginEngineSelection?: { deviceId?: unknown; selection?: PluginEngineSelection };
+      remotePluginEngineSelection?: { deviceId?: unknown; selection?: PluginEngineSelection | null };
     } | null)?.remotePluginEngineSelection;
     if (
       recovered &&
       typeof recovered.deviceId === 'string' &&
-      recovered.selection &&
-      typeof recovered.selection.providerId === 'string' &&
-      typeof recovered.selection.modelId === 'string'
+      (recovered.selection === null || (
+        typeof recovered.selection?.providerId === 'string' &&
+        typeof recovered.selection.modelId === 'string'
+      ))
     ) {
-      return { deviceId: recovered.deviceId, selection: recovered.selection };
+      return { deviceId: recovered.deviceId, selection: recovered.selection, manual: true };
     }
     return null;
   });
+  const [remoteDraftModelGroup, setRemoteDraftModelGroup] = useState<{
+    deviceId: string;
+    selection: ModelGroupSelection | null;
+    manual?: boolean;
+  } | null>(() => {
+    const recovered = (location.state as {
+      remoteModelGroupSelection?: { deviceId?: unknown; selection?: unknown };
+    } | null)?.remoteModelGroupSelection;
+    if (typeof recovered?.deviceId !== 'string') return null;
+    const selection = sanitizeModelGroupSelection(recovered.selection);
+    return selection || recovered.selection === null
+      ? { deviceId: recovered.deviceId, selection, manual: true }
+      : null;
+  });
+  const dlModelGroup =
+    isDeviceLinkDraft &&
+    effectiveDeviceLinkDeviceId &&
+    remoteDraftModelGroup?.deviceId === effectiveDeviceLinkDeviceId
+      ? remoteDraftModelGroup.selection
+      : null;
   const [remoteDraftPermission, setRemoteDraftPermission] = useState<{
     deviceId: string;
     permissionMode: PermissionMode;
@@ -1542,7 +1580,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     () => pluginEngineDevices.map((device) => device.catalogueKey ?? device.deviceId),
     [pluginEngineDevices],
   );
-  const { catalogues: devicePluginEngines, read: readDevicePluginEngines } = useDevicesPluginEngines(pluginEngineDeviceIds);
+  const {
+    catalogues: devicePluginEngines,
+    settled: devicePluginEnginesSettled,
+    read: readDevicePluginEngines,
+  } = useDevicesPluginEngines(pluginEngineDeviceIds);
   const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     const remote = remotePluginEngineChoices(
@@ -1631,27 +1673,26 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const selectPluginEngine = (selection: PluginEngineSelection) => {
         if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
           const currentDraft = rebaseDraftFromStorage();
-          if (currentDraft.agentDeviceId || currentDraft.modelGroup) {
-            if (currentDraft.agentDeviceId) {
-              setDlSel(null);
-              dlSeedKeyRef.current = null;
-              dlSeedCapabilitiesRef.current = null;
-              dlRuntimeTouchedRef.current = false;
-              dlExplicitChoiceRef.current = false;
-            }
-            // 远控插件选择只保存在按设备区分的 remoteDraftPluginEngine，不污染本机持久草稿的 sourcePinned；
-            // 远控期间的钉选态由 !!dlPluginEngine 实时推导（见 sourceRoutesImplicit / modelGroupsProps.memberPinned）。
-            patchDraft({
-              ...(currentDraft.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
-              ...(currentDraft.modelGroup ? { modelGroup: null } : {}),
-            });
+          if (currentDraft.agentDeviceId) {
+            setDlSel(null);
+            dlSeedKeyRef.current = null;
+            dlSeedCapabilitiesRef.current = null;
+            dlExplicitChoiceRef.current = false;
+            // 远控插件选择只保存在按设备区分的 remoteDraftPluginEngine / remoteDraftModelGroup，
+            // 不污染本机持久草稿的 modelGroup 与 sourcePinned；
+            // 远控期间的钉选态由 !!dlPluginEngine 与 dlModelGroup 实时推导。
+            patchDraft({ agentDeviceId: null, agentDeviceName: null });
           }
+          dlRuntimeTouchedRef.current = true;
+          setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+          const carriedEffort = selection.effort ?? dlPluginEngine?.effort;
           setRemoteDraftPluginEngine((prev) => {
             const previous = prev?.deviceId === effectiveDeviceLinkDeviceId ? prev.selection : null;
             const effort = selection.effort ?? previous?.effort;
             const carriedPermission = remoteDraftPermissionForDevice ?? remoteDraftPermissionRef.current ?? previous?.permissionMode;
             return {
               deviceId: effectiveDeviceLinkDeviceId,
+              manual: true,
               selection: {
                 providerId: selection.providerId,
                 // 被控电脑名单里的另一台电脑或分享：Agent 在那里运行，任务仍建在被控电脑。
@@ -1662,6 +1703,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             };
           });
+          forgetRemoteDraftDefaults(effectiveDeviceLinkDeviceId);
+          window.electronAPI?.deviceLink
+            ?.invoke?.(effectiveDeviceLinkDeviceId, 'maker:apply-new-maker-draft-pref', [
+              {
+                agent: 'acp',
+                providerId: selection.providerId,
+                modelId: selection.modelId,
+                active: true,
+                ...(carriedEffort ? { effort: carriedEffort } : {}),
+                ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+              },
+            ])
+            ?.catch(() => {});
           return;
         }
         setAlternateModel(null);
@@ -1720,17 +1774,33 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             selectPluginEngine(selection);
             return;
           }
+          dlRuntimeTouchedRef.current = true;
+          const carriedEffort = selection.effort ?? dlPluginEngine?.effort;
           setRemoteDraftPluginEngine((prev) => {
-            if (!prev || prev.deviceId !== effectiveDeviceLinkDeviceId) return prev;
+            if (!prev?.selection || prev.deviceId !== effectiveDeviceLinkDeviceId) return prev;
             const effort = selection.effort ?? prev.selection.effort;
             return {
               deviceId: effectiveDeviceLinkDeviceId,
+              manual: true,
               selection: {
                 ...prev.selection,
                 ...(effort ? { effort } : {}),
               },
             };
           });
+          forgetRemoteDraftDefaults(effectiveDeviceLinkDeviceId);
+          window.electronAPI?.deviceLink
+            ?.invoke?.(effectiveDeviceLinkDeviceId, 'maker:apply-new-maker-draft-pref', [
+              {
+                agent: 'acp',
+                providerId: selection.providerId,
+                modelId: selection.modelId,
+                active: true,
+                ...(carriedEffort ? { effort: carriedEffort } : {}),
+                ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+              },
+            ])
+            ?.catch(() => {});
           return;
         }
         const restoredEngine = activeRestoredWorkdir?.pluginEngine;
@@ -1900,7 +1970,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       .map((device) => device.deviceId).sort().join('\n')
     : '';
   const modelGroupDeviceIds = useMemo(() => (modelGroupDeviceIdsKey ? modelGroupDeviceIdsKey.split('\n') : []), [modelGroupDeviceIdsKey]);
-  const { groups: devicesModelGroups, read: readDevicesModelGroups, readDeviceOnce: readDeviceModelGroupsOnce } = useDevicesModelGroups(modelGroupDeviceIds);
+  const {
+    groups: devicesModelGroups,
+    settled: devicesModelGroupsSettled,
+    read: readDevicesModelGroups,
+    readDeviceOnce: readDeviceModelGroupsOnce,
+  } = useDevicesModelGroups(modelGroupDeviceIds);
   const hasRememberedModelGroupDevice = Boolean(
     rememberedModelGroupDeviceId && modelGroupDeviceIds.includes(rememberedModelGroupDeviceId),
   );
@@ -1921,14 +1996,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   );
   // 非 SSH 草稿、没在用插件模型时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
   // 用户或工具固定到某一家时(isDraftSourcePinned)不算：那是「只用这一家」。远程/ACP 固定标记各自独立，回到本机恢复本机原标记。
-  const sourcePinnedForRouting = dlPluginEngine ? !draft.modelGroup : isDraftSourcePinned(draft);
+  const activeDraftModelGroupSelection = isDeviceLinkDraft ? dlModelGroup : draft.modelGroup;
+  const sourcePinnedForRouting = dlPluginEngine ? !activeDraftModelGroupSelection : isDraftSourcePinned(draft);
   const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
     && !sourcePinnedForRouting;
   // 远端/被控端记住的插件引擎目录未就绪或离线时，与发送层一致地不启用合并路由，也不退回休眠内置模型的隐式路由。
   const unresolvedDraftPluginEngine =
     !activePluginEngine && !!(dlPluginEngine || (rememberedPluginEngineDeviceId && draft.pluginEngine));
   const activeModelGroup = useMemo(() => {
-    const selection = draft.modelGroup;
+    const selection = activeDraftModelGroupSelection;
     if (!modelGroupsAllowed || activePluginModel || !selection) return null;
     if (unresolvedDraftPluginEngine) return null;
     // 草稿选中插件引擎时，与 resolveDraftPluginSourceRoute 同口径：仅在未锁单成员时保留归属该引擎与模型的合并路由(acp 候选)，
@@ -1952,7 +2028,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     const route = findModelGroupRoute(modelGroupsConfig, selection);
     if (!route) return null;
     return selection;
-  }, [modelGroupsAllowed, activePluginModel, unresolvedDraftPluginEngine, activePluginEngine, sourceRoutesImplicit, modelGroupsConfig, draft.modelGroup, isDeviceLinkDraft, devicesModelGroups]);
+  }, [modelGroupsAllowed, activePluginModel, unresolvedDraftPluginEngine, activePluginEngine, sourceRoutesImplicit, modelGroupsConfig, activeDraftModelGroupSelection, isDeviceLinkDraft, devicesModelGroups]);
   /** 组里没有能用的模型时，说明里写用户原来选的那个模型的显示名。 */
   const localProvidersForGroupNoteRef = useRef<ReturnType<typeof useProviders>['providers']>([]);
   const keptModelNameForGroupNote = (agentKind: Parameters<typeof dbToMakerAgentKind>[0], providerId: string | null | undefined, model: string) =>
@@ -2635,6 +2711,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     isDeviceLinkDraft, effectiveDeviceLinkDeviceId, capabilityAgentKind, wtPreferenceTransactionRef, dataOwnerId, dataOwnerGeneration
   });
   const {
+    confirmedEngineRef,
+    confirmedEngine,
+    setConfirmedEngine,
     remoteDraftState,
     setRemoteDraftState,
     setRemoteDraftRetryEpoch,
@@ -2651,17 +2730,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   } = remoteDefaults;
 
   // 到另一台电脑新建任务：引擎跟随那台电脑自己的新建任务；回到本机再还原(见 remoteDraftEngineFollow)。
-  // 只用本次请求或推送确认的引擎；缓存可预览配置，但不能提前结束引擎跟随。
-  useEffect(() => {
+  // 缓存可用于首帧预切(不提前结束跟随)，本次请求或推送确认的引擎负责最终收敛。
+  useLayoutEffect(() => {
     const deviceId = isDeviceLinkDraft ? effectiveDeviceLinkDeviceId ?? null : null;
-    const confirmed = remoteDefaults.confirmedEngineRef.current;
+    const confirmed = confirmedEngineRef.current;
     const defaults = confirmed?.deviceId === deviceId ? confirmed : undefined;
     const next = nextRemoteDraftEngine({
       ownerId: dataOwnerId,
       deviceId,
       currentVendor: draft.vendor,
-      defaultsReady: defaults !== undefined,
+      defaultsReady: defaults !== undefined && !defaults.unpublished,
       selectedAgentKind: defaults?.selectedAgentKind,
+      cachedSelectedAgentKind: deviceId ? getCachedRemoteSelectedAgentKind(deviceId) : undefined,
     });
     if (next) switchVendor(next, { remoteFollow: true });
   }, [
@@ -2670,8 +2750,35 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveDeviceLinkDeviceId,
     capabilityAgentKind,
     draft.vendor,
+    confirmedEngine,
     remoteDraftState.value,
   ]);
+
+  const mirroredControlledPluginEngine = controlledPluginEnginesAllowed && remoteDraftState.status === 'ready'
+    ? remoteDraftState.value?.selectedPluginEngine
+    : undefined;
+  const mirroredControlledModelGroup = isDeviceLinkDraft && remoteDraftState.status === 'ready'
+    ? remoteDraftState.value?.selectedModelGroup
+    : undefined;
+
+  useLayoutEffect(() => {
+    const mirrored = mirroredControlledPluginEngine;
+    if (!effectiveDeviceLinkDeviceId || mirrored === undefined) return;
+    setRemoteDraftPluginEngine((prev) => {
+      if (!shouldApplyControlledDraftMirror(effectiveDeviceLinkDeviceId, prev, mirrored)) return prev;
+      return mirrored ? { deviceId: effectiveDeviceLinkDeviceId, selection: mirrored } : null;
+    });
+  }, [effectiveDeviceLinkDeviceId, mirroredControlledPluginEngine]);
+
+  // 镜像被控端当前选中的自定义模型组（与本机 draft.modelGroup 隔离，互不覆盖）。
+  useLayoutEffect(() => {
+    const mirrored = mirroredControlledModelGroup;
+    if (!effectiveDeviceLinkDeviceId || mirrored === undefined) return;
+    setRemoteDraftModelGroup((prev) => {
+      if (!shouldApplyControlledDraftMirror(effectiveDeviceLinkDeviceId, prev, mirrored)) return prev;
+      return mirrored ? { deviceId: effectiveDeviceLinkDeviceId, selection: mirrored } : null;
+    });
+  }, [effectiveDeviceLinkDeviceId, mirroredControlledModelGroup]);
 
   // 运行 Agent 的电脑只提供模型目录：没有它的草稿默认值，改用本次运行内对这台电脑的上一次
   // 选择 + 本机为这台电脑记的每模型档位(见 agentDeviceDraftMemory)。任务建到被控电脑时，权限
@@ -3179,6 +3286,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ? target.effort
             : holderEffort
           : undefined);
+      if (target?.explicitModelChoice) {
+        forgetRemoteDraftDefaults(effectiveDeviceLinkDeviceId);
+      }
       window.electronAPI.deviceLink
         .invoke(effectiveDeviceLinkDeviceId, 'maker:apply-new-maker-draft-pref', [
           {
@@ -3191,7 +3301,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             modelId: model,
             active: true,
             ...(target?.explicitModelChoice
-              ? { markModelChoice: true, selectDraftAgent: true }
+              ? { markModelChoice: true, selectDraftAgent: true, modelGroup: null }
               : { markModelChoice: false }),
             ...(activeEffort !== undefined ? { effort: activeEffort } : {}),
             ...(patch.fast !== undefined ? { fast: patch.fast } : {}),
@@ -3389,6 +3499,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setRouteTaskEffort(null);
             setAlternateModel(null);
             forgetRemoteAlternateDraftModel();
+            if (isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
+              dlRuntimeTouchedRef.current = true;
+              setRemoteDraftPluginEngine({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+              setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection, manual: true });
+              patchDraft({ sourcePinned: false });
+              clearPendingLocalWorkdirModelRestore();
+              const validRemoteGroup = sanitizeLocalCustomModelGroupSelection(selection);
+              if (validRemoteGroup) {
+                forgetRemoteDraftDefaults(effectiveDeviceLinkDeviceId);
+                window.electronAPI?.deviceLink
+                  ?.invoke?.(effectiveDeviceLinkDeviceId, 'maker:apply-new-maker-draft-pref', [
+                    { active: true, modelGroup: validRemoteGroup },
+                  ])
+                  ?.catch(() => {});
+              }
+              return;
+            }
             setRemoteDraftPluginEngine(null);
             patchDraft({ modelGroup: selection, sourcePinned: false, pluginModel: null, pluginEngine: null });
             if (!isDeviceLinkDraft && !effectiveRemoteHostId && !selection.deviceId) {
@@ -3401,6 +3528,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // 若刚刚落进临时替代模型分支(localModelIssue)，挂接到该临时替代模型本身，避免被 applyAlternateDraftModel 吞掉。
           ...(effectiveRemoteHostId ? {} : {
             onAttach: (selection: ModelGroupSelection, taskEffort?: string) => {
+              if (isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
+                dlRuntimeTouchedRef.current = true;
+                setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection, manual: true });
+                patchDraft({ sourcePinned: false });
+                clearPendingLocalWorkdirModelRestore();
+                if (taskEffort) setRouteTaskEffort({ key: `${selection.deviceId ?? ''}\n${selection.id}`, effort: taskEffort });
+                return;
+              }
               const currentDraft = rebaseDraftFromStorage();
               if (!isDeviceLinkDraft) {
                 const currentPluginEngine = currentDraft.pluginEngine;
@@ -3488,7 +3623,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, pluginEngineChoices, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, pluginEngineChoices, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -4078,6 +4213,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ownerGeneration: getDataOwnerGeneration(),
           choice: savedWorkdirChoice,
         };
+        setPendingWorkdirModelRestore(true);
         return {
           draftFields: {},
           afterPatch: () => setRestoredWorkdirModel(null),
@@ -4122,6 +4258,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       !isDataOwnerGenerationCurrent(pending.ownerGeneration)
     ) {
       pendingWorkdirRestoreRef.current = null;
+      setPendingWorkdirModelRestore(false);
       return;
     }
     const status = evaluateWorkdirModelChoiceSelectability(
@@ -4130,6 +4267,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     );
     if (status === 'loading') return;
     pendingWorkdirRestoreRef.current = null;
+    setPendingWorkdirModelRestore(false);
     if (status !== 'selectable') return;
     dirPickBeforeSignatureRef.current = shownModelSignature;
     setAlternateModel(null);
@@ -4266,11 +4404,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 换项目本身不改变那台设备的能力目录,所以工作区 picker 这条路径不该 evict。
       if (deviceChanged) {
         setRemoteDraftPluginEngine(null);
+        setRemoteDraftModelGroup(null);
       }
-      if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {
+      if (req.deviceId && req.remoteSnapshot) {
         // 仅刷新目标主机自己的直接目录快照，不级联驱逐它代读的共享模型 / 其他电脑目录。
+        // 普通切设备保留已预热的 capabilities/providers 缓存（断线/重连与远端变更推送已自动驱逐），
+        // 避免每次切回同一台电脑都重新走加载态。
         evictDeviceCapabilities(req.deviceId, { directOnly: true });
         evictDeviceProviders(req.deviceId, { directOnly: true });
+      }
+      if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {
         evictDeviceGitSafetySettings(req.deviceId);
       }
 
@@ -4280,7 +4423,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (req.remoteSnapshot && !deviceChanged && effectiveAgentDeviceId) {
         // 同一台被控电脑重新验证,但 Agent 在另一台电脑运行:草稿的模型属于那台的目录,被控电脑
         // 的能力快照校准不了它(store 也不会清掉那台的选择)。只刷新被控电脑的草稿值。
-        if (req.deviceId) rememberRemoteDraftDefaults(req.deviceId, capabilityAgentKind, req.remoteSnapshot.defaults, wtPreferenceTransactionRef.current);
+        if (req.deviceId) {
+          const confirmed = getRemoteDraftEngineConfirmation(req.deviceId, req.remoteSnapshot.defaults);
+          confirmedEngineRef.current = confirmed;
+          setConfirmedEngine(confirmed);
+          rememberRemoteDraftDefaults(req.deviceId, capabilityAgentKind, req.remoteSnapshot.defaults, wtPreferenceTransactionRef.current);
+        }
         setRemoteDraftState({ status: 'ready', value: req.remoteSnapshot.defaults });
       } else if (req.remoteSnapshot) {
         const {
@@ -4341,7 +4489,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ),
           );
         }
-        if (req.deviceId) rememberRemoteDraftDefaults(req.deviceId, capabilityAgentKind, freshDefaults, wtPreferenceTransactionRef.current);
+        if (req.deviceId) {
+          const confirmed = getRemoteDraftEngineConfirmation(req.deviceId, freshDefaults);
+          confirmedEngineRef.current = confirmed;
+          setConfirmedEngine(confirmed);
+          rememberRemoteDraftDefaults(req.deviceId, capabilityAgentKind, freshDefaults, wtPreferenceTransactionRef.current);
+        }
         setRemoteDraftState({ status: 'ready', value: freshDefaults });
       } else if (deviceChanged) {
         setDlSel(null);
@@ -4414,6 +4567,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       prepareLocalWorkdirModelRestore,
     ],
   );
+
+  // 预热备用窗口 / 刚切账号首帧挂载前先同步 localStorage 中的最新草稿偏好，避免首帧闪旧模型或旧设置。
+  useLayoutEffect(() => {
+    rebaseDraftFromStorage();
+  }, [dataOwnerId]);
 
   // 尚无创建记录时，通用新建继承当前任务电脑；“对话”分组还可能在 /cc-agent/new 已经打开时再次导航。
   // 目标因此随 location.state 交给本页消费，而不是让侧栏直接 patch device 字段；无论首次进入
@@ -4725,10 +4883,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 自动 pickup 新 vendor 的 lastByVendor 值。
   const handleVendorChange = useCallback((next: MakerVendor) => {
     clearPendingLocalWorkdirModelRestore();
-    setRemoteDraftPluginEngine(null);
+    if (isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
+      setRemoteDraftPluginEngine({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+      setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+    } else {
+      setRemoteDraftPluginEngine(null);
+    }
     markDefaultTupleCustomized();
     switchVendor(next, { userSelected: true });
-  }, [clearPendingLocalWorkdirModelRestore]);
+  }, [clearPendingLocalWorkdirModelRestore, isDeviceLinkDraft, effectiveDeviceLinkDeviceId]);
 
   // 当前草稿选中的 vendor 变为不可用(如 Pi 未注册 / 被控端无 Pi)时,coerce 到首个可用来源
   // (优先 cc),避免 tablist 卡在被隐藏段、且防止创建出注定 requireAgent 报错的会话。
@@ -4767,7 +4930,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   const handleModelDidChange = useCallback(
     (newModelId: string) => {
-      setRemoteDraftPluginEngine(null);
+      if (isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
+        setRemoteDraftPluginEngine({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+        setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+      } else {
+        setRemoteDraftPluginEngine(null);
+      }
       if (sshCodexDraftHostId) {
         patchSshDraftSelection({ model: newModelId, effort: undefined, fastMode: false });
         return;
@@ -4847,6 +5015,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       sshCodexDraftHostId,
       patchSshDraftSelection,
+      isDeviceLinkDraft,
       usesDeviceCatalog,
       capabilities,
       deviceDraftDefaults,
@@ -5037,18 +5206,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (effectiveDeviceLinkDeviceId) {
           setRemoteDraftPermission({ deviceId: effectiveDeviceLinkDeviceId, permissionMode: newMode });
         }
-        if (activePluginEngine && dlPluginEngine && effectiveDeviceLinkDeviceId) {
-          setRemoteDraftPluginEngine({
-            deviceId: effectiveDeviceLinkDeviceId,
-            selection: {
-              ...dlPluginEngine,
-              permissionMode: pluginEnginePermissionMode(newMode, activePluginEngine.engine),
-            },
-          });
-          setDlSel((prev) => (prev ? { ...prev, permissionMode: newMode } : prev));
-          return;
-        }
-        dlRuntimeTouchedRef.current = true;
+        if (!activePluginEngine) dlRuntimeTouchedRef.current = true;
         setDlSel((prev) => (prev ? { ...prev, permissionMode: newMode } : prev));
         return;
       }
@@ -5057,7 +5215,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setDraftPermissionOverride(NEW_MAKER_DRAFT_KEY, newMode);
       setDraftPermissionMode(newMode);
     },
-    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
+    [isDeviceLinkDraft, activePluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
   );
   // 计划模式草稿开关:写当前 vendor prefs(发送建会话时经 planModeEnabled 落库)。
   // 远程草稿随创建参数提交，不修改被控端的新建默认值。
@@ -5214,7 +5372,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       setAlternateModel(null);
       forgetRemoteAlternateDraftModel();
-      setRemoteDraftPluginEngine(null);
       // 收藏锚点写进**目标引擎的槽**(Chris 2026-08-19 起持久化,见 draftFavoriteAnchor 的
       // 说明):记的是 uid + **本次写进草稿的 wire id**,失效判定才有可比的同类值。
       // 换账号 / 换设备不必在这里补清理 —— 槽本身按 dataOwnerId 分区,面板侧另有一道兜底:
@@ -5236,9 +5393,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 手动选了普通模型 = 取消插件模型、模型组与插件引擎，并记下「只用这一家」(选的是合并后的供应商里的一行时，
       // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。
       // 选远程模型时仅清旧路由/插件状态，固定标记随下方 remoteModelChoice.sourcePinned: true 写入，不覆盖本机标记。
-      if (localRemoteChoice) {
+      if (isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
+        setRemoteDraftPluginEngine({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+        setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection: null, manual: true });
+        patchDraft({ sourcePinned: true });
+      } else if (localRemoteChoice) {
+        setRemoteDraftPluginEngine(null);
         patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
       } else {
+        setRemoteDraftPluginEngine(null);
         patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
       }
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────
@@ -6241,6 +6404,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let optimisticTitleSessionId: string | null = null;
       let remoteOptimisticTitleSessionId: string | null = null;
       let markedStartingSessionId: string | null = null;
+      let pendingWorkspaceToken: PendingCreatedTaskWorkspaceToken | null = null;
       let failedPreview: (() => void) | undefined;
       void (async () => {
         try {
@@ -6410,7 +6574,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   replace: true,
                   state: {
                     remoteCreationRecoveryId: presetSessionId,
-                    ...(remoteDeviceId ? { remotePluginEngineSelection: { deviceId: remoteDeviceId, selection: engineSelectionAtSend } } : {}),
+                    ...(remoteDeviceId ? {
+                      remotePluginEngineSelection: { deviceId: remoteDeviceId, selection: engineSelectionAtSend },
+                      remoteModelGroupSelection: { deviceId: remoteDeviceId, selection: dlModelGroup },
+                    } : {}),
                   },
                 });
               };
@@ -6425,6 +6592,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               attachmentState.clearFiles();
               setAlternateModel(null);
               setRemoteDraftPluginEngine(null);
+              setRemoteDraftModelGroup(null);
+              pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
               // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
               navigate(`/cc-agent/${presetSessionId}`, { replace: true, flushSync: true });
@@ -6796,6 +6965,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (stillOnSubmittingPage) {
               attachmentState.clearFiles();
               setAlternateModel(null);
+              pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
               // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
               navigate(`/cc-agent/${sessionId}`, { replace: true, flushSync: true });
@@ -6977,6 +7147,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             );
           }
         } finally {
+          endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
           if (baseRepo) setWtCreatingInfo(null);
           markSendInFlight(false);
         }
@@ -6992,7 +7163,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveDeviceLinkDeviceName,
       persistedAgentKind,
       capabilityAgentKind,
+      dlModelGroup,
       rememberCreatedWorkspace,
+      beginPendingCreatedWorkspace,
       clearPendingLocalWorkdirModelRestore,
       refreshWorktreeForSession,
       dataOwnerId,
@@ -7268,6 +7441,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let optimisticTitleSessionId: string | null = null;
       let remoteOptimisticTitleSessionId: string | null = null;
       let markedStartingSessionId: string | null = null;
+      let pendingWorkspaceToken: PendingCreatedTaskWorkspaceToken | null = null;
       let failedPreview: (() => void) | undefined;
       const autoTitleLabels = {
         image: t('ccAgent.autoTitle.image'),
@@ -7637,7 +7811,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   writableDirs: targetDraft.writableDirs, vendor: targetDraft.vendor, collab: targetDraft.collab,
                 });
                 remoteProjectsStore.clearCreationPreview(presetSessionId);
-                navigate('/cc-agent/new', { replace: true, state: { remoteCreationRecoveryId: presetSessionId } });
+                navigate('/cc-agent/new', {
+                  replace: true,
+                  state: {
+                    remoteCreationRecoveryId: presetSessionId,
+                    remotePluginEngineSelection: { deviceId, selection: dlPluginEngine },
+                    remoteModelGroupSelection: { deviceId, selection: dlModelGroup },
+                  },
+                });
               };
               remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure });
             };
@@ -7648,6 +7829,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (stillOnSubmittingPage) {
               attachmentState.clearFiles();
               setAlternateModel(null);
+              pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
               // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
               navigate(`/cc-agent/${presetSessionId}`, { replace: true, flushSync: true });
@@ -8452,6 +8634,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (stillOnSubmittingPage) {
               attachmentState.clearFiles();
               setAlternateModel(null);
+              pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
               // 同步提交详情路由，避免默认 startTransition 被后续 in-flight / store 更新打断而滞留新建页。
               navigate(`/cc-agent/${sessionId}`, { replace: true, flushSync: true });
@@ -8816,6 +8999,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             );
           }
         } finally {
+          endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
           setWtCreatingInfo(null);
           markSendInFlight(false);
         }
@@ -8829,6 +9013,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       NEW_MAKER_DRAFT_KEY,
       activePluginEngine,
       dlPluginEngine,
+      dlModelGroup,
       localModelIssueText,
       capabilityAgentKind,
       localAlternate,
@@ -8856,6 +9041,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveDeviceLinkDeviceId,
       effectiveDeviceLinkDeviceName,
       rememberCreatedWorkspace,
+      beginPendingCreatedWorkspace,
       clearPendingLocalWorkdirModelRestore,
       dataOwnerId,
       effectiveExtraDirs,
@@ -9969,6 +10155,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           await runPluginInPlace(
             {
               ghostId: identity?.ghostId ?? suggestion.pluginId ?? '',
+              installSource: 'composer_plugin_suggestion',
               ...(identity ? { namespace: identity.namespace } : {}),
               workingDir: request.workingDir,
             },
@@ -10049,6 +10236,92 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // (见 ChatInput.tsx 第 459 行注释 "derive directly from props every render"),
   // initial* 改了就自动生效,无需重建。强行 remount 会导致 Tiptap editor 重建、
   // contenteditable 卸载-重挂载,带来焦点闪烁。
+
+  const remoteEngineFollowPending = (() => {
+    if (!isDeviceLinkDraft || !effectiveDeviceLinkDeviceId || isAgentDeviceDraft) return false;
+    if (isRemoteDraftEngineManuallySelected(dataOwnerId, effectiveDeviceLinkDeviceId)) return false;
+    if (isRemoteDraftEngineFollowSettled(dataOwnerId, effectiveDeviceLinkDeviceId)) return false;
+    if (confirmedEngine?.deviceId === effectiveDeviceLinkDeviceId) {
+      return Boolean(
+        confirmedEngine.selectedAgentKind &&
+        confirmedEngine.selectedAgentKind !== capabilityAgentKind,
+      );
+    }
+    const cachedSelectedEngine = getCachedRemoteSelectedAgentKind(effectiveDeviceLinkDeviceId);
+    if (cachedSelectedEngine) {
+      if (cachedSelectedEngine !== capabilityAgentKind) return true;
+      return !deviceDraftDefaultsReady;
+    }
+    return true;
+  })();
+
+  const controlledPluginMirrorPending = shouldApplyControlledDraftMirror(
+    effectiveDeviceLinkDeviceId, remoteDraftPluginEngine, mirroredControlledPluginEngine,
+  );
+  const controlledPluginEnginePending = Boolean(
+    controlledPluginMirrorPending || (dlPluginEngine &&
+      (dlPluginEngine.deviceId
+        ? dlPluginEngineCatalogueKey
+          ? devicePluginEnginesSettled.get(dlPluginEngineCatalogueKey) !== true
+          : controlledModelRoute.catalogHostDeviceId == null &&
+            !deviceProvidersUnsupported &&
+            deviceProvidersLoading
+        : !controlledPluginCatalogue.settled)),
+  );
+
+  const controlledModelGroupMirrorPending = shouldApplyControlledDraftMirror(
+    effectiveDeviceLinkDeviceId, remoteDraftModelGroup, mirroredControlledModelGroup,
+  );
+  const controlledModelGroupPending = Boolean(
+    modelGroupsBaseAllowed && (controlledModelGroupMirrorPending ||
+      (dlModelGroup && !deviceModelGroups.settled && !deviceModelGroups.unsupported)),
+  );
+
+  const localPluginEnginePending = Boolean(
+    pluginEnginesAllowed &&
+      draft.pluginEngine &&
+      (draft.pluginEngine.deviceId
+        ? !selectableDevicesLoaded ||
+          (rememberedPluginEngineDeviceListed &&
+            devicePluginEnginesSettled.get(draft.pluginEngine.deviceId) !== true)
+        : !pluginEnginesSettled),
+  );
+  const localPluginModelPending = Boolean(
+    pluginModelsAllowed && draft.pluginModel && !pluginModelsLoaded,
+  );
+  const localModelGroupPending = Boolean(
+    modelGroupsBaseAllowed &&
+      !isDeviceLinkDraft &&
+      draft.modelGroup &&
+      (draft.modelGroup.deviceId
+        ? !selectableDevicesLoaded ||
+          (hasRememberedModelGroupDevice &&
+            devicesModelGroupsSettled.get(draft.modelGroup.deviceId) !== true)
+        : !localModelGroups.loaded && !localModelGroups.loadFailed),
+  );
+
+  const draftModelPending = resolveDraftModelPending({
+    isDeviceLinkDraft,
+    isAgentDeviceDraft,
+    hasDlSel: Boolean(dlSel),
+    hasActivePluginEngine: Boolean(activePluginEngine),
+    hasActivePluginModel: Boolean(activePluginModel),
+    hasActiveModelGroup: Boolean(activeModelGroup),
+    remoteDraftStatus: remoteDraftState.status,
+    remoteModelListStatus,
+    deviceDraftDefaultsReady,
+    remoteEngineFollowPending,
+    hasCapabilities: Boolean(capabilities),
+    capabilitiesLoading,
+    deviceProvidersLoading,
+    deviceProvidersUnsupported,
+    controlledPluginEnginePending,
+    controlledModelGroupPending,
+    localPluginEnginePending,
+    localPluginModelPending,
+    localModelGroupPending,
+    localWorkdirRestorePending: pendingWorkdirModelRestore,
+  });
 
   const workerLeadVendor = normalizeDbAgentKind(draft.vendor);
   const workerLead = leadDefaultFromDraft({
@@ -10370,9 +10643,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     remoteAgentDevices={remoteAgentDevices}
                     catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
                     modelMemoryOverride={deviceLinkDraftMemory}
-                    draftModelPending={isDeviceLinkDraft && !dlSel && !activePluginEngine &&
-                      remoteDraftState.status !== 'error' && remoteModelListStatus !== 'error' &&
-                      (!deviceDraftDefaultsReady || !capabilities)}
+                    draftModelPending={draftModelPending}
                     modelChangeCue={modelChangeCue}
                     initialModel={draftInitialModel}
                     initialEffort={draftInitialEffort}
@@ -10681,9 +10952,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}
-          // 本机草稿可独立选择 Worker 工作电脑，Agent 可在远端；SSH 沿用原限制。
+          // 本机与 Device Link 草稿可独立选择 Worker 工作电脑；SSH 与共享访客不提供。
           executionDevicesEnabled={
-            !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId
+            !effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')
           }
           // Worker 的 Agent 默认跟草稿选的 Agent 所在电脑(远程供应商)，面板里列出与输入框同一份
           // 其他电脑 / 分享的供应商，可以换到任务所在电脑或别处。

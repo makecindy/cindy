@@ -13,7 +13,7 @@ describe('任务消息内存治理页面接线', () => {
   it('只有 focus 与 AppState active 同时成立时 enter，离场立即携 authority 撤权', () => {
     expect(screen).toContain('useFocusEffect(');
     expect(screen).toContain('messageScreenFocusedRef.current = true;');
-    expect(screen).toContain("const messageAppActiveRef = useRef(AppState.currentState === 'active');");
+    expect(screen).toContain("const messageAppActiveRef = useRef(getEffectiveAppState() === 'active');");
     expect(screen).toContain('remoteSessionStore.enterSessionMessageDetail(sessionId)');
     expect(screen).toContain("remoteSessionStore.leaveSessionMessageDetail(sessionId, 'detail-blur', authority)");
     expect(screen).toContain("remoteSessionStore.leaveSessionMessageDetail(sessionId, 'app-background', authority)");
@@ -142,5 +142,6 @@ describe('任务消息内存治理页面接线', () => {
     // 失焦或退后台时组件仍挂载且持有 resolved URL,不能提前 DELETE OSS。
     expect(queueBlock).not.toContain('useFocusEffect(');
     expect(queueBlock).not.toContain("AppState.addEventListener('change'");
+    expect(queueBlock).not.toContain('subscribeAppForegroundState(');
   });
 });

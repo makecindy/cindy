@@ -423,7 +423,8 @@ describe('ProvidersSection — 深链定位', () => {
       cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true, sharedWithCindy: false,
     }] });
     renderAt('?tab=providers');
-    await waitFor(() => expect(window.electronAPI.maker.scanLocalCli).toHaveBeenCalled());
+    await screen.findByRole('button', { name: 'settings.providers.addProvider' });
+    expect(window.electronAPI.maker.scanLocalCli).not.toHaveBeenCalled();
     expect(screen.queryByText('Deleted local account')).toBeNull();
   });
 
@@ -1560,13 +1561,10 @@ it('routes a custom-name search through the existing wizard and resumes its draf
 
 // #8065 r4435752676: unit/jsdom, real parent state with child boundary stubs.
 // Prior deferred-refresh coverage kept drafts/selections but did not reopen a wizard.
-// Complete, reopen through either entry while refreshing, then settle the old refresh:
+// Complete, reopen through the add entry while refreshing, then settle the old refresh:
 // the completed instance must unmount and the new instance must survive.
-it.each(['add', 'suggestion'] as const)('mounts a fresh wizard from %s while the completed wizard refreshes', async entry => {
+it('mounts a fresh wizard from add while the completed wizard refreshes', async () => {
   providersState.providers.push(makeProvider('openai', { name: 'OpenAI' }));
-  vi.mocked(window.electronAPI.maker.scanLocalCli).mockResolvedValue({ detections: [{
-    cli: 'codex-cli', providerId: 'openai', installed: true, loggedIn: true, sharedWithCindy: false,
-  }] });
   renderAt('?tab=providers&wizard=1');
   const completedWizard = await screen.findByTestId('wizard-stub');
   let release!: () => void;
@@ -1574,12 +1572,10 @@ it.each(['add', 'suggestion'] as const)('mounts a fresh wizard from %s while the
   let completion!: Promise<void>;
   act(() => { completion = wizardPropsSpy.mock.lastCall![0].onDone(); });
   expect(screen.queryByTestId('wizard-stub')).toBeNull();
-  fireEvent.click(await screen.findByRole('button', {
-    name: entry === 'add' ? 'settings.providers.addProvider' : /settings.providers.detect.action/,
-  }));
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.addProvider' }));
   const reopenedWizard = screen.getByTestId('wizard-stub');
   expect(reopenedWizard).not.toBe(completedWizard);
-  expect(wizardSpy).toHaveBeenLastCalledWith(entry === 'add' ? undefined : { kind: 'builtin', providerId: 'openai' });
+  expect(wizardSpy).toHaveBeenLastCalledWith(undefined);
   await act(async () => { release(); await completion; });
   expect(screen.getByTestId('wizard-stub')).toBe(reopenedWizard);
 });

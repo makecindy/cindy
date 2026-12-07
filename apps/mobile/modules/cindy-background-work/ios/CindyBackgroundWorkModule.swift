@@ -34,6 +34,63 @@ public final class CindyBackgroundWorkModule: Module {
     AsyncFunction("end") { (id: Int) in
       self.end(id)
     }.runOnQueue(.main)
+
+    /// Reports UIKit's real application and application-window scene states so JS can
+    /// detect and recover when React Native AppState stalls in "background" under UIScene.
+    AsyncFunction("getForegroundState") { () -> [String: Any] in
+      let appState: String
+      switch UIApplication.shared.applicationState {
+      case .active: appState = "active"
+      case .inactive: appState = "inactive"
+      case .background: appState = "background"
+      @unknown default: appState = "unknown"
+      }
+
+      var windowSceneState = "none"
+      var hasVisibleWindow = false
+      var hasKeyWindow = false
+
+      for scene in UIApplication.shared.connectedScenes {
+        guard let windowScene = scene as? UIWindowScene,
+              windowScene.session.role == .windowApplication else {
+          continue
+        }
+        switch windowScene.activationState {
+        case .foregroundActive:
+          windowSceneState = "foregroundActive"
+        case .foregroundInactive:
+          if windowSceneState != "foregroundActive" {
+            windowSceneState = "foregroundInactive"
+          }
+        case .background:
+          if windowSceneState == "none" || windowSceneState == "unattached" {
+            windowSceneState = "background"
+          }
+        case .unattached:
+          if windowSceneState == "none" {
+            windowSceneState = "unattached"
+          }
+        @unknown default:
+          break
+        }
+
+        for window in windowScene.windows {
+          if window.isKeyWindow {
+            hasKeyWindow = true
+          }
+          if !window.isHidden && window.alpha > 0.01 && !window.bounds.isEmpty {
+            hasVisibleWindow = true
+          }
+        }
+      }
+
+      return [
+        "appState": appState,
+        "windowSceneState": windowSceneState,
+        "hasVisibleWindow": hasVisibleWindow,
+        "hasKeyWindow": hasKeyWindow,
+      ]
+    }.runOnQueue(.main)
   }
 
   private func end(_ id: Int) {

@@ -1,5 +1,6 @@
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
+import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { cindyMakeOutboxPolicy } from './cindyMakeOutboxPolicy';
 import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, type DurableOutboxRecord } from './durableOutbox';
@@ -27,7 +28,12 @@ export function canConnectOutboxPeer(link: {
   status: string;
   getConnectionState?(deviceId: string): { status: string };
   getPresenceAvailability(deviceId: string): boolean | null;
-}, deviceId: string): boolean {
+}, deviceId: string, options?: {
+  localNetworkStatus?: LocalNetworkStatus;
+  isDeviceUnresponsive?: (deviceId: string) => boolean;
+}): boolean {
+  if (options?.localNetworkStatus === 'unavailable') return false;
+  if (options?.isDeviceUnresponsive?.(deviceId)) return false;
   return (link.getConnectionState?.(deviceId).status ?? link.status) === 'online'
     && link.getPresenceAvailability(deviceId) !== false;
 }
@@ -242,6 +248,9 @@ export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
         // Old caches did not distinguish a creation preview from a real task.
         deps.store.applySessionPatch(record.deviceId, existing.id, { creationPreviewOnly: true });
       } else if (record.creation && !record.creation.hostCreated && !isInterruptedCreationDraft(record) && !existing) {
+        const projectDir = record.creation.worktree?.fallbackToBaseDir
+          ? undefined
+          : (record.creation.originalWorkingDir ?? record.creation.worktree?.workingDir);
         deps.store.upsertDeviceSession(
           record.deviceId,
           record.creation.deviceName,
@@ -250,6 +259,7 @@ export function createOutboxMessageLeases(deps: OutboxMessageLeaseDeps) {
               ...record.creation.draft,
               attachments: outboxItemAttachments(record.item),
             }),
+            ...(projectDir ? { projectDir } : {}),
             creationPreviewOnly: hasUncreatedHostSession(record),
           },
         );

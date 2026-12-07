@@ -73,6 +73,8 @@
       "saveFailed": "壁紙の設定を保存できませんでした。",
       "static": "静止画",
       "dynamic": "動画",
+      "visibilityLabel": "壁紙の表示濃度",
+      "blurLabel": "壁紙のぼかし",
       "motionLabel": "表示方法",
       "options": {
         "none": "なし",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "返信を入力",
     "actionNotDelivered": "コンピューターに届きませんでした。Cindy を開いて対応してください。",
     "actionReplyNotDelivered": "返信を送信できませんでした。Cindy を開いて再送してください：{{text}}",
-    "actionRequestEnded": "このリクエストはすでに処理済みか、期限切れです。"
+    "actionRequestEnded": "このリクエストはすでに処理済みか、期限切れです。",
+    "liveActivity": "ライブアクティビティ",
+    "liveActivityHint": "進行中のタスクをロック画面とDynamic Islandに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveActivitySystemOff": "iOSの設定で{{appName}}のライブアクティビティがオフになっています。表示するには設定でオンにしてください。",
+    "liveActivityOpenSystem": "設定を開く",
+    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。"
   },
   "about": {
     "sectionTitle": "このスマートフォンについて",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "Cindy AI または独自設定の互換リアルタイム音声モデルを選択",
     "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
     "realtimeCustomModelTitle": "カスタムリアルタイム音声モデル"
+  },
+  "connection": {
+    "title": "接続"
+  },
+  "aboutCindy": {
+    "title": "{{appName}}について"
+  },
+  "sharing": {
+    "title": "共有とギフトカード"
   }
 }

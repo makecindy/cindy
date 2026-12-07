@@ -148,7 +148,9 @@ test('hold reads match the desktop planner and do not repair the registry, Git, 
   const live = { state: 'present', worktreePath: f.live, hasSnapshot: false };
   const restorable = { state: 'restorable', worktreePath: f.missing, hasSnapshot: false };
   assert.deepEqual(await getWorktreeRestoreStatus('live'), live);
-  assert.deepEqual(await getWorktreeRestoreStatus('missing'), restorable);
+  // Desktop alone tracks its own send-time restore failures; the Host omits the field and
+  // controllers then keep the older always-prompt behaviour for a missing worktree.
+  assert.deepEqual(await getWorktreeRestoreStatus('missing'), { ...restorable, autoRestoreFailed: false });
   fs.renameSync(f.registry, f.registry + '.bak');
   const before = fingerprint(f.root);
   const changes = f.changes();

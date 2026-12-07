@@ -37,6 +37,7 @@ import { createIpcError } from '../../../shared/ipc-errors';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
+import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } from '../../cindy-brain/agentPluginUninstall';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { beginUnattendedTurn } from '../unattendedTurn';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
@@ -136,6 +137,7 @@ const dirDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'dir-ticket' }
 const isPathInsideDirMock = vi.fn<(parent: string, child: string) => boolean>(() => false);
 const saveDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
 const liveGrantStateMock = vi.fn();
+const prepareAgentPluginUninstallMock = vi.fn<PrepareAgentPluginUninstall>();
 const alsSessionContextMock = vi.fn();
 const cardRegisterMock = vi.hoisted(() => vi.fn());
 const cardFinalizeMock = vi.hoisted(() => vi.fn<(callId: string) => boolean>(() => false));
@@ -243,6 +245,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   captureGhostMutationOwnerForMcp: captureMutationOwnerMock,
   acquireGhostMutationLeaseForMcp: acquireMutationLeaseMock,
   installOrUpdateLocalGhostPackageFromForge: forgeInstallPackageMock,
+  prepareAgentPluginUninstall: (...args: Parameters<PrepareAgentPluginUninstall>) => prepareAgentPluginUninstallMock(...args),
   executeAgentPluginOperation: (ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean,
     call = dispatchMock) => request.kind === 'settings'
     ? executePluginSettings(ghost, request.operation, current, call)
@@ -4628,6 +4631,63 @@ describe('plugin page audience and shared tool execution', () => {
     setGhostDisabledForWorkdir(WORKDIR, grant.instance, true);
     expect(await call()).toMatchObject({ ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
     expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('local Agent plugin uninstall', () => {
+  function fixture() {
+    const ghost = { ...manualOnlyGhost(), enabled: false };
+    const commit = vi.fn(async (assertCurrent: () => void) => { assertCurrent(); });
+    prepareAgentPluginUninstallMock.mockImplementation(createAgentPluginUninstallPreparer(() => [ghost], () => commit));
+    const requestHostPermission = vi.fn<NonNullable<CindyGhostsHostDeps['requestHostPermission']>>();
+    const owner = { sessionId: 'uninstall-task', sessionInstanceId: 'uninstall-instance' };
+    let callerCurrent = true;
+    const deps = getCindyGhostsMcpDeps({ ...owner, agentKind: 'claude-code', workingDir: WORKDIR }, {
+      getLiveSessionGrantState: liveGrantStateMock,
+      requestHostPermission,
+      pluginDevices: {
+        getLocalDeviceId: () => 'desktop-a', deviceLabel: () => 'Test computer',
+        captureCaller: () => () => { if (!callerCurrent) throw createIpcError('PERMISSION_DENIED', 'Task input changed'); },
+        captureTarget: () => () => { throw new Error('Unexpected target'); },
+        invoke: async () => { throw new Error('Local uninstall used device transport'); },
+        withAccountAccess: (_sessionId, work) => work(),
+      },
+    });
+    return { deps, ghost, commit, requestHostPermission, revokeCaller: () => { callerCurrent = false; } };
+  }
+  afterEach(() => prepareAgentPluginUninstallMock.mockReset());
+
+  it('still requires exact host confirmation in Full Access and can remove a disabled legacy installation', async () => {
+    const f = fixture();
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', isCurrent: () => true });
+    const target = { ghostId: f.ghost.manifest.id, instanceId: installedGhostStoragePart(f.ghost) };
+    f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+    expect(f.commit).not.toHaveBeenCalled();
+    f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'allow' });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({
+      ok: true, status: 'uninstalled', instance_id: target.instanceId, execution_device_id: 'desktop-a',
+    });
+    expect(f.requestHostPermission).toHaveBeenLastCalledWith('uninstall-task', 'uninstall-instance', expect.objectContaining({
+      metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+      input: { ghost_id: target.ghostId, instance_id: target.instanceId, installed_version: '1.0.0', device: 'desktop-a' },
+    }), expect.any(AbortSignal));
+    expect(f.commit).toHaveBeenCalledOnce();
+  });
+
+  it('rejects Plan mode and revocation while waiting for confirmation before commit', async () => {
+    const f = fixture();
+    const target = { ghostId: f.ghost.manifest.id };
+    liveGrantStateMock.mockReturnValueOnce({ permissionMode: 'plan', isCurrent: () => true });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(prepareAgentPluginUninstallMock).not.toHaveBeenCalled();
+    expect(f.requestHostPermission).not.toHaveBeenCalled();
+    f.requestHostPermission.mockImplementationOnce(async () => {
+      f.revokeCaller();
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(f.commit).not.toHaveBeenCalled();
   });
 });
 
