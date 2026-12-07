@@ -459,9 +459,10 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
   }
 
   // Exactly one primary action: the first labelled like a submit, after the last input the owner is asked for.
-  const lastInput = controls.reduce((last, control, i) => (
-    (control.kind === 'text' && !away.has(control.id)) || control.kind === 'choice' || control.kind === 'toggle' ? i : last
-  ), -1);
+  const lastField = controls.reduce((last, control, i) =>
+    isOwnerField(control) && !away.has(control.id) ? i : last, -1);
+  const lastInput = lastField >= 0 ? lastField : controls.reduce((last, control, i) =>
+    control.kind === 'choice' || control.kind === 'toggle' ? i : last, -1);
   const primary = controls.findIndex(
     (control, i) => control.kind === 'button' && !control.link && i > lastInput && PRIMARY_LABEL.test(control.label),
   );
@@ -476,7 +477,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
   warnForEmbeddedPasswords(source, controls, bindings);
   const texts = inScope.map((node) => textOf(node)).filter((text): text is string => !!text);
   const fieldTypes = controls.flatMap((control) => (control.kind === 'text' ? [control.contentType] : []));
-  const askedFields = controls.filter((control) => control.kind === 'text' && !away.has(control.id)).length;
+  const askedFields = controls.filter((control) => isOwnerField(control) && !away.has(control.id)).length;
   const labels = inScope.filter((node) => !TEXT_ROLES.has(node.role)).map((node) => textOf(node)).filter((text): text is string => !!text);
   let addressSaysLogin = false;
   try {
@@ -522,11 +523,15 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
  * page shows about them. Buttons, pick lists and boxes stay with the agent, so
  * a step without a text field asks the owner for nothing.
  */
+function isOwnerField(control: ScreenControl): control is Extract<InputHandoffControl, { kind: 'text' }> {
+  return control.kind === 'text' && control.contentType !== 'search';
+}
+
 function ownerControls(controls: ScreenControl[]): InputHandoffControl[] {
   const shown = (control: ScreenControl): control is InputHandoffControl =>
-    (control.kind === 'text' && control.contentType !== 'search') || (control.kind === 'note' && control.tone === 'error');
+    isOwnerField(control) || (control.kind === 'note' && control.tone === 'error');
   // A search box alone (a page after sign-in) is not something the owner was asked for.
-  if (!controls.some((control) => control.kind === 'text' && control.contentType !== 'search')) return [];
+  if (!controls.some(isOwnerField)) return [];
   return controls.filter(shown);
 }
 
@@ -545,24 +550,26 @@ function controlIndexAfter(
 }
 
 /**
- * Fields out of view that are not the owner's to fill: the owner is asked for what the window shows. A field scrolled
- * out of view next to a shown one (no button, link or option between them) is the rest of the same form and stays;
- * a newsletter box at the foot of a sign-in page does not. With nothing in view, the whole form is asked for.
+ * Keep the rest of a scrollable form, but not an unrelated offscreen form.
+ * Links, toggles and intermediate buttons (such as Send code) do not end a
+ * form. Only a submit-like action separates runs; search fields never anchor
+ * a form. When no owner field is in view, keep the laid-out fields.
  */
 function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {
-  const order = controls.filter((control) => control.kind !== 'note');
-  const inView = order.filter((control) => control.kind === 'text' && !offscreen.has(control.id));
-  if (!offscreen.size || !inView.length) return new Set();
+  const fields = controls.filter(isOwnerField);
+  if (!offscreen.size || !fields.some((field) => !offscreen.has(field.id))) return new Set();
   const away = new Set<string>();
-  // Each run of fields with nothing between them is one form: it is asked for whole if any of it is in view.
-  for (let start = 0; start < order.length;) {
-    if (order[start].kind !== 'text') { start++; continue; }
-    let end = start;
-    while (end < order.length && order[end].kind === 'text') end++;
-    const run = order.slice(start, end);
-    if (run.every((control) => offscreen.has(control.id))) for (const control of run) away.add(control.id);
-    start = end;
+  let run: typeof fields = [];
+  const finish = () => {
+    if (run.every((field) => offscreen.has(field.id))) for (const field of run) away.add(field.id);
+    run = [];
+  };
+  for (const control of controls) {
+    if (isOwnerField(control)) run.push(control);
+    else if (control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label) &&
+      !/^(?:send\s+|发送.+)/i.test(control.label)) finish();
   }
+  finish();
   return away;
 }
 
@@ -574,7 +581,7 @@ function capControls(
 ): ScreenControl[] {
   if (controls.length <= INPUT_HANDOFF_MAX_CONTROLS) return controls;
   const rank = (control: ScreenControl) =>
-    control.kind === 'text' ? (away.has(control.id) ? 3 : 0)
+    control.kind === 'text' ? (away.has(control.id) || !isOwnerField(control) ? 3 : 0)
       : control.kind === 'button' && control.primary ? 1
         : control.kind === 'choice' ? 1
         : control.kind === 'note' && control.tone !== 'info' ? 1
@@ -618,46 +625,6 @@ function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }
   });
 }
 
-/**
- * Fields the plan leaves out stay on the page and off the card, but only fields of another form: a page
- * also lays out a search box, a newsletter address or a footer form (2026-12-07, a sign-in page whose
- * newsletter box at the bottom turned a username-and-password plan into a screenshot). A field next to a
- * planned one, with no button, link or option between them, is part of the same form, and a password or
- * a code is never left for nobody to fill: either rejects the plan.
- */
-function leftOutFieldsElsewhere(controls: ScreenControl[], fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>, used: Set<string>): boolean {
-  const order = controls.filter((c) => c.kind !== 'note');
-  for (const field of fields) {
-    if (used.has(field.id)) continue;
-    if (field.contentType === 'password' || field.contentType === 'one-time-code') return false;
-    const at = order.findIndex((c) => c.id === field.id);
-    for (const step of [-1, 1]) {
-      for (let i = at + step; i >= 0 && i < order.length && order[i].kind === 'text'; i += step) {
-        if (used.has(order[i].id)) return false;
-      }
-    }
-  }
-  return true;
-}
-
-/**
- * The planned form's own button: the first submit-like one after its last field, before any other field.
- * The page-wide pick follows the page's last input, which may be the left-out form's (its "Send").
- * None found: the host confirms with Return in the last field, which submits that field's own form.
- */
-function markPlannedPrimary(controls: ScreenControl[], planned: Set<string>): void {
-  for (const control of controls) if (control.kind === 'button') delete control.primary;
-  const last = controls.reduce((at, control, i) => (planned.has(control.id) ? i : at), -1);
-  for (let i = last + 1; i < controls.length; i++) {
-    const control = controls[i];
-    if (control.kind === 'text') return;
-    if (control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label)) {
-      control.primary = true;
-      return;
-    }
-  }
-}
-
 /** Validate the entire plan before replacing any field. Ambiguous labels never guess a target. */
 export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): boolean {
   const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
@@ -687,20 +654,27 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
       ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
     } });
   }
-  if (!used.size || !leftOutFieldsElsewhere(step.controls, fields, used)) return false;
-  const leftOut = new Set(fields.filter((c) => !used.has(c.id)).map((c) => c.id));
-  const first = step.controls.findIndex((c) => used.has(c.id));
-  step.controls = step.controls.filter((c) => !used.has(c.id));
-  step.controls.splice(first, 0, ...replacements.map((r) => r.control));
+  // The discovered form, not the plan, decides which fields the owner can answer.
+  // An incomplete plan falls back to that whole form; it cannot hide a field.
+  if (!used.size || used.size !== fields.length) return false;
+  const replacementById = new Map(replacements.map((r) => [r.control.id, r.control]));
+  // Keep the document order and its already-selected submit action. A split
+  // code takes the place of its first target, never moving the last input's
+  // submit boundary (e.g. Phone → Send code → Code → Sign in).
+  step.controls = step.controls.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
+  step.shown = step.shown.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
   for (const id of used) step.bindings.delete(id);
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
-  // The left-out fields keep their bindings, so a re-read still compares the whole page, but the owner is not asked.
-  const planned = new Set(replacements.map((r) => r.control.id));
-  // Every field the card showed is now planned or left out; fields out of view stay off it.
-  step.shown = ownerControls(step.controls).filter((c) => c.kind !== 'text' || planned.has(c.id));
-  if (leftOut.size) markPlannedPrimary(step.controls, planned);
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;

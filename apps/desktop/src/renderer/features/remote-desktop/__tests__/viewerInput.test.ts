@@ -316,15 +316,16 @@ it.each(['control', 'meta'])(
 );
 // 2026-12-07 regression: in a 代输入 window view Cmd+V pasted the controlled computer's old clipboard,
 // so a password copied here never arrived. There the computer pastes the pushed clipboard itself.
-it('lets the computer paste in a window view, without sending the V or holding the keys', () => {
-  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true });
+it('orders host paste before later input and restores held modifiers across the injected chord', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true, macKeyboard: true });
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointerdown');
   pointer('pointerup');
+  vi.advanceTimersByTime(34);
   messages = [];
   const input = document.getElementById('keyboard-input')!;
-  const key = (type: 'keydown' | 'keyup', code: string) => {
-    const event = new KeyboardEvent(type, { code, metaKey: true, bubbles: true, cancelable: true });
+  const key = (type: 'keydown' | 'keyup', code: string, metaKey = true) => {
+    const event = new KeyboardEvent(type, { code, metaKey, bubbles: true, cancelable: true });
     input.dispatchEvent(event);
     return event;
   };
@@ -333,16 +334,49 @@ it('lets the computer paste in a window view, without sending the V or holding t
   key('keyup', 'KeyV');
   key('keydown', 'KeyA');
   key('keyup', 'KeyA');
-  key('keyup', 'MetaLeft');
-  vi.advanceTimersByTime(34);
-  expect(messages.filter((m) => m.type === 'clipboardIntent').map((m) => m.action)).toEqual(['paste']);
-  // Nothing waits for a gate: the next keys go straight on, and no V reaches the computer.
+  key('keyup', 'MetaLeft', false);
+  key('keydown', 'Tab', false);
+  key('keyup', 'Tab', false);
+  vi.advanceTimersByTime(2000);
+  const paste = messages.find((m) => m.type === 'clipboardIntent')!;
+  expect(paste).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
+  // The native paste releases all host keys. Neither Tab nor Cmd+A may
+  // arrive before it finishes, even when the ordinary sync deadline passed.
   expect(events().filter((event) => event.kind === 'key')).toEqual([
+    { kind: 'key', code: 'MetaLeft', down: true },
+  ]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: paste.pasteId });
+  expect(events().filter((event) => event.kind === 'key')).toEqual([
+    { kind: 'key', code: 'MetaLeft', down: true },
     { kind: 'key', code: 'MetaLeft', down: true },
     { kind: 'key', code: 'KeyA', down: true },
     { kind: 'key', code: 'KeyA', down: false },
     { kind: 'key', code: 'MetaLeft', down: false },
+    { kind: 'key', code: 'Tab', down: true },
+    { kind: 'key', code: 'Tab', down: false },
   ]);
+});
+
+it('does not replay queued post-paste input or restore released modifiers after picture blur', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(34);
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const down = (code: string) => input.dispatchEvent(new KeyboardEvent('keydown', { code, metaKey: true, bubbles: true, cancelable: true }));
+  down('MetaLeft');
+  down('KeyV');
+  vi.advanceTimersByTime(34);
+  const paste = messages.find((m) => m.type === 'clipboardIntent')!;
+  down('KeyA');
+  input.blur();
+  messages = [];
+  vi.advanceTimersByTime(34);
+  expect(events()).toEqual([]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: paste.pasteId });
+  expect(events()).toEqual([{ kind: 'release' }]);
 });
 const macHost = () => {
   viewer.receive({

@@ -105,6 +105,7 @@ async function fixture(
             lease: 'lease',
             controlling: request.control === true,
             display: { id: 'one', width: 1280, height: 720 },
+            ...(request.handoff ? { window: { app: 'Browser', title: 'Sign in' } } : {}),
           };
         case 'control':
           return control(request.enabled);
@@ -225,6 +226,40 @@ it('orders manual copy/paste transfers and reports failure without reconnecting'
   expect(snapshot).toMatchObject({ controlling: true, ready: true, error: null });
   await controller.clipboard('copy');
   expect(current.clipboard).toHaveBeenCalledTimes(4);
+});
+
+it('releases the handoff paste barrier only when its explicit clipboard RPC settles', async () => {
+  const gate = deferred<void>();
+  const clipboard = vi.fn(() => gate.promise);
+  await fixture(undefined, false, {
+    caps: { handoffWindow: true, autoControl: true, platform: 'darwin' },
+    api: {
+      state: async () => ({ generation: 1, active: true, target: { deviceId: 'host', name: 'Computer', handoff: 'request' } }),
+      clipboard,
+    },
+  });
+  present();
+  runtime.receive.mockClear();
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', pasteId: 3, epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(clipboard).toHaveBeenCalledExactlyOnceWith(1, 'paste');
+  expect(runtime.receive).not.toHaveBeenCalledWith({ type: 'releaseInput' });
+  expect(runtime.receive).not.toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 3 });
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 3 });
+  clipboard.mockRejectedValueOnce(new Error('CLIPBOARD_UNSUPPORTED'));
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', pasteId: 4, epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 4 });
+  expect(snapshot.pasteFailure).not.toBeNull();
+  clipboard.mockRejectedValueOnce(new Error(
+    "Error invoking remote method 'remote-viewer:clipboard': Error: [PRECONDITION_FAILED] INVOKE_TIMEOUT",
+  ));
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', pasteId: 5, epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runtime.receive).not.toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 5 });
+  expect(snapshot.controlling).toBe(false);
 });
 
 it('ignores clipboard messages from the picture; shortcuts reach the host as keys', async () => {

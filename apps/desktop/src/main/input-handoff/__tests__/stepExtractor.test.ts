@@ -116,6 +116,25 @@ describe('extractStep', () => {
     expect(scrolled.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Email']);
   });
 
+  it('keeps scrolled form fields across recovery links and options, even with only a header search visible', () => {
+    const base = [
+      node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+      node('0.0', 'AXSearchField', { title: 'Search', frame: [100, 70, 200, 30] }),
+      node('0.1', 'AXLink', { title: 'Home' }),
+      node('0.2', 'AXTextField', { title: 'Username', frame: [100, 200, 300, 30] }),
+      node('0.3', 'AXLink', { title: 'Forgot username?' }),
+      node('0.4', 'AXTextField', { title: 'Password', secure: true, frame: [100, 900, 300, 0] }),
+      node('0.5', 'AXCheckBox', { title: 'Remember me' }),
+      node('0.6', 'AXTextField', { title: 'Company code', frame: [100, 900, 300, 0] }),
+      node('0.7', 'AXButton', { title: 'Sign in' }),
+    ];
+    for (const nodes of [base, base.map((n) => n.ref === '0.2' ? { ...n, frame: [100, 900, 300, 0] } : n)]) {
+      const step = extractStep(snapshot(nodes));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Username', 'Password', 'Company code']);
+      expect(step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : [])).toEqual(['Sign in']);
+    }
+  });
+
   it('never exposes a silently truncated form as a complete step', () => {
     const nodes = Array.from({ length: 41 }, (_, i) => node(String(i), 'AXTextField', { title: `Key ${i}` }));
     for (const input of [snapshot(nodes, { bundleId: 'x' }), snapshot(nodes.slice(0, 2), { bundleId: 'x', truncated: true })]) {
@@ -409,6 +428,42 @@ describe('logical field plans', () => {
       expect(step.shown).toHaveLength(2);
       const twice = page([node('0.5', 'AXTextField', { desc: 'Backup', placeholder: 'username', fp: 'user2', frame: [100, 330, 300, 30] })]);
       expect(applyFieldPlan(twice, [{ ...plan[0], targets: [{ label: 'Username' }] }])).toBe(false);
+    });
+
+    it('keeps all discovered fields when a plan omits one across a recovery link or a toggle', () => {
+      const step = page([
+        node('0.4.1', 'AXCheckBox', { title: 'Remember me' }),
+        node('0.5', 'AXTextField', { title: 'Company code', fp: 'company', frame: [100, 340, 300, 30] }),
+      ]);
+      expect(applyFieldPlan(step, plan)).toBe(false);
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Your username', 'Your password', 'Company code']);
+      const recovery = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Username' }),
+        node('0.2', 'AXLink', { title: 'Forgot username?' }),
+        node('0.3', 'AXTextField', { title: 'Password', secure: true }),
+        node('0.4', 'AXButton', { title: 'Sign in' }),
+      ]));
+      expect(applyFieldPlan(recovery, [plan[1]])).toBe(false);
+      expect(recovery.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Username', 'Password']);
+    });
+
+    it('selects the submit action after the original last field, not the send-code button', () => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: 'Phone' }),
+        node('0.2', 'AXButton', { title: 'Send code' }),
+        node('0.3', 'AXTextField', { title: 'Verification code', frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: 'Sign in', frame: [100, 900, 100, 0] }),
+        node('0.5', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+        node('0.6', 'AXButton', { title: 'Send', frame: [100, 900, 100, 0] }),
+      ]));
+      expect(applyFieldPlan(step, [
+        { label: 'Phone number', contentType: 'text', targets: [{ label: 'Phone' }] },
+        { label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Verification code' }] },
+      ])).toBe(true);
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone number', 'Code']);
+      expect(step.controls.flatMap((c) => c.kind === 'button' && c.primary ? [c.label] : [])).toEqual(['Sign in']);
     });
 
     it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {

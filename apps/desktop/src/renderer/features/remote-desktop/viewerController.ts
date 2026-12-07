@@ -981,7 +981,7 @@ export class DesktopViewerController {
     if (!lease || !this.state.controlling) return;
     await this.request({ op: 'windowAction', action, lease: lease.lease });
   }
-  async clipboard(action: 'copy' | 'paste'): Promise<void> {
+  async clipboard(action: 'copy' | 'paste', releaseInput = true): Promise<void> {
     if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
     if (this.clipboardQueued >= 8) throw new Error('CLIPBOARD_BUSY');
     const epoch = this.epoch;
@@ -989,7 +989,7 @@ export class DesktopViewerController {
     const revision = this.clipboardRevision;
     if (this.clipboardQueued === 0) this.clipboardQueue = Promise.resolve();
     this.clipboardQueued++;
-    this.releaseInput();
+    if (releaseInput) this.releaseInput();
     const transfer = this.clipboardQueue.then(async () => {
       if (
         epoch !== this.epoch ||
@@ -1434,7 +1434,7 @@ export class DesktopViewerController {
         break;
       case 'clipboardIntent':
         if (message.action === 'paste' || message.action === 'copy')
-          this.clipboardIntent(message.action);
+          this.clipboardIntent(message.action, message.pasteId);
         break;
       case 'input':
         if (
@@ -1453,7 +1453,8 @@ export class DesktopViewerController {
           .catch((error) => {
             if (
               this.session.lease === lease &&
-              !(error instanceof Error && error.message === 'INVOKE_TIMEOUT')
+              (this.scope.target?.handoff ||
+                !(error instanceof Error && error.message === 'INVOKE_TIMEOUT'))
             )
               this.fail(error, 'input');
           })
@@ -1474,17 +1475,30 @@ export class DesktopViewerController {
    * not open it, and a second request would only get the pending pass's
    * snapshot from Main at once.
    */
-  private clipboardIntent(action: 'copy' | 'paste'): void {
+  private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {
     // A 代输入 window view: only a paste, done by the computer (the picture sent no V for it).
     if (this.scope.target?.handoff) {
-      if (action !== 'paste' || !this.state.controlling) return;
+      if (action !== 'paste' || !Number.isSafeInteger(pasteId)) return;
+      const epoch = this.epoch;
       const attempt = ++this.pasteAttempt;
       if (this.state.pasteFailure) this.publish({ pasteFailure: null });
-      void this.clipboard('paste').catch((error: unknown) => {
+      // The picture holds an ordered barrier; do not release its input queue.
+      // The host already releases its native keys before the injected chord.
+      void this.clipboard('paste', false).catch((error: unknown) => {
         const code = error instanceof Error ? error.message : '';
+        if (epoch !== this.epoch || this.disposed) return;
+        // A timeout is an unknown outcome, not proof the native paste is done.
+        // Retire this connection rather than replay inputs that could move focus.
+        if (code === 'INVOKE_TIMEOUT') {
+          this.fail(error, 'input');
+          return;
+        }
         // A stopped connection shows its own state; only the latest paste reports.
-        if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt && !this.disposed)
+        if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt)
           this.publish({ pasteFailure: { code, attempt } });
+      }).finally(() => {
+        if (epoch === this.epoch && !this.disposed)
+          this.runtime.receive({ type: 'hostPasteDone', pasteId });
       });
       return;
     }

@@ -199,6 +199,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     inputGateUntil = 0,
     clipboardModifier = "control",
     pasteOnHost = false,
+    hostPaste = null,
+    hostPasteSerial = 0,
     cx = 0.5,
     cy = 0.5,
     drag = false,
@@ -1047,7 +1049,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   let tapRelease = null;
   function flush() {
-    if (!pending.length) return;
+    if (!pending.length || hostPaste) return;
     // A paste shortcut waits for the controller to push the local clipboard
     // first. That hold is deliberate (and each further paste re-arms it), so
     // the batch's freshness clock only starts once the gate opens.
@@ -1067,14 +1069,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (sending) return;
+    // A host paste is an ordered barrier in the input queue. Handoff input
+    // uses acknowledged batches, so an earlier click or key cannot be
+    // overtaken by the clipboard RPC on another transport.
+    const pasteAt = pending.findIndex((event) => event.kind === "hostPaste");
+    if (pasteAt === 0) {
+      hostPaste = pending.shift();
+      post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
+      return;
+    }
     // Do not route around a congested live data channel: the relay could
     // overtake its already-buffered key/button events and reorder input.
-    if (pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
-    const events = pending.splice(0, 64),
+    if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
+    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt)),
       sequence = ++seq;
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
     if (
+      !pasteOnHost &&
       pc?.connectionState === "connected" &&
       dc &&
       dc.readyState === "open" &&
@@ -1118,6 +1130,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (inputGateUntil) {
       inputGateUntil = 0;
       pending = [];
+    }
+    if (hostPaste || pending.some((event) => event.kind === "hostPaste")) {
+      // Blur/release abandons later intent, not an in-flight host paste.
+      // Keep its barrier until the RPC settles, without restoring old keys.
+      pending = [];
+      if (hostPaste) hostPaste.modifiers = [];
+      forgetKeys();
     }
     if (control) {
       queue({ kind: "release" });
@@ -1813,13 +1832,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   // and +X ask it to pull the computer's new copy soon after. Both are intents:
   // the keys themselves still reach the computer unchanged.
   // `pasteOnHost` (a 代输入 window view, which never syncs): the computer pastes
-  // the pushed clipboard itself, so the V is not sent and nothing waits for it.
+  // the pushed clipboard itself. Queue a barrier instead of V, so the
+  // following input waits for the actual host paste, not a fixed deadline.
   // True when the key is taken here.
   function clipboardShortcut(e, code) {
     const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
     if (!config.desktop || e.altKey || !chord) return false;
     if (code === "KeyV" && pasteOnHost) {
-      if (!e.repeat) post({ type: "clipboardIntent", action: "paste" });
+      if (!e.repeat) {
+        queue({ kind: "hostPaste", id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
+        flush();
+      }
       return true;
     }
     if (e.repeat) return false;
@@ -2537,6 +2560,20 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "releaseInput":
         release();
         break;
+      case "hostPasteDone":
+        if (hostPaste && message.pasteId === hostPaste.id) {
+          // The RPC releases the host keys before injecting its own chord.
+          // Restore the modifiers as of the barrier, then replay subsequent
+          // key ups/downs in order, even if Command is still physically held.
+          const modifiers = hostPaste.modifiers;
+          hostPaste = null;
+          if (control) {
+            pending.unshift(...modifiers.map((code) => ({ kind: "key", code, down: true })));
+            pendingSince = performance.now();
+            flush();
+          }
+        }
+        break;
       case "inputGate":
         if (inputGateUntil) pendingSince = performance.now();
         inputGateUntil = 0;
@@ -2771,6 +2808,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
+        hostPaste = null;
         inputGateUntil = 0;
         dw = message.width;
         dh = message.height;
@@ -2956,6 +2994,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pending = [];
         sending = false;
         epoch = null;
+        hostPaste = null;
         closeRtc(message.preserveFrame === true);
         updateMouseButtons();
         render();
