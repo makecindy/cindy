@@ -18258,6 +18258,22 @@ describe('CodexAgent MCP thread context hooks', () => {
       threadId: handle.id,
       model: 'gpt-5.4',
     });
+
+    // The app-server's canonical wire alias is intentionally absent from the
+    // provider catalog. Keep the exact selected catalog model for Guardian's
+    // hosted-provider authorization even while the live thread reports the alias.
+    const handlers = host.getThreadHandlers();
+    handlers?.threadSettingsUpdated?.({
+      threadId: handle.id,
+      threadSettings: { serviceTier: null, model: 'gpt-5.4-codex', effort: 'high' },
+    } as never);
+    expect(handle.model).toBe('gpt-5.4-codex');
+    expect(registerCodexReviewerRouteContext).toHaveBeenLastCalledWith({
+      sessionId: 'session-reviewer-route-context',
+      threadId: handle.id,
+      model: 'gpt-5.4',
+    });
+
     await handle.setModel?.('gpt-5.5');
     expect(registerCodexReviewerRouteContext).toHaveBeenLastCalledWith({
       sessionId: 'session-reviewer-route-context',
