@@ -70,16 +70,30 @@ export async function inspectProjectFolder(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const requestedPath = path.join(base, name);
+  let requestedPath = path.join(base, name);
   let existingKind: ProjectFolderAvailability['existingKind'] = null;
   for (let suffix = 1; suffix <= 1000; suffix++) {
     const candidate = path.join(base, numberedFolder(name, suffix));
+    let stat;
     try {
-      const stat = await fs.lstat(candidate);
-      if (suffix === 1) existingKind = stat.isDirectory() ? 'directory' : 'other';
+      stat = await fs.lstat(candidate, { bigint: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return { requestedPath, existingKind, availablePath: candidate };
+    }
+    if (suffix !== 1) continue;
+    existingKind = 'other';
+    if (stat.isDirectory()) {
+      // Offer the disk spelling only for the immediate directory we inspected.
+      const actual = await fs.realpath(candidate);
+      // Both parents use native separators; the stored base uses '/' on Windows.
+      if (path.dirname(actual) !== path.dirname(candidate)) continue;
+      if (actual !== candidate) {
+        const current = await fs.lstat(actual, { bigint: true });
+        if (!current.isDirectory() || current.dev !== stat.dev || current.ino !== stat.ino) continue;
+      }
+      requestedPath = actual;
+      existingKind = 'directory';
     }
   }
   throwIpcError('ALREADY_EXISTS', 'Could not allocate a project directory');

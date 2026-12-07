@@ -87,6 +87,45 @@ it('checks only the sanitized siblings and skips files as well as directories', 
   expect((await inspectProjectFolder('A-B-2', root)).existingKind).toBe('other');
   expect(await readdir(root)).toEqual(['A-B', 'A-B-2']);
 });
+// #16387: use the exact path the mobile conflict action receives on this volume.
+it('reuses the on-disk spelling without conflating distinct case-sensitive siblings', async () => {
+  const folder = path.join(root, 'demo');
+  const typed = path.join(root, 'Demo');
+  await mkdir(folder);
+  await writeFile(path.join(folder, 'notes.txt'), 'keep');
+  const probe = await fs.stat(typed).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!probe) {
+    expect(await inspectProjectFolder('Demo', root)).toEqual({
+      requestedPath: typed, existingKind: null, availablePath: typed,
+    });
+    await mkdir(typed);
+    expect((await inspectProjectFolder('Demo', root)).requestedPath).toBe(typed);
+  }
+  const conflict = await inspectProjectFolder('demo', root);
+  const selected = await inspectProjectFolder('Demo', root);
+  expect(selected.existingKind).toBe('directory');
+  expect(selected.requestedPath).toBe(await realpath(typed));
+  const prepared = await prepareNewProject({ directory: selected.requestedPath }, () => {}, deps());
+  expect(prepared.directory).toBe(await realpath(typed));
+  await prepared.cleanup();
+  expect(conflict.requestedPath).toBe(folder);
+  expect(await readFile(path.join(folder, 'notes.txt'), 'utf8')).toBe('keep');
+});
+it('refuses to reuse a link and rechecks a directory replaced after preview', async () => {
+  const chosen = path.join(root, 'chosen');
+  const target = path.join(root, 'other');
+  await mkdir(chosen);
+  await mkdir(target);
+  const preview = await inspectProjectFolder('chosen', root);
+  await fs.rmdir(chosen);
+  await fs.symlink(target, chosen, process.platform === 'win32' ? 'junction' : 'dir');
+  expect((await inspectProjectFolder('chosen', root)).existingKind).toBe('other');
+  await expect(prepareNewProject({ directory: preview.requestedPath }, () => {}, deps()))
+    .rejects.toThrow('WRITABLE_DIRECTORY_TARGET_CHANGED');
+});
 // #15174: choosing the occupied folder itself must reuse it and preserve its files.
 it('uses the explicitly selected non-empty folder even when its name matches the project', async () => {
   const folder = path.join(root, 'Demo');

@@ -423,8 +423,13 @@ export function ProjectSettingsSheet({
       );
       if (create) onCreated?.(createdDirectory);
       onClose();
-    } catch {
-      if (mounted.current) setError(label(create ? "createFailed" : "failed"));
+    } catch (cause) {
+      if (mounted.current) {
+        const targetChanged = create && cause instanceof Error &&
+          (("code" in cause && cause.code === "WRITABLE_DIRECTORY_TARGET_CHANGED") ||
+            cause.message.includes("[WRITABLE_DIRECTORY_TARGET_CHANGED]"));
+        setError(targetChanged ? t("session.new.worktreeDetectFailed") : label(create ? "createFailed" : "failed"));
+      }
     } finally {
       lock.current = false;
       if (mounted.current) setBusy(false);
