@@ -46,6 +46,7 @@ export interface HostProviderGroupContinuityDeps {
   isBoundaryPending(): boolean;
   deviceLinkEndpoint(): string | undefined;
   deviceLink(): HostContinuityLink | null;
+  onReadDenied?(deviceId: string): void;
 }
 
 export interface HostContinuityRead {
@@ -61,7 +62,7 @@ export interface HostContinuityRead {
 type TargetEvent =
   | { kind: 'revoked' }
   | { kind: 'source-changed' }
-  | { kind: 'read-failed'; error: unknown; authorized: () => boolean };
+  | { kind: 'read-failed'; error: unknown; authorized: () => boolean; live?: true };
 
 export function createHostProviderGroupContinuity(deps: HostProviderGroupContinuityDeps) {
   const reader = new MetadataContinuityReader({ retryable: isTemporaryProviderMetadataFailure });
@@ -117,7 +118,7 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
     if (event.kind === 'read-failed') {
       if (!event.authorized()) return;
       if (!isProviderMetadataDenial(event.error)) {
-        if (!(event.error instanceof ProviderMetadataBudgetExpiredError)
+        if (!event.live && !(event.error instanceof ProviderMetadataBudgetExpiredError)
           && !isTemporaryProviderMetadataFailure(event.error) && !isProviderMetadataCapabilityRefusal(event.error)) {
           dropSnapshots(deviceId);
         }
@@ -126,6 +127,7 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
     }
     if (entry) entry.permission += 1;
     dropSnapshots(deviceId);
+    if (event.kind === 'read-failed') deps.onReadDenied?.(deviceId);
   }
 
   function syncCloseEpoch(deviceId: string, link: HostContinuityLink): number {
@@ -213,23 +215,20 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
 
   return {
     applies: (channel: string, args: unknown[]) => metadataRead(channel, args) !== null,
-    async readLive(read: HostContinuityRead, onDenial: () => void): Promise<InvokeResultPayload> {
+    async readLive(read: HostContinuityRead): Promise<InvokeResultPayload> {
       if (!metadataRead(read.channel, read.args)) return read.request();
       syncOwner();
       const captured = scope(read, syncCloseEpoch(read.deviceId, read.link), true);
-      const observeDenial = (error: unknown) => {
-        if (!isProviderMetadataDenial(error) || !captured.authorized()) return;
-        settleTarget(read.deviceId, { kind: 'revoked' });
-        onDenial();
-      };
+      const settleFailure = (error: unknown) =>
+        settleTarget(read.deviceId, { kind: 'read-failed', error, authorized: captured.authorized, live: true });
       let reply: InvokeResultPayload;
       try {
         reply = await read.request();
       } catch (error) {
-        observeDenial(error);
+        settleFailure(error);
         throw error;
       }
-      if (!reply.ok) observeDenial(reply.error);
+      if (!reply.ok) settleFailure(reply.error);
       else if (!captured.authorized()) throw new Error('Metadata scope changed');
       return reply;
     },

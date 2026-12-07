@@ -340,6 +340,23 @@ test('a terminal close without a revoke push drops both the fresh directory and 
   await assert.rejects(f.runtime.directory.readDeviceCatalog('mini'), { code: 'DEVICE_OFFLINE' });
 });
 
+test('an explicit remote-view denial without a push invalidates the fresh catalog for the next get', async t => {
+  const f = await fixture(t);
+  f.peers.set('mini', stampedMini());
+  const get = async () => (await f.command({ action: 'get', providerId: 'anthropic' }) as {
+    members: { key: string; state: string }[];
+  }).members.find(member => member.key === MINI_KEY)?.state;
+  assert.equal(await get(), 'available');
+
+  f.peers.set('mini', () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'group access revoked' } }));
+  await assert.rejects(f.command({ action: 'remote-view', deviceId: 'mini', providerId: 'anthropic' }), assertRevokedForWindow);
+  assert.equal(f.invokes.at(-1)?.channel, 'provider-group:remote');
+  f.peers.set('mini', briefOffline);
+  assert.notEqual(await get(), 'available');
+  assert.equal(f.invokes.at(-1)?.channel, 'maker:provider:list');
+  assert.deepEqual(f.statuses, [200, 409, 200]);
+});
+
 for (const denial of ['ACCESS_REVOKED', 401, 403] as const) {
   test(`a live catalog probe denied with ${denial} invalidates the previously readable directory`, async t => {
     const f = await fixture(t);

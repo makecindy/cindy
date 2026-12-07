@@ -70,6 +70,7 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
     isBoundaryPending: deps.isBoundaryPending,
     deviceLinkEndpoint: deps.deviceLinkEndpoint,
     deviceLink: deps.deviceLink,
+    onReadDenied: deviceId => runtime.directory.invalidate(deviceId),
   });
   const groupView = hostProviderGroupView(deps.groups);
 
@@ -95,7 +96,7 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
       request: invoke,
     };
     return options?.liveProviderMetadata === true
-      ? continuity.readLive(read, () => runtime.directory.invalidate(agentDeviceId))
+      ? continuity.readLive(read)
       : continuity.read(read);
   };
 
