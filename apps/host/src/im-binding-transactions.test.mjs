@@ -18,7 +18,7 @@ import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 const ownerId = 'binding-fixture-owner';
 const nativeHost = { token: 'fixture-local-bearer', instanceId: 'fixture-binding-host' };
 
-async function fixture(t, provider, phase, fault, { savedState, legacyBackup } = {}) {
+async function fixture(t, provider, phase, fault, { savedState, legacyBackup, oldPair } = {}) {
   const retrying = savedState === 'retrying';
   const offline = savedState === 'offline';
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-im-binding-matrix-'));
@@ -41,6 +41,7 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
   let generation = 1;
   let owner = { dataOwnerId: ownerId, ownerGeneration: 1 };
   let storageFailure = false;
+  const observedCommits = [];
   const pauseAt = async point => {
     if (!replacing || phase !== point) return false;
     entered.resolve();
@@ -48,9 +49,14 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
     return fault === 'unauthorized';
   };
   const rename = fs.renameSync;
-  const targetSuffix = provider === 'telegram' ? '_telegram-bot-binding.enc' : '_discord-owner-user-id.enc';
   t.mock.method(fs, 'renameSync', (src, dest) => {
-    if (storageFailure && String(dest).endsWith(targetSuffix)) {
+    if (provider === 'discord' && replacing && /_discord-(bot-token|owner-user-id)\.enc$/.test(String(dest))) {
+      observedCommits.push(pair());
+      if (storageFailure && (fault === 'storage' || observedCommits.length > 1)) {
+        throw Object.assign(new Error('Fixture persistent rename failure'), { code: 'EIO' });
+      }
+    }
+    if (provider === 'telegram' && storageFailure && String(dest).endsWith('_telegram-bot-binding.enc')) {
       storageFailure = false;
       throw Object.assign(new Error('Fixture failed atomic rename'), { code: 'EIO' });
     }
@@ -77,7 +83,7 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
     },
   };
 
-  let transport, saved, candidate, platform;
+  let transport, saved, candidate, platform, recreateDiscord;
   const observedPolls = [];
   const activePolls = new Map();
   let peakPolls = 0;
@@ -129,7 +135,7 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
       },
     });
     saved = { token: platform.token, ownerUserId: platform.ownerUserId };
-    transport = createHostDiscord({
+    recreateDiscord = () => createHostDiscord({
       ...ports,
       async makeRequest(url, init, original) {
         if (new Headers(init.headers).get('authorization') === 'Bot ' + candidate.token
@@ -139,12 +145,13 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
         return platform.makeRequest(url, init, original);
       },
     });
+    transport = recreateDiscord();
   }
 
   const server = createHostServer({
     ...nativeHost, readOwnerStamp: () => owner, isOwnerReady: () => true,
     profileHoldGeneration: () => generation, profileHold: () => held ? 'Fixture hold' : null,
-    [provider + 'Control']: transport.control,
+    [provider + 'Control']: (input, scope) => transport.control(input, scope),
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -164,7 +171,8 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
   const control = createClientImControl(createHostClient({ ...nativeHost, baseUrl }), () => owner);
   const replace = config => control(provider, provider + 'Bot:set-config', config);
 
-  const legacy = retrying || offline || (provider === 'telegram' && phase === 'identity' && fault === 'success');
+  const legacy = oldPair || legacyBackup !== undefined || retrying || offline
+    || (provider === 'telegram' && phase === 'identity' && fault === 'success');
   if (legacy) {
     assert.equal(secrets.write(keys[0], saved.token), true);
     assert.equal(secrets.write(keys[1], saved.ownerUserId), true);
@@ -210,13 +218,14 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
   } else if (fault === 'owner') {
     owner = { dataOwnerId: 'different-owner', ownerGeneration: 2 };
     paused = transport.pause();
-  } else if (fault === 'storage') storageFailure = true;
+  } else if (fault === 'storage' || fault === 'storage-after-first') storageFailure = true;
   release.resolve();
 
   const outcome = await pending;
-  const accepted = fault === 'success' || fault === 'after-commit-hold'
+  const accepted = fault === 'success' || fault === 'after-commit-hold' || fault === 'storage-after-first'
     || (fault === 'unauthorized' && phase === 'drain');
   const expected = accepted ? candidate : saved;
+  assert.deepEqual(pair(), [expected.token, expected.ownerUserId]);
   if (fault === 'hold' || fault === 'owner' || fault === 'expired-hold') {
     assert.equal(outcome.error, fault === 'owner' ? 'OWNER_CHANGED' : 'PRECONDITION_FAILED');
   } else if (!accepted) {
@@ -226,8 +235,11 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
     assert.equal(outcome.error, undefined);
     assert.equal(outcome.result.saveErrorStatus, undefined);
   }
-  assert.equal(storageFailure, false, 'the selected write must fail once');
-  assert.deepEqual(pair(), [expected.token, expected.ownerUserId]);
+  if (provider === 'discord') {
+    assert.equal(observedCommits.length, accepted || fault === 'storage' ? 1 : 0);
+    for (const visible of observedCommits) assert.deepEqual(visible, [saved.token, saved.ownerUserId]);
+  }
+  else assert.equal(storageFailure, false, 'the selected write must fail once');
   assertBackupUntouched();
   if (!accepted && before && (provider === 'telegram' || fault !== 'storage')) assert.deepEqual(keys.map(revision), before);
   const published = connectedPairs.slice(seenBefore);
@@ -252,6 +264,10 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup } =
   }
 
   await (paused ?? transport.pause());
+  if (recreateDiscord) {
+    await transport.close();
+    transport = recreateDiscord();
+  }
   if (provider === 'telegram') assert.ok([...activePolls.values()].every(count => count === 0));
   replacing = held = false;
   owner = { dataOwnerId: ownerId, ownerGeneration: 3 };
@@ -289,6 +305,11 @@ test('Telegram rejects an expired hold epoch and resumes the saved poll without 
 
 test('Discord keeps the committed response through a hold after publication', { timeout: 8000 },
   t => fixture(t, 'discord', 'gateway', 'after-commit-hold'));
+
+// The old writer could get one rename through, then fail all subsequent renames,
+// including its compensating writes. Restart the real receiver on the same profile.
+test('Discord replaces an old pair when storage permits only one credential rename', { timeout: 8000 },
+  t => fixture(t, 'discord', 'gateway', 'storage-after-first', { oldPair: true }));
 
 // Cold 429 followed by a failed replacement must preserve the existing retry,
 // including elapsed backoff. An explicitly offline binding must remain offline.
