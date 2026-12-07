@@ -3055,6 +3055,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
   canPublishSkillhub,
   imBindings: { getImBindingReads: () => imBindingReads },
+  remoteSsh: { getSshRuntime: () => hostSsh },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),

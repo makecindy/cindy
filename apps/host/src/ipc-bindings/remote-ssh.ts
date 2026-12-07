@@ -1,5 +1,7 @@
 import type { HostSnapshot } from '@cindy/maker-remote-ssh';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { HostReplyScopeClaim } from '../assembly/context.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import type { createHostSshRuntime } from '../ssh/runtime.js';
 import type { createHostIpcRoute } from '../ipc-route.mjs';
 import type { HostIpcBinding, HostIpcResultFields } from './index.js';
@@ -7,6 +9,14 @@ import type { HostIpcBinding, HostIpcResultFields } from './index.js';
 export interface RemoteSshDeps {
   getSshRuntime(): ReturnType<typeof createHostSshRuntime> | null;
 }
+
+const INSTALL_CHANNEL = 'maker:remote-ssh:install-agent';
+
+export const REMOTE_SSH_REPLY_SCOPE: HostReplyScopeClaim = {
+  family: 'remote-ssh',
+  replyChannels: [INSTALL_CHANNEL],
+  replyScope: ctx => captureReplyIdentity(() => ctx.remoteSsh.getSshRuntime()),
+};
 
 type LogEvent = Parameters<NonNullable<Parameters<typeof createHostIpcRoute>[0]['log']>>[0];
 
@@ -16,7 +26,7 @@ export function createHostIpcLogger(logger: {
 }) {
   return (event: LogEvent) => {
     // A catalog probe must leave the profile unchanged, even on failure.
-    if (event.channel === 'maker:remote-ssh:list-codex-models') return;
+    if (event.channel === 'maker:remote-ssh:list-codex-models' || event.channel === INSTALL_CHANNEL) return;
     if (event.outcome === 'ok') logger.debug('ipc call', event);
     else logger.warn('ipc call', event);
   };
@@ -32,6 +42,11 @@ const RESULT_FIELDS = {
 export const REMOTE_SSH_RESULT_FIELDS = {
   'maker:remote-ssh:connect': RESULT_FIELDS,
   'maker:remote-ssh:disconnect': RESULT_FIELDS,
+  [INSTALL_CHANNEL]: {
+    result: { ok: 'required', result: 'required' },
+    'result.result': { agentKind: 'required', ready: 'required', installed: 'required', installedVersion: 'required',
+      nodeReady: 'required', nodeVersion: 'required', installDir: 'required', binaryPath: 'required', error: 'required' },
+  },
   'maker:remote-ssh:list-codex-models': {
     'result[]': { id: 'required', name: 'required', source: 'required', connected: 'required',
       agents: 'required', auth: 'required', routing: 'required', models: 'required' },
@@ -74,5 +89,6 @@ export function remoteSshIpcBindings(deps: RemoteSshDeps): Record<string, HostIp
     },
     'maker:remote-ssh:list-codex-models': ([arg], ctx) =>
       runtime().codex.listProviders((arg as { id: string }).id, ctx.signal),
+    [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
   };
 }

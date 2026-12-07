@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import codexPackage from '../../../../tools/codex-package/latest.json';
@@ -124,6 +124,35 @@ describe('remote agent installer', () => {
     const result = spawnSync(bash, ['-n'], { input: BOOTSTRAP_SH, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
+  });
+
+  it.each([false, true])('copies the synthetic login only for the legacy installer (create-only %s)', async missingCodexOnly => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-login-mirror-'));
+    try {
+      const login = path.join(root, '.codex', 'auth.json');
+      mkdirSync(path.dirname(login));
+      const source = '{"testFixture":true}';
+      writeFileSync(login, source);
+      const host: Pick<RemoteHost, 'exec'> = {
+        async exec(command, opts) {
+          const args = [...command.matchAll(/'([^']*)'/g)].map(match => match[1]);
+          const result = spawnSync(bash, ['-s', '--', ...args], {
+            cwd: root, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true,
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+            input: 'export HOME="$PWD"\nawk() { return 0; }; curl() { return 1; }\n' + opts?.input,
+          });
+          expect(result.error).toBeUndefined();
+          return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
+        },
+      };
+      await installRemoteAgent(host, 'codex', undefined, undefined,
+        missingCodexOnly ? { missingCodexOnly, copyCodexLogin: false } : undefined);
+      const mirrored = path.join(root, '.xdt-server', 'v1', 'codex-home', 'auth.json');
+      expect(existsSync(mirrored)).toBe(!missingCodexOnly);
+      expect(readFileSync(login, 'utf8')).toBe(source);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([
