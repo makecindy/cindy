@@ -195,6 +195,7 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
   providerService: ProviderService;
   getCatalog: () => Catalog;
   discoveryVisibility?: VisibilityOverride;
+  prepareImplicitProviderViews?: (views: ProviderView[]) => Promise<ProviderView[]>;
 }): Promise<OrcaWorkerProviderRoutingContext> {
   let postClaimCatalog: Catalog | undefined;
   const views = await deps.providerService.listProviders({
@@ -209,6 +210,7 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
   return buildLocalProviderRoutingContext(
     deps.discoveryVisibility ? visibleDiscoveryProviders(views, deps.discoveryVisibility) : views,
     catalog.modelRegistry,
+    deps.prepareImplicitProviderViews,
   );
 }
 
@@ -236,7 +238,10 @@ export async function readOrcaWorkerProviderRoutingContextSnapshot(deps: {
 }
 
 /** Both launchers project admission from their current provider views identically. */
-export function buildLocalProviderRoutingContext(views: ProviderView[], modelRegistry?: Catalog['modelRegistry']): OrcaWorkerProviderRoutingContext {
+export function buildLocalProviderRoutingContext(
+  views: ProviderView[], modelRegistry?: Catalog['modelRegistry'],
+  prepareImplicitProviderViews?: (views: ProviderView[]) => Promise<ProviderView[]>,
+): OrcaWorkerProviderRoutingContext {
 
   // Keep the route policy aligned with modelList.ts: disabled/non-chat capability entries do not
   // enter a new worker route, while the model registry identity remains provider-specific.
@@ -292,6 +297,10 @@ export function buildLocalProviderRoutingContext(views: ProviderView[], modelReg
       codex: availabilityFor('codex'),
       pi: availabilityFor('pi'),
     },
+    ...(prepareImplicitProviderViews && {
+      resolveVisibleProviderIdForModel: async (agent: AgentKind, model: string) =>
+        effectiveSourceIdForModel(await prepareImplicitProviderViews(views), null, model, agent),
+    }),
     resolveDefaultProviderIdForModel: (agent, model) =>
       effectiveSourceIdForModel(views, null, model, agent),
   };

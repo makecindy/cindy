@@ -232,7 +232,9 @@ describe('localAvailableModels (#6970)', () => {
       return undefined;
     };
     const deps = { providerService: { listProviders: vi.fn(async () => views) }, getCatalog: () => catalog };
-    const full = await readOrcaWorkerProviderRoutingContext(deps);
+    const full = await readOrcaWorkerProviderRoutingContext({
+      ...deps, prepareImplicitProviderViews: async entries => visibleDiscoveryProviders(entries, override),
+    });
     const visible = await readOrcaWorkerProviderRoutingContext({ ...deps, discoveryVisibility: override });
     const orca = localAvailableModels(models.map(m => ({ id: m.id, displayName: m.id })),
       visible.availability[agent], visible.resolveDefaultProviderIdForModel, agent);
@@ -246,6 +248,8 @@ describe('localAvailableModels (#6970)', () => {
       expect(shared.providers.map(p => p.id)).toEqual(['alternate']);
       expect(shared.defaultProviderId).toBe('alternate');
     }
+    expect(await full.resolveVisibleProviderIdForModel!(agent, 'shared')).toBe('alternate');
+    expect(await full.resolveVisibleProviderIdForModel!(agent, 'hidden')).toBeNull();
     expect(deviceAvailableModels(views, agent).flatMap(m => m.providers.map(p => p.id))).not.toContain('whole-hidden');
     expect(full.availability[agent].find(p => p.id === 'whole-hidden')?.models).toContain('explicit-on');
     expect(full.availability[agent].find(p => p.id === 'anthropic')?.models).toContain('hidden');

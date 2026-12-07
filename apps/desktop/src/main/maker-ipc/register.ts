@@ -1615,6 +1615,7 @@ import {
 } from '../maker-host/createDesktopProviderService.js';
 import {
   deviceAvailableModels,
+  visibleDiscoveryProviders,
   deviceWorkerRoutingContext,
   localAvailableModels,
   readOrcaWorkerProviderRoutingContext,
@@ -20978,6 +20979,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readOrcaWorkerProviderRoutingContext({
       providerService: getDesktopProviderService(),
       getCatalog: getActiveCatalog,
+      prepareImplicitProviderViews: async views => {
+        await waitForModelVisibilityMirror();
+        return visibleDiscoveryProviders(views, getModelVisibilityOverride);
+      },
     });
 
   /** Plugin coordinators run teams under Auto or Full access, within the plugin's own setting. */
@@ -21138,7 +21143,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getAvailableModels: (agent) => maker.getCapabilities(agent).availableModels,
     getProviderRoutingContext: async (agent, remoteHostId, agentDeviceId) => agentDeviceId && !remoteHostId
       // Worker 的 Agent 在另一台电脑(或分享)运行：模型与来源按那台的目录。
-      ? deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId), agent ?? 'claude-code')
+      ? {
+          ...deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId), agent ?? 'claude-code'),
+          resolveVisibleProviderIdForModel: async (kind, model) => {
+            const views = await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId, { visibleOnly: true });
+            return effectiveSourceIdForModel(views.filter(view => !view.hidden), null, model, kind);
+          },
+        }
       : agent === 'codex' && remoteHostId
         ? sshCodexWorkerRoutingContext(await readSshCodexModelList({ id: remoteHostId }, listSshCodexProviders))
         : getProviderRoutingContext(),

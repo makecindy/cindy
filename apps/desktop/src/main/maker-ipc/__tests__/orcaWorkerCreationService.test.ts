@@ -2903,6 +2903,35 @@ describe('OrcaWorkerCreationService', () => {
     }));
   });
 
+  it.each([
+    { explicit: undefined, visible: 'alternate', expected: 'alternate' },
+    { explicit: 'anthropic', visible: 'alternate', expected: 'anthropic' },
+    { explicit: undefined, visible: null, expected: null },
+  ])('uses the advertised source when a Codex Lead creates a Claude Worker: %j', async ({ explicit, visible, expected }) => {
+    const model = 'claude-sonnet-4-6';
+    const resolveVisibleProviderIdForModel = vi.fn(async () => visible);
+    const { deps, service } = createDeps({
+      getProviderRoutingContext: async () => ({
+        ...providerRoutingContext({
+          'claude-code': ['anthropic', 'alternate'].map(id => ({ id, name: id, models: [model] })),
+          codex: [],
+        }),
+        resolveVisibleProviderIdForModel,
+      }),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'claude-code', model, providerId: explicit,
+    });
+    if (expected === null) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true, resolved: { providerId: expected } });
+      expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ providerId: expected }));
+    }
+    expect(resolveVisibleProviderIdForModel).toHaveBeenCalledTimes(explicit ? 0 : 1);
+  });
+
   it('returns a route-specific error when no connected provider offers an explicit worker model', async () => {
     const { deps, service } = createDeps({
       getWorkerDefaults: vi.fn(() => ({ model: 'gpt-5.5', providerId: 'custom-codex' })),

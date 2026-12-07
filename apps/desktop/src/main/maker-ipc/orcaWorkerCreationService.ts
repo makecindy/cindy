@@ -184,6 +184,8 @@ export interface OrcaWorkerProviderRoutingContext {
   remoteWorkerDefaults?: (lead: OrcaLeadSessionSnapshot, agent: AgentKind) => OrcaWorkerDefaultsSnapshot;
   availability: Record<AgentKind, OrcaWorkerProviderSnapshot[]>;
   resolveDefaultProviderIdForModel(agent: AgentKind, model: string): string | null;
+  /** Discovery's default for a new worker without a pinned or inherited source. */
+  resolveVisibleProviderIdForModel?(agent: AgentKind, model: string): Promise<string | null>;
 }
 
 /** worker 创建边界只依赖 model 的运行能力，不直接耦合完整 capabilities 类型。 */
@@ -1676,10 +1678,6 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (!resolvedConfig.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: resolvedConfig.message };
     }
-    const defaultProviderId = providerRouting.resolveDefaultProviderIdForModel(
-      params.agent,
-      resolvedConfig.model,
-    );
     const cachedProviderRouteIsStale = params.model === undefined
       && inheritedProviderComesFromDefaults
       && workerDefaultProviderId !== null
@@ -1694,6 +1692,11 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     const inheritedProvider = inheritedProviderSnapshot?.models.includes(resolvedConfig.model)
       ? inheritedProviderSnapshot
       : undefined;
+    const needsImplicitSource = explicitSourceId === null && !inheritedProvider && !inheritedLeadProviderUnusable;
+    const visibleDefault = needsImplicitSource && providerRouting.resolveVisibleProviderIdForModel;
+    const defaultProviderId = visibleDefault
+      ? await visibleDefault(params.agent, resolvedConfig.model)
+      : providerRouting.resolveDefaultProviderIdForModel(params.agent, resolvedConfig.model);
     const resolved = {
       ...resolvedConfig,
       // Worker session 必须保存实际生效的来源身份，凭证层才能把官方订阅解析为
@@ -1805,7 +1808,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
 
     if (
-      params.model !== undefined
+      (params.model !== undefined || visibleDefault)
       && defaultProviderId === null
       && explicitSourceId === null
     ) {
