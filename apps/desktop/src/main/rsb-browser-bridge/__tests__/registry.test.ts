@@ -16,6 +16,7 @@ interface FakeWebContents {
   listeners: Map<string, Array<(...args: unknown[]) => void>>;
   isDestroyed: () => boolean;
   once: (event: string, cb: (...args: unknown[]) => void) => void;
+  on: (event: string, cb: (...args: unknown[]) => void) => void;
   removeListener: (event: string, cb: (...args: unknown[]) => void) => void;
   fireDestroyed: () => void;
 }
@@ -26,6 +27,7 @@ function fakeWc(id: number): FakeWebContents {
     id,
     destroyed: false,
     listeners,
+    on: (event, cb) => wc.once(event, cb),
     isDestroyed: () => wc.destroyed,
     once: (event, cb) => {
       const arr = listeners.get(event) ?? [];
@@ -400,6 +402,19 @@ describe('TabRegistry — pin set', () => {
 
 // #16277 unit: exact source + guest generation, independent of scoped tool leases.
 describe('explicit retention', () => {
+  it('ignores a queued crash from a replaced guest and detaches its listener', () => {
+    const { registry, wcMap } = buildRegistry();
+    const old = fakeWc(101);
+    wcMap.set(101, old);
+    wcMap.set(102, fakeWc(102));
+    registry.report({ sessionId: 'source', tabId: 'editor', webContentsId: 101 });
+    const queuedCrash = old.listeners.get('render-process-gone')![0];
+    registry.report({ sessionId: 'source', tabId: 'editor', webContentsId: 102 });
+    registry.setRetained('source', 'editor', 102, true);
+    queuedCrash();
+    expect(registry.isRetained('editor')).toBe(true);
+    expect(old.listeners.get('render-process-gone')).toEqual([]);
+  });
   it('rejects unknown, wrong-session and stale-guest requests; clears on replacement and crash', () => {
     const { registry, wcMap } = buildRegistry();
     for (const id of [101, 102]) wcMap.set(id, fakeWc(id));

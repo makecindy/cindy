@@ -16,8 +16,9 @@
  * naturally rolls forward without registry surgery.
  *
  * The registry also attaches a `'destroyed'` listener to every reported
- * webContents and self-prunes when the guest dies (renderer crash, partition
- * GC). Combined with the renderer's explicit `release` and the periodic
+ * webContents and self-prunes when that object is destroyed (close, partition
+ * GC). A renderer-process crash can reload in the same WebContents. Combined
+ * with the renderer's explicit `release` and the periodic
  * `snapshot` reconciliation, the registry never accumulates stale entries.
  *
  * Phase 2 scope: registry + pin set + lookups. The pin "broadcast to renderer"
@@ -394,14 +395,26 @@ export class TabRegistry {
         this.release(record.tabId, record.webContentsId, 'guest-destroyed');
       }
     };
+    const onProcessGone = () => {
+      const current = this.records.get(record.tabId);
+      if (current?.webContentsId !== record.webContentsId) return;
+      // A process crash loses the document, not the WebContents identity. Native
+      // surfaces reload without reporting again. Keep their registration and
+      // owned pin leases: tool finally/disposal must still deliver its unpin,
+      // and a native surface/opener lease lasts until that surface closes.
+      this.retained.delete(record.tabId);
+      this.lifecycle.push({ tabId: record.tabId, webContentsId: record.webContentsId, reason: 'guest-crashed' });
+      if (this.lifecycle.length > 100) this.lifecycle.shift();
+      for (const listener of this.retentionInvalidatedListeners) listener(current);
+    };
     wc.once('destroyed', onDestroyed);
-    wc.once('render-process-gone', onDestroyed);
+    wc.on('render-process-gone', onProcessGone);
     this.destroyedCleanup.set(record.tabId, () => {
       // Electron WebContents.removeListener exists but `once` registers a wrapper;
       // safe to call removeListener with the same fn.
       try {
         wc.removeListener('destroyed', onDestroyed);
-        wc.removeListener('render-process-gone', onDestroyed);
+        wc.removeListener('render-process-gone', onProcessGone);
       } catch {
         // wc already destroyed — listener fired or auto-cleaned.
       }

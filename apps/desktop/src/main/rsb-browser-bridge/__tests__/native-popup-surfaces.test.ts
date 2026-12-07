@@ -48,6 +48,7 @@ vi.mock('../../security/trustedAppRenderer', () => ({
 import {
   RSB_NATIVE_POPUP_CLAIM_CHANNEL,
   RSB_NATIVE_POPUP_CLOSE_CHANNEL,
+  RSB_NATIVE_POPUP_COMMAND_CHANNEL,
   RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL,
 } from '../../../shared/rsbNativePopup';
 import {
@@ -60,6 +61,7 @@ import {
   isRsbNativePopupWebContentsId,
   registerRsbNativePopupSurfaceIpc,
 } from '../native-popup-surfaces';
+import { TabRegistry } from '../registry';
 
 function makeContents(id: number) {
   const contents = new EventEmitter() as EventEmitter & {
@@ -141,6 +143,38 @@ describe('main-owned RSB native popup surfaces', () => {
   afterEach(() => {
     _resetRsbNativePopupSurfacesForTests();
     vi.useRealTimers();
+  });
+
+  // #16356 unit: claimed native surfaces reload without a renderer dom-ready report.
+  it('keeps native registration and its surface pin across repeated crash/reload until close', async () => {
+    _resetRsbNativePopupSurfacesForTests();
+    const host = makeContents(1);
+    const popup = Object.assign(makeContents(42), { reload: vi.fn() });
+    electronMocks.windows.set(host, makeWindow());
+    const realRegistry = new TabRegistry({ lookupWebContents: (id) => id === popup.id ? popup as never : null,
+      logger: { info: vi.fn(), warn: vi.fn() } });
+    registerRsbNativePopupSurfaceIpc(realRegistry);
+    const surfaceId = createRsbNativePopupSurface(host as never, popup as never)!;
+    const record = { sessionId: 'synthetic-task', tabId: 'popup', webContentsId: popup.id };
+    await electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!({ sender: host }, { surfaceId, ...record });
+    const invalidated = vi.fn();
+    realRegistry.onRetentionInvalidated(invalidated);
+    for (let i = 0; i < 2; i++) {
+      realRegistry.setRetained(record.sessionId, record.tabId, popup.id, true);
+      popup.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(realRegistry.isRetained(record.tabId)).toBe(false);
+      await electronMocks.handlers.get(RSB_NATIVE_POPUP_COMMAND_CHANNEL)!({ sender: host }, { surfaceId, command: 'reload' });
+      expect(realRegistry.getWebContentsByTabId(record.tabId)).toBe(popup);
+      expect(realRegistry.findByWebContentsId(popup.id)).toEqual(record);
+      expect(realRegistry.listResourceTargets()).toContainEqual(record);
+      expect(realRegistry.isPinned(record.tabId)).toBe(true);
+    }
+    expect(popup.reload).toHaveBeenCalledTimes(2);
+    expect(invalidated).toHaveBeenCalledTimes(2);
+    await electronMocks.handlers.get(RSB_NATIVE_POPUP_CLOSE_CHANNEL)!({ sender: host }, { surfaceId });
+    expect(realRegistry.listAll()).toEqual([]);
+    expect(realRegistry.isPinned(record.tabId)).toBe(false);
+    expect(popup.listenerCount('render-process-gone')).toBe(1); // only surface's own listener remains
   });
 
   // Unit regression #10449: setVisible alone cannot return keyboard input to
