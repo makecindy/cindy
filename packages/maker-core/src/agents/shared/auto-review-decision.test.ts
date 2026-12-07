@@ -456,6 +456,7 @@ describe('annotatePermissionRequestForUnavailableReview', () => {
     expect(annotated.description).toContain('The automatic review model gateway quota is exhausted.');
     expect(annotated.metadata).toMatchObject({
       [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true,
+      autoReviewUnavailableReason: 'quota_exhausted',
       [AUTO_REVIEW_REASON_METADATA_KEY]: expect.stringContaining('quota is exhausted'),
     });
     expect(annotated.description).not.toContain('response body');
