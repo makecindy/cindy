@@ -22,6 +22,7 @@ const base = Date.UTC(2026, 11, 7, 8);
 function task(
   index: number,
   title: string,
+  preview: string,
   workingDir: string | null,
   device?: { id: string; name: string; status: DeviceLinkConnectionStatus },
 ): Session {
@@ -29,6 +30,7 @@ function task(
   return {
     id: 'pin-' + index,
     title,
+    preview,
     status: 'active',
     source: 'desktop',
     agentKind: 'codex',
@@ -49,15 +51,27 @@ const homePc = { id: 'home-pc', name: 'Home PC', status: 'disconnected' as const
 const laptop = { id: 'mbp', name: 'MacBook Pro', status: 'connected' as const };
 
 const multiDevice = ctx.case !== 'single';
-const localTask = task(0, '整理本周的发布说明', '/Projects/cindy');
-const studioTask = task(1, '检查夜间构建失败的原因', '/Users/bobo/cindy', studio);
-const pcTask = task(2, '同步家里电脑上的设计素材', null, homePc);
-const laptopTask = task(3, '修复移动端登录页的布局', '/Users/bobo/mobile', laptop);
+const localTask = task(0, '整理本周的发布说明', '正在汇总本周合入的改动和已知问题。', '/Projects/cindy');
+const studioTask = task(
+  1,
+  '检查夜间构建失败的原因',
+  '签名步骤超时，已重试一次并保留了日志。',
+  '/Projects/cindy',
+  studio,
+);
+const pcTask = task(2, '同步家里电脑上的设计素材', '素材已整理到共享文件夹，等待确认。', null, homePc);
+const laptopTask = task(
+  3,
+  '修复移动端登录页的布局',
+  '窄屏下按钮换行的问题已修复。',
+  '/Projects/mobile',
+  laptop,
+);
 const laptopProjectTask = { ...laptopTask, pinnedAt: null } as Session;
 
 const laptopProject: ProjectNodeData = {
-  projectKey: 'device:mbp:/Users/bobo/mobile',
-  workingDir: '/Users/bobo/mobile',
+  projectKey: 'device:mbp:/Projects/mobile',
+  workingDir: '/Projects/mobile',
   displayName: 'mobile',
   scope: 'remote',
   remoteHostId: null,
@@ -86,7 +100,10 @@ const entries: PinnedSidebarEntry[] = multiDevice
         displaySessions: laptopProject.sessions,
       },
     ]
-  : [sessionEntry(localTask), sessionEntry(task(4, '检查用量统计中的货币单位', '/Projects/cindy'))];
+  : [
+      sessionEntry(localTask),
+      sessionEntry(task(4, '检查用量统计中的货币单位', '已核对金额的来源和显示单位。', '/Projects/cindy')),
+    ];
 
 const empty = new Set<string>();
 const running = new Set(['pin-0']);
