@@ -12,7 +12,7 @@ import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { resetPluginEnginesStoreForTests, usePluginEngines } from '@/hooks/usePluginEngines';
 
-afterEach(() => { cleanup(); setDataOwnerGeneration(null); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); localStorage.clear(); setDataOwnerGeneration(null); vi.unstubAllGlobals(); });
 
 it('shares plugin account usage across task switches without leaking it to a new account', async () => {
   setDataOwnerGeneration('quota-first');
@@ -87,9 +87,9 @@ it('uses the bound local engine account when viewing projects hosted for differe
     <PluginEngineUsageChip engineKey="demo:acp" deviceId={null} sessionId="s1" hosted hostedForDeviceId={device} running={false} />
   </I18nextProvider>);
   const first = mount('a');
-  expect((await first.findByRole('button')).textContent).toContain('73%');
+  expect((await first.findByTestId('task-usage-trigger')).textContent).toContain('73%');
   first.unmount();
-  expect((await mount('c').findByRole('button')).textContent).toContain('42%');
+  expect((await mount('c').findByTestId('task-usage-trigger')).textContent).toContain('42%');
   expect(getPluginEngineUsage.mock.calls).toEqual([
     ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'a' }],
     ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'c' }],
