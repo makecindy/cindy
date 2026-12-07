@@ -994,6 +994,56 @@ describe('clearing Pending', () => {
   });
 
   it.each([
+    ['before', 'active', 'archived'], ['after', 'active', 'active'],
+    ['before', 'archived', 'archived'], ['after', 'archived', 'active'],
+  ] as const)('checks a cross-bucket list returned %s the snooze receipt (%s to %s)', async (order, initial, confirmed) => {
+    const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+    const row = task('cross-bucket', {
+      agentKind: 'cc', model: 'test', workingDir: null, status: initial,
+      createdAt: saved.snoozedAt, updatedAt: saved.snoozedAt, snoozedUntil: null, snoozedAt: null,
+    });
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row], initial);
+    const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id);
+    const { result } = renderHook(() => useSessionSnooze(mirror()!));
+    const reply = Promise.withResolvers<typeof saved>();
+    const list = Promise.withResolvers<Session[]>();
+    const detail = Promise.withResolvers<Session>();
+    const invoke = vi.fn((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return list.promise;
+      if (channel === 'local-db:sessions:get') return detail.promise;
+      return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    patchMeta.mockImplementationOnce(() => reply.promise);
+    try {
+      let write!: Promise<void>;
+      act(() => { write = result.current.snooze(saved.snoozedUntil); });
+      const status = initial === 'active' ? 'archived' : 'active';
+      const refresh = refreshRemoteDeviceSessions('studio', 'Studio', { status, coalescingMode: 'weak' });
+      const finishList = async () => {
+        // Snooze fields agree with the receipt; only bucket membership conflicts.
+        list.resolve([{ ...row, ...saved, status }]);
+        expect(await refresh).toBe('ok');
+      };
+      const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get');
+      if (order === 'before') await finishList();
+      expect(reads()).toEqual([]);
+      await act(async () => { reply.resolve(saved); await write; });
+      if (order === 'after') await finishList();
+      expect(mirror()).toMatchObject({ ...saved, status: initial });
+      expect(reads()).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
+      const archivedAt = confirmed === 'archived' ? saved.snoozedAt : null;
+      await act(async () => { detail.resolve({ ...row, ...saved, status: confirmed, archivedAt }); });
+      expect(remoteProjectsStore.getDeviceSessions('studio')).toEqual([
+        expect.objectContaining({ ...saved, id: row.id, status: confirmed, ...(confirmed !== initial && { archivedAt }) }),
+      ]);
+      expect(reads()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
     'old list', 'later wake', 'agrees', 'newer push', 'newer receipt',
     'fresh list', 'disconnect', 'bounded miss',
   ] as const)(

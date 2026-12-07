@@ -187,7 +187,7 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
 }
 
 type SnoozeFields = Pick<Session, 'snoozedUntil' | 'snoozedAt'>;
-type SnoozeObservation = SnoozeFields | 'absent';
+type SnoozeObservation = SnoozeFields | 'membership-conflict';
 type SnoozeFence = {
   deviceId: string;
   sessionId: string;
@@ -210,7 +210,7 @@ type SnoozeSnapshot = {
 };
 
 function sameSnooze(a: SnoozeObservation, b: SnoozeObservation): boolean {
-  if (a === 'absent' || b === 'absent') return a === b;
+  if (a === 'membership-conflict' || b === 'membership-conflict') return a === b;
   return a.snoozedUntil === b.snoozedUntil && (a.snoozedAt ?? null) === (b.snoozedAt ?? null);
 }
 
@@ -1111,9 +1111,13 @@ const actions = {
     const stamped: Session[] = [];
     for (const session of rawSessions) {
       const current = protectedRows.get(session.id);
+      const changesBucket = current?.status !== status;
+      if (current && (!observedIds || observedIds.has(session.id))) {
+        // Keep the current bucket until a fresh read confirms the move.
+        snoozeSnapshot?.observe(session.id, changesBucket ? 'membership-conflict' : session);
+      }
       // An older list cannot resurrect a row or move it back to its old bucket.
-      if (protectsSnooze?.(session.id) && current?.status !== status) continue;
-      if (current && (!observedIds || observedIds.has(session.id))) snoozeSnapshot?.observe(session.id, session);
+      if (changesBucket && protectsSnooze?.(session.id)) continue;
       const userSendAt = session.userSendAt ?? knownUserSendAt.get(session.id) ?? session.userSendAt;
       const snooze = current && { snoozedUntil: current.snoozedUntil, snoozedAt: current.snoozedAt };
       stamped.push(stamp({ ...session, ...snooze, status, userSendAt }, deviceId, deviceName, connectionStatus));
@@ -1137,7 +1141,7 @@ const actions = {
     if (snoozeSnapshot && complete && !observedIds) {
       for (const session of protectedRows.values()) {
         if (session.status === status && session.source !== 'bot' && session.source !== 'side-chat' &&
-          !incomingIds.has(session.id)) snoozeSnapshot.observe(session.id, 'absent');
+          !incomingIds.has(session.id)) snoozeSnapshot.observe(session.id, 'membership-conflict');
       }
     }
     // Bounded merges carry cached rows forward; only rows received from the host count.
@@ -1779,7 +1783,7 @@ const actions = {
       protects: (sessionId) => snapshot.fences.has(sessionId) ||
         hasUnacknowledgedSnooze(deviceId, sessionId),
       observe: (sessionId, observed) => {
-        if (observed !== 'absent') {
+        if (observed !== 'membership-conflict') {
           if (observed.snoozedUntil === undefined) return;
           observed = { snoozedUntil: observed.snoozedUntil, snoozedAt: observed.snoozedAt };
         }
