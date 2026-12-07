@@ -622,6 +622,7 @@ export const MAKER_INVOKE = {
    * 但会把该供应商已存 key 发往其官方端点,不进 device-link 白名单（口径同 test-connection）。
    */
   PROVIDER_BAILIAN_QUOTA_CONNECTION: 'maker:provider:bailian-quota-connection',
+  PROVIDER_QIANFAN_QUOTA_CONNECTION: 'maker:provider:qianfan-quota-connection',
   PROVIDER_ACCOUNT_USAGE: 'maker:provider:account-usage',
   /**
    * 供应商「获取模型列表」—— 用表单值（baseUrl / modelsUrl / key / headers 内存透传）GET

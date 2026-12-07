@@ -72,6 +72,12 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
+  if (channel === REMOTE_DESKTOP_CHANNEL) {
+    const request = args?.[0];
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+    const op = (request as { op?: unknown }).op;
+    return op === 'screens';
+  }
   if (channel !== PROVIDER_GROUP_REMOTE_CHANNEL) return false;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;

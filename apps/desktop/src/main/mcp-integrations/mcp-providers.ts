@@ -196,6 +196,7 @@ import { createSharedTaskDelivery } from './sharedTaskDelivery.js';
 import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
+  captureTaskActionGuard,
   TaskActionAuthorizationError,
   taskActionRevocationCode,
 } from '../maker-ipc/taskActionAuthorization.js';
@@ -240,6 +241,7 @@ import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js'
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
 export interface DesktopMcpProvidersDeps {
+  getWorkerBatchStore?: OrcaMcpDeps['getWorkerBatchStore'];
   beginProjectImportWait?: ProjectToolPorts['beginProjectImportWait'];
   askUserQuestionAsync?: XdtHelperMcpDeps['askUserQuestionAsync'];
   manageUserQuestions?: XdtHelperMcpDeps['manageUserQuestions'];
@@ -2535,6 +2537,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     },
     // cindy_orca: 多 worker 协同 team 工具集。创建权限由 Main handler 实时校验。
     orca: {
+      getWorkerBatchStore: deps.getWorkerBatchStore,
+      requiresActiveBatchTurn: () => captureTaskActionGuard() !== undefined,
       authorizeCall: authorizeTaskToolCall,
       startTeam: wrap((s, params) => s.startTeam(params)),
       createWorker: wrap((s, params) => s.createWorker(params)),

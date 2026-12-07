@@ -57,9 +57,12 @@ describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
-    const input = call(monitor, 'input:{');
+    const input = call(monitor, 'input:createHostProfileHoldInput(');
+    const holdInput = between(read(path.join(hostAgent, 'profile-coexistence.ts')),
+      'export function createHostProfileHoldInput(', 'export function createHostProfileCoexistenceMonitor(');
     assert.match(input, /releaseDesktopHold/);
     assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.doesNotMatch(holdInput, /reconcileForCurrentOwner/);
     assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
   });
 
@@ -1079,9 +1082,11 @@ it('loads official hook logic without its desktop assembly', async () => {
 it('keeps Host IM pause and resume wired outside worktree reconciliation', async () => {
   const main = read(path.join(hostSrc, 'main.ts'));
   const monitor = between(main, 'async function startProfileCoexistence(', '\nconst eventHub = createEventHub();');
-  const release = between(main, 'async releaseDesktopHold() {', '\n      },');
-  expect(release).toContain('await telegramPausing;');
-  expect(release).toContain('inputQueue.releaseDesktopHold()');
+  const input = call(call(main, 'createHostProfileCoexistenceMonitor('), 'input:createHostProfileHoldInput(');
+  const release = between(read(path.join(hostAgent, 'profile-coexistence.ts')), 'async releaseDesktopHold() {', '\n    },');
+  expect(input).toContain('asyncmayRelease(){awaittelegramPausing;');
+  expect(input).toContain('releaseDesktopHold:()=>inputQueue.releaseDesktopHold()');
+  expect(release).toContain('if (!await ports.mayRelease()) return false;\nreturn ports.queue.releaseDesktopHold();');
   expect(release).not.toContain('reconcileForCurrentOwner');
   expect(monitor).toContain('reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner()');
   expect(monitor).toContain('telegram?.start();');

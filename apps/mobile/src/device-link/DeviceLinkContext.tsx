@@ -2888,7 +2888,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           assertCurrent,
         }) as T;
       }
-      const result = isLowPriorityRead(channel)
+      const result = isLowPriorityRead(channel, args)
         // A caller's own preSend or write receipt belongs to its own read, so it must not share one.
         ? await lowPriorityReadGateFor(client).run(
           opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), send,
