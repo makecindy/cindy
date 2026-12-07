@@ -152,6 +152,7 @@ import { evictComposerPaletteCacheForDevice, resetComposerPaletteCache } from '@
 import {
   evictComposerPluginCacheForDevice,
   invalidateComposerPluginCatalogCache,
+  resetComposerPluginConnection,
 } from '@/session/remoteComposerPlugins';
 import {
   evictPluginResultCardCacheForDevice,
@@ -3777,7 +3778,7 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
     evictDeviceModelMeta(deviceId);
     markAgentCapabilitiesStaleForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
-    invalidateComposerPluginCatalogCache(deviceId);
+    resetComposerPluginConnection(deviceId);
     markPluginResultCardCacheStaleForDevice(deviceId);
   }
   remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);

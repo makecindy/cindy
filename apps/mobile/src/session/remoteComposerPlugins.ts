@@ -168,25 +168,32 @@ function readCachedComposerIcon(deviceId: string, ref: string): string | undefin
   return entry.dataUrl;
 }
 
-export function buildComposerPluginListOptions(
+export function prepareComposerPluginListRequest(
   deviceId: string,
   owner: MobileAuthOwnerGeneration,
   opts?: { omitIcons?: boolean },
-): ComposerPluginListOptions {
-  const knownIcons = ensureOwnerScope(owner)
-    ? Array.from(iconRefsByDevice.get(deviceId) ?? []).slice(0, MAX_COMPOSER_KNOWN_ICONS)
-    : [];
-  return {
+): { options: ComposerPluginListOptions; knownIconSnapshot: ReadonlyMap<string, string> } {
+  const knownIconSnapshot = new Map<string, string>();
+  if (ensureOwnerScope(owner)) {
+    for (const ref of iconRefsByDevice.get(deviceId) ?? []) {
+      if (knownIconSnapshot.size >= MAX_COMPOSER_KNOWN_ICONS) break;
+      const cached = cachedIcons.get(iconCacheKey(deviceId, ref));
+      if (cached) knownIconSnapshot.set(ref, cached.dataUrl);
+    }
+  }
+  const options: ComposerPluginListOptions = {
     iconRefs: 1,
-    ...(knownIcons.length ? { knownIcons } : {}),
+    ...(knownIconSnapshot.size ? { knownIcons: [...knownIconSnapshot.keys()] } : {}),
     ...(opts?.omitIcons ? { omitIcons: true as const } : {}),
   };
+  return { options, knownIconSnapshot };
 }
 
 export function resolveComposerPluginIcons(
   deviceId: string,
   plugins: ComposerPlugin[],
   owner: MobileAuthOwnerGeneration,
+  knownIconSnapshot?: ReadonlyMap<string, string>,
 ): ComposerPlugin[] {
   if (!ensureOwnerScope(owner)) return plugins;
   return plugins.map((entry) => {
@@ -195,7 +202,7 @@ export function resolveComposerPluginIcons(
       rememberComposerIcon(deviceId, entry.iconRef, entry.iconDataUrl);
       return entry;
     }
-    const cached = readCachedComposerIcon(deviceId, entry.iconRef);
+    const cached = readCachedComposerIcon(deviceId, entry.iconRef) ?? knownIconSnapshot?.get(entry.iconRef);
     return cached ? { ...entry, iconDataUrl: cached } : entry;
   });
 }
@@ -286,10 +293,14 @@ export function invalidateComposerPluginCatalogCache(deviceId?: string): void {
   }
 }
 
-/** Drop all composer plugin caches for one device (revocation / offline mirror wipe). */
-export function evictComposerPluginCacheForDevice(deviceId: string): void {
+export function resetComposerPluginConnection(deviceId: string): void {
   invalidateComposerPluginCatalogCache(deviceId);
   legacyOptionsDevices.delete(deviceId);
+}
+
+/** Drop all composer plugin caches for one device (revocation / offline mirror wipe). */
+export function evictComposerPluginCacheForDevice(deviceId: string): void {
+  resetComposerPluginConnection(deviceId);
   const refs = iconRefsByDevice.get(deviceId);
   if (refs) {
     for (const ref of [...refs]) {

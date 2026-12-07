@@ -11,13 +11,13 @@ import { withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
 import {
-  buildComposerPluginListOptions,
   composerPluginListSchema,
   getComposerPluginCatalogGeneration,
   isComposerPluginCatalogUnsupportedError as isPluginCatalogUnsupportedError,
   isComposerPluginInvalidParamsError,
   isLegacyComposerPluginDevice,
   markLegacyComposerPluginDevice,
+  prepareComposerPluginListRequest,
   readCachedComposerPluginCommands,
   rememberComposerPluginCommands,
   resolveComposerPluginIcons,
@@ -435,16 +435,24 @@ export type MobileNewMakerDraftPref =
       markModelChoice: boolean;
       effort?: string;
       fast?: boolean | 'ultrafast';
+      /** 显式选内置模型时一并清除本机自定义路由；null = 清除。 */
+      modelGroup?: { type: 'route'; id: string } | null;
+    }
+  | {
+      active: true;
+      /** 单独同步本机自定义路由新建默认；null = 清除当前自定义路由。 */
+      modelGroup: { type: 'route'; id: string } | null;
     };
 
 /**
  * 工作端 maker:get-new-maker-defaults 回包的手机端消费子集。完整形状是被控端
- * RemoteNewMakerDefaults(model/effort 等手机另有 capabilities / 会话推断读源,暂不消费);
- * 手机当前只取 vendor 无关的 worktreeEnabled 播种新建页 worktree 开关。
- * 旧被控端不回该字段 → undefined → 调用方按未勾选兜底。
+ * RemoteNewMakerDefaults(含 vendor 无关的 worktreeEnabled 与 selectedModelGroup 等);
+ * 旧被控端不回某字段 → undefined → 调用方按旧端降级兜底。
  */
 export interface MobileNewMakerDefaults {
   worktreeEnabled?: boolean;
+  /** 本机自定义路由新建默认（null = 新主机当前未选中；undefined = 旧主机不支持该字段）。 */
+  selectedModelGroup?: { type: 'route'; id: string } | null;
   [key: string]: unknown;
 }
 
@@ -1171,25 +1179,28 @@ export function createMobileMakerTransport({
     opts?: { omitIcons?: boolean },
   ): Promise<ComposerPlugin[]> => {
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
-    const capturedGeneration = getComposerPluginCatalogGeneration(deviceId);
     const legacyArgs = workingDir ? [workingDir] : [];
-    const useLegacy = isLegacyComposerPluginDevice(deviceId, fileOwner);
-    const wireArgs = useLegacy
-      ? legacyArgs
-      : [workingDir ?? '', buildComposerPluginListOptions(deviceId, fileOwner, opts)];
+    const request = isLegacyComposerPluginDevice(deviceId, fileOwner)
+      ? null
+      : prepareComposerPluginListRequest(deviceId, fileOwner, opts);
+    const capturedGeneration = getComposerPluginCatalogGeneration(deviceId);
+    const catalogIsCurrent = () => getComposerPluginCatalogGeneration(deviceId) === capturedGeneration;
+    let knownIconSnapshot = request?.knownIconSnapshot;
     let result: unknown;
     try {
-      result = await call('ghosts:composer-list', wireArgs);
+      result = await call('ghosts:composer-list', request ? [workingDir ?? '', request.options] : legacyArgs);
     } catch (error) {
-      if (useLegacy || !isComposerPluginInvalidParamsError(error)) throw error;
+      if (!request || !isComposerPluginInvalidParamsError(error)) throw error;
       if (!isCurrent()) throw new Error('Plugin catalog read superseded');
+      knownIconSnapshot = undefined;
       result = await call('ghosts:composer-list', legacyArgs);
       if (!isCurrent()) throw new Error('Plugin catalog read superseded');
-      markLegacyComposerPluginDevice(deviceId, fileOwner);
+      if (catalogIsCurrent()) markLegacyComposerPluginDevice(deviceId, fileOwner);
     }
     if (!isCurrent()) throw new Error('Plugin catalog read superseded');
     const parsed = composerPluginListSchema.parse(result);
-    const resolved = resolveComposerPluginIcons(deviceId, parsed, fileOwner);
+    if (!catalogIsCurrent()) return parsed;
+    const resolved = resolveComposerPluginIcons(deviceId, parsed, fileOwner, knownIconSnapshot);
     rememberComposerPluginCommands(deviceId, workingDir, resolved, fileOwner, capturedGeneration);
     return resolved;
   };

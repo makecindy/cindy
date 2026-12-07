@@ -2,6 +2,7 @@
 // Unit: review #10636, duplicate manual-image downloads and stale account/device results.
 // Existing host tests do not mount icon consumers. Two simultaneous icons and one owner switch
 // are the minimal regression; only transport and native presentation are replaced.
+import { createHash } from "node:crypto";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -36,8 +37,10 @@ it("shares image downloads and never displays bytes belonging to the previous ow
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const element = document.createElement("div");
   const root = createRoot(element);
-  const icon = `cindy-media://blobs/${"a".repeat(64)}.png`;
-  const image = "data:image/webp;base64,UklGRg==";
+  const base64 = "iVBORw0KGgo=";
+  const hash = createHash("sha256").update(Buffer.from(base64, "base64")).digest("hex");
+  const icon = `cindy-media://blobs/${hash}.png`;
+  const image = `data:image/png;base64,${base64}`;
   const props = {
     value: icon,
     projectKey: "local:/repo",
@@ -58,7 +61,7 @@ it("shares image downloads and never displays bytes belonging to the previous ow
     await render();
     expect(h.read).toHaveBeenCalledTimes(1);
     expect(h.read).toHaveBeenCalledWith("pc", "sidebar-settings:get-project-icon-image", [
-      { projectKey: "local:/repo", format: "webp", maxSize: 96 },
+      { projectKey: "local:/repo" },
     ]);
     const imgs = element.querySelectorAll("img");
     expect(imgs).toHaveLength(2);

@@ -181,7 +181,7 @@ export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   return creation?.needsHostCreation === true && !creation.hostCreated && creation.draft?.workspaceKind === 'dialogue'
-    && !creation.draft.pluginEngine && !creation.draft.agentDeviceId && !creation.originalWorkingDir
+    && !creation.draft.pluginEngine && !creation.draft.agentDeviceId && !creation.draft.modelGroup && !creation.originalWorkingDir
     && !record.chat && !record.resourceRef && !record.uploads.length && !record.item.attachmentSlots.length
     && record.state === 'queued'
     && !record.suspended && !record.creation!.cancelled && !record.creation!.editReady

@@ -9,9 +9,9 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   clearComposerPluginCache,
   COMPOSER_COMMAND_CACHE_TTL_MS,
-  evictComposerPluginCacheForDevice,
   invalidateComposerPluginCatalogCache,
   MAX_CACHED_COMPOSER_ICONS,
+  resetComposerPluginConnection,
 } from '@/session/remoteComposerPlugins';
 import type { QueuedRemoteMessage } from '@/session/types';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
@@ -314,6 +314,28 @@ describe('mobile plugin catalog and send routing', () => {
     expect(secondOpts.knownIcons).toContain(refs.at(-1));
   });
 
+  it('restores a reported icon even when an earlier item in the same response evicts it', async () => {
+    setMobileAuthOwner('owner-icon-snapshot');
+    const originalIcons = Array.from({ length: MAX_CACHED_COMPOSER_ICONS }, (_, index) => ({
+      ...plugin,
+      iconRef: index.toString(16).padStart(32, '0'),
+      iconDataUrl: 'data:image/png;base64,ORIGINAL',
+    }));
+    const firstIcon = originalIcons[0]!;
+    const { iconDataUrl, ...omittedIcon } = firstIcon;
+    const newIcon = { ...plugin, iconRef: 'f'.repeat(32), iconDataUrl: 'data:image/png;base64,NEW' };
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(originalIcons)
+      .mockResolvedValueOnce([newIcon, omittedIcon]);
+    const maker = createMobileMakerTransport({ deviceId: 'snapshot-host', invoke: invoke as RemoteInvoke });
+    await maker.listComposerPlugins('/repo');
+    const result = await maker.listComposerPlugins('/repo');
+    expect(invoke).toHaveBeenLastCalledWith('snapshot-host', 'ghosts:composer-list', [
+      '/repo', { iconRefs: 1, knownIcons: originalIcons.map((icon) => icon.iconRef) },
+    ]);
+    expect(result[1]?.iconDataUrl).toBe(iconDataUrl);
+  });
+
   it('falls back cleanly for old hosts that return inline icons without iconRef or reject the second argument with INVALID_PARAMS', async () => {
     setMobileAuthOwner('owner-legacy');
     const inlineIcon = 'data:image/png;base64,LEGACY';
@@ -324,8 +346,9 @@ describe('mobile plugin catalog and send routing', () => {
     expect(ignoreInvoke).toHaveBeenCalledTimes(1);
 
     // Case 2: Old host rejects the 2nd arg with INVALID_PARAMS -> retries once with legacy 1-arg form and remembers.
+    let supportsOptions = false;
     const rejectInvoke = vi.fn(async (_device, _channel, args?: unknown[]) => {
-      if (args && args.length > 1) {
+      if (!supportsOptions && args && args.length > 1) {
         throw Object.assign(new Error('[INVALID_PARAMS] unexpected options'), { code: 'INVALID_PARAMS' });
       }
       return [{ ...plugin, iconDataUrl: inlineIcon }];
@@ -340,11 +363,11 @@ describe('mobile plugin catalog and send routing', () => {
     await rejectMaker.listComposerPlugins();
     expect(rejectInvoke).toHaveBeenLastCalledWith('old-reject', 'ghosts:composer-list', []);
 
-    // Device eviction clears the legacy fallback flag (e.g. after host upgrade/reconnect).
-    evictComposerPluginCacheForDevice('old-reject');
+    supportsOptions = true;
+    resetComposerPluginConnection('old-reject');
     rejectInvoke.mockClear();
     await rejectMaker.listComposerPlugins('/repo');
-    expect(rejectInvoke.mock.calls[0]).toEqual(['old-reject', 'ghosts:composer-list', ['/repo', { iconRefs: 1 }]]);
+    expect(rejectInvoke.mock.calls).toEqual([['old-reject', 'ghosts:composer-list', ['/repo', { iconRefs: 1 }]]]);
   });
 
   it('keeps send-time command expansion lightweight with command cache reuse, omitIcons, TTL expiry, and plugin-push invalidation', async () => {
