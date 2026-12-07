@@ -95,6 +95,7 @@ import {
   taskMoveMembers,
   taskMoveTargetName,
 } from './sidebar/runningTaskMove';
+import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
@@ -388,7 +389,7 @@ export function SessionContentHeader({
 
   /* ---- 移动到项目 / 对话 ----
    * 与 CCAgentSidebarUpper.handleMoveSession 同款守卫(远程不支持 / 被 IM 接管中拦截)与
-   * 乐观更新 + 失败回滚;不含 sidebar 的目标项目节点自动展开(collapse 是
+   * 移动成功后更新;不含 sidebar 的目标项目节点自动展开(collapse 是
    * CCAgentSidebarUpper 实例内 state,header 拿不到)。运行中的任务(含 Orca lead 的
    * 任一 worker 在跑)先问「这一轮结束后再移 / 立即停止并移走」,再按选择移动
    * (runningTaskMove.ts)。 */
@@ -430,11 +431,6 @@ export function SessionContentHeader({
         }
       }
 
-      const oldPatch = {
-        workingDir: session.workingDir,
-        projectDir: session.projectDir,
-        workspaceKind: session.workspaceKind,
-      };
       if (target.kind !== 'dialogue' && !targetWorkingDir) return;
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
@@ -472,6 +468,7 @@ export function SessionContentHeader({
         moveTaskAfterTurn({
           sessionId: session.id,
           memberIds: members,
+          localTask: session,
           choice,
           name,
           t,
@@ -481,13 +478,7 @@ export function SessionContentHeader({
         return;
       }
 
-      patchLocal(session.id, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
-      try {
-        await move();
-      } catch (err) {
-        patchLocal(session.id, oldPatch);
-        reportFailure(err);
-      }
+      await moveTaskNow(session.id, null, move).catch(reportFailure);
     },
     [confirmThree, patchLocal, projectOptions, session, t],
   );

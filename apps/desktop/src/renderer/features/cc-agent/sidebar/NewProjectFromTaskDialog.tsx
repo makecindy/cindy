@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
 import { Folder } from 'lucide-react';
@@ -22,6 +23,7 @@ import {
   moveTaskAfterTurn,
   taskMoveMembers,
 } from './runningTaskMove';
+import { moveTaskNow } from './taskMoveDispatch';
 
 type NameError = 'nameTaken' | 'nameInvalid' | null;
 
@@ -46,6 +48,7 @@ export function NewProjectFromTaskDialog({
   const api = window.electronAPI.createProjectFromTask;
   const [prepared, setPrepared] = useState<PreparedProjectFromTask | null>(null);
   const [name, setName] = useState('');
+  const [confirming, setConfirming] = useState(false);
   const [parentDir, setParentDir] = useState('');
   const [remember, setRemember] = useState(false);
   const [nameError, setNameError] = useState<NameError>(null);
@@ -77,7 +80,7 @@ export function NewProjectFromTaskDialog({
 
   useEffect(() => {
     if (prepared) nameInputRef.current?.focus();
-  }, [prepared]);
+  }, [confirming, prepared]);
 
   const root = prepared?.root;
   const atRoot = !!root && parentDir === root.path;
@@ -119,13 +122,16 @@ export function NewProjectFromTaskDialog({
     const request = { sessionId, name: name.trim(), parentDir, remember: showRemember && remember };
     try {
       const members = await taskMoveMembers(task);
+      if (!mounted.current) return;
       if (isTaskTurnRunning(members)) {
+        flushSync(() => setConfirming(true));
         const choice = await askRunningTaskMove(confirmThree, t, request.name);
         if (!choice || !mounted.current) return;
         onOpenChange(false);
         moveTaskAfterTurn({
           sessionId,
           memberIds: members,
+          localTask: task,
           choice,
           name: request.name,
           t,
@@ -134,16 +140,22 @@ export function NewProjectFromTaskDialog({
         });
         return;
       }
-      const result = await api.create(request);
-      if (!mounted.current) return;
-      onCreated(result);
-      onOpenChange(false);
+      await moveTaskNow(sessionId, null, async () => {
+        if (!mounted.current) return;
+        const result = await api.create(request);
+        if (!mounted.current) return;
+        onCreated(result);
+        onOpenChange(false);
+      });
     } catch (error) {
       if (!mounted.current) return;
       reportFailure(error, true);
     } finally {
       submitting.current = false;
-      if (mounted.current) setCreating(false);
+      if (mounted.current) {
+        setConfirming(false);
+        setCreating(false);
+      }
     }
   };
 
@@ -157,7 +169,7 @@ export function NewProjectFromTaskDialog({
       : undefined;
 
   return (
-    <Dialog.Root open onOpenChange={(open) => !submitting.current && onOpenChange(open)}>
+    <Dialog.Root open={!confirming} onOpenChange={(open) => !submitting.current && onOpenChange(open)}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content

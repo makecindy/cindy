@@ -320,6 +320,7 @@ import {
   taskMoveMembers,
   taskMoveTargetName,
 } from './sidebar/runningTaskMove';
+import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
   sidebarContentFilterCount,
@@ -3281,10 +3282,6 @@ function ExpandedView({
 
   // Event-only state: metadata updates recreate the collapsed Set even when
   // membership is unchanged. Do not propagate that identity to every task row.
-  const collapsedProjectsForMoveRef = useRef(collapse.collapsed);
-  useLayoutEffect(() => {
-    collapsedProjectsForMoveRef.current = collapse.collapsed;
-  }, [collapse.collapsed]);
   const [newProjectTask, setNewProjectTask] = useState<Pick<Session, 'id' | 'orcaRole'> | null>(null);
   const closeNewProjectDialog = useStableCallback((open: boolean) => {
     if (!open) setNewProjectTask(null);
@@ -3332,27 +3329,15 @@ function ExpandedView({
         }
       }
 
-      const oldPatch = {
-        workingDir: session.workingDir,
-        projectDir: session.projectDir,
-        workspaceKind: session.workspaceKind,
-      };
       if (target.kind !== 'dialogue' && !targetWorkingDir) return;
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
-      // Show the task in its new project group; a failed optimistic move collapses it again.
-      const expandTargetProject = () => {
-        const normalized = targetWorkingDir ? normalizeWorkingDir(targetWorkingDir) : null;
-        if (!normalized) return null;
-        const key = projectIdentityKey('local', normalized, null);
-        const wasCollapsed = collapsedProjectsForMoveRef.current.has(key);
-        collapse.expand(key);
-        return wasCollapsed ? key : null;
-      };
       const move = async () => {
         const moved = await sessionService.update(sessionId, request);
         patchLocal(sessionId, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
+        const normalized = targetWorkingDir ? normalizeWorkingDir(targetWorkingDir) : null;
+        if (normalized) collapse.expand(projectIdentityKey('local', normalized, null));
         if (target.kind !== 'dialogue') {
           void recentWorkdirsStore.forceRefresh().catch(() => undefined);
         }
@@ -3384,27 +3369,17 @@ function ExpandedView({
         moveTaskAfterTurn({
           sessionId,
           memberIds: members,
+          localTask: session,
           choice,
           name,
           t,
-          move: async () => {
-            await move();
-            expandTargetProject();
-          },
+          move,
           onFailed: reportFailure,
         });
         return;
       }
 
-      patchLocal(sessionId, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
-      const collapseOnFailure = expandTargetProject();
-      try {
-        await move();
-      } catch (err) {
-        patchLocal(sessionId, oldPatch);
-        if (collapseOnFailure) collapse.setCollapsed(collapseOnFailure, true);
-        reportFailure(err);
-      }
+      await moveTaskNow(sessionId, null, move).catch(reportFailure);
     },
   );
 

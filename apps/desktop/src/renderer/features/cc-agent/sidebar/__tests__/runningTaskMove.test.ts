@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { moveTaskAfterTurn } from '../runningTaskMove';
+import { moveTaskNow } from '../taskMoveDispatch';
+import { retainWorkerProjection, revalidateWorkersProjection } from '../../hooks/workerProjectionStore';
 
 // Unit, fake clock: the production scheduler against a controllable running-state store. Covers the
 // move-after-turn contract added with running-task moves (no earlier coverage): it never moves while
@@ -35,8 +37,13 @@ vi.mock('@/lib/makerChatStore', () => ({
     },
   },
 }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaLeadSession: () => false }));
-vi.mock('../../hooks/workerProjectionStore', () => ({ revalidateWorkersProjection: vi.fn() }));
+vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaLeadSession: () => true }));
+vi.mock('../../hooks/workerProjectionStore', () => ({
+  getWorkerProjectionSnapshot: () => ({ workerStatus: 'idle' }),
+  retainWorkerProjection: vi.fn(() => () => {}),
+  revalidateWorkersProjection: vi.fn(),
+  subscribeWorkerProjection: () => () => {},
+}));
 vi.mock('@/lib/toast', () => ({ toast: { info: vi.fn(() => 'notice'), dismiss: vi.fn() } }));
 
 const t = ((key: string) => key) as unknown as TFunction;
@@ -69,6 +76,7 @@ afterEach(() => {
 it('waits for every member to finish its turn, then moves once and clears the notice', async () => {
   const { move, onFailed } = request();
   expect(toast.info).toHaveBeenCalledWith('taskMove.banner.waiting', expect.objectContaining({
+    duration: 0,
     action: expect.objectContaining({ label: 'taskMove.banner.cancel' }),
   }));
   await vi.advanceTimersByTimeAsync(10_000);
@@ -120,6 +128,7 @@ it('waits through a turn a queued message starts, and reports a refusal that out
 
 it('drops a move cancelled from its notice or replaced by a later choice', async () => {
   const cancelled = request();
+  await vi.advanceTimersByTimeAsync(30_000);
   const action = vi.mocked(toast.info).mock.calls[0]?.[1]?.action;
   action?.onClick();
   const replaced = request({ sessionId: 'other', memberIds: ['worker'] });
@@ -129,4 +138,62 @@ it('drops a move cancelled from its notice or replaced by a later choice', async
   expect(cancelled.move).not.toHaveBeenCalled();
   expect(replaced.move).not.toHaveBeenCalled();
   expect(latest.move).toHaveBeenCalledOnce();
+});
+
+it('checks for Workers added after the user requests a move and waits for them', async () => {
+  const releaseProjection = vi.fn();
+  vi.mocked(retainWorkerProjection).mockReturnValueOnce(releaseProjection);
+  vi.mocked(revalidateWorkersProjection).mockResolvedValue({
+    status: 'applied', leadSessionId: 'lead', requestId: 1,
+    workers: [{ sessionId: 'new-worker' } as Awaited<ReturnType<typeof revalidateWorkersProjection>>['workers'][number]],
+  });
+  const { move } = request({ localTask: { id: 'lead' } });
+  store.setRunning(['new-worker']);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(move).not.toHaveBeenCalled();
+  expect(releaseProjection).not.toHaveBeenCalled();
+  store.setRunning([]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(move).toHaveBeenCalledOnce();
+  expect(releaseProjection).toHaveBeenCalledOnce();
+});
+
+it('replaces a waiting move when the user accepts an immediate move during settling', async () => {
+  const waiting = request();
+  store.setRunning([]);
+  const immediate = vi.fn(async () => {});
+  await moveTaskNow('lead', null, immediate);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(immediate).toHaveBeenCalledOnce();
+  expect(waiting.move).not.toHaveBeenCalled();
+});
+
+it('closes cancellation at dispatch and sends the replacement only after the first write settles', async () => {
+  let finishFirst!: () => void;
+  const first = request({ move: vi.fn(() => new Promise<void>((resolve) => { finishFirst = resolve; })) });
+  const cancel = vi.mocked(toast.info).mock.calls[0]?.[1]?.action;
+  store.setRunning([]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(first.move).toHaveBeenCalledOnce();
+  expect(toast.dismiss).toHaveBeenCalledWith('notice');
+  cancel?.onClick();
+  const superseded = vi.fn(async () => {});
+  const drop = moveTaskNow('lead', null, superseded);
+  const replacement = vi.fn(async () => {});
+  const done = moveTaskNow('lead', null, replacement);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(replacement).not.toHaveBeenCalled();
+  finishFirst();
+  await Promise.all([drop, done]);
+  expect(superseded).not.toHaveBeenCalled();
+  expect(replacement).toHaveBeenCalledOnce();
+});
+
+it('drops the notice and move immediately when the data owner changes mid-turn', async () => {
+  const { move } = request();
+  setDataOwnerGeneration('different-owner');
+  expect(toast.dismiss).toHaveBeenCalledWith('notice');
+  store.setRunning([]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(move).not.toHaveBeenCalled();
 });

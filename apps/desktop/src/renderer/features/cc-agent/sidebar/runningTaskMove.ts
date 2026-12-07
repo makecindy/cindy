@@ -6,6 +6,7 @@ import type {
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import {
   getRemoteSessionActivity,
@@ -17,7 +18,13 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
 import { toast } from '@/lib/toast';
 import { basename } from '@/lib/utils';
-import { revalidateWorkersProjection } from '../hooks/workerProjectionStore';
+import {
+  getWorkerProjectionSnapshot,
+  retainWorkerProjection,
+  revalidateWorkersProjection,
+  subscribeWorkerProjection,
+} from '../hooks/workerProjectionStore';
+import { dispatchTaskMove, pendingTaskMoves, taskMoveKey } from './taskMoveDispatch';
 
 /**
  * Moving a task within the computer it runs on (to another project, to a chat, to a new project)
@@ -30,8 +37,6 @@ export type RunningTaskMoveChoice = 'wait' | 'stop';
 const SETTLE_MS = 500;
 /** Stop shows at once but the agent can take a few seconds to wind down; then report the failure. */
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
-/** Long enough to read the notice and cancel the move from it. */
-const WAITING_NOTICE_MS = 8000;
 
 /** Whether any of these tasks is mid-turn, read from the stores at the moment of the action. */
 export function isTaskTurnRunning(
@@ -88,8 +93,6 @@ export async function askRunningTaskMove(
   return choice === 'confirm' ? 'wait' : choice === 'tertiary' ? 'stop' : null;
 }
 
-const pendingMoves = new Map<string, () => void>();
-
 /**
  * Runs `move` once none of `memberIds` (the task, and a lead's Workers) is mid-turn, stopping them
  * first when asked. A later request for the same task replaces this one. When the turn ends and a
@@ -99,6 +102,7 @@ export function moveTaskAfterTurn({
   sessionId,
   deviceId,
   memberIds,
+  localTask,
   choice,
   name,
   t,
@@ -108,6 +112,7 @@ export function moveTaskAfterTurn({
   sessionId: string;
   deviceId?: string | null;
   memberIds: readonly string[];
+  localTask?: Pick<Session, 'id' | 'orcaRole'>;
   choice: RunningTaskMoveChoice;
   name: string;
   t: TFunction;
@@ -115,22 +120,39 @@ export function moveTaskAfterTurn({
   move(): Promise<void>;
   onFailed(error: unknown): void;
 }): void {
-  pendingMoves.get(sessionId)?.();
+  const key = taskMoveKey(sessionId, deviceId);
+  pendingTaskMoves.get(key)?.();
   const owner = getDataOwnerGeneration();
-  const busy = () => isTaskTurnRunning(memberIds, deviceId);
+  const leadSessionId = localTask && isOrcaLeadSession(localTask) ? localTask.id : undefined;
+  let members = memberIds;
+  const busy = () => isTaskTurnRunning(members, deviceId);
   let disposed = false;
   let moving = false;
   let retries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let notice: string | undefined;
-  let unsubscribe: Array<() => void> = [];
+  const unsubscribe: Array<() => void> = [];
+  const hideNotice = () => {
+    const id = notice;
+    notice = undefined;
+    if (id) toast.dismiss(id);
+  };
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     clearTimeout(timer);
     for (const off of unsubscribe) off();
-    if (notice) toast.dismiss(notice);
-    if (pendingMoves.get(sessionId) === dispose) pendingMoves.delete(sessionId);
+    hideNotice();
+    if (pendingTaskMoves.get(key) === dispose) pendingTaskMoves.delete(key);
+  };
+  const showNotice = () => {
+    if (choice !== 'wait' || notice) return;
+    const id = toast.info(t('taskMove.banner.waiting', { name }), {
+      duration: 0,
+      action: { label: t('taskMove.banner.cancel'), onClick: () => { if (notice === id) dispose(); } },
+      onClose: () => { if (notice === id) dispose(); },
+    });
+    notice = id;
   };
   const schedule = (ms: number) => {
     clearTimeout(timer);
@@ -148,39 +170,67 @@ export function moveTaskAfterTurn({
   }
   async function attempt() {
     timer = undefined;
-    if (disposed) return;
-    if (!isDataOwnerGenerationCurrent(owner)) return dispose();
-    if (busy()) return;
+    if (disposed || busy()) return;
     moving = true;
     try {
-      await move();
-      dispose();
+      await dispatchTaskMove(key, async () => {
+        if (disposed || busy()) return;
+        if (leadSessionId) {
+          const result = await revalidateWorkersProjection(leadSessionId).catch(() => null);
+          if (result?.status === 'applied') {
+            members = [sessionId, ...result.workers.map((worker) => worker.sessionId)];
+          }
+        }
+        if (disposed || busy()) return;
+        hideNotice();
+        await move();
+        dispose();
+      });
+      if (busy()) retries = 0;
     } catch (error) {
-      moving = false;
       if (disposed) return;
-      if (!isDataOwnerGenerationCurrent(owner)) return dispose();
-      // Another turn began (a queued message, say): the subscription moves it after that one.
-      if (busy()) return;
+      if (busy()) {
+        retries = 0;
+        return;
+      }
       if (retries < RETRY_DELAYS_MS.length) return schedule(RETRY_DELAYS_MS[retries++]);
       dispose();
       onFailed(error);
+    } finally {
+      moving = false;
+      if (!disposed) {
+        showNotice();
+        check();
+      }
     }
   }
-  pendingMoves.set(sessionId, dispose);
-  unsubscribe = [
+  pendingTaskMoves.set(key, dispose);
+  unsubscribe.push(
     makerChatStore.subscribeAll(check),
-    subscribeRemoteSessionActivity(() => check()),
-  ];
+    subscribeDataOwnerGeneration(() => {
+      if (!isDataOwnerGenerationCurrent(owner)) dispose();
+    }),
+  );
+  if (deviceId) unsubscribe.push(subscribeRemoteSessionActivity(check));
+  if (leadSessionId) {
+    const updateMembers = () => {
+      const snapshot = getWorkerProjectionSnapshot(leadSessionId);
+      if (snapshot.workerStatus === 'applied') {
+        members = [sessionId, ...snapshot.workers.map((worker) => worker.sessionId)];
+        check();
+      }
+    };
+    unsubscribe.push(subscribeWorkerProjection(leadSessionId, updateMembers));
+    unsubscribe.push(retainWorkerProjection(leadSessionId));
+    updateMembers();
+  }
   if (choice === 'stop') {
     // The same stop as the task's stop button: queued messages stay, paused.
-    for (const id of memberIds)
-      if (isTaskTurnRunning([id], deviceId))
-        makerChatStore.stopSession(id, { keepQueue: true, pauseQueue: true });
+    for (const id of members.filter((memberId) => isTaskTurnRunning([memberId], deviceId))) {
+      makerChatStore.stopSession(id, { keepQueue: true, pauseQueue: true });
+    }
   } else {
-    notice = toast.info(t('taskMove.banner.waiting', { name }), {
-      duration: WAITING_NOTICE_MS,
-      action: { label: t('taskMove.banner.cancel'), onClick: dispose },
-    });
+    showNotice();
   }
   check();
 }

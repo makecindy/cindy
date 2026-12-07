@@ -28,12 +28,13 @@ import {
   moveTaskAfterTurn,
   taskMoveTargetName,
 } from './runningTaskMove';
+import { moveTaskNow } from './taskMoveDispatch';
 
 // Static (non-focusable) loading line laid out like a menu row.
 const LOADING_ROW_CLASS = 'flex h-8 select-none items-center gap-2 px-2 text-14 leading-[1.43]';
 
 /** Same source-host business operation for recent projects, dialogue, and the folder picker. */
-export async function moveRemoteTaskProject(session: Session, workingDir: string | null) {
+async function performRemoteTaskProjectMove(session: Session, workingDir: string | null) {
   const device = session.deviceLinkDeviceId;
   if (!device) throw new Error('MIGRATION_FAILED');
   const owner = getDataOwnerGeneration();
@@ -69,6 +70,10 @@ export async function moveRemoteTaskProject(session: Session, workingDir: string
  * same feedback from every entry. A running task first asks whether to wait for this turn or stop
  * it, as moves within this computer do.
  */
+export function moveRemoteTaskProject(session: Session, workingDir: string | null): Promise<void> {
+  return moveTaskNow(session.id, session.deviceLinkDeviceId, () => performRemoteTaskProjectMove(session, workingDir));
+}
+
 export async function moveRemoteTaskProjectWhenIdle(
   session: Session,
   workingDir: string | null,
@@ -79,7 +84,7 @@ export async function moveRemoteTaskProjectWhenIdle(
 ): Promise<void> {
   const owner = getDataOwnerGeneration();
   const move = async () => {
-    await moveRemoteTaskProject(session, workingDir);
+    await performRemoteTaskProjectMove(session, workingDir);
     if (isDataOwnerGenerationCurrent(owner)) toast.success(t('taskMove.moved'));
   };
   const reportFailure = (error: unknown) => {
@@ -104,7 +109,7 @@ export async function moveRemoteTaskProjectWhenIdle(
     });
     return;
   }
-  await move().catch(reportFailure);
+  await moveTaskNow(session.id, device, move).catch(reportFailure);
 }
 
 /**
