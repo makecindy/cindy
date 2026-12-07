@@ -16,6 +16,7 @@ import {
   DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
   parseTransportPayload,
+  parseTransportAck,
   type Envelope,
   type WsLike,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
@@ -167,6 +168,66 @@ class StatePushSocket implements WsLike {
     } });
   }
 }
+
+it.each(['deliver', 'permanent', 'unsubscribe', 'revoke'] as const)(
+  'recovers an upper-layer sessions activity only while still subscribed and authorized (%s)', async mode => {
+    const hostSocket = new StatePushSocket(), phoneSocket = new StatePushSocket();
+    let acceptConfirm = false;
+    for (const [from, socket, target] of [['host', hostSocket, phoneSocket], ['phone', phoneSocket, hostSocket]] as const) {
+      const write = socket.send.bind(socket);
+      socket.send = text => {
+        write(text);
+        const env = JSON.parse(text) as Envelope;
+        if (env.dst && (acceptConfirm || !parseTransportAck(env)?.linkRequestId)) {
+          setTimeout(() => target.push({ ...env, src: from }), 0);
+        }
+      };
+    }
+    const client = (id: string, socket: StatePushSocket) => new DeviceLinkClient({
+      getWsUrl: () => 'ws://fixture', getToken: async () => 'fixture', createWebSocket: () => socket,
+      getHello: () => ({ deviceName: id, platform: 'darwin', appVersion: '1', remoteControlEnabled: id === 'host', busy: false }),
+      timing: { handshakeTimeoutMs: 100, transportRetryIntervalMs: 100, transportMaxRetryAttempts: 2 },
+    });
+    const host = client('host', hostSocket), phone = client('phone', phoneSocket);
+    const open = () => phone.openLink('host', { controllerName: 'phone', protocolVersion: 1, appVersion: '1' });
+    const received: unknown[] = [];
+    let resets = 0;
+    host.onPeerTransportReset(() => { resets++; if (mode === 'deliver') acceptConfirm = true; });
+    host.onFrame(env => {
+      if (env.kind === 'link-open') host.sendLinkAccept('phone', env.id!, { appVersion: '1', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') host.sendInvokeResult('phone', env.id!, __testing.handleSubscriptionFrame('phone', env.payload as Parameters<typeof __testing.handleSubscriptionFrame>[1]));
+    });
+    phone.onFrame(env => {
+      if (env.kind === 'link-close' && (env.payload as { reason?: string }).reason === 'transport-timeout') void open();
+      if (env.kind === 'push' && (env.payload as { channel?: string }).channel === SESSION_ACTIVITY_CHANNEL) {
+        received.push((env.payload as { payload: unknown }).payload);
+      }
+    });
+    try {
+      host.start(); phone.start(); await vi.advanceTimersByTimeAsync(1);
+      for (const [id, socket] of [['host', hostSocket], ['phone', phoneSocket]] as const) {
+        socket.emit('open');
+        socket.push({ v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: id, userId: 'fixture' } });
+      }
+      hostSocket.push({ v: 1, kind: 'presence-changed', payload: { deviceId: 'phone', deviceName: 'Phone', platform: 'ios',
+        appVersion: '1', lastSeenAt: 0, online: true, remoteControlEnabled: false, busy: false } });
+      __testing.setActiveClient(host);
+      const subscribe = phone.invoke('host', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
+      await vi.advanceTimersByTimeAsync(10); await expect(subscribe).resolves.toMatchObject({ ok: true });
+      const opening = open(); await vi.advanceTimersByTimeAsync(500); await opening;
+      expect(resets).toBe(0);
+      expect(host.canSendPush('phone')).toBe(false);
+      const activity = { sessionId: 's1', phase: 'completed' };
+      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, activity);
+      expect(__testing.sessionActivityStageSize('phone')).toBe(1);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      if (mode === 'unsubscribe') __testing.handleSubscriptionFrame('phone', { channel: DL_UNSUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
+      if (mode === 'revoke') deviceLinkSettings.value.revokedControllers.push('phone');
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(resets).toBe(mode === 'deliver' ? 1 : mode === 'permanent' ? 3 : 0);
+      expect(received).toEqual(mode === 'deliver' ? [activity] : []);
+    } finally { __testing.reset(); host.stop(); phone.stop(); }
+  });
 
 it.each(['sync', 'async'] as const)('reserves real transport slots for replies during %s-authorized activity replay', async (authorization) => {
   const socket = new StatePushSocket();

@@ -2990,7 +2990,14 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
     // 收尾包会永久卡在内存里不再投递(远端列表行挂死在旧状态)。定时器成本
     // 有界:每控制端至多一个 250ms 定时器,且控制端真正离线时
     // handleControllerOffline 会清空暂存、终止重试。
-    if (!canUsePeerDataPath(activeClient, dst) || activeClient.canSendPush?.(dst) === false) {
+    const client = activeClient;
+    const hasStagedPush = () => {
+      if (activeClient !== client || sessionActivityStages.get(dst) !== stage || !stage.queue.size
+        || isScopedPeer(dst) || !subscriptions.getControllersForTopic('sessions').includes(dst)) return false;
+      const settings = readDeviceLinkSettings();
+      return settings.remoteControlEnabled && !settings.revokedControllers.includes(dst);
+    };
+    if (!canUsePeerDataPath(client, dst) || client.canSendPush?.(dst, hasStagedPush) === false) {
       scheduleSessionActivityRetry(dst, stage);
       return;
     }
