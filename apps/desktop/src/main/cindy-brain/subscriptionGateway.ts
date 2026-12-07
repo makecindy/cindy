@@ -40,7 +40,7 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
-import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope } from './runtimeControl.js';
+import { RUNTIME_PLUGIN_RESULT_CURRENT, type RuntimePluginControlResult, type RuntimePluginDispatchTarget, type PayloadPluginScope, type NewTaskPluginScope } from './runtimeControl.js';
 
 const BLOCK_REASON_MAX_CHARS = 200;
 
@@ -570,10 +570,12 @@ export class GhostSubscriptionGateway {
     if (payloadScope && (point !== 'will-model-request' || !('phase' in data)
       || data.phase !== 'payload' || data.route.agentDeviceId
       || !(['pi', 'cc', 'codex'] as readonly string[]).includes(data.route.agentKind))) return { action: 'allow' };
+    const newTaskScope = point === 'will-start-task' ? target.newTaskScope : undefined;
     const verdict = e.pointFused ? null : await this.askControlPoint(ghost, e, point, data,
       Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
-      payloadScope && { ...payloadScope, installationCurrent: currentTarget });
+      payloadScope && { ...payloadScope, installationCurrent: currentTarget }, newTaskScope);
     if (!this.ownerScopeUsable(ownerScope)) return { action: 'allow' };
+    if (newTaskScope && !newTaskScope.resolutionCurrent()) return failed(ghostId, ghost.manifest.name, 'changed');
     if (toolPoint && !currentTarget()) return { action: 'allow' };
     if (verdict === null) {
       const why = pause?.aborted ? 'profile-held' : e.pointFused ? 'fused' : 'unanswered';
@@ -645,8 +647,9 @@ export class GhostSubscriptionGateway {
     ownerScope: unknown,
     pause?: AbortSignal,
     payloadScope?: PayloadPluginScope & { installationCurrent: () => boolean },
+    newTaskScope?: NewTaskPluginScope,
   ): Promise<HookVerdict | null> {
-    if (pause?.aborted) return null;
+    if (pause?.aborted || newTaskScope?.signal.aborted) return null;
     const ghostId = installedGhostStoragePart(ghost);
     const hookId = this.deps.newHookId?.() ?? randomUUID();
     const deadline = this.deps.now() + timeoutMs;
@@ -675,6 +678,7 @@ export class GhostSubscriptionGateway {
       },
     });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
+    const stopWatchingRequest = newTaskScope && this.watchHookDeliveryPause(newTaskScope.signal, hookId, resolveVerdict);
     const timer = setTimeout(() => {
       const awaitingVerdict = this.pendingHooks.delete(hookId);
       if (awaitingVerdict) this.deps.onControlPointFailure?.('timeout');
@@ -682,6 +686,7 @@ export class GhostSubscriptionGateway {
     }, timeoutMs);
     timer.unref?.();
     let deliverFailure: string | null = null;
+    let admissionRefusal: { cause: unknown } | undefined;
     void (async () => {
       if (pause?.aborted) return;
       if (!this.deps.isRunning(ghostId)) {
@@ -705,6 +710,20 @@ export class GhostSubscriptionGateway {
         delivery = payloadScope.prepareDelivery?.(data, payloadScope.installationCurrent);
       }
       if (!this.pendingHooks.has(hookId)) return;
+      if (newTaskScope) {
+        try {
+          if (!newTaskScope.dispatchCurrent()) {
+            this.pendingHooks.delete(hookId);
+            resolveVerdict(null);
+            return;
+          }
+        } catch (cause) {
+          admissionRefusal = { cause };
+          this.pendingHooks.delete(hookId);
+          resolveVerdict(null);
+          return;
+        }
+      }
       this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data: delivery?.data ?? data });
     })().catch((err) => {
       if (this.pendingHooks.delete(hookId)) {
@@ -715,8 +734,11 @@ export class GhostSubscriptionGateway {
     const verdict = await verdictPromise;
     clearTimeout(timer);
     stopWatchingPause?.();
+    stopWatchingRequest?.();
+    if (admissionRefusal) throw admissionRefusal.cause;
     if (verdict === null) {
-      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted) return null;
+      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted || newTaskScope?.signal.aborted
+        || newTaskScope?.resolutionCurrent() === false) return null;
       e.pointFails += 1;
       this.deps.log?.warn('ghost control point failed', { ghostId, point, why: deliverFailure ?? 'timeout', fails: e.pointFails });
       if (e.pointFails >= GHOST_HOOK_FUSE_THRESHOLD && !e.pointFused) {
@@ -960,21 +982,25 @@ export function createGhostSessionFocusTracker(
 }
 
 export function createGhostPrimarySessionFocusTracker(
-  resolve: (sessionId: string) => Promise<string | null>,
+  resolve: (sessionId: string, isCurrent: () => boolean) => Promise<string | null>,
   notify: (
     sessionId: string,
-    claim: () => Promise<boolean>,
+    claim: (deliver?: () => boolean) => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
-  ) => void,
-): { note(sessionId: string | null): void } {
-  let lastRawSessionId: string | null = null;
+    isCurrent: () => boolean,
+  ) => void | Promise<void>,
+): { note(sessionId: string | null, signal?: AbortSignal,
+  deferDelivery?: (commit: (signal: AbortSignal) => Promise<boolean>) => void): Promise<void> } {
+  let lastRawSessionId: string | null | undefined = null;
   let lastPrimarySessionId: string | null = null;
   let generation = 0;
+  let lastSignal: AbortSignal | undefined;
 
   return {
-    note(sessionId) {
-      if (sessionId === lastRawSessionId) return;
+    async note(sessionId, signal, deferDelivery) {
+      if (signal?.aborted || (!deferDelivery && sessionId === lastRawSessionId && !lastSignal?.aborted)) return;
       lastRawSessionId = sessionId;
+      lastSignal = signal;
       const currentGeneration = ++generation;
 
       if (sessionId === null) {
@@ -982,39 +1008,50 @@ export function createGhostPrimarySessionFocusTracker(
         return;
       }
 
-      void resolve(sessionId)
+      const isCurrent = () => currentGeneration === generation && !signal?.aborted;
+      await resolve(sessionId, isCurrent)
         .then((primarySessionId) => {
-          if (currentGeneration !== generation) return;
+          if (!isCurrent()) return;
           if (primarySessionId === null) {
-            lastRawSessionId = null;
+            lastRawSessionId = undefined;
             return;
           }
-          notify(primarySessionId, async () => {
-            if (currentGeneration !== generation) return false;
-            let recheckedPrimarySessionId: string | null;
-            try {
-              recheckedPrimarySessionId = await resolve(sessionId);
-            } catch {
-              if (currentGeneration === generation) lastRawSessionId = null;
-              return false;
-            }
-            if (recheckedPrimarySessionId !== primarySessionId) {
-              if (currentGeneration === generation) lastRawSessionId = null;
-              return false;
-            }
-            if (currentGeneration !== generation) return false;
-            if (primarySessionId === lastPrimarySessionId) return false;
-            lastPrimarySessionId = primarySessionId;
-            return true;
+          return notify(primarySessionId, async (deliver) => {
+            const commit = async (commitSignal?: AbortSignal) => {
+              const mayCommit = () => isCurrent() && !commitSignal?.aborted;
+              if (!mayCommit()) return false;
+              let recheckedPrimarySessionId: string | null;
+              try {
+                recheckedPrimarySessionId = await resolve(sessionId, mayCommit);
+              } catch {
+                if (currentGeneration === generation) lastRawSessionId = undefined;
+                return false;
+              }
+              if (recheckedPrimarySessionId !== primarySessionId) {
+                if (currentGeneration === generation) lastRawSessionId = undefined;
+                return false;
+              }
+              if (!mayCommit()) return false;
+              if (primarySessionId === lastPrimarySessionId) return false;
+              if (deliver && !deliver()) return false;
+              lastRawSessionId = sessionId;
+              lastPrimarySessionId = primarySessionId;
+              return true;
+            };
+            if (!deferDelivery || !deliver || primarySessionId === lastPrimarySessionId) return commit();
+            if (!isCurrent()) return false;
+            lastRawSessionId = undefined;
+            deferDelivery(commit);
+            return false;
           }, (resetPrimary = false) => {
-            if (currentGeneration !== generation) return;
-            lastRawSessionId = null;
+            if (!isCurrent()) return;
+            lastRawSessionId = undefined;
             if (resetPrimary) lastPrimarySessionId = null;
-          });
+          }, isCurrent);
         })
         .catch(() => {
           if (currentGeneration === generation) {
-            lastRawSessionId = null;
+            lastRawSessionId = undefined;
           }
         });
     },

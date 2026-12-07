@@ -4479,6 +4479,7 @@ interface EnableOrcaOptions {
   sourceContextHandoff?: string;
   agentDeviceId?: string | null;
   worktree?: WorkerWorktreeRequest;
+  workerDialogue?: true;
 }
 
 let orcaCollabServiceHolder: OrcaCollabService | null = null;
@@ -8400,6 +8401,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsOrcaWorkerAgentDevice: true,
       supportsOrcaWorkerModelGroup: true,
       supportsOrcaWorkerProject: true,
+      supportsOrcaWorkerDialogue: true,
       supportsSideChatChildId: true,
       supportsOrcaAgentRelocation: true,
       supportsOrcaRemoteWorkerAgentRelocation: true,
@@ -13616,6 +13618,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         : {}),
       ...(opts.workingDir !== undefined ? { workingDir: opts.workingDir } : {}),
+      ...(opts.workerDialogue !== undefined ? { workerDialogue: opts.workerDialogue } : {}),
       ...(opts.worktree ? { worktree: opts.worktree } : {}),
       ...(opts.botId !== undefined ? { botId: opts.botId } : {}),
       ...(opts.sourceContextHandoff ? { sourceContextHandoff: opts.sourceContextHandoff } : {}),
@@ -19122,6 +19125,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     releaseWorkerCreationReservation,
     createId,
     createSessionId: createBusinessSessionId,
+    allocateDialogueWorkspace: ensureDialogueWorkspaceDir,
     buildCreateOptsWithStderr,
     ensureRemoteReadyForSessionStart: async (params) => {
       await ensureRemoteReadyForSessionStart({ createOpts: params.createOpts });

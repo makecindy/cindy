@@ -68,6 +68,7 @@ import {
   type SidebarNavigationEntryId,
   type SidebarNavigationItemId,
 } from './sidebarNavigationPrefs';
+import { useSidebarIconMotion } from './sidebarIconMotion';
 
 const ROW_CLASS =
   'relative flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
@@ -226,6 +227,7 @@ function SidebarNavigationMoreMenu({
         sideOffset={8}
         collisionPadding={NAV_MENU_COLLISION_PADDING}
         className={NAV_MENU_CLASS}
+        data-sidebar-icon-motion=""
         {...menu.contentProps}
       >
         {hiddenIds.map((id) => {
@@ -397,6 +399,7 @@ export function SidebarTopNav({
   const { search, allKnownProjects, openSignal } = useConversationSearchContext();
   const { dataOwnerId } = useAuth();
   const entries = useSidebarNavigationEntries();
+  useSidebarIconMotion();
   const [customizing, setCustomizing] = useState(false);
   const [showHiddenSearch, setShowHiddenSearch] = useState(false);
   const [searchOpenSignal, setSearchOpenSignal] = useState(0);
@@ -575,7 +578,7 @@ export function SidebarTopNav({
             onDone={() => setCustomizing(false)}
           />
         ) : !showSearch ? (
-          <div className="flex flex-col gap-0.5 pr-0 pl-3">
+          <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">
             {orderedNavigationRows}
             {pluginRows}
             {customizeRow}
@@ -583,7 +586,7 @@ export function SidebarTopNav({
         ) : (
           <>
             {searchIndex > 0 && (
-              <div className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
+              <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
             )}
             <div
               className={cn(
@@ -595,7 +598,7 @@ export function SidebarTopNav({
             >
               {searchRow}
             </div>
-            <div className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
+            <div data-sidebar-icon-motion="" className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
               {rowsAfterSearch}
               {pluginRows}
                 {customizeRow}
@@ -608,6 +611,7 @@ export function SidebarTopNav({
 
   return (
     <div
+      data-sidebar-icon-motion=""
       className={cn(
         'flex flex-col gap-0.5 pt-1 pr-3 pl-3',
         section === 'pinned' ? 'pb-0.5' : 'pb-2.5',
