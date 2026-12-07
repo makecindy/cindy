@@ -7,6 +7,7 @@ import { findRemoteHistoryView } from '@/session/remoteHistoryView';
 import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
+  resetControlledPluginEnginesBackoff,
   setMobileAppForegroundForPluginEngines,
 } from '@/session/pluginEngines';
 import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgroundConnection';
@@ -2064,6 +2065,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       connectionEpochRef.current = ++nextDeviceLinkConnectionEpoch;
       setConnectionEpoch(connectionEpochRef.current);
+      resetControlledPluginEnginesBackoff();
       restorePendingReplyLinks(client, false, routed);
       for (const deviceId of connectionPeerIds(routed)) {
         resetRemoteProjectOrderPushFence(deviceId);
@@ -2213,6 +2215,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // 解除点只有:transport-timeout / 新连接代际 / 显式 openLink 成功
       // (见 linkClose.ts 的具名 lift 入口)。
       if (presence.recovered) {
+        resetControlledPluginEnginesBackoff(snap.deviceId);
         if (!getCachedDeviceProviders(snap.deviceId)
           && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
           catalogRefresh.notify(snap.deviceId);

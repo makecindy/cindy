@@ -129,16 +129,20 @@ describe('remote invoke policy boundaries', () => {
     expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
   });
 
-  it('keeps remote resource listings and project icon reads at background priority so foreground task reads are not starved', () => {
+  it('keeps remote resource listings, model catalog reads and project icon reads at background priority so foreground task reads are not starved', () => {
     for (const channel of [
       'maker:remote-resources:manifest',
       'maker:remote-resources:list',
+      'maker:model-catalog:read',
       'sidebar-settings:get-project-auto-icon',
       'sidebar-settings:get-project-icon-image',
     ]) {
       expect(isBackgroundInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel)).toBe('background');
+      expect(isInteractiveInvoke(channel)).toBe(false);
     }
+    expect(isPeerResetRetryableReadChannel('maker:model-catalog:read')).toBe(false);
+    expect(isCompletedInvokeRetryableReadChannel('maker:model-catalog:read')).toBe(false);
     expect(resolveInvokePriority('local-db:messages:view')).toBe('foreground');
     expect(resolveInvokePriority('local-db:sessions:list')).toBe('foreground');
   });
