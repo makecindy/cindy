@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WINDOWS_CLONE_CANCELLED } from '../windowsCloneJob';
 import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend } from '../gitRunner';
 
 vi.mock('node:child_process', () => ({
@@ -129,6 +130,32 @@ describe('git-review gitRunner', () => {
       expect(child.kill).toHaveBeenCalledTimes(outcome === 'complete' ? 0 : 1);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #15627: a deadline must survive teardown, and directory cleanup needs an exit acknowledgement.
+  it.each(['acknowledged', 'unresponsive'] as const)('preserves a Windows clone timeout when the job is %s', async (outcome) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    try {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: { end: vi.fn() }, kill: vi.fn(),
+      });
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const result = runGit(['clone', '--progress'], { killProcessGroup: true, cloneIdleTimeoutMs: 300_000, timeoutMs: 3_600_000 });
+      const expected = expect(result).rejects.toMatchObject({
+        timeoutMs: 300_000, cloneStalled: true, cloneCleanupUnconfirmed: outcome === 'unresponsive',
+      });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(child.stdin.end).toHaveBeenCalledOnce();
+      expect(child.kill).not.toHaveBeenCalled();
+      if (outcome === 'acknowledged') child.emit('close', WINDOWS_CLONE_CANCELLED);
+      else await vi.advanceTimersByTimeAsync(5000);
+      await expected;
+      expect(child.kill).toHaveBeenCalledTimes(outcome === 'unresponsive' ? 1 : 0);
+    } finally {
+      vi.unstubAllGlobals();
       vi.useRealTimers();
     }
   });

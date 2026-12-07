@@ -5,6 +5,7 @@
  * non-zero exit codes, and explicit stdout guards for large diff reads.
  */
 
+import { WINDOWS_CLONE_CANCELLED, WINDOWS_CLONE_EXIT_UNCONFIRMED, windowsCloneCommand } from './windowsCloneJob.js';
 import { observeCloneProgress } from './cloneProgress.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -30,6 +31,8 @@ export class GitRunError extends Error {
   readonly stderr: string;
   /** Set only when this runner's deadline expires. */
   readonly timeoutMs?: number;
+  /** A Windows clone supervisor exited without confirming termination of its job. */
+  readonly cloneCleanupUnconfirmed?: boolean;
   readonly cloneStalled?: boolean;
   readonly cause?: Error;
 
@@ -41,6 +44,7 @@ export class GitRunError extends Error {
     stderr: string;
     timeoutMs?: number;
     cloneStalled?: boolean;
+    cloneCleanupUnconfirmed?: boolean;
     cause?: Error;
     message?: string;
   }) {
@@ -58,6 +62,7 @@ export class GitRunError extends Error {
     this.stderr = opts.stderr;
     this.timeoutMs = opts.timeoutMs;
     this.cloneStalled = opts.cloneStalled;
+    this.cloneCleanupUnconfirmed = opts.cloneCleanupUnconfirmed;
     this.cause = opts.cause;
   }
 }
@@ -142,9 +147,11 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
 
   return new Promise((resolve, reject) => {
     const group = opts.killProcessGroup === true && process.platform !== 'win32';
-    const child = spawn('git', [...args], {
+    const job = process.platform === 'win32' && opts.killProcessGroup && opts.stdin === undefined && opts.cloneIdleTimeoutMs !== undefined
+      ? windowsCloneCommand(args) : undefined;
+    const child = spawn(job?.file ?? 'git', job?.args ?? [...args], {
       cwd: opts.cwd,
-      env: buildEnv(opts.extraEnv),
+      env: buildEnv({ ...opts.extraEnv, ...job?.env }),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       ...(group ? { detached: true } : {}),
@@ -167,36 +174,38 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
       fn();
     };
 
-    const abort = () => {
-      stopChild(child, group);
-      finish(() => {
-        reject(
-          new GitRunError({
-            args,
-            cwd: opts.cwd,
-            exitCode: null,
-            stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-            stderr: Buffer.concat(stderrChunks).toString('utf8'),
-            message: `git ${args.join(' ')} aborted`,
-          }),
-        );
-      });
-    };
-
-    // A timeout settles right away: children of git that outlive it may keep the pipes open.
-    const expire = (budget: number, cloneStalled = false) => {
-      stopChild(child, group);
+    let stopping: { budget?: number; cloneStalled: boolean } | undefined;
+    const rejectStopped = (cloneCleanupUnconfirmed = false) => {
+      if (!stopping) return;
+      const { budget, cloneStalled } = stopping;
       finish(() => reject(new GitRunError({
-        args,
-        cwd: opts.cwd,
-        exitCode: null,
+        args, cwd: opts.cwd, exitCode: null,
         stdout: Buffer.concat(stdoutChunks).toString('utf8'),
         stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        timeoutMs: budget,
-        cloneStalled,
-        message: `git ${args.join(' ')} timed out after ${budget}ms`,
+        timeoutMs: budget, cloneStalled, cloneCleanupUnconfirmed,
+        message: budget === undefined
+          ? `git ${args.join(' ')} aborted`
+          : `git ${args.join(' ')} timed out after ${budget}ms`,
       })));
     };
+    const expire = (budget?: number, cloneStalled = false) => {
+      if (stopping || settled) return;
+      stopping = { budget, cloneStalled };
+      if (job) {
+        // EOF tells the supervisor to terminate its private job and wait for zero active processes.
+        if (timer) clearTimeout(timer);
+        clearTimeout(idleTimer);
+        child.stdin.end();
+        timer = setTimeout(() => {
+          child.kill(); // Last job handle closes even if the supervisor is unresponsive.
+          rejectStopped(true);
+        }, 5000);
+      } else {
+        stopChild(child, group);
+        rejectStopped();
+      }
+    };
+    const abort = () => expire();
     timer = setTimeout(() => expire(timeoutMs), timeoutMs);
     const idleMs = opts.cloneIdleTimeoutMs;
     if (idleMs !== undefined) idleTimer = setTimeout(() => expire(idleMs, true), idleMs);
@@ -215,11 +224,15 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
       stdoutChunks.push(chunk);
     });
     child.stderr.on('data', (chunk: Buffer) => {
-      if (settled) return;
+      if (settled || stopping) return;
       if (readProgress) readProgress(chunk);
       else stderrChunks.push(chunk);
     });
     child.on('error', (err) => {
+      if (stopping) {
+        rejectStopped(Boolean(job));
+        return;
+      }
       finish(() => {
         reject(
           new GitRunError({
@@ -234,6 +247,10 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
       });
     });
     child.on('close', (code) => {
+      if (stopping) {
+        rejectStopped(Boolean(job) && code !== WINDOWS_CLONE_CANCELLED && code !== 0);
+        return;
+      }
       finish(() => {
         const stdout = Buffer.concat(stdoutChunks).toString('utf8');
         const stderr = Buffer.concat(stderrChunks).toString('utf8');
@@ -250,8 +267,8 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
           );
           return;
         }
-        if (readProgress && code === null) {
-          reject(new GitRunError({ args, cwd: opts.cwd, exitCode: null, stdout, stderr }));
+        if (readProgress && (code === null || (job && code === WINDOWS_CLONE_EXIT_UNCONFIRMED))) {
+          reject(new GitRunError({ args, cwd: opts.cwd, exitCode: code, stdout, stderr, cloneCleanupUnconfirmed: Boolean(job) }));
           return;
         }
         const exitCode = code ?? 0;
@@ -264,7 +281,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
     });
 
     if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
-    else child.stdin.end();
+    else if (!job) child.stdin.end();
   });
 }
 
