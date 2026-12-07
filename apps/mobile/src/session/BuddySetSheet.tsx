@@ -81,7 +81,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     <ScrollView style={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.field}>
         <Text style={styles.label}>{copy.nameLabel}</Text>
-        <TextInput value={name} maxLength={80} placeholder={copy.namePlaceholder}
+        <TextInput accessibilityLabel={copy.nameLabel} value={name} maxLength={80} placeholder={copy.namePlaceholder}
           placeholderTextColor={colors.textPlaceholder} onChangeText={setName}
           style={styles.input} testID="buddySet.name" />
         {atLimit ? <Text style={styles.limit}>{copy.limitReached}</Text> : null}

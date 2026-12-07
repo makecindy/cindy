@@ -2,7 +2,7 @@
 import { act, createElement as el, useRef, useState, type FunctionComponent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { BUDDY_SET_LIMIT, emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
+import { BUDDY_SET_LIMIT, createBuddySet, emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 
 const h = vi.hoisted(() => ({
   form: null as any,
@@ -30,6 +30,7 @@ vi.mock('@/components/AppText', () => ({
     h.input = props;
     return el('input', {
       'data-testid': props.testID,
+      'aria-label': props.accessibilityLabel,
       value: props.value,
       onChange: (event: { target: { value: string } }) => props.onChangeText(event.target.value),
     });
@@ -87,6 +88,26 @@ const Harness: FunctionComponent<{ candidates?: any[] }> = ({ candidates = [] })
     onClose: () => setVisible(false),
   });
 };
+
+it.each([
+  { action: 'creating', existingName: '' },
+  { action: 'renaming', existingName: 'Writers' },
+])('labels the name input when $action a set', async ({ existingName }) => {
+  const buddySetId = existingName ? 'existing-set' : null;
+  const empty = emptyBuddySets();
+  await act(async () => root!.render(el(BuddySetSheet, {
+    visible: true,
+    buddySetId,
+    buddySets: buddySetId ? createBuddySet(empty, buddySetId, existingName) : empty,
+    candidates: [],
+    onChange: vi.fn(),
+    onClose: vi.fn(),
+  })));
+
+  const input = node.querySelector<HTMLInputElement>('[data-testid="buddySet.name"]');
+  expect(input?.value).toBe(existingName);
+  expect(input?.getAttribute('aria-label')).toBe('devices.companions.buddySets.nameLabel');
+});
 
 it('fences Save against a second activation while the sheet is closing', async () => {
   await act(async () => root!.render(el(Harness)));
