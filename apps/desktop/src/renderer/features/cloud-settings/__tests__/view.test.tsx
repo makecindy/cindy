@@ -267,14 +267,14 @@ it('shows the released categories whatever scope a dev build stored, and offers 
   localStorage.clear();
 });
 
-it('opens a share on another computer and still returns to the conversation after the page consumes it', async () => {
-  const deviceId = 'desk-1';
+it.each(['desk-1', 'cloud-device-bbbbbbbbbbbbbbbbbbbbbbbb'])('opens a share on %s and still returns to the conversation after the page consumes it', async (deviceId) => {
   const cloudId = state.deviceId;
   state.deviceId = deviceId;
   window.location.hash = '#/cc-agent/session-1';
   onTestFinished(() => { state.deviceId = cloudId; window.location.hash = ''; });
   Object.assign(window, { electronAPI: { cloudSettings: {} } });
   vi.mocked(createDeviceLinkSettingsClient).mockImplementation(() => createTrialCloudSettingsClient());
+  vi.mocked(createCloudSettingsClient).mockImplementation(() => createTrialCloudSettingsClient());
   const Conversation = () => {
     const navigate = useNavigate();
     return (
@@ -301,6 +301,7 @@ it('opens a share on another computer and still returns to the conversation afte
         <Route path="/cc-agent/session-1" element={<Conversation />} />
         <Route path="/device-settings" element={<><CloudSettingsView /><ConsumeShare /></>} />
         <Route path="/settings" element={<p>My devices</p>} />
+        <Route path="/cc-agent" element={<p>New task</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -311,4 +312,5 @@ it('opens a share on another computer and still returns to the conversation afte
   fireEvent.click(await screen.findByRole('button', { name: 'settings.back' }));
   expect(await screen.findByRole('button', { name: 'open' })).toBeTruthy();
   expect(screen.queryByText('My devices')).toBeNull();
+  expect(screen.queryByText('New task')).toBeNull();
 });

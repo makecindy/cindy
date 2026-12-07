@@ -943,7 +943,6 @@ function DeviceLinkSettingsView({
   plugins?: CloudPluginPage;
 }) {
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
   const visibility = CLOUD_SETTINGS_VISIBILITY;
   const { dataOwnerId } = useAuth();
@@ -969,11 +968,7 @@ function DeviceLinkSettingsView({
   const name = device
     ? deviceDisplayName(device.deviceId, device.name, devices ?? [])
     : selected;
-  const stateReturnTo: unknown = location.state?.returnTo;
-  const [opened, setOpened] = useState({ deviceId: selected, returnTo: stateReturnTo });
-  if (opened.deviceId !== selected || (stateReturnTo !== undefined && stateReturnTo !== opened.returnTo))
-    setOpened({ deviceId: selected, returnTo: stateReturnTo });
-  const returnTo = stateReturnTo ?? (opened.deviceId === selected ? opened.returnTo : undefined);
+  const returnTo = useOpenedReturnTo(selected);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&
@@ -1020,6 +1015,15 @@ function DeviceLinkSettingsView({
   );
 }
 
+function useOpenedReturnTo(deviceId: string | null): unknown {
+  const location = useLocation();
+  const stateReturnTo: unknown = location.state?.returnTo;
+  const [opened, setOpened] = useState({ deviceId, returnTo: stateReturnTo });
+  if (opened.deviceId !== deviceId || (stateReturnTo !== undefined && stateReturnTo !== opened.returnTo))
+    setOpened({ deviceId, returnTo: stateReturnTo });
+  return stateReturnTo ?? (opened.deviceId === deviceId ? opened.returnTo : undefined);
+}
+
 function PluginPageGate({ active, children }: { active: boolean; children: ReactNode }) {
   const [opened, setOpened] = useState(active);
   useEffect(() => {
@@ -1031,7 +1035,6 @@ function PluginPageGate({ active, children }: { active: boolean; children: React
 function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPluginPage }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
   const visibility = CLOUD_SETTINGS_VISIBILITY;
   const { dataOwnerId } = useAuth();
@@ -1098,7 +1101,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
       !upgrading
     : !!device?.online;
   const connecting = !!own?.instance && availability?.scope !== scope;
-  const returnTo: unknown = location.state?.returnTo;
+  const returnTo = useOpenedReturnTo(selected);
   const back = () =>
     navigate(
       typeof returnTo === 'string' &&
