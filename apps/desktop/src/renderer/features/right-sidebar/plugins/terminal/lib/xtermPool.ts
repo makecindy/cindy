@@ -68,7 +68,6 @@ export function getXterm(tabId: string) {
 
 /** 获取或创建某个 tabId 的 xterm 实例。重复调用同 id 返回同一个。 */
 export function getOrCreateXterm(tabId: string): XtermEntry {
-  detachedStreams.get(tabId)?.();
   pendingSuspensions.get(tabId)?.cancel();
   let entry = pool.get(tabId);
   if (entry) return entry;
@@ -121,6 +120,10 @@ export function getOrCreateXterm(tabId: string): XtermEntry {
     }));
   }
   return entry;
+}
+
+export function stopDetachedXtermStream(tabId: string): void {
+  detachedStreams.get(tabId)?.();
 }
 
 /** Exit state belongs to this renderer lifetime, not hydrated/persisted tab state. */

@@ -27,7 +27,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { extractIpcError } from '@/utils/ipcError';
 import { RemoteTerminalSetup } from './RemoteTerminalSetup';
 import type { TabKindHostContext } from '../../types';
-import { getOrCreateXterm, getXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, getXterm, detachXterm, stopDetachedXtermStream, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, releaseXtermConnection, type XtermEntry } from './lib/xtermPool';
 import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
@@ -176,6 +176,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         exited: ex.exit,
       });
     });
+    stopDetachedXtermStream(tabId);
 
     fontControllerRef.current = createTerminalFontController(
       entry.terminal,
@@ -246,7 +247,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       if (isRemote) setCreating(true);
       const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
       const exitRevision = exitRevisionRef.current;
-      if (isRemote && state.exited != null) patchState({ exited: null });
+      if (isRemote && !previousExit && state.exited != null) patchState({ exited: null });
       if (remote) entry.remoteContext = { sessionId: remote.sessionId, deviceId: remote.deviceId ?? null };
       const finish = () => {
         if (pending !== request) return false;
@@ -301,6 +302,12 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
           setRuntimeError(null);
         } else if (isRemote && extractIpcError(err)?.code === 'PRECONDITION_FAILED') {
           entry.ptyAttached = false;
+          const retainedExit = getXtermExit(tabId) ?? previousExit;
+          if (!remote?.ticket && retainedExit) {
+            setRuntimeExit(retainedExit);
+            setRuntimeError(null);
+            return;
+          }
           if (state.created) patchState({ created: false, exited: null });
           onPrepare?.();
         } else {
