@@ -44,6 +44,8 @@ const providerSettings = (request: { op: string; command?: { action: string } })
       providers: catalogProviders,
       providerOrder: [],
       visibility: { status: 'ready', revision: 'r1', overrides: {} },
+      // An older instance: it lists none of the new providers page's reads, so the settings page
+      // keeps the previous one for it.
       supportedOps: ['list', 'share', 'cli-scan'],
       efforts: {},
     };

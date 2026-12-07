@@ -62,9 +62,7 @@ import { instanceUpgrading } from './instanceState';
 import { CloudImSettings, cloudImSettingsSummary, useCloudImDisplays } from './CloudImSettings';
 import { CloudBotAuthorization } from './CloudBotAuthorization';
 import { CloudMcpAuthorization } from './CloudMcpAuthorization';
-import { CloudProvidersSettings } from './CloudProvidersSettings';
 import { RemoteProvidersPage } from './RemoteProvidersPage';
-import { remoteProvidersPageEnabled } from './remoteProvidersPageFlag';
 import { CLOUD_GROUP_TITLE_KEYS, NativeCloudSections } from './NativeCloudSections';
 import type { CloudBotNotificationPreferences } from './CloudBotNotificationSettings';
 import { cloudSearchEntryAllowed } from './search';
@@ -891,32 +889,19 @@ export function CloudSettingsPanel({
                       )
                     ) : group === 'providers' ? (
                       providerAuthorization &&
-                      (remoteProvidersPageEnabled() ? (
-                        <RemoteProvidersPage
-                          key={deviceId}
-                          client={client}
-                          name={name}
-                          online={online}
-                          active={tab === group}
-                          trial={trial}
-                          refresh={epoch}
-                          pageFailed={!!failure}
-                          deviceId={deviceId}
-                          management={visibility.providerManagement}
-                        />
-                      ) : (
-                        <CloudProvidersSettings
-                          client={client}
-                          name={name}
-                          online={online}
-                          active={tab === group}
-                          trial={trial}
-                          refresh={epoch}
-                          pageFailed={!!failure}
-                          deviceId={deviceId}
-                          management={visibility.providerManagement}
-                        />
-                      ))
+                      // It keeps the previous page for an instance that cannot answer this one.
+                      <RemoteProvidersPage
+                        key={deviceId}
+                        client={client}
+                        name={name}
+                        online={online}
+                        active={tab === group}
+                        trial={trial}
+                        refresh={epoch}
+                        pageFailed={!!failure}
+                        deviceId={deviceId}
+                        management={visibility.providerManagement}
+                      />
                     ) : (
                       (() => {
                         const sections = (
