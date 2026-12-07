@@ -63,15 +63,16 @@ export default {
       // Tier: UI integration; layout needs the actual browser and styles.
       const editor = page.locator('.ProseMirror');
       await editor.waitFor();
-      for (const { name, token, list } of [
+      for (const { name, token, list, buddyLabel } of [
         { name: 'help', token: '/help', list: false },
         { name: 'superpowers:writing-plans', token: '/superpowers:writing-plans', list: false },
         { name: 'hello—world', token: '/hello—world', list: false },
         { name: 'hello?world', token: '/hello?world', list: false },
         { name: 'writing-plans', token: '/skill:writing-plans', list: true },
         { name: '中文(写作)', token: '/中文(写作)', list: true },
+        { name: 'team:review', token: '/team:review', list: false, buddyLabel: 'Alex:review' },
       ]) {
-        const result = await editor.evaluate((root, { name, token, list }) => {
+        const result = await editor.evaluate((root, { name, token, list, buddyLabel }) => {
           const instance = root.editor;
           const makeDoc = (text) => {
             const paragraph = { type: 'paragraph', content: [{ type: 'text', text }] };
@@ -83,7 +84,7 @@ export default {
           root.style.paddingInline = '0';
           instance.commands.setContent(makeDoc(token));
           instance.view.dispatch(instance.state.tr.setMeta('slashCommandDecoration', [{
-            name, description: '', ...(token.startsWith('/skill:') ? { runtimeCommandName: `skill:${name}` } : {}),
+            name, description: '', buddyLabel, ...(token.startsWith('/skill:') ? { runtimeCommandName: `skill:${name}` } : {}),
           }]));
           const pillFragments = () => [...root.querySelectorAll('.slash-cmd-pill')]
             .filter(element => getComputedStyle(element).display !== 'none');
@@ -110,8 +111,10 @@ export default {
           const clipboard = new DataTransfer();
           root.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: clipboard }));
           return { token, pillWidth, paragraphWidth: root.querySelector('p').getBoundingClientRect().width,
-            rects, copied: clipboard.getData('text/plain') };
-        }, { name, token, list });
+            rects, copied: clipboard.getData('text/plain'),
+            displayed: pillFragments().map(fragment => fragment.textContent).join('') };
+        }, { name, token, list, buddyLabel });
+        if (buddyLabel) assert.equal(result.displayed, `/${buddyLabel}`);
         assert.ok(result.pillWidth < result.paragraphWidth, `${token} must fit on a fresh line: ${JSON.stringify(result)}`);
         assert.ok(result.rects.length > 0, `${token} must stay visible: ${JSON.stringify(result)}`);
         assert.ok(Math.max(...result.rects.map(rect => rect.top)) < Math.min(...result.rects.map(rect => rect.bottom)),
