@@ -104,6 +104,25 @@ describe("file cache identity", () => {
       await rm(workdir, { recursive: true, force: true });
     }
   });
+  it("coalesces directory refreshes during an active scan into one subsequent scan", async () => {
+    let finishFirst!: (index: { files: string[]; truncated: boolean }) => void;
+    const first = new Promise<{ files: string[]; truncated: boolean }>(resolve => { finishFirst = resolve; });
+    const fresh = { files: ["new"], truncated: true };
+    const listAllFiles = vi.fn().mockReturnValueOnce(first).mockResolvedValue(fresh);
+    const maker = { fileBrowser: { cacheScope: "watch", listAllFiles } } as unknown as MobileMakerTransport;
+    const load = () => loadAllFilesIndex(maker, "/watched", 1);
+    const initial = load();
+    storeCachedListing("watch", "/watched", "", []);
+    const afterFirstRefresh = load();
+    storeCachedListing("watch", "/watched", "", []);
+    const afterSecondRefresh = load();
+    expect(listAllFiles).toHaveBeenCalledTimes(1);
+    finishFirst({ files: ["old"], truncated: false });
+    await initial;
+    expect(await Promise.all([afterFirstRefresh, afterSecondRefresh, load()])).toEqual([fresh, fresh, fresh]);
+    expect(await load()).toEqual(fresh);
+    expect(listAllFiles).toHaveBeenCalledTimes(2);
+  });
   it("retries after both a transport rejection and a host scan error", async () => {
     const listAllFiles = vi.fn()
       .mockRejectedValueOnce(new Error("disconnected"))
