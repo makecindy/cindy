@@ -369,6 +369,8 @@ export const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
 
 export const RUN_HEARTBEAT_STALE_MS = 60_000;
 
+export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;
+
 const SUSPEND_GAP_MS = 30_000;
 
 export const RUN_LEGACY_STALE_MS = 2 * 60 * 60 * 1000;
@@ -637,7 +639,7 @@ export class Scheduler extends EventEmitter {
         continue;
       }
       try {
-        next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
+        next = unfinishedOnce ? undefined : computeNextFireAt(current, now, { preserveRecentMisfire: true });
         this.invalidScheduleIds.delete(current.id);
       } catch (err) {
         this.logger?.warn?.('scheduler: skipped invalid active schedule during startup', {
@@ -4123,35 +4125,32 @@ function replanWriteIdentity(row: Schedule): string {
 function computeNextFireAt(
   schedule: Schedule,
   fromMs: number,
-  options?: { ignorePersistedNextFireAt?: boolean },
+  options?: { ignorePersistedNextFireAt?: boolean; preserveRecentMisfire?: boolean },
 ): number | undefined {
   if (hasExpired(schedule, fromMs)) return undefined;
   if (schedule.manual) return undefined;
   if (!schedule.recurring && schedule.lastFiredAt !== undefined) return undefined;
   const nextCronAt = nextCronOrMonthlyFire(schedule.cronExpr, fromMs, schedule.timezone);
+  const persistedNextAt = options?.ignorePersistedNextFireAt ? undefined : beforeDeadline(schedule, schedule.nextFireAt);
   if (
-    !options?.ignorePersistedNextFireAt && schedule.recurring && schedule.preRunHook?.command?.trim() &&
-    schedule.lastFinishedAt !== undefined && schedule.nextFireAt !== undefined &&
-    schedule.nextFireAt > Math.max(fromMs, schedule.lastFinishedAt) &&
-    schedule.nextFireAt <= schedule.lastFinishedAt + MAX_NEXT_CHECK_AHEAD_MS
+    schedule.recurring && schedule.preRunHook?.command?.trim() &&
+    schedule.lastFinishedAt !== undefined && persistedNextAt !== undefined &&
+    persistedNextAt > Math.max(fromMs, schedule.lastFinishedAt) &&
+    persistedNextAt <= schedule.lastFinishedAt + MAX_NEXT_CHECK_AHEAD_MS
   ) {
-    return beforeDeadline(schedule, schedule.nextFireAt);
+    return persistedNextAt;
   }
   if (schedule.intervalMs !== undefined) {
     const intervalMs = schedule.intervalMs;
     const maxPreservedNextFireAt = fromMs + intervalMs + Math.floor(intervalMs / 2);
     if (
-      !options?.ignorePersistedNextFireAt &&
-      schedule.nextFireAt !== undefined &&
-      schedule.nextFireAt > fromMs &&
-      schedule.nextFireAt <= maxPreservedNextFireAt
+      persistedNextAt !== undefined &&
+      persistedNextAt > fromMs &&
+      persistedNextAt <= maxPreservedNextFireAt
     ) {
-      return beforeDeadline(schedule, schedule.nextFireAt);
+      return persistedNextAt;
     }
-    const hasOverduePersistedNext =
-      !options?.ignorePersistedNextFireAt &&
-      schedule.nextFireAt !== undefined &&
-      schedule.nextFireAt <= fromMs;
+    const hasOverduePersistedNext = persistedNextAt !== undefined && persistedNextAt <= fromMs;
     if (!hasOverduePersistedNext) {
       const planned = (schedule.lastFinishedAt ?? schedule.createdAt) + intervalMs;
       if (planned > fromMs && planned <= fromMs + intervalMs) {
@@ -4163,6 +4162,18 @@ function computeNextFireAt(
         ? schedule.createdAt
         : (schedule.lastFinishedAt ?? schedule.createdAt);
     return beforeDeadline(schedule, nextIntervalFire(phaseAnchor, intervalMs, fromMs));
+  }
+  if (
+    options?.preserveRecentMisfire &&
+    persistedNextAt !== undefined &&
+    Number.isFinite(persistedNextAt) &&
+    persistedNextAt > 0 &&
+    persistedNextAt <= fromMs &&
+    fromMs - persistedNextAt <= STARTUP_MISFIRE_GRACE_MS &&
+    (schedule.lastFiredAt === undefined || schedule.lastFiredAt < persistedNextAt) &&
+    nextCronOrMonthlyFire(schedule.cronExpr, persistedNextAt - 1, schedule.timezone) === persistedNextAt
+  ) {
+    return persistedNextAt;
   }
   return beforeDeadline(schedule, nextCronAt);
 }
