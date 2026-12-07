@@ -1,9 +1,3 @@
-/**
- * 同账号另一台电脑上的供应商组(provider-groups.md §4「同账号直连」、§6)：
- * - 任务选了组所在电脑的这个供应商：问组所在电脑该用哪台，直接连过去，组员坐标换成本机的位置；
- * - 组员出问题时由本机换电脑，并把需要冷却的电脑报告给组所在电脑(连不上只自己避开)；
- * - 组所在电脑读不到时绑定不动，确认组没了才解除。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupConfig, ProviderGroupMember, ProviderGroupView } from '../../../shared/providerGroup';
@@ -37,7 +31,6 @@ const SHARED = member('share:s1:anthropic', 'share', 'share:s1', 'anthropic', 'F
 
 function harness(options: {
   row?: Partial<ProviderGroupSessionRow>;
-  /** undefined = 组所在电脑读不到；null = 那台没有这个组。 */
   config?: ProviderGroupConfig | null | undefined;
   picks?: Array<ProviderGroupMember | 'unavailable' | 'none' | Error | { kind: 'unavailable'; usageLimit: { resetAtMs: number | null } }>;
   view?: Partial<Record<string, ProviderGroupView['members'][number]['state']>>;
@@ -48,9 +41,7 @@ function harness(options: {
     : { strategy: 'expiring', autoSwitch: true, members: [OWNER_LOCAL, SELF, STUDIO, SHARED] };
   const picks = [...(options.picks ?? [STUDIO])];
   const bindings = new Map<string, ProviderGroupBinding>();
-  /** 因组内电脑被移出或组被删除而解除过的任务 → 那个组。 */
   const released = new Map<string, ProviderGroupRef>();
-  // 现读那台的状态(等它恢复时用)：默认一直连不上，单测按需逐次指定。
   const probe = vi.fn(async (_agentDeviceId: string, _providerId: string): Promise<ResolvedMemberState> => 'offline');
   const directory: ProviderGroupDirectory = {
     resolveMembers: async () => [],
@@ -145,7 +136,6 @@ function harness(options: {
     fallback: vi.fn(),
     readResetAt: vi.fn((): number | null => 5_000),
     now: () => 1_000,
-    // 等原电脑恢复时的退避不真等。
     sleep: vi.fn(async (_ms: number) => {}),
     log: { info: vi.fn(), warn: vi.fn() },
   } satisfies ProviderGroupServiceDeps;
@@ -159,8 +149,6 @@ async function flush() {
 const START = { sessionId: 's1', agentKind: 'claude-code' as const, model: MODEL };
 
 describe('assigning through a group on another computer', () => {
-  // #11088, unit: the real assignment/failure entry must resolve an implicit
-  // remote route before binding or switching. Previous cases only used explicit IDs.
   it('assigns an implicit remote source using the target default, not the local default', async () => {
     const providerId = 'remote-subscription';
     const h = harness({ row: { providerId: null }, config: {
@@ -240,8 +228,6 @@ describe('assigning through a group on another computer', () => {
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 
-  // §9.4: confirmed deletion wins over an unknown implicit route. Previously
-  // deletion tests only covered explicit providers; rebuilding must not re-adopt.
   it('releases a deleted group even when its implicit provider cannot be resolved', async () => {
     const h = harness({ row: { providerId: null, sdkSessionId: 'native-1' } });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: OWNER_LOCAL.key, groupDeviceId: OWNER, at: 1 });
@@ -300,7 +286,6 @@ describe('assigning through a group on another computer', () => {
     await expect(h.service.assignBeforeStart(START)).rejects.toThrow(PROVIDER_GROUP_UNAVAILABLE_ERROR);
   });
 
-  // Unit regression: group quota details must survive both initial allocation and model switches.
   it('preserves the quota error before starting an agent', async () => {
     const h = harness({ picks: [{ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } }] });
     await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({
@@ -316,7 +301,6 @@ describe('assigning through a group on another computer', () => {
     expect(ran.deps.persistRoute).not.toHaveBeenCalled();
     expect(ran.bindings.get('s1')).toMatchObject({ providerId: 'anthropic', memberKey: OWNER_LOCAL.key, groupDeviceId: OWNER });
 
-    // 运行过之后才换到组那一项的老任务(换过去后还没有原生会话，但已经有过回复)也一样。
     const switchedIn = harness();
     switchedIn.deps.hasAssistantHistory.mockResolvedValue(true);
     expect(await switchedIn.service.assignBeforeStart(START)).toBeNull();
@@ -342,7 +326,6 @@ describe('assigning through a group on another computer', () => {
     expect(await released.service.assignBeforeStart(START)).toBeNull();
     expect(released.bindings.size).toBe(0);
     expect(released.remote.readGroup).not.toHaveBeenCalled();
-    // 解除的是别的组：不影响这个组。
     const otherGroup = harness({ row: { sdkSessionId: 'native-1' } });
     otherGroup.released.set('s1', { providerId: 'anthropic', groupDeviceId: null });
     await otherGroup.service.assignBeforeStart(START);
@@ -364,8 +347,6 @@ describe('assigning through a group on another computer', () => {
     }
   });
 
-  // Review #11092, unit: resolving the implicit provider and reading its group
-  // share the documented startup budget; the old explicit-only timeout case missed this.
   it('shares one startup adoption deadline between the implicit directory and group reads', async () => {
     vi.useFakeTimers();
     try {
@@ -415,15 +396,6 @@ describe('assigning through a group on another computer', () => {
     expect(h.remote.pick).toHaveBeenLastCalledWith(OWNER, expect.objectContaining({ allowOffline: true }));
   });
 
-  // Test value
-  // - Production entry: createProviderGroupService.assignBeforeStart via the real service.
-  // - Rule: a cached snapshot is not proof of explicit member removal; keep the binding and
-  //   use the existing pending/adoption boundary when the snapshot predates a live-picked member.
-  // - Gap: existing snapshot cases contain the bound member; none covers a newer live-picked
-  //   legacy/no-continuity member absent from an older acknowledged snapshot.
-  // - Minimal failing input: a never-run task gets a live pick to STUDIO without continuity,
-  //   then the owner is unavailable and an older snapshot without STUDIO is read.
-  // - Tier: unit (real service; transport/directory doubles only).
   it('keeps a never-run binding when an older snapshot cannot prove the live-picked member was removed', async () => {
     const older = { strategy: 'expiring' as const, autoSwitch: true,
       members: [OWNER_LOCAL, SELF, SHARED] };
@@ -475,12 +447,6 @@ describe('assigning through a group on another computer', () => {
     expect(h.remote.pick).not.toHaveBeenCalled();
   });
 
-  // Test value: assignBeforeStart must respect a committed move while the old
-  // group owner is offline (2026-11-13: remote Claude -> local Codex kept failing
-  // against the old device). Existing outage cases keep the original route.
-  // Minimal input: persisted route changed, old binding remains, readGroup is
-  // unavailable. Unit tier; also verify later reconciliation within/outside the group.
-  // Single-file Windows wall time: 8.30s (55 cases; test bodies 57ms).
   it.each([
     { name: 'local Codex', route: { agentDeviceId: null, providerId: 'openai' },
       agentKind: 'codex' as const, model: 'gpt-fixture', expectedMember: null },
@@ -497,7 +463,6 @@ describe('assigning through a group on another computer', () => {
     expect(h.row).toMatchObject(route);
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
     expect(h.remote.pick).not.toHaveBeenCalled();
-    // A missing directory cannot prove the new location is outside the group.
     expect(h.bindings.get('s1')).toEqual(binding);
     expect(h.deps.markReleased).not.toHaveBeenCalled();
 
@@ -521,15 +486,6 @@ describe('assigning through a group on another computer', () => {
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
   });
 
-  // Test value
-  // - Production entry: provider-group service assignBeforeStart -> assignFromRemoteGroup.
-  // - Rule: provider-groups.md section 5: a task assigned to a group must not run on the group
-  //   owner directly just because the local routing table is full; the owner is not a member here.
-  // - Gap: the new local capacity failure was caught by the same catch that means "owner
-  //   unreadable", returning none and leaving the task on the original O route.
-  // - Minimal failing input: owner directory readable, group contains only a remote M, and the
-  //   local coalescer is at capacity before the pick.
-  // - Tier: unit, in-memory service harness.
   it('does not fall through to the group owner when local routing capacity is full', async () => {
     const h = harness({ config: { strategy: 'expiring', autoSwitch: true, members: [STUDIO] } });
     h.remote.pick.mockRejectedValueOnce(new ProviderGroupLocalCapacityError());
@@ -539,14 +495,6 @@ describe('assigning through a group on another computer', () => {
     expect(h.row.agentDeviceId).toBe(OWNER);
   });
 
-  // Test value
-  // - Production entry: provider-group service resolveSwitchTarget (model-list "group" move).
-  // - Rule: a local capacity failure must abort the move, not silently keep the user's raw
-  //   location (the group owner) when that owner is not a group member.
-  // - Gap: resolveSwitchTarget caught every pick error as "group unreadable" and returned null.
-  // - Minimal failing input: group contains only a remote M, target is the owner, local capacity
-  //   fails before the pick.
-  // - Tier: unit, in-memory service harness.
   it('does not replace a task route with the owner when local capacity blocks a group move', async () => {
     const h = harness({ config: { strategy: 'expiring', autoSwitch: true, members: [STUDIO] } });
     h.remote.pick.mockRejectedValueOnce(new ProviderGroupLocalCapacityError());
@@ -570,14 +518,6 @@ describe('assigning through a group on another computer', () => {
     expect(h.remote.pick).toHaveBeenCalledWith(OWNER, expect.objectContaining({ allowOffline: true }));
   });
 
-  // Test value
-  // - Production entry/observable result: assignBeforeStart -> assignFromRemoteGroup; a hung
-  //   owner directory must still use the acknowledged pick config within the 3s group budget.
-  // - Rule: provider-groups.md section 5 (group picks wait at most 3s) and the 2026-11-03
-  //   short-outage section (a new task may use contexts acknowledged by O/M while O is unreachable).
-  // - Coverage gap: existing snapshot cases make readGroup throw; none cover a hung read.
-  // - Minimal failing input: readGroup never settles and a snapshot config is available.
-  // - Tier: unit (in-memory service harness), same file as the other assignment cases.
   it('uses the acknowledged config when the owner directory hangs instead of throwing', async () => {
     const h = harness();
     h.remote.readGroup.mockImplementationOnce(() => new Promise<ProviderGroupConfig | null | undefined>(() => {}));
@@ -607,7 +547,6 @@ describe('assigning through a group on another computer', () => {
     const next = await h.service.nextAfterStartFailure(context!, new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] gone'));
     expect(h.remote.pick).toHaveBeenLastCalledWith(OWNER, expect.objectContaining({ exclude: [STUDIO.key] }));
     expect(h.remote.pick).toHaveBeenLastCalledWith(OWNER, expect.objectContaining({ allowOffline: true }));
-    // 连不上只由本机自己避开，不替全组冷却那台。
     expect(h.remote.cool).not.toHaveBeenCalled();
     expect(next?.route).toEqual({ agentDeviceId: 'share:s1', providerId: 'anthropic' });
     expect(h.bindings.get('s1')).toMatchObject({ memberKey: SHARED.key, groupDeviceId: OWNER });
@@ -654,12 +593,6 @@ describe('switching computers within a group on another computer', () => {
     expect(h.deps.fallback).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：经由 service.onTurnError 触发远程供应商组过载切换时，remote.cool 携带故障模型，鉴权失败则不带模型。
-  // - Bug／规则依据：PR #14829 review P1 — remoteSource.cool 仅在 usage-limit 时传 model，导致同账号远程电脑上报 overload 时误冷整台成员。
-  // - 现有覆盖缺口：remoteHandler.test.ts 直接调用 client.cool，未经过 service.ts 的 remoteSource.cool 上报入口。
-  // - 最小失败输入：远程组绑定成员在 onTurnError 收到 upstream-overload / serverOverloaded 信号。
-  // - tier：unit；纯内存 fixture，毫秒级完成。
   it('reports the affected model to the group computer on overload, while keeping auth cooldowns account-wide', async () => {
     const overload = bound({ picks: [OWNER_LOCAL] });
     overload.service.onTurnError('s1', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 3);
@@ -686,10 +619,8 @@ describe('switching computers within a group on another computer', () => {
   it('tells the model list which group the task is in only while it runs on the bound computer', async () => {
     const h = bound();
     expect(await h.service.sessionGroup('s1')).toEqual({ groupDeviceId: OWNER, providerId: 'anthropic' });
-    // 挪到了组外(或还没核对的别处)：不按组显示。
     h.row.agentDeviceId = 'elsewhere';
     expect(await h.service.sessionGroup('s1')).toBeNull();
-    // 任务就在这台(组里的「我的电脑」)运行。
     h.row.agentDeviceId = null;
     h.row.providerId = 'anthropic';
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: SELF.key, groupDeviceId: OWNER, at: 1 });
@@ -699,7 +630,6 @@ describe('switching computers within a group on another computer', () => {
   });
 
   it('still switches when the task was just moved to another computer in the group', async () => {
-    // 2026-10-11：交接到 Studio 后，任务又被挪回组所在电脑(绑定还写着 Studio)，那台撞到周上限。
     const h = bound({ row: { agentDeviceId: OWNER, providerId: 'anthropic', sdkSessionId: 'native-2' }, picks: [STUDIO] });
     h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 3);
     await flush();
@@ -713,7 +643,6 @@ describe('switching computers within a group on another computer', () => {
   it('only avoids an unreachable computer itself instead of cooling it for the whole group', async () => {
     const h = bound({ picks: [SELF] });
     await h.service.onTurnError('s1', { message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] gone' }, 3);
-    // 先等它恢复：本机现读那台(组内电脑坐标照本机的写法)，重试用完才换。
     expect(h.probe).toHaveBeenCalledWith('studio', STUDIO.providerId);
     expect(h.deps.sleep).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
     expect(h.remote.cool).not.toHaveBeenCalled();
@@ -733,7 +662,6 @@ describe('switching computers within a group on another computer', () => {
   });
 
   it('still waits for its own computer when the group computer cannot be read, but cannot switch', async () => {
-    // 常见是任务就跑在组所在电脑上、它自己断了：组读不到，只按任务记录里的位置等它恢复。
     const back = bound({ config: undefined });
     back.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
     await back.service.onTurnError('s1', { message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] gone' }, 3);
@@ -745,7 +673,6 @@ describe('switching computers within a group on another computer', () => {
     expect(back.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(back.bindings.has('s1')).toBe(true);
 
-    // 等不到：换不了电脑，交回原有处理。
     const gone = bound({ config: undefined });
     await gone.service.onTurnError('s1', { message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] gone' }, 3);
     expect(gone.deps.sleep).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
@@ -756,7 +683,6 @@ describe('switching computers within a group on another computer', () => {
   it('keeps the retry entry when the session closes while the task record is read (#5880)', async () => {
     const h = bound({ config: undefined });
     h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
-    // 读任务记录期间终态错误的 drain 宽限到点、会话关闭：关闭撤销了限额等待候选，之后再取句柄会落空。
     h.deps.readSessionRow.mockImplementation(async () => {
       h.deps.leaseRecovery.mockReturnValue(null);
       return h.row;
@@ -777,7 +703,6 @@ describe('switching computers within a group on another computer', () => {
     expect(progress).not.toHaveBeenCalledWith('switching');
     expect(reopen.deps.switchAgentLocation).not.toHaveBeenCalled();
 
-    // 会话还开着：照常发送，不现读。
     const live = bound({ config: undefined });
     await live.service.beforeSend('s1');
     expect(live.probe).not.toHaveBeenCalled();
@@ -792,14 +717,6 @@ describe('switching computers within a group on another computer', () => {
     expect(h.bindings.has('s1')).toBe(true);
   });
 
-  // Test value
-  // - Production entry: provider-group service onTurnError -> failoverRun (running-turn failover).
-  // - Rule: provider-groups.md section 5 / section 6: group reads wait at most 3s; an unreadable
-  //   group computer keeps the binding and hands the original error back instead of switching.
-  // - Gap: the adjacent "cannot be reached" case resolves readGroup immediately; it does not
-  //   cover a hung owner read, which would otherwise wait for the default RPC timeout.
-  // - Minimal failing input: bound task, rate-limit error, readGroup never settles.
-  // - Tier: unit (in-memory service harness).
   it('does not hang running-turn failover on a slow group read', async () => {
     const h = bound();
     h.remote.readGroup.mockImplementation(() => new Promise<ProviderGroupConfig | null | undefined>(() => {}));
@@ -830,7 +747,6 @@ describe('switching computers within a group on another computer', () => {
     expect(failing.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(failing.deps.fallback).toHaveBeenCalled();
     expect(failing.released.get('s1')).toEqual({ providerId: 'anthropic', groupDeviceId: OWNER });
-    // 重建同一个组后，即使任务挪到了组那一项，也不再自动纳入(§9.4)。
     failing.remote.readGroup.mockResolvedValue({ strategy: 'expiring', autoSwitch: true, members: [OWNER_LOCAL, STUDIO] });
     Object.assign(failing.row, { agentDeviceId: OWNER, providerId: 'anthropic' });
     failing.service.onTurnError('s1', { sdkError: 'rate_limit' }, 4);
@@ -868,7 +784,6 @@ describe('switching computers within a group on another computer', () => {
     expect(h.bindings.has('s1')).toBe(false);
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(h.deps.fallback).toHaveBeenCalled();
-    // 挪到组外不算解除：挪回组那一项时照常纳入。
     expect(h.released.has('s1')).toBe(false);
   });
 
@@ -885,7 +800,6 @@ describe('switching computers within a group on another computer', () => {
   it('moves the task before sending when the group computer says its computer is offline', async () => {
     const h = bound({ view: { [STUDIO.key]: 'offline' }, picks: [SHARED] });
     await h.service.beforeSend('s1');
-    // 现读一次仍离线，等满重试次数才换。
     expect(h.probe).toHaveBeenCalledWith('studio', STUDIO.providerId);
     expect(h.deps.sleep).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
     expect(h.deps.switchAgentLocation).toHaveBeenCalledWith(
@@ -904,8 +818,6 @@ describe('switching computers within a group on another computer', () => {
     expect(h.remote.view).toHaveBeenCalledWith(OWNER, 'anthropic', MODEL, 'claude-code');
   });
 
-  // Unit, 2026-12-04 incident (provider-groups.md §5/§9): pausing the group owner's local member
-  // ("暂停对外分配") or any member on a remote group must immediately move or block tasks on other own computers.
   it('moves or blocks a remote-group task before send when the owner pauses its local member', async () => {
     const pausedConfig: ProviderGroupConfig = {
       strategy: 'expiring',
@@ -959,7 +871,6 @@ describe('old tasks already running on the group computer', () => {
   });
 
   it('retries group adoption after a startup failure when the initial group read timed out', async () => {
-    // 运行过、但没有原生会话要续接(回退或清空后)：这次打开反正是全新会话，启动失败可以直接换下一台。
     const h = harness({ live: false });
     h.deps.hasAssistantHistory.mockResolvedValue(true);
     h.remote.readGroup.mockResolvedValueOnce(undefined);
@@ -980,15 +891,6 @@ describe('old tasks already running on the group computer', () => {
     expect(h.bindings.get('s1')).toMatchObject({ memberKey: STUDIO.key, groupDeviceId: OWNER });
   });
 
-  // Test value
-  // - Production entry: provider-group service assignBeforeStart -> nextAfterStartFailure.
-  // - Rule: provider-groups.md section 9.4: a task released because its group was deleted must
-  //   not be taken back when the same group is recreated.
-  // - Gap: existing cases cover deletion during a running-turn failover, but not a pending
-  //   startup adoption whose owner read timed out first.
-  // - Minimal failing input: bound task, owner unreadable while opening, then owner confirms the
-  //   group was deleted on the startup-failure retry.
-  // - Tier: unit, in-memory service harness.
   it('releases a bound task when the group is confirmed deleted after an unreadable startup read', async () => {
     const h = harness({ row: { sdkSessionId: 'native-1' }, live: false });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: OWNER_LOCAL.key, groupDeviceId: OWNER, at: 1 });
@@ -1002,15 +904,6 @@ describe('old tasks already running on the group computer', () => {
     expect(h.released.get('s1')).toEqual({ providerId: 'anthropic', groupDeviceId: OWNER });
   });
 
-  // Test value
-  // - Production entry: provider-group service assignBeforeStart -> nextAfterStartFailure.
-  // - Rule: provider-groups.md section 9.4: once a startup failure adopts a member, deleting the
-  //   group must release that task rather than leave an adoptable binding behind.
-  // - Gap: the pending-adoption context still says no binding was written after a successful
-  //   member pick; the deletion gate must look at the binding, not only the stale flag.
-  // - Minimal failing input: no binding, owner unreadable while opening, owner readable on the
-  //   first start failure, then owner confirms the group was deleted on the next failure.
-  // - Tier: unit, in-memory service harness.
   it('releases a task adopted by a startup-failure retry when the group is later confirmed deleted', async () => {
     const h = harness({ row: { sdkSessionId: 'native-1' }, live: false, picks: [STUDIO] });
     h.remote.readGroup.mockResolvedValueOnce(undefined);
@@ -1018,13 +911,11 @@ describe('old tasks already running on the group computer', () => {
     expect(context).toMatchObject({ pendingGroupAdoption: true });
     expect(h.bindings.size).toBe(0);
 
-    // Nothing was adopted yet: a confirmed deletion must not mark this task as released.
     h.remote.readGroup.mockResolvedValue(null);
     expect(await h.service.nextAfterStartFailure(context!, new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] gone'))).toBeNull();
     expect(h.bindings.size).toBe(0);
     expect(h.released.size).toBe(0);
 
-    // The owner answers on the retry: the startup failure adopts a member.
     h.remote.readGroup.mockResolvedValue(h.config!);
     const next = await h.service.nextAfterStartFailure(context!, new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] gone'));
     expect(h.bindings.get('s1')).toMatchObject({ memberKey: STUDIO.key, groupDeviceId: OWNER });
@@ -1041,7 +932,6 @@ describe('old tasks already running on the group computer', () => {
     try {
       const h = harness({ live: true });
       h.bindings.set('s1', { providerId: 'anthropic', memberKey: OWNER_LOCAL.key, groupDeviceId: OWNER, at: 1 });
-      // 组所在电脑一直不回(慢，或者正忙)：超时只说明读不到，不能当作组已删除。
       h.remote.readGroup.mockImplementation(() => new Promise(() => {}));
       const assigned = h.service.assignBeforeStart(START);
       await vi.advanceTimersByTimeAsync(3_100);
@@ -1073,15 +963,6 @@ describe('old tasks already running on the group computer', () => {
     expect(h.bindings.get('s1')).toMatchObject({ memberKey: STUDIO.key, groupDeviceId: OWNER });
   });
 
-  // Test value
-  // - Production entry: provider-group service nextAfterStartFailure (reachable from register's
-  //   startup-failure retry loop).
-  // - Rule: provider-groups.md section 5 / section 6: the group owner is asked for at most 3s;
-  //   the short-outage section lets a new task use O/M-confirmed prepared executors.
-  // - Gap: existing cases cover a hung read in assignBeforeStart, but not the start-failure retry
-  //   which would otherwise stay on the owner's default RPC timeout.
-  // - Minimal failing input: a verified start context, then readGroup never settles on failure.
-  // - Tier: unit (in-memory service harness).
   it('does not wait for a hung owner read before using the verified config for start failover', async () => {
     const h = harness({ picks: [STUDIO, SHARED] });
     const context = await h.service.assignBeforeStart(START);
@@ -1186,12 +1067,10 @@ describe('moving a task into a group on another computer from the model list (20
     const route = await h.service.resolveSwitchTarget('s1', target);
     expect(h.remote.pick).toHaveBeenCalledWith(OWNER, expect.objectContaining({ providerId: 'anthropic', exclude: [] }));
     expect(route).toMatchObject({ agentDeviceId: 'studio', providerId: 'anthropic-1a2b3c4d' });
-    // 绑定推迟到调用方确认交接成功再写(PR #5792 review)：选完还没写。
     expect(h.bindings.get('s1')).toBeUndefined();
     await route?.commitBinding();
     expect(h.bindings.get('s1')).toMatchObject({ memberKey: STUDIO.key, groupDeviceId: OWNER });
 
-    // 组选中的是这台电脑自己：在这台运行。
     const self = harness({ picks: [SELF] });
     expect(await self.service.resolveSwitchTarget('s1', target)).toMatchObject({ agentDeviceId: null, providerId: 'anthropic' });
   });
@@ -1215,7 +1094,6 @@ describe('moving a task into a group on another computer from the model list (20
     expect(await harness({ config: null }).service.resolveSwitchTarget('s1', target)).toBeNull();
     expect(await harness({ config: undefined }).service.resolveSwitchTarget('s1', target)).toBeNull();
     expect(await harness({ picks: ['none'] }).service.resolveSwitchTarget('s1', target)).toBeNull();
-    // 分享来的供应商不是同账号的组。
     expect(await harness().service.resolveSwitchTarget('s1', { ...target, agentDeviceId: 'share:s9' })).toBeNull();
   });
 });

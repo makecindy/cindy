@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
 
-// #8010 / UI integration: real discovery, catalog hooks, model panel and Worker form.
-// Existing unified-model-rail fixtures supply providersOverride and never exercise
-// B's directory. Minimum input: A controls B, B lists A and a B-only share.
-// Only the preload transport is simulated; no login, network or Agent is invoked.
 export default {
   name: 'controlled-model-catalog', entry: './fixture.tsx',
   viewport: { width: 780, height: 720 },

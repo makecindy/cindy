@@ -62,7 +62,6 @@ export async function writeDatabaseSizeWarningSettings(
   return store.writePatch(patch);
 }
 
-/** Delete overrides under the same lock as writes, so future defaults remain effective. */
 export async function resetDatabaseSizeWarningSettings(): Promise<DatabaseSizeWarningSettings> {
   return store.reset();
 }

@@ -1,13 +1,3 @@
-/**
- * messageAttachmentPayload.ts
- * ---------------------------------------------------------------------------
- * renderer 侧 user attachment 的唯一转换边界。
- *
- * UI 附件来源可能是缓存 URL、真实文件路径，或缓存失败后的内存 base64。
- * 这里统一生成三种下游形态：发给 main 的 IPC payload、消息流即时渲染字段、
- * 以及持久化到 Message.content 的轻量引用。
- */
-
 import type {
   AttachedFile,
   MentionedResource,
@@ -32,11 +22,6 @@ export type SdkAttachmentBlock = {
   mimeType?: string;
   pathOrigin?: 'desktop-host';
   originalName?: string;
-  /**
-   * 显式文件附件的原始磁盘路径(path 为 xdt-image:// 缓存 URL 时携带):
-   * device-link 出方向据此识别「字节精确」语义跳过压缩;上传后即被剥掉,
-   * 本机路径不会随消息发到被控端。
-   */
   originalPath?: string;
 };
 export type SdkMentionBlock = {
@@ -85,9 +70,7 @@ export function serializeAttachedFiles(
       mimeType: file.mimeType,
       originalName: file.originalName ?? file.name,
       ...(file.url ? { url: file.url } : {}),
-      // baseAnnotated:底图本身已带标注红线(原图丢失后退回烧录图),同样是标注图。
       ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}),
-      // 标注区域只随烧录产物(annotated)上 wire;缺省时被控端退回纯说明。
       ...(file.annotated && file.annotationRegions?.length
         ? { annotationRegions: file.annotationRegions }
         : {}),
@@ -105,8 +88,6 @@ function buildImageAttachment(file: AttachedFile): RenderImageAttachment | null 
       url: file.url,
       mimeType: file.mimeType,
       originalName: file.originalName ?? file.name,
-      // 非破坏性标注:发送物化后 url 是烧录图,原图引用与矢量笔迹随消息
-      // 持久化,历史图点开可继续编辑 / 撤销(imageRef.ts 字段注释)。
       ...(file.annotated && file.annotationSourceUrl && file.annotationStrokes?.length
         ? {
             annotationSourceUrl: file.annotationSourceUrl,
@@ -155,9 +136,6 @@ function buildAttachmentBlock(file: SerializedAttachedFile): SdkAttachmentBlock 
   const type = getAgentInputAttachmentBlockType(file.category, file.ext);
   const pathOrigin = type === 'image' ? { pathOrigin: 'desktop-host' as const } : {};
   if (file.url) {
-    // 显式文件(选择器/拖拽)拷入缓存后 url 与原始磁盘 path 并存:把原始路径一并
-    // 带上,message 形态的远程发送才能识别「字节精确」语义不压缩(队列形态的
-    // files[] 本就双字段齐全,不需要这个补充)。
     const originalPath = file.path && !file.path.startsWith('clipboard://') && !file.path.startsWith('xdt-image://')
       ? file.path
       : undefined;

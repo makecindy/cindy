@@ -20,7 +20,6 @@ type Execution = Pick<RemoteSessionCreated, 'agentKind' | 'model' | 'fastMode'>
     permissionMode?: RemoteSessionCreation['permissionMode'];
   };
 
-/** Resolve target defaults against the chosen provider computer, without borrowing its source ID. */
 export function createRemoteSessionExecutionResolver(deps: {
   isSelfDeviceId(id: string): boolean;
   resolveLocal(input: RemoteSessionCreation): Promise<Execution>;
@@ -97,13 +96,11 @@ export function createRemoteSessionExecutionResolver(deps: {
       availableAgents: [agentKind], availableModels: routing.remoteCodexModels ?? [], providerRouting: routing,
       hasCindyAiApiKey: true, locationChanged: true,
     });
-    // Keep the destination's resolved provider explicit when execution moves computers.
     return { ...selected, providerId: selected.providerId ?? routing.resolveDefaultProviderIdForModel(agentKind, selected.model),
       agentDeviceId: deviceId };
   };
 }
 
-/** Ordinary task creation on the destination. Sending is still owned by the handoff queue. */
 export function createRemoteSessionOpener(deps: {
   openSession: typeof openSession;
   openSessionCommit(row: OpenedSessionRow, assertCurrent: () => void): Promise<void>;
@@ -113,18 +110,11 @@ export function createRemoteSessionOpener(deps: {
   resolveProject(input: { projectDir?: string | null; workingDir?: string }): Promise<{ ok: true; projectDir: string | null } | Failure>;
   validateDirectory(path: string): Promise<HandoffWorkingDirValidation>;
   resolveExecution(options: RemoteSessionCreation): Promise<Execution>;
-  /** Optional model-group start lifecycle on the destination computer for `input.modelGroup`. */
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
-  /** Restrict model-group candidates to local providers (used by Node Host). */
   localOnlyModelGroup?: boolean;
-  /** `baseRef` is the caller's explicit baseline, already validated; omitted = the fresh remote default branch. */
   prepareWorktree(id: string, directory: string, baseRef?: string): Promise<
     { ok: true; path: string; baseRef?: string; staleBaseReason?: string } | Failure>;
   discardWorktree(id: string, path: string, assertOwner: () => void): Promise<unknown>;
-  /**
-   * Two-phase async worktree provisioning (optional; when provided, replaces synchronous
-   * `prepareWorktree` before DB commit so large/Multibox repos never time out Device Link).
-   */
   preflightWorktree?: (directory: string) => Promise<{ ok: true; baseRepo: string } | Failure>;
   beginAsyncWorktree?: (input: {
     sessionId: string;
@@ -148,10 +138,8 @@ export function createRemoteSessionOpener(deps: {
     const check = async () => { assertOwner(); await guard(); assertOwner(); };
     try { return await deps.withSessionLock(id, async () => {
       await check();
-      // A replay must never enqueue another first message or modify an existing task.
       if (await deps.sessionExists(id)) return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
         message: 'This task ID already exists. Inspect its history and queue; do not create another task.' };
-      // The wire is not trusted: recheck what the sending tool already checked.
       const checkedBase = checkWorktreeBaseRefArg(input.baseRef, input.useWorktree);
       if (!checkedBase.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: checkedBase.message };
       const baseRef = checkedBase.value;
@@ -231,7 +219,6 @@ export function createRemoteSessionOpener(deps: {
             asyncBaseRepo = preflight.baseRepo;
           } else {
             const tree = await deps.prepareWorktree(id, workingDir, baseRef);
-            // An unresolvable baseline fails here; it never falls back to the default branch.
             if (!tree.ok) return baseRef === undefined ? tree
               : { ...tree, message: `Could not create the worktree from base_ref "${baseRef}": ${tree.message}` };
             worktreePath = tree.path;
@@ -258,7 +245,6 @@ export function createRemoteSessionOpener(deps: {
             ...(options?.createdBySession ? { createdBySession: options.createdBySession } : {}),
           },
         }, async (row, assertCurrent) => {
-          // Revalidate the source after model/directory preparation and before the first write.
           await check(); assertCurrent();
           persistenceStarted = true;
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
@@ -302,11 +288,8 @@ export function createRemoteSessionOpener(deps: {
           projectDir: project.projectDir, workspaceKind: row.workspaceKind ?? (project.projectDir === null ? 'dialogue' : 'project'),
           workingDir: finalWorkingDir, worktreePath, ...worktreeBase,
           ...(worktreeStatus ? { worktreeStatus } : {}),
-          // Report where the model actually runs, as stored: a caller cannot otherwise tell a task
-          // that uses this computer's provider from one bound to another computer's account.
           agentDeviceId: row.agentDeviceId ?? null };
       } catch (error) {
-        // A database write may have committed even when its reply was lost. Keep its workspace.
         if (worktreePath && !persistenceStarted) await deps.discardWorktree(id, worktreePath, assertOwner).catch(() => undefined);
         if (persistenceStarted) return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
           message: 'Creation may have completed. Inspect this task ID before sending or creating again.' };

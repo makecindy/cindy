@@ -1,20 +1,3 @@
-/**
- * 手机在被控电脑上用那台的模型组(Desktop docs/product-rules/model-groups.md §6.3)。
- *
- * 测试价值
- * - 生产入口与可观察结果：transport 的 listModelGroups / resolveModelGroup(经 device-link invoke)、
- *   parseHostModelGroupResult、applyHostModelGroupRoute + buildRemoteCreateSessionOptions 发出的创建参数、
- *   applyHostModelGroupResult 请那台做的记录与说明。
- * - 规则依据：model-groups.md §6.3(由那台电脑选、选出的模型只用于这次新建、那台是旧版本时不显示)；
- *   协议记录 docs/dev-rules/protocol-compatibility/model-groups-remote-pickers.md。
- * - 现有覆盖缺口：手机此前只在伙伴设置里认识模型组，新任务与进行中任务没有这条路径。
- * - 最小失败输入：旧电脑回 CHANNEL_NOT_ALLOWED 时报错而不是不显示，或之后升级了也一直不再问；
- *   换账号后仍显示上一账号的模式，或旧账号读取的迟到结果写进新账号；那台送来坏结果被当成选中；
- *   选出的来源没写进创建参数，或沿用了草稿的 Fast / 另一台电脑的位置；沿用原模型时仍去记绑定。
- * - 2026-11-21 新增的选法：那台电脑把真实选法放在 pick、旧版认识的放在 strategy；这里读 pick。认不出的选法
- *   只是不写标签，模式照样列出(此前整条丢掉，旧手机上就选不到这个模式)。
- * - tier：unit(纯函数与注入 invoke 的 transport，无原生依赖)。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -80,8 +63,6 @@ describe('the host computer\'s model groups over device-link', () => {
     await expect(createMobileMakerTransport({ deviceId: 'old-desk', invoke }).listModelGroups()).resolves.toBeNull();
   });
 
-  // Cloud status gap 7 / unit: a local policy refusal must not become an
-  // unsupported section. Exercise the same read as the model picker.
   it('does not treat a transport refusal as a missing model groups capability', async () => {
     const error = Object.assign(new Error('Encrypted transport is required'), { code: 'CHANNEL_NOT_ALLOWED' });
     const invoke = vi.fn().mockRejectedValue(error) as unknown as RemoteInvoke;
@@ -141,8 +122,6 @@ describe('the host computer\'s model groups over device-link', () => {
     }
   });
 
-  // P0-3 / unit: unlike an account switch, a push retires only one host's in-flight answer.
-  // The first post-push callers must share one replacement; an idle host is not queried.
   it('discards a pre-push read and shares a single follow-up without touching another host', async () => {
     setMobileAuthOwner('account-a');
     resetHostModelGroupsCacheForTests();
@@ -178,8 +157,6 @@ describe('the host computer\'s model groups over device-link', () => {
     }
   });
 
-  // P0-3 / unit: a transient failure is not a successful TTL read. Two concurrent
-  // picker reads must share the failure, then a new read can recover without a second push.
   it('retains the displayed groups on a failed refresh and allows an immediate single-flight retry', async () => {
     setMobileAuthOwner('account-a');
     resetHostModelGroupsCacheForTests();
@@ -203,8 +180,6 @@ describe('the host computer\'s model groups over device-link', () => {
     }
   });
 
-  // P0-3 / unit: an idle picker can have a snapshot without scheduled catalog work.
-  // Forgetting that peer must retire both an in-flight read and a caller waiting behind it.
   it('cannot restore a forgotten host from an in-flight read or a queued reread', async () => {
     setMobileAuthOwner('account-a');
     resetHostModelGroupsCacheForTests();
@@ -240,11 +215,9 @@ describe('the host computer\'s model groups over device-link', () => {
       setMobileAuthOwner('account-a');
       await readHostModelGroups('desk', { listModelGroups: vi.fn().mockResolvedValue(daily) });
       expect(cachedHostModelGroups('desk')?.map((group) => group.id)).toEqual(['daily']);
-      // Switching accounts hides A's answer at once.
       setMobileAuthOwner('account-b');
       expect(cachedHostModelGroups('desk')).toBeNull();
 
-      // A read started under B finishes after switching back to A: B's answer is not shown to A.
       let finishLate!: (value: unknown) => void;
       const late = readHostModelGroups('desk', { listModelGroups: () => new Promise((resolve) => { finishLate = resolve; }) });
       setMobileAuthOwner('account-a');
@@ -270,8 +243,6 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(opts).not.toHaveProperty('agentDeviceId');
   });
 
-  // 2026-12-01 回归：模型组/合并路由选到远程插件引擎(acp + agentDeviceId)时，
-  // applyHostModelGroupRoute 必须同步把 agentDeviceId 写进 pluginEngine，否则 buildRemoteCreateSessionOptions 会丢掉远程设备。
   it('preserves agentDeviceId when a host model group routes to a remote plugin engine', () => {
     const acpRemote = parseHostModelGroupResult({
       outcome: 'routed',
@@ -332,8 +303,6 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(pendingMergedRouteEffort(supported, 'medium', deferred)).toEqual({ displayEffort, checkedEffort });
   });
 
-  // unit: an existing task's picker saves a route for the next send; the preview's
-  // device and model never appear in this write. New tasks still bind concrete sources.
   it('sends the existing-task bind request and requires the host acknowledgment', async () => {
     const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
     await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
@@ -345,8 +314,6 @@ describe('the host computer\'s model groups over device-link', () => {
     });
   });
 
-  // unit (#15910): a refused stage keeps the host's reason so the app can say what stopped it,
-  // and a task the host no longer has is told apart from an older host lacking the channel.
   it('returns the host refusal when staging a route fails', async () => {
     const refusal = Object.assign(new Error('[NOT_FOUND] Task not found'), { code: 'NOT_FOUND' });
     const maker = { bindModelGroupSession: vi.fn(async () => { throw refusal; }) };
@@ -357,7 +324,6 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(isHostModelGroupTaskMissing(new Error('[HARNESS_SWITCH_NOT_READY] Model selection changed'))).toBe(false);
   });
 
-  // unit (#15910): with no usable source the notice says why each source was skipped.
   it('explains why each source of an unavailable route was skipped', () => {
     const unavailable = parseHostModelGroupResult({
       outcome: 'unavailable', groupName: 'Expert', trace: [
@@ -436,9 +402,6 @@ describe('host model group strategies', () => {
     expect(hostModelGroupHint(groups![1]!, t)).toContain('models.options.effortLevels.low');
   });
 
-  // 2026-12-04 回归（含旧主机混合配置）：
-  // 1) 新主机下启用来源各有不同 effort 时标记 mixedEffort: true、不误报单一 effort，保留 routeEffort 与 candidateEfforts 供已落地匹配；
-  // 2) 旧主机省略 route.effort 且启用来源未统一时同样标记 mixedEffort: true，不静默归为首个来源或 medium。
   it('detects mixed per-source efforts and preserves candidate overrides without flattening legacy routes', () => {
     const groups = parseCompanionModelGroups({
       routes: [
@@ -493,7 +456,6 @@ describe('host model group strategies', () => {
       routeEffort: 'medium',
     });
     expect(groups?.[2]?.mixedEffort).toBeUndefined();
-    // 新建任务显示路由默认，即使来源各自不同或全部覆写成另一个档。旧主机无路由默认时沿用迁移规则。
     const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
     const setEffort = vi.fn();
     for (const [index, expected] of ['high', 'medium', 'medium'].entries()) {
@@ -517,8 +479,6 @@ describe('host model group strategies', () => {
     expect(setEffort).toHaveBeenLastCalledWith(undefined);
   });
 
-  // 2026-12-06 用户要求：自定义路由行尾也有强度胶囊，能显示、能设置，不写「自定义」。没选中的行挑一档 = 选中这条路由
-  // 并给这个任务定这一档；与电脑 #15763 同一口径，没有来源单独设档时挑回路由默认档就是跟随路由(不记覆盖)。
   it('picks a route with a task effort from an unselected row and never labels the effort as custom', async () => {
     const groups = parseCompanionModelGroups({
       routes: [
@@ -543,7 +503,6 @@ describe('host model group strategies', () => {
     expect(pick).toHaveBeenLastCalledWith('plain', undefined);
     await rowEffort.onPick('plain', 'xhigh');
     expect(pick).toHaveBeenLastCalledWith('plain', 'xhigh');
-    // 有来源单独设档：选路由默认档 = 统一用这一档，要记下；「跟随路由」不记。
     await rowEffort.onPick('mixed', 'high');
     expect(pick).toHaveBeenLastCalledWith('mixed', 'high');
     await rowEffort.onPick('mixed', null);
@@ -554,7 +513,6 @@ describe('host model group strategies', () => {
     expect(await rowEffort.onPick('gone', 'low')).toBe(false);
     expect(await rowEffort.onPick('plain', 'turbo')).toBe(false);
     expect(pick).not.toHaveBeenCalled();
-    // 进行中任务待切换时用的同一份：写具体档位，提示写「仅当前任务」。
     const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
     const pending = buildModelGroupTaskQuickEffort(groups[1]!, null, t, vi.fn(), 'models.modelGroups.picker.taskEffortHint');
     expect(pending.effortLabel).toBe('models.options.effortLevels.high');
@@ -567,14 +525,12 @@ describe('host model group strategies', () => {
       outcome: 'routed', groupName: 'G', route: { agentKind: 'codex', providerId: 'a', model: 'gpt' },
       modelName: 'GPT', sourceName: 'A', why, quota: usedPercent === undefined ? null : { usedPercent, resetAtMs: null }, trace: [],
     });
-    // 翻译函数原样回 key 与参数，看说明里写的是哪一句。
     const t = ((key: string, values?: Record<string, unknown>) => (values?.left !== undefined ? `${key}:${values.left}` : key)) as never;
     const reason = (why: string, usedPercent?: number) => buildHostModelGroupRouteNote(routed(why, usedPercent), 'Kept', t, 'en', () => '')?.reason;
     expect(reason('headroom', 26)).toBe('models.modelGroups.why.headroomQuota:74');
     expect(reason('headroom')).toBe('models.modelGroups.why.headroom');
     expect(reason('drainNext')).toBe('models.modelGroups.why.drainNext');
     expect(reason('weighted')).toBe('models.modelGroups.why.weighted');
-    // Newer hosts send an older stand-in in `why` and the real reason in `pickWhy`.
     const fromNewHost = parseHostModelGroupResult({
       outcome: 'routed', groupName: 'G', route: { agentKind: 'codex', providerId: 'a', model: 'gpt' },
       modelName: 'GPT', sourceName: 'A', why: 'order', pickWhy: 'drainNext', quota: null, trace: [],
@@ -628,11 +584,9 @@ describe('host model group strategies', () => {
         ['mac-2', [{ id: 'p2', name: 'P2', agents: ['claude-code'], connected: true, models: { 'claude-code': [{ id: 'claude-opus', name: 'Opus', efforts: ['high'] }] }, routing: {} }] as any],
       ]);
       const merged = withMobileSourceRouteProviders(localProviders, payload, remoteMap);
-      // 2026-11-30 用户裁决：合并后的条目排在前面(选择器把它收进「智能路由」那一块)，成员照常各列一项。
       expect(merged.providers.map((p) => p.id)).toEqual(['sroute:sr1', 'p1']);
       expect(isMobileSourceRouteProviderId('sroute:sr1')).toBe(true);
       expect(merged.mergedOf('p2', 'claude-opus', 'mac-2')).toEqual({ providerId: 'sroute:sr1', modelId: 'claude-opus' });
-      // 只记着一个成员的选择留在成员自己那一项；选着那条路由才显示成合并后的条目。
       expect(merged.shownAs('p1')).toBeNull();
       expect(merged.shownAs('p1', 'sr1:claude-opus')).toBe('sroute:sr1');
       expect(merged.hit('sroute:sr1', 'claude-opus')?.route.id).toBe('sr1:claude-opus');
@@ -708,8 +662,6 @@ describe('host model group strategies', () => {
     }]);
   });
 
-  // 2026-11-27 回归：被控电脑在供应商路由里取消某个来源(source.off=true)后，
-  // 手机端选择器同样应将其恢复为独立供应商且不再映射回合并路由。
   it('leaves turned-off source route members listed independently on mobile', () => {
     const provider = (id: string) => ({
       id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
@@ -738,7 +690,6 @@ describe('host model group strategies', () => {
     const remote = new Map([['share:s1', [provider('openai')]]]);
     const listed = withMobileSourceRouteProviders([provider('openai'), provider('own-gpt')], payload, remote);
     expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'openai', 'own-gpt']);
-    // 取消参与的成员不算这条合并的供应商的成员：存下的选择不会被找回到合并后的那一行。
     expect(listed.mergedOf('own-gpt', 'gpt-6')).toBeNull();
     expect(listed.mergedOf('openai', 'gpt-6', 'share:s1')).toBeNull();
     expect(listed.mergedOf('openai', 'gpt-6')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6' });
@@ -746,8 +697,6 @@ describe('host model group strategies', () => {
     expect(implicitMobileSourceRouteSelection(payload, { providerId: 'openai', model: 'gpt-6', agentDeviceId: 'share:s1' })).toBeNull();
   });
 
-  // 2026-11-27 回归：手机端未绑定托管(keepMember: true)的进行中任务保留当前成员单列，
-  // 且跨前缀 wire id 的成员在托管中映射回合并条目的代表 modelId。
   it('keeps detached current member visible and maps cross-prefix member wire id on mobile', () => {
     const provider = (id: string, modelId: string) => ({
       id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
@@ -779,21 +728,12 @@ describe('host model group strategies', () => {
       payload,
       remote,
     );
-    // 没有托管、运行在分享上的任务留在成员自己那一项。
     expect(listed.shownAs('openai', null, 'share:s1')).toBeNull();
-    // 成员照常各列一项；托管中落在带前缀的成员上时，合并条目里对应的是代表模型。
     expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'openai', 'byok-1']);
     expect(listed.shownModelId('byok-1', 'byok/gpt-6', 'src:gpt-6')).toBe('gpt-6');
     expect(listed.mergedOf('byok-1', 'byok/gpt-6')).toEqual({ providerId: 'sroute:auto:openai', modelId: 'gpt-6' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders 拼出的合并条目名字里的来源数。
-  // - Bug／规则依据：2026-11-29 用户裁决，别家插件引擎里同名的模型自动算作这一家合并路由的一个来源(model-groups.md §3.5)；
-  //   2026-11-30 自审发现手机只数并进来的成员，同一条路由电脑上写 2 个来源、手机上写 1 个。
-  // - 现有覆盖缺口：手机端没有带 sameModelsOnly 来源的用例。
-  // - 最小失败输入：一个 Anthropic 连接 + 一个只并同名模型的插件引擎来源(开着 / 关掉)。
-  // - tier：unit（纯函数，Node 环境）。
   it('counts a plugin engine that only lends its same-named models as a source, without merging it', () => {
     const anthropic = {
       id: 'anthropic', name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'api-key' },
@@ -816,12 +756,9 @@ describe('host model group strategies', () => {
     }), undefined, (name, members) => `${name} · ${members}`);
     expect(listedWith(false).providers.map((item) => item.name)).toEqual(['Anthropic · 2', 'Anthropic']);
     expect(listedWith(true).providers.map((item) => item.name)).toEqual(['Anthropic · 1', 'Anthropic']);
-    // 选中的仍是这一家自己的成员；引擎那一项手机不列。
     expect(listedWith(false).hit('sroute:auto:anthropic', 'claude-opus')?.candidate.providerId).toBe('anthropic');
   });
 
-  // 与桌面相同：路由只剩被隐藏的模型时，合并后的条目仍在(空的)，成员照常各列一项(2026-11-30 起成员不再被收起)。
-  // 真实入口为 withMobileSourceRouteProviders；此前没有零可见模型用例。最小输入：一个来源、一条 hidden child。Tier: unit。
   it('keeps the merged entry, now empty, when all expanded models are hidden', () => {
     const own = {
       id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
@@ -837,13 +774,6 @@ describe('host model group strategies', () => {
     expect(listed.hit('sroute:auto:openai', 'gpt-6')).toBeNull();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders / isModelVisible。
-  // - Bug／规则依据：2026-11-28 对齐桌面端 MODEL_GROUP_EXPANDED_LIMIT(512) 避免截断，并防止首成员 hidden/suspended
-  //   污染合并供应商及按真实成员判定模型可见性。
-  // - 现有覆盖缺口：此前用例未测试超过 128 条展开路由、首成员隐藏/停用及成员级可见性覆盖。
-  // - 最小失败输入：150 条 expandedRoutes 被旧上限 128 截断；首成员 hidden=true/suspended=true 导致合并条目继承隐藏态。
-  // - tier：unit（纯函数，Node 环境）。
   it('retains up to 512 expanded routes, ignores hidden/suspended first member, and evaluates member visibility on mobile', () => {
     const manyExpanded = Array.from({ length: 150 }, (_, index) => ({
       id: `src:m-${index}`,
@@ -898,7 +828,6 @@ describe('host model group strategies', () => {
     ).toBe(false);
   });
 
-  // 2026-12-02 用户反馈（PR #14390）：连接旧主机时，自动合成路由名若仍带单账号邮箱，手机端也剥离后再拼来源数，手工路由保持原名。Tier: unit。
   it('strips single-account email from auto source route names while preserving manual names', () => {
     const xai = {
       id: 'xai', name: 'xAI · dashhuang@gmail.com', source: 'builtin', agents: ['pi'], auth: { method: 'oauth' },
@@ -966,7 +895,6 @@ describe('host model group strategies', () => {
       listed.isModelVisible('sroute:auto:openai', 'shared-id', 'pi', (member) => member.agent === 'pi'),
     ).toBe(true);
 
-    // Plugin engine merged route deduplicates repeated model ids as well.
     const acpEngine = {
       key: 'antigravity:a',
       providerId: 'acp-plugin:antigravity:a',
@@ -1029,21 +957,17 @@ describe('host model group strategies', () => {
       expandedRoutes: [
         { id: 'src:cc-1', name: 'Claude 1', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'cc', providerId: 'openai-a', model: 'claude-1' }] },
         { id: 'src:codex-x', name: 'Model X', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-a', model: 'model-x' }] },
-        // Duplicate expanded children for model-y: unavailable child appears FIRST, usable child SECOND.
         { id: 'src:codex-y-off', name: 'Model Y Off', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-off', model: 'model-y' }] },
         { id: 'src:codex-y-live', name: 'Model Y Live', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-b', model: 'model-y' }] },
       ],
     });
 
-    // 1) All connected members disable codex (even with disconnected enabled member): codex stays disabled & excluded.
     const onlyDisabledAndDisconnected = withMobileSourceRouteProviders([disabledCodexConnected, enabledCodexDisconnected], payload);
     const mergedNoCodex = onlyDisabledAndDisconnected.providers.find((item) => item.id === 'sroute:auto:openai')!;
     expect(mergedNoCodex.connected).toBe(true);
     expect(mergedNoCodex.routing.codex?.disabled).toBe(true);
     expect(connectedProvidersForAgent(onlyDisabledAndDisconnected.providers, 'codex')).toEqual([]);
 
-    // 2) Mixed members: member B enables codex (model-y) while member A disables codex (model-x).
-    //    model-x MUST NOT be exposed under codex; deduplicated model-y MUST dispatch to usable child src:codex-y-live.
     const mixed = withMobileSourceRouteProviders([disabledCodexConnected, enabledCodexConnected, enabledCodexDisconnected], payload);
     const mergedMixed = mixed.providers.find((item) => item.id === 'sroute:auto:openai')!;
     expect(mergedMixed.models.codex?.map((m) => m.id)).toEqual(['model-y']);
@@ -1051,7 +975,6 @@ describe('host model group strategies', () => {
     expect(mixed.hit('sroute:auto:openai', 'model-y', 'codex')?.route.id).toBe('src:codex-y-live');
     expect(mixed.hit('sroute:auto:openai', 'model-y', 'codex')?.candidate.providerId).toBe('openai-b');
 
-    // 3) Symmetric check for plugin engines: duplicate children with unavailable first and usable second prefer the usable hit.
     const acpOff = {
       key: 'ag:off', providerId: 'acp-plugin:ag:off', name: 'AG Off',
       availability: { state: 'unavailable' as const },
@@ -1081,8 +1004,6 @@ describe('host model group strategies', () => {
     expect(acpDedup.hit('sroute:auto:ag', 'gem-1')?.candidate.providerId).toBe('acp-plugin:ag:live');
   });
 
-  // 协议兼容（handlersCore.ts accountId / providerGroupExhausted）：多账号本地选路/切换提议透传 accountId，
-  // 跨机路由剥离 accountId；供应商组撞上限时 switch-offer 附带 providerGroupExhausted: true。tier: unit。
   it('forwards local accountId on bind and providerGroupExhausted on switch-offer', async () => {
     const parsed = parseHostModelGroupResult({
       outcome: 'routed',
@@ -1095,7 +1016,6 @@ describe('host model group strategies', () => {
     });
     expect(parsed?.outcome === 'routed' && parsed.route.accountId).toBe('acct-2');
 
-    // 跨机路由不携带本机 accountId（与宿主 handlersCore 校验一致）。
     const remoteParsed = parseHostModelGroupResult({
       outcome: 'routed',
       groupName: 'Daily',
@@ -1135,7 +1055,6 @@ describe('host model group strategies', () => {
     }]);
   });
 
-  // 合并插件引擎（ACP）供应商路由 + 隐式挂接边界（sameModelsOnly / hidden parent）+ sroute: 身份还原。tier: unit。
   it('merges plugin engine source routes, honors sameModelsOnly/hidden parents, and resolves stored sroute identity', () => {
     const localAgy = {
       key: 'antigravity:agy',
@@ -1206,7 +1125,6 @@ describe('host model group strategies', () => {
       payload,
       (name, count) => `${name} (${count})`,
     );
-    // 虚拟合并条目排在前面，真实成员照常保留；混有内置供应商的 auto:claude 不重复拼出插件合并条目。
     expect(merged.engines.map((item) => [item.providerId, item.deviceId ?? null])).toEqual([
       ['sroute:auto:agy', null],
       ['acp-plugin:antigravity:agy', null],
@@ -1220,7 +1138,6 @@ describe('host model group strategies', () => {
       modelId: 'gemini-4-neon',
     });
 
-    // 隐式路由支持 ACP 合并成员，但排除 sameModelsOnly 独立来源与隐藏的父路由。
     expect(implicitMobileSourceRouteSelection(payload, {
       providerId: 'acp-plugin:antigravity:agy',
       model: 'gemini-4-neon',
@@ -1234,7 +1151,6 @@ describe('host model group strategies', () => {
       model: 'm1',
     })).toBeNull();
 
-    // 虚拟 sroute: 身份还原为真实成员，不泄漏 sroute:。
     const anthropic = {
       id: 'anthropic', name: 'Anthropic', agents: ['claude-code'], connected: true, routing: {},
       models: { 'claude-code': [{ id: 'claude-opus', name: 'Claude Opus', efforts: [] }] },
@@ -1246,7 +1162,6 @@ describe('host model group strategies', () => {
       agentDeviceId: null,
     });
 
-    // Synthetic sroute: entries must strip member subscriptionPool alongside subscriptionAccountPool.
     const createdSub = {
       id: 'openai-sub-a1b2c3d4', name: 'OpenAI · two', source: 'builtin', agents: ['codex'], connected: true,
       auth: { method: 'oauth' }, subscriptionPool: 'openai', subscriptionAccountPool: 'openai', routing: {},
@@ -1269,10 +1184,6 @@ describe('host model group strategies', () => {
   });
 });
 
-// #14225, unit: existing-task picker must use the legacy concrete-model
-// write + binding for the same ACP engine/location; every other new-host
-// choice still stages a route. The transport tests above only cover the two
-// requests separately, not the branch selecting between them.
 it.each([
   { name: 'same local ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: null, targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
   { name: 'same controlled host ACP', runningKind: 'acp', runningProvider: 'acp-plugin:test:engine', runningDevice: 'desk', targetKind: 'acp', targetProvider: 'acp-plugin:test:engine', targetDevice: undefined, immediate: true },
@@ -1317,7 +1228,6 @@ it.each([
   }
 });
 
-// 2026-12-02 回归：手机端透传自定义路由 note（去控制字符、上限 300 字），并在副标题中展示单行说明。
 it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
   const groups = parseCompanionModelGroups({
     routes: [
@@ -1331,11 +1241,6 @@ it('sanitizes custom route note on mobile and includes flattened note in hostMod
   expect(hint).toContain('复杂架构设计 疑难排障');
 });
 
-// 2026-12-03 回归：
-// - 生产入口与结果：formatHostModelGroupSwitchOfferModel 格式化移动端「换到 X 继续」按钮里的模型与来源，
-//   跨电脑或分享来源带出位置名，本机来源保持原样。
-// - 回归依据：Mobile 会话页此前直接拼接 `${offer.modelName} · ${offer.sourceName}` 忽略 agentDeviceId。
-// - 最小输入：本机、另一台电脑、分享三条 switchOffer；tier: unit。
 it('formats mobile switch-offer labels with remote computer or share location names', () => {
   const t = ((key: string, values?: Record<string, unknown>) =>
     key === 'models.modelGroups.sourceOnDevice'

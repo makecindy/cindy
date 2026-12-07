@@ -1,10 +1,3 @@
-/**
- * GitContextService.test.ts — HEAD watcher 的 refcount + unwatch 宽限期回归。
- *
- * 与 file-browser watcher 同一崩溃背景:切 session 时 per-session 徽标组件
- * 先卸载再挂载,同一 gitdir 毫秒级 unwatch→watch。锁死宽限期语义:
- * 宽限内 re-watch 零 native 操作;宽限过后才真正 unsubscribe。
- */
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -56,7 +49,7 @@ describe('GitContextService unwatch 宽限期', () => {
     await service.watch('/repo');
     await service.unwatch('/repo');
     await vi.advanceTimersByTimeAsync(10);
-    await service.watch('/repo'); // 宽限内复活
+    await service.watch('/repo');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(subscribeFn).toHaveBeenCalledTimes(1);
     expect(unsubscribe).not.toHaveBeenCalled();
@@ -66,7 +59,7 @@ describe('GitContextService unwatch 宽限期', () => {
     const { service, unsubscribe } = setup();
     await service.watch('/repo');
     await service.unwatch('/repo');
-    await vi.advanceTimersByTimeAsync(2_000); // > UNWATCH_GRACE_MS(1500)
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 

@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createHomeContentFilter（Mobile 首页内容筛选），断言开启
- *   hideAutomations 后同步隐藏 scheduler、历史 `[Schedule] ` 前缀以及伙伴例行任务。
- * - Bug／规则依据：修复 Mobile homeContentFilters.ts 仅判断 source === 'scheduler' 导致的过滤遗漏。
- * - 现有覆盖缺口：此前无单测覆盖 legacy [Schedule] 与伙伴例行任务在 hideAutomations 下的行为。
- * - 最小失败输入：4 条最小 RemoteSessionListItem（普通、scheduler、[Schedule] 前缀、伙伴例行）。
- * - tier：unit（纯内存）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { applyHomeContentFilters, createHomeContentFilter } from '@/session/homeContentFilters';
@@ -67,8 +57,6 @@ describe('Mobile homeContentFilters hideAutomations', () => {
     expect(kept.map((item) => item.session.id)).toEqual(['ordinary', 'bot-chat', 'partial-no-title']);
   });
 
-  // Unit: hideIm filters built-in IM, official X/Slack, IM plugin, and companion IM lanes while keeping
-  // desktop tasks, plain plugin tasks, and internal companion groups visible.
   it('hides IM tasks across all 4 origins when hideIm is enabled', () => {
     const filter = createHomeContentFilter({
       projects: 'all',
@@ -94,9 +82,6 @@ describe('Mobile homeContentFilters hideAutomations', () => {
     expect(kept.map((item) => item.session.id)).toEqual(['ordinary', 'plugin-plain', 'bot-group']);
   });
 
-  // Unit: Mobile Inbox "Pending" (applyHomeContentFilters -> buildInboxHomeSections) hides IM tasks
-  // (WeChat plugin + iMessage companion channel) and true automation tasks (scheduler) while keeping
-  // ordinary pending tasks and manual tasks with active auto follow-up visible.
   it('hides IM and scheduler tasks from Inbox Pending while keeping manual follow-up tasks visible', () => {
     const now = Date.parse('2026-12-05T12:00:00.000Z');
     const pendingTask = makeItem('ordinary-pending', {

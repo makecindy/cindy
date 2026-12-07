@@ -29,12 +29,6 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from '../background-update';
 
-/*
- * Production start/manifest observer/stop lifecycle. Existing installer tests do
- * not exercise scheduling: prefetch must not gate startup or keep running after
- * exit, and failures must retry on a later manifest. Minimal inputs are readiness
- * plus one manifest or cancellation. Tier: unit; timers and network are fake.
- */
 describe('binary background update lifecycle', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -72,8 +66,6 @@ describe('binary background update lifecycle', () => {
     expect(mocks.prefetch.mock.calls[3][1].manifest).toBe(manifest);
   });
 
-  // A fresh offline install can enter the app. A later successful manifest
-  // must install its missing runtime, not merely cache an unusable archive. Unit.
   it('repairs missing engines on a later manifest without replacing ready engines', async () => {
     mocks.getReadyBinaryPath.mockImplementation(kind => kind === 'claude-code' ? undefined : '/runtime');
     startBinaryBackgroundUpdates();

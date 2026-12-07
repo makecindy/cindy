@@ -3,7 +3,6 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from './utils/ipcValidate.js';
 
-/** Only the native picker can supply the argument to the Host write. */
 export async function runOwnerLocationPicker(
   channel: string, args: readonly unknown[],
   ports: {

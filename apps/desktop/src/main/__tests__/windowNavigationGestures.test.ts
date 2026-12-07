@@ -123,7 +123,6 @@ describe('windowNavigationGestures', () => {
     win.emit('swipe', {}, 'left');
     expect(guest.goForward).toHaveBeenCalledTimes(1);
 
-    // Guest belonging to a different window must not be hijacked by this window.
     focused = otherGuest as unknown as WebContents;
     win.emit('app-command', { preventDefault }, 'browser-backward');
     expect(otherGuest.goBack).not.toHaveBeenCalled();
@@ -133,7 +132,6 @@ describe('windowNavigationGestures', () => {
       source: 'app-command',
     });
 
-    // Guest input-event forwards scroll lifecycle to guest preload.
     guest.emit('input-event', {}, { type: 'gestureScrollBegin' });
     guest.emit('input-event', {}, { type: 'gestureScrollEnd' });
     expect(guest.send.mock.calls).toEqual([
@@ -167,7 +165,6 @@ describe('windowNavigationGestures', () => {
       win as unknown as BrowserWindow,
     );
 
-    // Chromium input-event is suppressed while native AppKit watcher owns scroll phases.
     win.webContents.emit('input-event', {}, { type: 'gestureScrollBegin' });
     guest.emit('input-event', {}, { type: 'gestureScrollBegin' });
     expect(win.webContents.send).not.toHaveBeenCalled();
@@ -217,8 +214,6 @@ describe('windowNavigationGestures', () => {
       getFocusedWebContents: () => detachedContents as unknown as WebContents,
     });
 
-    // Simulate Electron's BrowserWindow.destroy() window on Windows where webContents
-    // is detached (null) while win.isDestroyed() and wc.isDestroyed() are still false.
     (win as unknown as { webContents: WebContents | null }).webContents = null;
 
     expect(() => {
@@ -228,7 +223,6 @@ describe('windowNavigationGestures', () => {
     }).not.toThrow();
     expect(detachedContents.send).not.toHaveBeenCalled();
 
-    // Same teardown window on macOS native scroll phase callback.
     const macWin = Object.assign(createFakeWindow(8), {
       getNativeWindowHandle: () => Buffer.alloc(8),
     });
@@ -252,7 +246,6 @@ describe('windowNavigationGestures', () => {
     expect(() => watcher.emit?.('begin')).not.toThrow();
     expect(macDetachedContents.send).not.toHaveBeenCalled();
 
-    // Closing should not re-read win.id after destruction.
     Object.defineProperty(macWin, 'id', {
       configurable: true,
       get() {
@@ -286,7 +279,6 @@ describe('windowNavigationGestures', () => {
     }).not.toThrow();
     expect(detachedContents.send).not.toHaveBeenCalled();
 
-    // Installing onto an already tearing-down window must also not throw.
     expect(() => {
       installWindowNavigationGestures(win as unknown as BrowserWindow, {
         role: 'main',

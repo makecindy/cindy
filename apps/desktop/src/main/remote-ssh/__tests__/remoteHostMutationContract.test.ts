@@ -13,7 +13,6 @@ function handlerBody(channel: string, nextChannel: string): string {
   return source.slice(start, end);
 }
 
-/** UI IPC and Agent tools share these queued, ownership-checked operations. */
 function sharedHostBody(operation: 'add' | 'update' | 'remove'): string {
   const start = source.indexOf(`export async function ${operation}RemoteSshHost(`);
   const end = source.indexOf('\nexport ', start + 1);

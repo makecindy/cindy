@@ -43,35 +43,24 @@ import { explicitPorts } from './explicit-ports.ts';
 
 type Log = ContextOverflowRolloverDeps['log'];
 
-/** What the Host runtime around the factory provides (agent/runtime.ts, codex-runtime.ts, main.ts). */
 export interface HostRecoveryPorts {
   getMaker(): {
     getSession(sessionId: string): ReturnType<ContextOverflowRolloverDeps['getLiveSession']>;
     closeSession(sessionId: string, reason?: string): Promise<void>;
   };
-  /** The Host's message store (createDbMessage for the rebuild card). */
   persistMessage: CommitContextRecoveryPorts['createDbMessage'];
-  /** Publishes a Host hub event (the rebuild's session patch). */
   publish(event: Record<string, unknown>): void;
   buildCreateOptsWithStderr: ReplayContextRecoveryPorts['buildCreateOptsWithStderr'];
   readSessionExtraDirsFromDb: ReplayContextRecoveryPorts['readSessionExtraDirsFromDb'];
   readSessionWritableDirsFromDb: ReplayContextRecoveryPorts['readSessionWritableDirsFromDb'];
   resolveVerifiedWindow?: ContextOverflowRolloverDeps['resolveVerifiedWindow'];
   resolveHandoffWindow?: ContextOverflowRolloverDeps['resolveHandoffWindow'];
-  /** A cold Pi runtime resumed only to read its window and usage (runtime-selection.ts, the desktop's binding). */
   rehydrateColdPiRuntimeForWindowVerification?: ContextOverflowRolloverDeps['rehydrateColdPiRuntimeForWindowVerification'];
-  /** The native thread locator and classifier used before sending to a task with a saved history error. */
   codexHistory: Pick<ClassifyCodexHistoryPorts, 'readCodexThreadStorageReadOnly' | 'classifyCodexHistoryOversized'>;
-  /** Present only while Pi's unsupported request option recovery is open. */
   piCompat?: {
     read: NonNullable<ContextOverflowRolloverDeps['readPiNativeCompatOverride']>;
     record: NonNullable<ContextOverflowRolloverDeps['recordPiNativeCompatOverride']>;
   };
-  /**
-   * The Host's pending handoff registry (agentHandoff.ts createAgentHandoffPendingRegistry): the
-   * rebuilt context's summary, sent once with the next accepted send. The desktop's singleton
-   * (agentHandoffPendingSingleton.ts) cannot load on the Host.
-   */
   pendingHandoff: {
     set: NonNullable<ContextOverflowRolloverDeps['setPendingHandoff']>;
     readGeneration: NonNullable<ContextOverflowRolloverDeps['readPendingHandoffGeneration']>;
@@ -79,30 +68,17 @@ export interface HostRecoveryPorts {
   log: Log;
 }
 
-/** What one input-queue runtime provides (input-queue.mjs, turn-executor.mjs). */
 export interface HostRecoveryRuntimePorts {
-  /** The replay turn (turn-executor.mjs replay); the recovery holds the task's send lock. */
   replay: ReplayContextRecoveryPorts['sendToAgentAcceptedUnlocked'];
-  /** Checks the database owner bound to this queue runtime when the turn started. */
   assertCurrent(): void;
   drainHistories(): Promise<void>;
   behindDurableWrites(sessionId: string, label: string, write: () => Promise<void>): Promise<void>;
   resetWireNotes(sessionId: string): void;
   readAutoReviewHistory: ReplayContextRecoveryPorts['readAutoReviewHistory'];
-  /** The Host coordinator; its clear is the coordinator's, synchronous, as on the desktop (input-queue.mjs). */
   coordinator: NonNullable<ReturnType<RecoveryCallbackPorts['getCoordinator']>>;
-  /** The replay was accepted: a shutdown no longer waits for this recovery (context-recovery.ts). */
   noteRebuilt(sessionId: string): void;
 }
 
-/**
- * The desktop's context overflow rollover (register.ts createContextOverflowRollover) on the Host's
- * ports: one instance per input-queue runtime, so its memory of continued inputs lasts as long as
- * that owner's runtime. Bindings that differ from the desktop are listed in the release table
- * (context recovery): no external recovery owner, native session handoff, companion recall or cold
- * Pi verification on the Host yet; Cindy Make's project fence runs nothing (the Host refuses Cindy
- * Make inputs).
- */
 export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runtime: HostRecoveryRuntimePorts) {
   const readSession = (sessionId: string) => readContextRecoverySessionWithPorts({
     getDbClient, sessions, botSessionLinks, botProfiles, eq: (left, right) => eq(left, right),
@@ -128,23 +104,11 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     },
   });
   return createContextOverflowRollover(explicitPorts<Parameters<typeof createContextOverflowRollover>[0]>({
-    // Plugin-owned and headless plugin setup turns: the Host refuses both inputs today.
     hasExternalRecoveryOwner: () => false,
-    // Ports the Host leaves unbound, each written out (explicit-ports.ts):
-    // - a teammate's own sessions widen the recalled history; the Host refuses teammate tasks, so a
-    //   recovery reads only the current conversation, as the desktop does for an ordinary task.
     listCompanionSessionIds: undefined,
-    // - Host sessions carry no host-reconciled send_to_session route (coordinator-deps.ts), so a
-    //   replayed source note adds no reply route.
     sendToSessionHint: undefined,
-    // - a subscription account change that needs a native session handoff: the Host has no
-    //   subscription account handoff before a send yet (release table, row 30), so none is reported.
     needsNativeSessionHandoff: undefined,
-    // - the any-engine runtime lookup for an account handoff: getLiveSession below already returns
-    //   every engine's runtime here, and the Host runs no plugin engine accounts.
     getRuntimeSession: undefined,
-    // A cold Pi runtime resumed only to read its context for a smaller window: the same binding the
-    // model change uses (register.ts binds one function into both, as here).
     rehydrateColdPiRuntimeForWindowVerification: host.rehydrateColdPiRuntimeForWindowVerification,
     getSessionRow: readSession,
     classifyCodexHistory: (threadId: string) => classifyCodexHistoryWithPorts({
@@ -212,7 +176,6 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
       AUTO_REVIEW_SOURCE_CONTENT,
       readAutoReviewUserText,
       AUTO_REVIEW_USER_INTENT,
-      // The desktop fences Cindy Make project folders; the Host refuses Cindy Make inputs.
       withCindyMakeProjectUse: async (_userData, _workingDir, run) => run(),
       app: { getPath: () => '' },
     }, sessionId, content, agentFacingWireContent, recovery),

@@ -13,7 +13,6 @@ export function readProjectsRootDirectory(): string | null {
   return store.read().directory;
 }
 
-/** Only Main's native folder picker or a picker-approved dialog choice calls this. */
 export async function writeProjectsRootDirectory(directory: string | null): Promise<void> {
   await writeProjectsRoot(store, directory);
 }

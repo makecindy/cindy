@@ -231,17 +231,12 @@ describe('publisher old-token organization compatibility', () => {
   });
 });
 
-// Unit: publish is a new upload; keep strict inspection but expose the resource
-// rejection so authors can repair the HTML instead of retrying a generic failure.
 it('reports the invalid page when inspecting a new upload', async () => {
   (await host()).getPluginPublisherOrchestrator();
   mocks.inspect.mockResolvedValueOnce({ rejection: { code: 'file-invalid', reason: 'mcpApps.ui.resources 文件 ui/page.html 必须是包内普通文件且不超过 4194304 字节' } });
   await expect(dependencies().inspectPackage('/tmp/helper.cindy')).rejects.toThrow('mcpApps.ui.resources 文件 ui/page.html');
 });
 
-// MagicLizi review on #12495 (finding 1): only an authenticated personal identity is public-only. A
-// signed-out user, or an organization member whose namespace cannot be trusted, is unknown (null) so
-// the Agent asks instead of sending an organization plugin to the public market. Tier: unit.
 describe('publish targets reported to the Agent', () => {
   it.each([
     ['signed out', { isAuthenticated: false, user: null }, null],
@@ -256,10 +251,6 @@ describe('publish targets reported to the Agent', () => {
   });
 });
 
-// MagicLizi review on #12495 (finding 2): the UI publish entry reopened after Main resolves the
-// installation itself. Minimal failing inputs: a market installation must be refused before any
-// bytes are prepared; a started transfer owns the prepared bytes until it terminates; a transfer
-// that never starts releases them at once. Tier: unit, the real entry with the orchestrator mocked.
 describe('publishing an installed plugin to the organization from the UI', () => {
   const requester = { id: 7, isDestroyed: () => false, send: vi.fn() } as unknown as import('electron').WebContents;
   const entry = { filePath: '/tmp/prepared/demo.cindy', pinned: false };

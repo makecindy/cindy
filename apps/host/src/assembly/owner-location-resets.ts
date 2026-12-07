@@ -99,8 +99,6 @@ export const ownerLocationResetAssembly: HostFamilyAssembly = {
         }
         const assertAdmission = captureHostTaskWriteAdmission(ports, call);
         assertAdmission();
-        // The configured profile may itself be a user-selected alias. Pin its
-        // physical location, then require real directories beneath it.
         const root = fs.realpathSync.native(ports.profileDir);
         const ownerRoot = ownerScopedPath(root, ownerId);
         const file = path.join(ownerRoot, config.file);

@@ -11,7 +11,6 @@ interface Snapshot {
   mode: number;
 }
 
-// A name or size match alone cannot distinguish a complete backup from a failed write.
 async function matchesBackup(file: string, snapshot: Snapshot): Promise<boolean> {
   const eligible = (s: Stats) =>
     s.isFile() && s.nlink === 1 && s.size === snapshot.size && (s.mode & 0o777) === snapshot.mode;
@@ -30,18 +29,13 @@ async function matchesBackup(file: string, snapshot: Snapshot): Promise<boolean>
   }
 }
 
-/** Reuse a restorable snapshot of these exact bytes before replacing the transcript. */
 export async function ensureResumeJsonlBackup(file: string, source: string | Buffer, mode: number): Promise<string> {
   const prefix = path.basename(file) + '.bak.';
   const dir = path.dirname(file);
   const snapshot = { digest: createHash('sha256').update(source).digest('hex'), size: Buffer.byteLength(source), mode };
   const version = snapshot.digest + '-' + mode.toString(8);
-  // Bound both suffixes to the old timestamp budget. The compact key selects
-  // a candidate; matchesBackup still checks the full digest and file mode.
   const key = createHash('sha256').update(version).digest('base64url').slice(0, 18);
   const base = file + '.bak.' + key;
-  // Preserve conflicting or damaged files. All concurrent writers of a free slot
-  // have the same bytes and mode, including on filesystems without hard links.
   let target = base;
   for (let slot = 0; ; slot++) {
     const suffix = slot ? '-' + slot : '';
@@ -58,7 +52,6 @@ export async function ensureResumeJsonlBackup(file: string, source: string | Buf
   const stagePrefix = path.basename(file) + '.backup-';
   let pending: string | undefined;
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
-    // A write/search-only directory can still hold a new backup.
     if (err.code === 'EACCES' || err.code === 'EPERM') return [];
     throw err;
   });
@@ -77,7 +70,6 @@ export async function ensureResumeJsonlBackup(file: string, source: string | Buf
       pending = candidate;
       break;
     } catch (err) {
-      // A concurrent publisher may already have moved this candidate.
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'EACCES' && code !== 'EPERM') throw err;
     }
@@ -97,7 +89,6 @@ export async function ensureResumeJsonlBackup(file: string, source: string | Buf
     try {
       await fs.rename(staged, target);
     } catch (err) {
-      // Windows may refuse replacement, or another caller may have published our stage.
       if (!await matchesBackup(target, snapshot).catch(() => false)) throw err;
     }
     return target;

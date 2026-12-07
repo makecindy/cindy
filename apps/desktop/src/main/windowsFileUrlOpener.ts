@@ -30,17 +30,10 @@ function resolveRundll32Path(windowsDir: string | undefined): string {
   return path.win32.join(normalized, 'System32', 'rundll32.exe');
 }
 
-/**
- * Create a Windows-only launcher that passes the complete file URL as an argv
- * value. Direct execFile avoids cmd.exe percent expansion and command parsing.
- */
 export function createWindowsFileUrlOpener(
   options: WindowsFileUrlOpenerOptions,
 ): ((fileUrl: string) => Promise<void>) | undefined {
   if ((options.platform ?? process.platform) !== 'win32') return undefined;
-  // Never fall back to PATH lookup for this privileged URL handoff. WINDIR is
-  // normally present, but the fixed default keeps a stripped-down environment
-  // from becoming an executable-search-path trust boundary.
   const rundll32 = resolveRundll32Path(options.windowsDir);
 
   return (fileUrl) =>

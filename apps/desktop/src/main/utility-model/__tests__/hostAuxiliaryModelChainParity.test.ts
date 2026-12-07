@@ -1,13 +1,3 @@
-/**
- * Host vs desktop: the auxiliary-model chain read from the same settings files (release
- * table row 4). The desktop side is the real Desktop binding (auxiliary-model-settings-store.ts
- * and resolveAuxiliaryModelChain.ts) as a cloud owner that holds the legacy-namespace claim;
- * the Host side is apps/host/src/agent/auxiliary-model-chain.ts. Each fixture is copied
- * into two owner directories, one per side. Both must resolve the same effective chain; the
- * desktop then migrates its copy to exactly what the Host keeps in memory, and the Host copy
- * stays byte for byte unchanged. The unscoped legacy voice file is the one place they differ
- * by design: the Host never reads it.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,8 +25,6 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 import { __testing, readAuxiliaryModelSettings } from '../auxiliary-model-settings-store.js';
 import { getEffectiveAuxiliaryModelChain } from '../resolveAuxiliaryModelChain.js';
 
-// Real temporary profiles and settings files, for both sides.
-// An explicit bound instead of the 5 s / 10 s defaults, wide enough for the loaded full desktop pool.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 type HostChain = {
@@ -57,7 +45,6 @@ const SETTINGS = 'auxiliary-model-settings.json';
 const VOICE_FILE = 'voice-input-models.json';
 const MARKER = 'auxiliary-model-settings-migration.json';
 
-/** Owner-directory files of each fixture; a string is written as is. */
 const FIXTURES: Record<string, Record<string, unknown>> = {
   'no settings file': {},
   'current format': { [SETTINGS]: { models: [PIN_A, PIN_B] } },
@@ -106,7 +93,6 @@ async function readDesktop(dir: string) {
   return result;
 }
 
-/** A Host instance over this profile, as the Host builds one per runtime (userDataDir = profile). */
 async function readHost(dir: string) {
   h.dir = dir;
   const host = createHost({ userDataDir: dir });
@@ -120,7 +106,6 @@ async function readHost(dir: string) {
 beforeAll(async () => {
   vi.unstubAllEnvs();
   for (const key of Object.keys(process.env)) if (/^XDT_(UTILITY_MODEL|VOICE_INPUT_REFINER)/.test(key)) vi.stubEnv(key, '');
-  // A non-literal specifier keeps the Host sources out of the desktop typecheck.
   const hostModule = '../../../../../host/src/agent/auxiliary-model-chain.ts';
   const { createHostAuxiliaryModelChain } = (await import(/* @vite-ignore */ hostModule)) as {
     createHostAuxiliaryModelChain(options: { userDataDir: string }): HostChain;
@@ -139,7 +124,6 @@ describe('the Host resolves the auxiliary-model chain the desktop resolves', () 
       const desktop = await readDesktop(layout(files));
       const hst = await readHost(layout(files));
       expect(hst).toEqual(desktop);
-      // What the desktop now has on disk is what the Host keeps in memory.
       h.dir = layout(files);
       const migrated = await readDesktop(h.dir);
       expect(migrated).toEqual(desktop);
@@ -171,7 +155,6 @@ describe('the Host resolves the auxiliary-model chain the desktop resolves', () 
     expect(desktop.chain).toEqual({ source: 'custom', refs: ['litellm-kimi-k2.6', 'litellm-deepseek-v4-flash'] });
     const hst = await readHost(layout({}, unscoped));
     expect(hst.chain).toEqual({ source: 'auto', refs: expect.any(Array) });
-    // With an owner-directory value present, that value is what the Host uses.
     const withOwner = await readHost(layout({ [SETTINGS]: { models: [PIN_A] } }, unscoped));
     expect(withOwner.chain).toEqual({ source: 'custom', refs: [PIN_A] });
   });

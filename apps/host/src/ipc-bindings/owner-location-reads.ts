@@ -59,7 +59,6 @@ export function createOwnerLocationReaders({ ownerLocations: deps }: OwnerLocati
     const logicalHome = path.resolve(deps.homeDir);
     const { physical: profileRoot } = await locateDirectory(logicalProfile);
     const ownerRoot = ownerScopedPath(profileRoot, ownerId);
-    // Existing private data paths must never redirect to a different owner or volume.
     if ((await locateDirectory(ownerRoot)).physical !== ownerRoot) {
       throwIpcError('PERMISSION_DENIED', 'Account directory is unavailable');
     }
@@ -75,8 +74,6 @@ export function createOwnerLocationReaders({ ownerLocations: deps }: OwnerLocati
     ];
     const logicalNamespaces = [...new Set([logicalProfile, profileRoot, ...standardProfiles]
       .map(profile => path.resolve(profile, 'owners')))];
-    // Resolve only the registered owner namespaces. No account directory is
-    // enumerated and a missing profile still reserves its logical namespace.
     const physicalNamespaces = await Promise.all(logicalNamespaces.map(async namespace =>
       (await locateDirectory(namespace)).physical)).catch(() => {
       throwIpcError('PRECONDITION_FAILED', 'Account directories are unavailable');

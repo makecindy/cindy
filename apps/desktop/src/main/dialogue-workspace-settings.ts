@@ -21,7 +21,6 @@ export function dialogueWorkspaceRoots(): string[] {
   return [...new Set([ownerScopedUserDataPath('dialogues'), ...previousDirectories, ...(directory ? [directory] : [])])];
 }
 
-/** Only Main's native folder picker calls this; no arbitrary Renderer path input. */
 export async function writeDialogueWorkspaceDirectory(directory: string | null): Promise<void> {
   await writeWorkspaceDirectory(store, 'dialogue', directory);
 }

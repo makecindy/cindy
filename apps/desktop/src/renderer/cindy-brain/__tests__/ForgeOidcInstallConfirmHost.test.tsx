@@ -99,7 +99,6 @@ describe('ForgeOidcInstallConfirmHost', () => {
     ['ko', koCommon],
   ])('%s 的手输提示用加粗 id 且不再用引号包裹', (_locale, common) => {
     const label = common.settings.ghosts.forgeOidcInstallConfirm.typedIdLabel;
-    // 直接读每个 locale，排除缺 key 后被英文 fallback 掩盖。
     expect(label).toContain(' <strong>{{id}}</strong> ');
     expect(label).not.toMatch(/[“”「」]/);
   });

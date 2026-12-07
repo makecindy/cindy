@@ -13,25 +13,12 @@ import type { VisibilityAudience } from './visibilityAudience.js';
 
 export { PluginProtocolError } from './internal/parse.js';
 
-/**
- * Organization member Plugin publishing wire contract.
- *
- * The limits below govern the member-upload channel only. Until plugin-server
- * wires this channel in, its existing publisher-path validation limits remain
- * authoritative for the paths it already serves.
- */
-
-/** Maximum accepted `.cindy` archive size, aligned with Cindy Forge Node packages. */
 export const PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
-/** Maximum aggregate uncompressed ZIP size. */
 export const PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
-/** Maximum number of ZIP entries. */
 export const PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES = 2_048;
 
-/** Persistent source recorded for an interactive member upload. */
 export const PLUGIN_MEMBER_UPLOAD_PUBLISH_SOURCE = 'member_upload' as const;
 
-/** Persistent upload-task states returned by commit, status and "my publishes" APIs. */
 export const PLUGIN_MEMBER_UPLOAD_STATUSES = [
   'awaiting_upload',
   'validating',
@@ -42,12 +29,10 @@ export const PLUGIN_MEMBER_UPLOAD_STATUSES = [
 ] as const;
 export type PluginMemberUploadStatus = (typeof PLUGIN_MEMBER_UPLOAD_STATUSES)[number];
 
-/** Release review state after a member upload has produced a Release. */
 export const PLUGIN_MEMBER_RELEASE_REVIEW_STATUSES = ['pending', 'approved', 'rejected', 'cancelled'] as const;
 export type PluginMemberReleaseReviewStatus =
   (typeof PLUGIN_MEMBER_RELEASE_REVIEW_STATUSES)[number];
 
-/** Stable asynchronous failure codes persisted on an upload task. */
 export const PLUGIN_MEMBER_UPLOAD_FAILURE_CODES = [
   'UPLOAD_OBJECT_MISSING',
   'UPLOAD_SIZE_MISMATCH',
@@ -77,17 +62,9 @@ export function isPluginMemberUploadFailureCode(
   return PLUGIN_MEMBER_UPLOAD_FAILURE_CODES.includes(value as PluginMemberUploadFailureCode);
 }
 
-/** Identity and idempotency are carried by verified auth/header context, not this body. */
 export interface PreparePluginMemberUploadRequest {
   sizeBytes: number;
   sha256: string;
-  /**
-   * Visibility the member chose on the publish confirmation screen. Applied with this
-   * publish: a new plugin becomes visible to this audience once its first version is
-   * listed; an existing plugin changes immediately. Omitted keeps the current audience
-   * (new plugins default to all members). Older servers reject the field, so clients
-   * send it only when it changes the audience and the server supports author APIs.
-   */
   visibilityAudience?: VisibilityAudience;
 }
 
@@ -99,7 +76,6 @@ export interface PreparePluginMemberUploadResponse {
   status: 'awaiting_upload';
 }
 
-/** ghostId, version and actor identity cannot be overridden by the commit body. */
 export type CommitPluginMemberUploadRequest = Record<string, never>;
 
 export interface CommitPluginMemberUploadResponse {
@@ -108,11 +84,8 @@ export interface CommitPluginMemberUploadResponse {
 }
 
 export interface PluginMemberUploadFailure {
-  /** Bounded UPPER_SNAKE code preserved verbatim, including codes from newer servers. */
   code: string;
-  /** The typed code when this client version recognizes it; otherwise null. */
   knownCode: PluginMemberUploadFailureCode | null;
-  /** Safe, user-facing reason. Must not contain internal object keys or audit details. */
   message: string;
 }
 
@@ -123,7 +96,6 @@ export interface PluginMemberUploadStatusResponse {
   releaseId: string | null;
   ghostId: string | null;
   version: string | null;
-  /** Null until a Release exists; changes independently after upload success. */
   reviewStatus: PluginMemberReleaseReviewStatus | null;
   failure: PluginMemberUploadFailure | null;
 }
@@ -198,7 +170,6 @@ function failure(value: unknown, path: string): PluginMemberUploadFailure | null
   };
 }
 
-/** Validates the prepare body and rejects actor/package metadata overrides. */
 export function parsePreparePluginMemberUploadRequest(
   value: unknown,
 ): PreparePluginMemberUploadRequest {
@@ -219,7 +190,6 @@ export function parsePreparePluginMemberUploadRequest(
       `request.sizeBytes 必须是 1–${PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES} 的安全整数`,
     );
   }
-  // Shape only, like plugin-server. Callers that build the value use parseVisibilityAudience.
   if (
     raw.visibilityAudience !== undefined &&
     (!raw.visibilityAudience ||
@@ -237,7 +207,6 @@ export function parsePreparePluginMemberUploadRequest(
   };
 }
 
-/** Validates that commit carries no package, path or identity override fields. */
 export function parseCommitPluginMemberUploadRequest(
   value: unknown,
 ): CommitPluginMemberUploadRequest {

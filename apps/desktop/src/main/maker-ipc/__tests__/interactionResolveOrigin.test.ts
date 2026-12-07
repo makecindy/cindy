@@ -25,10 +25,6 @@ describe('resolve interaction source boundary', () => {
     );
   });
 
-  // Basis: Same-account remote controllers may resolve pending ghost_grant_confirm requests only when the request is genuinely pending on GhostGrantConfirmBridge and not a Desktop-only confirmation.
-  // Coverage gap: Prior tests rejected every remote ghost_grant_confirm unconditionally without testing pending ownership gating.
-  // Minimal failing input: assertResolveInteractionOrigin({ kind: 'ghost_grant_confirm', confirmed: true }, false, false, true) inside Device Link invoke context.
-  // Tier: unit
   it('allows same-account remote ghost_grant_confirm decisions only for a real pending grant, preserving desktop-only gates', () => {
     runDeviceLinkInvokeContext(
       { controllerDeviceId: 'controller-1', channel: 'maker:resolve-interaction' },

@@ -1,7 +1,3 @@
-//! Owner verification through the system Windows Hello / PIN prompt, used only when the
-//! privacy screen could not lock this computer (docs/product-rules/privacy-screen.md).
-//! The prompt belongs to Windows; this process never sees a credential, only whether
-//! the owner was verified.
 use windows::{
     core::{factory, HSTRING},
     Foundation::IAsyncOperation,
@@ -12,8 +8,6 @@ use windows::{
     },
 };
 
-/// `Some(true)` once verified, `Some(false)` when cancelled or refused, `None` when
-/// Windows cannot verify here (no Hello / PIN set up, or the prompt is unavailable).
 pub fn verify(window: isize, reason: &str) -> Option<bool> {
     unsafe {
         let _ = RoInitialize(RO_INIT_SINGLETHREADED);

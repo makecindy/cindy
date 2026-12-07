@@ -49,12 +49,6 @@ vi.mock('react-i18next', async original => ({
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// Test value: production HTML/bridge entry protects full table text and rejects
-// stale document results. Existing file-reader tests have no message revisions,
-// native copy slots or link-id dispatch. Minimal failure: a two-row table with
-// an empty cell followed by an old document height/link event. Tier: unit,
-// Isolated file wall clock: 2.43s (2026-11-18).
-// in-memory DOM only; this never substitutes for real Android handle acceptance.
 const markdown = '表前 中文 空格 🙂\n\n| A | B | C |\n|---|---|---|\n| 甲 | | 右端 |\n| 乙 | 两 个 | 末列 |\n\n表后 终点';
 const layout = buildMessageContentLayout({ screenWidth: 390 });
 const build = (text = markdown, width = 340) => buildTableMessageContent(parseMobileMarkdown(text),
@@ -211,11 +205,6 @@ describe('trusted shell updates', () => {
   });
 });
 
-// React lifecycle coverage: unlike the pure HTML checks above, these exercise
-// first/revised link registration, recycled late height/quote callbacks, and
-// the existing admission/selection pin. Minimal failure: one link + one table,
-// then a body revision or viewport exit. In-memory unit, no device substitution.
-
 describe('actual message carrier lifecycle', () => {
   let root: Root, runtime: RichContentRuntime;
   const ready = vi.fn(), fail = vi.fn();
@@ -269,8 +258,6 @@ describe('actual message carrier lifecycle', () => {
     send({ kind: 'height', revision: oldRevision, height: 800, width: 360, slots: [] });
     expect(native.height).not.toBe(800);
   });
-  // Changing only the reading setting must issue a new CSS/height revision
-  // for the same Android document, even when Dynamic Type is already capped.
   it('reflows and remeasures the same message after a reading size change', () => {
     native.fontScale = 1.6;
     draw();

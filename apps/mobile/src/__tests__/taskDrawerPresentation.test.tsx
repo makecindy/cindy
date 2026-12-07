@@ -1,9 +1,5 @@
 vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 // @vitest-environment jsdom
-// Unit integration: the public drawer coordinator must switch the right-hand
-// route before visual exit completion. Beta 37 only tested deferred dispatch.
-// Minimal failure: open group drawer, select task, synchronously unmount group.
-// Keep one root surface/motion and freeze its props until exit acknowledgment.
 import { act, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -93,7 +89,6 @@ it('drops the old presentation on account change and ignores its late completion
   expect(state.surface.name).toBe('task'); expect(state.surface.open).toBe(false);
 });
 it('keeps the floating drawer visible when the layout re-renders without a shared native drawer', () => {
-  // Drag-resize re-renders the layout; its closed column must not publish over the route's open drawer.
   const Column = ({ persistent }: { persistent: boolean; width: number }) =>
     <TaskDrawerPresentation element={<Surface name="column" width={0} open={persistent} persistent={persistent} />} />;
   const Layout = ({ width }: { width: number }) => <SessionTaskDrawerProvider enabled={false} focused windowHeight={900}

@@ -16,7 +16,6 @@ interface LoginWindowDeps {
   title(): string;
 }
 
-/** Uses the shared auxiliary lifecycle; owns only the account/target binding. */
 export class CloudLoginWindow {
   readonly controller: ResourceUsageWindowController;
   private win: BrowserWindow | null = null;
@@ -43,7 +42,6 @@ export class CloudLoginWindow {
         return win;
       },
       isOpenSender: deps.isOpenSender,
-      // No parent/owner visibility coupling: the client remains usable during login.
       prewarmWork: false,
       pauseWhenHidden: false,
       activityChannel: CLOUD_LOGIN_WINDOW.changed,
@@ -53,8 +51,6 @@ export class CloudLoginWindow {
       onActivityChanged: (win, active) => {
         if (!active) {
           deps.invalidate(win.webContents.id);
-          // A crashed/reloaded renderer must obtain a new login handle. Its old
-          // callbacks cannot complete or cancel the recovered window.
           this.generation++;
         }
       },
@@ -101,8 +97,6 @@ export class CloudLoginWindow {
       throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
     return this.binding.target;
   }
-  /** Every generation bump invalidates this window's login sessions, so a
-   * superseded generation has nothing left to end. */
   isSuperseded(sender: WebContents, generation: number): boolean {
     this.assertSender(sender);
     return generation < this.generation;
@@ -116,7 +110,6 @@ export class CloudLoginWindow {
     this.assertCurrent(sender, generation);
     const opener = this.binding!.opener;
     this.reset();
-    // A status notification only; never navigate/focus the user's workspace.
     if (!opener.isDestroyed()) opener.send(CLOUD_LOGIN_WINDOW.completed);
   }
   reset(): void {

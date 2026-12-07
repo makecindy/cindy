@@ -1,7 +1,3 @@
-/*
- * 测试价值：用生产 Host HTTP 和临时 SQLite、profile 验证目录读取没有副作用。
- * 最小失败输入是被更换的软链接、跨账号路径和读取中切号。tier: 无窗口联调。
- */
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -529,8 +525,6 @@ test('the route drops the old owner result when a directory read crosses an owne
   assert.equal(f.changes(), 0);
 });
 
-// Reset goes through the same production route and Desktop proxy as the
-// paired reads. Each directory is pre-existing and contains a sentinel file.
 test('reset returns the paired read state and preserves current and historical task directories', async t => {
   const f = await fixture(t);
   f.release();
@@ -630,8 +624,6 @@ test('reset drops its committed reply if the same owner gets a new database befo
   assert.equal(fs.existsSync(path.join(f.ownerRoot, 'projects-root-settings.json')), false);
 });
 
-// The settings lock is real: the other process owns it until Host observes EEXIST.
-// One registered project before that boundary and two afterwards distinguish the receipts.
 test('projects-root reset uses the projects registered while a second process holds the settings lock', { timeout: 20_000 }, async context => {
   const t = lifoCleanup(context);
   const f = await fixture(t);

@@ -1,10 +1,3 @@
-/**
- * 后台命令查看视图的纯函数(状态栏浮层与后台任务面板共用)。
- *
- * 依据:状态栏「正在后台工作(N 个命令)」此前无法查看是哪条命令、跑到哪了;浮层与命令详情
- * 依赖这些函数给出命令原文、开始时间、退出码、服务地址与「久无输出」判断。
- * 覆盖缺口:新增函数,此前无覆盖。tier: unit。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -64,7 +57,6 @@ describe('buildBackgroundCommandEntries', () => {
       remote: true,
     });
     expect(entry.startedAtMs).toBe(Date.parse('2026-12-07T02:00:00.000Z'));
-    // 没有说明时用命令原文作标题。
     expect(entry.title).toBe('make');
   });
 
@@ -122,7 +114,6 @@ describe('isBackgroundCommandStalled', () => {
     const quiet = BACKGROUND_COMMAND_STALL_MS;
     expect(isBackgroundCommandStalled({ running: true, service: false, ageMs: quiet })).toBe(true);
     expect(isBackgroundCommandStalled({ running: true, service: false, ageMs: quiet - 1 })).toBe(false);
-    // 长驻服务本来就会长时间安静;已结束的命令不再提示;读不到输出不提示。
     expect(isBackgroundCommandStalled({ running: true, service: true, ageMs: quiet * 10 })).toBe(false);
     expect(isBackgroundCommandStalled({ running: false, service: false, ageMs: quiet * 10 })).toBe(false);
     expect(isBackgroundCommandStalled({ running: true, service: false, ageMs: undefined })).toBe(false);

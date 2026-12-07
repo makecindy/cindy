@@ -4,7 +4,6 @@ import type { AppSessionMode } from '../../appSessionState.js';
 import type { SettingsFileInspection } from '../../maker-host/settings-inspection.js';
 import { inspectedValue, type ReadonlySettingsInspection, type ReadonlySettingInspection } from '../readTypes.js';
 
-/** 仅捕获已提交会话；不得调用鉴权、凭据或 ensureLoaded getter 来填充上下文。 */
 export interface CoreSettingsReadContext {
   mode: AppSessionMode;
   dataOwnerId: string;
@@ -17,7 +16,6 @@ export interface CoreSettingsReadContext {
   arch: string;
 }
 
-/** 显式注入适配器，使聚合器不依赖 runtime、provider 与 Electron 启动模块。 */
 export interface CoreSettingsStores {
   collaboration: typeof import('../../maker-host/collaboration-settings-store.js').inspectCollaborationSettings;
   agentResource: typeof import('../../maker-host/agent-resource-settings-store.js').inspectAgentResourceSettings;
@@ -68,10 +66,6 @@ function unavailable(): ReadonlySettingsInspection {
   };
 }
 
-/**
- * 这里只收集本地事实，不是上传 DTO。模型/供应商标识与模型链必须经最终白名单投影证明公开性。
- * 不求解运行时默认链、不探测权限、不触发迁移或修复；owner 变化时丢弃整次采样。
- */
 export function readCoreSettings(deps: {
   getContext(): CoreSettingsReadContext | null;
   stores: CoreSettingsStores;
@@ -113,7 +107,6 @@ export function readCoreSettings(deps: {
   read('memory', ['maker', 'claudeCode', 'codex', 'pi'], () => s.memory(context.ownerRoot));
   read('compaction', ['claudeCodeAutoCompactPct'], () => s.compaction(context.ownerRoot));
   read('compaction', ['piAutoCompactPct'], () => s.piCompaction(context.ownerRoot));
-  // Smart Contacts live in the cindy-contacts plugin; the frozen field IDs remain.
   fields['contacts.enabled'] = { status: 'unsupported' };
   fields['contacts.deviceSyncEnabled'] = { status: 'unsupported' };
   read('silentEncryptedRetry', ['enabled'], () => s.silentEncryptedRetry());
@@ -127,10 +120,8 @@ export function readCoreSettings(deps: {
   read('auxiliaryModel', ['models'], () => s.auxiliaryModel({
     ownerRoot: context.ownerRoot, userDataPath: context.userDataPath, ownerId: context.dataOwnerId,
   }));
-  // 语音润色共用辅助模型链；复用同一次观察，不能二次读出另一份事实。
   fields['voice.refinerChain'] = fields['auxiliaryModel.models']!;
   read('botModelChain', ['modelChain'], () => s.botModelChain(context.ownerRoot));
-  // The app has no vision bridge; the snapshot contract keeps its fields, now unsupported.
   fields['visionBridge.enabled'] = { status: 'unsupported' };
   fields['visionBridge.primary'] = { status: 'unsupported' };
   fields['visionBridge.fallback'] = { status: 'unsupported' };
@@ -146,7 +137,6 @@ export function readCoreSettings(deps: {
   read('autoUpdate', ['autoRelaunchOnIdle'], () => s.autoUpdate());
   read('analytics', ['analyticsEnabled'], () => s.analytics());
   read('logUpload', ['crashAutoUploadEnabled'], () => s.logUpload());
-  // There is no embedded iOS simulator; the field stays in the wire catalog.
   fields['iosSimulator.autoOpenEmbeddedPanel'] = { status: 'unsupported' };
   return current() ? { fields, collections } : unavailable();
 }
