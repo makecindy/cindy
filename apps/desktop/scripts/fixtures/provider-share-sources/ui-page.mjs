@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-/** 账号区读到之后默认收成一行(每个账号的余量写在这一行)；这里检查的是账号列表本身，先点开。 */
 async function expandAccounts(page) {
   await page.locator('[data-testid="subscription-accounts-summary"], [data-testid="subscription-accounts-body"]:not(.hidden)').first().waitFor({ state: 'attached' });
   const summary = page.getByTestId('subscription-accounts-summary');
@@ -101,7 +100,6 @@ export default {
       const dialog = page.getByRole('dialog');
       const brand = ui.case.startsWith('subscription-claude-') ? /^Anthropic/ : /^OpenAI/;
       await dialog.getByRole('button', { name: brand }).first().click();
-      // The shortcut names the CLI and carries the detected identity (2026-11-14).
       const cli = ui.case.startsWith('subscription-claude-') ? 'Claude Code' : 'Codex';
       await dialog.getByRole('button', { name: await ui.t('subscriptionAccounts.signIn.anotherAccount'), exact: true }).waitFor();
       const shortcut = dialog.getByRole('button', { name: await ui.t('subscriptionAccounts.signIn.useAccount', { cli }) });
@@ -138,11 +136,9 @@ export default {
       await expandAccounts(page);
       assert.equal(await accounts.getByText('work@example.com', { exact: true }).count(), 1);
       assert.equal(await accounts.getByRole('switch').count(), 2);
-      // Each account shows every window of its own quota once; no provider-level copy repeats one account.
       for (const identity of ['alex@example.com', 'work@example.com']) {
         const row = accounts.getByTestId('subscription-account').filter({ hasText: identity });
         for (const name of [await ui.t('quotaCard.fiveHourLabel'), await ui.t('quotaCard.weeklyLabel'), await ui.t('quotaCard.modelWeeklyLabel', { model: 'Fable' })])
-          // High-usage bars append a screen-reader severity note to their accessible name.
           assert.equal(await row.getByRole('progressbar', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }).count(), 1, `${identity}: ${name}`);
       }
       assert.equal(await page.getByRole('progressbar').count(), 6);

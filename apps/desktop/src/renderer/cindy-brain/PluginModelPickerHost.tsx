@@ -23,10 +23,8 @@ import type {
   PluginModelPickerRoute,
 } from '../../shared/pluginModelPicker';
 
-/** Per-model choices on a merged provider row (effort, Fast) that the route applies to its pick. */
 type MergedPickContext = { effort?: string; fastMode?: true | 'ultrafast' };
 
-/** A smart route's current pick as the plugin's route; the concrete fields stay a valid fallback. */
 function routeFromModelGroup(
   resolved: Extract<ModelGroupResolveResult, { outcome: 'routed' }>,
   modelGroup: string,
@@ -43,7 +41,6 @@ function routeFromModelGroup(
   };
 }
 
-/** The page supplies only an anchor. The Host owns catalogs, favorites and all selector UI. */
 export function PluginModelPickerPopover({
   request,
   onAnswer,
@@ -115,7 +112,6 @@ export function PluginModelPickerPopover({
     const bounds = guest.getBoundingClientRect();
     const { x, y, width, height } = page.rect;
     const scale = page.zoomFactor ?? 1;
-    // Never display an anchor from a different/hidden page or outside this guest's viewport.
     if (
       !bounds.width ||
       !bounds.height ||
@@ -163,8 +159,6 @@ export function PluginModelPickerPopover({
   }, [request.requestId]);
   const answer = async (value: PluginModelPickerRoute | null, options?: { cleared?: true }) => {
     if (settled.current) return true;
-    // Cancellation must reach Main even while a remote source is being checked.
-    // Its reply supersedes the in-flight selection, whose late result cannot change this UI.
     const isCancel = value === null && !options?.cleared;
     if (lock.current && (!isCancel || lock.current === 'cancel')) return false;
     const sequence = ++answerSequence.current;
@@ -218,7 +212,6 @@ export function PluginModelPickerPopover({
     },
   });
   const close = () => {
-    // Parameter edits apply on dismissal; an untouched picker returns cancellation.
     void answer(
       draft.current && JSON.stringify(draft.current) !== JSON.stringify(request.initial)
         ? draft.current
@@ -326,7 +319,6 @@ export function PluginModelPickerPopover({
   );
 }
 
-/** Host-owned presentation: selecting and editing only changes this dialog's draft. */
 export function PluginModelPickerDialog({
   request,
   deviceId,
@@ -495,7 +487,6 @@ export function PluginModelPickerHost({
   const dismissed = useRef(new Set<string>());
   useEffect(() => {
     if (!bootstrapCatalog || !request) return;
-    // Detached windows do not mount App's catalog subscription. Use the same atomic reader here.
     const refresh = () => {
       void refreshLocalCatalogSnapshot();
     };

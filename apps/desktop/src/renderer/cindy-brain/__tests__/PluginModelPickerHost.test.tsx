@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/** Test value: mounts the real Host and shared confirmation dialog. Existing picker tests do not
- * cover the plugin IPC round trip. Minimal inputs: choose/confirm, cancel, rejected source,
- * Host dismissal and a remote view. Protects plugin-security §3 and DESIGN §4; tier: unit.
- * Standalone wall time: 2.18s (2026-10-28). */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -114,7 +110,6 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
         </>
       ) : null}
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
-      {/* A model row under a merged provider route; the selector dismisses only after success. */}
       <button
         onClick={async () => {
           const picked = await props.modelGroups?.onPickMerged?.({ type: 'route', id: 'src:opus' }, { effort: 'max' });
@@ -196,7 +191,6 @@ it('returns cancellation without a model and removes the dialog on Host dismissa
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
   act(() => dismiss({ requestId: 'request' }));
   await waitFor(() => expect(screen.queryByText('为插件「示例插件」选择模型')).toBeNull());
-  // A late remote poll must not reopen a picker the Host has already settled.
   act(() => push(request));
   expect(screen.queryByText('为插件「示例插件」选择模型')).toBeNull();
 });
@@ -244,8 +238,6 @@ it('keeps the active picker when another execution computer asks for a selection
   expect(screen.queryByText('Other plugin')).toBeNull();
 });
 
-// Bug: plugin picker dropped the remote source even when the unified picker selected it.
-// Existing local-only case cannot distinguish a local provider with the same ID. Tier: unit.
 it('returns the selected share location with the confirmed model', async () => {
   selectedLocation = 'share:fixture';
   render(<PluginModelPickerHost />);
@@ -257,9 +249,6 @@ it('returns the selected share location with the confirmed model', async () => {
   })));
 });
 
-// Test value: page-local button requests must reuse the Host popover and return a route
-// immediately without a second confirmation. Minimal input: one guest and anchor; an absent
-// guest must cancel. Dialog tests do not cover this branch. User request: panel parity; tier: unit.
 it('opens the shared selector at the plugin button and returns the full choice without a dialog', async () => {
   selectedLocation = 'share:fixture';
   render(<PluginModelPickerHost />);
@@ -285,9 +274,6 @@ it('retains the popover when the Host rejects the selected route', async () => {
   await waitFor(() => expect(resolve).toHaveBeenLastCalledWith('request', null));
 });
 
-// Greptile #8964: Escape was swallowed by the selection lock during remote validation.
-// Existing rejection coverage only presses Escape after validation completes. Minimal input:
-// one unresolved route response followed by Escape; late responses must stay ignored. Tier: unit.
 it('cancels during remote validation and ignores the superseded response', async () => {
   let finishValidation!: (value: { handled: boolean; accepted: boolean }) => void;
   resolve.mockImplementationOnce(() => new Promise((done) => { finishValidation = done; }));
@@ -366,8 +352,6 @@ it('keeps ACP effort adjustments in popover draft until dismiss and cancels on E
   }));
 });
 
-// Bug(2026-12-01): ModelGroupsPickerSection called onPicked->close->answer(null) synchronously
-// before resolveModelGroup completed, cancelling the popover picker instead of submitting the group.
 it('waits for model group resolution in popover instead of cancelling on synchronous dismiss', async () => {
   let finishResolve!: (value: ModelGroupResolveResult) => void;
   modelGroupMocks.resolveModelGroup.mockImplementationOnce(
@@ -511,11 +495,6 @@ it('resolves merged provider selection in popover with modelGroup, effort, and f
     { agentDeviceId: null },
   );
 });
-// Bug 2026-12-01 (WeChat plugin): smart routes could not be chosen from a plugin's picker. A smart
-// route row dismissed the popover before its source was picked, cancelling the choice; a merged
-// provider row answered its representative model before the route was attached, dropping it.
-// Existing tests only choose concrete models. Minimal inputs: one routed resolution per row kind,
-// then an unroutable one. Tier: unit.
 const routed = (route: Extract<ModelGroupResolveResult, { outcome: 'routed' }>['route']): ModelGroupResolveResult => ({
   outcome: 'routed', groupName: 'Fast', route, modelName: 'm', sourceName: 's', why: 'order', quota: null, trace: [],
 });
@@ -557,7 +536,6 @@ it('keeps the popover open and reports it when a smart route has no usable sourc
   fireEvent.click(screen.getByText('PR跟进'));
   await screen.findByText(zh.settings.ghosts.modelPicker.unavailable);
   expect(resolve).not.toHaveBeenCalled();
-  // A plugin that cannot run remotely only gets local sources from the route.
   expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'pr-follow' }, undefined, { agentDeviceId: null });
   fireEvent.click(screen.getByText('Dismiss popover'));
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
@@ -576,9 +554,6 @@ it('keeps a merged provider route on the dialog draft until the user confirms', 
   }));
 });
 
-// Greptile review on #14392 (P1): while the dialog waited for a merged provider route to pick its
-// source, confirmation still sent the previous draft, and a late pick replaced a model chosen in
-// the meantime. Minimal input: one unresolved route pick, a concrete choice, then the late pick.
 it('waits for a route pick before confirming and ignores a pick overtaken by a newer choice', async () => {
   let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
@@ -605,7 +580,6 @@ it('waits for a route pick before confirming and ignores a pick overtaken by a n
 it('does not answer with a popover route pick overtaken by a newer choice', async () => {
   let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
-  // The newer concrete choice is rejected, so the popover stays open when the old pick returns.
   resolve.mockResolvedValue({ handled: true, accepted: false });
   render(<PluginModelPickerHost />);
   act(() => push(popover));

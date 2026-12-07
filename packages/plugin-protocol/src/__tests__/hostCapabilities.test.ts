@@ -165,7 +165,6 @@ describe('hostCapabilities protocol contracts', () => {
         { group: 'computer', server: 'cindy_computer', available: false, reason: 'unsupported', tools: [] },
       ],
     });
-    // Undeclared host services (ssh) must never leak to the calling plugin.
     expect(result.hostTools.some((entry) => entry.group === 'ssh')).toBe(false);
   });
 });

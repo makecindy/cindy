@@ -12,7 +12,6 @@ vi.mock('../localDb/ipc/sessions', () => ({
   setWorktreePathInDb: (...args: unknown[]) => setWorktreePathInDbMock(...args),
 }));
 
-// Queue read/modify/write locking is covered separately; these tests focus on persistence semantics.
 vi.mock('../device-link/crossProcessLock', () => ({
   withCrossProcessLock: (
     _lockPath: string,
@@ -137,10 +136,13 @@ describe('worktreeStore', () => {
 
   it('replaces pooled generations atomically in the registry', async () => {
     const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'pool-owner', true);
     const previous: WorktreeMeta = {
       sessionId: 'previous', name: 'old', path: '/repo/.xdt-worktrees/old',
       baseRepo: '/repo', branch: 'xdt/old', sourceBranch: 'main',
       createdAt: '2026-05-26T00:00:00.000Z', ephemeral: true,
+      ownerStamp: { dataOwnerId: 'pool-owner' },
     };
     const next: WorktreeMeta = {
       ...previous, sessionId: 'next', name: 'new', path: '/repo/.xdt-worktrees/new',
@@ -156,9 +158,23 @@ describe('worktreeStore', () => {
     expect(setWorktreePathInDbMock).toHaveBeenCalledWith(next.sessionId, next.path);
   });
 
-  // #15530: cleanup captures an alias before Git removes its directory. Compare
-  // that captured identity under the registry lock, not before waiting for it.
-  // Unit tier: production conditional del + profile JSON, controlled lock admission.
+  it.each(['switch', 'return'] as const)('does not publish when an account transition occurs under the write lock (%s)', async (transition) => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    const meta: WorktreeMeta = {
+      sessionId: 'stale-owner', name: 'stale-owner', path: path.join(profile, 'checkout'),
+      baseRepo: profile, branch: 'cindy/stale-owner', sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    await expect(store.set(meta.sessionId, meta, async () => {
+      commitVolatileAppSession('cloud', 'owner-b', true);
+      if (transition === 'return') commitVolatileAppSession('cloud', 'owner-a', true);
+    })).rejects.toThrow('Worktree ownership changed');
+    expect(store.get(meta.sessionId)).toBeNull();
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
+  });
+
   it.each(['path', 'generation', 'unchanged'] as const)('rechecks %s after waiting for the deletion lock', async (change) => {
     const store = await import('../worktree/worktreeStore');
     const previous: WorktreeMeta = {

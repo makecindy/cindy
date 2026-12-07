@@ -14,8 +14,6 @@ const mocks = vi.hoisted(() => ({
   ensureByFilter: vi.fn<(filter: ListStatusFilter) => Promise<void>>(),
 }));
 vi.mock('@/lib/sessionService', () => ({ create: mocks.create }));
-// Remote-origin resolution is only used by patchLocal, outside this snapshot /
-// creation-result suite. Do not load the remote store and transport graph here.
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => undefined }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: {
   getByFilter: (filter: ListStatusFilter) => mocks.cache.get(filter) ?? null,
@@ -41,12 +39,6 @@ function publish(change: 'updated' | 'reset' = 'updated') {
   mocks.listeners.forEach((listener) => listener(change));
 }
 
-// P03: a warm mount committed the same session snapshot twice, re-rendering its
-// consumers without new data. Existing creation tests do not cover snapshot timing.
-// Exercise the real hook with a stable cached array; preserve changed snapshots,
-// filter identity, cold loading and reset/error transitions. Tier: component/unit.
-// Standalone: 3.80 s Vitest / 5.63 s including pnpm; test body 32 ms. Launcher,
-// setup and module collection exceed the 5 s target; no real waits or module resets.
 describe('useCCSessions snapshot publication', () => {
   it('commits a warm snapshot once while still subscribing to later changes', () => {
     const cached = [{ id: 'warm' }] as Session[];
@@ -173,10 +165,6 @@ describe('useCCSessions snapshot publication', () => {
   });
 });
 
-// #7395: the real hook must report the current create error before state commits.
-// Existing submission tests inject createSession and cannot observe this boundary.
-// A separate jsdom file is needed because the recovery controller suite is pure node.
-// Minimal input: two failed creates in one React batch. Tier: component/unit.
 describe('useCCSessions creation result compatibility', () => {
   it('reports each invocation error synchronously without waiting for a React render', async () => {
     const first = createIpcError('WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED', 'Picker proof required');

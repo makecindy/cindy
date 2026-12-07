@@ -1,4 +1,3 @@
-/** 悬停、按下(鼠标按住不放)都截图;按下截完再松开,下一步从干净状态开始。 */
 async function captureStates(page, ui, name, locator) {
   await locator.hover();
   await ui.capture(`${name}-hover`, { locator });

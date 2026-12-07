@@ -395,6 +395,13 @@
     "failed": "互動頁面未能啟用，請檢查連線和插件版本後重試。"
   },
   "openLinkHost": "開啟 {{host}}",
+  "structuredStatusRunning": "執行中",
+  "structuredStatusQueued": "排隊中",
+  "structuredStatusSuccess": "成功",
+  "structuredStatusFailure": "失敗",
+  "structuredStatusWaiting": "等待中",
+  "structuredStatusCancelled": "已取消",
+  "structuredStatusSkipped": "已略過",
   "prStatus": {
     "checksFailed": "失敗",
     "checksPending": "進行中",
@@ -423,6 +430,18 @@
   "market": {
     "title": "插件市場",
     "installDestination": "安裝到：{{device}}",
+    "categories": {
+      "label": "依用途篩選插件",
+      "all": "所有分類",
+      "productivity": "辦公效率",
+      "communication": "溝通交流",
+      "creative": "創作設計",
+      "knowledge": "搜尋與知識",
+      "development": "開發工具",
+      "assistant": "AI 助理",
+      "lifestyle": "生活娛樂",
+      "other": "其他"
+    },
     "filterLabel": "按來源篩選插件",
     "filter": {
       "all": "全部",

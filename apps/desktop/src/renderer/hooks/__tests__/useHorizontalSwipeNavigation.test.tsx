@@ -88,7 +88,6 @@ describe('useHorizontalSwipeNavigation + SwipeNavigationIndicator', () => {
     });
     expect(goBack).toHaveBeenCalledTimes(1);
 
-    // After dedup window, macOS-style mouseup button 4 triggers forward cleanly.
     vi.advanceTimersByTime(150);
     act(() => {
       window.dispatchEvent(new MouseEvent('mouseup', { button: 4, bubbles: true, cancelable: true }));

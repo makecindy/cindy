@@ -1,15 +1,3 @@
-/**
- * AwayFromComputerSection —— 设置 → 通用 →「离开电脑时」(docs/product-rules/privacy-screen.md)。
- *
- * 本机决定“怎么保护”:
- *  - 保持电脑唤醒(keepAwake,全平台):电脑不休眠,屏幕照常熄屏锁屏。
- *  - 用隐私屏代替锁屏(awayGuard,支持的平台):开启后不自动熄屏锁屏,离开后由隐私屏遮住,
- *    有人碰就锁屏;远程结束后盖的隐私屏也保持常亮(关着时远程结束同样盖隐私屏,只是交给
- *    系统熄屏锁屏)。开着时「保持电脑唤醒」显示为已包含。
- *  - 离开多久后打开隐私屏:上一项开着才出现;Cindy 自己的选项加「跟随系统」。
- * 遥控端只决定这一次连接什么时候保护,不在这里设置。
- */
-
 import { Fragment, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -33,7 +21,6 @@ export function AwayFromComputerSection() {
   const awayGuard = useAwayGuardSetting();
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
-  // Hyprland draws its cover in the compositor; there is no preview there yet.
   const canPreview = platform !== 'linux';
 
   const idle = awayGuard.preview === 'idle';
@@ -66,8 +53,6 @@ export function AwayFromComputerSection() {
               ? 'settings.devices.keepAwakeIncluded'
               : awayFromComputerSettings.devicesKeepAwake.descriptionKey,
           )}
-          // The privacy screen keeps the computer awake; the user's own choice returns
-          // when it is turned off.
           checked={keepAwake || privacyOn}
           disabled={privacyOn}
           onCheckedChange={(v) => void setKeepAwake(v)}

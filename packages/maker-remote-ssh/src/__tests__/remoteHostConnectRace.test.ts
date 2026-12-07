@@ -1,14 +1,3 @@
-/**
- * RemoteHost arm 在飞期间连接断开的竞态回归 (#715 StaleForwardArmError 路径):
- * forwardIn 的成功回调在连接死后迟到到达时,record 不得误标 armed,旧连接
- * 上的野监听必须立刻拆除,ensureRemoteForward 以 stale 错误收尾 (重连后
- * rearm 才会在新连接上重新 arm)。
- *
- * 历史:本文件原测 #778 旧实现的 "rebind 阻塞 ready" 竞态;#715 改为 rearm
- * 不阻塞 ready (session 路径自己 await ensureRemoteForward 拿 arm 错误),
- * 原断言的 connect reject 场景已不存在,改写为守护等价的迟到回调污染。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 
@@ -33,7 +22,6 @@ class FakeClient extends EventEmitter {
     this.ended = true;
     queueMicrotask(() => this.emit('close'));
   }
-  /** 模拟连接死后 ssh2 对 pending global request 的迟到回调。 */
   flushForwardIn(): void {
     const pending = this.forwardInPending.splice(0);
     for (const cb of pending) cb(undefined, 47921);
@@ -125,38 +113,30 @@ describe('RemoteHost arm/disconnect race', () => {
     const host = new RemoteHost(HOST_CONFIG, { logger: noopLogger });
 
     const connectP = host.connect();
-    // doConnect 里 new Client() 在 await resolveAuth 之后,先让微任务推进。
     await flush();
     const client = h.client!;
     expect(client).toBeTruthy();
     client.emit('ready');
-    // #715: ready 立即发布 (rearm 不阻塞 connect)。
     await connectP;
     expect(host.getStatus()).toBe('ready');
 
-    // ready 后登记 forward → arm 在飞 (forwardIn pending)。
     const ensureP = host.ensureRemoteForward({
       localHost: '127.0.0.1',
       localPort: 38080,
       preferredRemotePort: 47921,
     });
-    // 立即挂上 rejection 断言,避免事件驱动期间出现 unhandled rejection。
     const assertion = expect(ensureP).rejects.toThrow(/stale connection/);
     await flush();
     expect(client.forwardInPending.length).toBe(1);
 
-    // arm 在飞期间用户断开:client 置空,status 进入 disconnected。
     await host.disconnect();
-    // forwardIn 回调此时才迟到到达 (成功)。
     client.flushForwardIn();
 
     await assertion;
     expect(host.getStatus()).toBe('disconnected');
-    // record 不得误标 armed (愿望保留,重连后 rearm 重新发起)。
     expect(host.listRemoteForwards()).toEqual([
       { localHost: '127.0.0.1', localPort: 38080, remotePort: 47921, armed: false },
     ]);
-    // 旧连接上刚绑上的野监听必须立刻拆除。
     expect(client.unforwardInCalls).toContainEqual({ addr: '127.0.0.1', port: 47921 });
   });
 
@@ -253,9 +233,6 @@ describe('RemoteHost arm/disconnect race', () => {
     }
   });
 
-  // Field logs (2026-11): a LAN host that dropped exhausted its 5 reconnects
-  // within ~31 s and stayed failed until something touched it again. Exhaustion
-  // must stay quiet, but a network change / wake gets one more bounded round.
   it('an exhausted dropped connection retries once after a network change, not in the background', async () => {
     const host = new RemoteHost(HOST_CONFIG, { logger: noopLogger });
     const connecting = host.connect();
@@ -267,7 +244,6 @@ describe('RemoteHost arm/disconnect race', () => {
       code: 'EHOSTUNREACH', address: '10.0.0.1',
     });
     const failEachAttempt = async () => {
-      // Each scheduled attempt creates a client after resolveAuth; fail it.
       const before = h.client;
       for (let i = 0; i < 20 && h.client === before; i += 1) await vi.advanceTimersByTimeAsync(1000);
       const client = h.client!;
@@ -297,7 +273,6 @@ describe('RemoteHost arm/disconnect race', () => {
       expect(host.retryAfterNetworkChange()).toBe(false);
       expect(host.getStatus()).toBe('disconnected');
 
-      // A probe that never connected (e.g. a machine list) is not recovered later.
       const probe = host.connect();
       const probeRejected = expect(probe).rejects.toThrow(/EHOSTUNREACH/);
       await vi.advanceTimersByTimeAsync(0);
@@ -350,7 +325,6 @@ describe('RemoteHost arm/disconnect race', () => {
     await flush();
     const client = h.client!;
     expect(client).toBeTruthy();
-    // First key exchange of the attempt still advances to authenticating.
     client.emit('handshake');
     expect(host.getStatus()).toBe('authenticating');
     client.emit('ready');
@@ -358,13 +332,9 @@ describe('RemoteHost arm/disconnect race', () => {
     expect(host.getStatus()).toBe('ready');
     const clientsBefore = h.createClient.mock.calls.length;
 
-    // ssh2 emits 'handshake' again for every later key exchange (Dropbear
-    // rekeys every 8h) and never re-emits 'ready'.
     client.emit('handshake');
     expect(host.getStatus()).toBe('ready');
 
-    // Before the fix these joined waitForTerminal() with no attempt in
-    // flight and hung until a manual disconnect.
     const joined = Promise.all([host.connect(), host.connect()]);
     // real-wait: enforce the real connection timeout in this rekey race.
     const timedOut = new Promise((_, reject) => setTimeout(() => reject(new Error('connect hung after rekey')), 500));
@@ -392,11 +362,6 @@ describe('RemoteHost arm/disconnect race', () => {
   });
 });
 
-/**
- * #4201: connect 认证失败时 snapshot 同时带英文正本 lastError 与结构化
- * authFailure(renderer 据此做五语渲染),二者必须同生同灭——lastError 被
- * 非认证错误替换或连接成功后,authFailure 不得残留成上一次的认证说明。
- */
 describe('RemoteHost snapshot carries a structured auth failure (#4201)', () => {
   const AUTH_HOST_CONFIG: HostConfig = {
     id: 'auth-host',
@@ -450,11 +415,9 @@ describe('RemoteHost snapshot carries a structured auth failure (#4201)', () => 
       identities: ['id_deploy'],
       cause: 'All configured authentication methods failed',
     });
-    // 英文正本仍是 lastError / reject message,供日志、isAuthFailure 与 MCP 使用。
     expect(snap.lastError).toBe(formatAuthFailureHint(snap.authFailure!));
     expect(rejected.message).toBe(snap.lastError);
     expect(isAuthFailure(rejected.message)).toBe(true);
-    // snapshot 是副本,改它不影响主机内部状态。
     snap.authFailure!.identities.push('tampered');
     expect(host.snapshot().authFailure!.identities).toEqual(['id_deploy']);
 
@@ -463,11 +426,6 @@ describe('RemoteHost snapshot carries a structured auth failure (#4201)', () => 
     expect(host.snapshot().authFailure).toBeUndefined();
   });
 
-  // Test value: main's ssh2 `level: 'agent'` path and this PR's structured
-  // authFailure both run in onError; the merge must keep the local agent
-  // diagnosis from also projecting a remote auth explanation. Minimal input:
-  // one ssh2 error tagged level='agent' whose text matches isAuthFailure.
-  // Tier: unit, in-memory client.
   it('a local ssh-agent error is not relabelled as a remote auth failure', async () => {
     const host = new RemoteHost(AUTH_HOST_CONFIG, { logger: noopLogger });
     h.outcome = { offeredCount: 1, signedCount: 0, signFailureCount: 1 };

@@ -60,7 +60,6 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
 
 export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntimePorts) {
   const localLog = createLogger('host:official-hook-dispatch');
-  // The relay receives protocol outcomes. Channel text and credentials stay out of diagnostics.
   const log = { info() {}, warn() { localLog.warn('Official hook dispatch operation failed'); } };
   const assertCurrent = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
@@ -69,7 +68,6 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const cache = createIntegrationCache({ blobStore: hostBlobStore, ingestMedia: hostMediaIngest.ingestMedia });
   const delivery = createTaskImageDelivery({ ...hostMediaJournal, ingestMedia: hostMediaIngest.ingestMedia });
-  // Keep official files in the owner-scoped tree used by Host task deletion.
   const attachmentRoot = path.join(imAttachmentsRoot(), 'telegram-official', 'sessions');
   const writeTaskColumns = async (id: string, patch: Partial<typeof sessions.$inferInsert>) => {
     assertCurrent();
@@ -101,7 +99,6 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       const workspaceSync = createProjectWorkspaceSync({
         getStore: currentStore,
         loadCatalog: () => readImProjectCatalog(ports.readHiddenProjects),
-        // This is a fresh Host settings file. No Desktop directory migration runs here.
         async registerDirectory() {},
         onSynced: result => connection.projectsChanged(result),
         log,

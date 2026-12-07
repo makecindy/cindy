@@ -1,15 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：engineModelResolvers.ts 的三个工厂交给引擎的按模型解析结果
- *   （上下文上限、输出上限、压缩阈值、核实窗口、思考档位、Codex 线程窗口）。桌面三个构造点与
- *   Node Host 都改用这三个工厂，结果必须和原来写在构造点里的闭包一致。
- * - 规则依据：原闭包在每次调用时读目录（目录随账号与目录刷新变化），按「本次实际路由」解析
- *   provider，再读用户的模型级覆盖，没有覆盖才用目录默认窗口；Codex 的 resolveModelContextLimit
- *   刻意不回落目录默认值；Pi 用完整目录和不带隐式默认的路由解析。
- * - 最小失败输入：工厂在创建时就把目录读死；Codex 上限回落了目录默认值；Claude 的输出上限、
- *   思考档位按同名但不同路由的模型取值；Pi 没带 provider 时没有落到网关描述。
- * - tier：unit（纯函数，模块边界只 mock 模型级覆盖的存储；不起进程、不读真实 profile）。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, type AgentKind, type Catalog } from '@cindy/model-providers';
 
@@ -24,7 +12,6 @@ vi.mock('../model-context-limit-store.js', () => ({
 import { createClaudeModelResolvers, createCodexModelResolvers, createPiModelResolvers } from '../engineModelResolvers.js';
 import { resolveModelContextProviderId } from '../catalog-to-descriptors.js';
 
-/** Two routes publish the same model id with different capacity, output cap and efforts. */
 function catalogFor(agent: AgentKind, contextWindow = 128_000): Catalog {
   const catalog = structuredClone(BUNDLED_CATALOG) as Catalog;
   const second = catalog.providers.find((provider) => provider.id !== 'xd')!.id;

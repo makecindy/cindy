@@ -23,6 +23,11 @@ vi.mock('../../localDb/ipc/sessions', () => ({
 vi.mock('../../worktree/restore', () => ({
   getManagedWorktreeReadinessForSession,
 }));
+const readTaskMoveStateSafely = vi.hoisted(() => vi.fn<(id: string) => unknown>(() => null));
+vi.mock('../../task-migration/moveFence', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../task-migration/moveFence')>()),
+  readTaskMoveStateSafely,
+}));
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -46,12 +51,6 @@ vi.mock('../../localDb/schema', () => ({
 }));
 
 
-// killProcessTree 的 OS 级树杀机制(taskkill 重试/进程组信号/后代兜底)由
-// proc-util.test.ts / procUtilRetry.test.ts 单独覆盖;这里只关心 script-runner
-// "何时该杀"的决策,换成直接调用 child.kill 的轻量替身,避免依赖 taskkill 子
-// 进程在本文件 spawn mock 下的复杂交互。默认同步调 onSettled(模拟"杀的动作
-// 已经做完")——个别测试需要模拟"kill 后一直不 settle"时用 mockImplementationOnce
-// 覆盖,不调 onSettled。
 const killProcessTreeMock = vi.hoisted(() =>
   vi.fn(
     (
@@ -127,8 +126,6 @@ describe('ScriptScheduleRunner', () => {
     killProcessTreeMock.mockClear();
   });
 
-  // PR #9059 / unit: hook outcomes were covered, but a deadline becoming invalid
-  // during preparation was not. The real fire entry must start no host process.
   it.each([
     ['before-hook', false], ['after-hook', false], ['before-hook', true], ['after-hook', true],
   ] as const)('settles an invalidated script dispatch (%s, manual project %s)', async (boundary, manual) => {
@@ -165,8 +162,33 @@ describe('ScriptScheduleRunner', () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  // Same lifecycle boundary as the Agent runner: archived managed owners retain
-  // their previous pause behavior, including remote workers without orcaRole.
+  it.each([
+    ['moved at fire', 'moved', 'fire', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: .*other::moved-copy/) }],
+    ['moving at fire', 'moving', 'fire', { deferred: true, deferReason: 'task-moving' }],
+    ['moved during the hook', 'moved', 'hook', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: /) }],
+  ] as const)('starts no script for a bound task %s', async (_case, state, when, outcome) => {
+    const move = { state, deviceId: 'other', sessionId: 'moved-copy' };
+    let movedNow = when === 'fire';
+    readTaskMoveStateSafely.mockImplementation((id) => (id === 'owner' && movedNow ? move : null));
+    executePreRunHookMock.mockImplementation(async () => {
+      movedNow = true;
+      return { decision: 'allow', exitCode: 0, durationMs: 1, stdout: '', stderr: '', timedOut: false };
+    });
+    spawnMock.mockImplementation(() => { throw new Error('script must not start'); });
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause: vi.fn() } as never });
+    try {
+      await expect(runner.fire({ ...schedule(), targetSessionId: 'owner', preRunHook: { command: 'check' } }, {
+        runId: 'run-owner', firedAt: 1, signal: new AbortController().signal,
+      })).resolves.toMatchObject(outcome);
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(executePreRunHookMock).toHaveBeenCalledTimes(when === 'hook' ? 1 : 0);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     { source: 'bot' },
     { orcaRole: 'worker' },
@@ -227,8 +249,6 @@ describe('ScriptScheduleRunner', () => {
     expect(pause).toHaveBeenCalledTimes(status === 'deleted' ? 1 : 0);
   });
 
-  // Archived script owners used to pause before any check. Run the production
-  // fire entry with an archived row and an idle hook; restore persists, no model runs.
   it('restores an archived script owner and leaves it active after an idle check', async () => {
     const owner = { status: 'archived' };
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
@@ -509,9 +529,6 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('does not finalize a run while a host call is still in flight (codex review #966)', async () => {
-    // sessions.dispatch/jira.add_comment 这类写操作:complete 帧比 broker.call()
-    // 的 resolve 先到达时,不能立即视为终态关 stdin——否则写操作真失败会被静默
-    // 吞掉(这轮已经报了 success)。必须等 inflight 归零才真正完成。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     let resolveCall: (value: unknown) => void = () => {};
@@ -534,13 +551,11 @@ describe('ScriptScheduleRunner', () => {
     })}\n`);
     await vi.waitFor(() => expect(broker.call).toHaveBeenCalledTimes(1));
 
-    // 脚本在调用还没返回时就抢发 complete——不该立即结束 stdin。
     child.stdout.write(`${JSON.stringify({
       protocol: 'xdt-maker-script/1',
       type: 'complete',
       resultText: 'done',
     })}\n`);
-    // 让出几个 microtask:若实现有 bug 立即 end() 了 stdin,这里就能看出来。
     await Promise.resolve();
     await Promise.resolve();
     expect(child.stdin.writable).toBe(true);
@@ -553,10 +568,6 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('waits for a call still in flight when child process exits right after complete (codex review 第三次发现)', async () => {
-    // 与上面那条不同:这次脚本发完 call+complete 后**直接退出**(不等 host 关
-    // stdin)。child.on('close') 只反映"进程没了",不反映"调用账本清了没"——
-    // 若不等 inflight 落地就去检查 completed,会误判成"没发 complete 帧"而
-    // 整轮失败,尽管脚本明明发了、调用也终将成功。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     let resolveCall: (value: unknown) => void = () => {};
@@ -583,7 +594,6 @@ describe('ScriptScheduleRunner', () => {
       type: 'complete',
       resultText: 'done',
     })}\n`);
-    // 进程直接退出——此刻 broker.call() 仍未 resolve,inflight 仍是 1。
     child.emit('close', 0);
     await Promise.resolve();
     await Promise.resolve();
@@ -593,8 +603,6 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('fails the whole run when a call in flight at complete-time later rejects (codex review #966 second pass)', async () => {
-    // 脚本在调用结果出来前就抢发 complete、而那个调用最终失败——脚本没机会看到
-    // /处理这次失败,不能悄悄用它自己声明的"成功"结论收尾,必须让整轮失败。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     let rejectCall: (err: unknown) => void = () => {};
@@ -661,15 +669,11 @@ describe('ScriptScheduleRunner', () => {
     child.emit('close', 0);
 
     await expect(resultPromise).resolves.toEqual({ sessionId: '', resultText: 'done' });
-    // 收口按 runId 调用:scheduler 并发跑多个 schedule 时只 finalize 本 run(review P1 第二轮)。
     expect(finalizeActiveCalls).toHaveBeenCalledTimes(1);
     expect(finalizeActiveCalls).toHaveBeenCalledWith('run-1');
   });
 
   it('does not hang past pause/delete when a call is still in flight after the child has already exited (codex review 第七轮)', async () => {
-    // 子进程已经 close(退出码 0),但 broker.call() 仍未 resolve——这之后若
-    // abort,不能让 fire() 永久挂起等一个已经失去意义的等待(此前 timer/abort
-    // listener 在进入这段等待前就被清掉,abort 完全够不到这里)。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     let resolveCall: (value: unknown) => void = () => {};
@@ -703,11 +707,8 @@ describe('ScriptScheduleRunner', () => {
 
     controller.abort();
     await expect(resultPromise).rejects.toThrow('script execution aborted');
-    // 子进程已经退出,pid 随时可能被 OS 复用——这个 abort 只该打断等待,绝不能
-    // 再对旧 pid 发真实的树杀(codex review 第七轮二次发现:误杀无关进程风险)。
     expect(killProcessTreeMock).not.toHaveBeenCalled();
 
-    // dangling 的 broker 调用最终落地不该再产生任何影响(没有监听者关心它了)。
     resolveCall({ ok: true });
   });
 
@@ -738,21 +739,15 @@ describe('ScriptScheduleRunner', () => {
       type: 'complete',
       resultText: 'done',
     })}\n`);
-    // 子进程已经正常退出,但 broker.call() 仍未 resolve——配置的 timeoutMs
-    // 不该在这一步就失去保护(此前进入这段等待前就 clearTimeout 了)。
     child.emit('close', 0);
 
     await expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');
-    // 同 abort 场景:子进程已退出后超时只打断等待,不对可能已被复用的 pid 树杀。
     expect(killProcessTreeMock).not.toHaveBeenCalled();
 
     resolveCall({ ok: true });
   });
 
   it('drains an in-flight side-effecting call before surfacing a timeout terminal state (codex review 第八轮)', async () => {
-    // 超时杀进程时脚本可能已发出 sessions.dispatch 这类写操作且 broker 尚未
-    // resolve——不等它落地就抛终态,run 已记 failed、schedule 锁已释放,而副作用
-    // 还在后台继续,下一轮触发可能与之并发。终态必须等在途调用(有界)收干净。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     let resolveCall: (value: unknown) => void = () => {};
@@ -765,7 +760,6 @@ describe('ScriptScheduleRunner', () => {
       { ...baseSchedule, scriptConfig: { ...baseSchedule.scriptConfig, timeoutMs: 20 } },
       { runId: 'run-1', firedAt: 1, signal: new AbortController().signal },
     );
-    // 先挂 rejection handler,防 unhandled rejection 警告。
     const assertion = expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');
 
     child.stdout.write(`${JSON.stringify({
@@ -776,11 +770,9 @@ describe('ScriptScheduleRunner', () => {
       params: { message: 'hi' },
     })}\n`);
     await vi.waitFor(() => expect(broker.call).toHaveBeenCalledTimes(1));
-    // 等真实 20ms 超时触发 killTree,再模拟进程被杀死后的 close。
     await vi.waitFor(() => expect(child.kill).toHaveBeenCalled());
     child.emit('close', null);
 
-    // 调用仍在途:终态不许先落。
     let settled = false;
     void resultPromise.catch(() => {}).finally(() => { settled = true; });
     await new Promise((r) => setTimeout(r, 30));
@@ -791,14 +783,11 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('caps the post-exit in-flight-call wait at a host deadline even without a configured timeoutMs (Greptile 五轮发现)', async () => {
-    // timeoutMs 未配置(合法:不限时)时没有整轮 timer——子进程已退出、broker
-    // 调用永不落地的话,这段等待若无自带截止时间,fire() 会占死 schedule 锁到
-    // 重启(pause/delete 虽能救,但不该依赖人工干预)。
     vi.useFakeTimers();
     try {
       const child = childProcess();
       spawnMock.mockReturnValue(child);
-      const broker = { call: vi.fn(() => new Promise(() => {})) }; // 永不落地
+      const broker = { call: vi.fn(() => new Promise(() => {})) };
       const runner = new ScriptScheduleRunner({ broker, logger: {} });
       const resultPromise = runner.fire(schedule(), {
         runId: 'run-1',
@@ -832,8 +821,6 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('decodes a multibyte UTF-8 character split across stdout chunks instead of corrupting it (codex review 第七轮)', async () => {
-    // 中文字符在 UTF-8 下是 3 字节;故意把 chunk 边界切在字符中间,验证
-    // StringDecoder 跨 chunk 维护状态、不产生替换字符(U+FFFD)。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
@@ -847,7 +834,6 @@ describe('ScriptScheduleRunner', () => {
       `${JSON.stringify({ protocol: 'xdt-maker-script/1', type: 'complete', resultText: '中文结果' })}\n`,
       'utf8',
     );
-    // 切在"结"字(3 字节)中间——第一段含前 1 字节,第二段含剩余 2 字节。
     const splitAt = frame.indexOf(Buffer.from('结', 'utf8')) + 1;
     child.stdout.write(frame.subarray(0, splitAt));
     child.stdout.write(frame.subarray(splitAt));
@@ -940,23 +926,13 @@ describe('ScriptScheduleRunner', () => {
     const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {}, notifier });
     const resultPromise = runner.fire(schedule(), { runId: 'run-1', firedAt: 1, signal: controller.signal });
 
-    // killTree() → killProcessTree(win32 分支 spawn taskkill,mock 环境下走不到;
-    // POSIX 分支 process.kill 大概率对 pid=123 失败)→ 最终回落 child.kill。
     await vi.waitFor(() => expect(child.kill).toHaveBeenCalled());
     child.emit('close', null);
     await expect(resultPromise).rejects.toThrow('script execution aborted');
-    // 用户主动 pause/delete 触发的中断不该发"失败"通知(codex review 发现);
-    // engine 那侧会把这轮记成 'aborted',不是 runner 自己再发一次误导性通知。
     expect(notifier.notify).not.toHaveBeenCalled();
   });
 
   it('arms the real force-settle timer for a pre-aborted signal, not the initial no-op (codex review 第三轮)', async () => {
-    // 回归目标:pre-abort 分支曾在 exit-promise 的执行器(它才真正赋值
-    // scheduleForceSettle)跑之前就调用了 killTree()——那一刻武装的还是最初的
-    // no-op,1.5s 强制 settle 从未被真正挂上。这里模拟"kill 已经做完但平台没有
-    // 触发 close"(不 emit 'close'),用假时钟推进 1.5s,只有 wiring 顺序正确、
-    // 真实的 scheduleForceSettle 被调用时,resultPromise 才会 settle——否则挂起
-    // 直到 vitest 测试超时,清楚地暴露回归。
     vi.useFakeTimers();
     try {
       const child = childProcess();
@@ -965,9 +941,6 @@ describe('ScriptScheduleRunner', () => {
       controller.abort();
       const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
       const resultPromise = runner.fire(schedule(), { runId: 'run-1', firedAt: 1, signal: controller.signal });
-      // 先挂上断言(attach rejection handler),再推进假时钟——避免 resultPromise
-      // 在 advanceTimersByTimeAsync 内部就 reject、而此刻还没人 catch 触发
-      // unhandled rejection 警告。
       const assertion = expect(resultPromise).rejects.toThrow('script execution aborted');
 
       await vi.advanceTimersByTimeAsync(1_500);
@@ -1023,8 +996,6 @@ describe('ScriptScheduleRunner', () => {
     );
   });
 
-  // Issue #10698 / integration: the external notification must retain the actual
-  // error after a long stderr stream, for both channels sharing the formatter.
   it('delivers the script error tail to Feishu and WeCom', async () => {
     const child = childProcess();
     spawnMock.mockReturnValue(child);
@@ -1051,9 +1022,6 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('still notifies when a genuine failure message happens to contain the word "abort" (codex review 三次发现)', async () => {
-    // 只认 ctx.signal.aborted 这个权威信号,不按错误文本猜——脚本自己的失败
-    // stderr 恰好含 'abort' 字样(如某工具打印 "operation aborted")不代表这是
-    // 我们的取消,按文本猜会把真实失败误吞成"已取消"、不通知用户。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     const notifier = { notify: vi.fn(async () => {}) };
@@ -1061,7 +1029,7 @@ describe('ScriptScheduleRunner', () => {
     const resultPromise = runner.fire(schedule(), {
       runId: 'run-1',
       firedAt: 1,
-      signal: new AbortController().signal, // 从未 abort
+      signal: new AbortController().signal,
     });
 
     child.stderr.write('fatal: operation aborted by remote server\n');
@@ -1076,9 +1044,6 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('does not crash when the script closes stdin before any frame is written (EPIPE, codex review #966)', async () => {
-    // 典型场景:命令打错/脚本起了就死,host 首次 write(start 帧)前 stdin 已关闭。
-    // Node 对零监听者的 EventEmitter 'error' 事件同步抛出——没有监听器时这里
-    // 会直接炸穿 fire() 的 async 边界,而不是走 close/error 上报正常失败。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
@@ -1095,9 +1060,6 @@ describe('ScriptScheduleRunner', () => {
   });
 
   it('drops an unknown script-reported primarySessionId instead of letting it hit the sessions FK (codex review 第九轮)', async () => {
-    // schedule_runs.session_id 对 sessions.id 有外键——脚本笔误/编造的 id 会让
-    // 引擎在 run 成功之后的落库环节撞 FK 炸掉整个收尾。查无此会话按"无会话"
-    // 降级:run 照常 success,sessionId 为空串。
     const child = childProcess();
     spawnMock.mockReturnValue(child);
     const fakeDb = {
@@ -1217,10 +1179,8 @@ describe('ScriptScheduleRunner', () => {
       USERPROFILE: 'C:\\Users\\X',
       SystemDrive: 'D:',
       ProgramData: 'D:\\ProgramData',
-      // 新旧协议标记恒注入:Python 客户端凭它在 import 期做 fd 级 stdout 接管。
       CINDY_SCRIPT_PROTOCOL: '1',
       XDT_MAKER_SCRIPT_PROTOCOL: '1',
-      // stdio 编码兜底:中文 Windows 上 Python pipe 默认 cp936,会撕坏 UTF-8 帧。
       PYTHONUTF8: '1',
     });
   });
@@ -1237,9 +1197,6 @@ describe('ScriptScheduleRunner', () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  // Bound script schedules only rely on the owner's worktree when schedule.workingDir points at
-  // (or inside) that worktree. Otherwise an owner whose old worktree is permanently gone still
-  // falls back to its conversation workspace while the script executes in schedule.workingDir.
   describe('bound script owner with permanently gone managed worktree', () => {
     const tempRoots: string[] = [];
     let priorUserDataDir: string;

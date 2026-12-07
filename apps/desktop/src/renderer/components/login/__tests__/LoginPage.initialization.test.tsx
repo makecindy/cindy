@@ -55,7 +55,6 @@ function Harness({
 }: {
   addAccount?: boolean;
   credentialStoreUnavailable?: boolean;
-  /** Left undefined as before this field existed: the context of a desktop that does not serve a Host. */
   hostUnavailableReason?: HostStartFailureReason | null;
   initialState?: DesktopLoginState | null;
 }) {
@@ -95,7 +94,6 @@ beforeEach(async () => {
   }).getProviders();
   identifierState = reduceAuthFlow(null, { type: 'providers-loaded', providers });
 
-  // Model main's epoch contract: beginAddAccount invalidates any earlier provider load.
   auth.loadLoginState.mockImplementation(async () => {
     const loadEpoch = epoch;
     await Promise.resolve();
@@ -162,7 +160,6 @@ describe('login initialization ownership', () => {
         publishState(state);
         return { success: false, code: state.code, state };
       });
-      // Navigation remains local even though no provider config was loaded.
       auth.dispatchLoginAction.mockImplementation(async (action) => {
         if (action.type !== 'back') throw new Error('back must not retry');
         const state = { step: 'entry' } as const;
@@ -272,14 +269,6 @@ describe('login initialization ownership', () => {
   });
 });
 
-/*
- * Test value (unit, real LoginPage + useLogin): client mode, the Host serving this window did not start
- * (release table 甲, 2026-11-17). Before this, the window showed the ordinary sign-in form, whose sign-in
- * and Skip Sign-In run in the window itself: the testing-period limit's "do not" path (a local session,
- * saved accounts and owner beside a Host that stays down). Minimal input: a context with or without the
- * Host's reason. Rule: the reason shows the shared error panel and no form or Skip Sign-In; without it
- * (every desktop that does not serve a Host) nothing changes.
- */
 describe('login while the Host serving this window did not start', () => {
   it('keeps the sign-in form and Skip Sign-In when the context has no Host reason', async () => {
     render(<Harness />);
@@ -303,7 +292,6 @@ describe('login while the Host serving this window did not start', () => {
     expect(screen.queryByTestId('login-local-mode')).toBeNull();
     expect(screen.queryByTestId('login-skip-entry')).toBeNull();
 
-    // Desktop holds the profile: Host refuses sign-in until the other desktop quits.
     expect(within(panel).queryAllByRole('button')).toEqual([]);
     expect(auth.dispatchLoginAction).not.toHaveBeenCalled();
     expect(auth.enterLocalMode).not.toHaveBeenCalled();
@@ -324,7 +312,6 @@ describe('login while the Host serving this window did not start', () => {
       expect(screen.queryByTestId('login-local-mode')).toBeNull();
       expect(screen.queryByTestId('login-skip-entry')).toBeNull();
 
-      // Clicking Sign In enters the delegated Host login flow while keeping Skip Sign-In hidden.
       const signInBtn = within(panel).getByTestId('login-host-recovery-sign-in');
       fireEvent.click(signInBtn);
       await screen.findByTestId('login-panel-identifier');

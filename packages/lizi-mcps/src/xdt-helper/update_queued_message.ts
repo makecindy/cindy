@@ -1,20 +1,9 @@
-/**
- * xdt-helper/update_queued_message.ts —— 修改一条尚未被消费的 lead 排队消息。
- *
- * 只能修改 lead 自己发出的排队条目(send_to_worker / initial_task 排队产生);
- * 整条正文替换,host 会按原派发格式重建消息体,消息在队列中的位置与身份不变。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * update / cancel / merge / steer / move 共用的失败码(与 host WorkerQueuedMessageFailureCode 同构)。
- * NOT_ORCA_MESSAGE 仅在操作调用方自身队列(省略 worker_id)时出现:目标条目不是协同消息。
- */
 export type QueuedMessageControlErrorCode =
   | 'UNSUPPORTED_CAPABILITY'
   | 'WORKER_NOT_FOUND'

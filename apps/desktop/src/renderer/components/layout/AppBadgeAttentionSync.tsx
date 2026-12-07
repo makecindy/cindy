@@ -43,11 +43,9 @@ function isRelaxedNotificationRestore(
   return false;
 }
 
-/** 主窗口常驻：设置/伙伴页也持续更新，独立订阅避免带动布局重渲染。 */
 export function AppBadgeAttentionSync() {
   useAuth();
   const cloud = useCompanionCloud();
-  // Count each companion once, where it runs (same rows as the teammate list).
   const allBots = useBotProfiles();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const unread = useBotUnreadCounts();
@@ -74,8 +72,7 @@ export function AppBadgeAttentionSync() {
     nonGroupCount: number;
   } | null>(null);
   const { sessions, isLoading, error } = useCCSessions({ includeArchived: 'active' });
-  // all 桶保留已归档目录 ID 用于通知去重；不能让它的历史上限挤掉 active 桶。
-  const history = useCCSessions({ includeArchived: 'all' });
+  const history = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useSyncExternalStore(remoteProjectsStore.subscribe, remoteProjectsStore.getMergedRemoteSessions);
   const allSessions = useMemo(
     () => [...sessions, ...remoteSessions].filter(session => CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)),
@@ -88,7 +85,6 @@ export function AppBadgeAttentionSync() {
   );
   const localSchedules = usePublishedAutomationScheduleSessionIndex();
   const attentionKinds = useSessionAttentionKinds();
-  // Worker 的投影由下面的 useSessionDisplayRunningState 持有(本机全部活跃 Lead)。
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const localActivities = useAgentIslandActivityMap();
   const running = useSyncExternalStore(
@@ -104,7 +100,6 @@ export function AppBadgeAttentionSync() {
     allSessions,
     runningSessionIds,
   );
-  // 远程会话只提供目录 ID 做去重，不计入角标（见 countAppAttention）。
   const count = countAppAttention({
     sessions: allSessions,
     localSchedules,
@@ -117,8 +112,6 @@ export function AppBadgeAttentionSync() {
     publishNavigationAttention({ tasks: count, teammates });
   }, [count, teammates, owner]);
   useEffect(() => {
-    // 历史桶(includeArchived:'all')只用于补齐目录 ID 做去重，它的加载/失败不影响
-    // 本桶的计数；用它 gate 整次推送会让角标永久停在旧值上(投影响应一次永不再发)。
     if (isLoading || error) return;
     const previous = previousBadge.current?.owner === owner ? previousBadge.current : null;
     const groupNotificationModes = new Map<string, ChatGroupNotificationMode | undefined>(
@@ -127,7 +120,6 @@ export function AppBadgeAttentionSync() {
     const unreadBadgeGroupIds = new Set(unreadAttentionGroups.map(group => group.id));
     const nonGroupCount = count + unreadLocalBots;
     const badgeCount = nonGroupCount + unreadBadgeGroupIds.size;
-    // Batch refreshes can restore previously suppressed unread and remove old attention while new unread arrives.
     const windowsHasNewAttention = usesTaskbarAttention && previous
       ? nonGroupCount > previous.nonGroupCount || unreadAttentionGroups.some(
           group => !previous.unreadBadgeGroupIds.has(group.id)
@@ -149,7 +141,6 @@ export function AppBadgeAttentionSync() {
         if (previousBadge.current === next) previousBadge.current = previous;
         log.warn('failed to update app attention count', err);
       });
-    // 卸载/切路由不是已读，不清图标；下次挂载会重新提交完整投影。
   }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner]);
   return null;
 }

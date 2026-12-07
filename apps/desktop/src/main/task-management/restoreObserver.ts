@@ -5,12 +5,6 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { sessions } from '../localDb/schema.js';
 import { taskManagementScope, taskManagementStore } from './store.js';
 
-/**
- * The restore observer (localDb/sessionRestoreRetention.ts setSessionRestoreObserver): before an archived
- * task is made active, record when, so idle archiving keeps it for its retention days (eligibility.ts
- * 'restored'). Metadata is persisted before restoring, including manual/remote/Agent restores. The desktop's
- * task management (service.ts) and the Node Host (apps/host task-restore.ts) install this one function.
- */
 export async function recordTaskArchiveRestores(
   ids: readonly string[],
   db: DbClient['drizzle'],

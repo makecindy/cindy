@@ -1,10 +1,3 @@
-/**
- * 伙伴群聊在手机上的数据边界（docs/product-rules/bot-group-chat.md §8）。
- *
- * 群走 Remote Resource 协议：列表是 `bot-groups` 集合，群详情是 `bot-group-chat` 块，
- * 操作是集合动作。电脑是唯一的规则执行方，这里只做三件事：把电脑发来的数据当不可信
- * 输入逐字段校验、把被拒的动作读回群聊错误码、给列表与发送准备纯函数。不碰 React。
- */
 import { resolveRemoteText, type RemoteActionEffect, type RemoteCollectionItem, type RemoteResource, type RemoteResourceAvatar, type RemoteResourceRef } from '@cindy/device-link';
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
@@ -42,9 +35,7 @@ import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { isPayloadDesktopLocalMediaUrl } from '@cindy/maker-shared/payload-summary';
 import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
 
-/** Member links point at the teammates collection; avatars come from its cached rows. */
 export const BOT_GROUP_TEAMMATES_COLLECTION_ID = 'teammates';
-/** Declared on `get` so the host sends the structured chat block instead of Markdown. */
 export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE];
 
 export function botGroupResourceRef(groupId: string): RemoteResourceRef {
@@ -60,7 +51,6 @@ function recordOf(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-/** Old desktops have no group collection: the phone then hides groups entirely. */
 export function hasBotGroupCollection(manifest: unknown): boolean {
   const collections = recordOf(manifest)?.collections;
   return Array.isArray(collections) && collections.some((collection) => {
@@ -74,7 +64,6 @@ export interface BotGroupMemberLink {
   label: string;
 }
 
-/** Members of a list row, in member order, from the row's `member` links. */
 export function botGroupMemberLinks(item: Pick<RemoteCollectionItem, 'links'>, locale: string): BotGroupMemberLink[] {
   const seen = new Set<string>();
   return item.links.flatMap((link) => {
@@ -87,7 +76,6 @@ export function botGroupMemberLinks(item: Pick<RemoteCollectionItem, 'links'>, l
   });
 }
 
-/** Group rows: newest activity first, one row per host and group, filtered by name or member. */
 export function orderedBotGroups<T extends { host: { deviceId: string }; item: RemoteCollectionItem }>(
   rows: readonly T[],
   query: string,
@@ -109,8 +97,6 @@ export function orderedBotGroups<T extends { host: { deviceId: string }; item: R
   }
   return [...unique.values()].sort((a, b) => (b.item.display.timestamp ?? 0) - (a.item.display.timestamp ?? 0));
 }
-
-// ---- Chat block validation ------------------------------------------------------
 
 const MEMBER_STATUSES = new Set<BotGroupMemberStatus>(['active', 'paused', 'error', 'archived', 'deleting', 'missing']);
 const MESSAGE_KINDS = new Set<BotGroupMessageView['kind']>(['message', 'round-end', 'notice', 'plan', 'plan-end']);
@@ -165,7 +151,7 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
   try {
     const url = new URL(text(record.avatarUrl, 4_096) ?? '');
     if (url.protocol === 'https:' && !url.username && !url.password) avatarUrl = url.href;
-  } catch { /* Invalid public images leave the existing avatar fallback intact. */ }
+  } catch { }
   return {
     botId,
     name,
@@ -181,7 +167,6 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
     ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
-    // The computer running my companion: its group tasks are read there, not on the route's computer.
     ...(id(record.homeDeviceId) ? { homeDeviceId: id(record.homeDeviceId)! } : {}),
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
     ...(record.role === 'owner' || record.role === 'admin' || record.role === 'member' || record.role === 'guest' ? { role: record.role } : {}),
@@ -197,10 +182,6 @@ function parseMentions(value: unknown): BotGroupMention {
   return { all: record?.all === true, ...(record?.allBots === true ? { allBots: true } : {}), botIds: stringList(record?.botIds, 32, MAX_ID) };
 }
 
-/**
- * What the user attached to a message. Only the computer's media address of an image is
- * kept (read through remote media); host paths never reach the phone.
- */
 function parseAttachment(value: unknown): BotGroupAttachment | null {
   const record = recordOf(value);
   const attachmentId = id(record?.id);
@@ -218,7 +199,6 @@ function parseAttachment(value: unknown): BotGroupAttachment | null {
     url: url && isPayloadDesktopLocalMediaUrl(url) ? url : null,
     path: null,
     ...(record.annotated === true ? { annotated: true } : {}),
-    // Not on the computer yet: kept so the phone shows loading / unavailable, not an openable file.
     ...(state ? { state } : {}),
   };
 }
@@ -263,15 +243,12 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
   const authorKind = enumOf(record?.authorKind, AUTHOR_KINDS);
   const content = text(record?.content, MAX_TEXT);
   const createdAt = finite(record?.createdAt);
-  // Unknown future kinds are dropped rather than shown as ordinary chat.
   if (!record || !messageId || sequence === null || !kind || !authorKind || content === null || createdAt === null) return null;
   const noticeCode = typeof record.noticeCode === 'string' && NOTICE_CODES.has(record.noticeCode)
     ? record.noticeCode as BotGroupMessageView['noticeCode']
     : null;
   const quote = parseBotGroupQuoteView(record.quote);
-  // A task this teammate started from the group (bot-group-chat.md §10); older computers send none.
   const task = authorKind === 'bot' ? parseBotGroupTaskCardView(record.task) : null;
-  // The live card (revision 2): computers already send it; without it the bubble was empty.
   const liveTask = authorKind === 'bot' && record.deleted !== true ? parseBotGroupLiveTaskView(record.liveTask) : null;
   const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
@@ -301,8 +278,6 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(kind === 'notice' && record.capabilityNoticeCode === 'GROUP_ASSISTANT_DEVICE_REQUIRED' && record.canChooseAssistantDevice === true ? { canChooseAssistantDevice: true as const } : {}),
     planId: optionalId(record.planId),
     files: stringList(record.files, MAX_FILES, 1_024),
-    // Older computers send no attachments.
-    // 引用回复 and the tombstone it degrades to; older computers send neither.
     ...(record.deleted === true ? { deleted: true } : {}),
     ...(quote ? { quote } : {}),
     ...(task ? { task } : {}),
@@ -326,9 +301,6 @@ function parseStep(value: unknown): BotGroupPlanStepView | null {
   const task = text(record?.task, 4_096);
   if (!record || position === null || !botId || !status || task === null) return null;
   return { position, botId, canStop: record.canStop === true, botName: text(record.botName, MAX_NAME) ?? '', task, status,
-    // An explicit null means the turn published nothing (NO_REPLY); a missing field is an older
-    // projection that never reported it. Keeping them apart is what lets the queue show a skipped
-    // turn instead of claiming it spoke (#9909).
     ...(record.resultMessageId === null ? { resultMessageId: null }
       : id(record.resultMessageId) ? { resultMessageId: id(record.resultMessageId)! } : {}),
     ...(id(record.executionId) ? { executionId: id(record.executionId)! } : {}),
@@ -341,7 +313,6 @@ function parsePlan(value: unknown): BotGroupPlanView | null {
   const status = enumOf(record?.status, PLAN_STATUSES);
   if (!record || !planId || !status || !Array.isArray(record.steps)) return null;
   const steps = record.steps.slice(0, 32).map(parseStep);
-  // A plan with an unreadable step would misstate who does what; show it as unreadable instead.
   if (steps.length === 0 || steps.some((step) => step === null)) return null;
   const currentStep = record.currentStep === null ? null : finite(record.currentStep);
   return {
@@ -352,14 +323,12 @@ function parsePlan(value: unknown): BotGroupPlanView | null {
     canStop: typeof record.canStop === 'boolean' ? record.canStop : record.kind ? false : undefined,
     canManage: typeof record.canManage === 'boolean' ? record.canManage : undefined,
     canAdd: typeof record.canAdd === 'boolean' ? record.canAdd : undefined,
-    // The setting belongs to this computer; only a new host explicitly offers remote control.
     autoContinue: typeof record.autoContinue === 'boolean' ? record.autoContinue : undefined,
     canSetAutoContinue: record.canSetAutoContinue === true,
     organizerBotId: id(record.organizerBotId) ?? '',
     organizerName: text(record.organizerName, MAX_NAME) ?? '',
     steps: steps as BotGroupPlanStepView[],
     currentStep,
-    // Host paths never leave the computer.
     workDir: null,
     branch: text(record.branch, 1_024),
     createdAt: finite(record.createdAt) ?? 0,
@@ -431,11 +400,6 @@ function parseLastMessage(value: unknown): BotGroupLastMessage | null {
   };
 }
 
-/**
- * The host's `bot-group-chat` block data, validated field by field. Returns null when
- * the essentials (id, name, members, messages) are unreadable; malformed messages and
- * plans are dropped one by one so a single bad entry cannot blank the conversation.
- */
 export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | null {
   const record = recordOf(value);
   const groupId = id(record?.id);
@@ -443,7 +407,6 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   if (!record || !groupId || name === null || !Array.isArray(record.members) || !Array.isArray(record.messages)) return null;
   const serverBacked = record.serverBacked === true;
   const members = record.members.slice(0, 16).flatMap((raw) => {
-    // Older local groups contain only bot profiles and omit actorKind.
     const member = parseMember(raw, serverBacked ? undefined : 'bot');
     return member ? [member] : [];
   });
@@ -492,7 +455,6 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
         const id = text(device?.id, 200), name = text(device?.name, 200);
         return id && name ? [{ id, name }] : [];
       }),
-      // A newer computer names this account's own requests waiting for a computer; older ones omit it.
       ...(Array.isArray(record.assistantDeviceWaits) ? { assistantDeviceWaits: record.assistantDeviceWaits.slice(0, 20).flatMap(raw => {
         const wait = recordOf(raw);
         const executionId = text(wait?.executionId, 200), sourceMessageId = text(wait?.sourceMessageId, 200);
@@ -504,7 +466,6 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
       ? { notificationMode: record.notificationMode,
         ...(typeof record.notificationModeInherited === 'boolean' ? { notificationModeInherited: record.notificationModeInherited } : {}) } : {}),
     ...(Number.isSafeInteger(record.revision) && Number(record.revision) > 0 ? { revision: Number(record.revision) } : {}),
-    // 群介绍 shows on the phone; this path only renames (the computer ignores the rest).
     ...(text(record.topic, 250) ? { topic: text(record.topic, 250)! } : {}),
     ...(text(record.description, 2_000) ? { description: text(record.description, 2_000)! } : {}),
     supportsMemberRemoval: record.supportsMemberRemoval === true,
@@ -533,12 +494,10 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     hasMoreBefore: record.hasMoreBefore === true,
     round: parseRound(record.round),
     plans,
-    // Older computers would drop attachments on `send`; only an explicit yes offers them.
     supportsAttachments: record.supportsAttachments === true,
   };
 }
 
-/** The chat block of a group resource read with `BOT_GROUP_CLIENT_PRIMITIVES`. */
 export function botGroupChatDataFromResource(resource: Pick<RemoteResource, 'blocks'>): BotGroupRemoteChatData | null {
   const block = resource.blocks?.find((candidate) => candidate.primitive === BOT_GROUP_CHAT_PRIMITIVE
     || candidate.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE || candidate.primitive === BOT_GROUP_EXECUTION_PRIMITIVE);
@@ -550,9 +509,6 @@ export function botGroupChatDataFromResource(resource: Pick<RemoteResource, 'blo
   return data;
 }
 
-// ---- Actions ---------------------------------------------------------------
-
-/** Specific codes first: the transport code (INVALID_PARAMS / NOT_FOUND) wraps them. */
 const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'INVALID_ATTACHMENT',
   'ATTACHMENT_UNAVAILABLE',
@@ -579,13 +535,11 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'INVALID_PARAMS',
 ];
 
-/** The group error code a refused action carries (as its message), if any. */
 export function botGroupErrorCode(error: unknown): BotGroupErrorCode | null {
   const message = formatRemoteError(error);
   return ERROR_CODES.find((code) => new RegExp(`(^|[^A-Z_])${code}([^A-Z_]|$)`).test(message)) ?? null;
 }
 
-/** The new group a `create` action navigated to. */
 export function createdBotGroupId(effects: readonly RemoteActionEffect[] | undefined): string | null {
   for (const effect of effects ?? []) {
     if (effect.kind !== 'navigate' || effect.target.kind !== 'resource') continue;
@@ -595,10 +549,6 @@ export function createdBotGroupId(effects: readonly RemoteActionEffect[] | undef
   return null;
 }
 
-/**
- * The same projection the teammates collection uses for a Bot avatar, from a member's
- * raw fields. Used only when the teammates cache has no row for that Bot.
- */
 export function botGroupMemberAvatar(member: Pick<BotGroupMemberView, 'avatar' | 'avatarColor' | 'name'>): RemoteResourceAvatar {
   const value = member.avatar;
   const kind = value.startsWith('cindy://avatar/')
@@ -617,18 +567,12 @@ export function botGroupMemberAvatar(member: Pick<BotGroupMemberView, 'avatar' |
 export interface BotGroupSendAttempt {
   text: string;
   division: boolean;
-  /** Ids of the attached uploads, in order. */
   attachmentIds: readonly string[];
-  /** Explicit target identity, independent of the displayed names. */
   mentionSignature?: string;
   quoteMessageId?: string;
   clientId: string;
 }
 
-/**
- * A retry of the same text, targets, 「分工」 tag and attachments reuses its
- * clientId, so the host returns the message it already stored instead of writing it twice.
- */
 export function nextBotGroupSendAttempt(
   previous: BotGroupSendAttempt | null,
   text: string,

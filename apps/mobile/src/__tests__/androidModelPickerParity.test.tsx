@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Android 模型 / 权限 / 目标面板与 iOS 的交互对齐(外观仍是 SheetModal + RN 自绘行)。
- * react-native 用 DOM 桩替身渲染,按 testID / aria 属性断言信息结构与交互时机。
- */
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,11 +146,14 @@ vi.mock("lucide-react-native", async () => {
       "Check",
       "ChevronDown",
       "ChevronRight",
+      "ChevronUp",
       "ChevronsUpDown",
+      "Ellipsis",
       "LayoutGrid",
       "Search",
       "SlidersHorizontal",
       "Star",
+      "StarOff",
       "X",
       "Zap",
       "Hand",
@@ -231,8 +230,12 @@ vi.mock("@/components/MobileAgentMark", async () => {
 vi.mock("@/session/MobileProviderMark", async () => {
   const { createElement: el } = await import("react");
   return {
-    MobileProviderMark: ({ providerId, remote }: AnyProps) =>
-      el("i", { "data-provider-mark": providerId, ...(remote ? { "data-remote-mark": "" } : {}) }),
+    MobileProviderMark: ({ providerId, logoKind, remote }: AnyProps) =>
+      el("i", {
+        "data-provider-mark": providerId,
+        ...(logoKind ? { "data-logo-kind": logoKind } : {}),
+        ...(remote ? { "data-remote-mark": "" } : {}),
+      }),
     MobileModelIconMark: ({ providerId, remote }: AnyProps) =>
       el("i", { "data-model-mark": providerId, ...(remote ? { "data-remote-mark": "" } : {}) }),
   };
@@ -255,6 +258,7 @@ vi.mock("@/session/SheetModal", async () => {
 vi.mock("@/session/SheetSurface", async () => {
   const { createElement: el } = await import("react");
   return {
+    SHEET_HORIZONTAL_PADDING: 20,
     SheetSurface: ({
       children,
       title,
@@ -452,21 +456,19 @@ describe("Android unified model picker follows the iOS structure", () => {
     expect(props.onQuery).toHaveBeenCalledWith("");
   });
 
-  it("replaces chip filters with a Source entry that opens a secondary page with quota bars", () => {
+  it("keeps sources on a rail above the list, with quota bars and no secondary page", () => {
     const props = unifiedProps();
     render(createElement(UnifiedModelPickerView, props as never));
-    expect(byId("modelSheet.source.p1")).toBeNull();
-    click("modelSheet.filter");
-    expect(byId("modelSheet")!.getAttribute("data-title")).toBe(
-      "models.unified.source",
-    );
-    // 列表保持挂载以保留位置，但来源页打开时不能访问隐藏的搜索框。
-    expect(byId("modelSheet.search")!.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(byId("modelSheet.filter")).toBeNull();
     const quota = byId("modelSheet.source.p1.quota")!;
     expect(quota.getAttribute("role")).toBe("progressbar");
     expect(quota.getAttribute("aria-valuenow")).toBe("40");
     expect(byId("modelSheet.source.all")!.getAttribute("aria-selected")).toBe(
       "true",
+    );
+    expect(byId("modelSheet.source.all")!.textContent).toBe("");
+    expect(byId("modelSheet.source.p1")!.getAttribute("aria-selected")).toBe(
+      "false",
     );
     click("modelSheet.source.p1");
     expect(props.onFilter).toHaveBeenCalledWith("p1");
@@ -474,14 +476,67 @@ describe("Android unified model picker follows the iOS structure", () => {
       "models.picker.title",
     );
     expect(byId("modelSheet.search")).not.toBeNull();
+    render(createElement(UnifiedModelPickerView, unifiedProps({ filter: "p1" }) as never));
+    expect(byId("modelSheet.source.p1")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(byId("modelSheet.source.p1")!.textContent).toBe("");
+    expect(byId("modelSheet.source.p1.quota")!.getAttribute("aria-valuenow")).toBe(
+      "40",
+    );
   });
 
-  it("renders titled groups in the given order with selection state and separate settings targets", () => {
-    const props = unifiedProps();
+  it("clears the query when a source is picked during a search", () => {
+    const props = unifiedProps({ query: "gpt", filter: "p1" });
+    render(createElement(UnifiedModelPickerView, props as never));
+    expect(byId("modelSheet.source.all")!.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    click("modelSheet.source.p1");
+    expect(props.onQuery).toHaveBeenCalledWith("");
+    expect(props.onFilter).toHaveBeenCalledWith("p1");
+  });
+
+  it("puts an icon before every sub-tab name: grid, star and the App's brand marks", () => {
+    const onSelect = vi.fn();
+    const props = unifiedProps({
+      filter: "p1",
+      subTabs: {
+        label: "models.unified.brandTabs",
+        tabs: [
+          { key: "all", label: "All", symbol: "all" },
+          { key: "favorites", label: "Favorites", symbol: "favorites" },
+          { key: "google", label: "Google", providerMark: { name: "Google", logoKind: "google" } },
+          { key: "namespace:acme", label: "acme", providerMark: { name: "acme" } },
+        ],
+        active: "favorites",
+        onSelect,
+      },
+    });
+    render(createElement(UnifiedModelPickerView, props as never));
+    const icon = (tab: string, selector: string) => byId(`modelSheet.subTabs.${tab}`)!.querySelector(selector);
+    expect(icon("all", '[data-icon="LayoutGrid"]')).not.toBeNull();
+    expect(icon("favorites", '[data-icon="Star"]')!.getAttribute("data-fill")).not.toBe("none");
+    expect(icon("google", '[data-logo-kind="google"]')).not.toBeNull();
+    expect(icon("namespace:acme", "i")).not.toBeNull();
+    expect(byId("modelSheet.subTabs.google")!.textContent).toContain("Google");
+    click("modelSheet.subTabs.google");
+    expect(onSelect).toHaveBeenCalledWith("google");
+  });
+
+  const rowQuick = () => ({
+    optionsOf: () => ({ efforts: ["low", "high"], speeds: [] }),
+    onChange: vi.fn(),
+  });
+
+  it("renders titled groups in the given order with selection state and one row-end control", () => {
+    const props = unifiedProps({ rowQuick: rowQuick() });
     render(createElement(UnifiedModelPickerView, props as never));
     const groups = [
       ...host.querySelectorAll('[data-testid^="modelSheet.group."]'),
-    ].map((node) => node.getAttribute("data-testid"));
+    ]
+      .map((node) => node.getAttribute("data-testid")!)
+      .filter((id) => id.split(".").length === 3);
     expect(groups).toEqual([
       "modelSheet.group.favorites",
       "modelSheet.group.p1",
@@ -495,8 +550,34 @@ describe("Android unified model picker follows the iOS structure", () => {
     );
     click("modelSheet.model.p1::m1");
     expect(props.onSelect).toHaveBeenCalledTimes(1);
+    expect(byId("modelSheet.model.p1::m1.optionsButton")).toBeNull();
+    const menu = native.menus.get("modelSheet.model.p1::m1.quickMenu")!;
+    expect(menu.actions.at(-1)!.id).toBe("more-settings");
+    act(() => menu.onAction("effort:high"));
+    expect(props.rowQuick.onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "p1::m1" }),
+      expect.objectContaining({ effort: "high" }),
+    );
+    act(() => menu.onAction("more-settings"));
+    expect(props.onOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives rows without quick options a single detail control", () => {
+    const props = unifiedProps();
+    render(createElement(UnifiedModelPickerView, props as never));
+    expect(byId("modelSheet.model.p1::m1.quick")).toBeNull();
     click("modelSheet.model.p1::m1.optionsButton");
     expect(props.onOptions).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("opens settings straight from the row-end control when the build has no native menu", () => {
+    native.menu = false;
+    const props = unifiedProps({ rowQuick: rowQuick() });
+    render(createElement(UnifiedModelPickerView, props as never));
+    click("modelSheet.model.p1::m1.quick");
+    expect(props.onOptions).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).not.toHaveBeenCalled();
   });
 
   function optionsProps(overrides: AnyProps = {}) {
@@ -531,7 +612,6 @@ describe("Android unified model picker follows the iOS structure", () => {
     expect(
       byId("modelSheet.harness.codex")!.getAttribute("aria-selected"),
     ).toBe("true");
-    // 缺能力的 Harness 不写配置(不再使用非空断言)。
     click("modelSheet.harness.claude-code");
     expect(props.options.onChange).not.toHaveBeenCalled();
     click("modelSheet.harness.pi");
@@ -648,7 +728,6 @@ describe("Android legacy model list groups by source like iOS", () => {
       "list.group.api",
     ]);
     expect(groups[0].textContent).toContain("ChatGPT · me@example.com");
-    // 账号已写进来源名时不重复。
     expect(groups[1].textContent).toContain("API me@example.com");
     expect(groups[1].textContent).not.toContain(
       "API me@example.com · me@example.com",
@@ -664,7 +743,6 @@ describe("Android legacy model list groups by source like iOS", () => {
     );
     expect(rows[0].querySelector('[data-icon="Check"]')).not.toBeNull();
     expect(rows[1].querySelector('[data-icon="Check"]')).toBeNull();
-    // 来源品牌 mark 保留。
     expect(rows[0].querySelector('[data-model-mark="sub"]')).not.toBeNull();
   });
 
@@ -724,7 +802,6 @@ describe("Android legacy model list groups by source like iOS", () => {
     );
     const layout = (key: string, y: number) =>
       act(() => native.layouts.get(key)!({ nativeEvent: { layout: { y } } }));
-    // 选中行的布局回调挂在分组的直接子节点上(不是内层按钮),y 相对分组。
     expect(native.layouts.has("list:selectedRow")).toBe(false);
     layout("list.selectedRow", 40);
     expect(onSelectedRowLayout).not.toHaveBeenCalled();
@@ -819,7 +896,6 @@ describe("Android permission picker selection matches iOS", () => {
     expect(order).toEqual(["close"]);
     act(() => native.onClosed?.());
     expect(order).toEqual(["close", "select:bypassPermissions"]);
-    // 背板关闭等后续 onClosed 不会重放上一次选择。
     act(() => native.onClosed?.());
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
@@ -904,7 +980,6 @@ describe("Android goal form follows the iOS form", () => {
     click("contextSheet.goalNoProgressOptions.option.unlimited");
     expect(byId("contextSheet.goalNoProgressOptions.option.3")).toBeNull();
     click("contextSheet.goalMaxTurnsOptions.trigger");
-    // 历史自定义值前置保留。
     expect(
       byId("contextSheet.goalMaxTurnsOptions.option.17")!.getAttribute(
         "aria-selected",
