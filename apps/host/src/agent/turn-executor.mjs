@@ -1049,21 +1049,42 @@ export function createTurnExecutor(deps) {
     return rows;
   }
 
-  // A runtime refresh occurs inside an active send transaction. It must never
-  // settle that input, delete its turn, or clear its persisted reply state.
-  async function closeRuntime(id, onlyIfCurrent = false) {
-    const maker = deps.getMaker();
-    const session = maker.getSession(id);
-    const turn = turns.get(id);
+  function releaseRuntimeBinding(id) {
     deps.interactions?.detach(id);
     // The bound instance closes here; release it before the binding goes away.
     releaseBinding(id);
     bindings.get(id)?.unsubscribe();
     bindings.delete(id);
     wireNotes.reset(id);
+  }
+
+  // A runtime refresh occurs inside an active send transaction. It must never
+  // settle that input, delete its turn, or clear its persisted reply state.
+  async function closeRuntime(id, onlyIfCurrent = false) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    const turn = turns.get(id);
+    releaseRuntimeBinding(id);
     if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
+  }
+
+  async function refreshRuntimeIfIdle(id) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    if (!session) return true;
+    if (session.hasStartedClosing() || (deps.interactions?.pending(id)?.length ?? 0) > 0) return false;
+    const turn = turns.get(id);
+    const closing = maker.closeSessionIfCurrent(session, 'runtime-refresh', { onlyIfIdle: true });
+    if (!session.hasStartedClosing()) {
+      await closing;
+      return false;
+    }
+    releaseRuntimeBinding(id);
+    await closing;
+    confirmLearnDrain(turn, session, histories.get(id), 'closed');
+    return true;
   }
 
   function bindTurnSession(id, session) {
@@ -1599,6 +1620,7 @@ export function createTurnExecutor(deps) {
      * move closes an idle runtime this way (session-move.ts).
      */
     closeRuntime: id => closeRuntime(id),
+    refreshRuntimeIfIdle,
     /** The runtime the Host binds for a task (the product-turn failure gate's current-owner check). */
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,

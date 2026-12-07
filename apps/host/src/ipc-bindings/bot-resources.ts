@@ -87,8 +87,8 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       };
       await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, scope.assertWritable, bot.projectMode);
       await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check);
-      await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, scope.assertWritable);
       if (bot.projectMode) await migrateHostTeammateProjectMemory(scope.root, bot.botId, scope.assertWritable);
+      await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, bot.projectMode, scope.assertWritable);
     });
   }
 

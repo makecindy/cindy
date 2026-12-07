@@ -519,9 +519,9 @@ export function createInputQueue(deps) {
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
           refuseWhileHeld();
-          await executor.closeRuntime(id, true);
+          const refreshed = await executor.refreshRuntimeIfIdle(id);
           assertCurrent();
-          if (companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
+          if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
         const rebuilt = await rollover?.prepareUnhealthySession(id);
         // A healthy result also crosses an await before the transaction reads the live session.

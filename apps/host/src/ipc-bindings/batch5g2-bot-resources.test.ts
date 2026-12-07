@@ -27,7 +27,7 @@ import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/be
 import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { botProfileDir, botProfileMemoryDir, writeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
-import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { teammateProjectMemoryDir, teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { iterateBotSkillRuntimeSummaries } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeSource.js';
 import { botSkillsDir, saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -443,6 +443,44 @@ test('a parent write during rollback adds a new shard without restoring a delete
     assert.equal((await new MemoryStorage(deleted.directory).read(deleted.filename)).body, 'Deleted after migration');
   });
 
+test('project memory imports new rollback shards after the project receipt without restoring deletions', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot, true);
+  const home = botProfileMemoryDir(h.root, bot);
+  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
+  const { filename: existing } = await (await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true })).write(seedMemory);
+  const read = (filename: string) => h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+  await h.migrate();
+  assert.equal((await read(existing)).body, seedMemory.body);
+  assert.ok(fs.existsSync(path.join(project, '.cindy-host-resource-memory-v1.json')));
+
+  const removed = await writePreviousHostMemory(h, h.legacyHostCwd, 'remove-after-upgrade', 'Old Host shard');
+  await h.reopen();
+  await h.migrate();
+  const revision = await read(removed.filename);
+  assert.equal(revision.body, 'Old Host shard');
+  assert.ok(fs.existsSync(path.join(project, removed.filename)));
+  assert.equal(fs.existsSync(path.join(home, removed.filename)), false);
+  await h.invoke('memory:delete', { botId: bot, filename: removed.filename, expectedUpdatedAt: revision.updatedAt });
+
+  const added = await writePreviousHostMemory(h, h.legacyHostCwd, 'write-after-rollback', 'Saved during rollback');
+  assert.equal((await new MemoryStorage(added.directory).read(added.filename)).body, 'Saved during rollback');
+  assert.equal((await new MemoryStorage(removed.directory).read(removed.filename)).body, 'Old Host shard');
+  await h.reopen();
+  await h.migrate();
+  assert.equal((await read(added.filename)).body, 'Saved during rollback');
+  assert.ok(fs.existsSync(path.join(project, added.filename)));
+  assert.equal(fs.existsSync(path.join(home, added.filename)), false);
+  await assert.rejects(read(removed.filename), { code: 'NOT_FOUND' });
+
+  await h.reopen();
+  const before = h.fingerprint();
+  await h.migrate();
+  assert.deepEqual(h.fingerprint(), before);
+  assert.equal((await read(added.filename)).body, 'Saved during rollback');
+  await assert.rejects(read(removed.filename), { code: 'NOT_FOUND' });
+});
+
 test('an old directory receipt preserves deletions while switching to filename tracking', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(bot);
@@ -569,11 +607,19 @@ test('legacy Home and shelves cannot reactivate an owner-disabled skill after tw
   assert.equal(fs.existsSync(path.join(shelf, 'SKILL.md')), true);
 });
 
-test('the next normal Host send reopens the runtime after a memory save acknowledgement', { timeout: 60_000 }, async t => {
+test('a memory save refreshes only on an idle Host send without interrupting background work', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   const filename = await seedLegacy(h);
   await h.migrate();
   const maker = createFakeMaker();
+  const loaded = new Map<string, string>();
+  const create = maker.createSession.bind(maker);
+  maker.createSession = async options => {
+    const runtime = await create(options);
+    const storage = new MemoryStorage(botProfileMemoryDir(h.root, bot));
+    loaded.set(runtime.instanceId, (await storage.read(filename)).body);
+    return runtime;
+  };
   const persisted: Array<{ sessionId: string }> = [];
   const queue = createInputQueue({
     getMaker: () => maker, hub: { publish() {} }, statDirectory: async () => ({ isDirectory: () => true }),
@@ -598,13 +644,30 @@ test('the next normal Host send reopens the runtime after a memory save acknowle
   }
   await send('first');
   const before = maker.getSession(id);
+  assert.equal(loaded.get(before.instanceId), seedMemory.body);
+  before.backgroundTasks.push({ taskId: 'fixture-background-task' });
   const old = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
   await h.invoke('memory:update', { botId: bot, filename, expectedUpdatedAt: old.updatedAt, title: 'Feedback', body: 'Saved before the next turn' });
   assert.equal(maker.getSession(id), before);
   before.emit({ type: 'done', data: {} });
   await send('second');
+  assert.equal(maker.getSession(id), before, 'the next send must not close a runtime with a background task');
+  assert.deepEqual(before.sent, ['first', 'second']);
+  assert.equal(loaded.get(before.instanceId), seedMemory.body);
+
+  before.backgroundTasks.length = 0;
+  before.pendingWakeContinuations = 1;
+  before.emit({ type: 'done', data: {} });
+  await send('third');
+  assert.equal(maker.getSession(id), before, 'a pending wake continuation must also keep its runtime');
+  assert.deepEqual(before.sent, ['first', 'second', 'third']);
+
+  before.pendingWakeContinuations = 0;
+  before.emit({ type: 'done', data: {} });
+  await send('fourth');
   assert.notEqual(maker.getSession(id), before);
-  assert.deepEqual(maker.getSession(id)?.sent, ['second']);
+  assert.deepEqual(maker.getSession(id)?.sent, ['fourth']);
+  assert.equal(loaded.get(maker.getSession(id).instanceId), 'Saved before the next turn');
   assert.deepEqual(h.refreshes, [id]);
 });
 

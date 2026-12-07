@@ -3,6 +3,7 @@ import path from 'node:path';
 import { buildBotMemoryScopeKey, parseFilename } from '@cindy/maker-core';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { botProfileMemoryDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { teammateWorkspaceDir, unlinkedTeammateProjectMemoryDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { assertBotSkillDirectory, BotSkillStoreError } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
@@ -98,29 +99,36 @@ export async function misplacedBotMemory(launchDirs: readonly string[], ownerRoo
   });
 }
 
-export async function recoverMisplacedBotMemory(launchDirs: readonly string[], ownerRoot: string, botId: string, assertWritable: () => void) {
+export async function recoverMisplacedBotMemory(launchDirs: readonly string[], ownerRoot: string, botId: string,
+  projectMode: boolean, assertWritable: () => void) {
   const plan = await misplacedSources(launchDirs, ownerRoot, botId);
   if (!plan?.sources.length) return;
   const { target, receipt, scope, sources } = plan;
   assertBotSkillDirectory(ownerRoot, target);
+  const destination = projectMode ? unlinkedTeammateProjectMemoryDir(teammateWorkspaceDir(ownerRoot, botId)) : target;
+  assertBotSkillDirectory(ownerRoot, destination);
   const processed = processedSources(receipt);
   for (const { cwd, candidate, directory, filenames } of sources) {
     const previous = processed.get(directory);
     const pending = unprocessedFilenames(filenames ?? [], previous);
     if (!filenames || (previous !== null && !pending.length) || verifySource(cwd, candidate, scope) !== directory) continue;
     assertWritable();
-    mkdirSync(target, { recursive: true });
     const names = new Set(previous === null ? filenames : previous);
     for (const filename of pending) {
       const source = path.join(directory, filename);
       if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
-      try { copyFileSync(source, path.join(target, filename), constants.COPYFILE_EXCL); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      mkdirSync(destination, { recursive: true });
+      const file = path.join(destination, filename);
+      try { copyFileSync(source, file, constants.COPYFILE_EXCL); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw error;
+      }
       names.add(filename);
     }
     if (previous !== null && names.size === (previous?.size ?? 0)) continue;
     processed.set(directory, names);
     const storedSources = Object.fromEntries([...processed].map(([source, files]) => [source, files === null ? null : [...files]]));
+    mkdirSync(target, { recursive: true });
     atomicWriteFileSync(receipt, `${JSON.stringify({ schemaVersion: 3, sources: storedSources })}\n`, { durable: true });
   }
 }
