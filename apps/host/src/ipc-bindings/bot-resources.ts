@@ -166,7 +166,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       return manager.readStore(scopeKey, bot.projectMode ? dirs : undefined, previous);
     },
     async requestRefresh(id) { ports.refreshRuntime(id); },
-  });
+  }, 'immediate');
 
   async function withMemory<T>(ctx: HostIpcHandlerContext, id: string, write: boolean, work: () => Promise<T>) {
     const scope = capture(ctx, write);
