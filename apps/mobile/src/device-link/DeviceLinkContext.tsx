@@ -1389,8 +1389,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     );
     if (!plan) return { retry: false };
 
-    // 只失效当前 peer 的旧成功快照和瞬时链路失败，避免 A 的恢复改变 B 的节流状态。
-    invalidateScheduleIndexesAfterLinkRecovery(targetDeviceId);
     const result = await rehydrateDeviceLinkPeer(plan, {
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
@@ -1432,13 +1430,19 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       createDeviceSendCohort: (deviceId) => createDeviceSendCohort(deviceId),
       openLink: (deviceId) => sendOpenLinkOnce(client, deviceId),
       subscribe: (deviceId, topics) => sendTrackedSubscribe(client, deviceId, topics),
-      requestSessionsReseed: (deviceId) => remoteSessionStore.requestReseed(deviceId),
+      requestSessionsReseed: (deviceId) => {
+        invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+        remoteSessionStore.requestReseed(deviceId);
+      },
       onDeviceReachable: (deviceId) => {
         // 重连后没有全量 presence；目标端真实应答足以收口上一代遗留清理，
         // 但不伪造 available=true，仍服从之后到达的权威 presence。
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
         remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
         invalidateOfflineScheduleIndexFailureFor(deviceId);
+        // 仅在目标 peer 真正恢复可达后（且受每设备恢复冷却窗节流）失效该 peer 的旧成功快照，
+        // 避免弱网下失败重连退避循环在对端尚未恢复时反复清缓存并引发全量重拉。
+        invalidateScheduleIndexesAfterLinkRecovery(deviceId);
         if (sharedTaskOfflinePeersRef.current.delete(deviceId) && isSharedTaskPeer(deviceId)) {
           bumpAvailabilityVersion();
         }

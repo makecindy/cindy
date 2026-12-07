@@ -161,7 +161,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunQuietFailure = (_runId: string): boolean => false;
   class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-  const { terminalErrorText } = createTurnRetryNotices(createImText(i18n.t, i18n.tCount));
+  const { terminalErrorText } = createTurnRetryNotices(
+    createImText(i18n.t, i18n.tCount),
+    () => i18n.getResolvedMainLocale(),
+  );
   const restoreScheduledTarget = createScheduledTargetRestorer({
     getSessionRowSnapshotStrict,
     restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,

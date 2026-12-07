@@ -27,6 +27,7 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
 import {
   hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
+  localizeSubscriptionAccountError,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -106,7 +107,10 @@ export function isQuotaExhaustionFailure(data: unknown): boolean {
 }
 
 /** Localize the existing turn decisions using this host’s locale. */
-export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) {
+export function createTurnRetryNotices(
+  imText: ReturnType<typeof createImText>,
+  getLocale: () => string | undefined,
+) {
   /**
    * Auto 档「自动审批不可用」-> 渠道说明。
    *
@@ -269,6 +273,22 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     return imText('imBot.text.shared.openAiReconnect');
   }
 
+  /**
+   * 脱敏本地化订阅账号启动/限额错误（如 `[SUBSCRIPTION_ACCOUNT_LIMITED]\nresetAtMs=...`）。
+   * 复用 maker-shared 单一解析逻辑与 `chat.subscriptionAccountError.*` 词库：只输出受控文案
+   * 与格式化后的未来重置时间，不透传原始错误正文、账号标识或凭据。
+   */
+  function subscriptionAccountErrorNotice(data: unknown): string | null {
+    if (data === null || data === undefined) return null;
+    const message = data instanceof Error ? data.message : terminalErrorRecord(data).message;
+    if (!message) return null;
+    return localizeSubscriptionAccountError(
+      message,
+      (key, vars) => imText(key, vars),
+      getLocale(),
+    );
+  }
+
   function quotaRecoveryHint(options: QuotaFailureNoticeOptions): string {
     return options.surface === 'personal' && options.supportsModelCommand
       ? imText('imBot.text.shared.quota.recoveryModelCommand')
@@ -352,6 +372,7 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     return (
       toolLoopFailureNotice(data) ??
       overloadFailureNotice(message, errorStatus, codexErrorInfo) ??
+      (options ? subscriptionAccountErrorNotice(data) : null) ??
       (options ? quotaFailureNotice(data, options) : null) ??
       (data && typeof data === 'object' && 'reason' in data
         && (data.reason === 'UPSTREAM_OVERLOADED' || data.reason === 'acp-overloaded')
@@ -368,6 +389,7 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     overloadFailureNotice,
     quotaFailureNoticePrefix,
     openAiSubscriptionReconnectNotice,
+    subscriptionAccountErrorNotice,
     quotaFailureNotice,
     terminalErrorText,
   };

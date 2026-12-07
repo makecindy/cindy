@@ -240,6 +240,37 @@ describe('contextWindowBudgetChangesEffectiveWindow', () => {
   });
 });
 
+describe('contextWindowBudgetChangesEffectiveWindow for an engine on another computer', () => {
+  // The route exists only in that computer's catalog (#15984): it is absent from this one.
+  const changes = (previous: number | null, next: number | null, settledElsewhere?: boolean): boolean =>
+    contextWindowBudgetChangesEffectiveWindow({
+      catalog, agent: 'claude-code', providerId: 'remote-only', modelId: 'remote-only-model', previous, next,
+      ...(settledElsewhere !== undefined ? { settledElsewhere } : {}),
+    });
+
+  it('rebuilds when the saved value changes, since that engine settles it', () => {
+    expect(changes(400_000, 1_000_000, true)).toBe(true);
+    expect(changes(null, 1_000_000, true)).toBe(true);
+    expect(changes(1_000_000, null, true)).toBe(true);
+  });
+
+  it('does not rebuild when the saved value is unchanged', () => {
+    expect(changes(1_000_000, 1_000_000, true)).toBe(false);
+    expect(changes(null, null, true)).toBe(false);
+  });
+
+  it('keeps the local-only answer for an engine on this computer', () => {
+    expect(changes(400_000, 1_000_000)).toBe(false);
+  });
+
+  it('still uses the local settlement when this computer knows the route', () => {
+    expect(contextWindowBudgetChangesEffectiveWindow({
+      catalog, agent: 'claude-code', providerId: 'xd', modelId: 'long-window-model',
+      previous: 2_000_000, next: 4_000_000, settledElsewhere: true,
+    })).toBe(false);
+  });
+});
+
 describe('resolveSessionContextWindowBounds', () => {
   it('returns the route bounds the controlled device would apply', () => {
     mockModelLimit = 800_000;
@@ -361,9 +392,11 @@ describe('applySessionContextWindowBudgetToCreateOpts', () => {
     ...over,
   }) as {
     contextWindowBudget?: number | null;
-    agentKind: 'claude-code';
+    agentKind: 'claude-code' | 'acp';
     providerId?: string | null;
     model?: string | null;
+    agentDeviceId?: string | null;
+    remoteHostId?: string | null;
   };
 
   it('读已存档位并按目录上限收敛后写进创建参数', async () => {
@@ -394,6 +427,41 @@ describe('applySessionContextWindowBudgetToCreateOpts', () => {
     expect('contextWindowBudget' in opts).toBe(false);
   });
 
+
+  // #15984：引擎与线路都在同账号另一台电脑上，本机目录查不到这条路由。
+  it('引擎在另一台电脑上且本机收敛不出值时，保留保存值交给执行端收敛', async () => {
+    writeSessionContextWindowBudget('sess-remote', 1_000_000);
+    const opts = optsFor({ providerId: 'remote-only', model: 'remote-only-model', agentDeviceId: 'device-b' });
+    await applySessionContextWindowBudgetToCreateOpts('sess-remote', opts, catalog);
+    expect(opts.contextWindowBudget).toBe(1_000_000);
+  });
+
+  it('引擎在另一台电脑上时调用方显式带的值也原样交给执行端（经规范化）', async () => {
+    const opts = optsFor({
+      providerId: 'remote-only', model: 'remote-only-model', agentDeviceId: 'device-b', contextWindowBudget: 1_000_000.4,
+    });
+    await applySessionContextWindowBudgetToCreateOpts('sess-remote-explicit', opts, catalog);
+    expect(opts.contextWindowBudget).toBe(1_000_000);
+  });
+
+  it('引擎在另一台电脑上但本机也认得这条路由时，仍按本机目录收敛', async () => {
+    const opts = optsFor({ agentDeviceId: 'device-b', contextWindowBudget: 4_000_000 });
+    await applySessionContextWindowBudgetToCreateOpts('sess-remote-known', opts, catalog);
+    expect(opts.contextWindowBudget).toBe(1_000_000);
+  });
+
+  it('SSH 远程主机、插件引擎与未定型路由不把未收敛的值交出去', async () => {
+    writeSessionContextWindowBudget('sess-remote-other', 1_000_000);
+    const ssh = optsFor({ providerId: 'remote-only', model: 'remote-only-model', agentDeviceId: 'device-b', remoteHostId: 'ssh-1' });
+    await applySessionContextWindowBudgetToCreateOpts('sess-remote-other', ssh, catalog);
+    expect('contextWindowBudget' in ssh).toBe(false);
+    const plugin = optsFor({ agentKind: 'acp', agentDeviceId: 'device-b', contextWindowBudget: 1_000_000 });
+    await applySessionContextWindowBudgetToCreateOpts('sess-remote-other', plugin, catalog);
+    expect('contextWindowBudget' in plugin).toBe(false);
+    const noModel = optsFor({ model: undefined, agentDeviceId: 'device-b' });
+    await applySessionContextWindowBudgetToCreateOpts('sess-remote-other', noModel, catalog);
+    expect('contextWindowBudget' in noModel).toBe(false);
+  });
 
   it('目录没有该模型行时创建参数不收敛，闸门也没有可核实的窗口', async () => {
     writeSessionContextWindowBudget('sess-absent', 262_144);

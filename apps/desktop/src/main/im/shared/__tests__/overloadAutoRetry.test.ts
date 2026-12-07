@@ -24,6 +24,8 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPreDispatchAccountSwitchError,
+  isPreDispatchFallbackCandidateError,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 
@@ -239,6 +241,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: rebuilds,
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -279,6 +283,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => true,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn },
       settleTimeoutMs: 10,
       settlePollMs: 2,
@@ -301,6 +307,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -436,6 +444,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => false,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
     });
     expect(await runFallback('bot-sess', {
@@ -552,5 +562,22 @@ describe('createChannelModelGroupOverloadFallback', () => {
       canSwitchAccount: true,
       modelGroupAutoSwitch: false,
     })).toEqual({ action: 'stop' });
+  });
+
+  // #16251 invariant: pre-dispatch recovery predicates must accept structured subscription/provider
+  // unavailability while strictly rejecting local IPC/control/busy/closed/unknown errors.
+  it.each([
+    ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
+    ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
+    ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
+    ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
+    ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
+    ['BotRouteWaitingForIdleError', Object.assign(new Error('waiting for idle'), { name: 'BotRouteWaitingForIdleError' }), false, false],
+    ['ScheduledModelSelectionBusyError', Object.assign(new Error('busy'), { name: 'ScheduledModelSelectionBusyError' }), false, false],
+    ['HARNESS_SWITCH_NOT_READY', Object.assign(new Error('pending'), { code: 'HARNESS_SWITCH_NOT_READY' }), false, false],
+  ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
+    expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
+    expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
   });
 });

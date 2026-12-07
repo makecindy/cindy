@@ -23807,9 +23807,42 @@
         "emailSubject": "Cindy 환불 신청 - {{orderId}}",
         "sendAction": "환불 신청 보내기",
         "gmailFallbackDescription": "환불 신청에는 주문 정보가 포함됩니다. Gmail을 열면 이 정보가 Google에 공유됩니다. 계속하시겠어요?",
-        "emailBody": "안녕하세요. 아래 주문에 대한 환불을 신청하고 싶습니다. 확인 후 도움 부탁드립니다.\n\n주문 ID: {{orderId}}\n결제 거래 ID: {{providerTransactionId}}\n애플리케이션: {{application}}\n결제 수단: {{paymentMethod}}\n결제 금액: {{amount}}\n\n겪으신 문제:\n(어떤 상황이었는지 간단히 알려 주세요)\n\n감사합니다.",
+        "emailBody": "안녕하세요. 아래 주문에 대한 환불을 신청하고 싶습니다. 확인 후 도움 부탁드립니다.\n\n주문 ID: {{orderId}}\n결제 거래 ID: {{providerTransactionId}}\n애플리케이션: {{application}}\n결제 수단: {{paymentMethod}}\n결제 금액: {{amount}}\n\n겪으신 문제:\n{{reason}}\n\n감사합니다.",
         "fields": {
           "amount": "결제 금액"
+        }
+      },
+      "refundRequest": {
+        "title": "환불 신청",
+        "progressTitle": "환불 진행 상황",
+        "viewAction": "진행 상황 보기",
+        "description": "환불 사유를 간단히 적어 주세요. 승인되면 원래 결제 수단으로 환불되며, 결과는 이메일로 알려 드립니다.",
+        "reasonLabel": "환불 사유",
+        "reasonPlaceholder": "예: 실수로 구매함, 중복 결제됨, 기대한 기능이 아님",
+        "submit": "신청하기",
+        "submitted": "환불 신청이 접수되었습니다",
+        "submitFailed": "신청하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        "notAvailable": "이 주문은 지금 환불을 신청할 수 없습니다",
+        "cancelAction": "신청 철회",
+        "canceled": "환불 신청을 철회했습니다",
+        "cancelFailed": "철회하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        "status": {
+          "SUBMITTED": "환불 검토 중",
+          "WAITING_INVOICE_VOID": "영수증 취소 대기",
+          "REFUNDING": "환불 처리 중",
+          "REFUNDED": "환불 완료",
+          "REJECTED": "환불 불가",
+          "ESCALATED": "담당자 확인 중",
+          "CANCELED": "철회됨"
+        },
+        "statusHint": {
+          "SUBMITTED": "신청을 접수해 확인하고 있습니다. 결과는 이메일로 알려 드립니다.",
+          "WAITING_INVOICE_VOID": "이 주문은 영수증(발표)이 발행되어 먼저 취소해야 합니다. 취소가 끝나면 자동으로 환불됩니다.",
+          "REFUNDING": "환불이 시작되었으며 결제사에서 처리 중입니다.",
+          "REFUNDED": "원래 결제 수단으로 환불되었습니다.",
+          "REJECTED": "이번 신청은 승인되지 않았습니다. 궁금한 점이 있으면 내용을 보충해 다시 신청할 수 있습니다.",
+          "ESCALATED": "담당자의 추가 확인이 필요합니다. 결과는 이메일로 알려 드립니다.",
+          "CANCELED": "이 신청을 철회했습니다."
         }
       },
       "invoice": {

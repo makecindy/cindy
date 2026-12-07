@@ -146,7 +146,16 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
           const key = attachmentUploadFailureKey(error);
           const formatted = new Error(i18n.t('session.screen.fileUploadFailed', {
             name: source.name, reason: key ? i18n.t(key) : formatRemoteError(error),
-          }));
+          })) as Error & { code?: unknown; retryable?: boolean; cause?: unknown };
+          if (error && typeof error === 'object') {
+            if ('code' in error && (error as { code?: unknown }).code !== undefined) {
+              formatted.code = (error as { code?: unknown }).code;
+            }
+            if ('retryable' in error && (error as { retryable?: unknown }).retryable === true) {
+              formatted.retryable = true;
+            }
+          }
+          formatted.cause = error;
           if (firstFailure === null) firstFailure = formatted;
           await enqueueWrite(async () => {
             if (isRecordCurrent() && !recordedFailedSlot) {

@@ -29,6 +29,8 @@ import { ExecutorWorkspace } from '../executor/workspace';
 import { createRunTunnel } from '../host/tunnel';
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
 import { decodeOpenPayload, decodeStartOptions, encodeStartOptions, decodeSendOptions, encodeSendOptions, isSafeProjectFilePath } from '../wire';
+import { MAX_CONTEXT_WINDOW_BUDGET } from '../../../shared/sessionContextWindowBudget';
+import { hostedContextWindowBudget } from '../host/hostedStartOptions';
 
 let root: string;
 
@@ -42,6 +44,35 @@ it('roundtrips the project memory locator without requiring it from older sender
   });
   expect(decodeStartOptions({ model: 'm' }).makerMemoryProjectDir).toBeUndefined();
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
+});
+
+// #15984: the task context budget crosses to the agent computer. Both ends validate it; an older
+// controller never sends it and an older executor's decoder drops unknown fields (unit, real codec).
+it('roundtrips the task context budget and drops an invalid or missing one', () => {
+  const base = { model: 'm', workingDir: '/project' };
+  const encoded = encodeStartOptions({ ...base, contextWindowBudget: 1_000_000 });
+  expect(encoded.contextWindowBudget).toBe(1_000_000);
+  expect(decodeStartOptions(JSON.parse(JSON.stringify(encoded))).contextWindowBudget).toBe(1_000_000);
+  expect(encodeStartOptions(base)).not.toHaveProperty('contextWindowBudget');
+  expect(decodeStartOptions({ model: 'm' })).not.toHaveProperty('contextWindowBudget');
+  for (const invalid of [0, -1, 999, Number.NaN, Number.POSITIVE_INFINITY, '1000000', null, {}]) {
+    expect(decodeStartOptions({ model: 'm', contextWindowBudget: invalid }), String(invalid)).not.toHaveProperty('contextWindowBudget');
+  }
+  expect(decodeStartOptions({ model: 'm', contextWindowBudget: 1e12 }).contextWindowBudget).toBe(MAX_CONTEXT_WINDOW_BUDGET);
+  expect(encodeStartOptions({ ...base, contextWindowBudget: 400_000.4 }).contextWindowBudget).toBe(400_000);
+});
+
+// The agent computer settles the budget against its own route before starting a built-in engine.
+it('settles a hosted task budget against this computer\'s route', () => {
+  const resolve = vi.fn((_kind: string, _providerId: string | null, _model: string, budget: number) => Math.min(budget, 800_000));
+  expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve))
+    .toEqual({ contextWindowBudget: 800_000 });
+  expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000);
+  // A route this computer cannot settle falls back to its default window.
+  expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'codex', null, () => null)).toEqual({});
+  resolve.mockClear();
+  expect(hostedContextWindowBudget({ model: 'm' }, 'pi', 'sub', resolve)).toEqual({});
+  expect(resolve).not.toHaveBeenCalled();
 });
 
 it('encodes only application isolation, never its private URL, token, path or target', () => {
