@@ -291,6 +291,17 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     assert.ok(read(desktopIndex).includes('      resolveClaudeSubagentModelAccess: resolveDesktopClaudeSubagentModelAccess,\n'));
   });
 
+  // 规则：Orca 回合收口检查由桌面依赖包把转发器交给 maker-core 的 ClaudeCodeAgent；Host 的依赖包
+  // 保持 undefined（Host 不构建 Orca team service，没有 Lead 收口可判）。
+  // 失效后果：Claude Lead 的收口检查整条不注册，假 wake_kind 不会被拦，而且没有任何报错。
+  it('hands the Orca turn gate forwarder to maker-core from the desktop deps bag only', () => {
+    const desktop = read(desktopIndex);
+    assert.equal(desktop.split('      evaluateOrcaTurnGate,\n').length - 1, 1, 'one explicit binding in the ClaudeCodeAgent bag');
+    assert.ok(desktop.includes("import { evaluateOrcaTurnGate } from './claude-hooks/orca-turn-gate-hook.js';"));
+    const host = read(path.join(hostAgent, 'runtime.ts'));
+    assert.ok(!host.includes('evaluateOrcaTurnGate,'), 'the Host bag leaves the gate unset on purpose');
+  });
+
   // 规则：Claude 的钩子（读图、Bash 并发闸门、电脑操作防护）与桌面构造点逐行相同，只换日志实例和插件注册表的取法。
   // 失效后果：Host 上的 Claude 任务少一道桌面有的防护。
   it('composes the Claude hooks as the desktop, line for line', () => {

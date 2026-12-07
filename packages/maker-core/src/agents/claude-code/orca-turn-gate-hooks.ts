@@ -22,7 +22,7 @@ export function buildClaudeOrcaTurnGateHooks(
   return {
     Stop: [
       {
-        // 判定含一次小模型调用（≤10s 预算），matcher 超时留出余量。
+        // 判定是纯本地的值校验，不会发模型请求，matcher 超时只作保险。
         timeout: 15,
         hooks: [
           async (input) => {
