@@ -658,6 +658,64 @@ describe('provider group bindings', () => {
     expect(bindings.readProviderGroupBinding('r1')).toBeNull();
   });
 
+  it.each(['assigns locally', 'clears'])('does not write any binding file when it %s a binding and the remote file is unreadable', async action => {
+    activeOwner = 'owner-remote-unreadable';
+    const localFile = path.join(tmpDir, activeOwner, 'provider-group-bindings.json');
+    const remoteFile = path.join(tmpDir, activeOwner, 'provider-group-remote-bindings.json');
+    const localBinding = { providerId: 'anthropic', memberKey: 'local' };
+    const remoteBinding = { ...localBinding, groupDeviceId: 'mini' };
+    await bindings.writeProviderGroupBinding('untouched-local', localBinding, 1);
+    await bindings.writeProviderGroupBinding('moving', remoteBinding, 2);
+    await bindings.writeProviderGroupBinding('untouched-remote', remoteBinding, 3);
+    const localBytes = fs.readFileSync(localFile);
+    const remoteBytes = fs.readFileSync(remoteFile);
+    const originalOpen = fs.openSync;
+    const originalRead = fs.readFileSync;
+    const denyRemoteRead = (file: unknown) => {
+      if (file === remoteFile) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+    };
+    const open = vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      denyRemoteRead(args[0]);
+      return originalOpen(...args);
+    });
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+      denyRemoteRead(args[0]);
+      return originalRead(...args);
+    });
+    try {
+      const next = action === 'assigns locally' ? localBinding : null;
+      await expect(bindings.writeProviderGroupBinding('moving', next, 4)).rejects.toThrow(/unreadable/i);
+    } finally {
+      read.mockRestore();
+      open.mockRestore();
+    }
+    expect(fs.readFileSync(localFile)).toEqual(localBytes);
+    expect(fs.readFileSync(remoteFile)).toEqual(remoteBytes);
+  });
+
+  it('still repairs a damaged binding file on an explicit remote assignment', async () => {
+    activeOwner = 'owner-remote-repair';
+    const remoteFile = path.join(tmpDir, activeOwner, 'provider-group-remote-bindings.json');
+    fs.mkdirSync(path.dirname(remoteFile), { recursive: true });
+    fs.writeFileSync(remoteFile, '{damaged');
+    const binding = { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini' };
+    await bindings.writeProviderGroupBinding('repair', binding, 5);
+    expect(JSON.parse(fs.readFileSync(remoteFile, 'utf8'))).toEqual({ sessions: { repair: { ...binding, at: 5 } } });
+    expect(bindings.listProviderGroupBindings().repair).toBeUndefined();
+  });
+
+  it('keeps the previous remote binding if writing the local binding fails', async () => {
+    activeOwner = 'owner-local-damaged';
+    const localFile = path.join(tmpDir, activeOwner, 'provider-group-bindings.json');
+    const remoteFile = path.join(tmpDir, activeOwner, 'provider-group-remote-bindings.json');
+    const localBinding = { providerId: 'anthropic', memberKey: 'local' };
+    await bindings.writeProviderGroupBinding('moving', { ...localBinding, groupDeviceId: 'mini' }, 1);
+    const remoteBytes = fs.readFileSync(remoteFile);
+    fs.writeFileSync(localFile, '{damaged');
+    await expect(bindings.writeProviderGroupBinding('moving', localBinding, 2)).rejects.toThrow(/unreadable/);
+    expect(fs.readFileSync(remoteFile)).toEqual(remoteBytes);
+  });
+
   // Real-file regression (4G-6b r2 P1): reads re-check the remote file's identity, so a warmed
   // file that is atomically replaced by a temporarily unreadable or damaged copy must stay on disk.
   // Gap: previously only the local file preserved unreadable content; the remote read unlinked it.

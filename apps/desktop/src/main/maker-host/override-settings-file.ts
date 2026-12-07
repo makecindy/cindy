@@ -26,6 +26,7 @@ export interface OverrideSettingsCommitOptions {
   assertCurrent?: () => void;
   /** Profile-writability guard checked before mkdir, every lock/recovery attempt, and commit. */
   assertWritable?: () => void;
+  applyDependentUpdate?: () => Promise<void>;
 }
 
 /** Deliberately contains no path, raw contents or parser detail. */
@@ -327,13 +328,22 @@ export function createOverrideSettingsFile<T>(options: {
             throw new OverrideSettingsError('UNREADABLE');
           }
         }
+        const { applyDependentUpdate } = commitOptions;
+        const inspectedIdentity = applyDependentUpdate ? statFileIdentity() : undefined;
         const before = inspect(maxBytes);
         if (before.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
         if (commitOptions.expectedRevision !== undefined && before.revision !== commitOptions.expectedRevision) {
           throw new OverrideSettingsError('CONFLICT');
         }
         const change = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
+        const applyWithSnapshot = applyDependentUpdate && (async () => {
+          if (inspectedIdentity === 'error') throw new OverrideSettingsError('UNREADABLE');
+          if (statFileIdentity() !== inspectedIdentity) throw new OverrideSettingsError('CONFLICT');
+          await applyDependentUpdate();
+          if (statFileIdentity() !== inspectedIdentity) throw new OverrideSettingsError('CONFLICT');
+        });
         if (!Object.keys(change.set ?? {}).length && !change.clear?.length) {
+          if (applyWithSnapshot) await applyWithSnapshot();
           checkWritable();
           commitOptions.assertCurrent?.();
           return before;
@@ -346,6 +356,7 @@ export function createOverrideSettingsFile<T>(options: {
         const prepared = prepareState(overrides, before.defaults);
         const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
+        if (applyWithSnapshot) await applyWithSnapshot();
         checkWritable();
         commitOptions.assertCurrent?.();
         writeOverrides(overrides, prepared, maxBytes);

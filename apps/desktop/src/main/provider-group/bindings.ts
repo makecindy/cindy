@@ -156,7 +156,7 @@ const remoteStore = createOverrideSettingsFile<BindingFile>({
   label: 'provider-group-remote-bindings',
   maxBytes: 2 * 1024 * 1024,
   // 读入口会按文件身份重读（Host 与桌面共用这份文件）：读不了、解析失败或替换后暂时不可读时
-  // 一律保留原文件，按「无绑定」返回，权限恢复后自动读回；桌面写入仍按原样覆盖修复。
+  // 一律保留原文件，按「无绑定」返回，权限恢复后自动读回；桌面显式远端写入仍可覆盖修复。
   preserveUnreadableFile: 'until-write',
   logLoadedValue: false,
 });
@@ -257,12 +257,24 @@ async function writeIn(
   const normalized = binding ? normalizeBinding({ ...binding, at: now }, remote) : null;
   if (binding && !normalized) throw new Error('Invalid provider group binding');
   await withProviderGroupMutation(async () => {
-    // 先完成之前已提交的移出，避免新分配覆盖旧绑定后失去该任务的解除证据。
-    await finishPendingCleanups(assertCurrent);
-    assertCurrent();
-    await writeIn(remote ? remoteStore : store, sessionId, normalized, assertCurrent);
-    assertCurrent();
-    await writeIn(remote ? store : remoteStore, sessionId, null, assertCurrent);
+    const writeBinding = async (target: typeof store) => {
+      // 先完成之前已提交的移出，避免新分配覆盖旧绑定后失去该任务的解除证据。
+      await finishPendingCleanups(assertCurrent);
+      assertCurrent();
+      await writeIn(target, sessionId, normalized, assertCurrent);
+    };
+    if (remote) {
+      await writeBinding(remoteStore);
+      assertCurrent();
+      await writeIn(store, sessionId, null, assertCurrent);
+    } else {
+      await remoteStore.commitAtomic(({ value }) => {
+        if (!Object.hasOwn(value.sessions, sessionId)) return {};
+        const sessions = { ...value.sessions };
+        delete sessions[sessionId];
+        return Object.keys(sessions).length ? { set: { sessions } } : { clear: ['sessions'] };
+      }, { assertCurrent, applyDependentUpdate: () => writeBinding(store) });
+    }
     assertCurrent();
     // 重新由同一个组分配(例如清空后当作新任务)：之前解除过的记录作废。
     const release = normalized ? releasedStore.read().sessions[sessionId] : undefined;
