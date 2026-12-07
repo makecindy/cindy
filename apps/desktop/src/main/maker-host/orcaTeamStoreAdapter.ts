@@ -1,10 +1,10 @@
-import type { OrcaBridgeMcpDeps, OrcaStructuredWorkerReport, OrcaWorkerLink } from '@cindy/orca-workflow';
+import type { OrcaBridgeMcpDeps, OrcaWorkerLink } from '@cindy/orca-workflow';
 
 import type { OrcaWorkerLinkRecord, OrcaWorkerStatus } from '../localDb/orcaTeamStore.js';
 
 export interface OrcaTeamStoreAdapterDeps {
   getWorkerLink(input: { workerId?: string; workerSessionId?: string }): Promise<OrcaWorkerLinkRecord | null>;
-  updateWorkerStatus(workerId: string, status: OrcaWorkerStatus, latestReport?: OrcaStructuredWorkerReport | null): Promise<void>;
+  updateWorkerStatus(workerId: string, status: OrcaWorkerStatus): Promise<void>;
   markKnownOrcaWorkerSession(workerSessionId: string): void;
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   logger: { debug(message: string, meta?: Record<string, unknown>): void };
@@ -61,11 +61,8 @@ export function createOrcaTeamStoreAdapter(
       } satisfies OrcaWorkerLink & { teamId: string };
       return bridgeLink;
     },
-    updateWorkerStatus: async (workerId: string, status: OrcaWorkerStatus, latestReport?: OrcaStructuredWorkerReport | null) => {
-      // 没有结构化回报时保持旧的两参调用形状（既有适配器/监控依赖这个签名）。
-      await (latestReport === undefined
-        ? deps.updateWorkerStatus(workerId, status)
-        : deps.updateWorkerStatus(workerId, status, latestReport));
+    updateWorkerStatus: async (workerId: string, status: OrcaWorkerStatus) => {
+      await deps.updateWorkerStatus(workerId, status);
       const link = await deps.getWorkerLink({ workerId });
       if (link) {
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);

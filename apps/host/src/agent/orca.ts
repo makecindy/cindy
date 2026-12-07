@@ -57,8 +57,6 @@ import {
   captureOrcaDeliveryBaselines, createOrcaTeamService, evaluateOrcaDeliveryScope, findFocusTargetWorker,
   type OrcaTeamServiceDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
-import { JUDGE_MAX_TOKENS, setDispatchJudgeModel } from '../../../desktop/src/main/maker-ipc/orcaTurnGate.js';
-import type { UtilityTextResult } from '../../../desktop/src/shared/utilityTextResult.js';
 import { buildOrcaLeadSessionSnapshot, createOrcaWorkerCreationService } from '../../../desktop/src/main/maker-ipc/orcaWorkerCreationService.js';
 import { createOrcaWorkerResumeScheduler } from '../../../desktop/src/main/maker-ipc/orcaWorkerResumeScheduler.js';
 import {
@@ -108,21 +106,12 @@ interface HostOrcaPorts {
   remoteInvoke(deviceId: string, channel: string, args: unknown[], assertRequestCurrent?: () => void): Promise<InvokeResultPayload>;
   listDevices(): Promise<{ devices: import('../../../desktop/src/shared/deviceLinkIpc.js').DeviceLinkDeviceView[] }>;
   hasConfirmationChannel(sessionId: string): boolean;
-  /**
-   * 回合门判官的辅助模型端口。Host 与桌面各自注入自己的辅助链：宿主侧
-   * 直接复用 autoReview 的 one-shot，桌面侧走 oneShotCandidates。缺注入时
-   * 判官报 unavailable 并放行，与「缺席不纠」一致。
-   */
-  requestUtilityText(prompt: string, opts: { maxTokens: number; disableReasoning: boolean; signal?: AbortSignal }): Promise<UtilityTextResult>;
   confirmationTimeoutMs?: number;
   t(key: string): string;
   publish(event: Record<string, unknown>): void;
 }
 
 export function createHostOrca(ports: HostOrcaPorts) {
-  setDispatchJudgeModel(({ prompt, signal }) =>
-    ports.requestUtilityText(prompt, { maxTokens: JUDGE_MAX_TOKENS, disableReasoning: true, signal }),
-  );
   const owner = getCurrentDbClientSnapshot();
   const controllerAuthority = new AsyncLocalStorage<() => void>();
   const agentPreferenceChange = new AsyncLocalStorage<{ confirmedUpgrade: boolean }>();
@@ -527,7 +516,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
     cancelWorkerResume: resume.cancel,
     updateWorkerStatus: store.updateWorkerStatus,
     updateWorkerIdentity: store.updateWorkerIdentity,
-    setWorkerLatestReport: store.setWorkerLatestReport,
     async markWorkerIdle(id) {
       const now = Date.now();
       await owner!.client.drizzle.update(orcaWorkers).set({ status: 'idle', idleSince: now, updatedAt: now })

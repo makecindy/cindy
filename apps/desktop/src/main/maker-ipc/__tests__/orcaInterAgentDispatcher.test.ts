@@ -521,12 +521,12 @@ describe('sender-chosen steering into an active turn', () => {
       await coordinator.ensureQueueRestored(sid);
       coordinator.setExecutionPaused(sid, true);
       if (mode === 'merged') {
-        const first = await provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report A', report: { state: 'ready' } },
+        const first = await provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report A' },
           { manageWorkerStatus: false, reportClientId: 'capture-a' });
         expect(first.isError).not.toBe(true);
       }
       delayFailure = true;
-      const sending = provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report B', report: { state: 'ready' } },
+      const sending = provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report B' },
         { manageWorkerStatus: false, reportClientId: 'capture-b' });
       await admission;
       if (mode === 'merged') {
