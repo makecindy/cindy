@@ -295,6 +295,19 @@ function normalizeProviderToken(tok: TokenResponse, oauth: OAuthProviderDescript
   return { ...tok, expires_at: miniMaxExpiresAt((tok as TokenResponse & { expired_in?: unknown }).expired_in) };
 }
 
+/**
+ * GitHub also answers 403 for primary and secondary rate limits, an organization's SAML
+ * single sign-on that this authorization has not passed, and integration permissions.
+ * None of these says the account lacks Copilot.
+ */
+function githubForbiddenForOtherReason(response: Response, body: Record<string, unknown> | null): boolean {
+  const message = typeof body?.message === 'string' ? body.message : '';
+  return response.headers.get('x-ratelimit-remaining') === '0'
+    || response.headers.has('retry-after')
+    || response.headers.has('x-github-sso')
+    || /rate limit|SAML|single sign-on|not accessible by integration/i.test(message);
+}
+
 /** github.com and GitHub Enterprise (`<tenant>.ghe.com`) both expose the exchange on `api.<host>`. */
 async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor, signal: AbortSignal): Promise<TokenResponse> {
   const response = await io.fetchImpl(`https://api.${githubCopilotDomain(oauth) ?? 'github.com'}/copilot_internal/v2/token`, {
@@ -304,8 +317,7 @@ async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor,
   });
   const body = await readJsonObject(response);
   // GitHub signs in any account; only the exchange tells whether it has Copilot.
-  // A spent API rate limit is also a 403 and says nothing about the account.
-  if (response.status === 404 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') !== '0')) {
+  if (response.status === 404 || (response.status === 403 && !githubForbiddenForOtherReason(response, body))) {
     throw new Error('copilot_not_entitled');
   }
   if (!response.ok || typeof body?.token !== 'string' || !body.token

@@ -20,7 +20,7 @@ import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoi
  * 上探测式灰态)。
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogExit } from '@/hooks/useDialogExit';
@@ -404,6 +404,7 @@ export function AddProviderWizard({
   // Copilot sign-in host: github.com, or a company's GitHub Enterprise (`<tenant>.ghe.com`).
   const [copilotHost, setCopilotHost] = useState<'github' | 'enterprise'>('github');
   const [copilotEnterpriseInput, setCopilotEnterpriseInput] = useState('');
+  const copilotDomainFieldId = useId();
   const copilotSetup = sel?.kind === 'oauth' && !!sel.provider.auth.oauth && providerOAuthContract(sel.provider.auth.oauth) === 'copilot'
     && presets.some(p => p.id === sel.provider.id && providerPresetOAuth(p.id));
   const copilotEnterpriseDomain = copilotSetup && copilotHost === 'enterprise'
@@ -2158,11 +2159,13 @@ export function AddProviderWizard({
                   />
                   {copilotHost === 'enterprise' && (
                     <div className="flex flex-col gap-1.5">
-                      <label className="text-12 font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      <label htmlFor={copilotDomainFieldId} className="text-12 font-medium" style={{ color: 'var(--text-secondary)' }}>
                         {t('settings.providers.wizard.copilot.enterpriseDomain')}
                       </label>
                       <SettingsTextInput
                         data-settings-search-action="Enter the company GitHub Enterprise domain for GitHub Copilot sign-in"
+                        id={copilotDomainFieldId}
+                        aria-describedby={`${copilotDomainFieldId}-note`}
                         value={copilotEnterpriseInput}
                         onChange={setCopilotEnterpriseInput}
                         placeholder="company.ghe.com"
@@ -2171,7 +2174,7 @@ export function AddProviderWizard({
                         disabled={loggingIn}
                         error={!!copilotEnterpriseInput.trim() && !copilotEnterpriseDomain}
                       />
-                      <span className="text-12" style={{ color: copilotEnterpriseInput.trim() && !copilotEnterpriseDomain ? 'var(--error-fg)' : 'var(--text-tertiary)' }}>
+                      <span id={`${copilotDomainFieldId}-note`} className="text-12" style={{ color: copilotEnterpriseInput.trim() && !copilotEnterpriseDomain ? 'var(--error-fg)' : 'var(--text-tertiary)' }}>
                         {copilotEnterpriseInput.trim() && !copilotEnterpriseDomain
                           ? t('settings.providers.wizard.copilot.enterpriseDomainInvalid')
                           : t('settings.providers.wizard.copilot.enterpriseDomainHint')}
@@ -2206,7 +2209,8 @@ export function AddProviderWizard({
                     )}
                     {/* Claude 订阅只能经 Claude Code 自己的登录使用,不提供独立账号。 */}
                     {sel.provider.id !== 'anthropic' && (
-                      <Button variant="secondary" size="lg" type="button" disabled={copilotEnterpriseMissing} onClick={() => void handleAuthorize()}>
+                      <Button data-settings-search-action="Start signing in to the provider draft in this wizard"
+                        variant="secondary" size="lg" type="button" disabled={copilotEnterpriseMissing} onClick={() => void handleAuthorize()}>
                         {t(
                           ['openai', 'xai'].includes(sel.provider.id)
                               ? 'settings.providers.openai.addIndependentAccount'
