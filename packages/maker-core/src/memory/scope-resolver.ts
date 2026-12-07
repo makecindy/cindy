@@ -281,18 +281,23 @@ function trimTrailingSeparators(value: string): string {
 
 async function callerSpelledRoot(workingDir: string, cwd: string, root: string): Promise<string> {
   let rel = path.relative(root, cwd);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  const outsideRoot = rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
+  if (outsideRoot) {
     const real = await fs.realpath(cwd).catch(() => null);
-    rel = real ? path.relative(root, real) : rel;
-    if (rel.startsWith('..') || path.isAbsolute(rel)) return root;
-  }
-  if (rel === '') {
-    const trimmed = trimTrailingSeparators(workingDir);
-    return trimmed && !trimmed.endsWith(':') ? trimmed : workingDir;
+    if (!real) return root;
+    rel = path.relative(root, real);
+    if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return root;
   }
   let dir = cwd;
-  for (const _segment of rel.split(path.sep)) dir = path.dirname(dir);
-  return dir;
+  if (rel === '') {
+    const trimmed = trimTrailingSeparators(workingDir);
+    dir = trimmed && !trimmed.endsWith(':') ? trimmed : workingDir;
+  } else {
+    for (const _segment of rel.split(path.sep)) dir = path.dirname(dir);
+  }
+  if (!outsideRoot) return dir;
+  const realRoot = await fs.realpath(dir).catch(() => null);
+  return realRoot && samePath(realRoot, root) ? dir : root;
 }
 
 function resolveGitDirOutput(raw: string, cwd: string): string | null {

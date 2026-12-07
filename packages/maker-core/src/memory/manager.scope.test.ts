@@ -964,6 +964,36 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
       .toEqual(['project_from-dialogue.md']);
   });
 
+  it('does not migrate legacy dialogue memory while resetAll clears the account', async () => {
+    const deps = {
+      basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger, initialEnabled: true,
+    };
+    const legacy = new MakerMemoryManager(deps);
+    try {
+      await legacy.write(DIALOGUE_DIR, record('project', 'from-dialogue'));
+    } finally {
+      legacy.dispose();
+    }
+    let reset: ReturnType<MakerMemoryManager['resetAll']> | undefined;
+    manager.dispose();
+    manager = new MakerMemoryManager({
+      ...deps,
+      isProjectlessScope: (scope) => {
+        if (scope !== DIALOGUE_DIR) return false;
+        reset ??= manager.resetAll();
+        return true;
+      },
+    });
+
+    try {
+      await expect(manager.listScopes()).rejects.toThrow(/memory reset in progress/);
+    } finally {
+      await reset;
+    }
+    expect(existsSync(path.join(rootA, 'user-memory'))).toBe(false);
+    expect(await manager.listScopes()).toEqual([{ scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: 0 }]);
+  });
+
   it('同名分片的后缀 -2…-99 都被占用时继续找空名, 不丢分片也不提前写回执', async () => {
     const legacy = new MakerMemoryManager({
       basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger, initialEnabled: true,

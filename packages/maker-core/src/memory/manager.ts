@@ -635,6 +635,7 @@ export class MakerMemoryManager {
   async listScopes(): Promise<Array<{ scopeKey: string; kind: 'user' | 'project'; count: number }>> {
     this.ensureOwnerScope();
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
+    const generationAtEntry = this.poolGeneration;
     const root = this.resolvedBasePath!;
     const countCurated = async (dir: string): Promise<number> => {
       try {
@@ -650,9 +651,9 @@ export class MakerMemoryManager {
     if (this.deps.isProjectlessScope && this.resetInFlight === 0) {
       const plan = await this.findProjectlessLegacySources(root);
       if (plan) {
-        this.assertScopeUnchanged(scopeAtEntry);
+        this.assertStoreOperable(scopeAtEntry, generationAtEntry, false);
         if (plan.sources.some((dir) => hasLegacyShardsSync(dir))) {
-          await fsSync.promises.mkdir(userDir, { recursive: true });
+          fsSync.mkdirSync(userDir, { recursive: true });
           this.mergeScopeDirsSync(plan.sources, userDir, plan.mergedInto);
         }
         this.mergedSubScopes.add(plan.onceKey);
@@ -668,7 +669,10 @@ export class MakerMemoryManager {
     } catch {
     }
     if (this.resetInFlight === 0 && !this.mergedAllSubScopesRoots.has(root) && entries.length > 0) {
-      const mergedAny = await this.mergeLegacyRepoSubScopesForList(root, memoryRoot, entries, scopeAtEntry);
+      const mergedAny = await this.mergeLegacyRepoSubScopesForList(
+        root, memoryRoot, entries, scopeAtEntry, generationAtEntry,
+      );
+      this.assertStoreOperable(scopeAtEntry, generationAtEntry, false);
       this.mergedAllSubScopesRoots.add(root);
       if (mergedAny) {
         try {
@@ -759,6 +763,7 @@ export class MakerMemoryManager {
     memoryRoot: string,
     entries: readonly string[],
     scopeAtEntry: string | null,
+    generationAtEntry: number,
   ): Promise<boolean> {
     const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
     const grouped = new Map<string, string[]>();
@@ -790,12 +795,12 @@ export class MakerMemoryManager {
       grouped.set(resolved, list);
     }
     if (grouped.size === 0) return false;
-    this.assertScopeUnchanged(scopeAtEntry);
+    this.assertStoreOperable(scopeAtEntry, generationAtEntry, false);
     let mergedAny = false;
     for (const [resolvedRoot, sources] of grouped) {
       const targetDir = path.join(memoryRoot, memoryScopeDirName(resolvedRoot));
       try {
-        await fsSync.promises.mkdir(targetDir, { recursive: true });
+        fsSync.mkdirSync(targetDir, { recursive: true });
         const metaPath = path.join(targetDir, 'meta.json');
         if (!fsSync.existsSync(metaPath)) {
           fsSync.writeFileSync(

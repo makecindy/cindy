@@ -58,6 +58,20 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
     return { tmpRoot, repoRoot, wt1, wt2, git, cleanup };
   }
 
+  it('uses the destination repository root for a link directly into another repository’s subdirectory', async () => {
+    const { tmpRoot, repoRoot, git, cleanup } = await makeFixture();
+    try {
+      const outerRepo = path.join(tmpRoot, 'outer');
+      await fs.mkdir(outerRepo);
+      git(['init'], outerRepo);
+      const alias = path.join(outerRepo, 'alias');
+      await fs.symlink(path.join(repoRoot, 'apps', 'a'), alias, 'junction');
+      expect(await resolveMemoryScopeKey(alias)).toBe(repoRoot);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it('仓库内任何 cwd (主仓 / linked worktree, 根 / 子目录) → 主工作树根', async () => {
     const f = await makeFixture();
     try {
