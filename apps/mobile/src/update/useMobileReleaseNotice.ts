@@ -3,7 +3,10 @@
 // 挂载在 NavigationGate 内（启动图释放、已登录、不在登录/扫码页后才触发），避免盖住启动图或打断登录：
 // 1. 首次安装（AsyncStorage 无游标）：静默写入当前 DESKTOP_PACKAGE_VERSION，不打扰新用户；
 // 2. current <= lastSeen：零网络请求直接退出；
-// 3. current > lastSeen：拉 notice/mobile/index.json，筛选 `(lastSeen, current]` 区间（最多 5 条）：
+// 3. current > lastSeen 且用户已在旧版「发现新版本」冷更弹窗中看过 >= current 的结构化公告并点击更新：
+//    直接静默推进 lastSeen 游标（零网络请求、不再重复弹窗）；
+// 4. 其余情况以 effectiveSeen = max(lastSeen, previewedVersion) 为下界拉 notice/mobile/index.json，
+//    筛选 `(effectiveSeen, current]` 区间（最多 5 条）：
 //    - 区间为空（本轮纯桌面迭代无手机改动）：静默推进游标，不弹空窗；
 //    - 区间非空：拉取最新一份结构化公告并展示「已更新至新版」Sheet，用户关闭后再推进游标；
 //    - 网络/超时/5xx 异常：静默跳过且不推进游标，下次启动自动补试；
@@ -26,6 +29,8 @@ import {
 } from './mobileReleaseNotes';
 import {
   readLastSeenNoticeVersion,
+  readPreviewedNoticeVersion,
+  resolveEffectiveSeenNoticeVersion,
   writeLastSeenNoticeVersion,
   type ReadLastSeenNoticeResult,
 } from './mobileReleaseNoticeStorage';
@@ -41,6 +46,7 @@ export type AutoMobileReleaseNoticeOutcome =
   | 'storage-error'
   | 'initialized-fresh-install'
   | 'up-to-date'
+  | 'already-previewed-advanced'
   | 'preempted'
   | 'network-error'
   | 'no-mobile-changes-advanced'
@@ -54,11 +60,12 @@ export interface AutoMobileReleaseNoticeDeps {
   client?: MobileReleaseNotesClient;
   store?: MobileUpdateNoticeStore;
   readLastSeen?: () => Promise<ReadLastSeenNoticeResult>;
+  readPreviewed?: () => Promise<ReadLastSeenNoticeResult>;
   writeLastSeen?: (version: string) => Promise<boolean>;
   isCancelled?: () => boolean;
 }
 
-/** 纯流程编排函数，便于在单测中完整覆盖全部升级区间、首装、弱网与互斥分支。 */
+/** 纯流程编排函数，便于在单测中完整覆盖全部升级区间、首装、预览去重、弱网与互斥分支。 */
 export async function runAutoMobileReleaseNoticeCheck(
   deps: AutoMobileReleaseNoticeDeps,
 ): Promise<AutoMobileReleaseNoticeOutcome> {
@@ -70,6 +77,7 @@ export async function runAutoMobileReleaseNoticeCheck(
     client = mobileReleaseNotesClient,
     store = mobileUpdateNoticeStore,
     readLastSeen = readLastSeenNoticeVersion,
+    readPreviewed = readPreviewedNoticeVersion,
     writeLastSeen = writeLastSeenNoticeVersion,
     isCancelled = () => false,
   } = deps;
@@ -97,6 +105,18 @@ export async function runAutoMobileReleaseNoticeCheck(
     return 'up-to-date';
   }
 
+  // 读取用户在冷更前弹窗实际看过结构化公告并点击更新的版本号；偶发读失败时保守降级为 null，不误吞公告。
+  const previewed = await readPreviewed();
+  if (isCancelled()) return 'disabled';
+  const previewedVersion = previewed.ok ? previewed.version : null;
+
+  if (previewedVersion && compareNoticeVersions(previewedVersion, currentDesktopVersion) >= 0) {
+    await writeLastSeen(currentDesktopVersion);
+    return 'already-previewed-advanced';
+  }
+
+  const effectiveSeenVersion = resolveEffectiveSeenNoticeVersion(stored.version, previewedVersion);
+
   const indexResult = await client.fetchIndex(cdnBaseUrl);
   if (isCancelled()) return 'disabled';
   if (indexResult.status === 'error') {
@@ -107,7 +127,7 @@ export async function runAutoMobileReleaseNoticeCheck(
   const rangeVersions = indexResult.status === 'ok'
     ? selectVersionsInRange(
         indexResult.data,
-        stored.version,
+        effectiveSeenVersion,
         currentDesktopVersion,
         MAX_AUTO_NOTICE_VERSIONS,
       )

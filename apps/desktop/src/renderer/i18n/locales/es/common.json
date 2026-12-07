@@ -1843,6 +1843,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} créditos",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Cuota restante",
       "apiKey": "Clave API",
       "subscription": "Suscripción",
@@ -3469,7 +3471,13 @@
         "busy": "Se está realizando otra actualización de Pi.",
         "installFailed": "No se pudo instalar Pi. La versión anterior sigue seleccionada. Comprueba tu conexión y el espacio disponible en disco, y vuelve a intentarlo.",
         "openFailed": "No se pudieron abrir las notas de la versión.",
-        "restartRequired": "Pi {{version}} está instalado. Reinicia Cindy para habilitar Pi."
+        "restartRequired": "Pi {{version}} está instalado. Reinicia Cindy para habilitar Pi.",
+        "verifying": "Comprobando el resultado…",
+        "selectedRestart": "{{version}} seleccionada. Reinicia Cindy para usarla",
+        "notApplied": "Pi {{version}} no se instaló. La versión anterior sigue seleccionada. Puedes volver a intentarlo.",
+        "notNewer": "Ya se usa esta versión de Pi o una más reciente.",
+        "versionUnknown": "No se pudo confirmar la versión actual de Pi. Vuelve a intentarlo en un momento.",
+        "selectionInvalid": "La versión seleccionada no está disponible. Instala una versión para recuperarla."
       },
       "autoUpdateWindowLabel": "Ventana de actualización automática",
       "autoUpdateWindowDescription": "Solo reinicia para aplicar actualizaciones dentro de esta ventana cuando el equipo esté inactivo y sin tareas activas.",
@@ -5097,6 +5105,13 @@
         "deviceOAuthDesc": "Autorizar en la página de verificación del proveedor con un código de dispositivo único",
         "authorizeInBrowser": "Autorizar en el navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
+        "copilot": {
+          "hostLabel": "Tipo de cuenta de GitHub",
+          "enterpriseDomain": "Dominio de GitHub Enterprise de la empresa",
+          "enterpriseDomainHint": "La dirección de GitHub de tu empresa, por ejemplo company.ghe.com.",
+          "enterpriseDomainInvalid": "Introduce un dominio de GitHub Enterprise, por ejemplo company.ghe.com.",
+          "notEntitled": "Esta cuenta de GitHub no tiene Copilot. Suscríbete a Copilot o pide a tu organización que te asigne una licencia."
+        },
         "preparingDeviceCode": "Preparando un código de dispositivo…",
         "deviceCodePrompt": "Ingrese este código de dispositivo único en la página de verificación:",
         "deviceCodeWaiting": "Mantenga esta ventana abierta mientras completa la autorización.",
@@ -14320,6 +14335,9 @@
           "indexEmptySearch": "No hay hilos que coincidan",
           "viewAllThreads": "Ver todos los hilos",
           "syncingHistory": "Cargando hilos anteriores…",
+          "loadMore": "Cargar más hilos",
+          "loadingMore": "Cargando más hilos…",
+          "loadFailed": "Error al cargar, reintentar",
           "rootKind": {
             "task": "Tarea",
             "image": "Imagen",
@@ -18978,6 +18996,13 @@
       "locateProject": "Localizar proyecto",
       "shiftClick": "Shift+clic"
     },
+    "pluginRecommendation": {
+      "title": "Complementos recomendados",
+      "install": "Instalar {{name}}",
+      "mute": "No volver a recomendar",
+      "muteNamed": "No volver a recomendar {{name}}",
+      "installed": "Instalado"
+    },
     "ghostSummon": {
       "directiveLabel": "Directiva añadida para el modelo",
       "legend": "Resaltado = inyectado desde el manifiesto del complemento · el resto es la plantilla fija del sistema",
@@ -21034,6 +21059,13 @@
           "truncatedNotice": "Mostrando las primeras {{shownRows}} filas y {{shownCols}} columnas de {{totalRows}} filas y {{totalCols}} columnas",
           "truncatedRowsNotice": "Mostrando las primeras {{shownRows}} de {{totalRows}} filas",
           "truncatedColsNotice": "Mostrando las primeras {{shownCols}} de {{totalCols}} columnas"
+        },
+        "outline": {
+          "title": "Esquema",
+          "ariaLabel": "Esquema del documento",
+          "toggleAria": "Alternar esquema del documento",
+          "showTooltip": "Mostrar esquema",
+          "hideTooltip": "Ocultar esquema"
         }
       },
       "sessionTabs": {
@@ -23577,6 +23609,7 @@
       "moreSettings": "Más configuración",
       "executionDeviceLabel": "Ejecutar en",
       "thisComputer": "Local",
+      "leadComputer": "Computadora del Lead",
       "deviceOnline": "En línea",
       "deviceNeedsUpdate": "Requiere actualización",
       "executionDeviceHint": "Solo se muestran los equipos de esta cuenta que están en línea y tienen el control remoto habilitado.",
@@ -23682,7 +23715,10 @@
       "emptyRepo": "Este repositorio aún no tiene commits, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
       "detachedHead": "HEAD separado · {{sha}}",
       "directDetached": "Los cambios se harán directamente en {{project}} en {{branch}}",
-      "loadFailed": "No se pudo leer el directorio del proyecto."
+      "loadFailed": "No se pudo leer el directorio del proyecto.",
+      "remoteUnsupported": "No se pudo confirmar que el ordenador remoto admita proyectos de Worker. No se creó ningún Worker.",
+      "fallbackDefault": "Puedes crear el Worker en el directorio predeterminado del Lead.",
+      "useDefault": "Usar el directorio predeterminado del Lead"
     },
     "editWorker": {
       "title": "Editar Worker",

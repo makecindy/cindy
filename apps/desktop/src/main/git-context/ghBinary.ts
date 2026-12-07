@@ -60,10 +60,11 @@ export function exposeManagedGhOnPath(
 
 /** Exposes an already installed managed gh; does nothing when Cindy never installed one. */
 export async function exposeInstalledManagedGh(): Promise<void> {
+  const root = managedRoot;
   const artifact = ghArtifact(process.platform, process.arch);
-  if (!managedRoot || !artifact) return;
-  const installed = await installedTool(managedRoot, artifact);
-  if (installed) exposeManagedGhOnPath(managedRoot, installed);
+  if (!root || !artifact) return;
+  const installed = await installedTool(root, artifact);
+  if (installed && managedRoot === root) exposeManagedGhOnPath(root, installed);
 }
 
 export async function resolveGhBinary(): Promise<string> {

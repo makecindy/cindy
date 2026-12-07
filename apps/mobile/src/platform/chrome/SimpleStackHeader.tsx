@@ -1,3 +1,4 @@
+import { nativeWallpaperHeader } from "./nativeWallpaperHeader";
 import { Stack } from "expo-router";
 import { useTranslation } from 'react-i18next';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
@@ -7,7 +8,6 @@ import type { Edge } from "react-native-safe-area-context";
 import { Text } from "@/components/AppText";
 import {
   MainWindowActionButton,
-  ScreenBackButton,
   ScreenHeader,
   type MainWindowAction,
 } from "@/components/MobilePrimitives";
@@ -18,6 +18,8 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
+import { useWallpaperReadingSurface } from "@/theme/useWallpaperReadingSurface";
+import type { WallpaperChoice } from "@/theme/wallpaper";
 import { lineHeight } from "@/theme/tokens";
 
 /**
@@ -55,6 +57,7 @@ export function SimpleStackHeader({
   title,
   titleTestID,
   syncing,
+  wallpaper,
   scrollEdge = false,
 }: {
   action?: MainWindowAction;
@@ -75,14 +78,17 @@ export function SimpleStackHeader({
   syncing?: boolean;
   /** 页面根部是整页滚动视图时打开;配套使用 simpleScrollScreenSafeAreaEdges / simpleScrollInsetProps。 */
   scrollEdge?: boolean;
+  wallpaper?: WallpaperChoice;
 }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeNativeTitleStyles);
 
+  const navigationSurface = useWallpaperReadingSurface(wallpaper);
   if (!usesNativeStackHeader()) {
     return (
       <ScreenHeader
+        style={navigationSurface}
         action={action}
         right={right}
         backTestID={backTestID}
@@ -101,8 +107,9 @@ export function SimpleStackHeader({
         headerShown: true,
         headerShadowVisible: false,
         headerBackVisible: false,
-        headerStyle: { backgroundColor: scrollEdge ? "transparent" : colors.surface },
-        headerTransparent: scrollEdge,
+        ...(scrollEdge ? nativeWallpaperHeader(navigationSurface, mode) : {
+          headerTransparent: false, headerBlurEffect: undefined, headerStyle: { backgroundColor: colors.surface },
+        }),
         scrollEdgeEffects: scrollEdge
           ? { bottom: "soft", left: "hidden", right: "hidden", top: "soft" }
           : undefined,

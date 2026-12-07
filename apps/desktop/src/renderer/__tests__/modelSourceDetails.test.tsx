@@ -27,6 +27,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 const reads = vi.hoisted(() => ({
   ownerGeneration: 0,
   pendingLabel: '',
+  allowanceLocale: 'en',
   realRemoteClaude: false,
   codex: vi.fn(),
   web: vi.fn(),
@@ -60,12 +61,16 @@ vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({ useClaudeSubscriptionUsag
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: reads.xai }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, args?: { percent?: number; time?: string }) =>
+    i18n: { resolvedLanguage: reads.allowanceLocale },
+    t: (key: string, args?: { percent?: number; time?: string; remaining?: string; total?: string }) =>
       ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
         'todaySpend.unit.second': '秒',
+        'providerAccountUsage.mimo.creditsLine': `${args?.remaining} / ${args?.total} credits`,
+        'menubar.detail.allowanceCredits': (reads.allowanceLocale === 'zh-CN' ? zhCN : en).menubar.detail.allowanceCredits
+          .replace('{{remaining}}', args?.remaining ?? '').replace('{{total}}', args?.total ?? ''),
         'quotaCard.resetPending': reads.pendingLabel,
         'quotaCard.remainingPercent': `剩余 ${args?.percent}%`,
         'providerAccountUsage.stepFunPlan.expiresIn': `${args?.time}后到期`,
@@ -118,6 +123,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   reads.realRemoteClaude = false;
   reads.pendingLabel = zhCN.quotaCard.resetPending;
+  reads.allowanceLocale = 'en';
   reads.accounts = { 'account-a': snapshot(22), 'account-b': snapshot(88) };
   reads.webSnapshot = null;
   reads.claudeSnapshot = null;
@@ -551,6 +557,96 @@ describe('model source second line', () => {
       );
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['en', '75 / 100 credits', true],
+    ['zh-CN', '75 / 100 积分', true],
+    ['en', '75 / 100 credits', false],
+  ] as const)(
+    'keeps Qianfan route quota isolated and localized (%s, %s, readable=%s)', async (locale, allowance, readable) => {
+    reads.allowanceLocale = locale;
+    const qianfan: ProviderView = {
+      ...provider('qianfan-personal'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['codex', 'pi'], routing: {
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => agent === 'codex' && !readable
+      ? { status: 'unavailable', error: 'no-credentials' }
+      : ({
+      status: 'ready', stale: false,
+      snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 }
+        : { kind: 'mimo-token-plan-quota', usedPercent: 10, planCode: 'pro', resetsAt: now + 60_000, fetchedAt: now },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[qianfan]} scope={local}><ModelSourceDetails providerId={qianfan.id} label="Qianfan" modelId="ernie" agent="codex" />
+        <ModelSourceDetails providerId={qianfan.id} label="Other endpoint" modelId="other" agent="pi" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
+      const qianfanDetails = screen.getByText('Qianfan', { exact: false }).closest('[data-model-source-details]');
+      expect(qianfanDetails).not.toBeNull();
+      expect(qianfanDetails?.textContent).not.toContain('90%');
+      if (readable) {
+        expect(qianfanDetails?.textContent).toContain(allowance);
+        expect(qianfanDetails?.textContent).toContain('75%');
+      } else {
+        expect(qianfanDetails?.textContent).not.toContain(allowance);
+        expect(qianfanDetails?.textContent).not.toContain('75%');
+      }
+      const other = screen.getByText('Other endpoint', { exact: false }).closest('[data-model-source-details]');
+      expect(other?.textContent).toContain('90%');
+      expect(other?.textContent).not.toContain('75%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain(allowance);
+      view.unmount();
+      render(<ModelSourceUsageProvider providers={[qianfan]} scope={{ deviceId: 'remote-peer' }}>{details(qianfan.id, 'ernie')}</ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['no-credentials', 'invalid-response'] as const)('only falls back to the second MiMo route for missing credentials (%s)', async (error) => {
+    const mixed: ProviderView = {
+      ...provider('mixed-qianfan-mimo'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['claude-code', 'codex', 'pi'], routing: {
+        'claude-code': { upstream: 'https://token-plan-cn.xiaomimimo.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => {
+      if (agent === 'claude-code') return { status: 'unavailable', error };
+      return { status: 'ready', stale: false, snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 60_000 }
+        : { kind: 'mimo-token-plan-quota', usedPercent: 10, planCode: 'pro', resetsAt: now + 60_000, fetchedAt: now } };
+    });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[mixed]} scope={local}>
+        <ModelSourceDetails providerId={mixed.id} label="MiMo" modelId="mimo-v2-pro" agent="pi" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      const calls = fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort();
+      if (error === 'no-credentials') {
+        expect(calls).toEqual(['claude-code', 'codex', 'pi']);
+        expect(view.container.textContent).toContain('90%');
+      } else {
+        expect(calls).toEqual(['claude-code', 'codex']);
+        expect(view.container.textContent).not.toContain('90%');
+      }
+      expect(view.container.textContent).not.toContain('75%');
     } finally {
       cleanup();
       vi.unstubAllGlobals();

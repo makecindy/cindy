@@ -85,9 +85,16 @@ const zeroUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tot
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 const HISTORY_PREFIX = 'cindy-pi-history-v1:';
-function visibleHistoryKey(content: AssistantMessage['content']): string {
+// Pi Responses identifies a tool block as call_id|item_id. Only the first
+// field identifies the invocation in a harness tool result.
+function harnessCallId(id: string, api: Api): string {
+  if (api !== 'openai-responses' && api !== 'azure-openai-responses') return id;
+  const separator = id.indexOf('|');
+  return separator > 0 ? id.slice(0, separator) : id;
+}
+function visibleHistoryKey(content: AssistantMessage['content'], api: Api): string {
   return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join(''),
-    calls: content.filter(block => block.type === 'toolCall').map(block => [block.id, block.name, block.arguments]) });
+    calls: content.filter(block => block.type === 'toolCall').map(block => [harnessCallId(block.id, api), block.name, block.arguments]) });
 }
 function validHistoryContent(value: unknown): value is AssistantMessage['content'] {
   return Array.isArray(value) && value.every(block => block && typeof block === 'object' && (
@@ -102,7 +109,7 @@ export function sanitizePiAssistantContent(content: AssistantMessage['content'])
   return content.filter(block => !(block.type === 'thinking' && block.thinkingSignature === ''));
 }
 
-function nativeHistory(request: ResponsesRequest, identity: string): Map<string, AssistantMessage['content'][]> {
+function nativeHistory(request: ResponsesRequest, identity: string, api: Api): Map<string, AssistantMessage['content'][]> {
   const saved = new Map<string, AssistantMessage['content'][]>();
   for (const item of Array.isArray(request.input) ? request.input : []) {
     const encrypted = (item as Record<string, unknown>).encrypted_content;
@@ -112,7 +119,7 @@ function nativeHistory(request: ResponsesRequest, identity: string): Map<string,
       if (value.identity !== identity || !validHistoryContent(value.content)) continue;
       const content = sanitizePiAssistantContent(value.content);
       if (content.length === 0) continue;
-      const key = visibleHistoryKey(content);
+      const key = visibleHistoryKey(content, api);
       saved.set(key, [...(saved.get(key) ?? []), content]);
     } catch { /* Foreign or incomplete opaque history never becomes native content. */ }
   }
@@ -267,9 +274,9 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     } });
     const model = nativeInvocationModel(options, request.model);
     const identity = createHash('sha256').update(JSON.stringify([options.providerId, model.api, model.baseUrl, model.id])).digest('hex');
-    const savedHistory = nativeHistory(request, identity);
+    const savedHistory = nativeHistory(request, identity, model.api);
     const context: Context = { messages: [] };
-    const toolNames = new Map<string, string>();
+    const nativeTools = new Map<string, { id: string; name: string }>();
     for (const message of converted.request.messages) {
       if (message.role === 'system' || message.role === 'developer') {
         context.systemPrompt = [context.systemPrompt, message.content].filter(Boolean).join('\n\n');
@@ -291,16 +298,23 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
         if (message.reasoning_content) content.push({ type: 'thinking', thinking: message.reasoning_content });
         if (message.content) content.push({ type: 'text', text: message.content });
         for (const tool of message.tool_calls ?? []) {
-          toolNames.set(tool.id, tool.function.name);
           content.push({ type: 'toolCall', id: tool.id, name: tool.function.name, arguments: JSON.parse(tool.function.arguments) });
         }
         const sanitized = sanitizePiAssistantContent(content);
         if (sanitized.length === 0) continue;
+        const restored = savedHistory.get(visibleHistoryKey(sanitized, model.api))?.shift() ?? sanitized;
+        for (const block of restored) {
+          if (block.type !== 'toolCall') continue;
+          // Older transcripts return the full Pi ID. New results return the call ID.
+          nativeTools.set(block.id, block);
+          nativeTools.set(harnessCallId(block.id, model.api), block);
+        }
         context.messages.push({ role: 'assistant', api: model.api, provider: model.provider,
-          model: model.id, content: savedHistory.get(visibleHistoryKey(sanitized))?.shift() ?? sanitized, usage: zeroUsage(), stopReason: message.tool_calls?.length ? 'toolUse' : 'stop', timestamp: 0 });
+          model: model.id, content: restored, usage: zeroUsage(), stopReason: message.tool_calls?.length ? 'toolUse' : 'stop', timestamp: 0 });
       } else if (message.role === 'tool') {
-        context.messages.push({ role: 'toolResult', toolCallId: message.tool_call_id,
-          toolName: toolNames.get(message.tool_call_id) ?? '', content: [{ type: 'text', text: message.content }], isError: false, timestamp: 0 });
+        const tool = nativeTools.get(message.tool_call_id);
+        context.messages.push({ role: 'toolResult', toolCallId: tool?.id ?? message.tool_call_id,
+          toolName: tool?.name ?? '', content: [{ type: 'text', text: message.content }], isError: false, timestamp: 0 });
       }
     }
     context.tools = converted.request.tools?.map(tool => ({ name: tool.function.name,
@@ -412,7 +426,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
             if (event.type === 'text_delta') chunk({ content: event.delta });
             else if (event.type === 'thinking_delta') chunk({ reasoning_content: event.delta });
             else if (event.type === 'toolcall_end') chunk({ tool_calls: [{ index: event.contentIndex,
-              id: event.toolCall.id, type: 'function', function: { name: event.toolCall.name, arguments: JSON.stringify(event.toolCall.arguments) } }] });
+              id: harnessCallId(event.toolCall.id, model.api), type: 'function', function: { name: event.toolCall.name, arguments: JSON.stringify(event.toolCall.arguments) } }] });
             else if (event.type === 'done') {
               const usage = event.message.usage;
               chunk({}, event.reason === 'toolUse' ? 'tool_calls' : event.reason === 'length' ? 'length' : 'stop',
@@ -433,7 +447,8 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                 }
               }
               emit(closingEvents);
-              if (event.message.content.some(block => ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
+              if (event.message.content.some(block => (block.type === 'toolCall' && harnessCallId(block.id, model.api) !== block.id)
+                || ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
                 historyItem = { type: 'reasoning', id: `rs_${randomUUID().replaceAll('-', '')}`, summary: [],
                   encrypted_content: HISTORY_PREFIX + Buffer.from(JSON.stringify({ identity, content: event.message.content })).toString('base64') };
                 const output_index = lastOutputIndex + 1;

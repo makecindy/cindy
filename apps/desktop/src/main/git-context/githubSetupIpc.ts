@@ -1,3 +1,4 @@
+import '../downloader/transport.desktop.js';
 import { readGithubAppToken, onGithubAppAuthorizationChanged } from './githubAppAuthorization.desktop.js';
 import { githubInstallationAccess } from './githubInstallationAccess.js';
 import path from 'node:path';

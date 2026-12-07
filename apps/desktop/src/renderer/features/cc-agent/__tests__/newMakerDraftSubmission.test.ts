@@ -133,7 +133,7 @@ function visit(node: ts.Node) {
     for (const prop of node.attributes.properties) {
       if (!ts.isJsxAttribute(prop) || !prop.initializer || !ts.isJsxExpression(prop.initializer)) continue;
       const name = prop.name.getText(source);
-      if (prop.initializer.expression && ['onCreate', 'pluginEnginesEnabled'].includes(name)) {
+      if (prop.initializer.expression && ['onCreate', 'pluginEnginesEnabled', 'executionDevicesEnabled'].includes(name)) {
         callbacks[name] = prop.initializer.expression;
       }
     }
@@ -1353,6 +1353,18 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.invokeRemote).toHaveBeenCalledWith('host-b', 'maker:create-session', [expect.objectContaining({ agentDeviceId: 'source-a' })]);
   });
+  it.each([
+    [undefined, undefined, true],
+    ['peer', undefined, true],
+    [sharedTaskHostPeer('st-1', 'peer'), undefined, false],
+    ['peer', 'host', false],
+    [undefined, 'host', false],
+  ] as const)('offers Worker execution devices for draft %s / SSH %s: %s', (device, ssh, expected) => {
+    expect(runInNewContext(executable('executionDevicesEnabled'), {
+      effectiveDeviceLinkDeviceId: device, effectiveRemoteHostId: ssh, isSharedTaskPeer,
+    })).toBe(expected);
+  });
+
   // 远控草稿与本机草稿均放开插件引擎，并完整透传 ACP Worker 的 agentDeviceId / executionDeviceId。
   it('offers plugin engines on local and device-link drafts and preserves remote ACP locations', async () => {
     const enabled = executable('pluginEnginesEnabled');
@@ -1442,6 +1454,24 @@ describe('homepage submission to Main admission and first-message handoff', () =
       executionDeviceId: 'work-pc', workingDir: '/worker', agentDeviceId: 'model-pc',
     }));
   });
+  it.each(['send', 'goal'] as const)('forwards both Worker computers when creating a controlled %s', async entry => {
+    const result = await submit({ entry, deviceId: 'host-b', collab: { enabled: true, worker: 'codex', workerConfig: {
+      role: 'developer', model: 'remote-only', providerId: 'remote-provider',
+      executionDeviceId: 'work-pc', executionWorkingDir: '/worker', agentDeviceId: 'model-pc',
+    } } });
+    expect(result.errors).toEqual([]);
+    const setPending = entry === 'send' ? result.setPending : result.setPendingGoal;
+    expect(setPending).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+      remoteCollab: expect.objectContaining({
+        deviceId: 'host-b',
+        options: expect.objectContaining({
+          workerAgent: 'codex', model: 'remote-only', providerId: 'remote-provider',
+          executionDeviceId: 'work-pc', workingDir: '/worker', agentDeviceId: 'model-pc',
+        }),
+      }),
+    }));
+  });
+
   // Unit: a Claude-prefilled creator draft must be resolved again after switching
   // to Pi, including when Pi uses another computer as its provider. Exercise the
   // actual home submit callback before any session creation/handoff.
