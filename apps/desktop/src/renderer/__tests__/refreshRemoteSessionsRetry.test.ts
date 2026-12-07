@@ -1364,6 +1364,31 @@ describe('remote schedule mirror', () => {
       'local-db:sessions:list', 'maker:schedule:list-sidebar-index-runs',
     ]);
   });
+
+  it.each([
+    { scope: 'both', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'both', failingChannel: 'maker:schedule:list' },
+    { scope: 'schedule', failingChannel: 'maker:schedule:list-sidebar-index-runs' },
+    { scope: 'schedule', failingChannel: 'maker:schedule:list' },
+  ] as const)('reports a circuit rejection from $failingChannel before the store push ($scope)', async ({ scope, failingChannel }) => {
+    const device = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockImplementation(async (_deviceId, channel) => {
+      if (channel === failingChannel) {
+        throw new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open");
+      }
+      if (channel === 'local-db:sessions:list') return [session('schedule-session')];
+      return snapshot();
+    });
+
+    expect(await refreshRemoteDeviceSessions(device, 'Remote', { scope, sleep })).toBe('gave-up');
+    expect(unresponsiveDevicesStore.has(device)).toBe(false);
+    expect(sleep).not.toHaveBeenCalled();
+    const expectedChannels: string[] = scope === 'both' ? ['local-db:sessions:list'] : [];
+    expectedChannels.push('maker:schedule:list-sidebar-index-runs');
+    if (failingChannel === 'maker:schedule:list') expectedChannels.push(failingChannel);
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(expectedChannels);
+  });
 });
 
 it('does not publish unchanged schedule snapshots or swallow revocation', async () => {

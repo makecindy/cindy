@@ -30,7 +30,7 @@ import {
 } from '../../../shared/mirrorCacheSessionList';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
-import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
+import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from '@/lib/sessionBatchRead';
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
 import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
@@ -261,6 +261,7 @@ interface ScheduleRefreshOutcome {
   result: RefreshResult;
   index?: RemoteScheduleIndex;
   error?: unknown;
+  failure?: 'optional-index';
 }
 
 interface ScheduleRefreshTask {
@@ -401,11 +402,9 @@ export async function refreshRemoteDeviceSessions(
     tolerateIndexFailure: true,
     includeBindings: true,
   });
-  if (scheduleOutcome.result === 'revoked' || scheduleOutcome.result === 'superseded') {
-    return scheduleOutcome.result;
-  }
+  if (scheduleOutcome.result === 'revoked' || scheduleOutcome.result === 'superseded') return scheduleOutcome.result;
   if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
-  return scheduleOutcome.result === 'gave-up' && scheduleOutcome.error === undefined ? 'gave-up' : 'ok';
+  return scheduleOutcome.failure === 'optional-index' ? 'ok' : scheduleOutcome.result;
 }
 
 async function refreshRemoteDeviceSessionsOnly(
@@ -753,6 +752,13 @@ async function runRefreshRemoteDeviceSessions(
   return 'gave-up';
 }
 
+function scheduleDeviceFailure(error: unknown): 'revoked' | 'gave-up' | undefined {
+  const code = extractIpcError(error)?.code;
+  if (code === ACCESS_REVOKED_MARKER || String(error).includes(ACCESS_REVOKED_MARKER)) return 'revoked';
+  if (code === 'DEVICE_LINK_DEVICE_UNRESPONSIVE') return 'gave-up';
+  return undefined;
+}
+
 async function runRefreshRemoteDeviceSchedule(
   deviceId: string,
   opts: ScheduleRefreshOptions = {},
@@ -766,6 +772,7 @@ async function runRefreshRemoteDeviceSchedule(
     if (unresponsiveDevicesStore.has(deviceId)) return { result: 'gave-up' };
     if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
       return { result: 'superseded' };
+    let optionalIndexFailure = false;
     try {
       const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
       let scheduleIndexError: unknown;
@@ -787,7 +794,7 @@ async function runRefreshRemoteDeviceSchedule(
         } catch (error) {
           // Older peers may not expose this existing channel. Keep the last mirror;
           // failure of optional schedule metadata must not hide a valid session list.
-          if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+          if (scheduleDeviceFailure(error)) throw error;
           if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list-sidebar-index-runs') !== null) {
             markRemoteChannelUnsupported(
               deviceId,
@@ -818,7 +825,7 @@ async function runRefreshRemoteDeviceSchedule(
             return { result: 'superseded' };
           remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
         } catch (error) {
-          if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+          if (scheduleDeviceFailure(error)) throw error;
           if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list') !== null) {
             markRemoteChannelUnsupported(deviceId, 'maker:schedule:list', lifecycleEpoch);
           }
@@ -827,7 +834,10 @@ async function runRefreshRemoteDeviceSchedule(
         }
       }
       // 老端的 run 索引不可用也不阻止读取绑定；索引自身仍沿用原有失败处理。
-      if (scheduleIndexError && !opts.tolerateIndexFailure) throw scheduleIndexError;
+      if (scheduleIndexError && !opts.tolerateIndexFailure) {
+        optionalIndexFailure = true;
+        throw scheduleIndexError;
+      }
       return remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch)
         ? { result: 'ok', index: committedIndex }
         : { result: 'superseded' };
@@ -835,11 +845,9 @@ async function runRefreshRemoteDeviceSchedule(
       if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch)) {
         return { result: 'superseded' };
       }
+      const deviceFailure = scheduleDeviceFailure(err);
+      if (deviceFailure) return { result: deviceFailure, error: err };
       const message = err instanceof Error ? err.message : String(err);
-      if (message.includes(ACCESS_REVOKED_MARKER)) {
-        log.debug(`refreshRemoteDeviceSchedule access revoked for ${deviceId.slice(0, 8)}`);
-        return { result: 'revoked', error: err };
-      }
       if (message.includes(TIMEOUT_MARKER)) timeoutAttempts++;
       const canRetry =
         attempt < maxAttempts - 1 &&
@@ -847,7 +855,7 @@ async function runRefreshRemoteDeviceSchedule(
         isTransientRemoteError(message);
       if (!canRetry) {
         log.debug(`refreshRemoteDeviceSchedule gave up for ${deviceId.slice(0, 8)}`, err);
-        return { result: 'gave-up', error: err };
+        return { result: 'gave-up', error: err, ...(optionalIndexFailure ? { failure: 'optional-index' } : {}) };
       }
       log.debug(
         `refreshRemoteDeviceSchedule transient for ${deviceId.slice(0, 8)} (attempt ${attempt + 1}/${maxAttempts}), retrying`,
