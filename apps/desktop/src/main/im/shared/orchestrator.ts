@@ -45,7 +45,7 @@ export interface CreateImOrchestratorOptions {
 
 const registry = new Map<string, ImOrchestrator>();
 
-onChannelTurn(async (session, phase, source, request) => {
+const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (session, phase, source, request) => {
   if (phase !== 'starting' || source === undefined) {
     for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
     return;
@@ -143,6 +143,17 @@ onChannelTurn(async (session, phase, source, request) => {
     ...(binding === null ? { nativeChannel: true } : {}),
     scopeKey: binding?.scopeKey,
   }, source);
+};
+
+onChannelTurn(async (session, phase, source, request) => {
+  try {
+    await restoreChannelTurnOutput(session, phase, source, request);
+  } catch (error) {
+    if (phase === 'starting' && (source === 'other-task' || source === 'scheduled-followup')) {
+      throw new ChannelReplyUnavailableError();
+    }
+    throw error;
+  }
 });
 
 function withPersonalChannelProject(channel: PersonalChannel, ns: ImSessionNamespace): ImSessionNamespace {

@@ -93,6 +93,31 @@ beforeEach(() => {
 });
 
 describe('background output route recovery', () => {
+  it.each(['other-task', 'scheduled-followup'] as const)('blocks %s on every provenance-resolution failure', async source => {
+    const request = { sessionId: session.id, clientId: 'accepted-A' };
+    const input = { im: 'feishu', feishuReply: { botContextId: 'bot', ownerId: 'ou_owner',
+      scopeKey: 'feishu-topic:om_A:omt_A:oc_private' } };
+    for (const failure of ['row', 'input', 'route', 'attach'] as const) {
+      mocks.limit.mockResolvedValue([nativeRow]);
+      mocks.replyInput.mockResolvedValue(input);
+      mocks.resolveReplyInput.mockResolvedValue({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
+      mocks.attach.mockReset();
+      const error = new Error('temporary provenance failure');
+      if (failure === 'row') mocks.limit.mockRejectedValueOnce(error);
+      if (failure === 'input') mocks.replyInput.mockRejectedValueOnce(error);
+      if (failure === 'route') mocks.resolveReplyInput.mockRejectedValueOnce(error);
+      if (failure === 'attach') mocks.attach.mockImplementationOnce(() => { throw error; });
+      await expect(withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request))
+        .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      expect(mocks.attach.mock.calls.every(call => call[1] === 'ou_owner')).toBe(true);
+    }
+    await expect(withChannelTurnSource(session.id, source, () => publishChannelTurn(session, 'starting'), request))
+      .resolves.toBeUndefined();
+    expect(mocks.attach).toHaveBeenLastCalledWith(session, 'ou_owner', expect.objectContaining({
+      scopeKey: input.feishuReply.scopeKey, replyRequest: request,
+    }), source);
+  });
+
   it('preserves the inbound private-topic route on an unmarked start', async () => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, feishuOpenId: 'feishu-topic:om_root:omt_topic:oc_private', imUserId: 'ou_owner' }]);
     mocks.attach.mockImplementationOnce(() => { throw new Error('reply address cannot be rebound'); });
