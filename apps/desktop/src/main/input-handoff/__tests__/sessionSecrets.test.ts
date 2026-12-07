@@ -119,7 +119,7 @@ function answer(step: InputHandoffSnapshot) {
 describe('代输入 secrets', () => {
   // Unit/security: rejecting a form or field plan must not discard its known URL.
   // Exercise the actual page-read taint before capture and after picture typing.
-  it.each(['capacity', 'truncated', 'plan-mismatch', 'plan-ambiguous'])('protects the page when %s forces picture input', async (reason) => {
+  it.each(['capacity', 'truncated'])('protects the page when %s forces picture input', async (reason) => {
     clearSecretPages();
     const page = loginPage('--remote-debugging-port=9222');
     const url = 'https://login.example.com/signin';
@@ -148,7 +148,7 @@ describe('代输入 secrets', () => {
     const typed: unknown[] = [];
     page.driver.pointer = async request => { typed.push(request); return { ok: true }; };
     const entered: Array<string | undefined> = [];
-    const { session, latest } = start(page.driver, target => {
+    const { session, latest, finished } = start(page.driver, target => {
       entered.push(target.url);
       markSecretEntered(target.url);
     }, rejectedPlan ? [
@@ -170,6 +170,115 @@ describe('代输入 secrets', () => {
       expect(latest()).toMatchObject({ picture: true, source: { origin: 'https://login.example.com' } });
       session.cancel();
       expect(isSecretPage(url)).toBe(true);
+      // The receipt says the agent's fields were not matched and the owner was answering on a picture.
+      expect(finished[0]).toMatchObject({ shown: 'picture' });
+      expect(finished[0].fieldPlanUnmatched).toBe(rejectedPlan ? true : undefined);
+    } finally {
+      session.cancel();
+      clearSecretPages();
+    }
+  });
+
+  // 2026-12-07 owner decision: the agent's field plan only names and joins fields. One that does not fit the page
+  // used to turn the card into a screenshot; the owner now gets the page's own fields, and the agent is told.
+  it.each(['plan-mismatch', 'plan-ambiguous'])('shows the page\'s own fields when a %s plan does not fit', async (reason) => {
+    clearSecretPages();
+    const page = loginPage();
+    const read = page.driver.snapshot;
+    page.driver.snapshot = async (...args) => {
+      const raw = await read(...args);
+      if (!('error' in raw) && reason === 'plan-ambiguous') raw.nodes[2].title = 'Email';
+      return raw;
+    };
+    const { session, latest, finished } = start(page.driver, (target) => markSecretEntered(target.url), [
+      { label: 'Account', contentType: 'username', targets: [{ label: reason === 'plan-mismatch' ? 'Missing label' : 'Email' }] },
+      { label: 'Secret', contentType: 'password', targets: [{ label: 'Password' }] },
+    ]);
+    try {
+      await session.start();
+      const step = latest();
+      expect(step).toMatchObject({ phase: 'ready' });
+      expect(step.picture).toBeUndefined();
+      expect(step.controls.filter((c) => c.kind === 'text').map((c) => c.kind === 'text' && c.label)).toEqual(reason === 'plan-mismatch' ? ['Email', 'Password'] : ['Email', 'Email']);
+      // A sign-in page stays covered from the agent's page reads.
+      expect(isSecretPage('https://login.example.com/signin')).toBe(true);
+      await session.submit(answer(step));
+      expect(page.acts.filter((act) => act.kind === 'text')).toHaveLength(2);
+      session.cancel();
+      expect(finished[0]).toMatchObject({ fieldPlanUnmatched: true });
+    } finally {
+      session.cancel();
+      clearSecretPages();
+    }
+  });
+
+  it.each([false, true])('keeps a crowded form usable when an unrelated field scrolls into view (planned: %s)', async (planned) => {
+    const page = loginPage();
+    const read = page.driver.snapshot;
+    let scrolled = false;
+    page.driver.snapshot = async (...args) => {
+      const raw = await read(...args);
+      if ('error' in raw) return raw;
+      const fieldFrame = (y: number) => scrolled ? [10, 0, 100, 0] : [10, y, 100, 20];
+      raw.nodes = [
+        raw.nodes[0],
+        ...Array.from({ length: 45 }, (_, i) => node(`0.${i}`, 'AXLink', { title: `Navigation ${i}` })),
+        node('0.45', 'AXTextField', { title: 'Phone', frame: fieldFrame(120) }),
+        node('0.46', 'AXTextField', { title: 'Verification code', frame: fieldFrame(160) }),
+        node('0.47', 'AXButton', { title: 'Send code', frame: fieldFrame(200) }),
+        node('0.48', 'AXCheckBox', { title: 'Remember me', frame: fieldFrame(240) }),
+        node('0.49', 'AXButton', { title: 'Sign in', frame: fieldFrame(280) }),
+        node('0.50', 'AXTextField', { title: 'Newsletter', frame: scrolled ? [10, 400, 100, 20] : [10, 600, 100, 0] }),
+        node('0.51', 'AXButton', { title: 'Send', frame: scrolled ? [10, 430, 100, 20] : [10, 600, 100, 0] }),
+      ];
+      return raw;
+    };
+    const { session, latest } = start(page.driver, undefined, planned ? [
+      { label: 'Phone number', contentType: 'text', targets: [{ label: 'Phone' }] },
+      { label: 'Code', contentType: 'one-time-code', targets: [{ label: 'Verification code' }] },
+    ] : undefined);
+    try {
+      await session.start();
+      const step = latest();
+      const fields = step.controls.filter(c => c.kind === 'text');
+      expect(fields.map(c => c.label)).toEqual(planned ? ['Phone number', 'Code'] : ['Phone', 'Verification code']);
+      scrolled = true;
+      await session.submit({
+        expectedRevision: step.revision,
+        values: { [fields[0].id]: '5550100', [fields[1].id]: '123456' },
+        action: { kind: 'submit' },
+      });
+      // The hidden newsletter was part of both AX reads; only the answering
+      // form receives input, and its original submit action is still selected.
+      expect(page.acts.map(a => [a.kind, a.ref])).toEqual([
+        ['text', '0.45'], ['text', '0.46'], ['press', '0.49'],
+      ]);
+      expect(latest().failure).toBeUndefined();
+    } finally {
+      session.cancel();
+      clearSecretPages();
+    }
+  });
+
+  it('confirms in a shown field when there is no submit button and all values are left unchanged', async () => {
+    const page = loginPage();
+    const read = page.driver.snapshot;
+    page.driver.snapshot = async (...args) => {
+      const raw = await read(...args);
+      if (!('error' in raw)) raw.nodes = [
+        raw.nodes[0],
+        node('0.0', 'AXSearchField', { title: 'Search' }),
+        node('0.1', 'AXTextField', { title: 'Email', hasValue: true }),
+        node('0.2', 'AXTextField', { title: 'Password', secure: true, hasValue: true }),
+      ];
+      return raw;
+    };
+    const { session, latest } = start(page.driver);
+    try {
+      await session.start();
+      expect(latest().controls.filter(c => c.kind === 'text').map(c => c.label)).toEqual(['Email', 'Password']);
+      await session.submit({ expectedRevision: latest().revision, values: {}, action: { kind: 'submit' } });
+      expect(page.acts.map(a => [a.kind, a.ref])).toEqual([['key', '0.1']]);
     } finally {
       session.cancel();
       clearSecretPages();
@@ -312,6 +421,30 @@ describe('代输入 secrets', () => {
     expect(page.acts.length).toBeGreaterThan(0);
     expect(page.acts.every((act) => act.humanActive)).toBe(true);
     expect(isHumanDesktopInputActive()).toBe(false);
+  });
+
+  // 2026-12-07 real run: a rejected password brought the same form back with "The password does not match…" in a
+  // plain box, not an alert; the owner on another computer saw an empty form again and no reason.
+  it('shows what the page says when the same form comes back after an answer', async () => {
+    const page = loginPage();
+    const snapshot = page.driver.snapshot;
+    let rejected = false;
+    page.driver.snapshot = async (...args) => {
+      const raw = await snapshot(...args);
+      if ('error' in raw || !rejected) return raw;
+      return { ...raw, nodes: [raw.nodes[0], node('0.9', 'AXStaticText', { value: 'The password does not match the account.' }), ...raw.nodes.slice(1)] };
+    };
+    page.driver.act = async (request) => {
+      if (request.kind === 'press') rejected = true;
+      return { ok: true };
+    };
+    const { session, latest } = start(page.driver);
+    await session.start();
+    await session.submit(answer(latest()));
+    expect(latest()).toMatchObject({ phase: 'ready' });
+    expect(latest().controls[0]).toEqual({ id: 'said0', kind: 'note', tone: 'error', text: 'The password does not match the account.' });
+    expect(latest().controls.filter((c) => c.kind === 'text')).toHaveLength(2);
+    session.cancel();
   });
 
   it('fills nothing when the page changed after the owner saw it', async () => {

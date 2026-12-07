@@ -1,5 +1,7 @@
 import type { AgentKind } from '@cindy/model-providers';
 
+import { extractIpcError } from './ipcError';
+
 export type CodexImageGenerationRestartPolicy = 'interrupt';
 
 export interface CustomProviderUpdateOptions {
@@ -25,6 +27,20 @@ export interface CustomProviderUpdateOptions {
    * generation; a save from another window in between voids them.
    */
   listingReceipts?: Partial<Record<AgentKind, string>>;
+}
+
+/**
+ * The PRECONDITION_FAILED reason a Host change answers when a desktop hold stopped it after it
+ * wrote: the connection may be saved without its key (or Gemini image binding). Nothing of the
+ * change is written later; the window lists the connection as it is.
+ */
+export const PROVIDER_CREDENTIALS_NOT_WRITTEN = 'credentials-not-written';
+
+/** Whether an error is that answer, thrown in process (`[CODE] reason`) or received over IPC. */
+export function isProviderCredentialsNotWritten(error: unknown): boolean {
+  const ipc = extractIpcError(error);
+  return ipc?.code === 'PRECONDITION_FAILED'
+    && ipc.message.replace(/^\[[A-Z0-9_]+\]\s*/, '') === PROVIDER_CREDENTIALS_NOT_WRITTEN;
 }
 
 export interface WithdrawnModelTarget {

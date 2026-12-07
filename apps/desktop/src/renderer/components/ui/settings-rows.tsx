@@ -19,7 +19,8 @@ export const SETTINGS_DIVIDER = `${DIVIDER_SHAPE} [&:not(:first-child)]:before:t
  * 设置页的分割线跟卡片描边同一个 token，自定义主题单独改了设置卡片描边时一起生效；
  * 分割线占 1px 高度（画在行上方留出的 1px 里），与手写设置卡片里单独一行的分割线等高。
  */
-const PAGE_DIVIDER = `${DIVIDER_SHAPE} [&:not(:first-child)]:mt-px [&:not(:first-child)]:before:-top-px [&:not(:first-child)]:before:bg-[var(--settings-theme-card-border)]`;
+export const SETTINGS_PAGE_DIVIDER = `${DIVIDER_SHAPE} [&:not(:first-child)]:mt-px [&:not(:first-child)]:before:-top-px [&:not(:first-child)]:before:bg-[var(--settings-theme-card-border)]`;
+const PAGE_DIVIDER = SETTINGS_PAGE_DIVIDER;
 const PAGE_CARD = 'overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]';
 const DRAWER_CARD = 'overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]';
 export const SETTINGS_HINT = 'text-12 leading-[1.4] text-[var(--text-secondary)] [text-wrap:pretty]';

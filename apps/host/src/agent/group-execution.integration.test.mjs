@@ -210,7 +210,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint.startsWith('/execution-failures?')) return [...executions.values()].filter(e => e.status === 'failed' && e.conversation_id === room.id);
     if (endpoint === '/executions') {
       lose('scan');
-      return [...executions.values()].filter(e => e.conversation_id === room.id).map(e => ({ ...e }));
+      // Real `GET /conversations/:roomId/executions` rows omit `conversation_id`; only `/executions/claim` returns it.
+      return [...executions.values()].filter(e => e.conversation_id === room.id).map(({ conversation_id: _omitted, ...e }) => ({ ...e }));
     }
     if (endpoint === '/plans' && method === 'POST') {
       const plan = { id: randomUUID(), kind: 'work', status: 'proposed', creator_id: humanId, revision: 1,
@@ -1131,6 +1132,30 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   assert.equal(session.sent.at(-1), 'Independent later instruction');
   done(session);
   assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 1);
+});
+
+test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
+  const f = await fixture(t, { extraRooms: 1 });
+  const otherRoom = f.rooms[1];
+  const root = f.say(f.human, 'Main group long work for Cindy');
+  const first = f.enqueue(root, { bot_id: f.assistantId });
+  await f.advance();
+  const mainSession = await until(() => f.maker().listActiveSessions().find(routeActor), 'the running group Cindy main turn');
+  assert.equal(first.status, 'running');
+
+  const inThread = f.enqueue(f.say(f.human, 'Thread follow-up for Cindy', { threadRootId: root.id }), { bot_id: f.assistantId });
+  const inOtherRoom = f.enqueue(f.say(f.human, 'Another group request for Cindy', { conversationId: otherRoom.id }), { bot_id: f.assistantId });
+  await f.advance();
+  await until(() => inThread.status === 'running' && inOtherRoom.status === 'running', 'both concurrent group Cindy claims');
+  assert.equal(first.status, 'running');
+  assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inThread.id));
+  assert.ok(f.requests.some(req => req.route === '/executions/claim' && req.body?.executionId === inOtherRoom.id));
+  const sessions = await until(() => {
+    const active = f.maker().listActiveSessions().filter(routeActor);
+    return active.length === 3 && active.includes(mainSession) ? active : undefined;
+  }, 'all three concurrently dispatched group Cindy turns');
+  for (const session of sessions) done(session);
+  await until(() => [first, inThread, inOtherRoom].every(row => row.status === 'succeeded'), 'all three group Cindy settlements');
 });
 
 test('denies revoked group tools and keeps failures and continue in the same group', async t => {

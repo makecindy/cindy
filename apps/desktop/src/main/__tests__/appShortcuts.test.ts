@@ -14,11 +14,16 @@ import {
   getEffectiveAppShortcuts,
   isAppShortcutAvailableOnPlatform,
   isAppShortcutComboBindable,
+  isAppShortcutModifierCode,
+  matchesAppShortcutComboQuery,
+  matchesAppShortcutSearch,
   matchesElectronInput,
   matchesKeyboardEvent,
   normalizeAppShortcutCombo,
   normalizeAppShortcutOverrides,
   SWITCH_SESSION_SHORTCUT_IDS,
+  tokenizeAppShortcutCombo,
+  tokenizeAppShortcutModifiers,
   type AppShortcutCombo,
 } from '../../shared/appShortcuts';
 import { isMacReservedShortcut, isWindowsReservedShortcut } from '../../shared/keyboardReserved';
@@ -548,5 +553,59 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
     const upgraded = getEffectiveAppShortcuts({ 'toggle-sidebar': cmdDot }, 'darwin');
     expect(upgraded.get('toggle-sidebar')).toEqual([cmdDot]);
     expect(upgraded.get('open-model-picker')).toEqual([]);
+  });
+
+  it('tokenizes combos into discrete keycaps and matches modifier/key queries without alias substring leaks', () => {
+    const macDelete = combo('Backspace', { meta: true, shift: true });
+    expect(tokenizeAppShortcutCombo(macDelete, 'darwin')).toEqual([
+      { label: '⇧', isSymbol: true },
+      { label: '⌘', isSymbol: true },
+      { label: '⌫', isSymbol: true },
+    ]);
+    expect(tokenizeAppShortcutCombo(combo('KeyP', { ctrl: true, shift: true }), 'win32')).toEqual([
+      { label: 'Ctrl', isSymbol: false },
+      { label: 'Shift', isSymbol: false },
+      { label: 'P', isSymbol: false },
+    ]);
+
+    const cmdK = combo('KeyK', { meta: true });
+    const cmdM = combo('KeyM', { meta: true });
+    const optUp = combo('ArrowUp', { alt: true });
+    const ctrlBackquote = combo('Backquote', { ctrl: true });
+    const ctrlSlash = combo('Slash', { ctrl: true });
+    const ctrlEqual = combo('Equal', { ctrl: true });
+    const ctrlHome = combo('Home', { ctrl: true });
+
+    expect(matchesAppShortcutComboQuery(cmdK, '⌘K', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd k', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'command+k', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd', 'darwin')).toBe(true);
+    // Regression: single-letter key queries must never match substrings inside modifier aliases
+    // ("command"/"meta" contains "m" and "c") or inside command IDs ("command-palette").
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd m', 'darwin')).toBe(false);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd c', 'darwin')).toBe(false);
+    expect(matchesAppShortcutComboQuery(cmdM, 'cmd m', 'darwin')).toBe(true);
+    expect(matchesAppShortcutSearch('cmd m', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(false);
+    expect(matchesAppShortcutSearch('cmd k', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(true);
+    expect(matchesAppShortcutSearch('command palette', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(true);
+
+    expect(matchesAppShortcutComboQuery(optUp, 'opt up', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(optUp, 'option arrowup', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlBackquote, 'ctrl backtick', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlSlash, 'ctrl + /', 'win32')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlEqual, 'ctrl + +', 'win32')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlHome, 'ctrl home', 'win32')).toBe(true);
+
+    expect(
+      tokenizeAppShortcutModifiers({ ctrl: true, alt: false, shift: true, meta: true }, 'darwin'),
+    ).toEqual([
+      { label: '⌃', isSymbol: true },
+      { label: '⇧', isSymbol: true },
+      { label: '⌘', isSymbol: true },
+    ]);
+
+    expect(isAppShortcutModifierCode('MetaLeft')).toBe(true);
+    expect(isAppShortcutModifierCode('ShiftRight')).toBe(true);
+    expect(isAppShortcutModifierCode('KeyK')).toBe(false);
   });
 });

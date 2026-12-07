@@ -763,3 +763,23 @@
 .plugin-publish-icon {
   flex-shrink: 0;
 }
+
+.plugin-market-categories.cindy-segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  overflow: visible;
+  padding: 0;
+  background: transparent;
+}
+.plugin-market-categories > .cindy-segmented-plate {
+  display: none;
+}
+.plugin-market-categories > .cindy-segmented-option {
+  height: var(--space-8);
+  background: var(--surface-chip);
+}
+.plugin-market-categories > .cindy-segmented-option[data-selected='true'] {
+  background: var(--accent-cta-bg);
+  color: var(--accent-pure-cta-fg);
+}

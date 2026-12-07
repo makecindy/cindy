@@ -498,17 +498,17 @@ it('removes a paused plugin account from the live overview on its pool notificat
 // Unit #14837: the real overview collector must repaint on evidence alone, even though
 // the reserved lease already exists and neither the task list nor usage accounting emits.
 it('coalesces plugin model evidence notifications into one overview and widget update', async () => {
-  const providerId = 'acp-plugin:agy:agy';
-  mocks.pluginEngines = [{ key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+  const providerId = 'acp-plugin:multi:pool';
+  mocks.pluginEngines = [{ key: 'multi:pool', providerId, ghostId: 'multi', harnessId: 'pool', name: 'MultiPool',
     availability: { state: 'available' }, reportsUsage: true, models: [], permissionModes: [], defaultPermissionMode: 'ask',
     accounts: { methods: [{ id: 'login', label: 'Login', kind: 'browser' }] } }];
   const account = { id: 'default', paused: false, limit: 1, weight: 1, directory: '', running: 1,
     status: 'ready' as const, usage: { plugin: { updatedAt: Date.now(), windows: [
-      { label: 'Gemini Models · weekly', models: ['gemini-neon'], remainingPercent: 91, windowMinutes: 10080 },
-      { label: 'Claude and GPT models · weekly', models: ['claude-sonnet'], remainingPercent: 21, windowMinutes: 10080 },
+      { label: 'Nova Models · weekly', models: ['nova-pro'], remainingPercent: 91, windowMinutes: 10080 },
+      { label: 'Orion Models · weekly', models: ['orion-sonnet'], remainingPercent: 21, windowMinutes: 10080 },
     ] } } };
   mocks.pluginPoolRead.mockResolvedValue({ providerId, configured: true, strategy: 'rotate', accounts: [account] });
-  mocks.pluginQuotaModels = ['gemini-neon'];
+  mocks.pluginQuotaModels = ['nova-pro'];
   mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
     readUsage: async () => null, readBalance: async () => null, activities: () => [],
   }));
@@ -517,7 +517,7 @@ it('coalesces plugin model evidence notifications into one overview and widget u
     await vi.advanceTimersByTimeAsync(0);
     expect(overview.latest()?.view.sources[0]).toMatchObject({ id: providerId, value: '91' });
     const readsBefore = mocks.pluginPoolRead.mock.calls.length;
-    mocks.pluginQuotaModels = ['claude-sonnet'];
+    mocks.pluginQuotaModels = ['orion-sonnet'];
     for (let i = 0; i < 3; i++) for (const notify of mocks.pluginQuotaModelListeners) notify();
     await vi.advanceTimersByTimeAsync(400);
     const view = overview.latest()?.view;

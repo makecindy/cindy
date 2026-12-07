@@ -768,6 +768,50 @@ export function findSessionIdByTabId(tabId: string): string | null {
   return null;
 }
 
+/**
+ * Read-only logical tab snapshot for a session.
+ *
+ * Returns the already-hydrated bucket when cached (preserving optimistic adds,
+ * closes, and memory-only sessions). When the session is not yet hydrated in
+ * this renderer, queries `localDb.rightSidebarTabs.list` directly without
+ * mutating `cache`, marking `memoryOnlySessions`, or notifying UI subscribers,
+ * so background tab enumeration never mounts a `<webview>` guest or triggers
+ * React side effects.
+ *
+ * Returns `null` when this renderer cannot provide an authoritative logical
+ * snapshot (e.g., an unhydrated memory-only / device-link session or missing
+ * `localDb` IPC), distinguishing "unavailable" from an intentionally empty
+ * hydrated/persisted session (`[]`).
+ */
+export async function readSessionTabs(sessionId: string): Promise<TabState[] | null> {
+  if (!sessionId) return null;
+  const cached = cache.get(sessionId);
+  if (cached?.hydrated) return cached.tabs;
+  const pending = pendingHandoffBuckets.get(sessionId);
+  if (pending) return pending.tabs;
+  const existingInflight = inflight.get(sessionId);
+  if (existingInflight) {
+    await existingInflight;
+    const hydrated = cache.get(sessionId);
+    if (hydrated?.hydrated) return hydrated.tabs;
+    const handoffAfter = pendingHandoffBuckets.get(sessionId);
+    if (handoffAfter) return handoffAfter.tabs;
+  }
+  const ipc = ipcApi();
+  if (!ipc || !shouldPersist(sessionId)) return null;
+  const result = (await ipc.list({ sessionId })) as RightSidebarTabsListResult;
+  const cachedAfter = cache.get(sessionId);
+  if (cachedAfter?.hydrated) return cachedAfter.tabs;
+  const handoffAfterList = pendingHandoffBuckets.get(sessionId);
+  if (handoffAfterList) return handoffAfterList.tabs;
+  if (result.persistable === false) return null;
+  return result.tabs.map((row) => ({
+    id: row.id,
+    kind: row.kind as TabKindId,
+    state: sanitizeHydratedTabState(row.kind, row.state),
+  }));
+}
+
 /** 首次访问 sessionId 触发 IPC list 拉取;后续命中 cache 即 noop。dedupe 并发请求。 */
 export async function ensureHydrated(sessionId: string): Promise<void> {
   if (!sessionId) return;

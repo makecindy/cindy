@@ -24,25 +24,31 @@ export function useAttachedSessionIds(): ReadonlySet<string> {
 
   useEffect(() => {
     let cancelled = false;
+    let revision = 0;
 
     const refresh = async () => {
+      const request = ++revision;
       try {
         const r = await window.electronAPI.binding.listAttached();
-        if (cancelled) return;
+        if (cancelled || request !== revision) return;
         setIds(new Set(r.sessionIds));
       } catch {
-        if (cancelled) return;
+        if (cancelled || request !== revision) return;
         setIds(EMPTY);
       }
     };
 
-    void refresh();
-
     // 任何 binding:changed 都触发一次全量 refresh — 频率极低 (用户级 attach /
     // detach), 没必要做增量 add/delete 的精细化处理, 全量重拉简单可靠。
-    const unsubscribe = window.electronAPI.binding.onChanged(() => {
+    const unsubscribe = window.electronAPI.binding.onChanged((payload) => {
+      if (payload && 'unavailable' in payload) {
+        revision++;
+        setIds(EMPTY);
+        return;
+      }
       void refresh();
     });
+    void refresh();
 
     return () => {
       cancelled = true;

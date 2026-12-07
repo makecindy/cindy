@@ -7,9 +7,16 @@ import { setMainLocale } from '../../../i18n.desktop';
 import type { ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
-  row: null as null | { agentKind: string; model: string | null; providerId: string | null; title?: string },
+  row: null as null | {
+    agentKind: string;
+    model: string | null;
+    providerId: string | null;
+    agentDeviceId?: string | null;
+    title?: string;
+  },
   providers: [] as unknown[],
   live: undefined as undefined | string | null,
+  deviceNames: {} as Record<string, string | null>,
 }));
 
 vi.mock('../../../localDb/client/current', () => ({
@@ -32,7 +39,10 @@ vi.mock('../../../maker-host/session-provider-store', () => ({
 import { getDesktopProviderService } from '../../../maker-host/createDesktopProviderService';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 
-bindImRuntimeFixture({ listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }) });
+bindImRuntimeFixture({
+  listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
+  resolveDeviceName: deviceId => mocks.deviceNames[deviceId] ?? null,
+});
 
 const { resolveSessionErrorContext } = await import('../sessionProviderLabel');
 
@@ -64,6 +74,7 @@ beforeEach(() => {
   mocks.row = { agentKind: 'codex', model: 'gpt-6-astra', providerId: null };
   mocks.providers = [codexProvider('openai', 'OpenAI'), codexProvider('xd', 'Cindy AI')];
   mocks.live = undefined;
+  mocks.deviceNames = {};
 });
 
 
@@ -104,5 +115,34 @@ describe('resolveSessionErrorContext', () => {
   it('returns no context when the task is unknown', async () => {
     mocks.row = null;
     await expect(resolveSessionErrorContext('s1')).resolves.toEqual({});
+  });
+
+  it('resolves cached remote peer device names while never exposing share IDs as device labels', async () => {
+    mocks.deviceNames = {
+      'peer-mac-mini': 'Cindy’s Mac mini',
+      'share:abc123': 'Should Not Leak',
+    };
+    mocks.row = {
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: 'openai',
+      agentDeviceId: 'peer-mac-mini',
+      title: 'Cindy',
+    };
+    await expect(resolveSessionErrorContext('285484a6-91aa')).resolves.toMatchObject({
+      deviceLabel: 'Cindy’s Mac mini',
+      taskLabel: 'Cindy（285484a6）',
+      modelLabel: 'GPT-6 Astra',
+    });
+
+    mocks.row = {
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: 'openai',
+      agentDeviceId: 'share:abc123',
+      title: 'Cindy',
+    };
+    const sharedCtx = await resolveSessionErrorContext('285484a6-91aa');
+    expect(sharedCtx.deviceLabel).toBeUndefined();
   });
 });

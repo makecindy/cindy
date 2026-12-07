@@ -44,6 +44,7 @@ import {
   type DeferredUiAssignment,
 } from './deferredUiAssignment';
 import { buildDraftWorkerInitialTask } from './draftWorkerHandoff';
+import { hasWorkerProjectFields, RemoteWorkerProjectCapabilityError } from './collaborationErrors';
 
 const log = createLogger('remoteCollabHandoff');
 
@@ -59,23 +60,52 @@ function assertWorkerModelGroupCapability(raw: unknown): void {
   }
 }
 
-export async function assertRemoteWorkerModelGroupSupported(deviceId: string): Promise<void> {
-  assertWorkerModelGroupCapability(await agentCapabilitiesForDevice(deviceId, 'claude-code'));
+type WorkerProjectOptions = Pick<EnableOrcaOptions, 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+
+function assertWorkerProjectCapability(raw: unknown): void {
+  if ((raw as { supportsOrcaWorkerProject?: boolean } | null)?.supportsOrcaWorkerProject !== true)
+    throw new RemoteWorkerProjectCapabilityError();
+}
+
+async function readWorkerCreationCapabilities(
+  deviceId: string,
+  agent: EnableOrcaOptions['workerAgent'],
+  projectRequested: boolean,
+) {
+  try {
+    return await agentCapabilitiesForDevice(deviceId, agent === 'acp' ? 'claude-code' : agent);
+  } catch (error) {
+    if (projectRequested) throw new RemoteWorkerProjectCapabilityError();
+    throw error;
+  }
+}
+
+export async function assertRemoteWorkerCreationSupported(
+  deviceId: string,
+  options: WorkerProjectOptions & Pick<EnableOrcaOptions, 'modelGroup'>,
+): Promise<void> {
+  const projectRequested = hasWorkerProjectFields(options);
+  if (!projectRequested && !options.modelGroup) return;
+  const raw = await readWorkerCreationCapabilities(deviceId, 'claude-code', projectRequested);
+  if (projectRequested) assertWorkerProjectCapability(raw);
+  if (options.modelGroup) assertWorkerModelGroupCapability(raw);
 }
 
 async function readRemoteCollabCapabilities(
   deviceId: string,
-  options: Pick<EnableOrcaOptions, 'workerAgent' | 'agentDeviceId' | 'modelGroup'>,
+  options: Pick<EnableOrcaOptions, 'workerAgent' | 'agentDeviceId' | 'modelGroup'> & WorkerProjectOptions,
 ): Promise<{
   supportsOrcaWorkerPermissionMode?: boolean;
   supportsDeferredOrcaUiAssignment?: boolean;
 }> {
   // Worker 的 Agent 在另一台电脑运行时，那个 Agent 不一定装在被控电脑上；这些是整台电脑的协议位，
   // 改用被控电脑一定注册的 Claude Code 读。插件引擎不是内置 Agent，同样按 Claude Code 读。
-  const probeAgent = options.modelGroup || typeof options.agentDeviceId === 'string' || options.workerAgent === 'acp'
+  const projectRequested = hasWorkerProjectFields(options);
+  const probeAgent = projectRequested || options.modelGroup || typeof options.agentDeviceId === 'string' || options.workerAgent === 'acp'
     ? 'claude-code'
     : options.workerAgent;
-  const raw = await agentCapabilitiesForDevice(deviceId, probeAgent);
+  const raw = await readWorkerCreationCapabilities(deviceId, probeAgent, projectRequested);
+  if (projectRequested) assertWorkerProjectCapability(raw);
   if (
     !raw
     || typeof raw !== 'object'

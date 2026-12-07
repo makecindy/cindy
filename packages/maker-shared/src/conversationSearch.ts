@@ -4,9 +4,45 @@ import { projectDraftSessionTitle } from './sessionTitle.js';
 import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from './worktreePaths.js';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from './cindyMakeFeature.js';
 
+function tokenizeConversationSearchQuery(query: string): string[] {
+  const parts: string[] = [];
+  let i = 0;
+  let noDoubleQuote = false;
+  let noCurlyClose = false;
+  while (i < query.length) {
+    const ch = query[i]!;
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"' && !noDoubleQuote) {
+      const end = query.indexOf('"', i + 1);
+      if (end >= 0) {
+        parts.push(query.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+      noDoubleQuote = true;
+    } else if (ch === '“' && !noCurlyClose) {
+      const end = query.indexOf('”', i + 1);
+      if (end >= 0) {
+        parts.push(query.slice(i, end + 1));
+        i = end + 1;
+        continue;
+      }
+      noCurlyClose = true;
+    }
+    let end = i + 1;
+    while (end < query.length && !/\s/.test(query[end]!)) end += 1;
+    parts.push(query.slice(i, end));
+    i = end;
+  }
+  return parts;
+}
+
 /** Explicit search syntax is carried in query, so every UI uses the same parser. */
 export function parseConversationSearchQuery(query: string) {
-  const parts: string[] = query.match(/"[^"]*"|“[^”]*”|\S+/gu) ?? [];
+  const parts: string[] = tokenizeConversationSearchQuery(query);
   const all = parts.includes('+');
   const terms = parts.filter((part) => part !== '+').map((raw) => {
     const quoted = (raw.startsWith('"') && raw.endsWith('"') && raw.length > 1)

@@ -39,8 +39,17 @@ import type {
   ProviderGroupView,
   ProviderGroupUsageLimit,
 } from '../../shared/providerGroup.js';
-import { providerGroupLocalAccountKey, providerGroupMemberKey } from '../../shared/providerGroup.js';
+import { providerGroupMemberKey } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import {
+  localGroupMemberKey,
+  PROVIDER_GROUP_ADOPT_TIMEOUT_MS,
+  readProviderGroupSessionGroup,
+  remoteGroupMemberKey,
+  remoteGroupProviderId,
+  withTimeout,
+  type ProviderGroupSessionRow,
+} from './sessionGroupCore.js';
 import {
   interruptedTurnResumeDelayMs,
   type InterruptedTurnErrorSignals,
@@ -90,14 +99,8 @@ export class ProviderGroupMemberBlockedError extends Error {
   }
 }
 
-export interface ProviderGroupSessionRow {
-  agentKind: AgentKind;
-  model: string | null;
-  providerId: string | null;
-  agentDeviceId: string | null;
-  remoteHostId: string | null;
-  sdkSessionId: string | null;
-}
+export type { ProviderGroupSessionRow } from './sessionGroupCore.js';
+export { PROVIDER_GROUP_ADOPT_TIMEOUT_MS } from './sessionGroupCore.js';
 
 /** Session routing row for remote restart/reconnect waits, including plugin engines (`acp`). */
 export interface ProviderGroupRemoteSessionRow {
@@ -450,9 +453,6 @@ export const PROVIDER_GROUP_RESTART_RECONNECT_MAX_ATTEMPTS = 6;
 /** 现读那台状态的上限：读不到按连不上算。 */
 export const PROVIDER_GROUP_PROBE_TIMEOUT_MS = 10_000;
 
-/** 纳入老任务时问组所在电脑的上限：读不到就照常启动 / 交回原有处理，出错时再补。 */
-export const PROVIDER_GROUP_ADOPT_TIMEOUT_MS = 3_000;
-
 /**
  * 那台离线超过多久算「已经确认用不了」：不再等它恢复，直接换电脑(2026-10-11 用户确认：确认用不了的直接换、
  * 组里都不能用就直接提示，只有刚断开的才先等)。比等它恢复的总时长(约一分钟)长一些。
@@ -467,20 +467,6 @@ export const PROVIDER_GROUP_PRE_SEND_FAILED_TTL_MS = 2 * 60_000;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-}
-
-/**
- * 等 `promise` 最多 `ms`：超时或失败返回 undefined(= 读不到)。不能用 null：组设置读到了「没有这个组」就是 null，
- * 组所在电脑慢一点不能被当成组已删除、把任务移出组。
- */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    promise.catch(() => undefined),
-    new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
 }
 
 type SourcePick =
@@ -1008,15 +994,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     invalidate(member) {
       deps.directory.invalidate(member.agentDeviceId ?? '', { providerIds: [member.providerId] });
     },
-    async memberKeyOf(groupProviderId, row) {
-      if (row.agentDeviceId) {
-        return row.providerId ? providerGroupMemberKey(row.agentDeviceId, row.providerId) : null;
-      }
-      const provider = row.providerId
-        ?? (row.model ? await deps.resolveImplicitProvider(row.agentKind, row.model) : null);
-      if (!provider) return null;
-      return provider === groupProviderId ? providerGroupMemberKey(null, provider) : providerGroupLocalAccountKey(provider);
-    },
+    memberKeyOf: (groupProviderId, row) => localGroupMemberKey(deps, groupProviderId, row),
     routeOf(member, localProviderId) {
       return member.kind === 'local'
         ? { agentDeviceId: null, providerId: member.key === 'local' ? localProviderId : member.providerId }
@@ -1026,13 +1004,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
   const remoteSources = new Map<string, GroupSource>();
 
-  async function remoteProviderId(row: ProviderGroupSessionRow): Promise<string | null> {
-    if (row.providerId) return row.providerId;
-    if (!row.model || !row.agentDeviceId || row.remoteHostId || isProviderShareAgentDeviceId(row.agentDeviceId)) return null;
-    return await withTimeout(
-      deps.resolveImplicitProvider(row.agentKind, row.model, row.agentDeviceId), PROVIDER_GROUP_ADOPT_TIMEOUT_MS,
-    ).catch(() => null) ?? null;
-  }
+  const remoteProviderId = (row: ProviderGroupSessionRow) => remoteGroupProviderId(deps, row);
 
   function remoteSource(ownerDeviceId: string): GroupSource {
     const existing = remoteSources.get(ownerDeviceId);
@@ -1109,20 +1081,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       invalidate() {
         remote.invalidate(ownerDeviceId);
       },
-      async memberKeyOf(groupProviderId, row) {
-        // 本机坐标 → 组所在电脑坐标。
-        if (row.agentDeviceId === ownerDeviceId) {
-          return await remoteProviderId(row) === groupProviderId ? providerGroupMemberKey(null, groupProviderId) : null;
-        }
-        if (row.agentDeviceId) {
-          return row.providerId ? providerGroupMemberKey(row.agentDeviceId, row.providerId) : null;
-        }
-        const me = self();
-        if (!me) return null;
-        const provider = row.providerId
-          ?? (row.model ? await deps.resolveImplicitProvider(row.agentKind, row.model) : null);
-        return provider ? providerGroupMemberKey(me, provider) : null;
-      },
+      // 本机坐标 → 组所在电脑坐标。
+      memberKeyOf: (groupProviderId, row) => remoteGroupMemberKey(deps, ownerDeviceId, groupProviderId, row),
       routeOf(member) {
         // 组所在电脑坐标 → 本机启动参数：它自己是组所在电脑；组里的「本机这台」就是这里。
         if (member.kind === 'local') return { agentDeviceId: ownerDeviceId, providerId: member.providerId };
@@ -2872,16 +2832,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       deps.guestSwitch?.drop(sessionId);
     },
 
-    async sessionGroup(sessionId) {
-      const binding = deps.readBinding(sessionId);
-      if (!binding) return null;
-      const source = sourceFor(binding.groupDeviceId);
-      const row = source ? await deps.readSessionRow(sessionId) : null;
-      if (!source || !row) return null;
-      const located = await locatedMemberKey(source, binding.providerId, row);
-      return located === binding.memberKey
-        ? { groupDeviceId: binding.groupDeviceId ?? null, providerId: binding.providerId }
-        : null;
-    },
+    sessionGroup: (sessionId) => readProviderGroupSessionGroup({
+      readBinding: deps.readBinding, readSessionRow: deps.readSessionRow, sourceFor,
+    }, sessionId),
   };
 }

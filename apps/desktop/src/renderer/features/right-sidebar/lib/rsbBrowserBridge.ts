@@ -18,14 +18,16 @@
  * double-binding listeners.
  */
 
-import type {
-  RsbBrowserBridgePinPayload,
-  RsbBrowserBridgeResourceEvent,
-  RsbBrowserBridgeTabOpRequest,
-  RsbBrowserBridgeTabOpResult,
+import {
+  sanitizeLogicalBrowserTab,
+  type RsbBrowserBridgePinPayload,
+  type RsbBrowserBridgeResourceEvent,
+  type RsbBrowserBridgeTabOpRequest,
+  type RsbBrowserBridgeTabOpResult,
 } from '../../../../shared/rsbBrowserBridge';
 
 import { createLogger } from '@/lib/logger';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 
 import { browserWebviewPool } from './browserWebviewPool';
 import {
@@ -34,10 +36,12 @@ import {
   setActiveTab,
   getBucket,
   ensureHydrated,
+  readSessionTabs,
   findSessionIdByTabId,
 } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { isPopupSpawnedTab } from './popupTabs';
+import { isTabHostedHere } from './tabHosting';
 
 const log = createLogger('rightSidebar.rsbBrowserBridge');
 
@@ -449,7 +453,29 @@ async function handleTabOpRequest(
       await api.tabOpResult(result);
       return;
     }
-    // 先把该 session 的 bucket 水合到位(幂等,已水合时同步返回)。三个 op 都需要:
+    if (req.op === 'list') {
+      // Read-only logical tab enumeration: never creates a webview guest,
+      // mutates store cache, changes active tab, switches sessions, or opens
+      // sidebar windows. In a popped-out SidebarTabWindow, restrict to tabs
+      // hosted by this window so non-hosted cache entries cannot be reported.
+      // Return `ok: false` when this renderer has no authoritative snapshot
+      // (e.g., an unhydrated memory-only session) so main preserves live
+      // TabRegistry records instead of treating an empty list as authoritative.
+      const sessionTabs = await readSessionTabs(req.sessionId);
+      if (sessionTabs === null) {
+        result = { reqId, ok: false, error: 'logical tab list unavailable' };
+        await api.tabOpResult(result);
+        return;
+      }
+      const soloWindow = isSidebarTabWindow();
+      const tabs = sessionTabs
+        .filter((tab) => tab.kind === 'web-browser' && (!soloWindow || isTabHostedHere(tab.id)))
+        .map((tab) => sanitizeLogicalBrowserTab(tab.id, tab.state));
+      result = { reqId, ok: true, tabs };
+      await api.tabOpResult(result);
+      return;
+    }
+    // 先把该 session 的 bucket 水合到位(幂等,已水合时同步返回)。四个写/物化 op 都需要:
     //  - focus / close 同步读 getBucket —— 新 renderer(侧边栏子窗口刚 READY)或
     //    会话跟随切换后 bucket 可能还是空的,不水合会把存在的 tab 误报 "not found";
     //  - open 走 addTab —— store 契约要求先 hydrated 再写,否则空 bucket 上的写
@@ -534,9 +560,7 @@ async function handleTabOpRequest(
         await eagerSpawnAndReport(req.sessionId, tab.id, url);
         result = { reqId, ok: true, tabId: tab.id };
       }
-    } else {
-      // close — exhaustive on the union; TS narrows `req` to the 'close' arm.
-      //
+    } else if (req.op === 'close') {
       // Visibility policy (purely code-driven, no model reasoning):
       //   - Closing a tab that was NOT the last one → sidebar stays as-is.
       //     The other tabs are still useful; user may want to keep them
@@ -556,6 +580,9 @@ async function handleTabOpRequest(
         requestRightSidebarVisibility('close', { sessionId: req.sessionId });
       }
       result = { reqId, ok: true, tabId: req.tabId };
+    } else {
+      const exhaustive: never = req;
+      result = { reqId, ok: false, error: `unsupported tab-op: ${String((exhaustive as { op?: unknown }).op)}` };
     }
   } catch (err) {
     result = {

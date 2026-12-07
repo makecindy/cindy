@@ -155,13 +155,51 @@ export interface RetransmitEstimate {
   deliveryBytesPerMs?: number;
 }
 
-/** Only first-attempt ACKs give an unambiguous large-message delivery sample. */
-export function updateDeliveryEstimate(estimate: RetransmitEstimate, bytes: number, elapsedMs: number): void {
-  if (bytes < 64 * 1024 || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return;
+/**
+ * Conservative floor (bytes/ms, ~2 KB/s ≈ 16 Kbit/s) for retransmitted delivery samples
+ * (`attempts > 1`) so a multi-attempt link stall or transient loss cannot collapse the
+ * pacing rate toward zero, while still learning real slow satellite/flight links.
+ */
+const MIN_RETRANSMIT_DELIVERY_BYTES_PER_MS = 2;
+
+/**
+ * Learn end-to-end delivery throughput from confirmed large-message ACKs (>= 64 KiB).
+ * - First-attempt ACKs (`attempts === 1`) give unambiguous timing: slow down immediately,
+ *   recover gradually.
+ * - Retransmitted ACKs (`attempts > 1`) have ambiguous timing (slow link vs lost first
+ *   attempt), so they never raise an existing estimate, clamp extreme stall outliers to a
+ *   slow-link floor, and blend harmonically when slower so a slow link still learns instead
+ *   of remaining stuck on optimistic default pacing forever.
+ */
+export function updateDeliveryEstimate(
+  estimate: RetransmitEstimate,
+  bytes: number,
+  elapsedMs: number,
+  attempts = 1,
+): void {
+  if (
+    bytes < 64 * 1024
+    || !Number.isFinite(elapsedMs)
+    || elapsedMs <= 0
+    || !Number.isFinite(attempts)
+    || attempts < 1
+  ) {
+    return;
+  }
   const sample = bytes / elapsedMs;
   const previous = estimate.deliveryBytesPerMs;
-  // Slow down immediately, recover gradually; bursts must not erase a slow-path observation.
-  estimate.deliveryBytesPerMs = previous === undefined ? sample : Math.min(sample, previous * 0.75 + sample * 0.25);
+  if (attempts <= 1) {
+    // Slow down immediately, recover gradually; bursts must not erase a slow-path observation.
+    estimate.deliveryBytesPerMs = previous === undefined ? sample : Math.min(sample, previous * 0.75 + sample * 0.25);
+    return;
+  }
+  const boundedSample = Math.max(MIN_RETRANSMIT_DELIVERY_BYTES_PER_MS, sample);
+  if (previous === undefined) {
+    estimate.deliveryBytesPerMs = boundedSample;
+    return;
+  }
+  if (boundedSample >= previous) return;
+  estimate.deliveryBytesPerMs = 1 / (0.5 / previous + 0.5 / boundedSample);
 }
 
 export function updateRetransmitEstimate(estimate: RetransmitEstimate, sampleMs: number): void {

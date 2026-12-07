@@ -936,4 +936,54 @@ describe('SidebarTabWindowsController', () => {
     winReload.emitWebContentsEvent('did-start-navigation', {}, 'file:///app', false, true);
     expect(winReload.destroy).toHaveBeenCalledOnce();
   });
+
+  it('getReadOnlyTabHostsForSession returns only ready/presented windows hosting that session and excludes warming/tearing/foreign windows', () => {
+    const h = makeHarness();
+    // 1) Session s1 window: presented + adopted new tab '+'
+    h.controller.open(request('tab-s1-a', 's1'));
+    const winS1 = h.created[0];
+    // Before rendererReady/presentationReady, must not be queried.
+    expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([]);
+    h.controller.markRendererReady(h.wc(winS1));
+    expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([]);
+    h.controller.markPresentationReady(h.wc(winS1));
+    h.controller.adoptTab(h.wc(winS1), 'tab-s1-plus', 's1', null);
+    h.controller.adoptTab(h.wc(winS1), 'global-1', null, null);
+
+    // 2) Session s2 window: presented, must not appear in s1 query.
+    h.controller.open(request('tab-s2-a', 's2'));
+    const winS2 = h.created[1];
+    h.controller.markRendererReady(h.wc(winS2));
+    h.controller.markPresentationReady(h.wc(winS2));
+
+    expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([
+      {
+        webContents: h.wc(winS1),
+        tabIds: ['tab-s1-a', 'tab-s1-plus'],
+      },
+    ]);
+
+    // Minimizing/hiding a presented window keeps it queryable without showing it.
+    winS1.emitWindowEvent('hide');
+    expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([
+      {
+        webContents: h.wc(winS1),
+        tabIds: ['tab-s1-a', 'tab-s1-plus'],
+      },
+    ]);
+
+    // Closing the adopted tab drops it from the window's hosted tabIds.
+    h.controller.closeForTab('tab-s1-plus');
+    expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([
+      {
+        webContents: h.wc(winS1),
+        tabIds: ['tab-s1-a'],
+      },
+    ]);
+
+    // Tearing down window is excluded immediately.
+    winS1.close = vi.fn();
+    h.controller.mergeBack(h.wc(winS1), 'tab-s1-a', null);
+    expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([]);
+  });
 });

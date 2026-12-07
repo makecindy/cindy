@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { readBotDeletionSessions } from '../../../desktop/src/main/localDb/botDeletionSessions.js';
 import { commitBotProfileDeletion } from '../../../desktop/src/main/localDb/botProfileDeletionStore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import type { BotProfileDeletionSessionState } from '../../../desktop/src/main/localDb/client/tx/types.js';
 import { removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { withSessionRouteLocks } from '../../../desktop/src/main/localDb/sessionRouteLock.js';
@@ -21,7 +22,7 @@ export function createHostCompanionRemoval(ports: {
   stopTask(id: string, assertCurrent: () => void): Promise<unknown>;
   closeTask(id: string): Promise<unknown>;
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
-  tasksChanged(sessionIds: string[], status: 'archived' | 'deleted'): void;
+  tasksChanged(states: ReadonlyArray<BotProfileDeletionSessionState>): void;
   onProjectChanged(): void;
 }) {
   return (botId: string, assertRetired: () => void) => withBotProfileLocks([botId], async () => {
@@ -71,8 +72,13 @@ export function createHostCompanionRemoval(ports: {
             await removeBotProfileFolder(owner.userDataDir, botId);
             const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
             owner.assertCurrent();
-            for (const id of result.sessionIds) cleanupSessionRuntimeForTerminalStatus(id, result.status);
-            ports.tasksChanged(result.sessionIds, result.status);
+            // Each task commits its own terminal state (blank tasks and hidden
+            // lanes are soft-deleted as source='bot', interacted tasks become
+            // archived desktop history, and project tasks retain their source).
+            for (const state of result.sessionStates) {
+              cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
+            }
+            ports.tasksChanged(result.sessionStates);
           });
         });
         ports.onProjectChanged();

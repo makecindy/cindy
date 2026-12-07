@@ -18,7 +18,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
-import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -89,12 +90,12 @@ import {
   useRemoteScheduleMirrorInvalidations,
 } from '@/scheduler/remoteScheduleEvents';
 import {
-  getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
+  isCurrentSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
 } from '@/session/scheduleIndex';
-import { shouldSuppressRemoteListEmptyState } from '@/session/sessionEmptyState';
+import { shouldShowCachedHistoryNotice, shouldSuppressRemoteListEmptyState } from '@/session/sessionEmptyState';
 import type { RemoteSession } from '@/session/types';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { spacing } from '@/theme/tokens';
@@ -186,7 +187,8 @@ function DeviceDetailScreenContent() {
   // 前进导航统一走守卫 push,防止列表卡顿时连点把同一页压进栈 N 层(锁语义见 navigationLock.ts)。
   const guardedPush = useGuardedPush();
   const { width: screenWidth } = useWindowDimensions();
-  const { connectionIssue, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const { connectionIssue, getPresenceAvailability, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
@@ -234,7 +236,11 @@ function DeviceDetailScreenContent() {
 
   const statusFilter = parseRouteStatusFilter(readRouteString(params.statusFilter));
   const requestedListFilter = automationScopeKey ? 'all' : remoteListStatusFilter(statusFilter);
-  const listQueryScope = useMemo(() => ({ deviceId, filter: requestedListFilter }), [deviceId, requestedListFilter]);
+  const includeScheduleHistory = !!automationScopeKey;
+  const listQueryScope = useMemo(
+    () => ({ deviceId, filter: requestedListFilter, includeScheduleHistory }),
+    [deviceId, requestedListFilter, includeScheduleHistory],
+  );
   const listQueryScopeRef = useRef(listQueryScope);
   listQueryScopeRef.current = listQueryScope;
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
@@ -245,10 +251,12 @@ function DeviceDetailScreenContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useLayoutEffect(() => { setError(null); }, [listQueryScope]);
-  // 熔断 open(电脑端未响应):relay 可能仍 online,可见性与 banner 文案单独入参。
+  // 熔断 open(电脑端未响应)与手机弱网错误在展示层按乐观静默处理，不打断用户。
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
-  const effectiveError = resolveEffectiveConnectionError(error, deviceUnresponsive);
+  const effectiveError = resolveVisibleConnectionError(error, deviceUnresponsive);
+  const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
+    && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const searchOrigins = useMemo(() => (deviceId ? [{
     deviceId,
     deviceName,
@@ -377,17 +385,13 @@ function DeviceDetailScreenContent() {
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       // 节流缓存与首页共用同一 key(deviceId):两页交替浏览时不重复全量拉取(单飞 + TTL,
       // 拥塞背景见 scheduleIndex 注释)。
-      const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId);
-      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex)
+      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
         .then((nextIndex) => {
-          if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
+          if (!isCurrentQuery() || !canLoadScheduleIndex()) return;
+          if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
           setScheduleIndex(nextIndex);
         })
-        .catch(() => {
-          if (!canLoadScheduleIndex()) return;
-          if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
-          setScheduleIndex(new Map());
-        });
+        .catch(() => undefined);
       setLastSyncedAt(Date.now());
       setSyncedListQueryScope(listQueryScope);
     } catch (err) {
@@ -395,7 +399,7 @@ function DeviceDetailScreenContent() {
     } finally {
       if (isCurrentQuery()) setLoading(false);
     }
-  }, [canLoadScheduleIndex, deviceId, deviceName, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
+  }, [canLoadScheduleIndex, deviceId, deviceName, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
 
   useEffect(() => {
@@ -425,10 +429,11 @@ function DeviceDetailScreenContent() {
       && scheduleEventSnapshot.scheduleListVersion === 0
       && scheduleEventSnapshot.unreadClearVersion === 0
     ) return;
-    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId);
-    void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex)
+    const owner = getMobileAuthOwner();
+    void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
       .then((nextIndex) => {
-        if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
+        if (listQueryScopeRef.current !== listQueryScope || !isMobileAuthOwnerCurrent(owner) || !canLoadScheduleIndex()) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
         setScheduleIndex(nextIndex);
       })
       .catch(() => {
@@ -438,6 +443,8 @@ function DeviceDetailScreenContent() {
     appStateActive,
     canLoadScheduleIndex,
     deviceId,
+    includeScheduleHistory,
+    listQueryScope,
     maker,
     lastSyncedAt,
     scheduleEventSnapshot.sessionIndexVersion,
@@ -625,14 +632,15 @@ function DeviceDetailScreenContent() {
     return (
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader
-          syncing={!showConnectionBanner && (loading || status === 'connecting')}
+          syncing={localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting')}
           backTestID="deviceDetail.backButton"
           onBack={() => goBackGuarded(router)}
           title={automationScopeName ?? t('devices.detail.automationScope.title')}
           titleTestID="deviceDetail.title"
         />
-        {showConnectionBanner ? (
+        {showConnectionBanner || showCachedHistoryNotice ? (
           <ConnectionBanner
+            cachedOnly={showCachedHistoryNotice}
             deviceUnresponsive={deviceUnresponsive}
             error={error}
             issue={connectionIssue}
@@ -686,8 +694,9 @@ function DeviceDetailScreenContent() {
   // 项目作用域(从首页「查看全部 N 条对话」进入):干净布局 —— 头部 + 直接的会话列表(复用首页干净会话行)。
   if (projectWorkingDir) {
     const projectItems = sections.flatMap((section) => section.data);
-    const connectionBanner = showConnectionBanner ? (
+    const connectionBanner = showConnectionBanner || showCachedHistoryNotice ? (
       <ConnectionBanner
+        cachedOnly={showCachedHistoryNotice}
         deviceUnresponsive={deviceUnresponsive}
         error={error}
         issue={connectionIssue}
@@ -703,7 +712,7 @@ function DeviceDetailScreenContent() {
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader
           scrollEdge
-          syncing={!showConnectionBanner && (loading || status === 'connecting')}
+          syncing={localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting')}
           action={{
             label: t('devices.common.create'),
             // 在这个项目里建新对话:预填 workingDir。

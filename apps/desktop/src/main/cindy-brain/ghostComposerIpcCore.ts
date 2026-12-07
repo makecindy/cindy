@@ -21,6 +21,8 @@ export function composerIconRef(iconDataUrl: string): string {
 interface RemoteIconOptions {
   /** Icon tags the controller already holds; their icons are omitted. */
   known: ReadonlySet<string>;
+  /** Skip all inline iconDataUrl bytes (e.g. send-time command expansion). */
+  omitIcons: boolean;
 }
 
 /**
@@ -32,9 +34,12 @@ function parseRemoteIconOptions(value: unknown): RemoteIconOptions | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throwIpcError('INVALID_PARAMS', 'Invalid plugin catalog options');
   }
-  const { iconRefs, knownIcons } = value as Record<string, unknown>;
+  const { iconRefs, knownIcons, omitIcons } = value as Record<string, unknown>;
   if (iconRefs !== 1) throwIpcError('INVALID_PARAMS', 'Invalid plugin catalog options');
-  if (knownIcons === undefined) return { known: new Set() };
+  if (omitIcons !== undefined && typeof omitIcons !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin catalog options');
+  }
+  if (knownIcons === undefined) return { known: new Set(), omitIcons: omitIcons === true };
   if (
     !Array.isArray(knownIcons) ||
     knownIcons.length > MAX_COMPOSER_KNOWN_ICONS ||
@@ -42,7 +47,7 @@ function parseRemoteIconOptions(value: unknown): RemoteIconOptions | null {
   ) {
     throwIpcError('INVALID_PARAMS', 'Invalid plugin catalog options');
   }
-  return { known: new Set(knownIcons as string[]) };
+  return { known: new Set(knownIcons as string[]), omitIcons: omitIcons === true };
 }
 
 function boundRemoteCatalog(
@@ -71,7 +76,7 @@ function boundRemoteCatalog(
     entries.forEach((entry, index) => {
       const value = field === 'tools' ? entry.manifest.tools : entry.iconDataUrl;
       if (value === undefined) return;
-      if (field === 'iconDataUrl' && iconOptions?.known.has(iconRefs[index]!)) return;
+      if (field === 'iconDataUrl' && (iconOptions?.omitIcons || iconOptions?.known.has(iconRefs[index]!))) return;
       // Both destination objects already have fields, so account for the comma
       // plus the JSON-escaped key/value, measured in UTF-8 bytes.
       const addedBytes = Buffer.byteLength(JSON.stringify({ [field]: value }), 'utf8') - 1;
