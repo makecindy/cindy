@@ -26278,6 +26278,7 @@
   },
   "modelGroups": {
     "magpie": {
+      "busy": "Codex 事未毕，俟毕再导入。",
       "use": "用 Magpie 既有之组",
       "apply": "用所选之组",
       "managed": "循 Magpie 之选",

@@ -47,7 +47,7 @@ import {
 } from '../../provider-import/providerImport.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
-import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
+import { createCustomProviderFromMain, registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
 import { clearModelVisibilityMirror, waitForModelVisibilityMirror, getModelVisibilityMirrorSnapshot, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { runDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { extractIpcError } from '../../../renderer/utils/ipcError';
@@ -1907,6 +1907,8 @@ describe('provider:custom:* CRUD handlers', () => {
       confirmationRequired: 'codex-image-generation-reload',
       busyCount: 3,
     });
+    await expect(createCustomProviderFromMain(config, { codex: 'fixture-key' }, () => {}))
+      .resolves.toMatchObject({ ok: false, busyCount: 3 });
     expect(await getCustomProvider(config.id)).toBeNull();
     expect(deps.storeCustomProviderKey).not.toHaveBeenCalled();
     expect(deps.storeCustomProviderHeaders).not.toHaveBeenCalled();

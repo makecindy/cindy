@@ -30,6 +30,19 @@ afterEach(() => {
 });
 
 describe('ModelGroupsPickerSection', () => {
+  it('selects a same-name Magpie group by its original ID', async () => {
+    const ids = ['group/daily', 'auto/daily'];
+    const config: ModelGroupsConfig = { routes: ids.map((model, i) => ({
+      id: 'daily-' + i, name: 'Daily', strategy: 'order', magpie: true,
+      candidates: [{ agentKind: 'pi', providerId: 'magpie-local-3425', model }],
+    })) };
+    const onSelect = vi.fn();
+    const view = render(<ModelGroupsPickerSection picker={{ config, active: null, onSelect }}
+      query="auto/daily" onPicked={vi.fn()} variant="search" />);
+    await act(async () => fireEvent.click(screen.getByText('Daily')));
+    expect(onSelect.mock.calls[0][0]).toMatchObject({ id: 'daily-1' });
+    view.unmount();
+  });
   it('lists every mode in 全部, and a starred mode shows up under 收藏 without being selected', () => {
     const onSelect = vi.fn();
     const picker = { config, active: null, onSelect, onManage: vi.fn() };

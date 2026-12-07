@@ -1483,7 +1483,7 @@ interface ElectronAPI {
   /** 模型组：路线与模式的配置，以及把选中的一项解析成现在能用的具体模型。 */
   modelGroups: {
     scanMagpie(draftId: string): Promise<{ token: string; groups: { id: string; name: string }[] }>;
-    importMagpie(token: string, ids: string[], draftId: string): Promise<void>;
+    importMagpie(token: string, ids: string[], draftId: string): Promise<'busy' | 'imported'>;
     commit: (decisionId: string) => Promise<boolean>;
     get: (options?: import('../shared/modelGroups').ModelGroupGetOptions) => Promise<import('../shared/modelGroups').ModelGroupsConfig>;
     set: (config: import('../shared/modelGroups').ModelGroupsConfig) => Promise<import('../shared/modelGroups').ModelGroupsConfig>;

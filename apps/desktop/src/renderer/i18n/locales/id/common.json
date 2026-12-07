@@ -26388,6 +26388,7 @@
   },
   "modelGroups": {
     "magpie": {
+      "busy": "Tugas Codex sedang berjalan. Coba impor lagi setelah tugas selesai.",
       "use": "Gunakan grup Magpie yang ada",
       "apply": "Gunakan grup terpilih",
       "managed": "Perutean oleh Magpie",

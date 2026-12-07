@@ -1649,7 +1649,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** 模型组：路线与模式的配置，以及把选中的一项解析成现在能用的具体模型。 */
   modelGroups: {
     scanMagpie: (draftId: string): Promise<{ token: string; groups: { id: string; name: string }[] }> => ipcRenderer.invoke('model-groups:magpie-scan', draftId),
-    importMagpie: (token: string, ids: string[], draftId: string): Promise<void> => ipcRenderer.invoke('model-groups:magpie-import', token, ids, draftId),
+    importMagpie: (token: string, ids: string[], draftId: string): Promise<'busy' | 'imported'> => ipcRenderer.invoke('model-groups:magpie-import', token, ids, draftId),
     commit: (decisionId: string): Promise<boolean> => ipcRenderer.invoke('model-groups:commit', decisionId),
     get: (options?: import('../shared/modelGroups').ModelGroupGetOptions): Promise<import('../shared/modelGroups').ModelGroupsConfig> =>
       options ? ipcRenderer.invoke('model-groups:get', options) : ipcRenderer.invoke('model-groups:get'),

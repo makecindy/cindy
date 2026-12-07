@@ -26730,6 +26730,7 @@
   },
   "modelGroups": {
     "magpie": {
+      "busy": "Une tâche Codex est en cours. Réessayez l’importation une fois la tâche terminée.",
       "use": "Utiliser les groupes Magpie existants",
       "apply": "Utiliser les groupes sélectionnés",
       "managed": "Routage géré par Magpie",

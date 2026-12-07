@@ -1923,8 +1923,8 @@ export function registerProviderHandlers(
   }
   registry.handle(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, (event, input, keys, options) =>
     createProviderFromInput(event, input, keys, options));
-  mainProcessProviderCreate = (input, keys, assertCurrent) => createProviderFromInput(MAIN_PROCESS_SENDER, input, keys, undefined, assertCurrent && (async () => assertCurrent()));
-  updateMagpie = (saved, merge, assertCurrent) => updateProviderFromInput(MAIN_PROCESS_SENDER, saved, {}, undefined, merge, async () => assertCurrent());
+  mainProcessProviderCreate = (input, keys, assertCurrent) => createProviderFromInput(MAIN_PROCESS_SENDER, input, keys, assertCurrent ? { source: 'manual-settings' } : undefined, assertCurrent && (async () => assertCurrent()));
+  updateMagpie = (saved, merge, assertCurrent) => updateProviderFromInput(MAIN_PROCESS_SENDER, saved, {}, { source: 'manual-settings' }, merge, async () => assertCurrent());
 
   async function updateProviderFromInput(
     event: unknown,

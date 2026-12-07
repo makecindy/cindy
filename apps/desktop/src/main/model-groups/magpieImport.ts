@@ -59,11 +59,12 @@ export async function importMagpieRoutes(token: unknown, ids: unknown, draftId: 
   };
   assertCurrent();
   const target = connection(listing.port, selected);
-  const build = () => {
+  const build = (preserveEditedDraft = false) => {
     const config = readStoredModelGroupsConfig();
     const draft = config.routes.find(route => route.id === draftId);
-    if (!draft || JSON.stringify(draft) !== listing.draftSnapshot) throw new Error('Route changed');
-    const routes = config.routes.filter(route => route !== draft);
+    const sameDraft = draft && JSON.stringify(draft) === listing.draftSnapshot;
+    if (!sameDraft && !preserveEditedDraft) throw new Error('Route changed');
+    const routes = sameDraft ? config.routes.filter(route => route !== draft) : [...config.routes];
     const known = new Set(routes.filter(route => route.magpie && route.candidates[0]?.providerId === target.id).map(route => route.candidates[0].model));
     for (const model of selected.filter(model => !known.has(model.id))) {
       const route: ModelGroupRoute = {
@@ -81,12 +82,15 @@ export async function importMagpieRoutes(token: unknown, ids: unknown, draftId: 
     build();
     const saved = await getCustomProvider(target.id);
     assertCurrent();
+    const assertBeforeWrite = () => { assertCurrent(); build(); };
+    assertBeforeWrite();
     const result = saved
-      ? await extendMagpieProviderFromMain(saved, latest => appendMagpieModels(latest, target), assertCurrent)
-      : await createCustomProviderFromMain(target, { pi: MAGPIE_CLIENT, codex: MAGPIE_CLIENT, 'claude-code': MAGPIE_CLIENT }, assertCurrent);
-    if (!result.ok) throw new Error('Magpie connection is awaiting confirmation');
+      ? await extendMagpieProviderFromMain(saved, latest => appendMagpieModels(latest, target), assertBeforeWrite)
+      : await createCustomProviderFromMain(target, { pi: MAGPIE_CLIENT, codex: MAGPIE_CLIENT, 'claude-code': MAGPIE_CLIENT }, assertBeforeWrite);
+    if (!result.ok) return 'busy' as const;
     assertCurrent();
-    writeModelGroupsConfig(build());
+    writeModelGroupsConfig(build(true));
+    return 'imported' as const;
   } finally {
     importing = false;
   }

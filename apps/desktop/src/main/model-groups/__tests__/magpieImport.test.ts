@@ -54,6 +54,16 @@ describe('Magpie route import', () => {
     expect(ports.create).not.toHaveBeenCalled();
     expect(config.routes[0].name).toBe('My custom route');
   });
+  it('checks the draft again after the provider lookup', async () => {
+    const { token } = await scanMagpieRoutes(draft.id);
+    const lookup = Promise.withResolvers<null>();
+    ports.find.mockReturnValue(lookup.promise);
+    const importing = importMagpieRoutes(token, ['group/review'], draft.id);
+    config.routes = [];
+    lookup.resolve(null);
+    await expect(importing).rejects.toThrow('Route changed');
+    expect(ports.create).not.toHaveBeenCalled();
+  });
   it('rejects a stale account, unknown group and unconfirmed connection without changing the draft', async () => {
     const { token } = await scanMagpieRoutes(draft.id);
     await expect(importMagpieRoutes(token, ['vendor/review'], draft.id)).rejects.toThrow();
@@ -62,7 +72,7 @@ describe('Magpie route import', () => {
     expect(ports.create).not.toHaveBeenCalled();
     const fresh = await scanMagpieRoutes(draft.id);
     ports.create.mockResolvedValue({ ok: false, confirmationRequired: 'codex-image-generation-reload' });
-    await expect(importMagpieRoutes(fresh.token, ['group/review'], draft.id)).rejects.toThrow();
+    await expect(importMagpieRoutes(fresh.token, ['group/review'], draft.id)).resolves.toBe('busy');
     expect(ports.write).not.toHaveBeenCalled();
   });
 });

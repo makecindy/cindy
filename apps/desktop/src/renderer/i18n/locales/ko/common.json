@@ -26278,6 +26278,7 @@
   },
   "modelGroups": {
     "magpie": {
+      "busy": "Codex 작업이 실행 중입니다. 작업이 끝난 후 다시 가져오세요.",
       "use": "기존 Magpie 그룹 사용",
       "apply": "선택한 그룹 사용",
       "managed": "Magpie에서 라우팅",

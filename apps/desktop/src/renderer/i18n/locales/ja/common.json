@@ -26278,6 +26278,7 @@
   },
   "modelGroups": {
     "magpie": {
+      "busy": "Codex のタスクが実行中です。終了してからもう一度インポートしてください。",
       "use": "Magpie の既存グループを使う",
       "apply": "選択したグループを使う",
       "managed": "Magpie がルーティング",

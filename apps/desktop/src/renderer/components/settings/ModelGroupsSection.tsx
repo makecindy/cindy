@@ -410,7 +410,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     ],
     [effortOptions, t],
   );
-  const routeSummary = (route: ModelGroupRoute) => route.magpie ? t('modelGroups.magpie.managed') : [
+  const routeSummary = (route: ModelGroupRoute) => route.magpie ? [t('modelGroups.magpie.managed'), route.candidates[0]?.model].filter(Boolean).join(' · ') : [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),
     (() => {

@@ -26423,6 +26423,7 @@
   },
   "modelGroups": {
     "magpie": {
+      "busy": "A Codex task is running. Try the import again when it finishes.",
       "use": "Use existing Magpie groups",
       "apply": "Use selected groups",
       "managed": "Managed by Magpie",

@@ -190,7 +190,7 @@ describe('ModelGroupsSection route type selector', () => {
     const detect = await screen.findByText('modelGroups.magpie.use');
     expect(scanMagpie).not.toHaveBeenCalled();
     fireEvent.click(detect);
-    const choices = await screen.findAllByRole('checkbox', { name: 'Daily' });
+    const choices = await screen.findAllByRole('checkbox', { name: /^Daily · / });
     choices.forEach(choice => fireEvent.click(choice));
     fireEvent.click(screen.getByRole('button', { name: 'modelGroups.magpie.apply' }));
     await waitFor(() => expect(importMagpie).toHaveBeenCalledWith('scan', ['group/daily', 'auto/daily'], h.config.routes[0].id));

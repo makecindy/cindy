@@ -12,7 +12,7 @@ export function MagpieRouteImport({ draftId, onDone }: { draftId: string; onDone
   const [listing, setListing] = useState<Listing>();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<'failed' | 'busy'>();
   const running = useRef(false);
   const mounted = useRef(false);
   useEffect(() => {
@@ -23,10 +23,14 @@ export function MagpieRouteImport({ draftId, onDone }: { draftId: string; onDone
     if (running.current) return;
     running.current = true;
     setBusy(true);
-    setError(false);
+    setError(undefined);
     try {
       if (apply && listing) {
-        await window.electronAPI.modelGroups.importMagpie(listing.token, selected, draftId);
+        const result = await window.electronAPI.modelGroups.importMagpie(listing.token, selected, draftId);
+        if (result === 'busy') {
+          setError('busy');
+          return;
+        }
         await refreshModelGroups();
         if (mounted.current) onDone();
       } else {
@@ -34,7 +38,7 @@ export function MagpieRouteImport({ draftId, onDone }: { draftId: string; onDone
         setListing(await window.electronAPI.modelGroups.scanMagpie(draftId));
       }
     } catch {
-      setError(true);
+      setError('failed');
       setListing(undefined);
     } finally {
       running.current = false;
@@ -43,11 +47,11 @@ export function MagpieRouteImport({ draftId, onDone }: { draftId: string; onDone
   };
   return <SettingsCard>
     <SettingsRow title={t('modelGroups.magpie.use')} onClick={busy ? undefined : () => void run(false)} chevron />
-    {error && <SettingsBlock role="alert">{t('modelGroups.magpie.failed')}</SettingsBlock>}
+    {error && <SettingsBlock role="alert">{t(error === 'busy' ? 'modelGroups.magpie.busy' : 'modelGroups.magpie.failed')}</SettingsBlock>}
     {busy && <SettingsBlock role="status">{t('ccAgent.common.loading')}</SettingsBlock>}
     {listing?.groups.length === 0 && <SettingsBlock>{t('modelGroups.magpie.empty')}</SettingsBlock>}
     {listing?.groups.map(group => <SettingsRow key={group.id} title={group.name} hint={group.id}
-      trailing={<Checkbox aria-label={group.name} disabled={busy} checked={selected.includes(group.id)}
+      trailing={<Checkbox aria-label={`${group.name} · ${group.id}`} disabled={busy} checked={selected.includes(group.id)}
         onChange={event => setSelected(event.target.checked ? [...selected, group.id] : selected.filter(id => id !== group.id))} />} />)}
     {!!listing?.groups.length && <SettingsBlock><Button variant="secondary" size="md" disabled={busy || !selected.length}
       onClick={() => void run(true)}>{t('modelGroups.magpie.apply')}</Button></SettingsBlock>}

@@ -26278,6 +26278,7 @@
   },
   "modelGroups": {
     "magpie": {
+      "busy": "Codex 任务正在运行，请在任务结束后重新导入。",
       "use": "使用 Magpie 已有分组",
       "apply": "使用所选分组",
       "managed": "由 Magpie 选路",
