@@ -5,7 +5,7 @@ import { createLogger } from '../logger.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 import * as WorktreeManager from '../worktree/WorktreeManager.js';
-import { qualifyLocalWorkerBranch, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project.js';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, qualifyLocalWorkerBranch, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project.js';
 
 const log = createLogger('orca-worker-project');
 const stripEol = (value: string) => value.replace(/[\r\n]+$/, '');
@@ -111,7 +111,7 @@ export async function resolveWorkerWorktreeSourceSelection(
 ): Promise<WorkerWorktreeSourceSelection> {
   validateWorktreeSource(sourceBranch);
   const info = await probe(directory);
-  if (!info.exists) throw new Error('Worker worktree directory does not exist');
+  if (!info.exists) throw new Error(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.worktreeDirectoryMissing);
   if (!info.baseRepo) throw new Error('Worker worktree requires a Git repository');
   let source: WorkerWorktreeSourceSelection['source'] =
     sourceBranch === undefined ? 'current' : 'explicit';
@@ -170,7 +170,7 @@ export async function resolveWorkerWorktreeSourceSelection(
         { timeoutMs: 5000 },
       );
     } catch {
-      throw new Error('Worktree source_branch must reference an existing commit');
+      throw new Error(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);
     }
   }
   if (sourceBranch !== undefined) return { sourceBranch, source };

@@ -110,7 +110,7 @@ describe('invoke result transfer encoding', () => {
   });
 
   // 门槛按 UTF-8 字节、与标签分开（INVOKE_TRANSFER_MIN_GZIP_BYTES）：正文复用 / 增量读取后的 1–4 KB 结果
-  // 原来原样发送并在可靠层被二次转义；现在压缩，但不带标签、不占控制端 32 条缓存。
+  // 原来原样发送并在可靠层被二次转义；现在压缩，但不带标签、不占控制端 128 条缓存。
   it.each([
     ['below the gzip threshold', 'x'.repeat(600), false],
     ['1–4 KB of JSON rows', JSON.stringify(Array.from({ length: 30 }, (_, i) => ({ id: `row-${i}`, status: 'idle' }))), true],
@@ -211,14 +211,43 @@ describe('invoke result transfer encoding', () => {
       .toMatchObject({ ok: false, error: { code: 'IPC_ERROR' } });
   });
 
-  it('bounds the controller cache by entry count', () => {
+  // 测试价值
+  // - 生产入口与可观察结果：InvokeResultCache.prepare/decode。缓存条数上限提升至 128 后，
+  //   交错查询 40–128 条列表/元数据不再互相挤出 ifNoneMatch，超过 128 条按 LRU 淘汰最旧条目，
+  //   同时 4 MiB 字符内存上限仍严格生效。
+  // - Bug／规则依据：航班弱网下 32 条缓存被快速挤出导致反复全量重拉；engineering-conventions.md 缓存有界约束。
+  // - 现有覆盖缺口：原测试仅插入 40 条校验 32 条上限，未验证 128 条保留、129 条 LRU 淘汰与 4 MiB 字符总上限。
+  // - 最小失败输入：129 条 5 KiB 条目验证条数上限 + 5 条 1 MiB 条目验证字符总上限。
+  // - tier：unit（纯内存编解码，<50ms）。
+  it('bounds the controller cache at 128 entries while enforcing the 4 MiB char memory ceiling', () => {
     const cache = new InvokeResultCache(codec);
-    for (let i = 0; i < 40; i += 1) {
+    const medium = { rows: 'a'.repeat(INVOKE_TRANSFER_MIN_CHARS + 512) };
+    const encodedMedium = encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: medium }, codec);
+    for (let i = 0; i < 128; i += 1) {
       const prepared = cache.prepare('desktop', { channel: 'c', args: [i] });
-      prepared.decode(encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: large }, codec));
+      prepared.decode(encodedMedium);
     }
-    expect(cache.prepare('desktop', { channel: 'c', args: [0] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    // All 128 distinct metadata/list queries stay cached (previously evicted past 32).
+    expect(cache.prepare('desktop', { channel: 'c', args: [0] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
     expect(cache.prepare('desktop', { channel: 'c', args: [39] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+    expect(cache.prepare('desktop', { channel: 'c', args: [127] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+
+    // 129th entry evicts the LRU oldest entry (args: [0]).
+    cache.prepare('desktop', { channel: 'c', args: [128] }).decode(encodedMedium);
+    expect(cache.prepare('desktop', { channel: 'c', args: [0] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(cache.prepare('desktop', { channel: 'c', args: [1] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+    expect(cache.prepare('desktop', { channel: 'c', args: [128] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+
+    // Char ceiling (4 MiB) still bounds memory even when entry count << 128.
+    const bigCache = new InvokeResultCache(codec);
+    const oneMib = { rows: 'b'.repeat(1024 * 1024) };
+    const encodedOneMib = encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: oneMib }, codec);
+    for (let i = 0; i < 5; i += 1) {
+      bigCache.prepare('desktop', { channel: 'big', args: [i] }).decode(encodedOneMib);
+    }
+    expect(bigCache.prepare('desktop', { channel: 'big', args: [0] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(bigCache.prepare('desktop', { channel: 'big', args: [1] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(bigCache.prepare('desktop', { channel: 'big', args: [4] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
   });
 
   it('host keeps a bounded record of request options', () => {
@@ -382,5 +411,265 @@ describe('invoke result delta', () => {
     expect(parseInvokeTransferOptions({ retired: ['a', '', 'a', 'x'.repeat(200), 'b'] })).toEqual({ retired: ['a', 'b'] });
     tracker.acknowledge('desktop', ['old-2', 'old-3']);
     expect(tracker.peek('desktop')).toEqual(['old-4', 'old-5', 'old-6', 'old-7', 'old-8', 'old-9']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：InvokeResultCache.prepare/decode + InboundInvokeTransferOptions + encodeInvokeResultTransfer + InvokeDeltaBases。
+  //   `maker:schedule:list-sidebar-index-runs` 在数百条运行中仅 1 条变更时返回小增量补丁并逐字还原；
+  //   同一控制端同时持有 `local-db:sessions:list` 与 `maker:schedule:list-sidebar-index-runs`（含 `[]` 与 `[{ compact: true }]`）时互不淘汰且参数键严格隔离。
+  // - Bug／规则依据：航班弱网实测 `maker:schedule:list-sidebar-index-runs` 占手机流量 75.7%（未入 INVOKE_DELTA_CHANNELS 导致单条触发即重下整份快照）；protocol-compatibility.md。
+  // - 现有覆盖缺口：此前仅测试 `local-db:sessions:list` 的顶层数组补丁，未覆盖顶层对象 `{ runs, inflightRunIds, inflightPolicies }` 与多通道同对端基准备存。
+  // - 最小失败输入：300 条 sidebar runs 中更新 1 条并变更 `inflightPolicies`，同时交错读取 `sessions:list` 与非 compact 索引。
+  // - tier：unit（真实 zlib/sha256 编解码，<30ms）。
+  it('patches maker:schedule:list-sidebar-index-runs deltas accurately and coexists with sessions:list without mutual eviction', () => {
+    const bases = new InvokeDeltaBases();
+    const inbound = new InboundInvokeTransferOptions();
+    const cache = new InvokeResultCache(codec);
+    const compactReq = { channel: 'maker:schedule:list-sidebar-index-runs', args: [{ compact: true }] };
+    const fullReq = { channel: 'maker:schedule:list-sidebar-index-runs', args: [] };
+    const sessionsReq = { channel: 'local-db:sessions:list', args: [200, 'active', { includePinned: true }] };
+    let seq = 0;
+    const roundTrip = (request: { channel: string; args: unknown[] }, result: unknown) => {
+      const prepared = cache.prepare('desktop', request);
+      const id = `sched-${++seq}`;
+      inbound.record('phone', id, prepared.payload);
+      const sent = encodeInvokeResultTransfer(
+        inbound.get('phone', id)!,
+        { ok: true, result },
+        codec,
+        { src: 'phone', bases },
+      );
+      return { prepared, sent, decoded: prepared.decode(sent) };
+    };
+
+    const makeRuns = (mutatedIdx: number, revision: number) =>
+      Array.from({ length: 300 }, (_, i) => ({
+        runId: `run-${i}${i === mutatedIdx ? `-r${revision}` : ''}`,
+        scheduleId: `sched-${i % 25}`,
+        scheduleName: `Automation #${i % 25}`,
+        scheduleStatus: 'active',
+        nextFireAt: 1_700_000_000_000 + i * 60_000,
+        sessionId: `sess-${i}`,
+        status: i === mutatedIdx ? 'running' : 'success',
+        ...(i === mutatedIdx ? {} : { readAt: 1_700_000_000_000 + i }),
+        firedAt: 1_700_000_000_000 + i + (i === mutatedIdx ? revision : 0),
+      }));
+
+    const baseSnapshot = {
+      runs: makeRuns(-1, 0),
+      inflightRunIds: [] as string[],
+      inflightPolicies: [] as Array<{ runId: string; sessionId: string; silenced: boolean }>,
+    };
+    const first = roundTrip(compactReq, baseSnapshot);
+    expect(first.prepared.payload.transfer).toEqual({ gzip: 1, delta: 1 });
+    expect(first.decoded).toEqual({ ok: true, result: baseSnapshot });
+    const fullWireBytes = Buffer.byteLength(JSON.stringify(first.sent));
+
+    // Populate other per-peer delta slots (sessions:list + non-compact schedule index) to verify
+    // the shared per-peer budget holds all of them without evicting compact schedule index.
+    const bigSessions = Array.from({ length: 200 }, (_, i) => ({
+      id: `s-${i}`,
+      title: `Task ${i}`,
+      preview: 'preview-text-'.repeat(20),
+    }));
+    expect(roundTrip(sessionsReq, bigSessions).decoded).toEqual({ ok: true, result: bigSessions });
+    const fullSnapshot = {
+      ...baseSnapshot,
+      runs: baseSnapshot.runs.map((row) => ({ ...row, workingDir: '/Users/dev/project/long-path' })),
+    };
+    expect(roundTrip(fullReq, fullSnapshot).decoded).toEqual({ ok: true, result: fullSnapshot });
+
+    // Mutate 1 of 300 runs + inflightPolicies: must emit a tiny delta instead of a full response.
+    const updatedSnapshot = {
+      runs: makeRuns(42, 1),
+      inflightRunIds: [],
+      inflightPolicies: [{ runId: 'run-42-r1', sessionId: 'sess-42', silenced: false }],
+    };
+    const second = roundTrip(compactReq, updatedSnapshot);
+    expect(second.sent.ok && second.sent.transfer?.delta).toBeDefined();
+    expect(second.sent.ok && second.sent.transfer?.gzipBase64).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(second.sent))).toBeLessThan(fullWireBytes * 0.4);
+    expect(second.decoded).toEqual({ ok: true, result: updatedSnapshot });
+
+    // Identical third read short-circuits with notModified.
+    const third = roundTrip(compactReq, updatedSnapshot);
+    expect(third.sent).toMatchObject({ ok: true, result: null, transfer: { notModified: true } });
+    expect(third.decoded).toEqual({ ok: true, result: updatedSnapshot });
+
+    // sessions:list base is still intact (not evicted by schedule index reads).
+    const updatedSessions = bigSessions.map((row, i) => (i === 5 ? { ...row, title: 'Updated Task 5' } : row));
+    const sessionsDelta = roundTrip(sessionsReq, updatedSessions);
+    expect(sessionsDelta.sent.ok && sessionsDelta.sent.transfer?.delta).toBeDefined();
+    expect(sessionsDelta.decoded).toEqual({ ok: true, result: updatedSessions });
+
+    // Non-compact key stays isolated from compact key.
+    const nonCompactSecond = roundTrip({ channel: 'maker:schedule:list-sidebar-index-runs', args: [{ compact: false }] }, fullSnapshot);
+    expect(nonCompactSecond.sent).toMatchObject({ ok: true, result: null, transfer: { notModified: true } });
+  });
+
+  // - 生产入口与可观察结果：InvokeResultCache.prepare/decode + InboundInvokeTransferOptions + encodeInvokeResultTransfer + InvokeDeltaBases，
+  //   针对 maker:remote-resources:list 的真实 RemoteCollectionListResponse 形状验证增量补丁、notModified 短路、结构变化/大改回退全文、
+  //   新旧端双向兼容与同对端多集合基准共存。
+  // - Bug／规则依据：2026-12-07 航班弱网日志实测 maker:remote-resources:list 单次回包 774 KB 且反复全量重传；protocol-compatibility.md 向前/向后兼容要求。
+  // - 现有覆盖缺口：此前仅对顶层数组 local-db:sessions:list 测过 delta，未覆盖顶层对象含 revision + items[] + 可选 nextCursor 的列表结构与多集合同 peer 槽位共存。
+  // - 最小失败输入：30 项 RemoteCollectionListResponse 单项变更、nextCursor 出现/消失、旧端不带 delta:1、单 peer 同时持有 6 个列表基准。
+  // - tier：unit（真实 zlib/sha256 编解码，<30ms）。
+  it('applies row-level delta, fallbacks, legacy compat and multi-collection bases for maker:remote-resources:list', () => {
+    const bases = new InvokeDeltaBases();
+    const inbound = new InboundInvokeTransferOptions();
+    const cache = new InvokeResultCache(codec);
+    const request = {
+      channel: 'maker:remote-resources:list',
+      args: [{ client: { protocolVersion: 1, primitives: ['status', 'session-link'], locale: 'zh-CN' }, collectionId: 'plugins', limit: 200 }],
+    };
+    const deterministicIcon = (index: number) => {
+      const buf = Buffer.alloc(1500);
+      let state = (0x9e3779b9 ^ (index + 1)) >>> 0;
+      for (let j = 0; j < buf.length; j++) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        buf[j] = (state >>> 24) & 0xff;
+      }
+      return `data:image/webp;base64,${buf.toString('base64')}`;
+    };
+    const makeCollection = (updatedIdx: number, revisionSuffix: string, nextCursor?: string) => ({
+      collectionId: 'plugins',
+      revision: `rev-${revisionSuffix}`,
+      items: Array.from({ length: 30 }, (_, i) => ({
+        ref: { collectionId: 'plugins', kind: 'plugin', id: `plugin-${i}` },
+        display: {
+          title: `Plugin ${i}`,
+          subtitle: i === updatedIdx ? `Updated ${revisionSuffix}` : `Description ${i}`,
+          avatar: { kind: 'asset', value: deterministicIcon(i), fallbackText: 'P' },
+          status: { label: 'enabled', tone: 'neutral' },
+        },
+        links: [],
+        actions: [{ id: 'disable', label: 'Disable' }],
+        revision: i === updatedIdx ? `item-${i}-${revisionSuffix}` : `item-${i}-0`,
+      })),
+      ...(nextCursor ? { nextCursor } : {}),
+    });
+
+    let reqSeq = 0;
+    const roundTrip = (result: unknown, req = request) => {
+      const prepared = cache.prepare('desktop', req);
+      const id = `rr-${++reqSeq}`;
+      inbound.record('phone', id, prepared.payload);
+      const sent = encodeInvokeResultTransfer(inbound.get('phone', id)!, { ok: true, result }, codec, { src: 'phone', bases });
+      return { prepared, sent, decoded: prepared.decode(sent) };
+    };
+
+    // 1) First pull declares delta: 1 and receives full snapshot + tag.
+    const initial = makeCollection(-1, '0');
+    const first = roundTrip(initial);
+    expect(first.prepared.payload.transfer).toEqual({ gzip: 1, delta: 1 });
+    expect(first.sent.ok && first.sent.transfer?.tag).toEqual(expect.any(String));
+    expect(first.sent.ok && first.sent.transfer?.delta).toBeUndefined();
+    expect(first.decoded).toEqual({ ok: true, result: initial });
+    const fullWireBytes = Buffer.byteLength(JSON.stringify(first.sent));
+
+    // 2) Unchanged pull hits notModified.
+    const unchanged = roundTrip(initial);
+    expect(unchanged.sent).toEqual({ ok: true, result: null, transfer: { tag: first.sent.ok ? first.sent.transfer?.tag : undefined, notModified: true } });
+    expect(unchanged.decoded).toEqual({ ok: true, result: initial });
+
+    // 3) Single-item change produces a compact delta patch << full response and decodes identically.
+    const oneChanged = makeCollection(5, '1');
+    const second = roundTrip(oneChanged);
+    expect(second.sent.ok && second.sent.transfer?.delta).toBeDefined();
+    expect(second.sent.ok && second.sent.transfer?.gzipBase64).toBeUndefined();
+    expect(second.decoded).toEqual({ ok: true, result: oneChanged });
+    const deltaWireBytes = Buffer.byteLength(JSON.stringify(second.sent));
+    expect(deltaWireBytes).toBeLessThan(fullWireBytes * 0.25);
+
+    // 4) Key-shape change (nextCursor appears) safely falls back to full result instead of broken patch.
+    const paged = makeCollection(5, '2', 'cursor-2');
+    const third = roundTrip(paged);
+    expect(third.sent.ok && third.sent.transfer?.delta).toBeUndefined();
+    expect(third.decoded).toEqual({ ok: true, result: paged });
+
+    // 5) Over 50% items changed safely falls back to full result.
+    const mostlyChanged = {
+      ...paged,
+      revision: 'rev-3',
+      items: paged.items.map((item, idx) => ({ ...item, revision: `bulk-${idx}` })),
+    };
+    const fourth = roundTrip(mostlyChanged);
+    expect(fourth.sent.ok && fourth.sent.transfer?.delta).toBeUndefined();
+    expect(fourth.decoded).toEqual({ ok: true, result: mostlyChanged });
+
+    // 6) Corrupted delta triggers retryWithoutBase() and drops stale base for clean full re-fetch.
+    const corruptPrepared = cache.prepare('desktop', request);
+    const staleTag = corruptPrepared.payload.transfer?.ifNoneMatch;
+    expect(staleTag).toEqual(expect.any(String));
+    const corruptDecoded = corruptPrepared.decode({
+      ok: true,
+      result: null,
+      transfer: {
+        tag: 'bad-tag',
+        delta: { base: staleTag!, length: 12, sample: 0, patch: { o: { revision: { s: 'x' } } } },
+      },
+    });
+    expect(corruptDecoded).toMatchObject({ ok: false, error: { code: 'IPC_ERROR' } });
+    expect(corruptPrepared.retryWithoutBase()).toBe(true);
+    expect(cache.prepare('desktop', request).payload.transfer?.ifNoneMatch).toBeUndefined();
+
+    // 7) Forward/backward compatibility:
+    // Legacy controller omits delta: 1 -> new host never emits delta.
+    const legacyInbound = new InboundInvokeTransferOptions();
+    legacyInbound.record('old-phone', 'leg-1', { ...request, transfer: { gzip: 1 } });
+    const legFirst = encodeInvokeResultTransfer(legacyInbound.get('old-phone', 'leg-1')!, { ok: true, result: initial }, codec, { src: 'old-phone', bases });
+    expect(legFirst.ok && legFirst.transfer?.delta).toBeUndefined();
+    legacyInbound.record('old-phone', 'leg-2', { ...request, transfer: { gzip: 1, ifNoneMatch: legFirst.ok ? legFirst.transfer?.tag : undefined } });
+    const legSecond = encodeInvokeResultTransfer(legacyInbound.get('old-phone', 'leg-2')!, { ok: true, result: oneChanged }, codec, { src: 'old-phone', bases });
+    expect(legSecond.ok && legSecond.transfer?.delta).toBeUndefined();
+    // Legacy host ignores delta: 1 and sends full gzip -> new controller accepts seamlessly.
+    const compatCache = new InvokeResultCache(codec);
+    const compatReq = compatCache.prepare('old-host', request);
+    expect(compatReq.payload.transfer).toEqual({ gzip: 1, delta: 1 });
+    const oldHostWire = encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: initial }, codec);
+    expect(compatReq.decode(oldHostWire)).toEqual({ ok: true, result: initial });
+
+    // 8) Same peer holding session lists, remote resources, and both schedule projections.
+    const multiBases = new InvokeDeltaBases();
+    const multiCache = new InvokeResultCache(codec);
+    const multiInbound = new InboundInvokeTransferOptions();
+    const multiRequests = [
+      { channel: 'local-db:sessions:list', args: [20, 'active'] },
+      { channel: 'local-db:sessions:list', args: [20, 'archived'] },
+      { channel: 'local-db:sessions:list', args: [20, 'all'] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'teammates', limit: 200 }] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'bot-groups', limit: 200 }] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'plugins', limit: 200 }] },
+      { channel: 'maker:remote-resources:list', args: [{ collectionId: 'skills', limit: 200 }] },
+      { channel: 'maker:schedule:list-sidebar-index-runs', args: [{ compact: true }] },
+      { channel: 'maker:schedule:list-sidebar-index-runs', args: [] },
+    ];
+    const makeMultiResult = (requestIndex: number, changed: boolean) => {
+      const rows = Array.from({ length: 40 }, (_, row) => ({
+        id: `s-${requestIndex}-${row}`,
+        preview: changed && row === 0 ? 'changed' : 'p'.repeat(120),
+      }));
+      const channel = multiRequests[requestIndex]!.channel;
+      if (channel === 'local-db:sessions:list') return rows;
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: rows, inflightPolicies: [] };
+      return makeCollection(changed ? 0 : -1, `${changed ? 'upd' : 'init'}-${requestIndex}`);
+    };
+    for (let i = 0; i < multiRequests.length; i++) {
+      const req = multiRequests[i]!;
+      const prep = multiCache.prepare('desktop', req);
+      multiInbound.record('phone', `m-init-${i}`, prep.payload);
+      const payload = makeMultiResult(i, false);
+      const wire = encodeInvokeResultTransfer(multiInbound.get('phone', `m-init-${i}`)!, { ok: true, result: payload }, codec, { src: 'phone', bases: multiBases });
+      expect(prep.decode(wire)).toEqual({ ok: true, result: payload });
+    }
+    for (let i = 0; i < multiRequests.length; i++) {
+      const req = multiRequests[i]!;
+      const prep = multiCache.prepare('desktop', req);
+      multiInbound.record('phone', `m-upd-${i}`, prep.payload);
+      const updated = makeMultiResult(i, true);
+      const wire = encodeInvokeResultTransfer(multiInbound.get('phone', `m-upd-${i}`)!, { ok: true, result: updated }, codec, { src: 'phone', bases: multiBases });
+      expect(wire.ok && wire.transfer?.delta).toBeDefined();
+      expect(prep.decode(wire)).toEqual({ ok: true, result: updated });
+    }
   });
 });

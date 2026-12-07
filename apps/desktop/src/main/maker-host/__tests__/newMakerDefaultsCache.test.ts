@@ -55,6 +55,7 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       fastModeByModel: { 'claude-opus-4-8': true },
       worktreeEnabled: false, // 旧 renderer 快照缺字段 → false 兜底
       selectedModelGroup: null,
+      selectedPluginEngine: null,
     });
   });
 
@@ -69,6 +70,7 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       fastModeByModel: { 'claude-opus-4-8': true },
       worktreeEnabled: false,
       selectedModelGroup: null,
+      selectedPluginEngine: null,
     });
   });
 
@@ -86,6 +88,7 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getRemoteNewMakerDefaults('claude-code')).toEqual({
       worktreeEnabled: false,
       selectedModelGroup: null,
+      selectedPluginEngine: null,
     });
   });
 
@@ -95,10 +98,12 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getRemoteNewMakerDefaults('claude-code')).toEqual({
       worktreeEnabled: true,
       selectedModelGroup: null,
+      selectedPluginEngine: null,
     });
     expect(getRemoteNewMakerDefaults('codex')).toEqual({
       worktreeEnabled: true,
       selectedModelGroup: null,
+      selectedPluginEngine: null,
     });
   });
 
@@ -127,6 +132,60 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
         selectedModelGroup: excluded,
       });
       expect(getRemoteNewMakerDefaults('codex').selectedModelGroup).toBeNull();
+    }
+  });
+
+  // 依据：跨端新建任务插件引擎默认同步（protocol-compatibility.md）。
+  // 覆盖缺口：getRemoteNewMakerDefaults 此前未投影 selectedPluginEngine，导致控制端切到
+  // 正选着插件引擎的被控电脑时显示旧内置模型；同时须校验合法 providerId / modelId / effort。
+  // 最小失败输入（unit）：写入合法插件引擎与非法 providerId / 空 modelId / 非法 effort。
+  it('mirrors validated selectedPluginEngine across all vendors and drops malformed entries', () => {
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        effort: 'high',
+        deviceId: 'studio-mac',
+      },
+    });
+    const expected = {
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+      deviceId: 'studio-mac',
+    };
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual(expected);
+    expect(getRemoteNewMakerDefaultsByVendor().codex.selectedPluginEngine).toEqual(expected);
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        effort: 'invalid-effort' as 'high',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('pi').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+    });
+
+    for (const invalid of [
+      { providerId: 'anthropic', modelId: 'claude-opus-4-6' },
+      { providerId: 'acp-plugin:agy-plugin:agy', modelId: '   ' },
+    ]) {
+      seed({
+        lastByVendor: {},
+        fastModeByModel: {},
+        effortByModel: {},
+        selectedPluginEngine: invalid,
+      });
+      expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toBeNull();
     }
   });
 

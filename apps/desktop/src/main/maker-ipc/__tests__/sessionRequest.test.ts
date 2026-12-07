@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
@@ -234,5 +235,29 @@ describe('session IPC request parsing', () => {
     );
 
     expect(withCustomHook.vendorOptions?.onStderrLine).toBe(customHook);
+  });
+
+  // 回归测试：本机建任务传入 ~/ 路径时按注入 homeDir 展开，SSH 任务保留原始 ~ 交给远端解析。
+  it('expands leading tilde workingDir for local sessions and preserves it for SSH sessions', () => {
+    const localOpts = readCreateSessionOpts(
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '~/.dotfiles',
+      },
+      { homeDir: '/Users/alice' },
+    );
+    expect(localOpts.workingDir).toBe(path.resolve('/Users/alice', '.dotfiles'));
+
+    const sshOpts = readCreateSessionOpts(
+      {
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '~/.dotfiles',
+        remoteHostId: 'ssh-box',
+      },
+      { homeDir: '/Users/alice' },
+    );
+    expect(sshOpts.workingDir).toBe('~/.dotfiles');
   });
 });

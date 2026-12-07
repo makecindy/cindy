@@ -31,6 +31,16 @@ export function testAssemblyContext(sources = {}) {
     assertWritable: () => {
       throw new Error('testAssemblyContext: pass the admission the route uses to write through the assembly context');
     },
+    github: {
+      owner: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      held: () => true,
+      realm: () => 'global',
+      serverApi() { throw new Error('No GitHub server configured for this test'); },
+      onHold() {},
+      onOwnerStop() {},
+    },
     ...sources,
     profileDir: sources.profileDir ?? unwritableProfileDir(),
   });

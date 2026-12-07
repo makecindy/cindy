@@ -1,0 +1,514 @@
+// @vitest-environment jsdom
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：组合真实 `PeerFileTransport` + `createPeerFileCache` +
+ *   `createMobileMakerTransport` + `createCachedRemoteMediaQueue`，验证：
+ *   (1) 聊天内联图片预览经 `filePeer` 传 `preview: { maxWidth: 1024, format: 'webp' }`；
+ *   (2) 全屏原图/保存/非图片附件不传 `preview`；
+ *   (3) 预览版 WebP 与原图 PNG 在 `peerFileCache` 和 `remoteMediaDiskCache` 两层严格分键隔离，
+ *       先看内联预览再打开原图绝不命中 WebP 预览缓存；
+ *   (4) 旧版被控端忽略 `preview` 返回原图 PNG 时移动端零异常渲染并正常复用原图缓存。
+ * - Bug／规则依据：航班弱网下聊天图片经 `filePeer` 拉取 482 KB 原图耗时 47s；
+ *   按 `docs/dev-rules/protocol-compatibility.md`（filePeer 图片预览缩略图）落地 opt-in 预览与零缓存污染。
+ * - 现有覆盖缺口：`peerFileLifecycle.test.tsx` 与 `cachedRemoteMediaQueue.test.tsx` 均未覆盖
+ *   `open.preview` 请求参数、预览/原图双层缓存隔离与旧端降级兼容。
+ * - 最小失败输入：同一 `xdt-image://` 地址先以 `thumbnail: true` 经 `filePeer` 拿到 WebP 预览，
+ *   紧接着以原图（无 `thumbnail`）打开；若缓存未分键会直接命中 WebP 预览而非重新拉取原图 PNG。
+ *   首次渲染失败且无直连时，回退返回的缩略图不应与原图大小比较，原图导出则仍须复核。
+ * - tier：unit（进程内内存文件系统 + 假 WebView/RPC 桥，无真实等待或网络）。
+ */
+import { createHash } from 'node:crypto';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteMediaDiskCacheIO } from '@/session/remoteMediaDiskCache';
+
+const h = vi.hoisted(() => {
+  const fsFiles = new Map<string, Uint8Array>();
+  const indexes = new Map<string, string | null>();
+  function makeDiskIo(namespace = 'remote-media'): RemoteMediaDiskCacheIO {
+    const prefix = `file:///cache/${namespace}/`;
+    const uriOf = (name: string) => `${prefix}${name}`;
+    return {
+      ensureDir: () => undefined,
+      readIndexText: async () => indexes.get(namespace) ?? null,
+      writeIndexText: (text: string) => {
+        indexes.set(namespace, text);
+      },
+      fileExists: (name) => fsFiles.has(uriOf(name)),
+      fileSize: (name) => fsFiles.get(uriOf(name))?.length ?? -1,
+      fileUri: uriOf,
+      deleteFile: (name) => {
+        fsFiles.delete(uriOf(name));
+      },
+      download: async (url, name, expectedSize) => {
+        const bytes = fsFiles.get(url);
+        if (!bytes) return null;
+        if (expectedSize !== undefined && bytes.length !== expectedSize) return null;
+        fsFiles.set(uriOf(name), bytes.slice());
+        return bytes.length;
+      },
+      writeFileBase64: (name, base64) => {
+        const bytes = Uint8Array.from(Buffer.from(base64, 'base64'));
+        fsFiles.set(uriOf(name), bytes);
+        return bytes.length;
+      },
+      listFiles: () =>
+        [...fsFiles.keys()]
+          .filter((uri) => uri.startsWith(prefix))
+          .map((uri) => uri.slice(prefix.length)),
+    };
+  }
+  return {
+    fsFiles,
+    makeDiskIo,
+    resetMediaDisk() {
+      indexes.clear();
+    },
+    seq: 0,
+    userId: 'owner-preview-test',
+    props: null as any,
+    rpc: vi.fn(),
+    openLink: vi.fn(async () => {}),
+    payloadsByTicket: new Map<string, Uint8Array>(),
+  };
+});
+
+vi.mock('react-native', () => ({
+  View: ({ children }: any) => children,
+  AppState: {
+    currentState: 'active',
+    addEventListener: () => ({ remove() {} }),
+  },
+}));
+vi.mock('react-native-webview', async () => {
+  const { forwardRef, useImperativeHandle } = await import('react');
+  return {
+    WebView: forwardRef((props: any, ref) => {
+      h.props = props;
+      useImperativeHandle(ref, () => ({
+        injectJavaScript(script: string) {
+          const match = /^window\.filePeerMessage\((.*)\);true;$/.exec(script);
+          if (!match) return;
+          const message = JSON.parse(match[1]);
+          if (message.type === 'writeReply') return;
+          if (message.action === 'receive') {
+            const [, ticket, , sink] = message.args as [string, string, number, string];
+            const bytes = h.payloadsByTicket.get(ticket) ?? new Uint8Array(0);
+            if (bytes.length > 0) {
+              props.onMessage({
+                nativeEvent: {
+                  data: JSON.stringify({
+                    type: 'write',
+                    id: `w-${++h.seq}`,
+                    args: [sink, 0, Buffer.from(bytes).toString('base64')],
+                  }),
+                },
+              });
+            }
+            props.onMessage({
+              nativeEvent: {
+                data: JSON.stringify({ type: 'reply', id: message.id, ok: true, result: undefined }),
+              },
+            });
+            return;
+          }
+          const result = message.action === 'stats' ? JSON.stringify({ path: 'relay' }) : 'v=0';
+          props.onMessage({
+            nativeEvent: {
+              data: JSON.stringify({ type: 'reply', id: message.id, ok: true, result }),
+            },
+          });
+        },
+      }));
+      return null;
+    }),
+  };
+});
+vi.mock('expo-file-system', () => {
+  class MockFile {
+    uri: string;
+    constructor(...parts: Array<string | { uri: string }>) {
+      this.uri = parts.map((p) => (typeof p === 'string' ? p : p.uri)).join('/');
+    }
+    static async downloadFileAsync(url: string, target: { uri: string }) {
+      const bytes = h.fsFiles.get(url);
+      if (!bytes) throw new Error('missing');
+      h.fsFiles.set(target.uri, bytes.slice());
+      return new MockFile(target.uri);
+    }
+    get exists() {
+      return h.fsFiles.has(this.uri);
+    }
+    get name() {
+      return this.uri.split('/').at(-1)!;
+    }
+    get size() {
+      return h.fsFiles.get(this.uri)?.length ?? 0;
+    }
+    create() {
+      h.fsFiles.set(this.uri, new Uint8Array(0));
+    }
+    delete() {
+      h.fsFiles.delete(this.uri);
+    }
+    moveSync(target: { uri: string }) {
+      const bytes = h.fsFiles.get(this.uri);
+      if (!bytes) throw new Error('missing');
+      h.fsFiles.set(target.uri, bytes);
+      h.fsFiles.delete(this.uri);
+      this.uri = target.uri;
+    }
+    async copy(target: { uri: string }) {
+      const bytes = h.fsFiles.get(this.uri);
+      if (!bytes) throw new Error('missing');
+      h.fsFiles.set(target.uri, bytes.slice());
+    }
+    writeSync(value: string | Uint8Array) {
+      h.fsFiles.set(
+        this.uri,
+        typeof value === 'string' ? new TextEncoder().encode(value) : value.slice(),
+      );
+    }
+    async text() {
+      return new TextDecoder().decode(h.fsFiles.get(this.uri) ?? new Uint8Array(0));
+    }
+    async base64() {
+      return Buffer.from(h.fsFiles.get(this.uri) ?? new Uint8Array(0)).toString('base64');
+    }
+    open() {
+      const chunks: Uint8Array[] = [];
+      return {
+        offset: 0,
+        writeBytesSync: (bytes: Uint8Array) => {
+          chunks.push(bytes.slice());
+          const total = chunks.reduce((sum, c) => sum + c.length, 0);
+          const merged = new Uint8Array(total);
+          let pos = 0;
+          for (const c of chunks) {
+            merged.set(c, pos);
+            pos += c.length;
+          }
+          h.fsFiles.set(this.uri, merged);
+        },
+        close() {},
+      };
+    }
+  }
+  return {
+    Paths: { cache: 'file:///cache', availableDiskSpace: 10 * 1024 ** 3 },
+    Directory: class {
+      uri: string;
+      constructor(...parts: Array<string | { uri: string }>) {
+        this.uri = parts.map((p) => (typeof p === 'string' ? p : p.uri)).join('/');
+      }
+      get exists() {
+        return true;
+      }
+      create() {}
+      list() {
+        return [...h.fsFiles.keys()]
+          .filter((uri) => uri.startsWith(`${this.uri}/`))
+          .map((uri) => new MockFile(uri));
+      }
+    },
+    File: MockFile,
+  };
+});
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  digestStringAsync: async (_alg: string, text: string) =>
+    createHash('sha256').update(text).digest('hex'),
+  randomUUID: () => `00000000-0000-0000-0000-${String(++h.seq).padStart(12, '0')}`,
+}));
+vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
+  createExpoRemoteMediaDiskCacheIO: (namespace?: string) => h.makeDiskIo(namespace),
+  downloadRemoteMediaShareTemp: vi.fn(),
+  withDownloadedRemoteMediaFile: vi.fn(),
+}));
+vi.mock('@/session/sentAttachmentThumbStore', () => ({
+  resolveSentAttachmentThumb: async () => null,
+}));
+vi.mock('@/auth/AuthContext', () => ({
+  useAuth: () => ({
+    isAuthenticated: true,
+    user: { id: h.userId },
+    accountGeneration: 1,
+    apiFetch: vi.fn(async () => ({})),
+  }),
+}));
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => ({
+    connectionEpoch: 1,
+    status: 'online',
+    invoke: h.rpc,
+    openLink: h.openLink,
+  }),
+}));
+vi.mock('@/config/env', () => ({
+  DEVICE_LINK_API_BASE_URL: 'https://example.test',
+  getActiveMobileSessionRealm: () => 'global',
+}));
+vi.mock('@cindy/device-link', async (original) => ({
+  ...(await original<typeof import('@cindy/device-link')>()),
+  resolveDesktopIceServers: async () => [],
+}));
+
+import { FILE_PEER_CHANNEL } from '@cindy/device-link';
+import { DEVICE_LINK_MEDIA_FETCH_CHANNEL } from '@cindy/maker-shared/device-link-contract';
+import type { AuthContextValue } from '@/auth/AuthContext';
+import { setMobileAuthOwner, __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { createPeerFileCache } from '@/device-link/peerFileCache';
+import { clearPeerMedia, peerMediaUri, recordPeerMedia, releasePeerMedia } from '@/device-link/peerFileRegistry';
+import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { createCachedRemoteMediaQueue, remoteMediaDiskSource } from '@/session/cachedRemoteMediaQueue';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, ...Array.from({ length: 120 }, (_, i) => i)]);
+const WEBP_PREVIEW_BYTES = Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 1, 2, 3, 4]);
+const DOC_BYTES = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+const SOURCE_VERSION = 'a'.repeat(64);
+const DOC_VERSION = 'b'.repeat(64);
+
+describe('mobile filePeer WebP preview & cache isolation', () => {
+  let root: Root;
+
+  beforeEach(() => {
+    h.fsFiles.clear();
+    h.resetMediaDisk();
+    h.payloadsByTicket.clear();
+    h.seq = 0;
+    h.rpc.mockReset();
+    h.openLink.mockClear();
+    setMobileAuthOwner(h.userId);
+    root = createRoot(document.createElement('div'));
+    act(() => root.render(createElement(PeerFileTransport)));
+    act(() => h.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready' }) } }));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    clearPeerMedia();
+    authOwnerTesting.reset();
+  });
+
+  function installDesktopPeerMock(mode: 'modern' | 'legacy') {
+    const opens: Array<Record<string, unknown>> = [];
+    let ticketSeq = 0;
+    h.rpc.mockImplementation(async (_device: string, channel: string, [request]: any[]) => {
+      if (channel === DEVICE_LINK_MEDIA_FETCH_CHANNEL) {
+        const isDoc = String(request.url).endsWith('.pdf');
+        return {
+          ossKey: '',
+          size: isDoc ? DOC_BYTES.length : PNG_BYTES.length,
+          mimeType: isDoc ? 'application/pdf' : 'image/png',
+          version: isDoc ? DOC_VERSION : SOURCE_VERSION,
+          transferRequired: true,
+        };
+      }
+      if (channel === FILE_PEER_CHANNEL) {
+        if (request.action === 'caps') {
+          return { version: 1, streaming: true, rangeReads: true, idleMs: 300_000, sessionBound: true };
+        }
+        if (request.action === 'offer') {
+          return { connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', sdp: 'v=0' };
+        }
+        if (request.action === 'open') {
+          opens.push(request);
+          const ticket = `bbbbbbbb-bbbb-bbbb-bbbb-${String(++ticketSeq).padStart(12, '0')}`;
+          const isDoc = String(request.url).endsWith('.pdf');
+          if (!isDoc && mode === 'modern' && request.preview?.format === 'webp') {
+            h.payloadsByTicket.set(ticket, WEBP_PREVIEW_BYTES);
+            return {
+              ticket,
+              size: WEBP_PREVIEW_BYTES.length,
+              mimeType: 'image/webp',
+              preview: true,
+            };
+          }
+          const bytes = isDoc ? DOC_BYTES : PNG_BYTES;
+          h.payloadsByTicket.set(ticket, bytes);
+          return {
+            ticket,
+            size: bytes.length,
+            mimeType: isDoc ? 'application/pdf' : 'image/png',
+            version: isDoc ? DOC_VERSION : SOURCE_VERSION,
+          };
+        }
+        if (request.action === 'close') return { ok: true };
+      }
+      throw new Error(`Unexpected RPC: ${channel}`);
+    });
+    return { opens };
+  }
+
+  it('requests WebP preview for inline chat thumbnails, never sends preview for original/file reads, and isolates caches', async () => {
+    const { opens } = installDesktopPeerMock('modern');
+    const url = 'xdt-image://session-1/flight-shot.png';
+    const maker = createMobileMakerTransport({
+      deviceId: 'desktop-1',
+      invoke: h.rpc as RemoteInvoke,
+    });
+    const mediaQueue = createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+
+    // 1. Inline chat bubble preview requests WebP preview via filePeer.
+    const inlinePreview = await mediaQueue.queue.request({
+      kind: 'image',
+      url,
+      thumbnail: true,
+    });
+    expect(opens).toHaveLength(1);
+    expect(opens[0]).toMatchObject({
+      action: 'open',
+      url,
+      preview: { maxWidth: 1024, format: 'webp' },
+    });
+    expect(inlinePreview.mimeType).toBe('image/webp');
+    expect(inlinePreview.size).toBe(WEBP_PREVIEW_BYTES.length);
+    expect(inlinePreview.preview).toBe(true);
+    expect(inlinePreview.url.startsWith('file:///cache/remote-media/')).toBe(true);
+    expect(h.fsFiles.get(inlinePreview.url)).toEqual(WEBP_PREVIEW_BYTES);
+
+    // 2. Fullscreen original / Save request for the EXACT SAME URL must NOT hit preview cache
+    //    and must send `open` WITHOUT `preview`.
+    const original = await mediaQueue.queue.request({
+      kind: 'image',
+      url,
+    });
+    expect(opens).toHaveLength(2);
+    expect(opens[1]).toMatchObject({ action: 'open', url });
+    expect(opens[1]).not.toHaveProperty('preview');
+    expect(original.mimeType).toBe('image/png');
+    expect(original.size).toBe(PNG_BYTES.length);
+    expect(original.preview).toBeUndefined();
+    expect(original.url).not.toBe(inlinePreview.url);
+    expect(h.fsFiles.get(original.url)).toEqual(PNG_BYTES);
+
+    // 3. Non-image attachment download never requests `preview`.
+    const docUrl = 'xdt-file://open?path=/tmp/spec.pdf';
+    const doc = await maker.fetchRemoteMedia(docUrl, { stream: false });
+    expect(opens).toHaveLength(3);
+    expect(opens[2]).not.toHaveProperty('preview');
+    expect(doc.mimeType).toBe('application/pdf');
+    expect(doc.size).toBe(DOC_BYTES.length);
+    const docUri = peerMediaUri(doc);
+    if (docUri) releasePeerMedia(docUri);
+
+    mediaQueue.releaseAll();
+  });
+
+  it('smoothly handles an older Desktop that ignores open.preview and returns original PNG bytes', async () => {
+    const { opens } = installDesktopPeerMock('legacy');
+    const url = 'xdt-image://session-2/legacy-shot.png';
+    const maker = createMobileMakerTransport({
+      deviceId: 'old-desktop',
+      invoke: h.rpc as RemoteInvoke,
+    });
+    const mediaQueue = createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'old-desktop', u),
+    }));
+
+    // Inline preview sends preview opt-in, old Desktop ignores it and returns lossless PNG.
+    const previewRes = await mediaQueue.queue.request({ kind: 'image', url, thumbnail: true });
+    expect(opens).toHaveLength(1);
+    expect(opens[0]).toMatchObject({
+      action: 'open',
+      url,
+      preview: { maxWidth: 1024, format: 'webp' },
+    });
+    expect(previewRes.mimeType).toBe('image/png');
+    expect(previewRes.size).toBe(PNG_BYTES.length);
+    expect(previewRes.preview).toBeUndefined();
+
+    // Because the old Desktop returned the genuine original PNG, fullscreen original hits the bare disk cache with zero network!
+    const fullRes = await mediaQueue.queue.request({ kind: 'image', url });
+    expect(opens).toHaveLength(1);
+    expect(fullRes.mimeType).toBe('image/png');
+    expect(fullRes.size).toBe(PNG_BYTES.length);
+    expect(h.fsFiles.get(fullRes.url)).toEqual(PNG_BYTES);
+
+    mediaQueue.releaseAll();
+  });
+
+  it.each(['preview', 'original'] as const)('handles a %s relay fallback after thumbnail prepare returned an original', async (kind) => {
+    const url = 'xdt-image://session-4/relay.png';
+    const metadata = { ossKey: '', size: 128 * 1024, mimeType: 'image/png', version: SOURCE_VERSION, transferRequired: true };
+    const preview = { ossKey: '', size: WEBP_PREVIEW_BYTES.length, mimeType: 'image/webp', inlineBase64: Buffer.from(WEBP_PREVIEW_BYTES).toString('base64') };
+    const original = { ossKey: 'original/relay.png', size: metadata.size, mimeType: 'image/png' };
+    const requests: Array<Record<string, unknown>> = [];
+    h.rpc.mockImplementation(async (_device: string, channel: string, [request]: [Record<string, unknown>]) => {
+      if (channel === FILE_PEER_CHANNEL && request.action === 'caps') return null;
+      if (channel !== DEVICE_LINK_MEDIA_FETCH_CHANNEL) throw new Error(`Unexpected RPC: ${channel}`);
+      requests.push(request);
+      if (requests.length === 1) return metadata;
+      if (request.thumbnail) return kind === 'preview' ? preview : original;
+      return metadata;
+    });
+    const maker = createMobileMakerTransport({ deviceId: 'relay-desktop', invoke: h.rpc as RemoteInvoke });
+    const result = await maker.fetchRemoteMedia(url, { thumbnail: true, stream: false });
+    expect(result).toEqual(kind === 'preview' ? preview : { ...original, version: SOURCE_VERSION });
+    expect(requests).toEqual([
+      { url, thumbnail: true, prepareOnly: true },
+      { url, thumbnail: true, prepareOnly: false },
+      ...(kind === 'original' ? [{ url, prepareOnly: true, metadataOnly: true }] : []),
+    ]);
+  });
+
+  it('keeps peerFileCache preview entries strictly isolated from original file reads and rejects preview writes to original key', async () => {
+    const cache = await createPeerFileCache(JSON.stringify(['global', 'cache-iso-owner']));
+    const url = 'xdt-image://session-3/photo.png';
+    const previewSpec = { maxWidth: 1024, format: 'webp' as const };
+    const metadata = { size: PNG_BYTES.length, mimeType: 'image/png', version: SOURCE_VERSION };
+
+    const stagedUri = 'file:///staging/preview.webp';
+    h.fsFiles.set(stagedUri, WEBP_PREVIEW_BYTES);
+    const previewMedia = {
+      ossKey: '',
+      size: WEBP_PREVIEW_BYTES.length,
+      mimeType: 'image/webp',
+      preview: true,
+    };
+    recordPeerMedia(previewMedia, stagedUri, () => h.fsFiles.delete(stagedUri));
+
+    // Direct attempt to store a preview under the original key must be refused.
+    await cache.store('desktop-1', url, metadata, previewMedia);
+    expect(await cache.read('desktop-1', url, metadata, () => true)).toBeNull();
+    expect(await cache.readLatest('desktop-1', url, () => true)).toBeNull();
+
+    // Storing under the preview namespace makes preview hit while original stays a miss.
+    await cache.storeImagePreview('desktop-1', url, previewSpec, metadata, previewMedia);
+    releasePeerMedia(stagedUri);
+
+    expect(await cache.read('desktop-1', url, metadata, () => true)).toBeNull();
+    expect(await cache.readLatest('desktop-1', url, () => true)).toBeNull();
+
+    const previewHit = await cache.readImagePreview('desktop-1', url, previewSpec, metadata, () => true);
+    expect(previewHit).toMatchObject({
+      size: WEBP_PREVIEW_BYTES.length,
+      mimeType: 'image/webp',
+      preview: true,
+    });
+    const hitUri = peerMediaUri(previewHit!)!;
+    expect(h.fsFiles.get(hitUri)).toEqual(WEBP_PREVIEW_BYTES);
+    releasePeerMedia(hitUri);
+
+    // Changing source version invalidates the cached preview.
+    expect(
+      await cache.readImagePreview(
+        'desktop-1',
+        url,
+        previewSpec,
+        { ...metadata, version: DOC_VERSION },
+        () => true,
+      ),
+    ).toBeNull();
+  });
+});

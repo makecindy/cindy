@@ -30,6 +30,7 @@ import {
   resolveMobileLiveActivityFilterScope,
 } from "./agentActivity";
 import { createAgentActivitySync } from "./agentActivitySync";
+import { loadLiveActivityPreference, useLiveActivityPreference } from "./liveActivityPreference";
 import {
   agentActivityNative as native,
   activityAccountScope,
@@ -58,6 +59,11 @@ export function AgentActivityBridge() {
   } = link;
   const { t } = useTranslation();
   const accountId = user?.id;
+  // Settings > Notifications can turn the task activity off on this phone. Until the
+  // saved choice is read nothing starts, so an opt-out never flashes back on launch.
+  const liveActivity = useLiveActivityPreference();
+  const liveActivityReady = liveActivity.ready;
+  const liveActivityOff = liveActivityReady && !liveActivity.enabled;
   const preferenceOwner = homeNavigationOwner(user ?? null);
   const scope =
     initialized && isAuthenticated && accountId && native?.configureAccount
@@ -204,18 +210,37 @@ export function AgentActivityBridge() {
     return () => native?.setState(null);
   }, [initialized, isAuthenticated, accountId, accountGeneration, scope]);
   useEffect(() => {
+    if (!native || liveActivityReady) return;
+    const listener = AppState.addEventListener("change", (state) => {
+      if (state === "active") void loadLiveActivityPreference();
+    });
+    return () => listener.remove();
+  }, [liveActivityReady]);
+  useEffect(() => {
+    // Also ends an activity the service started before it saw the opt-out.
+    if (!native || !initialized || !liveActivityOff) return;
+    native.setState(null);
+    const listener = AppState.addEventListener("change", (state) => {
+      if (state === "active") native?.setState(null);
+    });
+    return () => listener.remove();
+  }, [initialized, liveActivityOff, scope]);
+  useEffect(() => {
     if (
       !native?.configureAccount ||
       !initialized ||
       !isAuthenticated ||
       !scope ||
-      !preferencesHydrated
+      !preferencesHydrated ||
+      !liveActivityReady
     )
       return;
+    // Turned off: pausing sends one DELETE so the service stops starting or updating it.
+    const paused = filtersActive || liveActivityOff;
     const sync = startActivityPushSync({
       recovery,
       accountScope: scope,
-      paused: filtersActive,
+      paused,
       getAccessToken,
       urlScheme: Linking.createURL("/").split(":")[0],
       labels: {
@@ -226,7 +251,7 @@ export function AgentActivityBridge() {
         stale: t("devices.liveActivity.waitingForUpdate"),
       },
       initiallyRegistered:
-        !filtersActive &&
+        !paused &&
         registeredRef.current?.key === registrationKey &&
         registeredRef.current.hasActivity,
       onRegistered: (hasActivity) =>
@@ -250,6 +275,8 @@ export function AgentActivityBridge() {
     scope,
     preferencesHydrated,
     filtersActive,
+    liveActivityReady,
+    liveActivityOff,
     registrationKey,
     recovery,
     getAccessToken,
@@ -264,6 +291,8 @@ export function AgentActivityBridge() {
       !scope ||
       !isAuthenticated ||
       !preferencesHydrated ||
+      !liveActivityReady ||
+      liveActivityOff ||
       filtersActive ||
       registered?.key !== registrationKey ||
       !registered.hasActivity ||
@@ -304,11 +333,11 @@ export function AgentActivityBridge() {
       current?.dispose();
       refreshRoster.current = () => {};
     };
-  }, [registered, scope, preferencesHydrated, filtersActive, registrationKey, status, link.connectionEpoch, link.rosterVersion, isAuthenticated, t]);
+  }, [registered, scope, preferencesHydrated, liveActivityReady, liveActivityOff, filtersActive, registrationKey, status, link.connectionEpoch, link.rosterVersion, isAuthenticated, t]);
   useEffect(() => refreshRoster.current(), [link.lastPresenceBatch, link.lastPresenceSnapshot]);
   const refreshLocal = useRef<(force?: boolean) => void>(() => {});
-  const localEnabled = filtersActive || !native?.getPushRegistration ||
-    (registered?.key === registrationKey && !registered.hasActivity);
+  const localEnabled = liveActivityReady && !liveActivityOff && (filtersActive || !native?.getPushRegistration ||
+    (registered?.key === registrationKey && !registered.hasActivity));
   useEffect(() => {
     if (!native || !initialized || !isAuthenticated || !accountId ||
         !preferencesHydrated || !localEnabled) return;

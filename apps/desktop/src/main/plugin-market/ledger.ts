@@ -40,6 +40,7 @@ export interface PluginMarketInstallationRecord {
   /** Missing is a pre-namespace record. null is root; a string is an organization. */
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
+  defaultInstall?: boolean;
   installed: boolean;
   updatedAt: string;
   /**
@@ -204,6 +205,29 @@ interface LedgerWriteJournal {
   };
 }
 
+/** The three snapshots of a pending write; null when the journal is not one this version wrote. */
+function parsePendingLedgerWrite(text: string): LedgerWriteJournal['targets'] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      (parsed as Record<string, unknown>).schemaVersion !== LEDGER_SCHEMA_VERSION) {
+    return null;
+  }
+  const targets = (parsed as Record<string, unknown>).targets;
+  if (!targets || typeof targets !== 'object' || Array.isArray(targets)) return null;
+  const snapshot = targets as Record<string, unknown>;
+  if (!isLedgerSnapshotText(snapshot.namespaced) ||
+      !isLedgerSnapshotText(snapshot.custom) ||
+      !isLedgerSnapshotText(snapshot.main)) {
+    return null;
+  }
+  return { namespaced: snapshot.namespaced, custom: snapshot.custom, main: snapshot.main };
+}
+
 function isLedgerSnapshotText(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   try {
@@ -311,6 +335,7 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'legacy-adopted' ||
       record.source === 'git-market' ||
       record.source === 'local-market') &&
+    (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
     typeof record.installed === 'boolean' &&
     typeof record.updatedAt === 'string' &&
     (record.sourceKey === undefined || typeof record.sourceKey === 'string') &&
@@ -383,19 +408,27 @@ function storeParsedLedgerFile(
   return frozen;
 }
 
-/** 读取并解析一个账本 JSON 文件的 installations 段;文件不存在返回空。 */
-function readInstallationsFile(filePath: string): InstallationsFileRead {
+/**
+ * 读取并解析一个账本 JSON 文件的 installations 段;文件不存在返回空。
+ * `repair: false`:只剩 `.bak` 时就地读备份,不改名(held profile 上的显示读)。
+ */
+function readInstallationsFile(filePath: string, { repair = true }: { repair?: boolean } = {}): InstallationsFileRead {
   const cacheKey = path.resolve(filePath);
   // 读失败与解析失败分开处理:文件不存在(ENOENT)才是空;文件在但读不到(文件锁/
   // 权限/瞬时 I/O)或备份救不回来时由 readAtomicFileSync **上抛**——降级成空会让
   // 紧接着的写入把真实记录覆盖掉；损坏的文件也必须留给上层处理。
   let text: string | null;
   try {
-    text = readAtomicFileSync(filePath);
+    text = readAtomicFileSync(filePath, { repair });
   } catch (error) {
     evictParsedLedgerFile(cacheKey);
     throw error;
   }
+  return parseInstallationsText(cacheKey, text);
+}
+
+/** 解析一份账本文本(文件内容或 pending journal 里的快照);null = 文件不存在。 */
+function parseInstallationsText(cacheKey: string, text: string | null): InstallationsFileRead {
   if (text === null) {
     evictParsedLedgerFile(cacheKey);
     return { kind: 'absent', installations: {}, raw: null };
@@ -510,26 +543,8 @@ export class PluginMarketLedger {
   private recoverPendingWrite(): void {
     const text = readAtomicFileSync(this.pendingFilePath());
     if (text === null) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error('Plugin market ledger pending write is unreadable');
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-        (parsed as Record<string, unknown>).schemaVersion !== LEDGER_SCHEMA_VERSION) {
-      throw new Error('Plugin market ledger pending write is unreadable');
-    }
-    const targets = (parsed as Record<string, unknown>).targets;
-    if (!targets || typeof targets !== 'object' || Array.isArray(targets)) {
-      throw new Error('Plugin market ledger pending write is unreadable');
-    }
-    const snapshot = targets as Record<string, unknown>;
-    if (!isLedgerSnapshotText(snapshot.namespaced) ||
-        !isLedgerSnapshotText(snapshot.custom) ||
-        !isLedgerSnapshotText(snapshot.main)) {
-      throw new Error('Plugin market ledger pending write is unreadable');
-    }
+    const snapshot = parsePendingLedgerWrite(text);
+    if (!snapshot) throw new Error('Plugin market ledger pending write is unreadable');
     try {
       atomicWriteFileSync(this.nsFilePath(), snapshot.namespaced);
       atomicWriteFileSync(this.customFilePath(), snapshot.custom);
@@ -555,6 +570,29 @@ export class PluginMarketLedger {
       main: readInstallationsFile(this.filePath()),
       custom: readInstallationsFile(this.customFilePath()),
       namespaced: readInstallationsFile(this.nsFilePath()),
+    };
+  }
+
+  /**
+   * The files as the next repairing read would see them, without changing any: a pending
+   * journal's snapshots stand in for all three files (what its replay writes), and a lone `.bak`
+   * is read in place. Null when the journal cannot be read: no evidence either way.
+   */
+  private readFilesReadOnly(): ReturnType<PluginMarketLedger['readFiles']> | null {
+    const pending = readAtomicFileSync(this.pendingFilePath(), { repair: false });
+    if (pending !== null) {
+      const snapshot = parsePendingLedgerWrite(pending);
+      if (!snapshot) return null;
+      return {
+        main: parseInstallationsText(path.resolve(this.filePath()), snapshot.main),
+        custom: parseInstallationsText(path.resolve(this.customFilePath()), snapshot.custom),
+        namespaced: parseInstallationsText(path.resolve(this.nsFilePath()), snapshot.namespaced),
+      };
+    }
+    return {
+      main: readInstallationsFile(this.filePath(), { repair: false }),
+      custom: readInstallationsFile(this.customFilePath(), { repair: false }),
+      namespaced: readInstallationsFile(this.nsFilePath(), { repair: false }),
     };
   }
 
@@ -676,10 +714,11 @@ export class PluginMarketLedger {
     const current = this.installationForPlugin(record);
     if (!current) return false;
     // A verified reporting-root backfill does not replace the captured installation.
-    // Every other provenance field (and an already pinned root) still participates in CAS.
+    // Provenance fields (and an already pinned root) still participate in CAS.
     const expected = record.serverRoot === undefined && current.serverRoot
       ? { ...record, serverRoot: current.serverRoot } : record;
-    if (!sameInstallationRecord(current, expected)) return false;
+    // Default placement policy is metadata, not an installation replacement.
+    if (!sameInstallationRecord(current, { ...expected, defaultInstall: current.defaultInstall })) return false;
     this.markRemovedRecord(current, userId);
     return true;
   }
@@ -694,15 +733,30 @@ export class PluginMarketLedger {
     return this.installationLookup(this.readFiles())(target);
   }
 
+  /**
+   * installationForAuthorization for a display read on a held profile: the same answer, but the
+   * ledger is only read (readFilesReadOnly). An unreadable pending journal counts as unreadable.
+   */
+  installationForAuthorizationReadOnly(target: PluginMarketAuthorizationTarget): PluginMarketInstallationRecord | null {
+    const files = this.readFilesReadOnly();
+    const lookup = files ? this.installationLookup(files)(target) : { kind: 'invalid' as const };
+    if (lookup.kind === 'invalid') throw new Error('Plugin market ledger is unreadable');
+    return lookup.kind === 'found' ? lookup.record : null;
+  }
+
   /** Display facts for one scan only. Authorization always reads current files. */
   createListingLookup(): {
     lookup: (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup;
+    isDefaultInstallSuppressed: (userId: string, pluginId: string) => boolean;
     isCurrent: () => boolean;
   } {
     const files = this.readFiles();
     const captured = JSON.stringify(files);
+    const optOuts = this.mergeInstallations(files.main, files.custom, files.namespaced).defaultInstallOptOuts;
     return {
       lookup: this.installationLookup(files),
+      isDefaultInstallSuppressed: (userId, pluginId) =>
+        optOuts[userId]?.includes(pluginId) ?? false,
       // An async scan yields between plugins. Compare all parsed/raw facts before
       // publishing so external edits, corruption and recovery also invalidate it.
       isCurrent: () => {
@@ -848,6 +902,17 @@ export class PluginMarketLedger {
       expected.rawManifestSha256 === binding.rawManifestSha256);
     if (matches.length !== 1) return false;
     this.replaceRecord(data, matches[0]!, { ...matches[0]!, remoteOperationBinding: binding });
+    this.write(data);
+    return true;
+  }
+
+  /** Compare the complete record so a concurrent install or route change wins. */
+  updateDefaultInstall(expected: PluginMarketInstallationRecord, defaultInstall: boolean): boolean {
+    const data = this.read();
+    const current = data.installations[pluginLedgerRecordKey(expected)];
+    if (!current || !current.installed || !SERVER_SOURCES.has(current.source) ||
+        current.defaultInstall === defaultInstall || !sameInstallationRecord(current, expected)) return false;
+    data.installations[pluginLedgerRecordKey(current)] = { ...current, defaultInstall };
     this.write(data);
     return true;
   }

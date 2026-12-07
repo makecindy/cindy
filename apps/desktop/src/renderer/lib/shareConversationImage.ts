@@ -157,15 +157,55 @@ export function stripMessageSources(root: HTMLElement): void {
   root.querySelectorAll(`[${SHARE_SOURCE_ATTR}]`).forEach((el) => el.remove());
 }
 
+function isSafeDeferredImageSrc(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
+  try {
+    const protocol = new URL(trimmed).protocol.toLowerCase();
+    if (
+      protocol === 'https:'
+      || protocol === 'http:'
+      || protocol === 'cindy-media:'
+      || protocol === 'cindy-remote-media:'
+      || protocol === 'xdt-image:'
+      || protocol === 'xdt-file:'
+      || protocol === 'blob:'
+      || protocol === 'file:'
+    ) {
+      return true;
+    }
+    if (protocol === 'data:') {
+      return /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon);base64,/i.test(trimmed);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const DEFERRED_IMAGE_SRC_META_MAP: Record<string, string> = {
+  '<': '%3C',
+  '>': '%3E',
+  '"': '%22',
+};
+
+function sanitizeDeferredImageSrc(value: string): string | null {
+  const trimmed = value.trim();
+  if (!isSafeDeferredImageSrc(trimmed)) return null;
+  return trimmed.replace(/[<">]/g, (ch) => DEFERRED_IMAGE_SRC_META_MAP[ch] ?? ch);
+}
+
 /** 恢复流里仍在加载、被隐藏的图片(见 SHARE_PENDING_IMAGE_ATTR)。 */
 export function revealPendingImages(root: HTMLElement): void {
-  root.querySelectorAll<HTMLElement>(`[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
+  root.querySelectorAll<HTMLImageElement>(`img[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
     el.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
     el.style.removeProperty('display');
     const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
     if (deferredSrc) {
       el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
-      el.setAttribute('src', deferredSrc);
+      const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
+      if (safeSrc) el.setAttribute('src', safeSrc);
     }
   });
 }

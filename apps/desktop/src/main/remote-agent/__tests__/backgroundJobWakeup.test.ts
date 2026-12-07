@@ -807,6 +807,34 @@ describe('RemoteExecutor background exit notifications', () => {
   // - 覆盖缺口：原用例未覆盖 work 后台超时终止/唤醒/常驻豁免，也未覆盖 listActiveBackgroundTasks 与重连摘要。
   // - 最小失败输入：work 子进程永不发 exit 且跨过 backgroundWorkTimeoutMs；service 子进程跨过同一阈值。
   // - tier：unit（vi.useFakeTimers + mock spawn，零真实等待）。
+  // 依据:后台任务面板对执行器命令只显示命令原文、看不到退出码,命令结束后也读不到输出。
+  // 缺口:原用例只断言 taskId/状态/种类。最小失败输入:带 description 启动 → 以非零码退出。
+  it('titles background commands with the agent description, reports the exit code, and keeps the output file after exit', async () => {
+    const updates: LocalBackgroundTaskLifecycleUpdate[] = [];
+    const executor = makeExecutor({ onTaskUpdate: (u) => updates.push(u) });
+    try {
+      const started = text(await executor.callTool('Bash', {
+        command: 'pnpm test',
+        description: '运行单测',
+        run_in_background: true,
+      }));
+      const id = /ID: (bash_[0-9a-f]+)/.exec(started)?.[1]!;
+      expect(updates[0]).toMatchObject({ taskId: id, status: 'running', title: '运行单测', command: 'pnpm test' });
+      expect(updates[0]!.summary).toBeUndefined();
+      expect(executor.listActiveBackgroundTasks()[0]).toMatchObject({ taskId: id, title: '运行单测' });
+      const outputFile = executor.findBackgroundTaskOutputFile(id);
+      expect(outputFile).toMatch(new RegExp(`${id}\\.output$`));
+
+      children[0]!.emit('exit', 2, null);
+      expect(updates.at(-1)).toMatchObject({ taskId: id, status: 'failed', summary: 'Exit code 2' });
+      expect(executor.listActiveBackgroundTasks()).toEqual([]);
+      expect(executor.findBackgroundTaskOutputFile(id)).toBe(outputFile);
+      expect(executor.findBackgroundTaskOutputFile('bash_missing')).toBeUndefined();
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('times out hung work background commands with timed_out wakeup while sparing service commands', async () => {
     vi.useFakeTimers();
     const exits: Array<{ event: BackgroundJobExitEvent; epoch: number }> = [];

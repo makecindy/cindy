@@ -203,10 +203,22 @@ const READ_ONLY_CHANNEL_TOOL_LEAVES = new Set([
   'list_tools',
 ]);
 
+function namespacedToolLeaf(normalized: string): string | null {
+  if (!/^[\w.-]+(?:::[\w.-]+)*$/.test(normalized)) return null;
+  const lastColon = normalized.lastIndexOf('::');
+  const lastSegment = lastColon >= 0 ? normalized.slice(lastColon + 2) : normalized;
+  const lastDoubleUnderscore = lastSegment.length >= 4
+    ? lastSegment.lastIndexOf('__', lastSegment.length - 3)
+    : -1;
+  if (lastDoubleUnderscore >= 1) return lastSegment.slice(lastDoubleUnderscore + 2);
+  if (lastColon >= 1) return lastSegment;
+  return null;
+}
+
 function toolLeafName(toolName: string): string {
   const normalized = toolName.toLowerCase();
-  const mcp = normalized.match(/^(?:mcp__)?(?:[\w.-]+(?:__|::))+([\w.-]+)$/);
-  if (mcp) return mcp[1];
+  const mcp = namespacedToolLeaf(normalized);
+  if (mcp) return mcp;
   const last = normalized.split(/[:/]/).pop();
   return last || normalized;
 }

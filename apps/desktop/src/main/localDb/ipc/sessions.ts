@@ -3005,6 +3005,9 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   const committed = committedResult;
   const status = committed.status;
   const committedSessionIds = [...new Set(committed.sessionIds)];
+  const finalStates = new Map(
+    committed.sessionStates.map((row) => [row.id, { status: row.status, source: row.source }]),
+  );
 
   for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
 
@@ -3018,14 +3021,21 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   }
 
   for (const id of committedSessionIds) {
-    if (status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
+    // Each session in a profile deletion may commit to a different terminal
+    // status/source (e.g. blank canonical tasks and group/channel lanes stay
+    // source='bot' and become 'deleted' while interacted tasks become
+    // 'archived' desktop history). Always clean up and broadcast per-session.
+    const final = finalStates.get(id);
+    const sessionStatus = final?.status ?? status;
+    const sessionSource = final?.source ?? 'desktop';
+    if (sessionStatus === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
       clearSessionAttention(id, 'explicit');
     }
-    notifyAgentIslandSessionPatch(id, { status });
-    broadcastSessionPatched(id, { status, source: 'desktop' }, ownerScope);
-    notifyGhostSessionStatusChange(id, status, null);
-    removeHookAttachmentDir(id, status);
-    if (status === 'deleted') {
+    notifyAgentIslandSessionPatch(id, { status: sessionStatus });
+    broadcastSessionPatched(id, { status: sessionStatus, source: sessionSource }, ownerScope);
+    notifyGhostSessionStatusChange(id, sessionStatus, null);
+    removeHookAttachmentDir(id, sessionStatus);
+    if (sessionStatus === 'deleted') {
       void imageCacheStore.removeSession(id).catch((error) => {
         log.warn('Bot task image cleanup failed', { sessionId: id, error: String(error) });
       });

@@ -519,6 +519,13 @@ describe('useProviderShareAgentDevices', () => {
       expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
       act(() => linkControlTarget?.({ deviceId: 'host-b', enabled: false, disabledControlDeviceIds: ['host-b'] }));
       expect(result.current.devices).toEqual([]);
+      // Received-list pushes recreate the read effect, but must not forget the
+      // local opt-out (including when a transiently empty list is repopulated).
+      for (const list of [[...initial], [], [...initial]]) {
+        await act(async () => { push?.(list); });
+        expect(result.current.devices).toEqual([]);
+        expect(invoke).toHaveBeenCalledTimes(1);
+      }
       await act(async () => {
         linkPeerReset?.({ deviceId: 'host-b' });
         linkPresence?.({ deviceId: 'host-b', online: true, remoteControlEnabled: true });
@@ -541,6 +548,38 @@ describe('useProviderShareAgentDevices', () => {
       cleanup();
       vi.useRealTimers();
     }
+  });
+
+  it('observes local control re-enabled while the received list is empty', async () => {
+    initial = [share({ shareId: 'both' })];
+    invoke.mockResolvedValue(hostShares({ shareId: 'both' }));
+    const { result } = renderHook(() => useProviderShareAgentDevices([], 'host-b'));
+    await waitFor(() => expect(result.current.devices).toHaveLength(1));
+    act(() => linkControlTarget?.({ deviceId: 'host-b', enabled: false, disabledControlDeviceIds: ['host-b'] }));
+    await act(async () => { push?.([]); });
+    await act(async () => {
+      linkControlTarget?.({ deviceId: 'host-b', enabled: true, disabledControlDeviceIds: [] });
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { push?.([...initial]); });
+    expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not carry a disabled control target to another device', async () => {
+    initial = [share({ shareId: 'both' })];
+    invoke.mockResolvedValue(hostShares({ shareId: 'both' }));
+    const { result, rerender } = renderHook(
+      ({ deviceId }) => useProviderShareAgentDevices([], deviceId),
+      { initialProps: { deviceId: 'host-b' } },
+    );
+    await waitFor(() => expect(result.current.devices).toHaveLength(1));
+    act(() => linkControlTarget?.({ deviceId: 'host-b', enabled: false, disabledControlDeviceIds: ['host-b'] }));
+    expect(result.current.devices).toEqual([]);
+    await act(async () => { rerender({ deviceId: 'host-c' }); });
+    expect(result.current.devices.map((d) => d.deviceId)).toEqual(['share:both']);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith('host-c', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, [{ includeCatalog: false }]);
   });
 
   it.each(['relay offline', 'peer unavailable'])('does not query on peer reset or local enable while %s', async (reason) => {

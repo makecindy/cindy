@@ -23,6 +23,7 @@ export const {
   sweepOrphans,
 } = createLearnStaging({
   root: () => ownerScopedUserDataPath('learn', 'staging'),
+  dirForRun: runId => ownerScopedUserDataPath('learn', 'staging', runId),
   mutations: {
     mkdir: (...args) => fs.promises.mkdir(...args),
     rm: (...args) => fs.promises.rm(...args),

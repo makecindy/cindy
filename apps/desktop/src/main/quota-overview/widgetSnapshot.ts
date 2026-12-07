@@ -12,7 +12,7 @@ import type {
 
 import type { MenubarView } from '../../shared/menubarQuota.js';
 import { familyLogo, MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
-import type { MenubarFamily, MenubarModelSeries } from '../menubar/snapshot.js';
+import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput } from '../menubar/snapshot.js';
 
 const WIDGET_DAYS = 30;
 const FAMILIES = ['claude', 'codex', 'grok', 'kimi'] as const satisfies readonly MenubarFamily[];
@@ -38,16 +38,20 @@ export function buildUsageWidgetSnapshot(
   raw: (key: string) => string | null,
   series?: MenubarModelSeries,
   target: 'mobile' | 'desktop' = 'mobile',
+  sourceInputs: readonly MenubarSourceInput[] = [],
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
     FAMILIES.map(family => [familyLogo(family), family]),
   );
   logoOf.set(MENUBAR_CINDY_LOGO, 'cindy');
+  const desktopOnly = new Set(sourceInputs.flatMap(source =>
+    source.kind === 'subscription' && source.family === 'qianfan-personal' ? [source.id] : []));
   const sources: MobileUsageWidgetSource[] = [];
   for (const cell of view.sources) {
     // Pay-as-you-go and unread sources have no level; the panel lists them as rows, not tubes.
     if (cell.kind === 'payg' || cell.fill === null) continue;
+    if (target === 'mobile' && desktopOnly.has(cell.id)) continue;
     const detail = view.details[cell.id];
     const defaultGroup = detail?.groups && detail.groups.length >= 2
       ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
@@ -108,10 +112,21 @@ export function buildUsageWidgetSnapshot(
   }
   const resetsIn = raw('menubar.cell.resetsIn');
   if (resetsIn !== null) strings.resetsIn = resetsIn;
+  let updatedAtMs = view.updatedAtMs;
+  if (target === 'mobile' && desktopOnly.size > 0) {
+    // An excluded desktop reading cannot make the quota rows on the phone look fresh.
+    const retained = new Set(sources.map(source => source.id));
+    updatedAtMs = null;
+    for (const source of sourceInputs) {
+      if (!retained.has(source.id)) continue;
+      const at = source.kind === 'subscription' ? source.updatedAtMs : source.kind === 'balance' ? source.observedAtMs : null;
+      if (at !== null && (updatedAtMs === null || at > updatedAtMs)) updatedAtMs = at;
+    }
+  }
   return {
     version: 1,
     generatedAtMs: nowMs,
-    updatedAtMs: view.updatedAtMs,
+    updatedAtMs,
     locale: view.locale,
     moneySymbol: view.moneySymbol,
     sources,

@@ -37,13 +37,22 @@ import { registerRtcTraffic } from './linkTraffic.desktop';
 import { DesktopCaptureWindow } from '../remote-desktop/captureWindow';
 import { loadDesktopIceServers } from '../remote-desktop/iceConfig';
 import { resolveAuthorizedMedia } from './mediaFetch';
+import {
+  THUMB_INPUT_MAX_BYTES,
+  THUMB_RENDER_TIMEOUT_MS,
+  canThumbnailImage,
+  createImagePreviewCache,
+  renderChatThumbnailSharp,
+  withThumbnailRenderTimeout,
+  type ChatThumbnailRenderer,
+} from './chatThumbnail';
 import { mimeOf } from './mediaMime';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './broadcast-tap';
 import { captureFilePeerScope, invalidateFilePeerScopes } from './filePeerScope';
 import { createLogger } from '../logger.js';
 import { handlePeerAttachment } from './peerAttachmentStore';
-import { readFileVersion } from './fileVersion';
+import { readFileBytes, readFileVersion } from './fileVersion';
 import { remoteFileVersionCache, type FileVersionMetadata } from './remoteFileVersionCache';
 import { createSourceFileAccessError, isSourceFileAccessError, withSourceFileHandleContext } from './sourceFileError';
 
@@ -75,7 +84,9 @@ interface Source {
   fileSize: number;
   start: number;
   connection: string;
-  file: FileHandle;
+  file?: FileHandle;
+  /** Transcoded WebP preview bytes held for the lifetime of this ticket (mutually exclusive with disk `file`). */
+  previewBytes?: Buffer;
   size: number;
   absPath: string;
   version: string;
@@ -123,6 +134,17 @@ let streamTransport: (peer: string) => boolean = () => false;
  * Both ends must also advertise `streamTransport`; otherwise (phones, older Desktops) WebRTC as before.
  */
 export function setFilePeerStreamTransport(check: (peer: string) => boolean): void { streamTransport = check; }
+/** Images that already fit inside a single 16 KiB wire chunk skip WebP transcoding. */
+const FILE_PEER_PREVIEW_MIN_SOURCE_BYTES = FILE_PEER_CHUNK_BYTES;
+const previewCache = createImagePreviewCache();
+let previewCacheOwner: Owner | undefined;
+let previewRenderer: ChatThumbnailRenderer<Buffer> = renderChatThumbnailSharp;
+function refreshPreviewCacheOwner() {
+  if (!previewCacheOwner || !isDataOwnerBroadcastScopeCurrent(previewCacheOwner)) {
+    previewCache.clear();
+    previewCacheOwner = captureDataOwnerBroadcastScope();
+  }
+}
 const cooldown = createPeerTransferCooldown();
 type ReceivedFile = { path: string; size: number; mimeType: string; version?: string; dispose(): Promise<void> };
 let cooldownOwner: Owner | undefined;
@@ -272,7 +294,7 @@ function monitorSend(ticket: string, s: Source) {
   });
 }
 
-function touch(id: string) {
+function touch(id: string, startingTransfer = false) {
   const c = connections.get(id);
   if (!c || !isDataOwnerBroadcastScopeCurrent(c.owner)) throw new Error('FILE_PEER_CLOSED');
   const settings = readDeviceLinkSettings();
@@ -284,7 +306,7 @@ function touch(id: string) {
     throw new Error('FILE_PEER_REVOKED');
   }
   clearTimeout(c.timer);
-  const transferring = [...sources.values(), ...sinks.values()].some((file) => file.connection === id);
+  const transferring = startingTransfer || [...sources.values(), ...sinks.values()].some((file) => file.connection === id);
   if (c.idleMs === null && !transferring && !c.opening) {
     c.timer = undefined;
     return c;
@@ -352,7 +374,8 @@ function stopConnection(id: string, reason: string) {
   for (const [ticket, source] of sources)
     if (source.connection === id) {
       sources.delete(ticket);
-      void source.file.close().catch(() => {});
+      source.previewBytes = undefined;
+      if (source.file) void source.file.close().catch(() => {});
     }
   for (const [ticket, sink] of sinks)
     if (sink.connection === id) {
@@ -389,6 +412,10 @@ function stopConnection(id: string, reason: string) {
 }
 export function stopFilePeers(peer?: string) {
   invalidateFilePeerScopes(peer);
+  if (!peer) {
+    previewCache.clear();
+    previewCacheOwner = undefined;
+  }
   for (const [id, c] of [...connections]) if (!peer || peer === c.peer) stopConnection(id, 'stop');
 }
 /**
@@ -638,16 +665,18 @@ async function handleFilePeerRequest(
       }),
     ]).finally(() => clearTimeout(deadline));
     touch(r.connection);
-    const file = await fs.open(
+    let file: FileHandle | null = await fs.open(
       authorized.absPath,
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
     );
     try {
-      const stat = await file.stat();
+      let stat = await file.stat();
       touch(r.connection);
-      if (!stat.isFile() || stat.size > (authorized.maxBytes ?? FILE_PEER_MAX_BYTES))
+      const maxBytes = authorized.maxBytes ?? FILE_PEER_MAX_BYTES;
+      if (!stat.isFile() || stat.size > maxBytes)
         throw new Error('FILE_PEER_SIZE');
-      const { version } = await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion);
+      const identity = await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion);
+      let version = identity.version;
       touch(r.connection);
       if (r.range && (r.range.version !== version || r.range.end >= stat.size))
         throw new Error('FILE_PEER_CHANGED');
@@ -656,6 +685,78 @@ async function handleFilePeerRequest(
       // Keep direct downloads aligned with mediaFetch, including video/audio.
       const mimeType = authorized.mimeType ??
         (ext === 'html' || ext === 'htm' ? 'text/html' : mimeOf(ext));
+      if (
+        r.preview &&
+        !r.range &&
+        canThumbnailImage(authorized.absPath, mimeType) &&
+        stat.size > FILE_PEER_PREVIEW_MIN_SOURCE_BYTES &&
+        stat.size <= THUMB_INPUT_MAX_BYTES
+      ) {
+        let previewBytes: Buffer | null | undefined;
+        let uncachedPreviewKey: string | undefined;
+        try {
+          const input = identity.bytes ?? await readFileBytes(file, stat.size);
+          touch(r.connection);
+          refreshPreviewCacheOwner();
+          const cacheKey = JSON.stringify([
+            version,
+            identity.bytes ? null : createHash('sha256').update(input).digest('hex'),
+            mimeType,
+            r.preview.maxWidth,
+            r.preview.format,
+          ]);
+          previewBytes = previewCache.get(cacheKey);
+          if (!previewBytes) {
+            previewBytes = await withThumbnailRenderTimeout(
+              previewRenderer(input, { maxEdge: r.preview.maxWidth, mimeType }),
+              THUMB_RENDER_TIMEOUT_MS,
+            );
+            uncachedPreviewKey = cacheKey;
+          }
+        } catch (error) {
+          if (error instanceof Error && (error.message === 'FILE_PEER_CLOSED' || error.message === 'FILE_PEER_REVOKED')) {
+            throw error;
+          }
+          log.warn(
+            `preview render failed, falling back to original conn=${short(r.connection)} size=${stat.size} error=${errorText(error)}`,
+          );
+        }
+        touch(r.connection);
+        stat = await file.stat();
+        if (!stat.isFile() || stat.size > maxBytes) throw new Error('FILE_PEER_SIZE');
+        const afterVersion = (await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion)).version;
+        if (previewBytes && previewBytes.byteLength > 0 && previewBytes.byteLength < stat.size && afterVersion === version) {
+          await file.close();
+          file = null;
+          const live = touch(r.connection, true);
+          if (uncachedPreviewKey) previewCache.set(uncachedPreviewKey, previewBytes);
+          const source: Source = {
+            connection: r.connection,
+            previewBytes,
+            size: previewBytes.byteLength,
+            start: 0,
+            fileSize: previewBytes.byteLength,
+            absPath: authorized.absPath,
+            version,
+            sourceVersion: authorized.sourceVersion,
+            offset: 0,
+            busy: false,
+            openedAt: Date.now(),
+          };
+          sources.set(ticket, source);
+          if (!live.stream) monitorSend(ticket, source);
+          log.debug(
+            `open preview ok conn=${short(r.connection)} origSize=${stat.size} previewSize=${previewBytes.byteLength} maxWidth=${r.preview.maxWidth}`,
+          );
+          return {
+            ticket,
+            size: source.size,
+            mimeType: 'image/webp',
+            preview: true,
+          };
+        }
+        version = afterVersion;
+      }
       const source: Source = {
         connection: r.connection,
         file,
@@ -669,15 +770,16 @@ async function handleFilePeerRequest(
         busy: false,
         openedAt: Date.now(),
       };
+      const live = touch(r.connection, true);
       sources.set(ticket, source);
-      touch(r.connection);
+      file = null;
       // A stream connection has no data channel buffer to watch drain; its blocks leave as replies and "send done" is the end.
-      if (!connections.get(r.connection)?.stream) monitorSend(ticket, source);
+      if (!live.stream) monitorSend(ticket, source);
       return {
         ticket, size: source.size, mimeType, version,
       };
     } catch (error) {
-      await file.close();
+      if (file) await file.close().catch(() => {});
       throw error;
     }
   } finally {
@@ -748,19 +850,27 @@ async function readSource(connection: unknown, ticket: unknown, offset: unknown,
   touch(connection);
   s.busy = true;
   try {
-    const stat = await s.file.stat();
-    if (stat.size !== s.fileSize) throw new Error('FILE_PEER_CHANGED');
-    // Reuse the same version rule as prepare/open, including SSH LRU semantics.
-    const current = await readFileVersion(s.file, s.absPath, stat, s.sourceVersion);
-    if (current.version !== s.version) throw new Error('FILE_PEER_CHANGED');
     const bytes = Buffer.alloc(Math.min(requestedBytes as number, s.size - s.offset));
-    if (bytes.length) {
-      if (current.bytes) {
-        // Deliver the bytes we just checked, not a second possibly changed read.
-        current.bytes.copy(bytes, 0, s.start + s.offset, s.start + s.offset + bytes.length);
-      } else {
-        const read = await s.file.read(bytes, 0, bytes.length, s.start + s.offset);
-        if (read.bytesRead !== bytes.length) throw new Error('FILE_PEER_CHANGED');
+    if (s.previewBytes) {
+      if (bytes.length) {
+        s.previewBytes.copy(bytes, 0, s.offset, s.offset + bytes.length);
+      }
+    } else {
+      const file = s.file;
+      if (!file) throw new Error('FILE_PEER_CLOSED');
+      const stat = await file.stat();
+      if (stat.size !== s.fileSize) throw new Error('FILE_PEER_CHANGED');
+      // Reuse the same version rule as prepare/open, including SSH LRU semantics.
+      const current = await readFileVersion(file, s.absPath, stat, s.sourceVersion);
+      if (current.version !== s.version) throw new Error('FILE_PEER_CHANGED');
+      if (bytes.length) {
+        if (current.bytes) {
+          // Deliver the bytes we just checked, not a second possibly changed read.
+          current.bytes.copy(bytes, 0, s.start + s.offset, s.start + s.offset + bytes.length);
+        } else {
+          const read = await file.read(bytes, 0, bytes.length, s.start + s.offset);
+          if (read.bytesRead !== bytes.length) throw new Error('FILE_PEER_CHANGED');
+        }
       }
     }
     touch(connection);
@@ -773,8 +883,9 @@ async function readSource(connection: unknown, ticket: unknown, offset: unknown,
       if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
     if (!bytes.length) {
       sources.delete(ticket);
+      s.previewBytes = undefined;
       touch(connection);
-      await s.file.close();
+      if (s.file) await s.file.close();
       log.debug(
         `send done conn=${short(connection)} size=${s.size} ms=${Date.now() - s.openedAt}`,
       );
@@ -1433,3 +1544,12 @@ export async function tryPeerInvoke(
     out.rpcActive!--;
   }
 }
+
+export const __filePeerTesting = {
+  FILE_PEER_PREVIEW_MIN_SOURCE_BYTES,
+  previewCache,
+  openSourceCount: () => sources.size,
+  setPreviewRenderer(renderer: ChatThumbnailRenderer<Buffer> | null): void {
+    previewRenderer = renderer ?? renderChatThumbnailSharp;
+  },
+};

@@ -1,3 +1,5 @@
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import type { DialogueDeviceTarget } from './dialogueCreateTarget';
 
 export interface NewMakerDialogueTargetRequest {
@@ -78,6 +80,15 @@ export function makeDialogueNewMakerRouteState(
       deviceName: target?.deviceName ?? null,
     },
   };
+}
+
+export function makeEntryNewMakerRouteState(
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): NewMakerRouteState {
+  if (getLastCreatedTaskWorkspace(ownerId)) {
+    return { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true };
+  }
+  return { workspacePrompt: 'generic' };
 }
 
 export function makeFolderPickerNewMakerRouteState(): NewMakerRouteState {

@@ -11,8 +11,11 @@
 // - 待更新提示（AndroidUpdateSheet 可见态 / bundle-update / testflight-update）高于自动公告；
 //   待更新提示打开时会自动收起正在显示的 `post-update-notice`，反过来自动公告绝不覆盖待更新提示；
 // - 根部 MobileUpdateNoticeSheet 直接读取 StartupSplashOverlay 的实时 `splashActive`，启动图未退场前不弹出；
-// - `post-update-notice` 仅在用户主动关闭后推进 `lastSeenVersion`；`bundle-update` / `testflight-update` /
-//   `changelog` 绝不提前推进 `lastSeenVersion`。
+// - `post-update-notice` 仅在用户主动关闭后推进 `lastSeenVersion`；
+// - `bundle-update` / `testflight-update` 在结构化公告已加载展示且用户点击主更新按钮时，
+//   回调 `onPreviewUpdateConfirmed(notice.version)` 写入独立的 `previewedNoticeVersion`
+//   （点击「稍后」/ 关闭或未展示结构化公告时不写入），避免冷更完成后重复弹出同一份公告；
+// - `changelog` 绝不修改任何已读游标。
 
 import {
   isAppStoreUrl,
@@ -92,10 +95,19 @@ export interface MobileUpdateNoticeState {
 export interface MobileUpdateNoticeStoreDeps {
   client?: MobileReleaseNotesClient;
   isAndroidSheetVisible?: () => boolean;
+  onPreviewUpdateConfirmed?: (version: string) => void | Promise<unknown>;
 }
 
 function isPreUpdateMode(mode: MobileUpdateSheetMode): boolean {
   return mode === 'bundle-update' || mode === 'testflight-update';
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return Boolean(
+    value
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as { then?: unknown }).then === 'function',
+  );
 }
 
 export class MobileUpdateNoticeStore {
@@ -110,10 +122,12 @@ export class MobileUpdateNoticeStore {
   private requestEpoch = 0;
   private client: MobileReleaseNotesClient;
   private isAndroidSheetVisible: () => boolean;
+  private onPreviewUpdateConfirmed: (version: string) => void | Promise<unknown>;
 
   constructor(deps: MobileUpdateNoticeStoreDeps = {}) {
     this.client = deps.client ?? mobileReleaseNotesClient;
     this.isAndroidSheetVisible = deps.isAndroidSheetVisible ?? (() => false);
+    this.onPreviewUpdateConfirmed = deps.onPreviewUpdateConfirmed ?? (() => {});
   }
 
   getSnapshot = (): MobileUpdateNoticeState => this.state;
@@ -398,6 +412,9 @@ export class MobileUpdateNoticeStore {
     if (!current) return;
     if (current.mode === 'bundle-update' || current.mode === 'testflight-update') {
       const action = current.onUpdate;
+      const previewedVersion = this.state.noticeStatus === 'loaded'
+        ? this.state.notice?.version
+        : undefined;
       this.requestEpoch += 1;
       this.setState({
         ...this.state,
@@ -405,6 +422,25 @@ export class MobileUpdateNoticeStore {
         noticeStatus: 'idle',
         notice: null,
       });
+      if (previewedVersion) {
+        // 先等待 AsyncStorage 持久化落盘再跳外部商店/安装器，避免 App 立刻切后台或被替换进程导致写入丢失；
+        // 存储异常不得阻断用户的更新跳转。
+        let pending: unknown;
+        try {
+          pending = this.onPreviewUpdateConfirmed(previewedVersion);
+        } catch {
+          action();
+          return;
+        }
+        if (isPromiseLike(pending)) {
+          void Promise.resolve(pending)
+            .catch(() => undefined)
+            .finally(() => {
+              action();
+            });
+          return;
+        }
+      }
       action();
       return;
     }
@@ -553,12 +589,21 @@ export class MobileUpdateNoticeStore {
 }
 
 let androidSheetVisibilityReader: () => boolean = () => false;
+let previewedNoticeWriter: (version: string) => void | Promise<unknown> = () => {};
 
 /** 由 AndroidUpdateSheet 注册可见性读取函数，避免 store 直接循环依赖 androidInstaller。 */
 export function registerAndroidUpdateSheetVisibilityReader(reader: () => boolean): void {
   androidSheetVisibilityReader = reader;
 }
 
+/** 由 MobileUpdateNoticeSheet 注册已预览版本写入函数，保持本模块零 RN/AsyncStorage 依赖。 */
+export function registerPreviewedNoticeWriter(
+  writer: (version: string) => void | Promise<unknown>,
+): void {
+  previewedNoticeWriter = writer;
+}
+
 export const mobileUpdateNoticeStore = new MobileUpdateNoticeStore({
   isAndroidSheetVisible: () => androidSheetVisibilityReader(),
+  onPreviewUpdateConfirmed: (version) => previewedNoticeWriter(version),
 });

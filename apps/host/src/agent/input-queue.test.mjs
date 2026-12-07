@@ -129,7 +129,7 @@ import { createInteractionBroker } from './interactions.mjs';
 import { consumeClaudeOpusPlanMismatch, createClaudeGatewayErrorObserver } from '../../../desktop/src/main/maker-host/claude-gateway-error-observer.ts';
 import { recordClaudeRequestRoute } from '../../../desktop/src/main/maker-host/claude-session-route-registry.ts';
 import { CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON } from '../../../desktop/src/shared/claudeGatewayError.ts';
-import { reconcileGeneratedImageRecovery, recoverGeneratedImagesForHistory } from '../../../desktop/src/main/cindy-media/generatedImageRecovery.ts';
+import { drainGeneratedImageRecovery, reconcileGeneratedImageRecovery, recoverGeneratedImagesForHistory } from '../../../desktop/src/main/cindy-media/generatedImageRecovery.ts';
 
 function assertOwnerChangedDisposal(disposal) {
   return assert.rejects(disposal, error =>
@@ -10173,10 +10173,11 @@ test('reading the history recovers a generated image whose delivery failed, once
   // The first page of the task's messages (/api/messages/list, main.ts messagesList), as the
   // desktop's messages list, starts the recovery.
   await readMessagesList('image-recover');
-  await waitFor(() => resultOf(f.rows()[1]).native_image_delivery.state === 'stored');
+  // The read starts the recovery without awaiting it; the drain waits for that run and starts none.
+  await drainGeneratedImageRecovery();
+  assert.equal(resultOf(f.rows()[1]).native_image_delivery.state, 'stored');
   const hash = createHash('sha256').update(Buffer.from(PNG_1X1, 'base64')).digest('hex');
   assert.equal(resultOf(f.rows()[1]).xdt_image_url, `cindy-media://blobs/${hash}.png`);
-  await waitFor(() => f.refs().length === 1);
   assert.deepEqual(f.refs(), [{ hash, ref_kind: 'session-attachment', ref_id: 'image-recover' }]);
 });
 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  modelGroupFailureScope, modelGroupSwitchCause,
+  isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -362,9 +362,35 @@ describe('Bot candidate recovery', () => {
 
   it.each([
     { reason: 'user-revoked', message: '[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (controller-disconnected).' },
+    { reason: 'user-revoked', message: '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline' },
     { reason: 'remote_agent_restarted', message: '[REMOTE_AGENT_UNAVAILABLE] The provider process stopped; reconnecting to the original conversation.' },
-  ])('keeps an owner disconnect or same-computer reconnect out of the model chain %j', (signals) => {
+    { message: '[REMOTE_AGENT_TIMEOUT] peer did not reply in time' },
+    { message: '[REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE] cannot confirm send' },
+  ])('keeps an owner disconnect, same-computer reconnect, or unconfirmed remote timeout out of the model chain %j', (signals) => {
     expect(isBotCandidateUnavailable(signals)).toBe(false);
+    if (signals.reason !== 'remote_agent_restarted') {
+      expect(modelGroupFailureScope(signals)).toBeNull();
+    }
+  });
+
+  // Production entry: modelGroupFailureScope / isRemoteLocationUnavailableError / isBotCandidateUnavailable.
+  // Gap: remote peer offline/denied/paused-share startup failures previously fell into unknown transient retries. Tier: unit.
+  it('classifies offline/denied/paused remote agent errors as connection+locationUnavailable and allows Bot fallback', () => {
+    const offline = { message: '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline' };
+    expect(modelGroupFailureScope(offline)).toBe('connection');
+    expect(isRemoteLocationUnavailableError(offline)).toBe(true);
+    expect(isBotCandidateUnavailable(offline)).toBe(true);
+    expect(modelGroupSwitchCause(offline, 'connection')).toBe('unavailable');
+
+    const sharePaused = { message: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_SHARE_PAUSED] paused' };
+    expect(modelGroupFailureScope(sharePaused)).toBe('connection');
+    expect(isRemoteLocationUnavailableError(sharePaused)).toBe(true);
+    expect(isBotCandidateUnavailable(sharePaused)).toBe(true);
+
+    const budgetPaused = { message: '[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] model budget paused' };
+    expect(modelGroupFailureScope(budgetPaused)).toBe('model');
+    expect(isRemoteLocationUnavailableError(budgetPaused)).toBe(false);
+    expect(isBotCandidateUnavailable(budgetPaused)).toBe(true);
   });
 
   it('moves a Bot to its next route after the remote agent closed', async () => {
@@ -1255,5 +1281,18 @@ describe('model group failure handling', () => {
       'acp-request-failed',
     );
     expect(unchanged.resume).not.toHaveBeenCalled();
+  });
+
+  // #16251 (unit, production classifier): subscription-accounts/runtime.ts throws
+  // "[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset"
+  // without the words "usage limit"; both model-group and companion static fallback classifiers must treat it
+  // as unavailable with cause 'usage-limit'.
+  it('classifies structured subscription startup quota refusals consistently across model-group and companion fallback', () => {
+    const signals = {
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000',
+    };
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(modelGroupSwitchCause(signals, 'connection')).toBe('usage-limit');
   });
 });

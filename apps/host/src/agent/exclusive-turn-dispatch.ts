@@ -3,16 +3,19 @@ export interface ExclusiveTurnReservation<Session> {
   readonly generation: number;
   /** Resolves only after the owning turn's durable end and settlement are confirmed. */
   readonly settled: Promise<void>;
+  /** The turn no longer writes. A stopped turn can drain without a durable receipt. */
+  readonly drained: Promise<void>;
 }
 
 type ObserveTurn<Event> = (event: Event, phase?: 'segment' | 'settled-segment') => void;
 
 export function createExclusiveTurnReceipt<Session>(session: Session, readGeneration: () => number) {
   const { promise: settled, resolve } = Promise.withResolvers<void>();
+  const { promise: drained, resolve: confirmDrained } = Promise.withResolvers<void>();
   const reservation: ExclusiveTurnReservation<Session> = {
-    session, get generation() { return readGeneration(); }, settled,
+    session, get generation() { return readGeneration(); }, settled, drained,
   };
-  return { reservation, confirm: resolve };
+  return { reservation, confirm: resolve, confirmDrained };
 }
 
 /** Run under the task's command and route locks. An unaccepted attempt owns its marker cleanup. */

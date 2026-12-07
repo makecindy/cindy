@@ -3,14 +3,17 @@ import group from '../group-control/ui-page.mjs';
 import { checkSplit } from './split-check.mjs';
 
 // Regression for #10810: the production group view must keep the same responsive
-// content column, 720px bubble cap and responsive padding as tasks/private chats.
+// content column and responsive padding as tasks/private chats.
 // Exercise real DOM geometry, including narrow panes and topic splits.
 const tables = [
   '| 项目 | 进展 | 负责人 | 依赖 | 时间 | 风险 | 下一步 |',
   '|---|---|---|---|---|---|---|',
-  '| 任务布局 | 明暗均已检查 | Aster | 实际面板宽度 | 本轮 | 边界溢出 | 拖动分栏后复查 |',
+  '| 群聊和伙伴的表格布局 | 明暗两种模式均已检查 | Aster | 消息行的实际可用宽度 | 本轮发布前 | 超宽屏上仍有大量留白 | 拖动分栏后复查最后一列和操作按钮 |',
   '', '| 项目 | 状态 |', '|---|---|', '| 验证 | 完成 |',
 ].join('\n');
+function expectedBubbleWidth(rowWidth) {
+  return rowWidth <= 480 ? rowWidth : Math.min(rowWidth * 0.86, rowWidth - 120);
+}
 const data = { name: '群聊统一宽度检查', members: [{ botId: 'a', name: 'Aster' }], messages: 2, sidebar: false };
 const widePreference = ratio => ({ 'chat.layoutMode': 'wide', 'chat.layoutWidthPercent': String(ratio) });
 export default {
@@ -38,7 +41,7 @@ export default {
     about: 'The shared group renderer uses the same bounded reading column for direct conversations',
     viewport: { width: 1920, height: 900 }, data: { ...data, direct: true },
   }, 'self-thread-share': {
-    about: 'A self-shared thread reply with a long quote keeps its 560px column alongside the shared 720px bubble cap',
+    about: 'A self-shared thread reply with a long quote keeps its 560px column beside proportionally sized message bubbles',
     viewport: { width: 1920, height: 900 }, data: { ...data, sidebar: true },
   } },
   async ready(page) {
@@ -101,7 +104,7 @@ export default {
       close(m.composer.width, column + 20, 'composer outset');
       close(m.composer.x, m.main.x + (m.main.width - column - 20) / 2, 'centered composer');
       for (const [name, bubble, available] of [['user', m.user, column], ['reply', m.bot, column - 38]]) {
-        const cap = Math.min(720, available - (available <= 480 ? 0 : 120));
+        const cap = expectedBubbleWidth(available);
         if (ui.data.wideTables && name === 'reply') assert.ok(bubble.width > 0 && bubble.width <= cap + 1);
         else close(bubble.width, cap, `${name}: shared bubble width`);
       }
@@ -117,6 +120,7 @@ export default {
       assert.ok(Math.abs(column.width - (main.width - 100) * ui.data.ratio / 100) <= 1);
       assert.ok(Math.abs(composer.width - column.width - 20) <= 1);
       assert.ok(tables.length === 2 && tables.every(table => table.width <= table.viewport + 1));
+      if (ui.data.ratio === 75) assert.ok(tables[0].width > 720, 'wide table grows beyond the old bubble limit');
       assert.ok(tables[0].width > tables[1].width * 2 && tables[1].width < 240, JSON.stringify(tables));
       console.log('GROUP_WIDTH', JSON.stringify({ case: ui.case, theme: ui.theme, main, column, composer, tables }));
       await ui.capture('wide-tables');
@@ -193,8 +197,10 @@ async function checkSelfThreadShare(page, ui) {
   await row.scrollIntoViewIfNeeded();
   await ui.capture('wide-share');
   await check();
-  assert.ok(Math.abs((await page.getByTestId('bot-group-bubble').boundingBox()).width - 720) <= 1,
-    'ordinary long group messages retain the shared 720px reading cap');
+  const reply = await page.getByTestId('bot-group-bubble').evaluate(el => ({
+    width: el.getBoundingClientRect().width, row: el.closest('.chat-bubble-layout').clientWidth,
+  }));
+  assert.ok(Math.abs(reply.width - expectedBubbleWidth(reply.row)) <= 1, 'long reply beside a shared card uses the message row');
   await page.locator('[data-ui-page-subject]').evaluate(el => {
     el.style.height = `${el.getBoundingClientRect().height}px`;
     el.style.width = '400px'; el.style.maxWidth = '100%'; el.style.flex = 'none';

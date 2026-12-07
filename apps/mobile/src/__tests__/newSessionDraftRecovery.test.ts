@@ -220,6 +220,13 @@ it('restores a saved custom model group on draft recovery and validates cold-sta
     },
   } as unknown as DurableOutboxRecord;
   expect(needsHostCreation(pendingRecord)).toBe(false);
+  expect(needsHostCreation({
+    ...pendingRecord,
+    creation: {
+      ...pendingRecord.creation!,
+      modelRoute: { routeId: 'route-fast', isSourceRoute: false, keptModelName: '' },
+    },
+  })).toBe(true);
 
   // 即使创建管线已解析出 pluginEngine / agentDeviceId 后才失败，返回编辑仍恢复用户选中的自定义路由而非中间落点。
   const routedThenFailed = {
