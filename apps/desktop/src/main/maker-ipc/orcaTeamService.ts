@@ -1468,8 +1468,6 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             : resolved.message,
       };
     }
-    // The caller may have supplied either opaque ID. Use the already authorized
-    // worker snapshot instead of echoing the argument or reading the team again.
     const workerIdentity = {
       workerId: resolved.link.workerId,
       workerSessionId: resolved.link.workerSessionId,

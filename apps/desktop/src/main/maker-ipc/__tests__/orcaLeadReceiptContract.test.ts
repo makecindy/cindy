@@ -140,8 +140,6 @@ it('tells the Lead not to infer no earlier input from a missing queue snapshot',
   });
 });
 
-// Unit: real MCP boundary. A result-unknown or rejected delivery must never
-// turn a resolved target into a successful identity receipt.
 it.each(['NOT_FOUND', 'DELIVERY_UNKNOWN'] as const)('omits resolved identity on %s for either dispatch tool', async errorCode => {
   const failure = { ok: false as const, errorCode, message: 'dispatch not confirmed' };
   await withOrca({

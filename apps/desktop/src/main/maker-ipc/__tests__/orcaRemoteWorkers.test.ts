@@ -717,9 +717,6 @@ describe('wrapTeamDeps', () => {
     return { ...ctx, service, deps, getWorker: () => worker };
   }
 
-  // Unit: shared Team service plus the real remote wrapper, not the remote
-  // executor's opaque session ID. Both accepted aliases must identify the
-  // Lead's same proxy Worker in the returned receipt.
   it.each([
     ['sendToWorker', 'w-1'], ['sendToWorker', 'proxy-1'],
     ['interruptWorker', 'w-1'], ['interruptWorker', 'proxy-1'],
@@ -728,7 +725,8 @@ describe('wrapTeamDeps', () => {
     try {
       await expect(h.service[operation]({ callerLeadSessionId: 'lead-1', targetSessionId, message: 'work' }))
         .resolves.toMatchObject({ ok: true, workerId: 'w-1', workerSessionId: 'proxy-1' });
-      expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+      const enqueues = h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue');
+      expect(enqueues).toEqual([['mac-mini', 'maker:input:enqueue', ['remote-1', expect.anything()]]]);
     } finally {
       h.workers.stop();
     }
