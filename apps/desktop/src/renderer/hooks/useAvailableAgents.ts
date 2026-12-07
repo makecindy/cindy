@@ -333,8 +333,8 @@ export function __resetAvailableAgentsCacheForTest(): void {
   agentsCacheInvalidationScheduled.clear();
 }
 
-/** Model pickers keep the current Harness visible while excluding unregistered runtimes. */
-export function useModelPickerAgents(current: RuntimeAgentKind, deviceId?: string | null, enabled = true): readonly RuntimeAgentKind[] | undefined {
+/** Pass the current Harness to keep it visible, or undefined to include only registered runtimes. */
+export function useModelPickerAgents(current: RuntimeAgentKind | undefined, deviceId?: string | null, enabled = true): readonly RuntimeAgentKind[] | undefined {
   const { availableVendors, loaded } = useAvailableAgents(deviceId, enabled);
   if (!loaded) return undefined;
   return (['claude-code', 'codex', 'pi'] as const).filter(

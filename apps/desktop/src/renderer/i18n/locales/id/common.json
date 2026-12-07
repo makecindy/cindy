@@ -26595,6 +26595,7 @@
       "title": "Model default untuk tugas baru",
       "description": "Digunakan saat buddy membuka tugas terpisah di komputer ini tanpa menentukan model. Obrolan buddy dan tugas yang sudah ada tidak berubah.",
       "followChat": "Gunakan model obrolan masing-masing buddy",
+      "recover": "Cadangkan dan reset",
       "loadFailed": "Model tugas lokal tidak dapat dimuat. Buka kembali pengaturan.",
       "saveFailed": "Model default tugas lokal tidak tersimpan. Coba lagi."
     },

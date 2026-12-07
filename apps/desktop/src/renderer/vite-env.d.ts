@@ -7691,7 +7691,7 @@ interface ElectronAPI {
     ) => Promise<import('../shared/imChatSettings').ImChatSettingsView>;
 
     companionTaskModelGet: () => Promise<CompanionTaskModel | null>;
-    companionTaskModelSet: (route: CompanionTaskModel | null, owner: { dataOwnerId: string | null; ownerGeneration: number }) => Promise<CompanionTaskModel | null>;
+    companionTaskModelSet: (route: CompanionTaskModel | null, owner: { dataOwnerId: string | null; ownerGeneration: number }, recover?: true) => Promise<CompanionTaskModel | null>;
 
     /** 子代理模型覆盖。null 表示不注入覆盖，仅对新建 agent 会话生效。 */
     subagentModelSettingsGet: () => Promise<SubagentModelSettingsState>;

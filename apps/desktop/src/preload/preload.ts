@@ -9198,8 +9198,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     companionTaskModelGet: (): Promise<CompanionTaskModel | null> =>
       ipcRenderer.invoke('maker:companion-task-model:get'),
-    companionTaskModelSet: (route: CompanionTaskModel | null, owner: { dataOwnerId: string | null; ownerGeneration: number }): Promise<CompanionTaskModel | null> =>
-      ipcRenderer.invoke('maker:companion-task-model:set', route, owner),
+    companionTaskModelSet: (route: CompanionTaskModel | null, owner: { dataOwnerId: string | null; ownerGeneration: number }, recover?: true): Promise<CompanionTaskModel | null> =>
+      ipcRenderer.invoke('maker:companion-task-model:set', route, owner, recover),
 
     /** Global exact-model choices for task naming and composer recommendations. */
     auxiliaryModelSettingsGet: (): Promise<AuxiliaryModelSettingsState> =>

@@ -26941,6 +26941,7 @@
       "title": "Modèle par défaut des nouvelles tâches",
       "description": "Utilisé quand un compagnon ouvre une tâche indépendante sur cet ordinateur sans préciser de modèle. Les conversations et les tâches existantes ne changent pas.",
       "followChat": "Utiliser le modèle de dialogue de chaque compagnon",
+      "recover": "Sauvegarder et réinitialiser",
       "loadFailed": "Impossible de charger le modèle local des tâches. Rouvrez les paramètres.",
       "saveFailed": "Le modèle local des tâches n’a pas été enregistré. Réessayez."
     },

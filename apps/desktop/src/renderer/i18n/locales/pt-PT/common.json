@@ -26941,6 +26941,7 @@
       "title": "Modelo predefinido para novas tarefas",
       "description": "Usado quando um parceiro abre uma tarefa independente neste computador sem indicar um modelo. Não altera as conversas nem as tarefas existentes.",
       "followChat": "Usar o modelo de conversa de cada parceiro",
+      "recover": "Criar cópia de segurança e repor",
       "loadFailed": "Não foi possível carregar o modelo das tarefas locais. Volte a abrir as definições.",
       "saveFailed": "O modelo das tarefas locais não foi guardado. Tente novamente."
     },

@@ -26630,6 +26630,7 @@
       "title": "Default model for new tasks",
       "description": "Used when any buddy opens a separate task on this computer without specifying a model. Buddy chats and existing tasks are unchanged.",
       "followChat": "Use each buddy’s chat model",
+      "recover": "Back up and reset",
       "loadFailed": "Could not load the local task default. Reopen settings to try again.",
       "saveFailed": "The local task default was not saved. Try again."
     },
