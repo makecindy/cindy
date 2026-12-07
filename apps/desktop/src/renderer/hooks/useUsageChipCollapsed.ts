@@ -44,7 +44,19 @@ function compareRevisions(a: PreferenceRevision, b: PreferenceRevision): number 
     || a.c - b.c;
 }
 
+function refreshDurableChoice(): void {
+  try {
+    const durable = parseRevision(localStorage.getItem(STORAGE_REV_KEY));
+    if (durable === null) return;
+    const before = latestChoice;
+    noteAdopted(durable);
+    if (latestChoice !== before) revDurable = true;
+  } catch {
+  }
+}
+
 function nextLocalRevision(): PreferenceRevision {
+  refreshDurableChoice();
   revCounter += 1;
   const now = Date.now();
   const behind = latestChoice !== null && latestChoice.t >= now;

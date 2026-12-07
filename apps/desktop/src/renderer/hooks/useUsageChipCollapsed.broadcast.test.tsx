@@ -144,6 +144,33 @@ it('seeds a new renderer from the persisted revision so a rolled-back clock stay
   }
 });
 
+it('refreshes the durable revision before a local choice under a rolled-back clock', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  localStorage.setItem('usageChip.collapsed', 'true');
+  localStorage.setItem('usageChip.collapsed.rev', '8000-peer1-3');
+  // reset-modules: 在场窗口 B 在 A 写入新 durable revision 前打开且未处理 A 的信号，只读到旧值。
+  vi.resetModules();
+  const mod = await import('./useUsageChipCollapsed');
+  const view = renderHook(() => mod.useUsageChipCollapsed());
+  localStorage.setItem('usageChip.collapsed.rev', '9000-peer1-4');
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(1000);
+    act(() => view.result.current.setCollapsed(false));
+    expect(view.result.current.collapsed).toBe(false);
+    expect(localStorage.getItem('usageChip.collapsed')).toBe('false');
+    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
+    expect(Number(parts[0])).toBeGreaterThan(9000);
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem('usageChip.collapsed');
+    localStorage.removeItem('usageChip.collapsed.rev');
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('replays a non-durable revision to renderers that open later', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
