@@ -583,6 +583,46 @@ describe('idle reclaim by the provider', () => {
     } finally { await restarted.dispose(); }
   });
 
+  it('uses the existing executor archive handler with restarted current and historical providers', async () => {
+    const controller = 'execution', sessionId = 'task-1';
+    const probe = { op: 'worker-archive', sessionId };
+    const markerOn = (root: string) => path.join(root, 'worker-archive',
+      createHash('sha256').update(`${controller}\0${sessionId}`).digest('hex'), randomUUID());
+    const currentRoot = path.join(runsRoot, 'current'), previousRoot = path.join(runsRoot, 'previous');
+    const currentMarker = markerOn(currentRoot), previousMarker = markerOn(previousRoot);
+    fs.mkdirSync(currentMarker, { recursive: true });
+    fs.mkdirSync(previousMarker, { recursive: true });
+    const startHosted = vi.fn(async (input: HostedStartInput) => idleHandle(input));
+    const makeProvider = (root: string) => createRemoteAgentHost({
+      runsRoot: root, archiveStartupId: randomUUID(), isAgentAvailable: () => true,
+      isControllerAuthorized: id => id === controller, captureOwner: () => 'owner', isOwnerCurrent: () => true, startHosted,
+    });
+    const current = makeProvider(currentRoot), previous = makeProvider(previousRoot);
+    const save = vi.fn(async () => {}), closeRuntime = vi.fn(async () => {});
+    // This handler's protocol and implementation are unchanged: B has no live
+    // proxy after its own restart, so even an older executor can use the receipt.
+    const execution = createOrcaRemoteWorkerHost({
+      getCaller: () => ({ controllerDeviceId: 'lead' }),
+      readSession: async () => ({ status: 'active', workingDir: '/', model: 'm', agentKind: 'claude-code', agentDeviceId: 'current',
+        orcaRemoteLead: { leadDeviceId: 'lead', leadDeviceName: '', leadSessionId: 'lead-1', leadTitle: '', workerLabel: 'w', previousProviderDevices: ['previous'] } }),
+      openSession: async () => { throw new Error('unused'); }, writeRemoteLead: save,
+      withSessionLock: (_id, task) => task(), now: () => clock, closeRuntime,
+      previousProviderReceipt: () => previous.handle(controller, probe),
+      providerArchive: (_device, id, runId) => current.handle(controller, { op: 'worker-archive', sessionId: id, runId }),
+    });
+    try {
+      const prepared = await execution.archive({ sessionId, prepare: true });
+      expect(prepared).toEqual({ sessionId, target: { deviceId: 'current', runId: expect.any(String) } });
+      expect(fs.existsSync(currentMarker)).toBe(true);
+      await expect(execution.archive(prepared)).resolves.toEqual({ runtimeClosed: true });
+      expect(fs.existsSync(currentMarker)).toBe(false);
+      expect(fs.existsSync(previousMarker)).toBe(true); // Probe never mutates historical provider.
+      expect(closeRuntime).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledWith(sessionId, expect.objectContaining({ runtimeClosed: true, releasedAt: clock }), undefined);
+      expect(startHosted).not.toHaveBeenCalled();
+    } finally { await current.dispose(); await previous.dispose(); }
+  });
+
   it('closes a new native generation despite a marker from an earlier process epoch', async () => {
     const target = { op: 'worker-archive', sessionId: 'task-1' };
     const controller = 'controller-1';
