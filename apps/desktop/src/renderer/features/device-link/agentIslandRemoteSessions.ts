@@ -98,6 +98,9 @@ export function buildAgentIslandRemoteSessionInputs(
     const activity = readActivity(session.id, deviceId);
     if (!activity) continue;
     const sidebarHidden = isSessionSidebarHidden?.(session) === true;
+    const effective = session.runtimeEffective;
+    const agentKind = effective ? effective.agentKind : session.agentKind;
+    const providerId = effective ? (effective.providerId ?? null) : (session.providerId ?? null);
     inputs.push({
       sessionId: session.id,
       deviceId,
@@ -106,7 +109,8 @@ export function buildAgentIslandRemoteSessionInputs(
       workingDir: session.workingDir,
       ...(session.projectDir !== undefined ? { projectDir: session.projectDir } : {}),
       workspaceKind: session.workspaceKind,
-      agentKind: session.agentKind,
+      agentKind,
+      ...(providerId ? { providerId } : {}),
       ...(sidebarHidden ? { sidebarHidden: true } : {}),
       ...remoteActivityInput(activity),
     });

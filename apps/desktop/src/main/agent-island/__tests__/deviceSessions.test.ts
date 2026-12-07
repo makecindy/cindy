@@ -131,6 +131,48 @@ describe('Agent Island device sessions', () => {
         phase: 'running',
       }),
     ]);
+    expect(display.sessions[0]?.vendorIcon).toBeUndefined();
+  });
+
+  // Agent Island ACP icon regression (unit): remote Antigravity tasks must carry vendorIcon,
+  // providerId changes must mark state dirty, and unknown/empty agentKind must not coerce to Claude.
+  it('propagates remote Antigravity vendorIcon and keeps unknown or empty agentKind out of claude-code', () => {
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(
+      state,
+      [
+        remote('running', {
+          sessionId: 'remote-agy',
+          agentKind: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        }),
+        remote('running', { sessionId: 'remote-unknown', agentKind: 'future-engine' }),
+        remote('running', { sessionId: 'remote-empty', agentKind: null }),
+      ],
+      1_000,
+    );
+    const initial = buildAgentIslandDisplayState(state, 1_000).sessions;
+    expect(initial.find((s) => s.sessionId === 'remote-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+    expect(initial.find((s) => s.sessionId === 'remote-unknown')?.agentKind).toBe('future-engine');
+    expect(initial.find((s) => s.sessionId === 'remote-empty')?.agentKind).toBe('agent');
+
+    // Switching the remote task to another ACP plugin marks dirty and removes Antigravity vendorIcon.
+    const switched = syncAgentIslandDeviceSessions(
+      state,
+      [
+        remote('running', {
+          sessionId: 'remote-agy',
+          agentKind: 'acp',
+          providerId: 'acp-plugin:other:harness',
+        }),
+      ],
+      1_100,
+    );
+    expect(switched.changed).toBe(true);
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions[0]?.vendorIcon).toBeUndefined();
   });
 
   it('lists a first-seen waiting remote task without expanding its card', () => {
@@ -363,5 +405,25 @@ describe('parseAgentIslandRemoteSessions', () => {
     expect(
       parseAgentIslandRemoteSessions(Array.from({ length: 501 }, () => remote('running'))),
     ).toBeNull();
+  });
+
+  it('preserves bounded providerId and drops empty or non-string values', () => {
+    expect(
+      parseAgentIslandRemoteSessions([
+        remote('running', {
+          sessionId: 'remote-agy',
+          agentKind: 'acp',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        }),
+        remote('running', { sessionId: 'remote-blank', agentKind: 'acp', providerId: '   ' }),
+      ]),
+    ).toEqual([
+      remote('running', {
+        sessionId: 'remote-agy',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      }),
+      remote('running', { sessionId: 'remote-blank', agentKind: 'acp' }),
+    ]);
   });
 });

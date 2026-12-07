@@ -7335,12 +7335,21 @@ function sessionMetaForIsland(session: {
 }): {
   sessionId: string;
   agentKind?: string;
+  providerId?: string | null;
   workingDir?: string | null;
   workspaceKind?: string | null;
 } {
+  const agentKind = typeof session.agentKind === 'string' ? session.agentKind : undefined;
+  const override = agentKind ? getSessionRuntimeControlSnapshot(session.id).effectiveOverride : null;
+  const providerId = override && override.agentKind === agentKind
+    ? (override.providerId ?? null)
+    : hasSessionProvider(session.id)
+      ? getSessionProvider(session.id)
+      : undefined;
   return {
     sessionId: session.id,
-    agentKind: typeof session.agentKind === 'string' ? session.agentKind : undefined,
+    agentKind,
+    ...(providerId !== undefined ? { providerId } : {}),
     workingDir: typeof session.workDir === 'string' ? session.workDir : null,
     workspaceKind: typeof session.workspaceKind === 'string' ? session.workspaceKind : null,
   };

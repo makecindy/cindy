@@ -259,6 +259,53 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     );
   });
 
+  // Agent Island ACP icon regression (unit): forward providerId for remote ACP tasks, and read
+  // runtimeEffective agentKind/providerId as a pair so a null override does not leak baseline providerId.
+  it('forwards remote Antigravity providerId and pairs runtimeEffective agentKind with providerId', () => {
+    const agyRemote = remoteSession('a-1', 'device-a', {
+      agentKind: 'acp' as Session['agentKind'],
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    const overriddenToCodex = remoteSession('b-1', 'device-b', {
+      agentKind: 'acp' as Session['agentKind'],
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      runtimeEffective: {
+        agentKind: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: null,
+        effort: null,
+        fastMode: false,
+      },
+    });
+    const inputs = parseAgentIslandRemoteSessions(
+      buildAgentIslandRemoteSessionInputs([agyRemote, overriddenToCodex], MACHINE_ALL, readActivity),
+    )!;
+    expect(inputs).toEqual([
+      expect.objectContaining({
+        sessionId: 'a-1',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      }),
+      expect.objectContaining({
+        sessionId: 'b-1',
+        agentKind: 'codex',
+      }),
+    ]);
+    expect(inputs[1]?.providerId).toBeUndefined();
+
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, inputs, 1_000);
+    const display = buildAgentIslandDisplayState(state, 1_000);
+    expect(display.sessions.find((s) => s.sessionId === 'a-1')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+    expect(display.sessions.find((s) => s.sessionId === 'b-1')).toMatchObject({
+      agentKind: 'codex',
+    });
+    expect(display.sessions.find((s) => s.sessionId === 'b-1')?.vendorIcon).toBeUndefined();
+  });
+
   // A companion whose main computer is another device never reached the island: its chat is a
   // hidden Bot Session, skipped with the task list. It is account-wide, so the task scope does not apply.
   it('shows a remote companion chat as the companion, whatever the task scope', () => {

@@ -111,6 +111,7 @@ import {
   type AgentIslandSoundSettings,
   type AgentIslandScreenLayoutMetrics,
 } from '../../shared/agentIsland.js';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { getSessionRowSnapshot, patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { isKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
@@ -249,6 +250,7 @@ const MAX_ISLAND_ENTRY_ID_LENGTH = 32;
 interface AgentIslandSessionMeta {
   sessionId: string;
   agentKind?: string;
+  providerId?: string | null;
   workingDir?: string | null;
   projectDir?: string | null;
   workspaceKind?: string | null;
@@ -260,6 +262,8 @@ interface AgentIslandCachedMetadata {
   projectDir?: string | null;
   workspaceKind: string | null;
   source?: string | null;
+  agentKind?: string | null;
+  providerId?: string | null;
   /** undefined until the Session row has been read; null for non-companion Sessions. */
   companion?: AgentIslandCompanionIdentity | null;
 }
@@ -1998,12 +2002,20 @@ export class AgentIslandService {
   private commitMetadata(sessionId: string, meta: AgentIslandCachedMetadata): void {
     this.metadataCache.set(sessionId, meta);
     const { companion } = meta;
+    const existing = this.state.sessions.get(sessionId);
+    const canBackfillAgentKind = existing?.agentKind === 'agent' && Boolean(meta.agentKind);
+    const effectiveAgentKind = canBackfillAgentKind ? meta.agentKind : existing?.agentKind;
+    const canBackfillProvider = existing?.providerId === undefined
+      && meta.providerId !== undefined
+      && (!effectiveAgentKind || effectiveAgentKind === 'agent' || !meta.agentKind || effectiveAgentKind === meta.agentKind);
     const patched = patchAgentIslandMetadata(this.state, {
       sessionId,
       title: meta.title,
       workingDir: meta.workingDir,
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
+      ...(canBackfillAgentKind && meta.agentKind ? { agentKind: meta.agentKind } : {}),
+      ...(canBackfillProvider ? { providerId: meta.providerId } : {}),
       ...(companion !== undefined ? { companion: companion?.companion ?? null } : {}),
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
@@ -2020,8 +2032,22 @@ export class AgentIslandService {
     meta: AgentIslandSessionMeta,
   ): AgentIslandSessionMeta & { title?: string | null; companion?: AgentIslandCompanionSnapshot | null } {
     const cached = this.metadataCache.get(meta.sessionId);
+    const existing = this.state.sessions.get(meta.sessionId);
+    const agentKind = meta.agentKind
+      ?? ((!existing || existing.agentKind === 'agent') && cached?.agentKind ? cached.agentKind : undefined);
+    const effectiveAgentKind = agentKind ?? existing?.agentKind;
+    const providerId = meta.providerId !== undefined
+      ? meta.providerId
+      : existing?.providerId !== undefined
+        ? undefined
+        : cached?.providerId !== undefined
+          && (!effectiveAgentKind || effectiveAgentKind === 'agent' || !cached.agentKind || effectiveAgentKind === cached.agentKind)
+          ? cached.providerId
+          : undefined;
     return {
       ...meta,
+      ...(agentKind !== undefined ? { agentKind } : {}),
+      ...(providerId !== undefined ? { providerId } : {}),
       // 原始标题:投影只在 publish 构建 payload 时做(见 commitMetadata 的说明)。
       title: cached?.title ?? null,
       workingDir: cached?.workingDir ?? meta.workingDir,
@@ -2111,6 +2137,10 @@ export class AgentIslandService {
           projectDir: row?.projectDir ?? null,
           workspaceKind: row?.workspaceKind ?? null,
           source: row?.source ?? null,
+          ...(row ? {
+            agentKind: row.agentKind ? dbToMakerEngineKind(row.agentKind) : null,
+            providerId: row.providerId ?? null,
+          } : {}),
           companion,
         });
       })
