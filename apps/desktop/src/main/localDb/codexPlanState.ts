@@ -228,7 +228,17 @@ export async function readCodexPlanState(
     ) {
       return null;
     }
-    return plan ? { turnId: snapshot.turnId, plan, state: snapshot.state } : null;
+    // consumed 必须透传:读侧(consume 检查、轮终写入)全靠它识别「这一份收口
+    // 已经给过」,丢掉会导致完成守卫逐轮重复注入、旧计划被新失败改写复活
+    // (Greptile P2 CoP/CoU)。
+    return plan
+      ? {
+          turnId: snapshot.turnId,
+          plan,
+          state: snapshot.state,
+          ...(snapshot.consumed ? { consumed: true } : {}),
+        }
+      : null;
   } catch {
     return null;
   }

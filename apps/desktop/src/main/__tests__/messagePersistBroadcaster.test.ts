@@ -1329,6 +1329,28 @@ describe('update_plan tool_use persistence', () => {
 
       expect(writeCodexPlanUpdate).toHaveBeenCalledTimes(1);
     });
+
+    it('skips terminal transitions for a consumed sealed snapshot', async () => {
+      // 已消费的 sealed 快照不得被后续轮终改写复活,否则完成守卫会逐轮重复注入,
+      // 且旧计划会被后续失败/成功印记改写。(Codex CoP/EYL 族,与读侧透传同根因)
+      vi.mocked(readCodexPlanState).mockResolvedValueOnce({
+        ...completedSnapshot,
+        state: 'sealed' as const,
+        consumed: true,
+      });
+      persistSessionPlanOnTurnEnd(SESSION, true);
+      await flushWrites();
+      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
+
+      vi.mocked(readCodexPlanState).mockResolvedValueOnce({
+        ...completedSnapshot,
+        state: 'sealed' as const,
+        consumed: true,
+      });
+      persistSessionPlanOnTerminalError(SESSION);
+      await flushWrites();
+      expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
+    });
   });
 
   it('updates the existing tool_use row when Codex repeats update_plan with the same toolUseId', async () => {

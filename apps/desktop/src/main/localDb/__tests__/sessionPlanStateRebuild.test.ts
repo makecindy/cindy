@@ -23,7 +23,8 @@ vi.mock('../client/current.js', () => ({
   },
 }));
 
-import { rebuildSessionPlanStateFromLedger } from '../codexPlanState';
+import { readCodexPlanState, rebuildSessionPlanStateFromLedger } from '../codexPlanState';
+import { resolveSessionPlanReconcileDecision } from '../../maker-ipc/planReconcile';
 
 // 测试价值:canonical 计划快照(sessions.codex_plan_json)是 messages 里计划 tool_use
 // 行的派生物,删除/rewind 挖掉这些行后必须随账本重算,否则已删的未完成计划会在下一轮
@@ -52,13 +53,13 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     sqlite.close();
   });
 
-  function insertSession(id: string, clearedAt: number | null = null) {
+  function insertSession(id: string, clearedAt: number | null = null, agentKind: string | null = null) {
     sqlite
       .prepare(
-        `INSERT INTO sessions (id, title, workspace_kind, permission_mode, plan_mode_enabled, status, source, cleared_at, created_at, updated_at)
-         VALUES (?, 't', 'project', 'auto', 0, 'active', 'desktop', ?, 1, 1)`,
+        `INSERT INTO sessions (id, title, workspace_kind, permission_mode, plan_mode_enabled, status, source, cleared_at, created_at, updated_at, agent_kind)
+         VALUES (?, 't', 'project', 'auto', 0, 'active', 'desktop', ?, 1, 1, ?)`,
       )
-      .run(id, clearedAt);
+      .run(id, clearedAt, agentKind);
   }
 
   let seq = 0;
@@ -301,5 +302,16 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     await rebuildSessionPlanStateFromLedger('s1');
     expect(snapshotOf('s1')?.turnId).toBe('todo-2');
     expect(snapshotOf('s1')?.consumed).toBeUndefined();
+  });
+
+  it('读取入口透传 consumed:完成守卫不再逐轮重复注入', async () => {
+    insertSession('sc', null, 'pi');
+    sqlite
+      .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 'sc'")
+      .run(JSON.stringify({ turnId: 'todo-1', plan: [{ step: '已完成', status: 'completed' }], state: 'sealed', consumed: true }));
+    const read = await readCodexPlanState('sc');
+    expect(read?.consumed).toBe(true);
+    expect(read?.state).toBe('sealed');
+    expect(await resolveSessionPlanReconcileDecision('sc')).toBeNull();
   });
 });

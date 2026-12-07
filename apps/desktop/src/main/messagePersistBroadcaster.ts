@@ -1940,6 +1940,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): Promise<boolean> {
     const snapshot = await readCodexPlanState(sessionId);
     if (!snapshot || snapshot.plan.length === 0) return false;
+    // 已消费的收口是历史事实:后续无关请求的成功/失败都不属于它,不得改写
+    // (否则旧计划会被新失败改写回 interrupted 而重新提醒,CoU)。
+    if (snapshot.consumed) return false;
     if (snapshot.state === terminal) return false;
     if (terminal === 'sealed') {
       // 失败印记优先:同轮内 terminal error 已把快照记成 interrupted 时(典型:
