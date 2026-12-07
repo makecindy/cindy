@@ -2454,6 +2454,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       if (reason !== 'transport-timeout') {
         openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         invalidateProviderMetadataContinuity(env.src);
+        if (reason !== 'revoked') {
+          broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: env.src });
+        }
       }
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
@@ -3871,7 +3874,7 @@ export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIde
 }
 
 /** 控制端:解除控制链路 */
-export function closeRemoteLink(deviceId: string): void {
+export function closeRemoteLink(deviceId: string, closeToken?: string): void {
   orcaCatalogAuthority.noteChanged(deviceId);
   invalidateProviderMetadataContinuity(deviceId);
   stopFilePeers(deviceId);
@@ -3888,6 +3891,7 @@ export function closeRemoteLink(deviceId: string): void {
   //   8. 独立文件连接及其排队/协商请求(stopFilePeers 翻代，迟到结果只清理)。
   //   9. 监听主动断连的首次分享启动(翻代后立即取消，不等备用执行端确认)。
   //  10. 已迁移分享的迟滞无感升级循环(linkedShareUpgrade.cancelPeer 翻代清定时器)。
+  //  11. 各渲染窗口 preload remoteReadBridge 在途可选读等待者(广播 PEER_LINK_CLOSED + 主进程 closeEpoch 围栏)。
   // 新增任何 per-device 重试/恢复机制时必须同步登记到本清单。
   linkedShareUpgrade?.cancelPeer(deviceId);
   transportTimeoutReopen.cancel(deviceId);
@@ -3896,6 +3900,7 @@ export function closeRemoteLink(deviceId: string): void {
   // 结束后的复验处自我取消。
   openLinkCloseEpochs.set(deviceId, (openLinkCloseEpochs.get(deviceId) ?? 0) + 1);
   openLinkInFlight.delete(deviceId);
+  broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, closeToken ? { deviceId, closeToken } : { deviceId });
   for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
     try { listener(); } catch { /* A consumer must not prevent the explicit close. */ }
   }

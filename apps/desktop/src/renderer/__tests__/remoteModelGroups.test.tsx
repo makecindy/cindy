@@ -257,18 +257,21 @@ describe('remote device model groups', () => {
     expect(rawInvoke).toHaveBeenCalledTimes(1);
 
     // Advance generation for the same owner before gen-1 reply arrives.
+    // On an unconfirmed peer, preload remoteReadBridge gates gen-2 behind gen-1's initial capability probe.
     await act(async () => {
       setDataOwnerGeneration('owner', 2);
     });
-    expect(rawInvoke).toHaveBeenCalledTimes(2);
+    expect(rawInvoke).toHaveBeenCalledTimes(1);
 
-    // Gen-1 stale payload resolves first: must be discarded, not shown under generation 2.
+    // Gen-1 stale payload resolves first: must be discarded, not shown under generation 2,
+    // while confirming the channel immediately dispatches gen-2's read.
     await act(async () => {
       resolveGen1({
         routes: [{ id: 'stale-gen-1', name: 'Stale', strategy: 'order', candidates: [] }],
       });
     });
     expect(result.current.config).toBeNull();
+    expect(rawInvoke).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       resolveGen2({

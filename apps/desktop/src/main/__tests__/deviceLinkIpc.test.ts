@@ -82,6 +82,7 @@ vi.mock('./index', () => ({
   setRemoteControlEnabled: vi.fn(),
   openRemoteLink: vi.fn(),
   closeRemoteLink: vi.fn(),
+  getRemoteLinkCloseEpoch: () => 0,
   remoteInvoke: vi.fn(),
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
@@ -127,6 +128,7 @@ vi.mock('../device-link/index', () => ({
   setRemoteControlEnabled: vi.fn(),
   openRemoteLink: vi.fn(),
   closeRemoteLink: vi.fn(),
+  getRemoteLinkCloseEpoch: () => 0,
   remoteInvoke: vi.fn(),
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
@@ -3135,5 +3137,42 @@ describe('device-link settings normalize', () => {
     } finally {
       fsMod.rmSync(wolTempDir, { recursive: true, force: true });
     }
+  });
+
+  it('handleInvoke + handleCloseLink: forwards closeToken and rejects stale optionalReadProbe follower across closeEpoch', async () => {
+    let closeEpoch = 0;
+    const closeLink = vi.fn((_deviceId: string, _closeToken?: string) => {
+      closeEpoch += 1;
+    });
+    const invoke = vi.fn(async (_deviceId: string, _channel: string, _args: unknown[], opts?: { preSend?: () => void }) => {
+      opts?.preSend?.();
+      return { ok: true as const, result: { epoch: closeEpoch } };
+    });
+    const { createOptionalReadProbeFence } = await import('../device-link/optionalReadProbeFence');
+    const fence = createOptionalReadProbeFence(() => closeEpoch);
+    const deps = makeDeps({
+      closeLink,
+      invoke,
+      getCloseEpoch: () => closeEpoch,
+      admitOptionalReadProbe: (deviceId, scheduling) => fence.admit(1, deviceId, scheduling),
+    });
+
+    await expect(
+      handleInvoke(deps, 'peer-1', 'local-db:history:query', [], {
+        optionalReadProbe: { token: 'win-b:1' },
+      }),
+    ).resolves.toEqual({ epoch: 0 });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    expect(handleCloseLink(deps, 'peer-1', 'win-a:c:1')).toEqual({ ok: true });
+    expect(closeLink).toHaveBeenCalledWith('peer-1', 'win-a:c:1');
+
+    // Follower bound to pre-close leader token is rejected by handleInvoke before deps.invoke runs.
+    await expect(
+      handleInvoke(deps, 'peer-1', 'local-db:history:query', [], {
+        optionalReadProbe: { followToken: 'win-b:1' },
+      }),
+    ).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });

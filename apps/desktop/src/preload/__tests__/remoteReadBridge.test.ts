@@ -22,6 +22,16 @@
  *   （后台模式每 15 秒两次，调用方把错误降为空状态，界面无感、请求不停）。
  *   超时、背压、本机传输策略等与通道无关的错误由上面的大表覆盖，这里只补与通道相关的分支。
  * - 最小失败输入：同一 Host 上三个任务刷新三轮，对端每次答 `not allowed remotely`；修复前发出 9 次。
+ *
+ * 未证实通道首次并发探测单飞闸门与有界缓存/取消隔离（2026-12-08 补充）
+ * - 生产入口与可观察结果：同一 preload `createRemoteReadBridge` 边界；观测发往 main 的 `device-link:invoke`
+ *   次数、并发跟随者拒绝/成功语义、以及 `closeLink` / 切号 / 撤权 / 257 台对端 LRU 淘汰后的取消与失效语义。
+ * - Bug／规则依据：3 台桌面设备在重连后 18–88ms 内并发发出 2–6 条 `local-db:history:query` 撞向不支持该通道的对端，
+ *   重复产生 `DEVICE_LINK_CHANNEL_NOT_ALLOWED`；同时守住主进程 `openLinkCloseEpochs` 取消不变量与 256 槽有界缓存边界。
+ * - 现有覆盖缺口：原用例全为串行读取，未覆盖并发首次探测单飞、`PEER_LINK_REOPENED + closeLink + >256 peer`
+ *   淘汰下的在途等待者防越界取消、257 peer 并发探测淘汰后 miss 共享与即时取消，以及淘汰期间的版本/能力/调度就绪失效。
+ * - 最小失败输入：对端重连后并发 6 次 `local-db:history:query`，修复前发出 6 次 IPC，修复后仅 1 次；257 台对端各 2 并发，
+ *   修复后仅 257 次 IPC。
  */
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
@@ -277,5 +287,574 @@ describe('remote optional reads at the desktop IPC boundary', () => {
       appVersion: '3',
     });
     await expect(read('old', modelGroups)).resolves.toEqual(['upgraded']);
+  });
+
+  it('single-flights concurrent initial probes for an unconfirmed optional read, sharing miss without caching success payloads', async () => {
+    const { bridge, invoke, push } = fixture();
+    const invokeCalls = () => invoke.mock.calls.filter(([method]) => method === DEVICE_LINK_INVOKE.INVOKE);
+
+    // 1) 6 concurrent history reads right after PEER_LINK_REOPENED on an unsupported host -> 1 IPC, all 6 reject with miss.
+    push(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'cloud-host' });
+    let rejectProbe!: (err: Error) => void;
+    invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectProbe = reject; }));
+    const burst = Array.from({ length: 6 }, (_, i) => bridge.invoke('cloud-host', history, [{ page: i }]));
+    expect(invokeCalls()).toHaveLength(1);
+    rejectProbe(disallowedRemotely(history));
+    const settledBurst = await Promise.allSettled(burst);
+    expect(settledBurst).toHaveLength(6);
+    for (const entry of settledBurst) {
+      expect(entry.status).toBe('rejected');
+      if (entry.status === 'rejected') {
+        expect(String(entry.reason)).toContain(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${history}' not allowed remotely`);
+      }
+    }
+    expect(invokeCalls()).toHaveLength(1);
+
+    // 2) Modern peer: leader confirms channel, queued followers run their own IPCs in parallel, and subsequent concurrent reads are not serialized.
+    let resolveFirst!: (value: unknown) => void;
+    let resolveThird!: (value: unknown) => void;
+    let resolveFourth!: (value: unknown) => void;
+    invoke.mockImplementation((_method: string, payload: { args: Array<{ id: string }> }) => {
+      const id = payload.args[0]?.id;
+      if (id === 'first') return new Promise((resolve) => { resolveFirst = resolve; });
+      if (id === 'third') return new Promise((resolve) => { resolveThird = resolve; });
+      if (id === 'fourth') return new Promise((resolve) => { resolveFourth = resolve; });
+      return Promise.resolve({ ok: true, id });
+    });
+
+    const p1 = bridge.invoke('modern', history, [{ id: 'first' }]);
+    const p2 = bridge.invoke('modern', history, [{ id: 'second' }]);
+    // Second call waits until first confirms the unconfirmed channel.
+    expect(invokeCalls()).toHaveLength(2);
+    resolveFirst({ ok: true, id: 'first' });
+    await expect(p1).resolves.toEqual({ ok: true, id: 'first' });
+    await expect(p2).resolves.toEqual({ ok: true, id: 'second' });
+    expect(invokeCalls()).toHaveLength(3);
+
+    // Once confirmed, concurrent calls fly in parallel without queueing behind each other.
+    const p3 = bridge.invoke('modern', history, [{ id: 'third' }]);
+    const p4 = bridge.invoke('modern', history, [{ id: 'fourth' }]);
+    expect(invokeCalls()).toHaveLength(5);
+    resolveFourth({ ok: true, id: 'fourth' });
+    resolveThird({ ok: true, id: 'third' });
+    await expect(p3).resolves.toEqual({ ok: true, id: 'third' });
+    await expect(p4).resolves.toEqual({ ok: true, id: 'fourth' });
+
+    // Non-optional channels are never serialized by the optional-read probe gate.
+    let resolveNonOpt1!: (value: unknown) => void;
+    let resolveNonOpt2!: (value: unknown) => void;
+    invoke
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNonOpt1 = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNonOpt2 = resolve; }));
+    const n1 = bridge.invoke('non-opt-peer', 'local-db:sessions:list', []);
+    const n2 = bridge.invoke('non-opt-peer', 'local-db:sessions:list', []);
+    expect(invokeCalls()).toHaveLength(7);
+    resolveNonOpt1(['a']);
+    resolveNonOpt2(['b']);
+    await expect(Promise.all([n1, n2])).resolves.toEqual([['a'], ['b']]);
+  });
+
+  it('does not negative-cache transient leader errors and keeps remaining followers single-flight gated', async () => {
+    const { bridge, invoke } = fixture();
+    const transient = new Error('[DEVICE_LINK_TIMEOUT] no result within 30000ms');
+    let rejectFirst!: (err: Error) => void;
+    let rejectSecond!: (err: Error) => void;
+    invoke
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSecond = reject; }));
+
+    const p1 = bridge.invoke('flaky', history, ['a']);
+    const p2 = bridge.invoke('flaky', history, ['b']);
+    const p3 = bridge.invoke('flaky', history, ['c']);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Leader 1 hits transient timeout: not cached as miss, follower 2 becomes next single-flight leader while follower 3 stays gated.
+    rejectFirst(transient);
+    await expect(p1).rejects.toBe(transient);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    // Leader 2 gets authoritative miss: follower 3 receives miss with 0 extra IPC.
+    rejectSecond(disallowedRemotely(history));
+    await expect(p2).rejects.toThrow('not allowed remotely');
+    await expect(p3).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels queued waiters on closeLink even across PEER_LINK_REOPENED and >256 peer evictions, while allowing post-close reads', async () => {
+    const { bridge, invoke, push } = fixture();
+    const invokeCallsFor = (deviceId: string) =>
+      invoke.mock.calls.filter(
+        ([method, payload]) => method === DEVICE_LINK_INVOKE.INVOKE && (payload as { deviceId?: string })?.deviceId === deviceId,
+      );
+
+    let resolveLeader!: (value: unknown) => void;
+    invoke.mockImplementation((method: string, payload: { deviceId: string; args?: unknown[] }) => {
+      if (method === DEVICE_LINK_INVOKE.CLOSE_LINK) return Promise.resolve({ ok: true });
+      if (payload.deviceId === 'target' && payload.args?.[0] === 'leader') {
+        return new Promise((resolve) => { resolveLeader = resolve; });
+      }
+      return Promise.resolve({ ok: true, deviceId: payload.deviceId, args: payload.args });
+    });
+
+    // R2 P1 scenario: queued waiter sees PEER_LINK_REOPENED + closeLink + >256 peer cache churn synchronously before microtasks drain.
+    const leader = bridge.invoke('target', history, ['leader']);
+    const waiter = bridge.invoke('target', history, ['waiter']);
+    expect(invokeCallsFor('target')).toHaveLength(1);
+
+    push(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'target' });
+    const closeTarget = bridge.closeLink('target');
+
+    // Churn >256 unrelated peers synchronously through both knownVersions and peers caches before waiter microtask runs.
+    const churnPromises: Array<Promise<unknown>> = [];
+    for (let i = 0; i < 260; i++) {
+      const other = `churn-${i}`;
+      push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: other, online: true, remoteControlEnabled: true, appVersion: '1' });
+      churnPromises.push(bridge.invoke(other, history, [i]));
+    }
+    await closeTarget;
+    await Promise.all(churnPromises);
+
+    await expect(waiter).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    expect(invokeCallsFor('target')).toHaveLength(1);
+
+    // Even after the pre-close leader resolves later, no post-close IPC is ever sent for waiter.
+    resolveLeader({ ok: true, stale: true });
+    await expect(leader).resolves.toEqual({ ok: true, stale: true });
+    expect(invokeCallsFor('target')).toHaveLength(1);
+
+    // Also verify immediate cancellation when leader settles right before closeLink (microtask queued) + >256 churn.
+    let resolveLeader2!: (value: unknown) => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveLeader2 = resolve; }));
+    const leader2 = bridge.invoke('target-micro', history, ['leader2']);
+    const waiter2 = bridge.invoke('target-micro', history, ['waiter2']);
+    expect(invokeCallsFor('target-micro')).toHaveLength(1);
+    resolveLeader2({ ok: true });
+    const closePromise = bridge.closeLink('target-micro');
+    for (let i = 0; i < 260; i++) {
+      push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: `churn2-${i}`, online: true, remoteControlEnabled: true, appVersion: '1' });
+    }
+    await closePromise;
+    await expect(leader2).resolves.toEqual({ ok: true });
+    await expect(waiter2).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    expect(invokeCallsFor('target-micro')).toHaveLength(1);
+
+    // A brand-new call after closeLink is unaffected by the old cancellation.
+    await expect(bridge.invoke('target', history, ['fresh-after-close'])).resolves.toEqual({
+      ok: true,
+      deviceId: 'target',
+      args: ['fresh-after-close'],
+    });
+    expect(invokeCallsFor('target')).toHaveLength(2);
+  });
+
+  it('delivers leader miss to all followers and supports immediate closeLink cancellation across 257 concurrent peers', async () => {
+    const { bridge, invoke } = fixture();
+    const invokeCalls = () => invoke.mock.calls.filter(([method]) => method === DEVICE_LINK_INVOKE.INVOKE);
+    const rejectors = new Map<string, (err: Error) => void>();
+
+    invoke.mockImplementation((method: string, payload: { deviceId: string }) => {
+      if (method === DEVICE_LINK_INVOKE.CLOSE_LINK) return Promise.resolve({ ok: true });
+      return new Promise((_resolve, reject) => {
+        rejectors.set(payload.deviceId, reject);
+      });
+    });
+
+    // R2 P2 scenario 1: 257 peers x 2 concurrent reads = 514 calls, triggering 256-slot cache eviction.
+    const leaders: Array<Promise<unknown>> = [];
+    const followers: Array<Promise<unknown>> = [];
+    for (let i = 0; i < 257; i++) {
+      const id = `peer-${i}`;
+      leaders.push(bridge.invoke(id, history, ['leader']));
+      followers.push(bridge.invoke(id, history, ['follower']));
+    }
+    expect(invokeCalls()).toHaveLength(257);
+
+    // Evicted peer-0's queued follower is cancelled immediately on closeLink without waiting for peer-0's leader to settle.
+    await bridge.closeLink('peer-0');
+    await expect(followers[0]).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    expect(invokeCalls()).toHaveLength(257);
+
+    // Settle all 257 leaders (including evicted peer-0 and peer-1..256) with miss.
+    for (let i = 0; i < 257; i++) {
+      rejectors.get(`peer-${i}`)!(disallowedRemotely(history));
+    }
+    const leaderResults = await Promise.allSettled(leaders);
+    const followerResults = await Promise.allSettled(followers.slice(1));
+    expect(leaderResults.every((r) => r.status === 'rejected')).toBe(true);
+    expect(followerResults.every((r) => r.status === 'rejected' && String(r.reason).includes('not allowed remotely'))).toBe(true);
+    expect(invokeCalls()).toHaveLength(257);
+
+    // R2 P2 scenario 2: pure 257 peers x 2 concurrent misses without closeLink -> all 514 reject with 257 IPCs (never 514).
+    invoke.mockClear();
+    rejectors.clear();
+    const all514: Array<Promise<unknown>> = [];
+    for (let i = 0; i < 257; i++) {
+      const id = `miss-${i}`;
+      all514.push(bridge.invoke(id, history, ['a']));
+      all514.push(bridge.invoke(id, history, ['b']));
+    }
+    expect(invokeCalls()).toHaveLength(257);
+    for (let i = 0; i < 257; i++) {
+      rejectors.get(`miss-${i}`)!(disallowedRemotely(history));
+    }
+    const settled514 = await Promise.allSettled(all514);
+    expect(settled514).toHaveLength(514);
+    for (const r of settled514) {
+      expect(r.status).toBe('rejected');
+      if (r.status === 'rejected') expect(String(r.reason)).toContain('not allowed remotely');
+    }
+    expect(invokeCalls()).toHaveLength(257);
+  });
+
+  it('invalidates in-flight probes on version upgrade, capability change, and schedule ready even after 256-slot eviction', async () => {
+    const { bridge, invoke, push } = fixture();
+    const invokeCallsFor = (deviceId: string, channel?: string) =>
+      invoke.mock.calls.filter(
+        ([method, payload]) =>
+          method === DEVICE_LINK_INVOKE.INVOKE &&
+          (payload as { deviceId?: string })?.deviceId === deviceId &&
+          (channel === undefined || (payload as { channel?: string })?.channel === channel),
+      );
+
+    // 1) PRESENCE_CHANGED version upgrade while peer is LRU-evicted and probe is in flight.
+    push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: 'up', online: true, remoteControlEnabled: true, appVersion: '1' });
+    let rejectOldV1!: (err: Error) => void;
+    invoke.mockImplementation((method: string, payload: { deviceId: string; args?: unknown[] }) => {
+      if (method === DEVICE_LINK_INVOKE.OPEN_LINK) {
+        return Promise.resolve({ appVersion: '1', allowlistHash: 'h2', capabilities: ['new-cap'] });
+      }
+      if (payload.deviceId === 'up' && payload.args?.[0] === 'v1') {
+        return new Promise((_resolve, reject) => { rejectOldV1 = reject; });
+      }
+      return Promise.resolve(['ok']);
+    });
+
+    const upLeader = bridge.invoke('up', modelGroups, ['v1']);
+    const upFollower = bridge.invoke('up', modelGroups, ['v2']);
+    for (let i = 0; i < 260; i++) {
+      await bridge.invoke(`evict-a-${i}`, history, [i]);
+    }
+    // Routine same-version heartbeat must NOT invalidate the in-flight probe.
+    push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: 'up', online: true, remoteControlEnabled: true, appVersion: '1', busy: true });
+    expect(invokeCallsFor('up', modelGroups)).toHaveLength(1);
+
+    // Version upgrade invalidates the v1 probe even though 'up' was evicted from the 256-slot cache.
+    push(DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: 'up', online: true, remoteControlEnabled: true, appVersion: '2' });
+    await expect(upFollower).resolves.toEqual(['ok']);
+    rejectOldV1(disallowedRemotely(modelGroups));
+    await expect(upLeader).rejects.toThrow('not allowed remotely');
+    // Stale v1 miss must NOT poison v2.
+    await expect(bridge.invoke('up', modelGroups, ['after-v2'])).resolves.toEqual(['ok']);
+
+    // 2) openLink capability change invalidates in-flight probe; follower re-probes and succeeds.
+    invoke.mockReset();
+    let openCapabilities: string[] = [];
+    let rejectOldCap!: (err: Error) => void;
+    invoke.mockImplementation((method: string, payload: { deviceId: string; args?: unknown[] }) => {
+      if (method === DEVICE_LINK_INVOKE.OPEN_LINK) {
+        return Promise.resolve({ appVersion: '1', allowlistHash: 'h1', capabilities: openCapabilities });
+      }
+      if (payload.deviceId === 'cap-peer' && payload.args?.[0] === 'before-cap') {
+        return new Promise((_resolve, reject) => { rejectOldCap = reject; });
+      }
+      return Promise.resolve(['cap-ok']);
+    });
+
+    await bridge.openLink('cap-peer');
+    const capLeader = bridge.invoke('cap-peer', modelGroups, ['before-cap']);
+    const capFollower = bridge.invoke('cap-peer', modelGroups, ['after-cap']);
+    // Identical handshake does not invalidate in-flight probe.
+    await bridge.openLink('cap-peer');
+    expect(invokeCallsFor('cap-peer', modelGroups)).toHaveLength(1);
+    // Changed capabilities invalidates in-flight probe.
+    openCapabilities = ['model-groups-v1'];
+    await bridge.openLink('cap-peer');
+    await expect(capFollower).resolves.toEqual(['cap-ok']);
+    rejectOldCap(disallowedRemotely(modelGroups));
+    await expect(capLeader).rejects.toThrow('not allowed remotely');
+    await expect(bridge.invoke('cap-peer', modelGroups, ['post-cap'])).resolves.toEqual(['cap-ok']);
+
+    // 3) REMOTE_PUSH(schedule ready) invalidates only schedule probes, leaving unrelated history probe single-flight intact.
+    invoke.mockReset();
+    let rejectSchedOld!: (err: Error) => void;
+    let rejectHistOld!: (err: Error) => void;
+    invoke.mockImplementation((_method: string, payload: { deviceId: string; channel: string; args?: unknown[] }) => {
+      if (payload.deviceId === 'sched-peer' && payload.channel === 'maker:schedule:list' && payload.args?.[0] === 's1') {
+        return new Promise((_resolve, reject) => { rejectSchedOld = reject; });
+      }
+      if (payload.deviceId === 'sched-peer' && payload.channel === history && payload.args?.[0] === 'h1') {
+        return new Promise((_resolve, reject) => { rejectHistOld = reject; });
+      }
+      return Promise.resolve(['ready-run']);
+    });
+
+    const sched1 = bridge.invoke('sched-peer', 'maker:schedule:list', ['s1']);
+    const sched2 = bridge.invoke('sched-peer', 'maker:schedule:list', ['s2']);
+    const hist1 = bridge.invoke('sched-peer', history, ['h1']);
+    const hist2 = bridge.invoke('sched-peer', history, ['h2']);
+    for (let i = 0; i < 260; i++) {
+      await bridge.invoke(`evict-b-${i}`, modelGroups, [i]);
+    }
+    push(DEVICE_LINK_PUSH.REMOTE_PUSH, {
+      deviceId: 'sched-peer',
+      channel: 'maker:schedule:event',
+      payload: { type: 'ready' },
+    });
+    await expect(sched2).resolves.toEqual(['ready-run']);
+    rejectSchedOld(missing('maker:schedule:list'));
+    await expect(sched1).rejects.toThrow('[NOT_FOUND]');
+    // Unrelated history probe was NOT invalidated: follower shares miss with 0 extra IPCs.
+    rejectHistOld(disallowedRemotely(history));
+    await expect(hist1).rejects.toThrow('not allowed remotely');
+    await expect(hist2).rejects.toThrow('[DEVICE_LINK_CHANNEL_NOT_ALLOWED]');
+    expect(invokeCallsFor('sched-peer', history)).toHaveLength(1);
+  });
+
+  it.each([
+    ['auth:state-change', (push: (event: string, payload?: unknown) => void) => push('auth:state-change', {})],
+    ['auth:session-expired', (push: (event: string, payload?: unknown) => void) => push('auth:session-expired', {})],
+    ['OWNERSHIP_CHANGED', (push: (event: string, payload?: unknown) => void) => push(DEVICE_LINK_PUSH.OWNERSHIP_CHANGED, { standby: true })],
+    ['ACCESS_REVOKED', (push: (event: string, payload?: unknown) => void) => push(DEVICE_LINK_PUSH.ACCESS_REVOKED, { deviceId: 'peer-sec' })],
+  ])('cancels queued waiters across %s boundary without leaking stale reads into the next session', async (_label, triggerBoundary) => {
+    const { bridge, invoke, push } = fixture();
+    let resolveLeader!: (value: unknown) => void;
+    invoke.mockImplementation((_method: string, payload: { args?: unknown[] }) => {
+      if (payload.args?.[0] === 'stale-leader') {
+        return new Promise((resolve) => { resolveLeader = resolve; });
+      }
+      return Promise.resolve({ ok: true, arg: payload.args?.[0] });
+    });
+
+    const leader = bridge.invoke('peer-sec', history, ['stale-leader']);
+    const queued = bridge.invoke('peer-sec', history, ['stale-queued']);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    triggerBoundary(push);
+    await expect(queued).rejects.toThrow(/\[DEVICE_LINK_(?:NOT_CONNECTED|ACCESS_REVOKED)\]/);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Fresh post-boundary read proceeds normally and is not blocked by old leader.
+    await expect(bridge.invoke('peer-sec', history, ['fresh-next-session'])).resolves.toEqual({
+      ok: true,
+      arg: 'fresh-next-session',
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    resolveLeader({ ok: true, arg: 'stale-leader' });
+    await expect(leader).resolves.toEqual({ ok: true, arg: 'stale-leader' });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes LRU recency on reads and covers all optional read channels under concurrent initial probes', async () => {
+    const { bridge, invoke } = fixture();
+    const allOptionalChannels = [
+      'maker:remote-resources:list',
+      'local-db:history:query',
+      'maker:schedule:list-sidebar-index-runs',
+      'maker:schedule:list',
+      'maker:git-safety:get',
+      'model-groups:get',
+      'maker:model-context-limit:get',
+      'git-context:get-for-session',
+      'git-context:pr-refs:list',
+      'git-context:pr-status',
+      'git-context:mr-status',
+      'maker:session-background-activity',
+      'maker:session-background-tasks:list',
+    ];
+    for (const channel of allOptionalChannels) {
+      let rejectProbe!: (err: Error) => void;
+      invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectProbe = reject; }));
+      const p1 = bridge.invoke('old-all', channel, [1]);
+      const p2 = bridge.invoke('old-all', channel, [2]);
+      const p3 = bridge.invoke('old-all', channel, [3]);
+      rejectProbe(disallowedRemotely(channel));
+      const settled = await Promise.allSettled([p1, p2, p3]);
+      expect(settled.every((r) => r.status === 'rejected' && String(r.reason).includes('not allowed remotely'))).toBe(true);
+    }
+    expect(invoke).toHaveBeenCalledTimes(allOptionalChannels.length);
+
+    // LRU recency: populate 256 peers, touch lru-0 to make it MRU, insert lru-256 -> evicts lru-1, keeps lru-0 cached.
+    invoke.mockReset();
+    invoke.mockImplementation(async (_method: string, payload: { channel: string }) => {
+      throw disallowedRemotely(payload.channel);
+    });
+    for (let i = 0; i < 256; i++) {
+      await expect(bridge.invoke(`lru-${i}`, history, [])).rejects.toThrow('not allowed remotely');
+    }
+    expect(invoke).toHaveBeenCalledTimes(256);
+    // Touch lru-0 (cache hit, 0 IPC, moves lru-0 to MRU).
+    await expect(bridge.invoke('lru-0', history, [])).rejects.toThrow('not allowed remotely');
+    expect(invoke).toHaveBeenCalledTimes(256);
+    // Insert lru-256 -> evicts lru-1 (oldest), keeps lru-0.
+    await expect(bridge.invoke('lru-256', history, [])).rejects.toThrow('not allowed remotely');
+    expect(invoke).toHaveBeenCalledTimes(257);
+    // lru-0 is still cached (0 extra IPC); lru-1 was evicted (1 extra IPC).
+    await expect(bridge.invoke('lru-0', history, [])).rejects.toThrow('not allowed remotely');
+    expect(invoke).toHaveBeenCalledTimes(257);
+    await expect(bridge.invoke('lru-1', history, [])).rejects.toThrow('not allowed remotely');
+    expect(invoke).toHaveBeenCalledTimes(258);
+  });
+
+  it('cancels queued reads in another window via PEER_LINK_CLOSED while preserving same-window post-close reads across local echo', async () => {
+    const windowAEvents = new EventEmitter();
+    const windowBEvents = new EventEmitter();
+    const epochs = new Map<string, number>();
+    const sentEpochs: number[] = [];
+    let rejectWindowBLeader!: (err: Error) => void;
+    let resolveWindowAPostClose!: (value: unknown) => void;
+
+    const broadcast = (event: string, payload: unknown) => {
+      windowAEvents.emit(event, {}, payload);
+      windowBEvents.emit(event, {}, payload);
+    };
+
+    const makeInvoke = (win: 'A' | 'B') =>
+      vi.fn(async (method: string, payload: { deviceId: string; closeToken?: string; args?: unknown[] }) => {
+        if (method === DEVICE_LINK_INVOKE.CLOSE_LINK) {
+          const next = (epochs.get(payload.deviceId) ?? 0) + 1;
+          epochs.set(payload.deviceId, next);
+          broadcast(
+            DEVICE_LINK_PUSH.PEER_LINK_CLOSED,
+            payload.closeToken ? { deviceId: payload.deviceId, closeToken: payload.closeToken } : { deviceId: payload.deviceId },
+          );
+          rejectWindowBLeader?.(new Error('[DEVICE_LINK_NOT_CONNECTED] link closed while waiting to reconnect'));
+          return { ok: true };
+        }
+        const epoch = epochs.get(payload.deviceId) ?? 0;
+        sentEpochs.push(epoch);
+        if (win === 'B' && payload.args?.[0] === 'b-leader') {
+          return new Promise((_resolve, reject) => { rejectWindowBLeader = reject; });
+        }
+        if (win === 'A' && payload.args?.[0] === 'a-post-close-1') {
+          return new Promise((resolve) => { resolveWindowAPostClose = resolve; });
+        }
+        return { ok: true, win, epoch, arg: payload.args?.[0] };
+      });
+
+    const invokeA = makeInvoke('A');
+    const invokeB = makeInvoke('B');
+    const bridgeA = createRemoteReadBridge({ invoke: invokeA, on: windowAEvents.on.bind(windowAEvents) });
+    const bridgeB = createRemoteReadBridge({ invoke: invokeB, on: windowBEvents.on.bind(windowBEvents) });
+
+    // Window B starts 2 concurrent unconfirmed reads (leader sends at epoch 0, follower queues).
+    const bLeader = bridgeB.invoke('peer-x', history, ['b-leader']);
+    const bFollower = bridgeB.invoke('peer-x', history, ['b-follower']);
+    expect(sentEpochs).toEqual([0]);
+
+    // Window A calls closeLink('peer-x') and immediately starts 2 new post-close reads before awaiting closeLink echo.
+    // Simulate async delivery of CLOSE_LINK so A's post-close calls are already queued when the echo arrives.
+    const deferredClose = Promise.withResolvers<void>();
+    invokeA.mockImplementationOnce(async (_method: string, payload: { deviceId: string; closeToken?: string }) => {
+      await deferredClose.promise;
+      const next = (epochs.get(payload.deviceId) ?? 0) + 1;
+      epochs.set(payload.deviceId, next);
+      broadcast(
+        DEVICE_LINK_PUSH.PEER_LINK_CLOSED,
+        payload.closeToken ? { deviceId: payload.deviceId, closeToken: payload.closeToken } : { deviceId: payload.deviceId },
+      );
+      rejectWindowBLeader?.(new Error('[DEVICE_LINK_NOT_CONNECTED] link closed while waiting to reconnect'));
+      return { ok: true };
+    });
+
+    const closeA = bridgeA.closeLink('peer-x');
+    const aPost1 = bridgeA.invoke('peer-x', history, ['a-post-close-1']);
+    const aPost2 = bridgeA.invoke('peer-x', history, ['a-post-close-2']);
+    deferredClose.resolve();
+    await closeA;
+
+    // Window B's queued follower MUST be cancelled immediately and never send a post-close IPC.
+    await expect(bLeader).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    await expect(bFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    expect(invokeB).toHaveBeenCalledTimes(1);
+
+    // Window A's own post-close reads must NOT be cancelled by the echoed PEER_LINK_CLOSED carrying A's closeToken.
+    resolveWindowAPostClose({ ok: true, win: 'A', arg: 'a-post-close-1' });
+    await expect(aPost1).resolves.toEqual({ ok: true, win: 'A', arg: 'a-post-close-1' });
+    await expect(aPost2).resolves.toEqual({ ok: true, win: 'A', epoch: 1, arg: 'a-post-close-2' });
+
+    // A main/remote-initiated PEER_LINK_CLOSED (no closeToken) cancels queued reads in Window B as well.
+    let rejectMainCloseLeader!: (err: Error) => void;
+    invokeB.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectMainCloseLeader = reject; }));
+    const b2Leader = bridgeB.invoke('peer-y', history, ['leader']);
+    const b2Follower = bridgeB.invoke('peer-y', history, ['follower']);
+    broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'peer-y' });
+    await expect(b2Follower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    rejectMainCloseLeader(new Error('[DEVICE_LINK_NOT_CONNECTED] link closed'));
+    await expect(b2Leader).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    expect(invokeB).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an older foreign PEER_LINK_CLOSED arriving before a local closeLink echo and normalizes padded deviceIds', async () => {
+    const events = new EventEmitter();
+    let resolveNewLeader!: (value: unknown) => void;
+    const deferredClose = Promise.withResolvers<void>();
+    let capturedCloseToken: string | undefined;
+
+    const invoke = vi.fn(async (method: string, payload: { deviceId: string; closeToken?: string; args?: unknown[] }) => {
+      if (method === DEVICE_LINK_INVOKE.CLOSE_LINK) {
+        capturedCloseToken = payload.closeToken;
+        await deferredClose.promise;
+        // FIFO main->renderer order: Window B's older close notification arrives BEFORE Window A's own echo.
+        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeToken: 'foreign-b:c:1' });
+        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeToken: capturedCloseToken });
+        return { ok: true };
+      }
+      if (payload.args?.[0] === 'new-leader') {
+        return new Promise((resolve) => { resolveNewLeader = resolve; });
+      }
+      return { ok: true, arg: payload.args?.[0] };
+    });
+
+    const bridge = createRemoteReadBridge({ invoke, on: events.on.bind(events) });
+
+    // Window A closes 'peer-fifo' and immediately starts 2 legitimate post-close reads before awaiting echo.
+    const closePromise = bridge.closeLink('peer-fifo');
+    const newLeader = bridge.invoke('peer-fifo', history, ['new-leader']);
+    const newFollower = bridge.invoke('peer-fifo', history, ['new-follower']);
+    deferredClose.resolve();
+    await closePromise;
+
+    // Neither the older foreign notification nor A's own echo may cancel A's post-close follower.
+    resolveNewLeader({ ok: true, arg: 'new-leader' });
+    await expect(newLeader).resolves.toEqual({ ok: true, arg: 'new-leader' });
+    await expect(newFollower).resolves.toEqual({ ok: true, arg: 'new-follower' });
+
+    // A LATER foreign close (arriving after A's echo) still cancels subsequent queued followers.
+    let resolveThirdLeader!: (value: unknown) => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveThirdLeader = resolve; }));
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'peer-fifo' });
+    const thirdLeader = bridge.invoke('peer-fifo', history, ['third-leader']);
+    const thirdFollower = bridge.invoke('peer-fifo', history, ['third-follower']);
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'peer-fifo', closeToken: 'foreign-b:c:2' });
+    await expect(thirdFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    resolveThirdLeader({ ok: true });
+    await expect(thirdLeader).resolves.toEqual({ ok: true });
+
+    // Whitespace-padded deviceId normalization: padded closeLink(' p ') clears canonical 'p' probe,
+    // and canonical PEER_LINK_CLOSED({ deviceId: 'q' }) cancels padded invoke(' q ').
+    let resolveOldP!: (value: unknown) => void;
+    invoke
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOldP = resolve; }))
+      .mockImplementationOnce(async (_method: string, payload: { closeToken?: string }) => {
+        events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'p', closeToken: payload.closeToken });
+        return { ok: true };
+      })
+      .mockResolvedValueOnce({ ok: true, arg: 'fresh-p' });
+
+    const oldP = bridge.invoke('p', history, ['old-p']);
+    await bridge.closeLink(' p ');
+    await expect(bridge.invoke('p', history, ['fresh-p'])).resolves.toEqual({ ok: true, arg: 'fresh-p' });
+    resolveOldP({ ok: true, arg: 'old-p' });
+    await expect(oldP).resolves.toEqual({ ok: true, arg: 'old-p' });
+
+    let resolveOldQ!: (value: unknown) => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveOldQ = resolve; }));
+    const qLeader = bridge.invoke(' q ', history, ['q-leader']);
+    const qFollower = bridge.invoke(' q ', history, ['q-follower']);
+    events.emit(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, {}, { deviceId: 'q' });
+    await expect(qFollower).rejects.toThrow('[DEVICE_LINK_NOT_CONNECTED]');
+    resolveOldQ({ ok: true, arg: 'q-leader' });
+    await expect(qLeader).resolves.toEqual({ ok: true, arg: 'q-leader' });
   });
 });

@@ -10,6 +10,7 @@ import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -63,6 +64,8 @@ function loadAdapters(overrides: Record<string, unknown>) {
     canUpgradeLinkedShareBackgroundLink: () => false,
     openRemoteLink: vi.fn(),
     responsivenessTracker: null,
+    broadcast: vi.fn(),
+    DEVICE_LINK_PUSH,
     ...overrides,
     client: { invoke: vi.fn(), closeLink: vi.fn(), isLinkReady: () => true, needsLinkRecovery: () => false, ...(overrides.client as object) },
   };
@@ -119,16 +122,19 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
   const epochs = new Map<string, number>();
   const listeners = new Map<string, Set<() => void>>();
   const closeLink = vi.fn();
+  const broadcast = vi.fn();
   const { closeRemoteLink, onRemoteLinkClosed } = loadAdapters({ openLinkCloseEpochs: epochs,
-    remoteLinkCloseListeners: listeners, client: { closeLink } });
+    remoteLinkCloseListeners: listeners, client: { closeLink }, broadcast });
   const observedEpochs: Array<number | undefined> = [];
   const cancel = vi.fn(() => { observedEpochs.push(epochs.get('owner')); });
   const off = onRemoteLinkClosed('owner', cancel);
   closeRemoteLink('unrelated');
   expect(cancel).not.toHaveBeenCalled();
-  closeRemoteLink('owner');
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'unrelated' });
+  closeRemoteLink('owner', 'win-a:c:1');
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(observedEpochs).toEqual([1]);
+  expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'owner', closeToken: 'win-a:c:1' });
   expect(closeLink).toHaveBeenLastCalledWith('owner', 'user');
   off();
   expect(listeners.size).toBe(0);
@@ -593,6 +599,7 @@ it.each([
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         onlineWaitCount += 1;
         // For 'initial', the 1st wait is inside openRemoteLink; for 'recovery', the 1st wait is inside remoteInvokeLive
@@ -792,6 +799,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,
@@ -906,6 +914,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {
         waitCalls += 1;
         if (waitCalls === 1) {
@@ -1053,6 +1062,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
       linkedShareUpgrade: null,
       transportTimeoutReopen: { cancel() {} }, cancelSubscriptionReplay: () => {},
+      broadcast: vi.fn(), DEVICE_LINK_PUSH,
       ensureOnlineForRequest: async () => {},
       isScopedPeer: () => false,
       tryPeerInvoke: async () => null,
