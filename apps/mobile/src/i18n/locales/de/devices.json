@@ -1058,6 +1058,7 @@
       "collapse": "Freundesgruppe einklappen",
       "expand": "Freundesgruppe ausklappen",
       "limitReached": "Maximale Anzahl an Freundesgruppen erreicht",
+      "memberLimitReached": "Eine Freundesgruppe kann bis zu {{limit}} Freunde enthalten. Wähle einige ab, um zu speichern.",
       "saveFailed": "Änderungen an der Freundesgruppe wurden nicht gespeichert",
       "deleteBuddySet": "Freundesgruppe löschen"
     }

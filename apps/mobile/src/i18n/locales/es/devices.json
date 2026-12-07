@@ -1066,6 +1066,7 @@
       "collapse": "Contraer grupo de amigos",
       "expand": "Expandir grupo de amigos",
       "limitReached": "Se alcanzó el límite de grupos de amigos",
+      "memberLimitReached": "Cada grupo admite hasta {{limit}} amigos. Desmarca algunos para guardar.",
       "saveFailed": "Los cambios del grupo de amigos no se guardaron",
       "deleteBuddySet": "Eliminar grupo de amigos"
     }

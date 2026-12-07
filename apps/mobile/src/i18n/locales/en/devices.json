@@ -1058,6 +1058,7 @@
       "collapse": "Collapse buddy set",
       "expand": "Expand buddy set",
       "limitReached": "Buddy set limit reached",
+      "memberLimitReached": "A buddy set can have up to {{limit}} buddies. Deselect some to save.",
       "saveFailed": "Buddy set changes were not saved",
       "deleteBuddySet": "Delete buddy set"
     }

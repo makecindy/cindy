@@ -32,6 +32,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
   const current = buddySets.sets.find((set) => set.buddySetId === buddySetId) ?? null;
   const [name, setName] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [saveError, setSaveError] = useState<'members' | 'save' | null>(null);
   const submitted = useRef(false);
 
   useEffect(() => {
@@ -39,9 +40,11 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     submitted.current = false;
     setName(current?.name ?? '');
     setSelected(current?.buddyIds ?? []);
-  }, [visible, current?.buddySetId, current?.name]);
+    setSaveError(null);
+  }, [visible, current?.buddySetId]);
 
   const atLimit = !buddySetId && buddySets.sets.length >= BUDDY_SET_LIMIT;
+  const error = atLimit ? copy.limitReached : saveError === 'members' ? copy.memberLimitReached : saveError ? copy.saveFailed : null;
   const save = () => {
     if (submitted.current || !visible) return;
     const trimmed = name.trim();
@@ -50,22 +53,28 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     const newId = `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const targetId = buddySetId ?? newId;
     const candidateIds = candidates.map((candidate) => candidate.id);
+    let memberLimitReached = false;
     const updated = onChange((state) => {
       const next = buddySetId
         ? renameBuddySet(state, buddySetId, trimmed)
         : createBuddySet(state, newId, trimmed);
       if (!buddySetId && next === state) return state;
-      return reconcileBuddySetMembers(next, targetId, candidateIds, selected);
+      const reconciled = reconcileBuddySetMembers(next, targetId, candidateIds, selected);
+      memberLimitReached = reconciled === null;
+      return reconciled ?? state;
     });
-    if (!updated?.sets.some((set) => set.buddySetId === targetId && set.name === trimmed)) {
+    if (memberLimitReached || !updated?.sets.some((set) => set.buddySetId === targetId && set.name === trimmed)) {
       submitted.current = false;
+      setSaveError(memberLimitReached ? 'members' : 'save');
       return;
     }
     onClose();
   };
 
-  const toggle = (id: string) => setSelected((prev) =>
-    prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]);
+  const toggle = (id: string) => {
+    setSaveError(null);
+    setSelected((prev) => prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]);
+  };
 
   const remove = () => {
     if (submitted.current || !visible) return;
@@ -78,13 +87,13 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     leadingAction={{ label: copy.close, onPress: onClose, testID: 'buddySet.cancel' }}
     trailingAction={{ label: copy.save, disabled: !visible || !name.trim() || atLimit, onPress: save, testID: 'buddySet.save' }}
     testID="buddySet.sheet">
+    {error ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
     <ScrollView style={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.field}>
         <Text style={styles.label}>{copy.nameLabel}</Text>
         <TextInput accessibilityLabel={copy.nameLabel} value={name} maxLength={80} placeholder={copy.namePlaceholder}
           placeholderTextColor={colors.textPlaceholder} onChangeText={setName}
           style={styles.input} testID="buddySet.name" />
-        {atLimit ? <Text style={styles.limit}>{copy.limitReached}</Text> : null}
       </View>
       <View style={styles.field}>
         <Text style={styles.label}>{copy.membersLabel}</Text>
@@ -121,7 +130,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xl },
   field: { marginBottom: spacing.lg, gap: spacing.sm },
   label: { color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium },
-  limit: { color: colors.destructive, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
+  error: { color: colors.destructive, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
+    marginHorizontal: spacing.lg, marginBottom: spacing.sm },
   input: { borderWidth: 1, borderColor: colors.borderStrong, borderRadius: radius.container, paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm, color: colors.textPrimary, backgroundColor: colors.surface, fontSize: typeScale.body },
   group: { borderRadius: radius.container, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },

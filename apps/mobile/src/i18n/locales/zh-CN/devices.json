@@ -1058,6 +1058,7 @@
       "collapse": "收起伙伴集",
       "expand": "展开伙伴集",
       "limitReached": "伙伴集数量已达上限",
+      "memberLimitReached": "每个伙伴集最多可有 {{limit}} 位伙伴。取消勾选部分伙伴后再保存。",
       "saveFailed": "伙伴集更改未保存",
       "deleteBuddySet": "删除伙伴集"
     }

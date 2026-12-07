@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { BUDDY_SET_MEMBER_LIMIT } from '@cindy/maker-shared/buddy-sets';
 
 export interface BuddySetCandidate {
   id: string;
@@ -20,6 +21,7 @@ export function mobileBuddySetCopy(t: TFunction) {
     collapse: t('devices.companions.buddySets.collapse'),
     expand: t('devices.companions.buddySets.expand'),
     limitReached: t('devices.companions.buddySets.limitReached'),
+    memberLimitReached: t('devices.companions.buddySets.memberLimitReached', { limit: BUDDY_SET_MEMBER_LIMIT }),
     saveFailed: t('devices.companions.buddySets.saveFailed'),
   };
 }

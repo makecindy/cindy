@@ -1058,6 +1058,7 @@
       "collapse": "仲間グループを折りたたむ",
       "expand": "仲間グループを展開",
       "limitReached": "仲間グループの上限に達しました",
+      "memberLimitReached": "仲間グループには最大 {{limit}} 人まで追加できます。選択を減らしてから保存してください。",
       "saveFailed": "仲間グループの変更は保存されませんでした",
       "deleteBuddySet": "仲間グループを削除"
     }

@@ -145,25 +145,23 @@ export function reconcileBuddySetMembers(
   buddySetId: string,
   candidateIds: readonly string[],
   selectedIds: readonly string[],
-): BuddySetsState {
-  if (!state.sets.some((set) => set.buddySetId === buddySetId)) return state;
+): BuddySetsState | null {
+  const target = state.sets.find((set) => set.buddySetId === buddySetId);
+  if (!target) return state;
   const candidates = new Set(candidateIds.map(cleanId).filter((id): id is string => id !== null));
   const selected = new Set(
     selectedIds.map(cleanId).filter((id): id is string => id !== null && candidates.has(id)),
   );
-  const target = state.sets.find((set) => set.buddySetId === buddySetId)!;
-  const targetIds = new Set(target.buddyIds);
   const kept = target.buddyIds.filter((id) => !candidates.has(id));
+  if (kept.length + selected.size > BUDDY_SET_MEMBER_LIMIT) return null;
+  const targetIds = new Set(target.buddyIds);
   const retained = target.buddyIds.filter((id) => candidates.has(id) && selected.has(id));
   const additions = [...candidates].filter((id) => selected.has(id) && !targetIds.has(id));
-  const capacity = Math.max(0, BUDDY_SET_MEMBER_LIMIT - kept.length - retained.length);
-  const admitted = [...retained, ...additions.slice(0, capacity)];
-  const claimed = new Set(admitted);
   const sets = state.sets.map((set) => {
     if (set.buddySetId !== buddySetId) {
-      return { ...set, buddyIds: set.buddyIds.filter((id) => !claimed.has(id)) };
+      return { ...set, buddyIds: set.buddyIds.filter((id) => !selected.has(id)) };
     }
-    return { ...set, buddyIds: [...kept, ...admitted] };
+    return { ...set, buddyIds: [...kept, ...retained, ...additions] };
   });
   return normalizeBuddySets({ version: BUDDY_SETS_STATE_VERSION, sets });
 }

@@ -6,6 +6,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import {
   assignBuddyToSet,
   BUDDY_SET_LIMIT,
+  BUDDY_SET_MEMBER_LIMIT,
   buddySetIdForBuddy,
   createBuddySet,
   deleteBuddySet,
@@ -130,6 +131,7 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
     <>
       {groups.map(({ set, rows }) => {
         const collapsed = set.collapsed === true;
+        const full = set.buddyIds.length >= BUDDY_SET_MEMBER_LIMIT;
         const Chevron = collapsed ? ChevronRight : ChevronDown;
         const actionsLabel = `${set.name}, ${copy.actions}`;
         return (
@@ -181,6 +183,7 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                             textValue={label}
                             aria-label={label}
                             checked={checked}
+                            disabled={full && !checked}
                             onCheckedChange={() => onChange((current) => checked
                               ? removeBuddyFromSet(current, buddy.id)
                               : assignBuddyToSet(current, buddy.id, set.buddySetId))}

@@ -1058,6 +1058,7 @@
       "collapse": "Ciutkan grup Rekan",
       "expand": "Bentangkan grup Rekan",
       "limitReached": "Batas jumlah grup Rekan tercapai",
+      "memberLimitReached": "Satu grup dapat berisi hingga {{limit}} Rekan. Batalkan pilihan beberapa Rekan untuk menyimpan.",
       "saveFailed": "Perubahan grup Rekan tidak tersimpan",
       "deleteBuddySet": "Hapus grup Rekan"
     }

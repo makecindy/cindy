@@ -110,7 +110,7 @@ describe('buddy sets: saving one set never changes another set', () => {
         { buddySetId: 'set-b', name: 'B', buddyIds: [] },
       ],
     });
-    const saved = reconcileBuddySetMembers(state, 'set-b', ['bot-1', 'bot-2'], []);
+    const saved = reconcileBuddySetMembers(state, 'set-b', ['bot-1', 'bot-2'], [])!;
     expect(saved.sets[0]!.buddyIds).toEqual(['bot-1']);
     expect(saved.sets[1]!.buddyIds).toEqual([]);
     expect(partitionBuddyRoster([row('bot-1', 'buddy')], saved).groups[0]!.rows).toHaveLength(1);
@@ -122,7 +122,7 @@ describe('buddy sets: saving one set never changes another set', () => {
       sets: [{ buddySetId: 'set-a', name: 'A', buddyIds: ['bot-1', 'bot-2'] }],
     });
     const withB = createBuddySet(state, 'set-b', 'B');
-    const saved = reconcileBuddySetMembers(withB, 'set-b', ['bot-1', 'bot-2'], ['bot-1']);
+    const saved = reconcileBuddySetMembers(withB, 'set-b', ['bot-1', 'bot-2'], ['bot-1'])!;
     expect(saved.sets[0]!.buddyIds).toEqual(['bot-2']);
     expect(saved.sets[1]!.buddyIds).toEqual(['bot-1']);
   });
@@ -132,7 +132,7 @@ describe('buddy sets: saving one set never changes another set', () => {
       version: 1,
       sets: [{ buddySetId: 'set-a', name: 'A', buddyIds: ['bot-1', 'offline'] }],
     });
-    const saved = reconcileBuddySetMembers(state, 'set-a', ['bot-1'], ['bot-1']);
+    const saved = reconcileBuddySetMembers(state, 'set-a', ['bot-1'], ['bot-1'])!;
     expect(saved.sets[0]!.buddyIds).toEqual(['offline', 'bot-1']);
   });
 
@@ -169,45 +169,35 @@ describe('buddy sets: saving one set never changes another set', () => {
     expect(after.sets[1]!.buddyIds).toHaveLength(BUDDY_SET_MEMBER_LIMIT);
   });
 
-  it('reconciles a full target without orphaning the overflow buddy', () => {
-    const members = Array.from({ length: BUDDY_SET_MEMBER_LIMIT - 1 }, (_, i) => `full-${i}`);
+  it.each([BUDDY_SET_MEMBER_LIMIT, BUDDY_SET_MEMBER_LIMIT - 1])(
+    'rejects the entire move with %i existing members',
+    (existingCount) => {
+      const members = Array.from({ length: existingCount }, (_, index) => `existing-${index}`);
+      const incoming = ['first', 'second'];
+      const state = normalizeBuddySets({
+        version: 1,
+        sets: [
+          { buddySetId: 'source', name: 'Source', buddyIds: incoming },
+          { buddySetId: 'target', name: 'Target', buddyIds: members },
+        ],
+      });
+      const visible = [...members.slice(1), ...incoming];
+      expect(reconcileBuddySetMembers(state, 'target', visible, visible)).toBeNull();
+      expect(state.sets.map((set) => set.buddyIds)).toEqual([incoming, members]);
+    },
+  );
+
+  it('swaps a member at capacity while preserving offline and unrelated members', () => {
+    const offline = Array.from({ length: BUDDY_SET_MEMBER_LIMIT - 1 }, (_, index) => `offline-${index}`);
     const state = normalizeBuddySets({
       version: 1,
       sets: [
-        { buddySetId: 'set-a', name: 'A', buddyIds: ['keep', 'first'] },
-        { buddySetId: 'set-b', name: 'B', buddyIds: members },
+        { buddySetId: 'source', name: 'Source', buddyIds: ['moving', 'staying'] },
+        { buddySetId: 'target', name: 'Target', buddyIds: [...offline, 'removed'] },
       ],
     });
-    const after = reconcileBuddySetMembers(state, 'set-b', ['keep', 'first'], ['keep', 'first']);
-    const inA = after.sets[0]!.buddyIds;
-    const inB = after.sets[1]!.buddyIds;
-    expect(inB).toHaveLength(BUDDY_SET_MEMBER_LIMIT);
-    expect(inB.filter((id) => ['keep', 'first'].includes(id))).toHaveLength(1);
-    expect(inA).toHaveLength(1);
-    expect(inA[0] === 'keep' || inA[0] === 'first').toBe(true);
-  });
-
-  it.each<{ label: string; existingCount: number; admittedNew: string[] }>([
-    { label: 'full', existingCount: BUDDY_SET_MEMBER_LIMIT, admittedNew: [] },
-    { label: 'one slot', existingCount: BUDDY_SET_MEMBER_LIMIT - 1, admittedNew: ['new-first'] },
-  ])('keeps still-selected target members before admitting new ones (%s)', ({ existingCount, admittedNew }) => {
-    const existing = Array.from({ length: existingCount }, (_, i) => `existing-${i}`);
-    const newcomers = ['new-first', 'new-last'];
-    const state = normalizeBuddySets({
-      version: 1,
-      sets: [
-        { buddySetId: 'set-a', name: 'A', buddyIds: newcomers },
-        { buddySetId: 'set-b', name: 'B', buddyIds: existing },
-      ],
-    });
-    const candidates = [...newcomers, ...existing];
-    const selected = [...existing, ...newcomers];
-
-    const after = reconcileBuddySetMembers(state, 'set-b', candidates, selected);
-    expect(after.sets[1]!.buddyIds).toEqual([...existing, ...admittedNew]);
-    expect(after.sets[0]!.buddyIds).toEqual(newcomers.filter((id) => !admittedNew.includes(id)));
-    expect([...new Set([...after.sets[0]!.buddyIds, ...after.sets[1]!.buddyIds])].sort())
-      .toEqual([...new Set([...newcomers, ...existing])].sort());
+    const after = reconcileBuddySetMembers(state, 'target', ['moving', 'staying', 'removed'], ['moving']);
+    expect(after?.sets.map((set) => set.buddyIds)).toEqual([['staying'], [...offline, 'moving']]);
   });
 });
 

@@ -2,13 +2,15 @@
 import { act, createElement as el, useRef, useState, type FunctionComponent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { BUDDY_SET_LIMIT, createBuddySet, emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
+import { BUDDY_SET_LIMIT, BUDDY_SET_MEMBER_LIMIT, createBuddySet, emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
+import type { BuddySetCandidate } from '@/session/buddySetCopy';
 
 const h = vi.hoisted(() => ({
   form: null as any,
   input: null as any,
   changes: [] as Array<BuddySetsState | ((current: BuddySetsState) => BuddySetsState)>,
   setLiveState: (_state: BuddySetsState) => {},
+  readLiveState: () => ({} as BuddySetsState),
 }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -25,7 +27,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, Trash2: () => null }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children),
+  Text: ({ children, testID, accessibilityRole }: any) => el('span', { 'data-testid': testID, role: accessibilityRole }, children),
   TextInput: (props: any) => {
     h.input = props;
     return el('input', {
@@ -68,14 +70,19 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; });
 
-const Harness: FunctionComponent<{ candidates?: any[] }> = ({ candidates = [] }) => {
+const Harness: FunctionComponent<{
+  candidates?: readonly BuddySetCandidate[];
+  buddySetId?: string | null;
+  initialState?: BuddySetsState;
+}> = ({ candidates = [], buddySetId = null, initialState }) => {
   const [visible, setVisible] = useState(true);
-  const [state, setState] = useState<BuddySetsState>(emptyBuddySets());
+  const [state, setState] = useState(initialState ?? emptyBuddySets);
   const live = useRef(state);
   h.setLiveState = (next) => { live.current = next; };
+  h.readLiveState = () => live.current;
   return el(BuddySetSheet, {
     visible,
-    buddySetId: null,
+    buddySetId,
     buddySets: state,
     candidates,
     onChange: (change: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => {
@@ -140,6 +147,62 @@ it('keeps the draft when the live session reaches the cap before the sheet updat
   expect(h.input.value).toBe('Writers');
   expect(h.form.trailingAction.disabled).toBe(true);
   expect(node.textContent).toContain('devices.companions.buddySets.limitReached');
+});
+
+it('keeps every selection and creates nothing when a new set is over the member limit', async () => {
+  const candidates = Array.from({ length: BUDDY_SET_MEMBER_LIMIT + 1 }, (_, index) => ({
+    id: `buddy-${index}`, name: `Buddy ${index}`,
+  }));
+  const initialState = emptyBuddySets();
+  await act(async () => root!.render(el(Harness, { candidates, initialState })));
+  await act(async () => {
+    h.input.onChangeText('Writers');
+    for (const member of node.querySelectorAll<HTMLElement>('[aria-checked]')) member.click();
+  });
+
+  await act(async () => h.form.trailingAction.onPress());
+
+  expect(h.readLiveState()).toBe(initialState);
+  expect(h.form.visible).toBe(true);
+  expect(h.input.value).toBe('Writers');
+  expect(node.querySelectorAll('[aria-checked="true"]')).toHaveLength(BUDDY_SET_MEMBER_LIMIT + 1);
+  expect(node.querySelector('[role="alert"]')?.textContent).toBe('devices.companions.buddySets.memberLimitReached');
+});
+
+it('checks the live offline membership before renaming or moving members, then allows a swap', async () => {
+  const offline = Array.from({ length: BUDDY_SET_MEMBER_LIMIT - 1 }, (_, index) => `offline-${index}`);
+  const source = { buddySetId: 'source', name: 'Source', buddyIds: ['incoming', 'staying'] };
+  const initialTarget = { buddySetId: 'target', name: 'Writers', buddyIds: [...offline.slice(1), 'outgoing'] };
+  const initialState: BuddySetsState = { version: 1, sets: [source, initialTarget] };
+  const liveTarget = { ...initialTarget, name: 'Renamed elsewhere', buddyIds: [...offline, 'outgoing'] };
+  const liveState: BuddySetsState = { version: 1, sets: [source, liveTarget] };
+  await act(async () => root!.render(el(Harness, {
+    buddySetId: 'target',
+    initialState,
+    candidates: [{ id: 'outgoing', name: 'Outgoing' }, { id: 'incoming', name: 'Incoming' }],
+  })));
+  await act(async () => {
+    h.input.onChangeText('Draft name');
+    node.querySelector<HTMLElement>('[data-testid="buddySet.member.incoming"]')!.click();
+  });
+  h.setLiveState(liveState);
+
+  await act(async () => h.form.trailingAction.onPress());
+
+  expect(h.readLiveState()).toBe(liveState);
+  expect(h.form.visible).toBe(true);
+  expect(h.input.value).toBe('Draft name');
+  expect(node.querySelectorAll('[aria-checked="true"]')).toHaveLength(2);
+  expect(node.querySelector('[role="alert"]')?.textContent).toBe('devices.companions.buddySets.memberLimitReached');
+
+  await act(async () => node.querySelector<HTMLElement>('[data-testid="buddySet.member.outgoing"]')!.click());
+  await act(async () => h.form.trailingAction.onPress());
+
+  expect(h.form.visible).toBe(false);
+  expect(h.readLiveState().sets).toEqual([
+    { ...source, buddyIds: ['staying'] },
+    { ...liveTarget, name: 'Draft name', buddyIds: [...offline, 'incoming'] },
+  ]);
 });
 
 it('keeps same-name buddy candidates distinguishable by device in visible and accessible labels', async () => {

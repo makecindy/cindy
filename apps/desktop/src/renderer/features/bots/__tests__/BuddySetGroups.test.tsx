@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest';
 import {
   assignBuddyToSet,
+  BUDDY_SET_MEMBER_LIMIT,
   createBuddySet,
   emptyBuddySets,
   type BuddySetsState,
@@ -23,9 +24,9 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuSub: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSubTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSubContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DropdownMenuCheckboxItem: ({ checked, onCheckedChange, textValue, children, ...props }: any) => (
+  DropdownMenuCheckboxItem: ({ checked, disabled, onCheckedChange, textValue, children, ...props }: any) => (
     <button type="button" role="menuitemcheckbox" aria-checked={checked} aria-label={props['aria-label']} data-text-value={textValue}
-      onClick={() => onCheckedChange(!checked)}>{children}</button>
+      disabled={disabled} onClick={() => onCheckedChange(!checked)}>{children}</button>
   ),
   DropdownMenuItem: ({ children, onSelect, disabled }: any) => (
     <button type="button" role="menuitem" disabled={disabled} onClick={onSelect}>{children}</button>
@@ -67,6 +68,41 @@ it('exposes buddy-set membership through controlled checkbox menu items', () => 
   fireEvent.click(rows[1]!);
   const addChange = onChange.mock.calls[1]![0] as (current: BuddySetsState) => BuddySetsState;
   expect(addChange(state).sets[0]?.buddyIds).toEqual(['buddy-a', 'buddy-b']);
+});
+
+it('only allows removals until a full set has room for another buddy', () => {
+  const offline = Array.from({ length: BUDDY_SET_MEMBER_LIMIT - 1 }, (_, index) => `offline-${index}`);
+  const fullSet = { buddySetId: 'target', name: 'Writers', buddyIds: [...offline, 'current'] };
+  const source = { buddySetId: 'source', name: 'Source', buddyIds: ['incoming'] };
+  const state: BuddySetsState = { version: 1, sets: [fullSet, source] };
+  const candidates = [
+    toBuddySetRosterItem({ kind: 'bot', bot: { id: 'current', name: 'Current' } }),
+    toBuddySetRosterItem({ kind: 'bot', bot: { id: 'incoming', name: 'Incoming' } }),
+  ];
+  const onChange = vi.fn();
+  const groups = (next: BuddySetsState) => <BuddySetGroups
+    groups={[{ set: next.sets[0]!, rows: [] }]}
+    candidates={candidates}
+    buddySets={next}
+    renderEntry={() => null}
+    onChange={onChange}
+    onNewSet={() => {}}
+    onRename={() => {}}
+  />;
+  const { rerender } = render(groups(state));
+
+  const add = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Incoming' });
+  const remove = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Current' });
+  expect(add.disabled).toBe(true);
+  expect(remove.disabled).toBe(false);
+  fireEvent.click(add);
+  expect(onChange).not.toHaveBeenCalled();
+
+  fireEvent.click(remove);
+  const afterRemoval = onChange.mock.calls[0]![0](state) as BuddySetsState;
+  expect(afterRemoval.sets).toEqual([{ ...fullSet, buddyIds: offline }, source]);
+  rerender(groups(afterRemoval));
+  expect(screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Incoming' }).disabled).toBe(false);
 });
 
 it('uses the sidebar ordinals and device names to distinguish member candidates', () => {

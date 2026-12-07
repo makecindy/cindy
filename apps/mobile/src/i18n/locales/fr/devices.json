@@ -1066,6 +1066,7 @@
       "collapse": "Réduire le groupe d’amis",
       "expand": "Développer le groupe d’amis",
       "limitReached": "Limite de groupes d’amis atteinte",
+      "memberLimitReached": "Un groupe peut compter jusqu’à {{limit}} amis. Désélectionnez-en pour enregistrer.",
       "saveFailed": "Les modifications du groupe d’amis n’ont pas été enregistrées",
       "deleteBuddySet": "Supprimer le groupe d’amis"
     }

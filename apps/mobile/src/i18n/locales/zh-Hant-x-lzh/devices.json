@@ -1058,6 +1058,7 @@
       "collapse": "斂同伴之集",
       "expand": "展同伴之集",
       "limitReached": "同伴之集之數已盈",
+      "memberLimitReached": "一集至多容同伴 {{limit}} 位。減其所選而後儲存。",
       "saveFailed": "同伴之集之更未存",
       "deleteBuddySet": "刪同伴之集"
     }
