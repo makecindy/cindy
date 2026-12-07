@@ -254,10 +254,7 @@ export class ResidentScriptExecutor {
   finishLifecycle(): void {
     this.exitRequested = true;
     const finish = () => {
-      try {
-        this.child?.stdin?.end();
-      } catch {
-      }
+      this.child?.stdin?.end();
     };
     const pending = [...this.inflightCalls];
     if (pending.length === 0) {
@@ -277,10 +274,7 @@ export class ResidentScriptExecutor {
     this.hostTerminating = true;
     this.unregisterProcess?.();
     this.unregisterProcess = null;
-    try {
-      this.child?.stdin?.destroy();
-    } catch {
-    }
+    this.child?.stdin?.destroy();
     if (this.child?.pid) {
       try {
         killProcessTree(this.child.pid, this.child);
@@ -550,10 +544,7 @@ export class ResidentScriptExecutor {
       this.exitInfo = { code, signal, ...(error ? { error } : {}) };
       this.unregisterProcess?.();
       this.unregisterProcess = null;
-      try {
-        this.child?.stdin?.destroy();
-      } catch {
-      }
+      this.child?.stdin?.destroy();
       if (this.eventWaiter) {
         const waiter = this.eventWaiter;
         this.eventWaiter = null;

@@ -681,9 +681,6 @@ export class ScriptScheduleRunner {
       errorMsg: errMsg,
       ...(preRunHookResult ? { preRunHookResult } : {}),
     };
-    try {
-      await this.deps.notifier.notify(schedule, fauxRun);
-    } catch {
-    }
+    await this.deps.notifier.notify(schedule, fauxRun).catch(() => undefined);
   }
 }

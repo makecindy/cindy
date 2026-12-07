@@ -169,6 +169,7 @@ afterEach(async () => {
     try {
       child.kill();
     } catch {
+      continue;
     }
   }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => {});

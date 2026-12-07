@@ -723,7 +723,7 @@ describe('ResidentSupervisor lifecycle', () => {
 
   it('notifies on circuit open and restarts manually without waiting for cooldown', async () => {
     const notified: string[] = [];
-    const { supervisor, fakes, leaseStore } = harness({
+    const { supervisor, fakes } = harness({
       fake: { ready: true },
       supervisor: {
         sampleMemoryMb: async () => null,

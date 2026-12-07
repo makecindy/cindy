@@ -657,12 +657,11 @@ export class ResidentSupervisor {
       await this.waitForStartOutcome(inst, signal);
     })();
     inst.starting = job;
-    let tracked: Promise<void>;
-    tracked = job.finally(() => {
-      if (inst.attaching === tracked) inst.attaching = null;
+    const attached: Promise<void> = job.finally(() => {
+      if (inst.attaching === attached) inst.attaching = null;
     });
-    void tracked.catch(() => {});
-    inst.attaching = tracked;
+    attached.catch(() => undefined);
+    inst.attaching = attached;
     try {
       await job;
     } finally {
@@ -807,8 +806,6 @@ export class ResidentSupervisor {
     inst: Instance,
     info: { code: number | null; signal: NodeJS.Signals | null; error?: Error },
   ): void {
-    if (inst.executor && inst.executor.hasExited && inst.state === 'stopped') {
-    }
     inst.pid = null;
     this.clearStartDeadline(inst);
     if (inst.pendingEvent) {
