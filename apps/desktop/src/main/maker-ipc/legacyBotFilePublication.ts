@@ -73,9 +73,15 @@ function clearIntent(file: string): void {
   unlinkIfPresent(file);
 }
 
+function confirmsPublishedTarget(intent: PublishIntent, entry: BigIntStats): boolean {
+  if (!entry.isFile() || entry.size !== BigInt(intent.size)) return false;
+  try { return matches(fingerprint(intent.target), intent); }
+  catch { return false; }
+}
+
 function recover(file: string, intent: PublishIntent, assertWritable: () => void): boolean {
   const entry = fileStat(intent.target);
-  const conflict = entry && (!entry.isFile() || !matches(fingerprint(intent.target), intent));
+  const conflict = entry && !confirmsPublishedTarget(intent, entry);
   assertWritable();
   unlinkIfPresent(path.join(path.dirname(intent.target), intent.stage));
   if (conflict) {

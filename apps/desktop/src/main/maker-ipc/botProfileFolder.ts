@@ -599,15 +599,19 @@ function legacyOwnerClaimValue(ownerRoot: string): string {
   return createHash('sha256').update(path.resolve(ownerRoot), 'utf8').digest('hex');
 }
 
-async function legacyOwnerClaimStatus(source: string, ownerRoot: string): Promise<'current' | 'foreign' | 'unconfirmed'> {
+async function legacyOwnerClaimStatus(source: string, ownerRoot: string): Promise<'current' | 'foreign' | 'unconfirmed' | 'unusable'> {
+  const claimPath = path.join(source, LEGACY_OWNER_CLAIM);
   try {
-    const bytes = await readBoundedFileNoFollow(path.join(source, LEGACY_OWNER_CLAIM), 1024,
+    const claim = await fs.lstat(claimPath).catch(missingLegacyPath);
+    if (!claim) return 'unconfirmed';
+    if (!claim.isFile()) return 'unusable';
+    const bytes = await readBoundedFileNoFollow(claimPath, 1024,
       { containWithin: await fs.realpath(source), nonBlocking: true });
     const hash: unknown = bytes && JSON.parse(bytes.toString('utf8'))?.ownerRootSha256;
-    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return 'unconfirmed';
+    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return 'unusable';
     return hash === legacyOwnerClaimValue(ownerRoot) ? 'current' : 'foreign';
   } catch {
-    return 'unconfirmed';
+    return 'unusable';
   }
 }
 
@@ -645,6 +649,7 @@ async function claimLegacyOwner(source: string, ownerRoot: string, assertWritabl
     return true;
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
+    if (assertWritable) return await legacyOwnerClaimStatus(source, ownerRoot) === 'current';
     return legacyOwnerClaimMatches(source, ownerRoot);
   }
 }
