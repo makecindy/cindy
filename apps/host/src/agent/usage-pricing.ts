@@ -1,5 +1,9 @@
 import { createAccountCurrencyStore } from '../../../desktop/src/main/usage/accountCurrencyStoreCore.ts';
-import { createModelPricing } from '../../../desktop/src/main/usage/modelPricingCore.ts';
+import {
+  createModelPricing,
+  MODEL_PRICING_CHANGED_CHANNEL,
+  type ModelPricingMap,
+} from '../../../desktop/src/main/usage/modelPricingCore.ts';
 import { getReferenceModelPricing } from '../../../desktop/src/main/usage/referenceModelPricingCore.ts';
 import { resolveOwnerScopedSecretStorageKey } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.ts';
 import { explicitPorts } from './explicit-ports.ts';
@@ -11,8 +15,8 @@ import { explicitPorts } from './explicit-ports.ts';
  *
  * Ports, as the desktop shells bind them (usage/modelPricing.ts, usage/accountCurrencyStore.ts):
  * - app.getPath('userData'): the Host profile, where the desktop keeps the same `cache/` files.
- * - BrowserWindow: no windows. The Host has no push channel for usage yet (row 13, 3f); readers ask
- *   /api/usage/* again.
+ * - BrowserWindow: forwards `usage:model-pricing-changed` to `onModelPricingChanged` when supplied
+ *   so attached Desktop clients receive live gateway pricing updates over `/events`.
  * - getClientEndpoint('modelAccessApiBaseUrl'): the account region's Model Access endpoint, the one
  *   main.ts fetches /models from; unavailable throws as main.ts does, as the desktop's endpoint
  *   service throws before it is initialized.
@@ -27,12 +31,26 @@ export function createHostUsagePricing(options: {
   profileDir: string;
   /** The Model Access endpoint for the current account region, or nothing when unavailable. */
   modelAccessApiBaseUrl(): string | undefined;
+  /** Optional listener for `usage:model-pricing-changed` broadcasts (attached local clients). */
+  onModelPricingChanged?(pricing: ModelPricingMap | null): void;
 }) {
   const app = { getPath: () => options.profileDir };
   const currency = createAccountCurrencyStore(explicitPorts<Parameters<typeof createAccountCurrencyStore>[0]>({ app }));
+  const syntheticWindows = options.onModelPricingChanged
+    ? [{
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel: string, payload: unknown) => {
+            if (channel === MODEL_PRICING_CHANGED_CHANNEL) {
+              options.onModelPricingChanged!(payload as ModelPricingMap | null);
+            }
+          },
+        },
+      }]
+    : [];
   const pricing = createModelPricing(explicitPorts<Parameters<typeof createModelPricing>[0]>({
     app,
-    BrowserWindow: { getAllWindows: () => [] },
+    BrowserWindow: { getAllWindows: () => syntheticWindows },
     getClientEndpoint: () => {
       const baseUrl = options.modelAccessApiBaseUrl();
       if (!baseUrl) throw new Error('Model access endpoint is unavailable');
@@ -46,7 +64,8 @@ export function createHostUsagePricing(options: {
   return {
     ...pricing,
     /** `maker:usage:reference-model-pricing`: the catalog reference prices and user overrides. */
-    readReferenceModelPricing: () => getReferenceModelPricing(),
+    readReferenceModelPricing: (opts?: Parameters<typeof getReferenceModelPricing>[0]) =>
+      getReferenceModelPricing(opts),
   };
 }
 

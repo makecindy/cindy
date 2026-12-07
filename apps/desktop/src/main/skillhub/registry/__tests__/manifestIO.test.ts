@@ -7,18 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-// ── mock electron ────────────────────────────────────────────────────────────
-
 let userDataDir: string;
-
-vi.mock('electron', () => ({
-  app: {
-    getPath: (name: string) => {
-      if (name === 'userData') return userDataDir;
-      return userDataDir;
-    },
-  },
-}));
 
 // ── test setup ───────────────────────────────────────────────────────────────
 
@@ -32,7 +21,6 @@ afterEach(() => {
   } catch { /* ignore */ }
 });
 
-// late import 保证 mock 先生效
 let readFile: typeof import('../manifestIO.js').readFile;
 let writeFileAtomic: typeof import('../manifestIO.js').writeFileAtomic;
 let unlinkFile: typeof import('../manifestIO.js').unlinkFile;
@@ -41,6 +29,9 @@ let manifestsRoot: typeof import('../manifestIO.js').manifestsRoot;
 
 beforeEach(async () => {
   vi.resetModules();
+  const { configureAppDataDir, configureUserDataDir } = await import('../../../userDataPath.js');
+  configureAppDataDir(userDataDir);
+  configureUserDataDir(userDataDir);
   const mod = await import('../manifestIO.js');
   readFile = mod.readFile;
   writeFileAtomic = mod.writeFileAtomic;

@@ -4,6 +4,7 @@
  * flat 平铺、自定义项目顺序只管项目行的收窄语义。
  */
 
+import fc from 'fast-check';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const feature = vi.hoisted(() => ({ enabled: true }));
@@ -23,6 +24,7 @@ import {
   getMainListEntrySessions,
   holdViewedPriorityRank,
   sessionPriorityRecencyMs,
+  sessionNaturalPriorityRank,
   sessionPriorityRank,
   sortSessionsForMainList,
   partitionCindyMakeSessions,
@@ -31,6 +33,11 @@ import {
   splitEntriesByDevice,
   type MainListEntry,
 } from '../features/cc-agent/lib/mainListModel';
+import {
+  getAutomationSidebarGroupInfo,
+  groupAutomationSidebarEntries,
+} from '../features/cc-agent/lib/automationSidebarGrouping';
+import { sessionRowKey } from '../features/cc-agent/sidebar/sessionRowKey';
 
 let seq = 0;
 function session(overrides: Partial<Session> & { updatedAt: string }): Session {
@@ -84,9 +91,11 @@ function labels(entries: MainListEntry[]): string[] {
             ? 'cindy-make-group'
             : entry.kind === 'automations-group'
               ? `automations:${entry.sessions.map((session) => session.title).join(',')}`
-              : entry.kind === 'plugin-group'
-                ? 'plugin-group'
-                : `s:${entry.session.title}`,
+              : entry.kind === 'im-group'
+                ? `im:${entry.sessions.map((session) => session.title).join(',')}`
+                : entry.kind === 'plugin-group'
+                  ? 'plugin-group'
+                  : `s:${entry.session.title}`,
   );
 }
 
@@ -1479,5 +1488,336 @@ describe('per-sort numeric keys', () => {
     ]);
     expect(sortSessionsForMainList([a, b], 'created').map((x) => x.id)).toEqual(['a', 'z']);
     expect(sortSessionsForMainList([a, b], 'priority').map((x) => x.id)).toEqual(['z', 'a']);
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：sortSessionsForMainList / buildMainListEntries / splitEntriesByDevice /
+ *   groupAutomationSidebarEntries / advanceViewedPriorityHold + holdViewedPriorityRank；用户看到的
+ *   侧栏任务行（不丢、不重复、归到对的组和设备段）与「按优先级」排序在浏览时是否乱跳。
+ * - Bug／规则依据：0199e382fbf（组内沿用 active-first 入参序）、9bf83981380（同 id 的自动化运行
+ *   跨电脑被合并丢行）、1629961e875（自动化子组按 device+id 归属）、629014819c0（设备段内重排、
+ *   草稿进对应设备）、0613b13dd01（浏览已读已完成任务改了优先级序）、9406fed1e19（正在看的
+ *   任务在离开前就换了位置）、af35139f9c3（运行中的任务被旧 hold 抬回高档）。
+ * - 现有覆盖缺口：上面的样例各自只钉一个形状；同 id 跨设备、任意开关组合、任意浏览序列都没有覆盖。
+ * - 最小失败输入：见各性质注释（revert 实测的收缩反例）。
+ * - tier：unit（纯函数，node 环境）；实测耗时：整文件约 1.5 s。
+ */
+describe('properties from fix history', () => {
+  const HOUR = 3_600_000;
+  const BASE = Date.UTC(2026, 10, 1);
+  const iso = (hours: number) => new Date(BASE + hours * HOUR).toISOString();
+  type Place = 'p1' | 'p2' | 'dialogue' | 'unclassified';
+  interface Spec {
+    id: string;
+    device: string | undefined;
+    activity: number;
+    created: number;
+    source: 'desktop' | 'scheduler' | 'plugin-page';
+    title: string;
+    place: Place;
+  }
+  const specArb: fc.Arbitrary<Spec> = fc.record({
+    id: fc.constantFrom('a', 'b', 'c', 'd'),
+    device: fc.constantFrom<string | undefined>(undefined, 'd1', 'd2'),
+    activity: fc.integer({ min: 0, max: 5 }),
+    created: fc.integer({ min: 0, max: 5 }),
+    source: fc.constantFrom<Spec['source']>('desktop', 'scheduler', 'plugin-page'),
+    title: fc.constantFrom('x', 'y'),
+    place: fc.constantFrom<Place>('p1', 'p2', 'dialogue', 'unclassified'),
+  }).map((spec) => (spec.place === 'p1' || spec.place === 'p2' ? { ...spec, device: undefined } : spec));
+  // One sidebar row per (device, id): the same id may exist on two computers (restored / copied DB).
+  const specsArb = fc.uniqueArray(specArb, { maxLength: 10, selector: (spec) => `${spec.device ?? ''}:${spec.id}` });
+  const toSession = (spec: Spec) =>
+    session({
+      id: spec.id,
+      title: spec.title,
+      source: spec.source,
+      updatedAt: iso(spec.activity),
+      createdAt: iso(spec.created),
+      workspaceKind: spec.place === 'p1' || spec.place === 'p2' ? 'project' : 'dialogue',
+      workingDir: spec.place === 'p1' || spec.place === 'p2' ? `/${spec.place}` : null,
+      ...(spec.device ? { deviceLinkDeviceId: spec.device } : {}),
+    });
+  const build = (specs: Spec[]) => {
+    const sessions = specs.map(toSession);
+    const at = (place: Place) => sessions.filter((_, i) => specs[i].place === place);
+    const projects = (['p1', 'p2'] as const).filter((key) => at(key).length > 0).map((key) => project(key, at(key)));
+    return { sessions, projects, dialogues: at('dialogue'), unclassified: at('unclassified') };
+  };
+  const rowKeys = (sessions: readonly Session[]) => sessions.map(sessionRowKey).sort();
+  const sortByArb = fc.constantFrom('recency' as const, 'created' as const, 'priority' as const);
+
+  // 0199e382fbf: recency used to keep the caller's active-first order inside a group.
+  it('sortSessionsForMainList is a permutation ordered by the selected clock', () => {
+    fc.assert(
+      fc.property(specsArb, sortByArb, (specs, sortBy) => {
+        const sessions = specs.map(toSession);
+        const sorted = sortSessionsForMainList(sessions, sortBy, NO_PRIORITY);
+        expect(rowKeys(sorted)).toEqual(rowKeys(sessions));
+        for (let i = 1; i < sorted.length; i += 1) {
+          const [prev, next] = [sorted[i - 1], sorted[i]];
+          const clock = (s: Session) => Date.parse(sortBy === 'created' ? s.createdAt as string : s.updatedAt as string);
+          expect(clock(prev)).toBeGreaterThanOrEqual(clock(next));
+          if (sortBy === 'recency' && clock(prev) === clock(next)) {
+            expect(sessions.indexOf(prev)).toBeLessThan(sessions.indexOf(next));
+          }
+        }
+      }),
+      { seed: 0x9a01, numRuns: 200 },
+    );
+  });
+
+  // 9bf83981380 / 629014819c0: every visible row lands in exactly one entry and one device section,
+  // for every grouping switch; the dialogue-group menu acts on exactly the dialogue group's rows.
+  it('buildMainListEntries and splitEntriesByDevice partition the rows for any switch combination', () => {
+    fc.assert(
+      fc.property(
+        specsArb,
+        fc.record({
+          groupBy: fc.constantFrom('project' as const, 'flat' as const),
+          groupDialogue: fc.boolean(),
+          groupAutomation: fc.boolean(),
+          groupPlugin: fc.boolean(),
+          sortBy: sortByArb,
+        }),
+        (specs, flags) => {
+          const { sessions, projects, dialogues, unclassified } = build(specs);
+          const entries = buildMainListEntries({
+            projects, dialogues, unclassified, manualProjectOrder: [], ...flags,
+          });
+          expect(rowKeys(entries.flatMap(getMainListEntrySessions))).toEqual(rowKeys(sessions));
+          for (const entry of entries) expect(getMainListEntrySessions(entry).length).toBeGreaterThan(0);
+
+          const automations = entries.filter((entry) => entry.kind === 'automations-group');
+          if (flags.groupAutomation) {
+            expect(rowKeys(automations.flatMap(getMainListEntrySessions))).toEqual(
+              rowKeys(sessions.filter((s) => getAutomationSidebarGroupInfo(s) !== null)),
+            );
+          } else {
+            expect(automations).toEqual([]);
+          }
+          const dialogueGroup = entries.filter((entry) => entry.kind === 'dialogue-group').flatMap(getMainListEntrySessions);
+          if (flags.groupDialogue && flags.groupBy === 'project') {
+            expect(rowKeys(dialogueGroup)).toEqual(
+              rowKeys(dialogueGroupActionSessions(dialogues, { groupAutomation: flags.groupAutomation })),
+            );
+          }
+          // Flat mode too: only dialogue rows join the dialogue group, even when a project task on
+          // another computer shares the id (found by this property; same id class as 9bf83981380).
+          const dialogueRows = new Set(dialogues.map(sessionRowKey));
+          for (const row of dialogueGroup) expect(dialogueRows.has(sessionRowKey(row))).toBe(true);
+
+          const sections = splitEntriesByDevice(entries, ['d1', 'd2'], { sortBy: flags.sortBy });
+          expect(rowKeys(sections.flatMap((section) => section.entries.flatMap(getMainListEntrySessions)))).toEqual(
+            rowKeys(sessions),
+          );
+          for (const section of sections) {
+            for (const row of section.entries.flatMap(getMainListEntrySessions)) {
+              expect(row.deviceLinkDeviceId ?? null).toBe(section.deviceId);
+            }
+          }
+        },
+      ),
+      { seed: 0x9a02, numRuns: 300 },
+    );
+  });
+
+  // 1629961e875: automation sub-groups are keyed by device + id; a group never mixes devices or keys,
+  // and every row appears once, in the order of its first member.
+  it('groupAutomationSidebarEntries partitions rows into single-key, single-device groups', () => {
+    fc.assert(
+      fc.property(specsArb, (specs) => {
+        const sessions = specs.map(toSession);
+        const entries = groupAutomationSidebarEntries(sessions, { notifications: new Set() });
+        const members = entries.flatMap((entry) => (entry.kind === 'session' ? [entry.session] : entry.group.sessions));
+        expect(rowKeys(members)).toEqual(rowKeys(sessions));
+        let lastFirstIndex = -1;
+        for (const entry of entries) {
+          const group = entry.kind === 'session' ? [entry.session] : entry.group.sessions;
+          if (entry.kind === 'automation-group') {
+            expect(group.length).toBeGreaterThan(1);
+            const keys = new Set(group.map((s) => getAutomationSidebarGroupInfo(s)?.key));
+            expect(keys.size).toBe(1);
+            expect(new Set(group.map((s) => s.deviceLinkDeviceId ?? null)).size).toBe(1);
+          }
+          const firstIndex = Math.min(...group.map((s) => sessions.indexOf(s)));
+          expect(firstIndex).toBeGreaterThan(lastFirstIndex);
+          lastFirstIndex = firstIndex;
+        }
+      }),
+      { seed: 0x9a03, numRuns: 300 },
+    );
+  });
+
+  /*
+   * Priority browsing model. Events: a task gets a waiting / unread notification, starts or stops
+   * running, or the user opens a task (opening clears its attention) or leaves. Laws:
+   *  - 9406fed1e19: opening a task that is not running does not move it (or anything else) until
+   *    the user leaves;
+   *  - af35139f9c3: a running task ranks by its live state, never by an older hold;
+   *  - 0613b13dd01: when no task ever needs attention or runs, browsing keeps the recency order.
+   */
+  type PriorityEvent =
+    | { kind: 'notify'; id: string; waiting: boolean }
+    | { kind: 'run'; id: string; on: boolean }
+    | { kind: 'open'; id: string }
+    | { kind: 'leave' };
+  const ids = ['a', 'b', 'c', 'd'];
+  const eventsOver = (idArb: fc.Arbitrary<string>, maxLength: number): fc.Arbitrary<PriorityEvent[]> =>
+    fc.array(
+      fc.oneof(
+        fc.record({ kind: fc.constant('notify' as const), id: idArb, waiting: fc.boolean() }),
+        fc.record({ kind: fc.constant('run' as const), id: idArb, on: fc.boolean() }),
+        fc.record({ kind: fc.constant('open' as const), id: idArb }),
+        fc.record({ kind: fc.constant('leave' as const) }),
+      ),
+      { maxLength },
+    );
+  const eventsArb = eventsOver(fc.constantFrom(...ids), 25);
+  // Re-opening a task after a new notification needs repeats on few ids; search those densely.
+  const focusedId = fc.constantFrom('a', 'b');
+  const focusedEventsArb: fc.Arbitrary<PriorityEvent[]> = fc.array(
+    fc.oneof(
+      { arbitrary: fc.record({ kind: fc.constant('notify' as const), id: focusedId, waiting: fc.boolean() }), weight: 3 },
+      { arbitrary: fc.record({ kind: fc.constant('open' as const), id: focusedId }), weight: 3 },
+      { arbitrary: fc.record({ kind: fc.constant('leave' as const) }), weight: 1 },
+    ),
+    { maxLength: 8 },
+  );
+  const runPriorityModel = (activity: number[], events: PriorityEvent[], quiet: boolean) => {
+    const sessions = ids.map((id, i) => session({ id, updatedAt: iso(activity[i]) }));
+    const running = new Set<string>();
+    const attention = new Set<string>();
+    const waiting = new Set<string>();
+    const state = { heldPriorityRanks: new Map<string, number>(), recentlyViewedAtMs: new Map<string, number>() } as Parameters<typeof advanceViewedPriorityHold>[0];
+    let viewing: string | undefined;
+    let now = BASE + 100 * HOUR;
+    const ctx = () => ({
+      runningSessionIds: running, attentionSessionIds: attention, waitingSessionIds: waiting,
+      heldPriorityRanks: state.heldPriorityRanks, recentlyViewedAtMs: state.recentlyViewedAtMs,
+    });
+    const order = () => sortSessionsForMainList(sessions, 'priority', ctx()).map((s) => s.id);
+    for (const event of events) {
+      now += 60_000;
+      if (event.kind === 'notify' && !quiet) {
+        attention.add(event.id);
+        if (event.waiting) waiting.add(event.id);
+      } else if (event.kind === 'run' && !quiet) {
+        if (event.on) running.add(event.id);
+        else running.delete(event.id);
+      } else if (event.kind === 'leave') {
+        advanceViewedPriorityHold(state, undefined, ctx(), now);
+        viewing = undefined;
+      } else if (event.kind === 'open') {
+        advanceViewedPriorityHold(state, undefined, ctx(), now);
+        holdViewedPriorityRank(state, event.id, ctx());
+        const before = order();
+        attention.delete(event.id);
+        waiting.delete(event.id);
+        advanceViewedPriorityHold(state, event.id, ctx(), now);
+        viewing = event.id;
+        // A running task deliberately drops its hold (af35139f9c3); every other open keeps the order.
+        if (!running.has(event.id)) expect(order()).toEqual(before);
+      }
+      for (const s of sessions) {
+        // A running task follows its live state; an earlier hold must not lift it (af35139f9c3).
+        if (running.has(s.id)) expect(sessionPriorityRank(s, ctx())).toBe(sessionNaturalPriorityRank(s, ctx()));
+      }
+      if (quiet) expect(order()).toEqual(sortSessionsForMainList(sessions, 'recency').map((s) => s.id));
+    }
+    return viewing;
+  };
+  const activityArb = fc.array(fc.integer({ min: 0, max: 50 }), { minLength: 4, maxLength: 4 });
+
+  it('opening a task never reorders the priority list before leaving, and running ignores old holds', () => {
+    fc.assert(
+      fc.property(activityArb, eventsArb, (activity, events) => {
+        runPriorityModel(activity, events, false);
+      }),
+      { seed: 0x9a04, numRuns: 300 },
+    );
+    fc.assert(
+      fc.property(activityArb, focusedEventsArb, (activity, events) => {
+        runPriorityModel(activity, events, false);
+      }),
+      { seed: 0x9a06, numRuns: 1500 },
+    );
+  });
+
+  it('browsing tasks that never need attention keeps the priority list equal to recency', () => {
+    fc.assert(
+      fc.property(activityArb, eventsArb, (activity, events) => {
+        runPriorityModel(activity, events, true);
+      }),
+      { seed: 0x9a05, numRuns: 200 },
+    );
+  });
+});
+
+// Unit: groupIm partitions built-in IM, official X/Slack, companion IM channels, and IM plugin tasks into a
+// dedicated im-group across projects/dialogues, splits per device, and excludes them from dialogue batch actions.
+describe('IM sidebar group (groupIm)', () => {
+  it('groups IM sessions from projects and dialogues while leaving desktop, ordinary plugin, and bot groups intact', () => {
+    const wechatPlugin = session({ id: 'im-plugin', title: 'WeChat group', source: 'plugin', imChannel: 'wechat', updatedAt: '2026-12-03T10:00:00Z' });
+    const officialX = session({ id: 'im-x', title: 'X mention', source: 'x', updatedAt: '2026-12-03T09:00:00Z' });
+    const officialSlack = session({ id: 'im-slack', title: 'Slack thread', source: 'desktop', imChannel: 'slack', updatedAt: '2026-12-03T08:00:00Z' });
+    const companionIm = session({ id: 'im-bot', title: 'Bot Telegram', source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' }, updatedAt: '2026-12-03T07:00:00Z' });
+    const botGroup = session({ id: 'bot-group', title: 'Internal group', source: 'bot', companion: { id: 'b1', role: 'group' }, updatedAt: '2026-12-03T06:00:00Z' });
+    const ordinaryPlugin = session({ id: 'plugin-plain', title: 'Plain plugin', source: 'plugin', updatedAt: '2026-12-03T05:00:00Z' });
+    const desktopTask = session({ id: 'desktop', title: 'Desktop task', source: 'desktop', updatedAt: '2026-12-03T04:00:00Z' });
+
+    const imOnlyProject = project('ImOnly', [wechatPlugin]);
+    const persistentImOnlyProject = { ...project('Saved', [officialSlack]), isPersistentLocal: true };
+    const mixedProject = project('Mixed', [desktopTask, ordinaryPlugin, botGroup]);
+
+    const entries = buildMainListEntries({
+      projects: [imOnlyProject, persistentImOnlyProject, mixedProject],
+      dialogues: [officialX, companionIm],
+      groupBy: 'project',
+      groupDialogue: true,
+      groupIm: true,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+    });
+
+    expect(labels(entries)).toEqual([
+      'im:WeChat group,X mention,Slack thread,Bot Telegram',
+      'p:Mixed',
+      'p:Saved',
+    ]);
+    expect(dialogueGroupActionSessions([officialX, companionIm, desktopTask], { groupIm: true }).map((s) => s.id)).toEqual(['desktop']);
+    expect(dialogueGroupActionSessions([officialX, companionIm, desktopTask], { groupIm: false }).map((s) => s.id)).toEqual([
+      'im-x',
+      'im-bot',
+      'desktop',
+    ]);
+  });
+
+  it('splits im-group sessions by device when device grouping is active', () => {
+    const localIm = session({ id: 'local-im', title: 'Local IM', source: 'feishu', updatedAt: '2026-12-03T10:00:00Z' });
+    const remoteIm = session({
+      id: 'remote-im',
+      title: 'Remote IM',
+      source: 'plugin',
+      imChannel: 'wechat',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-03T09:00:00Z',
+    });
+    const entries = buildMainListEntries({
+      projects: [],
+      dialogues: [localIm, remoteIm],
+      groupBy: 'project',
+      groupDialogue: true,
+      groupIm: true,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+    });
+    const sections = splitEntriesByDevice(entries, ['studio']);
+    expect(sections.map((section) => [section.deviceId, labels(section.entries)])).toEqual([
+      [null, ['im:Local IM']],
+      ['studio', ['im:Remote IM']],
+    ]);
   });
 });

@@ -2013,8 +2013,16 @@ export class TurnDispatchRejectedError extends Error {
    *   reason (upstream refused it, RPC error). The message was never accepted
    *   by the provider, so the host must say "not sent" rather than "reply
    *   failed".
+   * - `shared-turn-busy`: the computer running the shared Agent was still
+   *   admitting or running the previous turn.
+   * - `shared-turn-stopped`: that computer stopped the turn before dispatch.
    */
-  readonly diagnostic?: 'pi-retry-history-frame-too-large' | 'pi-retry-history-unavailable' | 'acp-image-prompt-too-large';
+  readonly diagnostic?:
+    | 'pi-retry-history-frame-too-large'
+    | 'pi-retry-history-unavailable'
+    | 'acp-image-prompt-too-large'
+    | 'shared-turn-busy'
+    | 'shared-turn-stopped';
   /**
    * Bounded HTTP status the upstream answered with (400–599), when the
    * rejection carries one. A number only — never the upstream body.
@@ -2367,6 +2375,12 @@ export interface StartSessionOptions {
    * read-only even if a later control request tries to widen permissions.
    */
   reviewMode?: true;
+  /**
+   * Host-owned read-only project mode (e.g. group companion guest read-only access):
+   * keeps the companion's profile prompt and read-only project directories while
+   * enforcing hard read-only tool/sandbox boundaries and refusing permission widening.
+   */
+  readOnlyTools?: true;
   /**
    * Exact local files or directories that a host-owned Review may inspect in
    * addition to workingDir. Adapters must treat files as exact grants and
@@ -2759,6 +2773,8 @@ export interface AgentMcpServerToolsReport {
 }
 
 export interface AgentSessionHandle {
+  /** Freeze a remote connection after its provider confirmed this exact run stopped. */
+  guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   /** Native startup reply for a hosted selection that requested confirmation. */
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
   /** Apply and confirm the complete configuration on the current native session. */
@@ -2800,6 +2816,8 @@ export interface AgentSessionHandle {
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   /** ACP-only slash-command names advertised by the current plugin session. */
   getPluginEngineCommandNames?(): readonly string[];
+  /** ACP-only: whether the negotiated session accepted the given MCP server name. */
+  hasAcceptedMcpServer?(name: string): boolean;
   /** An explicit Skill send may retry exhausted discovery on the existing process. */
   retryFailedRuntimeCapabilityCapture?(): void;
   /** Subscribe to Pi runtime catalog replacement; returns an idempotent disposer. */
@@ -2991,6 +3009,8 @@ export interface AgentSessionHandle {
       effort?: Effort;
       remoteRuntimeAxes?: RemoteRuntimeAxes;
       remoteRuntimeWireModelId?: string;
+      /** Local scheduler ownership check. Never serialized to the executor. */
+      assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限
@@ -3161,7 +3181,13 @@ export abstract class BaseAgent {
    * 子类的 startSession (CC: buildQuery options.settings; Codex: experimentalFeature/enablement/set)
    * 都从这里读, 保证 "构造期 runtimeConfig.memoryEnabled" 与 "运行时 setMemory" 是同一份事实。
    */
-  protected memoryOverride: boolean | undefined;
+  private savedMemoryOverride: boolean | undefined;
+  protected get memoryOverride(): boolean | undefined {
+    return this.deps.runtimeConfig.readNativeMemoryEnabled?.() ?? this.savedMemoryOverride;
+  }
+  protected set memoryOverride(enabled: boolean | undefined) {
+    this.savedMemoryOverride = enabled;
+  }
 
   constructor(protected deps: AgentDeps) {
     // Hosts may supply a live getter: local browsing must work before an

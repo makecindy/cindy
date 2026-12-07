@@ -1232,6 +1232,48 @@ describe('commitRewindAtMessage', () => {
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
   });
 
+  // Characterization of the pre-existing steer rewind path. The renderer edit
+  // entry uses the same operation with requireLatestUser, and only re-sends
+  // that user row. The fixture records the actual adapter arguments and DB cutoff.
+  // Rule: rewind.native boundary; minimal history: head plus one consumed steer;
+  // tier: unit, no live vendor process.
+  it.each(['claude-code', 'pi'] as const)(
+    '%s: rewinds to the latest steer row, including edit-last mode', async agent => {
+      useFakeSession(agent);
+      const steer = makeUserMessageRow({
+        agentMeta: JSON.stringify({ delivery: 'steer', uuid: 'steer-uuid',
+          transcriptParentUuid: 'sdk-msg-uuid-prior-asst' }),
+      });
+      for (const editing of [false, true]) {
+        selectQueue.length = 0;
+        txCalls.length = 0;
+        commitRewindFilesMock.mockClear();
+        commitRewindFilesMock.mockResolvedValue({ sdkSessionId: 'rewound-sdk' });
+        selectQueue.push([steer]);
+        if (editing) selectQueue.push([]); // latest visible user check
+        selectQueue.push([]); // agent boundary
+        if (agent === 'claude-code') {
+          selectQueue.push([makeAssistantMessageRow()]);
+        } else {
+          selectQueue.push([steer]); // only the steer row at or after cutoff
+
+        }
+        selectQueue.push([makeSessionRow({ agentKind: agent === 'claude-code' ? 'cc' : agent })]);
+        await commitRewindAtMessage('sess-1', 'client-id', editing ? { requireLatestUser: true } : undefined);
+        if (agent === 'claude-code') {
+          expect(commitRewindFilesMock).toHaveBeenCalledWith('steer-uuid', 'sdk-msg-uuid-prior-asst');
+        } else {
+          expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+        }
+        expect(txCalls.find(call => call.name === 'rewind.commit')?.args).toMatchObject({
+          targetClientId: 'client-id',
+          targetCreatedAt: 3000,
+          ...(editing ? { requireLatestUser: true } : {}),
+        });
+      }
+    },
+  );
+
   it('Codex: uses tail turn count and does not require prior assistant uuid', async () => {
     useFakeSession('codex');
     commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'rollback-thread-id' });

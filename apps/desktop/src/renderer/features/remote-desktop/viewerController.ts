@@ -15,6 +15,7 @@ import {
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopLease,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings,
@@ -67,6 +68,7 @@ export interface ViewerSnapshot {
   safety: RemoteViewerSafety;
   receiveRate: number | null;
   videoQuality: VideoReceiveQuality | null;
+  turnAvailable: boolean | null;
   closing: boolean;
   credential: RemoteViewerCredentialState | null;
   credentialBusy: boolean;
@@ -180,6 +182,7 @@ export class DesktopViewerController {
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
+    turnAvailable: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -213,6 +216,7 @@ export class DesktopViewerController {
   private pasteWait = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSettings = false;
+  private preferenceRevision = 0;
   private offers = new Map<RemoteDesktopLease, number>();
   private mediaChanging = false;
   private settingsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,6 +263,7 @@ export class DesktopViewerController {
       request: this.request,
       send: (message) => this.runtime.receive(message),
       loadIce: (attempt) => api.ice(this.scope.generation, attempt),
+      beginDirect: (attempt) => api.ice(this.scope.generation, attempt, true),
       current: () =>
         this.session.lease && this.state.caps
           ? {
@@ -268,8 +273,10 @@ export class DesktopViewerController {
                 ...this.state.settings,
                 audio: this.state.settings.audio && this.state.caps.systemAudio === true,
               },
+              route: this.state.preferences.connectionRoute,
             }
           : null,
+      onIceAvailability: (turnAvailable) => this.publish({ turnAvailable }),
       onAttempt: () => this.clearVideoQuality(),
       onOfferStart: (lease) => {
         this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
@@ -434,6 +441,7 @@ export class DesktopViewerController {
       credentialBusy: false,
       credentialNotice: null,
       preferences: { ...DEFAULT_VIEWER_PREFERENCES },
+      turnAvailable: null,
       window: null,
       screen: null,
       screenSize: null,
@@ -767,12 +775,28 @@ export class DesktopViewerController {
       audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
     });
   }
+  connectionRoute(route: RemoteDesktopConnectionRoute): void {
+    if (route === this.state.preferences.connectionRoute) return;
+    this.publish({
+      preferences: { ...this.state.preferences, connectionRoute: route },
+      ...(route === 'direct' ? { turnAvailable: null } : {}),
+    });
+    this.media.resetPlan();
+    void this.preference({ connectionRoute: route });
+    this.pendingSettings = true;
+    if (this.settingsTimer) clearTimeout(this.settingsTimer);
+    this.settingsTimer = setTimeout(() => {
+      this.settingsTimer = null;
+      this.applySettings();
+    }, 0);
+  }
   async preference(patch: Partial<RemoteViewerPreferences>): Promise<void> {
     const scope = this.scope;
+    const revision = ++this.preferenceRevision;
     try {
       const preferences = await this.api.preferences?.(scope.generation, patch);
       if (this.scope !== scope || this.disposed || !preferences) return;
-      this.publish({ preferences });
+      if (revision === this.preferenceRevision) this.publish({ preferences });
       void this.refreshSafety();
     } catch {
       if (this.scope === scope)

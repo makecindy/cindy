@@ -357,9 +357,14 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
                 const pending = from > start && !lines.some((line) => line.kind === 'tool' && line.status === 'running')
                   ? latestPendingToolUse(rows, start, from, end) : undefined;
                 if (pending) {
-                  const source = outlined && !pending.id.startsWith('history-live:')
-                    ? (await deps.hydrate!(sessionId, [pending.id]))[0] : pending;
-                  if (source) lines = projectHistoryWorkLines([source, ...tail.map((row) => full.get(row.id) ?? row)], true);
+                  try {
+                    const source = outlined && !pending.id.startsWith('history-live:')
+                      ? (await deps.hydrate!(sessionId, [pending.id]))[0] : pending;
+                    if (source) lines = projectHistoryWorkLines([source, ...tail.map((row) => full.get(row.id) ?? row)], true);
+                  } catch {
+                    // The tail is already a complete preview. A failed extra read of an older
+                    // call should not discard the rows the user is currently seeing.
+                  }
                 }
                 break;
               }

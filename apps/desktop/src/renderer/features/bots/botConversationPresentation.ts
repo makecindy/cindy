@@ -90,6 +90,15 @@ function expandWorkGroups(items: readonly RenderItem[]): RenderItem[] {
     item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
 }
 
+/** Companion chats keep their own teammate journal for an unanswered turn, so the running
+ * process fold of normal tasks (a summary carrying `openTail`) is opened back into the
+ * inner groups and narration it wraps, in their original order. */
+function withoutProcessFolds(items: readonly RenderItem[]): RenderItem[] {
+  if (!items.some(item => item.type === 'work_group' && item.openTail !== undefined)) return items as RenderItem[];
+  return items.flatMap((item): RenderItem[] =>
+    item.type === 'work_group' && item.openTail !== undefined ? item.children : [item]);
+}
+
 /** Internal model prose stays in storage, not in the owner's companion chat.
  * Keep trace cards, errors and the existing expandable work records. */
 function withoutPrivateProse<T extends RenderItem>(items: readonly T[]): T[] {
@@ -119,7 +128,7 @@ export function simplifyBotRenderItems(
   const result: RenderItem[] = [];
   let window: RenderItem[] = [];
   let previousEnd: number | null = null;
-  for (const item of withoutPrivateProse(items)) {
+  for (const item of withoutPrivateProse(withoutProcessFolds(items))) {
     const start = renderItemStartMs(item);
     const end = renderItemEndMs(item);
     const userBoundary = item.type === 'message' && item.message.role === 'user';

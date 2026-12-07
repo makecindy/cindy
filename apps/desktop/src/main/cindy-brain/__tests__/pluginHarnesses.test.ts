@@ -555,6 +555,8 @@ describe('plugin harness registry', () => {
     r.publish({ harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true }] });
     r.registry.reconcile();
     expect(r.registry.list()[0]).toMatchObject({ remoteWorkspace: true });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, hostToolsOnly: true }))
+      .rejects.toThrow('REMOTE_AGENT_UNSUPPORTED');
     expect(r.registry.list()[0]).not.toHaveProperty('guestWorkspace');
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true });
@@ -567,11 +569,20 @@ describe('plugin harness registry', () => {
     expect(r.registry.list()[0]).toMatchObject({ remoteWorkspace: true, guestWorkspace: true });
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, guestWorkspace: true });
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({ hostToolsOnly: true });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, hostToolsOnly: true })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }))
+      .rejects.toThrow('REMOTE_AGENT_UNSUPPORTED');
     // An unavailable engine cannot keep the mode: it is not startable either way.
-    r.publish({ harnesses: [{ id: 'dsh', available: false, remoteWorkspace: true, guestWorkspace: true }] });
+    r.publish({ harnesses: [{ id: 'dsh', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }] });
     r.registry.reconcile();
     expect(r.registry.list()[0]).not.toHaveProperty('remoteWorkspace');
     expect(r.registry.list()[0]).not.toHaveProperty('guestWorkspace');
+    expect(r.registry.list()[0]).not.toHaveProperty('hostToolsOnly');
   });
 
   // 回归：启动或切号边界期首次 list() 缓存空列表后，owner scope 稳定变化时 list() 必须自动重算并通知
@@ -602,5 +613,71 @@ describe('plugin harness registry', () => {
     expect(r.registry.list()).toMatchObject([{ key: 'dsh-plugin:dsh' }]);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  // 宿主模型路由（protocol-compatibility/plugin-harnesses.md）：仅在插件显式声明对应协议时才允许注入
+  // hostModelProxy，且不可用引擎不保留 hostModelRouting。
+  it('projects hostModelRouting and refuses hostModelProxy when protocol is unsupported', async () => {
+    const proxy = {
+      url: 'http://127.0.0.1:41234',
+      token: 'tok-123',
+      protocol: 'openai-responses' as const,
+      modelId: 'grok-4.6',
+    };
+    const r = setup([ghost()], { harnesses: [{ id: 'dsh', available: true }] });
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: proxy }))
+      .rejects.toThrow('host model routing for protocol');
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, hostModelRouting: { protocols: ['openai-responses'] } }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({ hostModelRouting: { protocols: ['openai-responses'] } });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: { ...proxy, protocol: 'anthropic-messages' } }))
+      .rejects.toThrow('host model routing for protocol');
+    await expect(r.registry.spawn('dsh-plugin:dsh', { hostModelProxy: proxy })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { hostModelProxy: proxy });
+
+    r.publish({ harnesses: [{ id: 'dsh', available: false, hostModelRouting: { protocols: ['openai-responses'] } }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+  });
+
+  // 静态清单声明 hostModelRouting（如 Grok Harness）：CLI 未安装（available: false）时不能开放运行时
+  // hostModelRouting 代理，但必须保留 hostModelRoutingDeclared 以便设置页始终将其视为纯 Harness。tier: unit。
+  it('retains hostModelRoutingDeclared from manifest even while unavailable, without enabling active routing', async () => {
+    const manifestRoutedGhost = ghost({
+      manifest: {
+        ...ghost().manifest,
+        id: 'grok-acp',
+        harnesses: [{
+          id: 'grok',
+          name: 'Grok Harness',
+          protocol: 'acp',
+          entry: 'engine.js',
+          hostModelRouting: { protocols: ['openai-responses'] },
+        }],
+      },
+      approvedHarnesses: ['grok'],
+    });
+    const r = setup([manifestRoutedGhost]);
+    expect(r.registry.list()[0]).toMatchObject({ availability: { state: 'unknown' }, hostModelRoutingDeclared: true });
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+    r.publish({ harnesses: [{ id: 'grok', available: false, reason: 'not-installed' }] });
+    r.registry.reconcile();
+    const unavailable = r.registry.list()[0];
+    expect(unavailable).toMatchObject({
+      key: 'grok-acp:grok',
+      availability: { state: 'unavailable', reason: 'not-installed' },
+      hostModelRoutingDeclared: true,
+    });
+    expect(unavailable).not.toHaveProperty('hostModelRouting');
+
+    r.publish({ harnesses: [{ id: 'grok', available: true }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+    });
   });
 });

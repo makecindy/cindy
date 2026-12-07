@@ -36,6 +36,8 @@ export interface OrcaExecutionDeviceView {
   /** The Lead and execution host support an independent remote Agent location. */
   supportsAgentDevice?: boolean;
   supportsModelGroup?: boolean;
+  /** The execution host supports binding a remote Worker to one of its local companions. */
+  supportsCompanionWorker?: boolean;
 }
 
 /** 运行设备上 open 可能要准备工作目录并启动 Agent，给足执行与回程余量。 */
@@ -89,6 +91,14 @@ export interface OrcaRemoteWorkerCaps {
   agentDevice?: boolean;
   modelGroup?: true;
   pluginEngines?: true;
+  companionWorker?: true;
+}
+
+export interface OrcaRemoteWorkerCompanionSummary {
+  id: string;
+  name: string;
+  avatar?: string | null;
+  avatarColor?: string | null;
 }
 
 export const ORCA_REMOTE_WORKER_BRIDGE_TOOLS = ['send_to_lead', 'read_lead_history', 'read_lead', 'lead_status'] as const;
@@ -99,6 +109,7 @@ export interface OrcaRemoteWorkerBridgeRequest {
   args: Record<string, unknown>;
   /** Host-captured inputs consumed by the reporting turn; absent on older peers. */
   reportedInputClientIds?: string[];
+  senderMessageClientId?: string;
 }
 
 export function parseOrcaRemoteWorkerBridgeRequest(raw: unknown): OrcaRemoteWorkerBridgeRequest {
@@ -116,6 +127,9 @@ export function parseOrcaRemoteWorkerBridgeRequest(raw: unknown): OrcaRemoteWork
     tool: raw.tool as OrcaRemoteWorkerBridgeRequest['tool'], args: raw.args,
     ...(raw.reportedInputClientIds !== undefined
       ? { reportedInputClientIds: [...new Set(raw.reportedInputClientIds as string[])] }
+      : {}),
+    ...(raw.tool === 'send_to_lead' && isOrcaRemoteWorkerSessionId(raw.senderMessageClientId)
+      ? { senderMessageClientId: raw.senderMessageClientId }
       : {}),
   };
 }
@@ -146,6 +160,38 @@ export interface OrcaRemoteWorkerModelsResult {
     message?: string;
     models: Array<{ id: string; label: string; efforts?: string[] }>;
   }>;
+  /** User-authored custom smart routes on the execution computer (append-only; omitted by older hosts). */
+  customRoutes?: Array<{
+    id: string;
+    name: string;
+    note?: string;
+    models: string[];
+    strategy: string;
+    effort?: string;
+    sources: number;
+    available?: boolean;
+  }>;
+  /** Merged provider routes on the execution computer (append-only; omitted by older hosts). */
+  mergedProviderRoutes?: Array<{
+    id: string;
+    name: string;
+    parentName: string;
+    strategy: string;
+    sources: number;
+  }>;
+  /** Legacy flat model-groups summary (append-only; omitted by older hosts). */
+  modelGroups?: Array<{
+    id: string;
+    name: string;
+    kind?: 'custom' | 'merged_provider';
+    note?: string;
+    models?: string[];
+    effort?: string;
+    parentName?: string;
+    strategy: string;
+    sources: number;
+    available?: boolean;
+  }>;
 }
 
 export interface OrcaRemoteWorkerModel {
@@ -159,6 +205,10 @@ export interface OrcaRemoteWorkerOpenRequest {
   /** 控制端生成的运行设备任务 id；同一 id 重复 open 幂等。 */
   sessionId: string;
   agentKind: OrcaRemoteWorkerAgentKind;
+  /** 可选：运行设备上要以伙伴身份上岗的本机伙伴 id。 */
+  botId?: string;
+  /** 为 true 且携带 botId、未显式覆写模型时，由运行设备按该伙伴自己的默认模型与引擎启动。 */
+  useCompanionModelDefaults?: boolean;
   /** 缺省 = 运行设备的默认模型与来源。 */
   model?: string;
   modelGroup?: string;
@@ -189,6 +239,8 @@ export interface OrcaRemoteWorkerOpenResult {
   fastMode?: boolean | 'ultrafast';
   agentDeviceId?: string | null;
   providerId?: string | null;
+  /** 运行设备已绑定的伙伴身份快照（仅伙伴 Worker 返回）。 */
+  companion?: OrcaRemoteWorkerCompanionSummary;
 }
 
 export interface OrcaRemoteWorkerReleaseRequest {
@@ -273,9 +325,21 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
     throw new Error('[INVALID_PARAMS] plugin engine remote worker requires providerId acp-plugin:<plugin>:<harness>');
   }
   const effort = optString(raw.effort, 32);
+  let botId: string | undefined;
+  if (raw.botId !== undefined) {
+    if (!isOrcaRemoteWorkerSessionId(raw.botId)) {
+      throw new Error('[INVALID_PARAMS] botId must be a safe id');
+    }
+    botId = raw.botId;
+  }
+  if (raw.useCompanionModelDefaults !== undefined && typeof raw.useCompanionModelDefaults !== 'boolean') {
+    throw new Error('[INVALID_PARAMS] useCompanionModelDefaults must be boolean');
+  }
   return {
     sessionId: raw.sessionId,
     agentKind: agentKind as OrcaRemoteWorkerAgentKind,
+    ...(botId ? { botId } : {}),
+    ...(botId && raw.useCompanionModelDefaults === true ? { useCompanionModelDefaults: true } : {}),
     ...(model ? { model } : {}),
     ...(modelGroup ? { modelGroup } : {}),
     ...(providerId ? { providerId } : {}),
@@ -291,6 +355,19 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
       workerLabel: requiredString(raw.lead.workerLabel, 'lead.workerLabel', 32),
     },
   };
+}
+
+/** The first archive call discovers the target; only a matching confirmation may stop a remote run. */
+export type OrcaArchiveTarget = { deviceId: string; runId: string } | { deviceId: null; runId: string | null };
+
+export function parseOrcaArchiveTarget(value: unknown): OrcaArchiveTarget {
+  if (isRecord(value) && value.deviceId === null && (value.runId === null || isOrcaRemoteWorkerSessionId(value.runId))) {
+    return { deviceId: null, runId: value.runId };
+  }
+  if (!isRecord(value) || !isOrcaRemoteWorkerSessionId(value.deviceId) || !isOrcaRemoteWorkerSessionId(value.runId)) {
+    throw new Error('[INVALID_PARAMS] invalid Worker archive target');
+  }
+  return { deviceId: value.deviceId, runId: value.runId };
 }
 
 export function parseOrcaRemoteWorkerReleaseRequest(raw: unknown): OrcaRemoteWorkerReleaseRequest {

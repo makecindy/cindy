@@ -40,6 +40,7 @@ export function FileBrowserSegmentedControl<T extends string>({
     return (
       <View accessibilityLabel={accessibilityLabel} style={style} testID={testID}>
         <SegmentedControl
+          accessibilityLabel={accessibilityLabel}
           appearance={mode}
           onChange={({ nativeEvent }) => {
             const next = options[nativeEvent.selectedSegmentIndex];

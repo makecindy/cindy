@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { ErrorBanner } from '../ErrorBanner';
@@ -107,6 +108,22 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 describe('ErrorBanner OpenAI connection recovery', () => {
+  // #15423, unit/jsdom: empty companion admission never reaches switch
+  // preparation. The ordinary precondition fallback used to show raw codes and
+  // offer only an ineffective retry; exercise the actual banner recovery action.
+  it('offers model selection for an empty companion chain without leaking the refusal code', () => {
+    const select = vi.fn();
+    const retry = vi.fn();
+    render(<ErrorBanner error="[PRECONDITION_FAILED] 请先选择已开启的伙伴模型"
+      retryText="original queued input" onRetry={retry} onReselectFailedModel={select} />);
+    expect(screen.getByText('chat.errorBanner.companionModelRequired')).toBeTruthy();
+    expect(screen.queryByText(/PRECONDITION_FAILED/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.forkRecovery.selectModel' }));
+    expect(select).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   // #10187: both live and restored tail errors keep the existing recovery action
   // and hide unchanged retry, even when the failed input has a retryText (unit).
   it.each(['live', 'tail'] as const)('offers a route change for %s rejected shared history', surface => {
@@ -404,6 +421,21 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     rerender(banner);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  // #14989 · unit: live summary (not collapsed diagnostics) must explain the Host-confirmed update.
+  it.each([
+    { update: true, reason: 'acp-agent-exited', prefix: '' },
+    { update: false, reason: 'acp-agent-exited', prefix: '' },
+    { update: true, reason: undefined, prefix: 'LAZY_CREATE_FAILED: ' },
+    { update: true, reason: undefined, prefix: 'REHYDRATE_FAILED: ' },
+  ])('shows only confirmed update cause in the live summary ($prefix$reason)', ({ update, reason, prefix }) => {
+    render(<ErrorBanner agentKind="acp" errorReason={reason} error={prefix + (update
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} onRetry={vi.fn()} />);
+    expect(screen.getByText(update
+      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByText(update
+      ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
   });
 
   // Unit regression: startup account errors need actionable copy, not replyFailed.
@@ -1540,6 +1572,70 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
     expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'codexResets.limitAction' })).toBeNull();
+  });
+
+  // Regression (unit): reset credit queries must follow errorSourceProviderId (not a later
+  // switched composer providerId like 'xd') and must never query created subscription pool
+  // providers (`openai-sub-*`) that the per-provider codex-rate-limits handler rejects.
+  it('queries reset credits for errorSourceProviderId after switching away and skips created subscription pool providers', async () => {
+    const key = '00000000-0000-4000-8000-000000000002';
+    mocks.getCodexRateLimits.mockResolvedValue({
+      account: { email: 'te***@example.test', accountId: '…123456', planType: 'plus' },
+      rateLimits: { primary: { usedPercent: 100 } }, rateLimitsByLimitId: null,
+      rateLimitResetCredits: { availableCount: 1, credits: null },
+      resetOffer: { idempotencyKey: key, expiresAt: null, validUntil: Date.now() + 60_000 },
+    });
+    const listProviders = vi.fn(async () => ({
+      providers: [
+        {
+          id: 'openai-sub-a1b2c3d4',
+          name: 'OpenAI · two',
+          source: 'builtin',
+          connected: true,
+          agents: ['codex'],
+          auth: { method: 'oauth' },
+          subscriptionPool: 'openai',
+          routing: {},
+          models: {},
+        },
+      ],
+    }));
+    Object.assign(window.electronAPI.maker, {
+      listProviders,
+      onProvidersChanged: () => () => {},
+    });
+
+    const first = render(
+      <ErrorBanner
+        error="usageLimitExceeded"
+        retryText="retry"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        providerId="xd"
+        errorSourceProviderId="openai"
+        usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+      />,
+    );
+    const action = await screen.findByRole('button', { name: 'codexResets.limitAction' });
+    expect(mocks.getCodexRateLimits).toHaveBeenCalledWith();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalledWith('xd');
+    await act(async () => fireEvent.click(action));
+    expect(mocks.consumeReset).toHaveBeenCalledExactlyOnceWith(key, 'openai');
+    first.unmount();
+
+    mocks.getCodexRateLimits.mockClear();
+    render(
+      <ErrorBanner
+        error="usageLimitExceeded"
+        retryText="retry"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        providerId="openai-sub-a1b2c3d4"
+        usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+      />,
+    );
+    await act(async () => {});
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
   });
 
   it('explains an organization Codex limit and keeps the raw 429 response available', () => {

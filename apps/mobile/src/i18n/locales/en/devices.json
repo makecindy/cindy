@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "Got it",
   "usageOther": "Other",
   "usageTitle": "Usage overview",
+  "usageAllComputers": "All computers",
+  "usageAllWaitingNotice": "Waiting for data: {{names}}",
+  "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
   "usageOnlyDevice": "{{name}} only",
   "usagePlans": "Plan allowances",
   "usageBudget": "Remaining period budget",
@@ -151,7 +154,75 @@
         "failed": "Could not update Cindy on “{{name}}”."
       }
     },
-    "systemSection": "System & version"
+    "systemSection": "System & version",
+    "wol": {
+      "wakeButton": "Wake",
+      "wakeA11y": "Wake {{name}} over LAN",
+      "wakingShort": "Waking…",
+      "waitingShort": "Waiting…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” is already online.",
+        "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
+        "rateLimited": "Too many wake requests. Wait a moment and try again.",
+        "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
+        "failed": "Could not wake “{{name}}”."
+      }
+    },
+    "iconEditor": {
+      "title": "Edit device icon",
+      "edit": "Edit icon",
+      "sectionLabel": "Icon",
+      "default": "Reset to default",
+      "defaultPlatformHint": "Default (OS platform)",
+      "defaultCloudHint": "Default (Cindy Cloud)",
+      "ownImage": "Custom image",
+      "saveError": "Could not save the device icon. Try again.",
+      "imageError": "Could not read that image. Try a PNG, JPG, or WebP file.",
+      "cancel": "Cancel",
+      "save": "Save",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Phone",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Home",
+        "building": "Office",
+        "briefcase": "Work",
+        "globe": "Remote region",
+        "sparkles": "Primary",
+        "rocket": "Build & release",
+        "wrench": "Dev & debug",
+        "shield": "Secure",
+        "bot": "AI host",
+        "gamepad": "Test device",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Handheld"
+      },
+      "defaultDetectedHint": "Default · Detected {{label}}"
+    }
   },
   "common": {
     "cancel": "Cancel",
@@ -470,7 +541,8 @@
       "orcaRemoteLead": "Collaboration from {{device}}",
       "createdByTask": "Opened by another task",
       "createdByTaskNamed": "Opened by task “{{title}}”",
-      "unknownDevice": "another computer"
+      "unknownDevice": "another computer",
+      "im": "IM group"
     },
     "accounts": {
       "title": "Switch account",
@@ -548,9 +620,12 @@
       },
       "taskInfoHeading": "Session info",
       "taskInfo": {
-        "teammate": "Buddy avatar",
-        "project": "Project icon and name",
+        "project": "Project icon",
+        "projectName": "Project name",
         "harness": "Harness icon",
+        "automation": "Automation icon",
+        "teammate": "Buddy avatar",
+        "remote": "Remote device icon",
         "time": "Time",
         "pr": "PR status",
         "tokens": "Tokens",
@@ -627,7 +702,8 @@
       "groupHint": {
         "device": "Outermost",
         "dialogue": "Sessions without a project",
-        "automation": "Automation runs"
+        "automation": "Automation runs",
+        "im": "Tasks from IM channels"
       },
       "sortByHint": {
         "priority": "Waiting on you first",
@@ -643,12 +719,17 @@
       "hideOptions": {
         "automations": "Automation tasks",
         "taskCreated": "Tasks from other tasks",
-        "teammates": "Buddy tasks"
+        "teammates": "Buddy tasks",
+        "im": "IM tasks"
       },
       "taskInfoSection": {
         "identity": "Session markers",
         "meta": "Right-side details · shown in the order you select"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Manage devices",
+      "automationGenerated": "Created by automation"
     },
     "search": {
       "placeholder": "Search titles or content…",

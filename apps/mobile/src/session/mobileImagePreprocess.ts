@@ -2,15 +2,24 @@
  * mobileImagePreprocess.ts — 本机图片上传前降采样 / 压缩。
  * ---------------------------------------------------------------------------
  * 拍照 / 相册原图(quality 1 的 12MP+ JPEG 动辄 5-10MB)直传 OSS 是「拍照后照片
- * 半天不出现」的主因之一。附件的下游消费者是 agent(Anthropic API 对图片长边
- * 上限 ~1568px,超出会被服务端再压),长边 2048 + JPEG 0.8 对模型输入零损失,
- * 上传体积却能降一个数量级。
+ * 半天不出现」的主因之一。普通照片与单屏截图按长边 2048 + JPEG 0.8 降采样,
+ * 上传体积可降一个数量级;超长截图 / 全景经共享 `planUploadImageResize` 保留
+ * 短边下限(800px)并用总像素(12MP)与单边硬上限(16384px)兜底,避免短边被压到
+ * ~100px 导致文字完全不可读。
  *
  *   - 决策(plan)是纯函数,node 可单测;
  *   - 执行(expo-image-manipulator)动态 import + deps 注入,测试不碰原生层;
  *   - gif 跳过(重编码会毁动画);png / webp 只在需要缩尺寸时处理并输出 png(不毁透明);
  *   - 处理失败或产物反而更大时回退原图——压缩只能锦上添花,不能挡住发图。
  */
+
+import {
+  UPLOAD_IMAGE_HARD_MAX_LONG_EDGE,
+  UPLOAD_IMAGE_MAX_LONG_EDGE,
+  UPLOAD_IMAGE_MAX_PIXELS,
+  UPLOAD_IMAGE_MIN_SHORT_EDGE,
+  planUploadImageResize,
+} from '@cindy/maker-shared/upload-image-resize';
 
 export interface MobileImagePreprocessInput {
   uri: string;
@@ -39,8 +48,14 @@ export interface MobileImagePreprocessPlan {
   compress: number;
 }
 
-/** 长边超过此值才缩尺寸;2048 > Anthropic 服务端上限(~1568),模型侧零损失。 */
-export const MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE = 2048;
+/** 普通照片 / 单屏截图的长边上限(px)。 */
+export const MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE = UPLOAD_IMAGE_MAX_LONG_EDGE;
+/** 超长截图 / 全景保留的短边下限(px),避免文字被压糊。 */
+export const MOBILE_IMAGE_UPLOAD_MIN_SHORT_EDGE = UPLOAD_IMAGE_MIN_SHORT_EDGE;
+/** 超长图降采样总像素上限(width × height)。 */
+export const MOBILE_IMAGE_UPLOAD_MAX_PIXELS = UPLOAD_IMAGE_MAX_PIXELS;
+/** 极端长宽比的单边硬上限(px)。 */
+export const MOBILE_IMAGE_UPLOAD_HARD_MAX_LONG_EDGE = UPLOAD_IMAGE_HARD_MAX_LONG_EDGE;
 export const MOBILE_IMAGE_UPLOAD_JPEG_QUALITY = 0.8;
 /** 文件小于此值时不值得重编码,直接原样上传。 */
 export const MOBILE_IMAGE_UPLOAD_SKIP_BYTES = 400 * 1024;
@@ -51,19 +66,20 @@ export const MOBILE_IMAGE_UPLOAD_SKIP_BYTES = 400 * 1024;
 export const MOBILE_IMAGE_PREPROCESS_MAX_BYTES = 30 * 1024 * 1024;
 
 /**
- * 仅在已知尺寸且长边超过上传上限时返回等比缩放目标;
- * 尺寸未知或未超限时返回 null(避免 manipulator.resize 放大小图)。
+ * 仅在已知完整尺寸且需要降采样时返回等比缩放目标;
+ * 普通比例按长边 2048 缩,超长截图 / 全景保留短边下限并受总像素 / 单边硬上限兜底;
+ * 尺寸未知、不完整或无需缩图时返回 null(避免 manipulator.resize 放大小图)。
  */
 export function planMobileImageLongEdgeResize(
   width?: number | null,
   height?: number | null,
 ): MobileImageResizeTarget | null {
-  const normalizedWidth = normalizeDim(width);
-  const normalizedHeight = normalizeDim(height);
-  if (Math.max(normalizedWidth, normalizedHeight) <= MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE) {
-    return null;
-  }
-  return resizeForLongEdge(normalizedWidth, normalizedHeight);
+  const target = planUploadImageResize(width, height);
+  if (!target) return null;
+  // 只给长边一维,manipulator 按比例算另一维(精度更高且不会因短边舍入突破硬上限)。
+  return target.width >= target.height
+    ? { width: target.longEdge }
+    : { height: target.longEdge };
 }
 
 /**
@@ -164,20 +180,6 @@ export async function preprocessMobileImageForUpload(
     }
   }
   return original;
-}
-
-function normalizeDim(value: number | null | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
-}
-
-function resizeForLongEdge(
-  width: number,
-  height: number,
-): { width: number } | { height: number } {
-  // 只给长边一维,manipulator 会按比例算另一维。
-  return width >= height
-    ? { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }
-    : { height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE };
 }
 
 /**

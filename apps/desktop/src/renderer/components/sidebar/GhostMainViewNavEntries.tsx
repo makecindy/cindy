@@ -14,8 +14,8 @@ import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { hasPluginPlacementMemory, useGlobalTabs } from '@/features/right-sidebar/globalTabs';
 import {
@@ -105,19 +105,7 @@ export function GhostMainViewNavEntry({
         if (!isOpen) setContextMenuPos(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          style={{
-            position: 'fixed',
-            left: contextMenuPos?.x ?? 0,
-            top: contextMenuPos?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={contextMenuPos?.x ?? 0} y={contextMenuPos?.y ?? 0} />
       <DropdownMenuContent align="start" sideOffset={2}>
         <DropdownMenuItem
           onClick={() => {

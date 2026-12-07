@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "知道了",
   "usageOther": "其他",
   "usageTitle": "用量概览",
+  "usageAllComputers": "全部电脑",
+  "usageAllWaitingNotice": "暂未同步：{{names}}",
+  "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
   "usageOnlyDevice": "仅 {{name}}",
   "usagePlans": "套餐余量",
   "usageBudget": "本期预算剩余",
@@ -151,7 +154,75 @@
         "failed": "未能更新「{{name}}」上的 Cindy。"
       }
     },
-    "systemSection": "系统与版本"
+    "systemSection": "系统与版本",
+    "wol": {
+      "wakeButton": "远程唤醒",
+      "wakeA11y": "通过局域网远程唤醒 {{name}}",
+      "wakingShort": "唤醒中…",
+      "waitingShort": "等待上线…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。"
+      }
+    },
+    "iconEditor": {
+      "title": "编辑设备图标",
+      "edit": "编辑图标",
+      "sectionLabel": "图标",
+      "default": "恢复默认",
+      "defaultPlatformHint": "默认（系统平台）",
+      "defaultCloudHint": "默认（官方云主机）",
+      "ownImage": "自定义图片",
+      "saveError": "未能保存设备图标，请重试。",
+      "imageError": "无法读取该图片，请换一张 PNG、JPG 或 WebP 图片。",
+      "cancel": "取消",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy 云主机",
+        "laptop": "笔记本",
+        "desktop": "台式显示器",
+        "pc-case": "主机",
+        "server": "服务器",
+        "cloud": "云端",
+        "smartphone": "手机",
+        "tablet": "平板",
+        "terminal": "终端",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "家里",
+        "building": "办公室",
+        "briefcase": "工作",
+        "globe": "海外节点",
+        "sparkles": "主力机",
+        "rocket": "构建与发布",
+        "wrench": "开发调试",
+        "shield": "安全专用",
+        "bot": "AI 主机",
+        "gamepad": "测试机",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "树莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "迷你主机",
+        "handheld": "掌机"
+      },
+      "defaultDetectedHint": "默认 · 自动识别为 {{label}}"
+    }
   },
   "common": {
     "cancel": "取消",
@@ -470,7 +541,8 @@
       "orcaRemoteLead": "来自 {{device}} 的协同",
       "createdByTask": "由其他任务创建",
       "createdByTaskNamed": "由任务「{{title}}」创建",
-      "unknownDevice": "另一台电脑"
+      "unknownDevice": "另一台电脑",
+      "im": "IM 分组"
     },
     "accounts": {
       "title": "切换账号",
@@ -548,9 +620,12 @@
       },
       "taskInfoHeading": "任务信息",
       "taskInfo": {
-        "teammate": "伙伴头像",
-        "project": "项目图标和名称",
+        "project": "项目图标",
+        "projectName": "项目名称",
         "harness": "Harness 图标",
+        "automation": "自动化图标",
+        "teammate": "伙伴头像",
+        "remote": "远程设备图标",
         "time": "时间",
         "pr": "PR 状态",
         "tokens": "Token",
@@ -627,7 +702,8 @@
       "groupHint": {
         "device": "最外层",
         "dialogue": "没有项目的任务",
-        "automation": "自动化运行的任务"
+        "automation": "自动化运行的任务",
+        "im": "来自 IM 渠道的任务"
       },
       "sortByHint": {
         "priority": "等你处理的在前",
@@ -643,12 +719,17 @@
       "hideOptions": {
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
-        "teammates": "伙伴的任务"
+        "teammates": "伙伴的任务",
+        "im": "IM 任务"
       },
       "taskInfoSection": {
         "identity": "任务标识",
         "meta": "右侧信息 · 按勾选顺序显示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "管理设备",
+      "automationGenerated": "由自动化创建"
     },
     "search": {
       "placeholder": "搜索标题或内容…",
@@ -1110,7 +1191,7 @@
     "automationInvalid": "自动化定义无法转换，尚未创建。",
     "itemFailed": "此项未完成，可重试或查看导入详情。",
     "chatPartial": "伙伴已创建，但部分资料未完整保存。以下项目仍需处理；其他内容和对话可以正常使用。",
-    "imBotOwnerMissing": "没找到主人的用户 ID，请到伙伴的「消息平台」页把这个机器人连上。",
+    "imBotOwnerMissing": "没找到绑定用户的 ID，请到伙伴的「消息平台」页把这个机器人连上。",
     "imBotGatewayRunning": "原来的网关还在用这个机器人。先停掉它，再到「消息平台」页连接。",
     "imBotInUse": "这个机器人已经在这台电脑上用了：在 设置 → IM 机器人 里，或者在另一位伙伴那里。",
     "imBotConnectFailed": "没能连上这个机器人，请到伙伴的「消息平台」页重试。",
@@ -1119,7 +1200,7 @@
     "bots": "消息机器人",
     "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
     "sourceDisabled": "原来已停用",
-    "botOwner": "主人 ID {{id}}",
+    "botOwner": "绑定用户 ID {{id}}",
     "grokBotExportInvalid": "没有识别到有效的 Grok Bot 导出内容。请复制 Bot 的完整 JSON 回复，或选择导出文件（.json / .zip）。",
     "grokBotExportSecrets": "导出内容包含密钥或令牌字段，已拒绝读取。请移除敏感信息后再重新导出。",
     "grokBotReviewNote": "未勾选的记忆与自动化不会直接写入，创建后将交由这位伙伴陪你核对上下文再整理落地。",

@@ -13,6 +13,7 @@ export type DisclosureController = {
   pending: Array<() => void>;
   registered: DisclosureLevel;
   requested: DisclosureLevel;
+  activeHolds: Set<symbol>;
   setLevel: ((level: DisclosureLevel) => void) | null;
   timer: ReturnType<typeof setTimeout> | null;
 };
@@ -23,12 +24,18 @@ export type DisclosureController = {
  */
 export const DISCLOSURE_WINDOW_TAIL_MS = listDisclosureMotion.duration + 300;
 
+const NOOP_RELEASE = () => {};
+
 export function createDisclosureController(): DisclosureController {
-  return { pending: [], registered: 0, requested: 0, setLevel: null, timer: null };
+  return { pending: [], registered: 0, requested: 0, activeHolds: new Set(), setLevel: null, timer: null };
 }
 
 function scheduleClose(controller: DisclosureController) {
-  if (controller.timer) clearTimeout(controller.timer);
+  if (controller.timer) {
+    clearTimeout(controller.timer);
+    controller.timer = null;
+  }
+  if (controller.activeHolds.size > 0) return;
   controller.timer = setTimeout(() => {
     controller.timer = null;
     controller.registered = 0;
@@ -50,6 +57,31 @@ export function openDisclosureWindow(controller: DisclosureController, level: Di
     controller.setLevel(level);
   }
   return true;
+}
+
+/**
+ * 为持续手势(如任务行长滑完成 / 归档)提前挂上并持续保活列表过渡窗口,避免拖动手势超过
+ * DISCLOSURE_WINDOW_TAIL_MS 时窗口提前收回。返回幂等的 release 函数:全部保活释放后按
+ * 正常尾窗收回。
+ */
+export function holdDisclosureWindow(
+  controller: DisclosureController,
+  level: DisclosureLevel,
+  motionAllowed: boolean,
+): () => void {
+  if (!openDisclosureWindow(controller, level, motionAllowed)) return NOOP_RELEASE;
+  const token = Symbol();
+  controller.activeHolds.add(token);
+  if (controller.timer) {
+    clearTimeout(controller.timer);
+    controller.timer = null;
+  }
+  return () => {
+    if (!controller.activeHolds.delete(token)) return;
+    if (controller.activeHolds.size === 0 && controller.requested > 0 && controller.setLevel) {
+      scheduleClose(controller);
+    }
+  };
 }
 
 /**
@@ -82,6 +114,7 @@ export function detachDisclosureScope(controller: DisclosureController) {
   controller.setLevel = null;
   controller.registered = 0;
   controller.requested = 0;
+  controller.activeHolds.clear();
   if (controller.timer) {
     clearTimeout(controller.timer);
     controller.timer = null;

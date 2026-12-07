@@ -38,7 +38,7 @@ vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, View: Box, StyleSheet:
   Pressable: ({ children, onPress, disabled, testID }: any) => <div data-testid={testID} onClick={disabled ? undefined : onPress}>{children}</div>,
 }));
 vi.mock('lucide-react-native', () => ({ Menu: () => null, Folder: () => null, Monitor: () => null,
-  Smartphone: () => null, Pin: () => <span data-testid="pin" />,
+  Smartphone: () => null, Timer: () => <span data-testid="timer" />,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => `${h.language}:${key}` }) }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'),
@@ -98,7 +98,7 @@ const press = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 function setup(horizontal: boolean) {
   let task = 'A';
   let available = true, detailsOnly = false, filesDisabled = false, live = false, list = true, portrait = false;
-  let title = 'Task', notice: string | null = null, tag = 'Tag', pinned = false, syncing = false, rename = true;
+  let title = 'Task', notice: string | null = null, tag = 'Tag', automation = false, syncing = false, rename = true;
   const actions: string[] = [];
   const page = () => {
     // Capture the task like the actual route callbacks: the registered buttons
@@ -110,7 +110,8 @@ function setup(horizontal: boolean) {
       onFiles: action('files'), onDetails: action('details'), onDesktop: action('desktop') };
     return horizontal ? <SessionStackHeader listOnly={portrait && list} {...props} titleMaxWidth={240} title={title}
       tags={[{ id: 'tag', name: tag, color: 'red', favoriteOrder: null, revision: 1 }]}
-      notice={notice} pinned={pinned} syncing={syncing} syncingImmediately={false}
+      automation={automation ? { label: 'Automations', onPress: action('automation') } : undefined}
+      notice={notice} syncing={syncing} syncingImmediately={false}
       onTagsPress={action('tags')} onTitleDoubleTap={rename ? action('rename') : undefined}
       onBack={action('back')} onOpenSessionList={list ? action('list') : undefined} />
       : <SessionStackActions {...props} />;
@@ -118,11 +119,11 @@ function setup(horizontal: boolean) {
   const view = render(<Navigator page={page} />);
   return { actions, view, refresh() { view.rerender(<Navigator page={page} />); },
     change(next: Partial<{ task: string; available: boolean; detailsOnly: boolean; filesDisabled: boolean; live: boolean; list: boolean; portrait: boolean;
-      title: string; notice: string | null; tag: string; pinned: boolean; syncing: boolean; rename: boolean }>) {
+      title: string; notice: string | null; tag: string; automation: boolean; syncing: boolean; rename: boolean }>) {
       task = next.task ?? task; available = next.available ?? available; detailsOnly = next.detailsOnly ?? detailsOnly;
       filesDisabled = next.filesDisabled ?? filesDisabled; live = next.live ?? live; list = next.list ?? list; portrait = next.portrait ?? portrait;
       title = next.title ?? title; notice = next.notice === undefined ? notice : next.notice;
-      tag = next.tag ?? tag; pinned = next.pinned ?? pinned; syncing = next.syncing ?? syncing; rename = next.rename ?? rename;
+      tag = next.tag ?? tag; automation = next.automation ?? automation; syncing = next.syncing ?? syncing; rename = next.rename ?? rename;
       this.refresh();
     } };
 }
@@ -181,16 +182,19 @@ it('shows only the sidebar button in drawer portrait and restores Back when resi
 it('refreshes title, tags, status, theme and language while removing optional actions', () => {
   const page = setup(true);
   h.dark = true; h.language = 'zh';
-  page.change({ title: 'Changed', tag: 'Changed tag', notice: 'Offline', pinned: true, syncing: true, list: false, rename: false });
+  page.change({ title: 'Changed', tag: 'Changed tag', notice: 'Offline', automation: true, syncing: true, list: false, rename: false });
   expect(screen.getByTestId('session.title').textContent).toBe('Changed');
-  expect(screen.getByTestId('pin')).toBeTruthy(); expect(screen.getByTestId('syncing')).toBeTruthy();
+  expect(screen.getByTestId('session.headerAutomation')).toBeTruthy();
+  expect(screen.getByTestId('timer')).toBeTruthy();
+  expect(screen.getByTestId('syncing')).toBeTruthy();
   expect(screen.getByText('Offline')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'tags' }).textContent).toBe('Changed tag');
   expect(page.view.container.querySelector('[data-tint="white"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /home.drawer/ })).toBeNull();
+  fireEvent.click(screen.getByTestId('session.headerAutomation'));
   press('zh:session.menu.details');
   fireEvent.click(screen.getByTestId('session.titleArea')); fireEvent.click(screen.getByTestId('session.titleArea'));
-  expect(page.actions).toEqual(['A:details']);
+  expect(page.actions).toEqual(['A:automation', 'A:details']);
 });
 
 it('settles shared back/new-task buttons, refreshes callbacks and unregisters on exit', () => {

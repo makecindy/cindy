@@ -488,13 +488,15 @@ describe('error notification', () => {
     expect((coll.events[0].data as { message: string }).message).toBe('rate limit');
   });
 
-  it('willRetry=true → 不 emit (server 自己重试, 不打扰 UI)', () => {
+  it('willRetry=true → emit 非终止进度，任务继续运行', () => {
     translateErrorNotification(
       { threadId: 't1', turnId: 'turn-1', willRetry: true, error: { message: 'transient' } },
       coll.queue,
       { rt, log },
     );
-    expect(coll.events).toHaveLength(0);
+    expect(coll.events).toEqual([
+      expect.objectContaining({ type: 'error', data: expect.objectContaining({ willRetry: true, isTerminal: false }) }),
+    ]);
   });
 });
 

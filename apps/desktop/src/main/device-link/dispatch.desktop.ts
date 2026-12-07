@@ -43,6 +43,7 @@ import {
 } from './remote-workdir-guard';
 import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { getRemoteVoiceCallBridge } from '../voice-conversation/index.js';
+import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalService.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
@@ -54,12 +55,20 @@ export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnaps
 }
 
 export const {
+  dispatchDaemonBusinessInvoke,
+  attachDaemonInboundBridge,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  noteDaemonEdgeOffline,
+  sameAccountCapabilities,
+  setRemoteDesktopDelegatedCheck,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,
   setRemoteReviewInputGuard,
   setProviderShareAccess,
   notifyProviderShareCatalogChanged,
   invalidateSharedProviderCatalogCache,
+  invalidateRemoteTerminalAuthorization,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,
@@ -72,6 +81,7 @@ export const {
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
   setDeviceRemoteSettingsRemoteHandler,
+  setWolRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,
@@ -182,4 +192,5 @@ export const {
   // Created by the device-link service once it starts; read per request.
   sshAccessTarget: () => currentSshAccessTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
+  remoteTerminal: () => getDesktopRemoteTerminalService(),
 });

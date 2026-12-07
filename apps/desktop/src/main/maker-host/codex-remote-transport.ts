@@ -34,6 +34,7 @@ import path from 'node:path';
 
 import type { RemoteHost, ExecStreamHandle } from '@cindy/maker-remote-ssh';
 import { REMOTE_INSTALL_ROOT } from '@cindy/maker-remote-ssh';
+import { createIpcError } from '../../shared/ipc-errors.js';
 
 // ws lib doesn't export Receiver / Sender from its main entry — they live as
 // internal classes under ws/lib/. The package's `exports` field also
@@ -141,6 +142,64 @@ export interface SshDaemonTransportOptions {
    * 错误经 fireClose 上浮 (比"隧道没建好就让 daemon 裸连"更诚实)。
    */
   beforeDaemonProbe?: () => Promise<void>;
+  /** Optional owner/hold check before outbound commands and application frames. */
+  assertCurrent?: () => void;
+  sourceAgentProxy?: boolean;
+  /** A catalog attachment reports only fixed diagnostics, never remote stderr. */
+  redactRemoteDiagnostics?: boolean;
+}
+
+function codexCommand(installRoot: string, subArgs: string[], sourceAgentProxy: boolean): string {
+  // installRoot is interpolated UNQUOTED so the default `$HOME/.xdt-server/v1`
+  // gets shell-expanded remotely. We don't know remote $HOME from the client
+  // side, and asking up-front is an extra round trip. Caller overrides are
+  // treated as bash expressions (e.g. `$HOME/...` or `/abs`); default is
+  // fixed + test overrides are caller-controlled, so injection isn't real.
+  const wrapper = `
+INSTALL_ROOT="${installRoot}"
+export CODEX_HOME="$INSTALL_ROOT/codex-home"
+CODEX="$CODEX_HOME/packages/standalone/current/codex"
+if [ ! -x "$CODEX" ]; then
+  printf 'codex not installed at %s — run P1 install flow first\\n' "$CODEX" >&2
+  exit 127
+fi
+${sourceAgentProxy ? 'if [ -f "$INSTALL_ROOT/agent-proxy.env" ]; then . "$INSTALL_ROOT/agent-proxy.env"; fi' : ''}
+exec "$CODEX" "$@"
+`.trim();
+  const quotedArgs = subArgs.map(shellQuote).join(' ');
+  return `bash -c ${shellQuote(wrapper)} _ ${quotedArgs}`;
+}
+
+function readDaemonSocket(raw: string): string | undefined {
+  const parsed = JSON.parse(raw) as DaemonVersionOutput | null;
+  const socket = parsed?.socketPath ?? parsed?.socket_path;
+  return typeof socket === 'string' && socket.length > 0 ? socket : undefined;
+}
+
+/** Capability probe for the managed installation. It never starts the daemon. */
+export async function probeSshCodexDaemon(remoteHost: RemoteHost, assertCurrent: () => void): Promise<string> {
+  const run = (args: string[]) => {
+    assertCurrent();
+    return remoteHost.exec(codexCommand(REMOTE_INSTALL_ROOT, args, false), {
+      timeoutMs: 5_000, maxOutputBytes: 16 * 1024, label: 'codex-daemon-readiness',
+    });
+  };
+  const help = await run(['app-server', 'daemon', 'version', '--help']);
+  assertCurrent();
+  if (help.exitCode === 127) throw createIpcError('REMOTE_CODEX_NOT_INSTALLED', 'Codex is not installed on the SSH host');
+  if (help.exitCode !== 0 || help.truncated) {
+    throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex version does not support daemon status');
+  }
+  const version = await run(['app-server', 'daemon', 'version']);
+  assertCurrent();
+  if (version.exitCode === 0 && !version.truncated) {
+    try {
+      const socket = readDaemonSocket(version.stdout);
+      if (socket?.startsWith('/') && !/[\x00-\x1f\x7f]/.test(socket)) return socket;
+    } catch { /* Invalid status output from the remote binary. */ }
+    throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The SSH Codex daemon returned an incompatible status');
+  }
+  throw createIpcError('REMOTE_CODEX_DAEMON_UNAVAILABLE', 'The SSH Codex daemon is not ready');
 }
 
 /** Standard WebSocket GUID — appended to client key for Accept hash check. */
@@ -200,26 +259,7 @@ export function createSshDaemonTransport(opts: SshDaemonTransportOptions): Trans
   // reconcile 写入 (export HTTPS_PROXY=http://127.0.0.1:<forwardPort> 等)。
   // daemon bootstrap / 一次性命令统一 source — codex 的后端流量因此经隧道
   // 流回用户本地 Proxy。文件不存在 = 功能未开启, 直连。
-  const codexCmd = (subArgs: string[]): string => {
-    // installRoot is interpolated UNQUOTED so the default `$HOME/.xdt-server/v1`
-    // gets shell-expanded remotely. We don't know remote $HOME from the client
-    // side, and asking up-front is an extra round trip. Caller overrides are
-    // treated as bash expressions (e.g. `$HOME/...` or `/abs`); default is
-    // fixed + test overrides are caller-controlled, so injection isn't real.
-    const wrapper = `
-INSTALL_ROOT="${installRoot}"
-export CODEX_HOME="$INSTALL_ROOT/codex-home"
-CODEX="$CODEX_HOME/packages/standalone/current/codex"
-if [ ! -x "$CODEX" ]; then
-  printf 'codex not installed at %s — run P1 install flow first\\n' "$CODEX" >&2
-  exit 127
-fi
-if [ -f "$INSTALL_ROOT/agent-proxy.env" ]; then . "$INSTALL_ROOT/agent-proxy.env"; fi
-exec "$CODEX" "$@"
-`.trim();
-    const quotedArgs = subArgs.map(shellQuote).join(' ');
-    return `bash -c ${shellQuote(wrapper)} _ ${quotedArgs}`;
-  };
+  const codexCmd = (args: string[]) => codexCommand(installRoot, args, opts.sourceAgentProxy !== false);
 
   const lineHandlers = new Set<LineHandler>();
   const stderrHandlers = new Set<StderrHandler>();
@@ -313,6 +353,7 @@ exec "$CODEX" "$@"
 
   /** Encode + send one NDJSON line as a ws text frame. */
   const sendTextFrame = (line: string): Promise<void> => {
+    try { opts.assertCurrent?.(); } catch (error) { return Promise.reject(error); }
     if (!sender || !channel || state !== 'open') {
       return Promise.reject(new Error(`SshDaemonTransport.writeLine: state=${state}`));
     }
@@ -372,10 +413,16 @@ exec "$CODEX" "$@"
   };
 
   /** Async kickoff: probe daemon, optionally start it, open proxy, do handshake. */
+  const assertOpen = () => {
+    opts.assertCurrent?.();
+    if (state === 'closed') throw new Error('SshDaemonTransport closed');
+  };
   const bootstrap = async (): Promise<void> => {
+    assertOpen();
     // 0) agent-proxy 对账钩子等 (隧道 + env marker 就绪后再碰 daemon)。
     if (opts.beforeDaemonProbe) {
       await opts.beforeDaemonProbe();
+      assertOpen();
     }
 
     // 1) Probe daemon. Output is one JSON object on stdout.
@@ -388,7 +435,9 @@ exec "$CODEX" "$@"
           throw new Error(`daemon not running and autoStartDaemon=false: ${(err as Error).message}`);
         }
         logger.info('daemon version probe failed; attempting start', { reason: (err as Error).message });
+        assertOpen();
         await startDaemon();
+        assertOpen();
         socketPath = await discoverSocketPath();
       }
     }
@@ -397,13 +446,15 @@ exec "$CODEX" "$@"
     // 2) Open the proxy as a long-lived ssh exec channel.
     // Quote socketPath defensively (POSIX) — daemon may put it in a path with spaces.
     const cmd = codexCmd(['app-server', 'proxy', '--sock', socketPath]);
-    const ch = await opts.remoteHost.execStream(cmd);
+    assertOpen();
+    const ch = await opts.remoteHost.execStream(cmd, { timeoutMs: handshakeTimeoutMs });
+    try { assertOpen(); } catch (error) { ch.kill(); throw error; }
     channel = ch;
 
     ch.onStderr((s) => {
       // Proxy 一般不打 stderr; 真打了多半是错误, 升级成 warn 让 host 看到。
       const trimmed = s.trim();
-      if (trimmed) {
+      if (trimmed && !opts.redactRemoteDiagnostics) {
         logger.warn('proxy stderr', { line: trimmed.slice(0, 500) });
         fireStderr(trimmed);
       }
@@ -534,8 +585,9 @@ exec "$CODEX" "$@"
   // Kick off async bootstrap; failures funnel through fireClose so callers
   // never see a half-initialized transport.
   bootstrap().catch((err) => {
-    logger.error('bootstrap failed', { message: (err as Error).message });
-    fireClose(`bootstrap failed: ${(err as Error).message}`);
+    const reason = opts.redactRemoteDiagnostics ? 'SSH Codex daemon attachment failed' : (err as Error).message;
+    logger.error('bootstrap failed', { message: reason });
+    fireClose(`bootstrap failed: ${reason}`);
   });
 
   return {

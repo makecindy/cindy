@@ -56,9 +56,9 @@ describe('theme tokens', () => {
     }
   });
 
-  // Owner-approved B2-Subtle (2026-12-04, DESIGN.md §2): the home avatar glow stays full-bleed
-  // (inset 0), anchors its connected core stop to statusDone, shares Desktop Stop's 8-hue comet
-  // spectrum when connecting in standard mode, and keeps friendly mode in blue / orange families.
+  // Owner-approved full-bleed avatar (2026-12-07, DESIGN.md §2): offline stays frameless monochrome,
+  // connecting / reconnecting pairs monochrome with Desktop Stop's 8-hue comet spectrum (orange family
+  // anchored on warningFg in friendly mode), and connected restores full color with zero persistent ring.
   it('home avatar ring stops stay anchored to status inks, legible and color-blind safe', () => {
     const hue = (hex: string) => {
       const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
@@ -71,25 +71,11 @@ describe('theme tokens', () => {
       for (const friendly of [false, true]) {
         const inks = resolveThemeColors(mode, friendly);
         const ring = resolveHomeAvatarRingPalette(mode, friendly);
-        expect(ring.connected.core).toBe(inks.statusDone);
-        expect(ring.connected.rimOpacity).toBeGreaterThan(0);
-        expect(ring.connected.rimOpacity).toBeLessThanOrEqual(1);
-        expect(ring.connected.washOpacity).toBeGreaterThan(0);
-        expect(ring.connected.washOpacity).toBeLessThanOrEqual(1);
-        expect(ring.sheen.opacity).toBeGreaterThan(0);
-        expect(ring.sheen.opacity).toBeLessThanOrEqual(1);
-        const connectedStops = [ring.connected.deep, ring.connected.core, ring.connected.mid, ring.connected.highlight];
-        expect(new Set(connectedStops).size, `${mode} connected`).toBe(4);
-        for (const stop of [ring.connected.deep, ring.connected.mid, ring.connected.highlight]) {
-          for (const surface of [inks.surface, inks.surfaceElevated]) {
-            expect(contrastRatio(stop, surface), `${mode} connected ${stop}`).toBeGreaterThanOrEqual(3);
-          }
-        }
+        expect(ring.comet.rimOpacity).toBeGreaterThan(0);
+        expect(ring.comet.rimOpacity).toBeLessThanOrEqual(1);
+        expect(ring.comet.washOpacity).toBeGreaterThan(0);
+        expect(ring.comet.washOpacity).toBeLessThanOrEqual(1);
         if (friendly) {
-          for (const stop of connectedStops) {
-            expect(hue(stop), `${mode} friendly connected ${stop}`).toBeGreaterThanOrEqual(190);
-            expect(hue(stop), `${mode} friendly connected ${stop}`).toBeLessThanOrEqual(230);
-          }
           expect(ring.comet.spectrum).toContain(inks.warningFg);
           for (const stop of ring.comet.spectrum) {
             expect(hue(stop), `${mode} friendly comet ${stop}`).toBeGreaterThanOrEqual(25);
@@ -105,11 +91,12 @@ describe('theme tokens', () => {
     }
     for (const geometry of Object.values(homeAvatarRingGeometry)) {
       expect(geometry.inset).toBe(0);
-      expect(geometry.connectedRim).toBeGreaterThan(0);
-      expect(geometry.cometRim).toBeGreaterThan(geometry.connectedRim);
-      // The sheen arc stays inside the connected rim band, so neither layer clips the avatar edge.
-      expect(geometry.sheenOffset + geometry.sheenStroke / 2).toBeLessThanOrEqual(geometry.connectedRim / 2);
-      expect(geometry.sheenOffset - geometry.sheenStroke / 2).toBeGreaterThanOrEqual(-geometry.connectedRim / 2);
+      expect(geometry.cometRim).toBeGreaterThan(0);
+    }
+    for (const colors of [lightColors, darkColors]) {
+      expect(colors.avatarMonochromeDesaturate).toBe('#808080');
+      expect(colors.avatarMonochromePhotoVeil).toMatch(/^rgba\(/);
+      expect(colors.avatarMonochromeMonogramVeil).toMatch(/^rgba\(/);
     }
   });
 

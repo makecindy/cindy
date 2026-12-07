@@ -98,6 +98,18 @@ describe("ImageResizer private cache", () => {
     expect((await sharp(jpegResult).metadata()).format).toBe("jpeg");
   });
 
+  // Unit: the old file-size shortcut let long, compact images bypass the model edge limit.
+  it("bounds a compact panorama while leaving the local original readable", async () => {
+    const root = await tempDir();
+    const file = path.join(root, "panorama.jpg");
+    const bytes = await sharp({ create: { width: 3200, height: 400, channels: 3, background: "white" } }).jpeg().toBuffer();
+    await fs.writeFile(file, bytes);
+    const resizer = new ImageResizer({ cacheDir: path.join(root, "cache") });
+    const preview = await resizer.process(file);
+    expect(await sharp(preview).metadata()).toMatchObject({ width: 1568, height: 196 });
+    expect((await fs.readFile(file)).equals(bytes)).toBe(true);
+  });
+
   it("hardens an existing cache directory and files before using them", async () => {
     if (process.platform === "win32") return;
     const root = await tempDir();

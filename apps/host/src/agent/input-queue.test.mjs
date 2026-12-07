@@ -5,6 +5,13 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createHostIpcBindings } from '../ipc-bindings/index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-projections.ts';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +25,7 @@ import { createMediaRefCompensationJournal } from '../../../desktop/src/main/cin
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
 import { createHostAttachments } from '../attachments.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
@@ -56,7 +63,7 @@ import { buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/plan
 import { buildGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createSessionStderrOptions } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
+import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -232,6 +239,9 @@ test('an input written while the task is paused keeps the user pause', async t =
   session.emit({ type: 'done', data: {} });
   await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
   assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  await h.queue.resume(id, { resumeExecution: false });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'a supplemental answer may only resume the queue');
+  assert.deepEqual(session.sent, ['long job']);
   // The explicit Resume still delivers the retained input, exactly once. Wait for
   // the send event rather than a poll budget: a send checks the working directory on disk.
   const delivered = new Promise((resolve, reject) => {
@@ -568,6 +578,27 @@ test('stopping a direct Host turn drains its pending start marker', async () => 
   await executor.close('scheduled');
 });
 
+// Unit regression: the Goal caller's request signal is part of its admission
+// check. A disconnect after the start marker commits must not withdraw the end
+// marker the Host still owns, or recovery reports an interruption.
+test('an undispatched Goal turn settles its start marker after the caller disconnects', async () => {
+  const maker = createFakeMaker();
+  await maker.createSession({ id: 'goal', agentKind: 'claude-code' });
+  const markers = [];
+  ensureUnitOwner();
+  const executor = createTurnExecutor({ getMaker: () => maker, assertCurrent() {}, isCurrent: () => true,
+    isStoppingRuntime: () => false, hub: { publish() {} }, persistMessage: async () => {},
+    onPersistenceError: error => { throw error; }, onTerminal() {},
+    markStarted: async () => { markers.push('started'); },
+    markEnded: async (_id, _endedAt, assertMarker) => { assertMarker(); markers.push('ended'); } });
+  const caller = new AbortController();
+  const abandon = await executor.beginHostTurn('goal', () => caller.signal.throwIfAborted(), () => {});
+  caller.abort();
+  await abandon();
+  assert.deepEqual(markers, ['started', 'ended']);
+  await executor.close('goal');
+});
+
 // Unit regression: main's unused direct-turn adapter has no accepted input/start hook.
 // Its terminal must not consume a user turn's baseline or leak raw event fields.
 // Existing direct-turn cases only assert persistence/queue ordering, not these boundaries.
@@ -644,6 +675,31 @@ test('scheduler cleanup distinguishes restore-pending from accepted input', asyn
   available = true;
   assert.equal(await bridge.ensureQueueRestored('empty'), true);
   assert.equal(bridge.hasPendingInput('empty'), false);
+});
+
+test('a task a desktop moved to another computer takes no input and starts no turn on the Host', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  // Input queued before the move, behind a running turn.
+  await enqueue(h, 'moved-input', { clientId: 'running', text: 'before the move' });
+  await h.queue.enqueue('moved-input', { clientId: 'queued', text: 'queued before the move' });
+  const record = ownerScopedPath('task-copies', 'records', 'moved-input.json');
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, JSON.stringify({ kind: 'outgoing', id: 'move-1', sessionId: 'moved-input',
+    targetDeviceId: 'other-computer', targetSessionId: 'move-1', stage: 'complete', move: true, workingDir: '/tmp' }));
+  t.after(() => rmSync(record, { force: true }));
+  const moved = /TASK_MOVED: .*other-computer::move-1/;
+  // New input is refused before it is stored or acknowledged.
+  await assert.rejects(h.queue.enqueue('moved-input', { clientId: 'new', text: 'still here?' }), moved);
+  await assert.rejects(h.queue.steer('moved-input', { clientId: 'steer', text: 'and this?' }), moved);
+  assert.equal(h.persisted.some(row => row.clientId === 'new' || row.clientId === 'steer'), false);
+  // Input queued before the move never reaches the engine.
+  h.maker.getSession('moved-input').emit({ type: 'done' });
+  await waitFor(() => h.queue.projection('moved-input')?.error || h.maker.getSession('moved-input').sent.length > 1);
+  assert.deepEqual(h.maker.getSession('moved-input').sent, ['before the move']);
+  assert.match(h.queue.projection('moved-input').error, moved);
+  // IM and Goal turns start through this admission and then send to the Session directly.
+  await assert.rejects(h.queue.beginHostTurn('moved-input'), moved);
 });
 
 test('scheduled input waits behind user input, deduplicates and retains its origin through dispatch', async t => {
@@ -2497,6 +2553,67 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
   } finally { await restarted.queue.dispose(); }
 });
 
+// Unit, over SQLite snapshot persistence: Host graceful shutdown (service-shutdown) must not
+// turn a normally queued message into an explicit user pause, whereas an explicit user Stop
+// persists across restart and blocks startup auto-resume until explicit resume().
+test('startup auto-resume unlocks unpaused pre-restart queue on Host while preserving explicit Stop pause', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-startup-queue-'));
+  let sqlite;
+  const reopen = () => {
+    sqlite = new Database(path.join(root, 'queue.sqlite'));
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
+      PRIMARY KEY(session_id, client_id));
+      CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      provider_id TEXT);
+      INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped')`);
+    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+  };
+  t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
+  reopen();
+  const persistence = {
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    persistMessage: async (id, row) => {
+      if (row.role === 'user') {
+        sqlite.prepare('INSERT OR IGNORE INTO messages(session_id,client_id) VALUES (?,?)').run(id, row.clientId);
+      }
+    },
+  };
+  const first = createHarness(persistence);
+  await first.queue.enqueue('unpaused', { clientId: 'u-1', text: 'running-u' });
+  await waitFor(() => first.maker.getSession('unpaused')?.sent.length === 1);
+  await first.queue.enqueue('unpaused', { clientId: 'u-2', text: 'queued-u' });
+
+  await first.queue.enqueue('user-stopped', { clientId: 's-1', text: 'running-s' });
+  await waitFor(() => first.maker.getSession('user-stopped')?.sent.length === 1);
+  await first.queue.enqueue('user-stopped', { clientId: 's-2', text: 'queued-s' });
+  await first.queue.stop('user-stopped', { keepQueue: true, pauseQueue: true });
+  await first.queue.dispose();
+  clearCurrentDbClient();
+  sqlite.close();
+  reopen();
+
+  const restarted = createHarness(persistence);
+  try {
+    await restarted.queue.ensureQueueRestored('unpaused');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('unpaused'), true);
+    await waitFor(() => restarted.maker.getSession('unpaused')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('unpaused').sent, ['queued-u']);
+
+    await restarted.queue.ensureQueueRestored('user-stopped');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('user-stopped'), false);
+    assert.equal(restarted.maker.getSession('user-stopped'), null);
+    await restarted.queue.resume('user-stopped');
+    await waitFor(() => restarted.maker.getSession('user-stopped')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('user-stopped').sent, ['queued-s']);
+  } finally {
+    await restarted.queue.dispose();
+  }
+});
+
 // Unit, deterministic IO gates: acceptance may precede model startup, but
 // never the durable queue write. A retry must not turn a failed save into ACK.
 test('failed snapshot rejects acceptance and blocks dispatch until persistence recovers', async () => {
@@ -2992,7 +3109,7 @@ test('a failed turn in one task leaves the next turn of another task in the same
   git('add', 'a.txt');
   git('commit', '-q', '-m', 'init');
   const snapshot = createHostGitSnapshot({ getSessionMeta: async () => ({ workDir: repo, agentKind: 'claude-code' }) },
-    { getLatestUserMessage: async () => ({ clientId: 'user-1', text: 'change a.txt' }) });
+    { getLatestUserMessage: async () => ({ clientId: 'user-1' }) });
   // Real Git baseline/snapshot IO has this test's 120s budget; the generic
   // enqueue helper's 200 short polls can expire before Windows finishes it.
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
@@ -4776,6 +4893,24 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
   assert.equal(r.row('restore-reroute').provider_id, 'prov-a');
 });
 
+// Rule (restoreSession: the caller's async guard, a plugin page grant or a remote compact's
+// beforeMutation, settles before the start's provider reaches the task row): a restore revoked while
+// its runtime starts rejects, leaves the task row's provider unchanged, and closes that runtime.
+test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t);
+  r.views.current = nativeDefaultDisabledViews('claude-code');
+  await createTaskOn('restore-revoked', null);
+  let revoked = false;
+  const create = r.h.maker.createSession;
+  r.h.maker.createSession = async (...args) => { const session = await create(...args); revoked = true; return session; };
+  await assert.rejects(r.h.queue.restoreSession('restore-revoked', async () => {
+    await Promise.resolve();
+    if (revoked) throw new Error('page grant revoked');
+  }), /page grant revoked/);
+  assert.equal(r.row('restore-revoked').provider_id, null);
+  assert.equal(r.h.maker.getSession('restore-revoked'), null, 'no live runtime remains for a later restore to reuse');
+});
+
 // Rule (the desktop's maker:create-session starts the runtime through bootstrapSession, whose admission
 // runs before the task row is inserted): a Device Link create on a disabled copy writes no task row and
 // starts nothing; a create on a disabled native default writes the row with the enabled copy.
@@ -5436,7 +5571,7 @@ for (const outcome of ['accepted', 'refused', 'throws']) {
       detectRepoRoot: async () => null, getSessionContext: async () => null,
       createShadowSavepoint: async () => { throw new Error('unused'); },
       createShadowMarker: async () => { throw new Error('unused'); },
-      oneShot: async () => '', logger: { ...quiet, debug() {} } });
+      logger: { ...quiet, debug() {} } });
     const calls = [];
     const gitSnapshot = {
       onTurnStart: (id, signal) => { calls.push('start'); return coordinator.onTurnStart(id, signal); },
@@ -6339,11 +6474,11 @@ test('a retried turn hides the user row and error row it replaces', { timeout: 3
 });
 
 // Unit, over a migrated profile database: session references from the composer
-// (resolveSessionReferences, sessionReferenceResolverCore.ts). Rule: a referenced task's messages
-// reach the Agent with the input; another device's task needs Device Link, which the Host lacks, so
-// it is unavailable as on a desktop with no link, and the message goes without it. Gap: the Host
-// dropped every reference.
-test('a send carries a referenced task\'s messages; another device\'s task is left out', { timeout: 30_000 }, async t => {
+// (resolveSessionReferences, sessionReferenceResolverCore.ts). Rule: plain session refs pass
+// only the session ID without pre-injecting history; a raw `?message=` anchor carries only that
+// targeted local message; another device's task needs Device Link, which the Host lacks, so it
+// is left out and the message goes without it.
+test('a send skips plain session history, carries a raw anchor message, and leaves out remote tasks', { timeout: 30_000 }, async t => {
   t = lifoCleanup(t); // close the queue before the database it is owned by
   const db = await recoveryDatabase(t);
   const h = createHarness({ persistMessage: db.persistMessage, getOwner: getCurrentDbClientSnapshot,
@@ -6357,15 +6492,32 @@ test('a send carries a referenced task\'s messages; another device\'s task is le
   await db.createTask('quoted');
   await db.persistMessage('quoted', { clientId: 'q-user', role: 'user', content: 'the quoted question' });
   await db.persistMessage('quoted', { clientId: 'q-reply', role: 'assistant', content: 'the quoted answer' });
+
+  await db.createTask('plain-quoting');
+  await enqueue(h, 'plain-quoting', { clientId: 'plain-ref', text: 'check cindy://session/quoted', sessionRefs: [{ sessionId: 'quoted' }] });
+  const plainWire = JSON.stringify(h.maker.getSession('plain-quoting').sent[0]);
+  assert.match(plainWire, /check cindy:\/\/session\/quoted/);
+  assert.match(plainWire, /\[Session links note\]/);
+  assert.match(plainWire, /get_chat_history/);
+  assert.match(plainWire, /limit=20/);
+  assert.doesNotMatch(plainWire, /get_task_digest/);
+  assert.doesNotMatch(plainWire, /send_to_session/);
+  assert.doesNotMatch(plainWire, /the quoted question|the quoted answer/);
+
   await db.createTask('quoting');
-  await enqueue(h, 'quoting', { clientId: 'with-ref', text: 'look at this', sessionRefs: [{ sessionId: 'quoted' }] });
+  await enqueue(h, 'quoting', { clientId: 'with-ref', text: 'look at this', sessionRefs: [{ sessionId: 'quoted', messageClientId: 'q-reply' }] });
   const wire = JSON.stringify(h.maker.getSession('quoting').sent[0]);
   assert.match(wire, /the quoted answer/);
+  assert.doesNotMatch(wire, /the quoted question/);
 
   // Unavailable references are an optional enrichment on the desktop: the message is still sent,
   // without quoted history (agent-input-coordinator.ts resolveReferenceContexts).
   await db.createTask('remote-quoting');
-  await enqueue(h, 'remote-quoting', { clientId: 'remote-ref', text: 'and this', sessionRefs: [{ sessionId: 'elsewhere', deviceId: 'other-device' }] });
+  await enqueue(h, 'remote-quoting', {
+    clientId: 'remote-ref',
+    text: 'and this',
+    sessionRefs: [{ sessionId: 'elsewhere', deviceId: 'other-device', messageClientId: 'm-1' }],
+  });
   assert.equal(JSON.stringify(h.maker.getSession('remote-quoting').sent[0]), JSON.stringify('and this'));
 });
 
@@ -6448,23 +6600,54 @@ test('/api/chat: an error after dispatch ends the stream on its terminal event, 
   assert.ok(stream.streamed().some(event => event.type === 'error' && event.inputClientId === 'chat-runs'));
 });
 
-// Unit, over the assembled recovery: a reconnect to /api/chat while context recovery is rebuilding
-// (the claimed turn has ended, its replay is not yet accepted). Rule: the input is still being
-// answered, so the reconnect's stream stays open and ends after the replay's done with its answer.
-// Gap: inputStatus took the recovery point for an interrupted input and the stream ended at once.
+// Integration: after an overflow, /api/chat stays open for the replay's answer.
+// The Desktop IPC proxy must also report the input as active between SDK
+// sessions, when neither the executor nor the old SDK reports a running turn.
 test('/api/chat: a reconnect while context recovery rebuilds stays open and ends after the replay', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
   const hub = createEventHub();
   const r = await assembledRecovery(t, { hub });
-  let releaseRebuild;
-  const rebuildHeld = new Promise(resolve => { releaseRebuild = resolve; });
+  const { maker, queue } = r.h;
+  const instanceId = 'fixture-recovery-host';
+  const token = 'fixture-only';
+  const auth = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const bindings = createHostIpcBindings({
+    skillhub: { getMaker: () => maker, getManagedSkillRoots: () => [] },
+    taskProjections: {
+      isTurnRunning: queue.isTurnRunning,
+      isTurnContinuationPending: queue.isTurnContinuationPending,
+      isLiveTurnRunning: queue.isLiveTurnRunning,
+    },
+  }, testAssemblyContext());
+  const ipcRoute = createHostIpcRoute({
+    bindings, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: () => assert.fail('turn-active must use the read-only route'),
+  });
+  const server = createHostServer({ ipcRoute, instanceId, token, getAuthState: auth, isOwnerReady: () => true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const proxy = createHostIpcProxy({
+    instanceId, token, baseUrl: `http://127.0.0.1:${server.address().port}`,
+    readOwner: auth, applyAuthState() {},
+  });
+  const entry = findHostIpcEntry('maker:session:turn-active');
+  const readTurn = () => proxy.invoke(entry, ['reconnect-recovery']);
+
+  const rebuild = Promise.withResolvers();
+  t.after(() => rebuild.resolve());
   // Hold the rebuild where it closes the overflowed runtime, before the replay starts.
-  const close = r.h.maker.closeSession.bind(r.h.maker);
-  let closing = 0;
-  r.h.maker.closeSession = async id => { closing += 1; await rebuildHeld; return close(id); };
+  const close = maker.closeSession.bind(maker);
+  const closing = Promise.withResolvers();
+  maker.closeSession = async id => { closing.resolve(); await rebuild.promise; return close(id); };
   const first = await r.overflow('reconnect-recovery');
-  await waitFor(() => closing > 0);
-  await waitFor(() => !first.running && r.h.queue.projection('reconnect-recovery').recovery);
-  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+  await closing.promise;
+  await waitFor(() => !queue.isTurnRunning('reconnect-recovery'));
+  assert.equal(first.isTurnRunning(), false);
+  assert.equal(queue.isTurnRecovering('reconnect-recovery'), true);
+  assert.equal(await queue.inputStatus('reconnect-recovery', 'reconnect-recovery-input'), 'running');
   const writes = [];
   const response = Object.assign(new EventEmitter(), {
     writableEnded: false, headersSent: false,
@@ -6477,9 +6660,11 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
     enqueue: (id, input) => r.h.queue.enqueue(id, input), inputStatus: (id, clientId) => r.h.queue.inputStatus(id, clientId) });
   await chat(Readable.from([Buffer.from(JSON.stringify({ sessionId: 'reconnect-recovery', clientId: 'reconnect-recovery-input', prompt: 'long task' }))]), response);
   assert.equal(response.writableEnded, false, 'the reconnect stays open while the recovery rebuilds');
-  releaseRebuild();
+  assert.deepEqual(await readTurn(), { inTurn: true }, 'active while the SDK session rebuilds');
+  rebuild.resolve();
   await waitFor(() => { const next = r.h.maker.sessions.get('reconnect-recovery'); return next && next !== first && next.sent.length === 1; });
   const replayed = r.h.maker.sessions.get('reconnect-recovery');
+  assert.deepEqual(await readTurn(), { inTurn: true }, 'active while replaying the same input');
   const stamp = { sessionTurnGeneration: replayed.generation, sessionInstanceId: replayed.instanceId };
   replayed.emit({ type: 'text', data: { text: 'replayed answer' }, ...stamp });
   replayed.emit({ type: 'done', data: {}, ...stamp });
@@ -6487,8 +6672,9 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
   const streamed = writes.join('').split('\n\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
   assert.ok(streamed.some(event => event.type === 'text' && event.inputClientId === 'reconnect-recovery-input'), 'the replay\'s answer reaches the reconnect');
   assert.equal(streamed.filter(event => event.type === 'input_receipt' && event.status === 'interrupted').length, 0);
-  // As above: the turn's last writes settle after the stream ends; the fixture closes the database first.
+  // The turn's final writes settle after the stream ends.
   await waitFor(() => !r.h.queue.projection('reconnect-recovery').turnInProgress);
+  assert.deepEqual(await readTurn(), { inTurn: false }, 'idle after the final writes settle');
 });
 
 
@@ -6538,10 +6724,17 @@ async function resumeHarness(t, overrides = {}) {
 
 test('auto-resume exit 1: the resumed turn answers the input and ends its stream, with no error row', async t => {
   const r = await resumeHarness(t);
+  const { queue } = r.h;
+  t.after(async () => { t.mock.timers.reset(); await queue.dispose(); });
+  const readTurn = makerTaskProjectionsIpcBindings({ taskProjections: queue })['maker:session:turn-active'];
   await r.interrupt();
   assert.equal(r.response.writableEnded, false, 'the stream follows the resume');
   assert.ok(r.streamed().some(e => e.type === 'error' && e.autoResumePending?.attempt === 1));
   assert.equal(await r.h.queue.inputStatus('r', 'a'), 'running');
+  assert.equal(queue.isTurnRunning('r'), false);
+  assert.equal(queue.isTurnRecovering('r'), false);
+  assert.equal(r.session.isTurnRunning(), false);
+  assert.deepEqual(readTurn(['r']), { inTurn: true });
   await r.backoff(2);
   r.session.emit({ type: 'text', data: { text: 'resumed and finished', isFinal: true } });
   r.session.emit({ type: 'done', data: {} });
@@ -6549,8 +6742,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
   assert.equal(r.response.writableEnded, true);
   assert.ok(r.streamed().some(e => e.type === 'text' && e.autoResumeOf === 'a'));
   assert.deepEqual(r.errorRows(), []);
-  t.mock.timers.reset();
-  await r.h.queue.dispose();
+  assert.deepEqual(readTurn(['r']), { inTurn: false });
 });
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {

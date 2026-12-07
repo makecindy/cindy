@@ -26,7 +26,7 @@ import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandle
 import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHandle';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { LineSplitter } from '../eventLog';
-import { relayConnId, relayKeyFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
+import { relayConnId, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
@@ -881,7 +881,15 @@ describe('provider group relay for shared users', () => {
     expect(env.memberStarted.studio).toHaveLength(1);
     expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', MEMBER_MINI, expect.any(Error), 'claude-opus');
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
+    const archive = { op: 'worker-archive', sessionId: relaySessionIdFor(GUEST_A, SESSION) };
+    await expect(env.owner.handle(GUEST_A, { ...archive, sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    await expect(env.members.mini.handle(OWNER_DEVICE, archive)).rejects.toThrow(/cannot be confirmed/);
     await client.close('close', 'navigation');
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(archive.sessionId) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { ...archive, runId: successor })).resolves.toMatchObject({ runtimeClosed: true });
   });
 
   it('moves on to the next computer when this computer was picked but its agent does not start', async () => {
@@ -1872,6 +1880,28 @@ describe('provider group relay for shared users', () => {
     }
   });
 
+  // #16159: the latest route may be shared even though the sending device
+  // belongs to the owner. Its open invalidates the previous native receipt.
+  it('retires the cached Worker receipt when a same-account controller opens a shared route', async () => {
+    const member = fakeAgentHost('member', [], { trust: () => 'owner' });
+    const target = { op: 'worker-archive', sessionId: 'worker' };
+    const open = async (id: string, extra = {}) => {
+      await member.handle(OWNER_DEVICE, { op: 'open', runId: id, agentKind: 'claude-code',
+        payload: { json: openPayload(target.sessionId, extra) } });
+      await waitForStarted(member, OWNER_DEVICE, id);
+    };
+    try {
+      const native = runId();
+      await open(native);
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).resolves.toMatchObject({ runtimeClosed: true });
+      const shared = runId();
+      await open(shared, { relay: relayKeyFor(GUEST_A), groupAssigned: true });
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
+      await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+    } finally { await member.dispose(); }
+  });
+
   it('runs a relayed task from a same-account computer as a shared user, never with owner trust', async () => {
     const started: Started[] = [];
     const member = fakeAgentHost('member', started, { trust: () => 'owner' });
@@ -1887,7 +1917,7 @@ describe('provider group relay for shared users', () => {
     expect(started[0].input.guest).toBe(true);
     expect(started[0].input.hostSessionId).toBe(hostSessionIdFor(`${OWNER_DEVICE}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
     expect(started[0].input.hostSessionId).not.toBe(hostSessionIdFor(`${GUEST_A}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
-    // 被中转的任务不能凭 id 接上这台主人自己的会话。
+    // 被中转的任务不能凭 id 接上这台用户自己的会话。
     await expect(new RemoteAgentRunClient(runId(), poller, {
       onEvent: () => undefined,
       onState: () => undefined,
@@ -3421,7 +3451,7 @@ describe('provider group "switch to another computer" for shared users', () => {
   });
 });
 
-// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机主人 A 同意过 C 时运行。
+// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机用户 A 同意过 C 时运行。
 describe('provider group reshare consent', () => {
   /** B 的组所在电脑在 A 这台上的身份(A 的受邀者)。 */
   const B_GROUP = providerShareGuestPeer('a-share', 'b-member', 'b-device');
@@ -4013,6 +4043,14 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
     // MINI must never be opened again for the paused resume.
     expect(env.memberStarted.mini).toHaveLength(1);
+    await expect(env.owner.handle(GUEST_A, { op: 'worker-archive', sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    const memberSession = relaySessionIdFor(GUEST_A, SESSION);
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(memberSession) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { op: 'worker-archive', sessionId: memberSession, runId: successor }))
+      .resolves.toMatchObject({ runtimeClosed: true });
     expect(stream.some((item) => typeof item.state.providerGroupSwitch === 'string')).toBe(true);
   });
 

@@ -29,7 +29,7 @@ import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
 import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
-import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, missingGroupCode, retryableResponse } from './chatServerErrors.js';
+import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, missingGroupCode, rateLimitDeadline, retryableResponse } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
 import { chatServerWorkspaces } from './chatServerWorkspaces.js';
@@ -82,20 +82,15 @@ import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
 import { createChatExecutionCore, type Execution, type ServerPlan } from './chatExecutionCore.js';
+import { isPermanentMediaDownloadFailure } from './chatServerMediaCore.js';
 import { desktopChatExecutionPorts } from './chatExecution.desktop.js';
-import { createChatServerAgentTools } from './chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupMessageWriteGuard } from './chatServerAgentTools.js';
 import { discussionSource } from './chatExecutionPlans.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 
 export { ChatResponseError } from './chatServerErrors.js';
 
 class SnapshotReadDeferred extends WorkRequestDeferred {}
-
-function rateLimitDeadline(error: unknown, fallbackMs: number): number | undefined {
-  if (!(error instanceof ChatResponseError) || error.status !== 429) return undefined;
-  const now = Date.now();
-  return Math.max(now + 1_000, error.retryAt ?? now + fallbackMs);
-}
 
 interface MetadataRead<T> {
   key?: string;
@@ -711,9 +706,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false): Promise<T> {
-    if (!current()) return Promise.reject(new Error('OWNER_CHANGED'));
-    try { gate?.check(); } catch (error) { return Promise.reject(error); }
+  async function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, guard?: GroupMessageWriteGuard): Promise<T> {
+    if (!current()) throw new Error('OWNER_CHANGED');
+    if (guard?.prepare) {
+      await guard.prepare();
+      if (!current()) throw new Error('OWNER_CHANGED');
+    }
+    gate?.check();
+    guard?.check?.();
     if (!config.baseUrl) return Promise.reject(new Error('CHAT_ENDPOINT_UNAVAILABLE'));
     const url = new URL(`${config.baseUrl}/v1${route}`);
     if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) return Promise.reject(new Error('INVALID_CHAT_ENDPOINT'));
@@ -747,7 +747,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const code = typeof value?.error?.code === 'string' ? value.error.code : 'REQUEST_FAILED';
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         if (await refreshRejectedToken(token, !!gate) && current()) {
-          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried);
+          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard);
         }
       }
       if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
@@ -756,7 +756,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }).catch(error => {
       // Idempotent GETs recover transparently from one idle/mid-flight socket or HTTP/2 stream reset.
       if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
-        return request<T>(route, method, data, actorId, retried, successStatus, gate, true);
+        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard);
       }
       gate?.observe(error);
       // Any account-wide HTTP 429 must immediately pause background refreshes (listGroups,
@@ -1988,7 +1988,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) return 30_000;
     return ATTACHMENT_RETRY_BACKOFF_MS[Math.min(Math.max(0, failures - 1), ATTACHMENT_RETRY_BACKOFF_MS.length - 1)]!;
   };
-  const downloads = new Map<string, { value?: BotGroupAttachment; retryAt: number; generation: number; failures: number; cleanupRetries: number; imageCacheCleared?: boolean }>();
+  const downloads = new Map<string, { value?: BotGroupAttachment; retryAt: number; generation: number; failures: number; cleanupRetries: number; imageCacheCleared?: boolean; permanent?: boolean }>();
   // A page's attachments settle close together; coalesce them into one incremental
   // `attachments` push instead of re-reading the whole room and sidebar list per file.
   const attachmentRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2073,7 +2073,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (forceRetry && cached && !cached.value && (cached.retryAt !== Infinity || attachmentCleanupRetries.has(key))) {
       cached = undefined;
     }
-    if (!cached || (!cached.value && Date.now() >= cached.retryAt)) {
+    if (!cached || (!cached.value && !cached.permanent && Date.now() >= cached.retryAt)) {
       const pendingRetry = attachmentCleanupRetries.get(key);
       if (pendingRetry) {
         clearTimeout(pendingRetry);
@@ -2083,7 +2083,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       cached = { retryAt: Infinity, generation: media.cacheGeneration, failures: priorFailures, cleanupRetries: priorCleanupRetries };
       downloads.set(key, cached);
       const entry = cached;
-      void media.download(roomId, mediaId).then(value => {
+      void media.download(roomId, mediaId, forceRetry ? { forceRetry: true } : undefined).then(value => {
         if (!current() || downloads.get(key) !== entry) return;
         if (value.category === 'image' && entry.generation !== media.cacheGeneration) {
           if (entry.cleanupRetries < MAX_ATTACHMENT_CLEANUP_RETRIES) {
@@ -2109,7 +2109,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           return;
         }
         entry.failures += 1;
-        entry.retryAt = Date.now() + attachmentRetryDelayMs(error, entry.failures);
+        if (isPermanentMediaDownloadFailure(error)) {
+          entry.permanent = true;
+          entry.retryAt = 0;
+        } else {
+          entry.permanent = false;
+          entry.retryAt = Date.now() + attachmentRetryDelayMs(error, entry.failures);
+        }
         attachmentsChanged(roomId, attachmentPlaceholder(mediaId, fallbackName, 'unavailable'));
       });
     }
@@ -3260,6 +3266,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsPersonalMentionHistory,
     }),
     api: (...args) => api(...args),
+    postMessage: (roomId, body, actorId, guard) =>
+      request(`/conversations/${roomId}/messages`, 'POST', body, actorId, false, undefined, undefined, false, guard),
     changed,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     resolveGroup,
@@ -3273,6 +3281,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       attachmentName,
     },
     localBot,
+    assistantActorId: () => assistantActorId,
+    canPostAsBot: actorId => {
+      const botActor = actors.find(a => a.id === actorId);
+      return !!botActor && claimable(botActor);
+    },
+    // The on-disk binding store is keyed by the Chat Server actor, not just the local account.
+    async ensureAssistantSessionsReady() {
+      if (!selfId) await ensureRegistered();
+    },
     assistantSessions: () => executionPorts.assistantSessionStore().read(),
     taskCards: () => executionPorts.taskCardStore().read(),
   });

@@ -1,3 +1,4 @@
+import { projectSkillList } from './customizationScanHost';
 import { inspectSkillListGrants } from './customizationScanHost';
 import { createRemoteSkillsHost } from './remoteManagementHost';
 import { joinSharedSkillPreparation } from './sharedSkillPreparation';
@@ -24,18 +25,21 @@ import {
 } from '../localDb/client/current.js';
 import { createLogger } from '../logger';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
-import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { physicalIdentity, projectRootKey, validateRequestedProjects } from './skillScanGrants';
+import { reviewReadParams } from './reviewReadParams';
 import { isSkillhubCatalogScope } from '../../shared/skillhubCatalog.js';
 import { computeFolderHashDetailed } from './folderHash';
 import { comparePublishedSkill } from './publishedComparison';
 import type { SkillhubPublishComparisonParams, SkillhubPublishComparison } from '../../shared/skillhubPublishComparison';
 import { type MdKind, parseAndValidateFrontmatter } from './frontmatterValidation';
-import * as importLocalSkill from './importLocalSkill';
-import * as installService from './installService';
+import * as importLocalSkill from './importLocalSkill.desktop';
+import * as installService from './installService.desktop';
+import { runNativeSkillDestinationPicker } from './nativeLocalPick.js';
 import { ServerApiError } from '../serverApiClient.desktop';
-import { SkillhubMarketService, skillhubIpcError } from './marketService';
+import { type SkillhubMarketService, skillhubIpcError } from './marketService';
+import { createDesktopSkillhubMarketService } from './marketService.desktop';
 import type { PublishParams, PublishProgressEvent } from './publishService';
-import { SkillPublishService } from './publishService';
+import { SkillPublishService } from './publishService.desktop';
 import { configureSkillhubAgentServices } from './agentTools';
 import { currentSkillhubIdentityPolicy } from './identityPolicy';
 import { getAppCapabilities } from '../appCapabilities';
@@ -80,29 +84,6 @@ interface ScannedSkillGrant {
   entries: ScannedSkillGrantEntry[];
 }
 
-/** Bound authenticated review reads without changing native/team catalog selection. */
-function reviewReadParams(value: unknown, nameField: 'name' | 'slug') {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throwIpcError('INVALID_PARAMS', 'Invalid Skill review request');
-  }
-  const params = value as Record<string, unknown>;
-  const slug = params[nameField];
-  // Existing scan callers may use an empty optional version to request the latest release.
-  const version = params.version === '' ? undefined : params.version;
-  const catalogScope = params.catalogScope;
-  const validText = (text: unknown): text is string => typeof text === 'string'
-    && text.trim().length > 0 && text.length <= 128 && !/[\u0000-\u001f\u007f]/.test(text);
-  if (!validText(slug) || (version !== undefined && !validText(version))
-    || (catalogScope !== undefined && !isSkillhubCatalogScope(catalogScope))) {
-    throwIpcError('INVALID_PARAMS', 'Invalid Skill review request');
-  }
-  return {
-    slug,
-    ...(version !== undefined ? { version } : {}),
-    ...(catalogScope !== undefined ? { catalogScope } : {}),
-  };
-}
-
 function assertReviewOwnerCurrent(ownerScope: string): void {
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) {
     throwIpcError('PRECONDITION_FAILED', 'Skill review request belongs to an inactive account');
@@ -125,52 +106,6 @@ export interface RegisterSkillhubIpcOptions {
   publishService?: SkillPublishService;
 }
 
-function projectRootKey(value: unknown): string | null {
-  if (typeof value !== 'string' || value.includes('\0') || value.includes('\uFFFD')) return null;
-  const normalized = normalizeWorkingDirForStorage(value);
-  if (!normalized || !path.isAbsolute(normalized)) return null;
-  try {
-    const resolved = path.resolve(normalized);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  } catch {
-    return null;
-  }
-}
-
-async function validateRequestedProjects(
-  requestedProjects: import('./scanner').ProjectInput[] | undefined,
-  getAllowedProjectRoots: RegisterSkillhubIpcOptions['getAllowedProjectRoots'],
-): Promise<import('./scanner').ProjectInput[]> {
-  const projects = requestedProjects ?? [];
-  if (projects.length === 0) return [];
-
-  const aliases = new Map<string, string>();
-  for (const project of projects) {
-    const key = projectRootKey(project.projectRoot);
-    if (key) aliases.set(key, '');
-  }
-  const allowedKeys = new Set(
-    (await getAllowedProjectRoots(aliases))
-      .map(projectRootKey)
-      .filter((key): key is string => key !== null),
-  );
-  const validated: import('./scanner').ProjectInput[] = [];
-  for (const project of projects) {
-    const key = projectRootKey(project.projectRoot);
-    if (key && allowedKeys.has(key)) {
-      validated.push(project);
-      continue;
-    }
-    const owned = key && aliases.get(key);
-    const ownedKey = projectRootKey(owned);
-    if (!owned || !ownedKey || !allowedKeys.has(ownedKey)) {
-      throw new Error('projectRoot is not owned by an active local project session');
-    }
-    if (!aliases.has(ownedKey)) validated.push({ ...project, projectRoot: owned });
-  }
-  return validated;
-}
-
 /**
  * Registers all SkillHub IPC channels.
  *
@@ -178,7 +113,7 @@ async function validateRequestedProjects(
  * file is the Electron boundary for renderer calls and progress broadcasts.
  */
 export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
-  const marketService = options.marketService ?? new SkillhubMarketService();
+  const marketService = options.marketService ?? createDesktopSkillhubMarketService();
   const localImportGrants = new Map<string, LocalImportGrant>();
   const uninstallConfirmations = new Set<number>();
   const cleanupGrantKey = (senderId: number, token: string) => `${senderId}:${token}`;
@@ -189,10 +124,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     target: LocalSkillTarget | null;
     physicalIdentity: string;
   }>>();
-  const physicalIdentity = (source: string): string => {
-    const st = fs.statSync(source, { bigint: true });
-    return JSON.stringify([fs.realpathSync.native(source), st.dev.toString(), st.ino.toString()]);
-  };
   const broadcastLocalChange = () => {
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
@@ -478,43 +409,50 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       localSkillsBySender.delete(event.sender.id);
       try {
         const scanOwnerId = getCurrentDataOwnerId();
+        const scanOwnerScope = activeOwnerScopeKey();
+        const assertScanCurrent = () => {
+          if (scanGenerationBySender.get(event.sender.id) !== scanGeneration
+            || isAppSessionBoundaryPending() || getCurrentDataOwnerId() !== scanOwnerId
+            || activeOwnerScopeKey() !== scanOwnerScope) {
+            throwIpcError('PRECONDITION_FAILED', 'Skill scan belongs to an inactive account or request');
+          }
+        };
         if (!scanOwnerId || isAppSessionBoundaryPending()) {
           throw new Error('active data owner is unavailable');
         }
         await joinSharedSkillPreparation(options.prepareSharedSkills, 'scan');
-        const projects = await validateRequestedProjects(
+        assertScanCurrent();
+        const validated = await validateRequestedProjects(
           params?.projects,
           options.getAllowedProjectRoots,
         );
-        const result = await scanAllSkills(
-          { projects },
+        assertScanCurrent();
+        const scanned = await scanAllSkills(
+          { projects: validated.projects },
           options.getMaker(),
           options.getManagedSkillRoots(),
           options.getBuiltInSkills?.() ?? [],
+          projectSkillList,
         );
-        if (
-          scanGenerationBySender.get(event.sender.id) === scanGeneration
-          && !isAppSessionBoundaryPending()
-          && getCurrentDataOwnerId() === scanOwnerId
-        ) {
-          await rememberScannedSkillRoots(event, scanOwnerId, scanGeneration, result.skills);
-          if (scanGenerationBySender.get(event.sender.id) !== scanGeneration
-            || isAppSessionBoundaryPending() || getCurrentDataOwnerId() !== scanOwnerId) {
-            return { success: true, ...result };
-          }
-          const pendingCleanups = installService.listPendingUninstallCleanups();
-          for (const { token } of pendingCleanups) {
-            cleanupGrants.set(cleanupGrantKey(event.sender.id, token), { ownerId: scanOwnerId, senderId: event.sender.id });
-          }
-          return {
-            success: true,
-            ...result,
-            pendingCleanups,
-            learnSkillEnabled: result.learnSkillEnabled ?? isCindyLearnSkillEnabledForListing(options.getBuiltInSkills?.() ?? []),
-          };
+        const result = { ...scanned, sources: [...scanned.sources, ...validated.sources] };
+        assertScanCurrent();
+        await rememberScannedSkillRoots(event, scanOwnerId, scanGeneration, result.skills);
+        assertScanCurrent();
+        const pendingCleanups = installService.listPendingUninstallCleanups();
+        for (const { token } of pendingCleanups) {
+          cleanupGrants.set(cleanupGrantKey(event.sender.id, token), { ownerId: scanOwnerId, senderId: event.sender.id });
         }
-        return { success: true, ...result, learnSkillEnabled: result.learnSkillEnabled ?? isCindyLearnSkillEnabledForListing(options.getBuiltInSkills?.() ?? []) };
+        return {
+          success: true,
+          ...result,
+          pendingCleanups,
+          learnSkillEnabled: result.learnSkillEnabled ?? isCindyLearnSkillEnabledForListing(options.getBuiltInSkills?.() ?? []),
+        };
       } catch (err) {
+        if (scanGenerationBySender.get(event.sender.id) === scanGeneration) {
+          scannedSkillRootsBySender.delete(event.sender.id);
+          localSkillsBySender.delete(event.sender.id);
+        }
         const message = err instanceof Error ? err.message : String(err);
         log.error('[skillhub:scan] failed:', err);
         return {
@@ -649,13 +587,19 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   // ── SkillHub market broker IPC ───────────────────────────────────────────
   ipcMain.handle(
     'skillhub:sync',
-    async (_event, params: { skills?: unknown; slugs?: string[] } | undefined) => {
+    async (event, params: { skills?: unknown; slugs?: string[] } | undefined) => {
+      // Stop dispatching hub batches once the asking window is gone.
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      event.sender.once('destroyed', cancel);
       try {
-        return await marketService.sync(params);
+        return await marketService.sync(params, { signal: controller.signal });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.error('[skillhub:sync] failed:', err);
         return { success: false, error: message };
+      } finally {
+        event.sender.removeListener('destroyed', cancel);
       }
     },
   );
@@ -937,7 +881,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     'skillhub:get-snapshot-diff',
     async (_event, { absolutePath, name }: { absolutePath: string; name: string }) => {
       try {
-        const result = await computeSnapshotDiff(absolutePath, name);
+        const result = await computeSnapshotDiff(absolutePath, name, getCurrentDataOwnerId());
         return { success: true, ...result };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -951,7 +895,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   ipcMain.handle(
     'skillhub:has-snapshot',
     (_event, { name }: { name: string }) => {
-      return { success: true, exists: snapshotExists(name) };
+      return { success: true, exists: snapshotExists(name, getCurrentDataOwnerId()) };
     },
   );
 
@@ -1060,6 +1004,21 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   });
 
   // ── Local import (zip / SKILL.md) ────────────────────────────────────────
+  ipcMain.handle('skillhub:pick-destination', async (event, ...args) => {
+    assertTrustedAppRendererEvent(event);
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const ownerScope = activeOwnerScopeKey();
+    return runNativeSkillDestinationPicker(args, {
+      check() {
+        assertTrustedAppRendererEvent(event);
+        assertReviewOwnerCurrent(ownerScope);
+        if (!parent || parent.isDestroyed()) throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+      },
+      pick: () => dialog.showOpenDialog(parent!, { properties: ['openDirectory', 'createDirectory'] }),
+      authorize: async ({ directory, name }) => ({ success: true, installPath: path.join(directory, '.agents', 'skills', name) }),
+    });
+  });
+
   ipcMain.handle(
     'skillhub:pick-local',
     async (event) => {
@@ -1146,8 +1105,8 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   // install：异步流程，进度通过 skillhub:install-progress 推。返回值是终态。
   ipcMain.handle(
     'skillhub:install',
-    async (event, params: import('./installService').InstallParams) => {
-      const publicParams: import('./installService').InstallParams = {
+    async (event, params: import('./installService.desktop').InstallParams) => {
+      const publicParams: import('./installService.desktop').InstallParams = {
         name: params.name,
         ...(params.version !== undefined ? { version: params.version } : {}),
         ...(isSkillhubCatalogScope(params.catalogScope) ? { catalogScope: params.catalogScope } : {}),

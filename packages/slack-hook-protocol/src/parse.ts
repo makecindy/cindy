@@ -1,3 +1,4 @@
+import { validateFeishuCardFrame } from './feishuCards';
 /**
  * slack-hook-protocol/parse.ts
  * ---------------------------------------------------------------------------
@@ -1816,6 +1817,10 @@ const PAYLOAD_VALIDATORS: Record<HookMessageType, (p: Record<string, unknown>) =
   'query.response': validateQueryResponse,
   'task.cancel': validateTaskCancel,
   'session.archive': validateSessionArchive,
+  'feishu.card.request': (p) => validateFeishuCardFrame('feishu.card.request', p),
+  'feishu.card.result': (p) => validateFeishuCardFrame('feishu.card.result', p),
+  'feishu.card.submit': (p) => validateFeishuCardFrame('feishu.card.submit', p),
+  'feishu.card.receipt': (p) => validateFeishuCardFrame('feishu.card.receipt', p),
   'interaction.request': validateInteractionRequest,
   'interaction.decision': validateInteractionDecision,
   'interaction.cancel': validateInteractionCancel,

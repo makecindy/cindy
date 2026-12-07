@@ -371,7 +371,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
     if (explicit) {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal, {
         agentKind: 'codex', model: 'gpt-5.5-codex', providerId: 'xd', effort: 'high', fastMode: true,
-      });
+      }, undefined, expect.any(Function));
     } else {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal);
     }
@@ -724,7 +724,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
       readAutoSnapshotEnabled: () => true,
       getSessionContext: vi.fn(), detectRepoRoot: vi.fn(),
       createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: createLogger(),
+      logger: createLogger(),
     });
     const dispatch = vi.fn();
     const h = createSessionHarness(async (_message, opts) => {

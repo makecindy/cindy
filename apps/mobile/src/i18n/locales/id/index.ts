@@ -11,6 +11,7 @@ import taskTags from './taskTags.json';
 
 import apiErrors from './apiErrors.json';
 import remoteDesktop from './remoteDesktop.json';
+import remoteTerminal from './remoteTerminal.json';
 import chat from './chat.json';
 import composer from './composer.json';
 import deviceLink from './deviceLink.json';
@@ -36,6 +37,7 @@ export default {
   plugins,
   taskTags,
   remoteDesktop,
+  remoteTerminal,
   apiErrors,
   chat,
   composer,

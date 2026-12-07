@@ -6,6 +6,8 @@ import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueu
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
+export const NETWORK_RECOVERY_WAITS_FILENAME = 'network-recovery-waits.json';
+
 export interface NetworkRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
@@ -138,6 +140,10 @@ export function createNetworkRecoveryStore(options: {
     },
     readAllStrict() {
       return Object.values(file.readStrict().waits);
+    },
+    blocksStartupQueueResume(sessionId: string): boolean {
+      file.invalidateIfChanged();
+      return file.isUnreadable() || Object.hasOwn(file.read().waits, sessionId);
     },
     async save(value: SavedNetworkRecoveryWait, isCurrent = () => true): Promise<boolean> {
       let saved = false;

@@ -1,8 +1,8 @@
 import { hasRichAnswer, richAnswerMediaSources } from './richAnswer';
-import { groupWorkRuns } from './workRunGrouping.js';
+import { groupWorkRuns, type WorkProcessFoldState } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { isAnsweredAsyncQuestionClientId } from './interaction.js';
-export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkRunGroupingAdapter } from './workRunGrouping.js';
+export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkProcessFoldState, type WorkRunGroupingAdapter } from './workRunGrouping.js';
 import {
   type AgentTaskTerminalStatus,
   type AgentTaskUpdate,
@@ -228,6 +228,12 @@ export interface MessageRenderWorkGroupItem<
   isStreaming?: boolean;
   /** Epoch milliseconds of the first real activity, for a live elapsed timer. */
   startedAtMs?: number;
+  /**
+   * Present only on the summary of a turn that has no final answer yet (running or stopped):
+   * how many trailing children stay visible while the summary is closed — the current
+   * narration and the group it runs (or stopped) in.
+   */
+  openTail?: number;
 }
 
 export type MessageRenderItem<
@@ -578,7 +584,7 @@ function isHookUserRow(message: MessageRenderSourceMessageLike): boolean {
  * 子代理归属判定:desktop 投影出顶层 parentToolUseId;mobile / main 原始行只有
  * agentMeta.parentUuid。二者任一存在即视为子代理内部消息。
  */
-function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
+export function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
   const explicit =
     message.parentToolUseId ??
     message.agentMeta?.parentToolUseId ??
@@ -1556,8 +1562,17 @@ function taskId(record: Record<string, unknown> | undefined): string | undefined
   return firstString(record, ['taskId', 'task_id', 'id']);
 }
 
+/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
+const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
+
 function tryParseJsonRecord(text: string | undefined): Record<string, unknown> | null {
   if (!text) return null;
+  // Only a JSON object can yield a record, and a JSON object's first
+  // non-whitespace character is `{`. Most Task results are plain text
+  // ("Task #3 created successfully: …"); letting JSON.parse throw on them cost
+  // ~10µs per call and plan derivation reads each result several times.
+  const first = FIRST_NON_JSON_WHITESPACE.exec(text);
+  if (!first || text[first.index] !== '{') return null;
   try {
     const parsed = JSON.parse(text) as unknown;
     return readRecord(parsed);
@@ -1587,6 +1602,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
       userBoundaryEnd: (item, previousEnd) => maxTimestamp(previousEnd, itemEndTimestamp(item)),
       createGroup: createWorkGroup,
       createCompletedGroup: createCompletedWorkGroup,
+      createProcessFold: createProcessWorkFold,
       activeStandalone: (item, isStreaming) => item.type === 'todo' ? { ...item, isStreaming } : item,
     },
   );
@@ -1827,6 +1843,30 @@ function createCompletedWorkGroup<TMessage extends MessageRenderNormalizedMessag
     key: `work-summary-${workChildKey(firstActivity ?? run[0])}`,
     children,
     isStreaming: false,
+  };
+}
+
+/**
+ * Summary of a turn without a final answer: its children are the activity groups already built
+ * plus the narration between them. Same key as the completed summary, so the remembered
+ * expansion carries over when the turn finishes.
+ */
+function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
+  children: MessageRenderItem<TMessage>[],
+  nextItem: MessageRenderItem<TMessage> | undefined,
+  previousBoundaryMs: number | null,
+  state: WorkProcessFoldState,
+): MessageRenderWorkGroupItem<TMessage> {
+  const groupChildren = children as MessageRenderWorkChildItem<TMessage>[];
+  const flat = groupChildren.flatMap((child) => child.type === 'work_group' ? child.children : [child]);
+  const outer = createWorkGroup(flat, nextItem, state.running, previousBoundaryMs);
+  const firstActivity = flat.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
+  return {
+    ...outer,
+    key: `work-summary-${workChildKey(firstActivity ?? flat[0])}`,
+    children: groupChildren,
+    isStreaming: state.running,
+    openTail: state.openTail,
   };
 }
 

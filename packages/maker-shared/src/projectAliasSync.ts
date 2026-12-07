@@ -15,18 +15,42 @@ import {
 } from './projectOrderSync.js';
 
 export const PROJECT_SETTINGS_SET_CHANNEL = 'sidebar-settings:set-project-info';
-import { validProjectIcon } from './projectIcons.js';
+import { PROJECT_SYMBOLS, parseProjectSymbol, validProjectIcon } from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
 /** Current desktop/host project settings protocol version shared with UI mocks. */
-export const HOST_PROJECT_SETTINGS_VERSION = 8 as const;
+export const HOST_PROJECT_SETTINGS_VERSION = 10 as const;
+/** Minimum settingsVersion that persists & syncs project-level notificationsMuted (`mutedProjects`). */
+export const HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED = 9 as const;
+/** Minimum settingsVersion whose icon validation accepts Cindy's brand symbols. */
+export const HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS = 10 as const;
+const BRAND_SYMBOLS: ReadonlySet<string> = new Set(['CindyMark', 'BrandArrow']);
+
+/** Symbols a host can save: older hosts reject the brand symbols as invalid icons. */
+export function hostProjectSymbols(settingsVersion: number | undefined) {
+  return (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
+    ? PROJECT_SYMBOLS
+    : PROJECT_SYMBOLS.filter((symbol) => !BRAND_SYMBOLS.has(symbol.name));
+}
+
+/** Whether a host at this settingsVersion can save the icon (brand symbols need a newer host). */
+export function hostSupportsProjectIcon(icon: unknown, settingsVersion: number | undefined): boolean {
+  const symbol = typeof icon === 'string' ? parseProjectSymbol(icon) : null;
+  return (
+    !symbol ||
+    !BRAND_SYMBOLS.has(symbol.name) ||
+    (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
+  );
+}
 
 export interface HostProjectAliasesSnapshot {
   /** Host identities only: a controller's device: overrides stay on that controller. */
   aliases: readonly { projectKey: string; alias: string }[];
   icons?: Readonly<Record<string, string>>;
   directories?: Readonly<Record<string, readonly ProjectDirectory[]>>;
+  /** Host project keys with project-level Do-Not-Disturb enabled (Plan B turn silence). */
+  mutedProjects?: readonly string[];
   settingsSupported?: boolean;
   settingsVersion?: number;
   creationRoot?: string;
@@ -36,13 +60,56 @@ export interface HostProjectAliasesSnapshot {
   ownerStamp?: SyncedProjectOrderOwnerStamp;
 }
 
-/** Only names and their comparison platform belong in a session-list cold cache. */
-export type CachedProjectAliases = Pick<HostProjectAliasesSnapshot, 'aliases' | 'platform'>;
+/** Names, icons, settingsVersion, muted project keys, and their comparison platform for cold cache hydration. */
+export type CachedProjectAliases = Pick<
+  HostProjectAliasesSnapshot,
+  'aliases' | 'platform' | 'mutedProjects' | 'icons' | 'settingsVersion'
+>;
 
 export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undefined {
   if (!raw || typeof raw !== 'object' || !('aliases' in raw) || !('platform' in raw)) return undefined;
-  const snapshot = parseHostProjectAliasesSnapshot({ aliases: raw.aliases, platform: raw.platform });
-  return snapshot?.aliases.length ? { aliases: snapshot.aliases, platform: snapshot.platform } : undefined;
+  const record = raw as {
+    aliases: unknown;
+    platform: unknown;
+    mutedProjects?: unknown;
+    icons?: unknown;
+    settingsVersion?: unknown;
+  };
+  const snapshot = parseHostProjectAliasesSnapshot({
+    aliases: record.aliases,
+    platform: record.platform,
+    ...(record.mutedProjects !== undefined ? { mutedProjects: record.mutedProjects } : {}),
+  });
+  if (!snapshot) return undefined;
+  const icons: Record<string, string> = {};
+  const seenIconKeys = new Set<string>();
+  if (record.icons && typeof record.icons === 'object' && !Array.isArray(record.icons)) {
+    for (const [key, icon] of Object.entries(record.icons)) {
+      const comparison = projectAliasComparisonKey(key, snapshot.platform);
+      if (!comparison || seenIconKeys.has(comparison) || !validProjectIcon(icon)) continue;
+      seenIconKeys.add(comparison);
+      icons[key] = icon;
+      if (seenIconKeys.size >= 512) break;
+    }
+  }
+  const hasIcons = Object.keys(icons).length > 0;
+  const settingsVersion =
+    typeof record.settingsVersion === 'number' &&
+    Number.isInteger(record.settingsVersion) &&
+    record.settingsVersion >= 1 &&
+    record.settingsVersion <= 10_000
+      ? record.settingsVersion
+      : undefined;
+  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length && !hasIcons && settingsVersion === undefined) {
+    return undefined;
+  }
+  return {
+    aliases: snapshot.aliases,
+    platform: snapshot.platform,
+    ...(snapshot.mutedProjects?.length ? { mutedProjects: snapshot.mutedProjects } : {}),
+    ...(hasIcons ? { icons } : {}),
+    ...(settingsVersion !== undefined ? { settingsVersion } : {}),
+  };
 }
 
 export type ProjectAliasesByDevice = ReadonlyMap<string, HostProjectAliasesSnapshot>;
@@ -58,26 +125,52 @@ export interface ProjectAliasSessionLike {
   deviceLinkDeviceId?: string | null;
 }
 
-/** Limit each device shard to names referenced by its session rows. */
+/** Limit each device shard to names, icons, settingsVersion and DND flags referenced by its session rows. */
 export function projectAliasesForSessionList(
   snapshot: HostProjectAliasesSnapshot | undefined,
   sessions: readonly ProjectAliasSessionLike[],
 ): CachedProjectAliases | undefined {
-  if (!snapshot?.aliases.length) return undefined;
+  if (!snapshot) return undefined;
+  const hasAnyIcons = !!snapshot.icons && Object.keys(snapshot.icons).length > 0;
+  const settingsVersion =
+    typeof snapshot.settingsVersion === 'number' &&
+    Number.isInteger(snapshot.settingsVersion) &&
+    snapshot.settingsVersion >= 1 &&
+    snapshot.settingsVersion <= 10_000
+      ? snapshot.settingsVersion
+      : undefined;
+  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length && !hasAnyIcons && settingsVersion === undefined) {
+    return undefined;
+  }
   const aliases = new Map<string, string>();
+  const icons = new Map<string, string>();
+  const mutedProjects = new Set<string>();
   const index = aliasIndex(snapshot);
+  const iconMap = iconIndex(snapshot);
+  const muted = mutedProjectIndex(snapshot);
+  let hasProjectSession = false;
   for (const session of sessions) {
     const dir = sessionTaskProjectDirectory(session);
     if (!dir) continue;
+    hasProjectSession = true;
     const projectKey = session.remoteHostId ? `remote:${encodeURIComponent(session.remoteHostId)}:${dir}` : `local:${dir}`;
     const key = projectAliasComparisonKey(projectKey, snapshot.platform);
-    const name = key && index.get(key);
-    if (key && name) aliases.set(key, name);
+    if (!key) continue;
+    const name = index.get(key);
+    if (name) aliases.set(key, name);
+    const icon = iconMap.get(key);
+    if (icon) icons.set(key, icon);
+    if (muted.has(key)) mutedProjects.add(key);
   }
-  return aliases.size ? {
+  const keepSettingsVersion = hasProjectSession ? settingsVersion : undefined;
+  if (!aliases.size && !icons.size && !mutedProjects.size && keepSettingsVersion === undefined) return undefined;
+  return {
     platform: snapshot.platform,
     aliases: Array.from(aliases, ([projectKey, alias]) => ({ projectKey, alias })),
-  } : undefined;
+    ...(icons.size ? { icons: Object.fromEntries(icons) } : {}),
+    ...(mutedProjects.size ? { mutedProjects: Array.from(mutedProjects) } : {}),
+    ...(keepSettingsVersion !== undefined ? { settingsVersion: keepSettingsVersion } : {}),
+  };
 }
 
 function normalizeAliasPath(raw: string): string | null {
@@ -151,11 +244,23 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
         directories[key] = parsed;
     }
   }
+  const mutedProjects: string[] = [];
+  if (Array.isArray(value.mutedProjects)) {
+    const seenMuted = new Set<string>();
+    for (const candidate of value.mutedProjects) {
+      if (typeof candidate !== 'string') continue;
+      const comparison = projectAliasComparisonKey(candidate, value.platform);
+      if (!comparison || seenMuted.has(comparison)) continue;
+      seenMuted.add(comparison);
+      mutedProjects.push(candidate);
+    }
+  }
   return {
     aliases,
     ...(typeof value.creationRoot === 'string' ? { creationRoot: value.creationRoot } : {}),
     ...(typeof value.createdProjectKey === 'string' && projectAliasComparisonKey(value.createdProjectKey, value.platform) ? { createdProjectKey: value.createdProjectKey } : {}),
     ...(value.directories !== undefined ? { directories } : {}),
+    ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: value.platform,
     ...(ownerStamp ? { ownerStamp } : {}),
     ...(value.settingsSupported === true
@@ -171,11 +276,68 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
   };
 }
 
+const iconIndexes = new WeakMap<Pick<HostProjectAliasesSnapshot, 'icons' | 'platform'>, ReadonlyMap<string, string>>();
+
+function iconIndex(snapshot: Pick<HostProjectAliasesSnapshot, 'icons' | 'platform'>): ReadonlyMap<string, string> {
+  const existing = iconIndexes.get(snapshot);
+  if (existing) return existing;
+  const next = new Map<string, string>();
+  if (snapshot.icons) {
+    for (const [candidate, icon] of Object.entries(snapshot.icons)) {
+      const key = projectAliasComparisonKey(candidate, snapshot.platform);
+      if (key && !next.has(key)) next.set(key, icon);
+    }
+  }
+  iconIndexes.set(snapshot, next);
+  return next;
+}
+
 export function resolveProjectIcon(snapshot: HostProjectAliasesSnapshot | undefined, projectKey: string): string | null {
   if (!snapshot?.icons) return null;
   const key = projectAliasComparisonKey(projectKey, snapshot.platform);
   if (!key) return null;
-  return Object.entries(snapshot.icons).find(([candidate]) => projectAliasComparisonKey(candidate, snapshot.platform) === key)?.[1] ?? null;
+  return iconIndex(snapshot).get(key) ?? null;
+}
+
+const mutedIndexes = new WeakMap<Pick<HostProjectAliasesSnapshot, 'mutedProjects' | 'platform'>, ReadonlySet<string>>();
+
+function mutedProjectIndex(
+  snapshot: Pick<HostProjectAliasesSnapshot, 'mutedProjects' | 'platform'>,
+): ReadonlySet<string> {
+  const existing = mutedIndexes.get(snapshot);
+  if (existing) return existing;
+  const next = new Set<string>();
+  for (const candidate of snapshot.mutedProjects ?? []) {
+    const key = projectAliasComparisonKey(candidate, snapshot.platform);
+    if (key) next.add(key);
+  }
+  mutedIndexes.set(snapshot, next);
+  return next;
+}
+
+export function resolveProjectNotificationsMuted(
+  snapshot: Pick<HostProjectAliasesSnapshot, 'mutedProjects' | 'platform'> | null | undefined,
+  projectKey: string | null | undefined,
+): boolean {
+  if (!snapshot?.mutedProjects?.length || !projectKey) return false;
+  const key = projectAliasComparisonKey(projectKey, snapshot.platform);
+  return !!key && mutedProjectIndex(snapshot).has(key);
+}
+
+export function isSessionProjectNotificationsMuted(
+  session: ProjectAliasSessionLike & { workspaceKind?: string | null },
+  snapshots: ProjectAliasesByDevice | undefined,
+  options?: { localSnapshot?: HostProjectAliasesSnapshot | null; defaultDeviceId?: string },
+): boolean {
+  if (session.workspaceKind === 'dialogue') return false;
+  const dir = sessionTaskProjectDirectory(session);
+  if (!dir) return false;
+  const hostKey = session.remoteHostId
+    ? `remote:${encodeURIComponent(session.remoteHostId)}:${dir}`
+    : `local:${dir}`;
+  const deviceId = session.deviceLinkDeviceId || options?.defaultDeviceId;
+  const snapshot = deviceId ? snapshots?.get(deviceId) : options?.localSnapshot;
+  return resolveProjectNotificationsMuted(snapshot, hostKey);
 }
 
 const aliasIndexes = new WeakMap<HostProjectAliasesSnapshot, ReadonlyMap<string, string>>();
@@ -264,6 +426,8 @@ function snapshotsEqual(
     a.creationRoot === b.creationRoot &&
     JSON.stringify(a.directories ?? {}) ===
       JSON.stringify(b.directories ?? {}) &&
+    JSON.stringify(a.mutedProjects ?? []) ===
+      JSON.stringify(b.mutedProjects ?? []) &&
     JSON.stringify(a.icons ?? {}) === JSON.stringify(b.icons ?? {}) &&
     a.aliases.length === b.aliases.length &&
     a.aliases.every(

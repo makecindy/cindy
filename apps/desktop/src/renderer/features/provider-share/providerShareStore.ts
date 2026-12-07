@@ -97,11 +97,30 @@ interface RegionRetention {
   retired: boolean;
 }
 const regionRetention = new Map<ShareRegion, RegionRetention>();
+/** Per-share retention bucket override when Main polls a peer-region share via the local runtime (e.g. Agent-Net). */
+const shareRetentionRegions = new Map<string, ShareRegion>();
 let regionRetentionTimer: ReturnType<typeof setTimeout> | null = null;
 let expiredReadSource: ReceivedSnapshot | null = null;
 let expiredReadSnapshot: ReceivedSnapshot | null = null;
 let retentionCleanupTimer: ReturnType<typeof setTimeout> | null = null;
 let expiredReadKey = '';
+
+function readShareBudgetRegionOverride(
+  shareId: string,
+  overrides?: Readonly<Record<string, ShareRegion>>,
+): ShareRegion | undefined {
+  const override = overrides && Object.hasOwn(overrides, shareId) ? overrides[shareId] : undefined;
+  return override === 'cn' || override === 'global' ? override : undefined;
+}
+
+function retentionRegionOf(
+  share: ProviderShareReceived,
+  overrides?: Readonly<Record<string, ShareRegion>>,
+): ShareRegion {
+  return readShareBudgetRegionOverride(share.shareId, overrides)
+    ?? shareRetentionRegions.get(share.shareId)
+    ?? share.owner.region;
+}
 
 function clearRegionRetention(): void {
   if (regionRetentionTimer) clearTimeout(regionRetentionTimer);
@@ -109,6 +128,7 @@ function clearRegionRetention(): void {
   regionRetentionTimer = null;
   retentionCleanupTimer = null;
   regionRetention.clear();
+  shareRetentionRegions.clear();
 }
 
 function scheduleExpiredRetentionCleanup(): void {
@@ -253,7 +273,7 @@ function expireRegionRetention(): void {
     if (deadline) deadline.retired = true;
   }
   const previous = receivedSnapshot.received;
-  const next = previous.filter(share => !expired.has(share.owner.region));
+  const next = previous.filter(share => !expired.has(retentionRegionOf(share)));
   if (next.length !== previous.length) setReceived(next, { clearEmpty: true });
   armRegionRetentionTimer();
 }
@@ -363,7 +383,7 @@ function setReceived(
   const previous = receivedSnapshot.received;
   const expiredShareIds = new Set<string>();
   const filtered = next.filter(share => {
-    if (retentionLive(share.owner.region)) return true;
+    if (retentionLive(retentionRegionOf(share))) return true;
     expiredShareIds.add(share.shareId);
     return false;
   });
@@ -372,7 +392,7 @@ function setReceived(
   // Do not turn one expired region into a blanket retirement of changed,
   // healthy neighbours in the same snapshot.
   for (const share of previous) {
-    if (!retentionLive(share.owner.region)) expiredShareIds.add(share.shareId);
+    if (!retentionLive(retentionRegionOf(share))) expiredShareIds.add(share.shareId);
   }
   receivedOwnerId = options?.ownerId !== undefined ? options.ownerId : getDataOwnerGeneration().dataOwnerId;
   receivedOwnerGeneration = options?.ownerGeneration ?? getDataOwnerGeneration().generation;
@@ -386,6 +406,10 @@ function setReceived(
   expiredReadKey = '';
   invalidateShareCatalogs(previous, filtered, expiredShareIds.size > 0
     ? { ...options, retireShareIds: expiredShareIds } : options);
+  const activeShareIds = new Set(filtered.map(share => share.shareId));
+  for (const id of shareRetentionRegions.keys()) {
+    if (!activeShareIds.has(id)) shareRetentionRegions.delete(id);
+  }
   for (const listener of receivedSubscribers) listener();
 }
 
@@ -423,6 +447,19 @@ function readRegionBudget(value: unknown): RegionBudget | undefined {
   return Object.keys(parsed).length > 0 ? parsed : undefined;
 }
 
+function readShareBudgetRegions(value: unknown): Readonly<Record<string, ShareRegion>> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const parsed: Record<string, ShareRegion> = Object.create(null);
+  let count = 0;
+  for (const [shareId, region] of Object.entries(value as Record<string, unknown>)) {
+    if (!shareId || shareId.length > 128) continue;
+    if (region !== 'cn' && region !== 'global') continue;
+    parsed[shareId] = region;
+    count += 1;
+  }
+  return count > 0 ? parsed : undefined;
+}
+
 function readReceivedSnapshot(value: unknown): ProviderShareReceivedSnapshot | null {
   if (!value || typeof value !== 'object') return null;
   const row = value as Partial<ProviderShareReceivedSnapshot>;
@@ -430,6 +467,7 @@ function readReceivedSnapshot(value: unknown): ProviderShareReceivedSnapshot | n
     || !row.confirmedRegions.every(region => region === 'cn' || region === 'global')
     || !isDataOwnerPushStampCurrent(row.ownerStamp)) return null;
   const regionBudget = readRegionBudget(row.regionBudget);
+  const shareBudgetRegions = readShareBudgetRegions(row.shareBudgetRegions);
   return {
     ownerStamp: row.ownerStamp,
     confirmedRegions: row.confirmedRegions,
@@ -439,6 +477,7 @@ function readReceivedSnapshot(value: unknown): ProviderShareReceivedSnapshot | n
     ...(Array.isArray(row.unavailableShareIds) ? { unavailableShareIds: row.unavailableShareIds.filter((id): id is string => typeof id === 'string') } : {}),
     ...(typeof row.active === 'boolean' ? { active: row.active } : {}),
     ...(regionBudget ? { regionBudget } : {}),
+    ...(shareBudgetRegions ? { shareBudgetRegions } : {}),
   };
 }
 
@@ -477,14 +516,29 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
       else retryCatalogShareIds.delete(id);
     }
   }
-  const incoming = snapshot.received.filter(share => !unavailable.has(share.shareId) &&
-    retentionLive(share.owner.region) && regionSourceCurrent(share.owner.region, budget?.[share.owner.region]?.id));
+  const shareBudgetRegions = snapshot.shareBudgetRegions;
+  const incomingRegionOf = (share: ProviderShareReceived): ShareRegion =>
+    readShareBudgetRegionOverride(share.shareId, shareBudgetRegions) ?? share.owner.region;
+  const incoming = snapshot.received.filter(share => {
+    if (unavailable.has(share.shareId)) return false;
+    const region = incomingRegionOf(share);
+    return retentionLive(region) && regionSourceCurrent(region, budget?.[region]?.id);
+  });
   const currentIds = new Set(incoming.map(share => share.shareId));
   // Same-owner incomplete projections keep their unconfirmed rows only within the
   // deadline inherited from their last true confirmation; an owner change must not
   // carry the previous account's rows into the new owner.
-  const retained = ownerChanged ? [] : previous.filter(share => !unavailable.has(share.shareId) && !confirmed.has(share.owner.region)
-    && !currentIds.has(share.shareId) && retentionLive(share.owner.region));
+  const retained = ownerChanged ? [] : previous.filter(share => {
+    if (unavailable.has(share.shareId) || currentIds.has(share.shareId)) return false;
+    const region = retentionRegionOf(share, shareBudgetRegions);
+    return !confirmed.has(region) && retentionLive(region);
+  });
+  for (const share of snapshot.received) {
+    const region = incomingRegionOf(share);
+    if (!currentIds.has(share.shareId) && retentionLive(region)) continue;
+    if (region !== share.owner.region) shareRetentionRegions.set(share.shareId, region);
+    else shareRetentionRegions.delete(share.shareId);
+  }
   // An empty, unconfirmed snapshot is not an authoritative empty list. This also
   // keeps a favorites-side query from claiming the new owner is fully loaded.
   const loaded = acceptedConfirmed.length > 0 || incoming.length > 0
@@ -502,7 +556,7 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
 function applyReceivedSnapshotBudget(snapshot: ProviderShareReceivedSnapshot, requestStart?: BudgetRequestStart): void {
   if (!advanceRegionRetention(snapshot.regionBudget, Date.now(), performance.now(), requestStart)) return;
   const previous = receivedSnapshot.received;
-  const next = previous.filter(share => retentionLive(share.owner.region));
+  const next = previous.filter(share => retentionLive(retentionRegionOf(share, snapshot.shareBudgetRegions)));
   if (next.length !== previous.length) {
     setReceived(next, { clearEmpty: true,
       ownerId: snapshot.ownerStamp.dataOwnerId, loaded: receivedSnapshot.loaded });
@@ -732,9 +786,9 @@ function getReceivedSnapshot(): ReceivedSnapshot {
   // the previous account's rows while the store is still attributed to the old owner.
   const owner = getDataOwnerGeneration().dataOwnerId;
   if (receivedOwnerId !== owner && (receivedOwnerId !== null || receivedSnapshot.loaded || receivedSnapshot.received.length > 0)) return EMPTY_OWNER_SNAPSHOT;
-  const live = receivedSnapshot.received.filter(share => retentionLive(share.owner.region));
+  const live = receivedSnapshot.received.filter(share => retentionLive(retentionRegionOf(share)));
   if (live.length === receivedSnapshot.received.length) return receivedSnapshot;
-  const liveKey = live.map(share => share.shareId + '@' + share.owner.region).join('|');
+  const liveKey = live.map(share => share.shareId + '@' + retentionRegionOf(share)).join('|');
   // A timer may be suspended while the renderer is in the background. Keep the
   // read synchronous and stable, but never mutate/notify from getSnapshot.
   if (expiredReadSource !== receivedSnapshot || expiredReadKey !== liveKey) {

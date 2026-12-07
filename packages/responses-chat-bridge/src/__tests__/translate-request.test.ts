@@ -1,4 +1,5 @@
 import { chatCompatibilityCapabilities } from '@cindy/model-compat';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -2131,3 +2132,332 @@ describe('translateResponsesRequest', () => {
   });
 });
 
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：translateResponsesRequest / translateResponsesRequestWithContext，
+ *   断言发往 Chat 上游的 messages / tools / tool_choice 结构（上游可见的请求体）。
+ * - Bug依据：这一族修复都是「Codex 重放的某种合法历史形态让整单被判 unsupported 或被上游 400」：
+ *   ea48875bf6d（单个 content part 对象）、fa5f484b636（additional_tools item）、
+ *   fbca67f7aab（content:null 的 assistant）、b2c81aad401（tool_search 重放项）、
+ *   22abecbfa73（auto-compact 产生的空 user）、776c93f2d14（已完成的 web_search 历史）、
+ *   5032db09354（工具输出里不支持的媒体）、939e02bc9da（agent_message 历史）；
+ *   工具目录：e15ddda1c15（Chat 工具名清洗）、f99c5136c68（非字符串 description）、
+ *   d98fc56d389（畸形 inline custom 元数据）、fbaeeb81a86 / 57e923ba181 / 2a825a0beb8 /
+ *   a3912d27da8 / eeb90cd18b5（tool_choice 选择器解析回本轮声明的 Chat 名）。
+ * - 现有覆盖缺口：上方用例逐个钉住单一形态；没有用例把这些形态任意交错（孤儿输出、迟到重复、
+ *   悬空调用、屏障延后、空 user 夹在工具轮次之间），也没有对任意工具名验证 Chat 名字母表与可逆性。
+ * - 最小失败输入：见各 it 注释（回退对应修复后 fast-check 收缩出的反例）。
+ * - tier：unit（纯函数，无 I/O）。实测耗时：本文件单独运行约 2s（property 部分 < 1s）。
+ */
+describe('properties from fix history', () => {
+  const CHAT_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+  type Item = Record<string, unknown>;
+
+  const textArb = fc.oneof(
+    fc.constantFrom('', ' ', '\n', 'ok', '继续', 'a b'),
+    fc.string({ maxLength: 8 }),
+  );
+  // Codex 实际会发的 content 形态：字符串、part 数组、单个 part 对象（ea48875bf6d）。
+  const contentArb = (partType: 'input_text' | 'output_text') => fc.oneof(
+    textArb,
+    fc.array(textArb.map((text) => ({ type: partType, text })), { maxLength: 3 }),
+    textArb.map((text) => ({ type: partType, text })),
+  );
+  const toolNameArb = fc.constantFrom('Bash', 'shell', 'apply_patch', 'mcp.server.read', '读取');
+  const outputArb = fc.oneof(
+    textArb,
+    fc.constant([{ type: 'input_text', text: 'see image' }, { type: 'input_image', image_url: 'https://x/y.png' }]),
+    fc.constant([{ type: 'input_file', file_url: 'https://x/a.pdf', filename: 'a.pdf' }]),
+    fc.constant({ nested: { type: 'input_audio', data: 'AA==', format: 'wav' } }),
+  );
+
+  // 调用 id 由计数器发放（同一轮内唯一）；输出项可引用任意已发放 id（迟到重复、乱序）、未知 id（孤儿）或缺省。
+  type Step =
+    | { k: 'user'; content: unknown; role: string }
+    | { k: 'dev'; content: string; role: string }
+    | { k: 'assistant'; content: unknown }
+    | { k: 'assistantNull' }
+    | { k: 'agent'; content: unknown }
+    | { k: 'reasoning'; text: string }
+    | { k: 'web' }
+    | { k: 'call'; type: 'function_call' | 'custom_tool_call' | 'tool_search_call'; name: string }
+    | { k: 'out'; type: string; ref: number; output: unknown }
+    | { k: 'extraTools' };
+  const stepArb: fc.Arbitrary<Step> = fc.oneof(
+    { weight: 3, arbitrary: fc.record({ k: fc.constant('user' as const), content: contentArb('input_text'), role: fc.constantFrom('user', 'latest_reminder') }) },
+    { weight: 1, arbitrary: fc.record({ k: fc.constant('dev' as const), content: textArb, role: fc.constantFrom('developer', 'system') }) },
+    { weight: 2, arbitrary: fc.record({ k: fc.constant('assistant' as const), content: contentArb('output_text') }) },
+    { weight: 1, arbitrary: fc.constant({ k: 'assistantNull' as const }) },
+    { weight: 1, arbitrary: fc.record({ k: fc.constant('agent' as const), content: fc.oneof(contentArb('input_text'), fc.constant(null), fc.constant([{ type: 'encrypted_content' }])) }) },
+    { weight: 1, arbitrary: fc.record({ k: fc.constant('reasoning' as const), text: textArb }) },
+    { weight: 1, arbitrary: fc.constant({ k: 'web' as const }) },
+    { weight: 4, arbitrary: fc.record({ k: fc.constant('call' as const), type: fc.constantFrom('function_call' as const, 'custom_tool_call' as const, 'tool_search_call' as const), name: toolNameArb }) },
+    { weight: 4, arbitrary: fc.record({ k: fc.constant('out' as const), type: fc.constantFrom('function_call_output', 'custom_tool_call_output', 'tool_search_output'), ref: fc.integer({ min: -2, max: 6 }), output: outputArb }) },
+    { weight: 1, arbitrary: fc.constant({ k: 'extraTools' as const }) },
+  );
+
+  function buildInput(steps: Step[]): Item[] {
+    const issued: string[] = [];
+    let next = 0;
+    return steps.map((step): Item => {
+      switch (step.k) {
+        case 'user': return { type: 'message', role: step.role, content: step.content };
+        case 'dev': return { type: 'message', role: step.role, content: step.content };
+        case 'assistant': return { type: 'message', role: 'assistant', content: step.content };
+        case 'assistantNull': return { type: 'message', id: 'msg_1', role: 'assistant', content: null, status: 'completed' };
+        case 'agent': return { type: 'agent_message', author: 'worker', content: step.content };
+        case 'reasoning': return { type: 'reasoning', summary: [{ type: 'summary_text', text: step.text }] };
+        case 'web': return { type: 'web_search_call', status: 'completed', action: { type: 'search', query: 'q' } };
+        case 'extraTools': return { type: 'additional_tools', role: 'developer', tools: [{ type: 'function', name: 'late_tool', parameters: { type: 'object' } }] };
+        case 'call': {
+          const id = `c${next++}`;
+          issued.push(id);
+          if (step.type === 'tool_search_call') return { type: 'tool_search_call', id, arguments: { query: 'q' } };
+          return step.type === 'custom_tool_call'
+            ? { type: 'custom_tool_call', call_id: id, name: step.name, input: 'raw input' }
+            : { type: 'function_call', call_id: id, name: step.name, arguments: '{"a":1}' };
+        }
+        case 'out': {
+          const callId = step.ref === -2 ? undefined
+            : step.ref === -1 || issued.length === 0 ? 'unknown_call'
+              : issued[issued.length - 1 - (step.ref % issued.length)];
+          return step.type === 'tool_search_output'
+            ? { type: 'tool_search_output', call_id: callId, tools: [{ type: 'function', name: 'loaded', parameters: {} }] }
+            : { type: step.type, ...(callId ? { call_id: callId } : {}), output: step.output };
+        }
+      }
+    });
+  }
+
+  function userTexts(input: Item[]): string[] {
+    const texts: string[] = [];
+    for (const item of input) {
+      if (item.type !== 'message' || item.role === 'assistant') continue;
+      if (item.role !== 'user' && item.role !== 'latest_reminder') continue;
+      const content = item.content;
+      const text = typeof content === 'string' ? content
+        : Array.isArray(content) ? content.map((part) => (part as { text: string }).text).join('')
+          : (content as { text: string }).text;
+      if (text.trim()) texts.push(text);
+    }
+    return texts;
+  }
+
+  const capabilitiesArb = fc.constantFrom<NonNullable<Parameters<typeof translateResponsesRequest>[1]>['capabilities']>(
+    {},
+    { imageInput: 'image_url', fileInput: 'file', audioInput: 'input_audio' },
+    { toolCallReasoningPlaceholder: true, reasoningHistoryField: 'reasoning_content' },
+    { systemMessagePolicy: 'coalesce-leading', googleThoughtSignaturePlaceholder: true },
+  );
+
+  it('any interleaving of replayable history items yields strict, non-empty Chat history in order', () => {
+    // Reverting fbca67f7aab shrinks to [{role:'assistant',content:null,...}] → throws unsupported_feature;
+    // reverting ea48875bf6d shrinks to a user message whose content is one {type:'input_text'} object.
+    fc.assert(fc.property(fc.array(stepArb, { maxLength: 14 }), capabilitiesArb, (steps, capabilities) => {
+      const input = buildInput(steps);
+      const out = translateResponsesRequest(
+        base({ input: input as ResponsesRequest['input'], tools: [{ type: 'function', name: 'Bash', parameters: {} }] }),
+        { capabilities },
+      );
+      const messages = out.messages;
+      for (let index = 0; index < messages.length; index += 1) {
+        const message = messages[index];
+        if (message.role === 'tool') {
+          throw new Error(`tool message at ${index} does not answer the preceding assistant round`);
+        }
+        if (message.role === 'user') {
+          const content = message.content;
+          expect(typeof content === 'string' ? content.trim() : content.length).toBeTruthy();
+        }
+        if (message.role !== 'assistant') continue;
+        const calls = message.tool_calls ?? [];
+        if (calls.length === 0) {
+          // A replayed assistant whose text is '' still becomes {role:'assistant',content:''}; that shape
+          // is reported upstream-dependent, so the law only rules out the null content fbca67f7aab fixed.
+          expect(typeof message.content === 'string' || Boolean(message.reasoning_content)).toBe(true);
+          continue;
+        }
+        for (const call of calls) expect(call.function.name).toMatch(CHAT_TOOL_NAME);
+        // Strict providers (Kimi/Moonshot, llama.cpp templates) need every call answered immediately.
+        const answered = messages.slice(index + 1, index + 1 + calls.length);
+        expect(answered.map((m) => m.role)).toEqual(calls.map(() => 'tool'));
+        expect(answered.map((m) => (m as { tool_call_id: string }).tool_call_id).sort())
+          .toEqual(calls.map((call) => call.id).sort());
+        for (const m of answered) expect(typeof m.content).toBe('string');
+        index += calls.length;
+      }
+      const outUserTexts = messages.flatMap((message) => {
+        if (message.role !== 'user') return [];
+        const content = message.content;
+        if (typeof content === 'string') return [content];
+        if (content[0]?.type === 'text' && content[0].text === 'Media returned by the preceding tool result:') return [];
+        return [content.map((part) => (part.type === 'text' ? part.text : '')).join('')];
+      });
+      expect(outUserTexts).toEqual(userTexts(input));
+    }), { seed: 0x5e01, numRuns: 400 });
+  });
+
+  const declNameArb = fc.oneof(
+    fc.constantFrom('read', 'exec', 'web_search', 'tool_search', 'a.b', 'mcp__srv__x', 'x'.repeat(70), '读取文件', 'a b'),
+    fc.string({ minLength: 1, maxLength: 12 }),
+  );
+  const childArb = fc.record({
+    type: fc.constantFrom('function', 'custom'),
+    name: declNameArb,
+    description: fc.oneof(fc.string({ maxLength: 4 }), fc.constant(42 as unknown as string)),
+  });
+  const declArb = fc.oneof(
+    fc.record({ type: fc.constant('function'), name: declNameArb, description: fc.oneof(fc.string({ maxLength: 4 }), fc.constant({ bad: true } as unknown as string)), parameters: fc.constant({ type: 'object' }) }),
+    fc.record({ type: fc.constant('custom'), name: declNameArb, description: fc.oneof(fc.string({ maxLength: 4 }), fc.constant(7 as unknown as string)) }),
+    fc.record({ type: fc.constant('namespace'), name: fc.constantFrom('mcp.server', 'functions', 'ns', 'ns.sub', '组'), tools: fc.array(childArb, { maxLength: 3 }) }),
+    fc.constant({ type: 'tool_search' }),
+    fc.constant({ type: 'web_search' }),
+    declNameArb,
+  );
+
+  interface Declared { kind: 'function' | 'custom'; name: string; namespace?: string }
+  function declaredTools(tools: unknown[]): Declared[] {
+    const declared: Declared[] = [];
+    for (const tool of tools) {
+      if (typeof tool === 'string') {
+        if (tool.trim()) declared.push({ kind: 'custom', name: tool });
+        continue;
+      }
+      const record = tool as Record<string, unknown>;
+      if ((record.type === 'function' || record.type === 'custom') && typeof record.name === 'string' && record.name.trim()) {
+        declared.push({ kind: record.type, name: record.name });
+      }
+      if (record.type === 'namespace') {
+        const namespace = record.name === 'functions' ? undefined : record.name as string;
+        for (const child of record.tools as Array<Record<string, unknown>>) {
+          if ((child.type === 'function' || child.type === 'custom') && typeof child.name === 'string' && child.name.trim()) {
+            declared.push({ kind: child.type, name: child.name, namespace });
+          }
+        }
+      }
+    }
+    return declared;
+  }
+
+  it('every declared tool gets a legal, unique, reversible Chat name and tool_choice resolves to it', () => {
+    // Reverting e15ddda1c15 shrinks to tools:[{type:'function',name:'a.b'}] → Chat name 'a.b' fails the alphabet.
+    fc.assert(fc.property(fc.array(declArb, { maxLength: 6 }), fc.boolean(), fc.nat(), (tools, inline, pick) => {
+      const request = inline
+        ? base({ input: [{ type: 'additional_tools', role: 'developer', tools } as never, { type: 'message', role: 'user', content: 'hi' }] })
+        : base({ tools: tools as ResponsesRequest['tools'] });
+      const { request: out, toolContext } = translateResponsesRequestWithContext(request);
+      const names = (out.tools ?? []).map((tool) => (tool as { function: { name: string } }).function.name);
+      for (const name of names) expect(name).toMatch(CHAT_TOOL_NAME);
+      expect(new Set(names).size).toBe(names.length);
+      for (const tool of out.tools ?? []) {
+        const description = (tool as { function: { description?: unknown } }).function.description;
+        if (description !== undefined) expect(typeof description).toBe('string');
+      }
+
+      const declared = declaredTools(tools);
+      for (const decl of declared) {
+        const chatName = toolContext.chatNameForResponse(decl.name, decl.namespace, decl.kind);
+        expect(names).toContain(chatName);
+        const spec = toolContext.lookupChatName(chatName);
+        expect(spec?.name).toBe(decl.name);
+        expect(spec?.namespace).toBe(decl.namespace);
+      }
+
+      // A selector spelled the way Codex spells it must force exactly the declared tool when the
+      // spelling is unambiguous within this turn.
+      if (declared.length === 0) return;
+      const target = declared[pick % declared.length];
+      const spelling = (decl: Declared): string => (decl.namespace ? `${decl.namespace}.${decl.name}` : decl.name);
+      const sameSpelling = declared.filter((decl) => decl.kind === target.kind && spelling(decl) === spelling(target));
+      const distinctIdentities = new Set(sameSpelling.map((decl) => `${decl.namespace ?? ''}\0${decl.name}`));
+      if (distinctIdentities.size !== 1) return;
+      if (target.namespace === undefined && declared.some((decl) => decl.kind === target.kind && decl.namespace !== undefined && decl.name === target.name)) return;
+      if (target.namespace === undefined && declared.some((decl) => decl.kind === target.kind && decl.namespace !== undefined && `${decl.namespace}__${decl.name}` === target.name)) return;
+      if (names.includes('web_search') === false && target.name === 'web_search' && tools.some((tool) => (tool as { type?: string }).type === 'web_search')) return;
+      const choice = { type: target.kind, name: target.name, ...(target.namespace ? { namespace: target.namespace } : {}) };
+      const forced = translateResponsesRequest({ ...request, tool_choice: choice as ResponsesRequest['tool_choice'] });
+      const forcedName = (forced.tool_choice as { function: { name: string } }).function.name;
+      expect(forcedName).toBe(toolContext.chatNameForResponse(target.name, target.namespace, target.kind));
+    }), { seed: 0x5e02, numRuns: 400 });
+  });
+
+  it('tool_choice resolves only to the literal spelling or an unambiguous current-turn declaration of that kind', () => {
+    // Selector rules fixed one by one in the #9715 series (eeb90cd18b5, 08ff93321ad, 57e923ba181,
+    // 2a825a0beb8, fbaeeb81a86, f99c5136c68, 7c644b5b738, 7b59bc36bdc, e51542a36d5, cd6a3beccee,
+    // a3912d27da8): a forced selector may stay literal (the provider then rejects an undeclared
+    // name), but it may only be *rewritten* to a tool this turn declared, of the selector's kind,
+    // that the spelling names unambiguously. Replayed groups and replayed custom calls never answer.
+    const nameArb = fc.constantFrom('read', 'now', 'exec', 'a.b', 'clock__now');
+    const nsArb = fc.constantFrom('clock', 'functions', 'mcp.x');
+    const leafArb = fc.record({ type: fc.constantFrom('function', 'custom'), name: nameArb });
+    const groupArb = fc.array(fc.oneof(
+      leafArb,
+      fc.record({ type: fc.constant('namespace'), name: nsArb, tools: fc.array(leafArb, { minLength: 1, maxLength: 3 }) }),
+    ), { maxLength: 4 });
+    const selectorArb = fc.record({
+      type: fc.constantFrom('function' as const, 'custom' as const),
+      name: nameArb,
+      namespace: fc.option(fc.constantFrom('clock', 'functions', 'mcp.x', 'other'), { nil: undefined }),
+    });
+    const replayCallArb = fc.record({ name: nameArb, namespace: fc.option(nsArb, { nil: undefined }) });
+
+    interface Decl { kind: 'function' | 'custom'; name: string; namespace?: string }
+    const flatten = (group: Array<Record<string, unknown>>): Decl[] => group.flatMap((tool): Decl[] => {
+      if (tool.type !== 'namespace') return [{ kind: tool.type as Decl['kind'], name: tool.name as string }];
+      const namespace = tool.name === 'functions' ? undefined : tool.name as string;
+      return (tool.tools as Array<{ type: Decl['kind']; name: string }>).map((leaf) => ({ kind: leaf.type, name: leaf.name, namespace }));
+    });
+    const spellings = (decl: Decl): string[] => (decl.namespace === undefined
+      ? [decl.name]
+      : [...(decl.name === 'exec' ? [] : [decl.name]), `${decl.namespace}.${decl.name}`, `${decl.namespace}__${decl.name}`]);
+
+    fc.assert(fc.property(
+      groupArb, fc.option(groupArb, { nil: undefined }), fc.option(groupArb, { nil: undefined }),
+      fc.array(replayCallArb, { maxLength: 2 }), selectorArb,
+      (topLevel, olderGroup, newestGroup, replayCalls, selector) => {
+        const input: unknown[] = [];
+        if (olderGroup) input.push({ type: 'additional_tools', role: 'developer', tools: olderGroup });
+        input.push({ type: 'message', role: 'user', content: 'earlier' });
+        replayCalls.forEach((call, index) => input.push(
+          { type: 'custom_tool_call', call_id: `r${index}`, name: call.name, ...(call.namespace ? { namespace: call.namespace } : {}), input: '{}' },
+          { type: 'custom_tool_call_output', call_id: `r${index}`, output: 'done' },
+        ));
+        if (newestGroup) input.push({ type: 'additional_tools', role: 'developer', tools: newestGroup });
+        input.push({ type: 'message', role: 'user', content: 'now' });
+        const currentGroup = newestGroup ?? olderGroup ?? [];
+        const current = [...flatten(topLevel), ...flatten(currentGroup as Array<Record<string, unknown>>)];
+
+        const { request, toolContext } = translateResponsesRequestWithContext(base({
+          tools: topLevel as ResponsesRequest['tools'],
+          input: input as ResponsesRequest['input'],
+          tool_choice: { type: selector.type, name: selector.name, ...(selector.namespace ? { namespace: selector.namespace } : {}) } as ResponsesRequest['tool_choice'],
+        }));
+        if (!request.tools) return;
+        const forced = (request.tool_choice as { function: { name: string } }).function.name;
+        // The literal wire spelling an empty catalog would send (same clamp/hash as the bridge).
+        const literal = ChatBridgeToolContext.fromRequest(base()).chatNameForResponse(
+          selector.name,
+          selector.namespace === 'functions' ? undefined : selector.namespace,
+        );
+        if (forced === literal) return;
+
+        const sameKind = current.filter((decl) => decl.kind === selector.type);
+        const chatNameOf = (decl: Decl): string => toolContext.chatNameForResponse(decl.name, decl.namespace, decl.kind);
+        let allowed: Decl[];
+        if (selector.namespace === 'functions') {
+          allowed = sameKind.filter((decl) => decl.namespace === undefined && decl.name === selector.name);
+        } else if (selector.namespace !== undefined) {
+          allowed = sameKind.filter((decl) => decl.namespace === selector.namespace && decl.name === selector.name);
+        } else {
+          const bare = sameKind.filter((decl) => decl.namespace === undefined && decl.name === selector.name);
+          const spelled = sameKind.filter((decl) => spellings(decl).includes(selector.name));
+          const identities = new Set(spelled.map(chatNameOf));
+          allowed = [...bare, ...(identities.size === 1 ? spelled : [])];
+        }
+        expect(allowed.map(chatNameOf)).toContain(forced);
+      },
+    ), { seed: 0x5e03, numRuns: 600 });
+  });
+});

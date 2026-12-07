@@ -332,6 +332,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           throwIpcError('INVALID_PARAMS', 'Unknown official Telegram operation');
       }
     },
+    hasFeishuConnection: () => feishu?.hasConnection() === true,
     feishuControl: (action: string, value: unknown) => feishu!.control(action, value),
     discordControl: (action: string, value: unknown) => discord!.control(action, value),
     status: () => projectOfficialTelegramStatus(snapshot()),

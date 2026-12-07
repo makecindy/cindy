@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { listHookAgentModels } from '../../desktop/src/main/hook-control/agentModels.js';
 import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.js';
-import { createHookDispatcher } from '../../desktop/src/main/hook-control/dispatcher.js';
+import { createHookDispatcher, type HookDispatcherDeps } from '../../desktop/src/main/hook-control/dispatcher.js';
 import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-control/groupHistoryImages.js';
 import { readImProjectCatalog } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
@@ -44,6 +44,7 @@ import { createHostOfficialTelegramConnection } from './official-telegram-connec
 interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHostOfficialTelegramConnection>[0],
   'assemble' | 'listAgentModels'> {
   owner: CurrentDbClientSnapshot;
+  resolveCompanionTarget?: HookDispatcherDeps['resolveCompanionTarget'];
   input: ReturnType<typeof createInputQueue>;
   createDraft: HookSessionRunnerPorts['createDraft'];
   createMessage: ReturnType<typeof createHostMessageStore>;
@@ -110,6 +111,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         syncProjectWorkspaces: workspaceSync.run,
         listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
         dispatcher: createHookDispatcher({
+          resolveCompanionTarget: ports.resolveCompanionTarget,
           getConnection: id => {
             if (!ports.isCurrent()) return null;
             const config = store.get();
@@ -125,6 +127,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             }
             return {
               id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
+              ...(id.endsWith(':feishu') ? { companionBotId: config.companionBotIds?.feishu ?? null } : {}),
               workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
               retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
                 name => !Object.hasOwn(config.workspaces, name),
@@ -160,6 +163,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             touchUserSendInDb: (...args) => { assertCurrent(); return ports.touchUserSendInDb(...args); },
             setSessionProviderIdInDb: (id, providerId) => writeTaskColumns(id, { providerId }),
             setSessionSourceInDb: (id, source) => writeTaskColumns(id, { source }),
+            setSessionImChannelInDb: (id, imChannel) => writeTaskColumns(id, { imChannel }),
             setWorktreePathInDb: (id, worktreePath) => writeTaskColumns(id, { worktreePath }),
             emitSessionCreated: id => { assertCurrent(); ports.emitSessionCreated(id); },
             getWorktree: getForSession,

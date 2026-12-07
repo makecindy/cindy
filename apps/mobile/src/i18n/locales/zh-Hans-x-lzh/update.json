@@ -9,6 +9,7 @@
   "forcedTitle": "须更新",
   "goUpdate": "更新",
   "openTestFlight": "赴 TestFlight",
+  "openAppStore": "赴 App Store",
   "newVersionTitle": "新版已至",
   "later": "少顷",
   "upToDateTitle": "已是最新",
@@ -38,5 +39,17 @@
     "cancel": "罢更新",
     "browser": "改以浏览器取下",
     "browserFailed": "取下链接未能打开，请稍后再试。"
+  },
+  "notice": {
+    "updatedTitle": "已更至新版",
+    "changelogTitle": "更新志",
+    "gotIt": "知晓",
+    "expand": "展",
+    "collapse": "收",
+    "loading": "方载更新志…",
+    "empty": "尚无更新志",
+    "loadFailedTitle": "更新志未能载入",
+    "loadFailedBody": "请察网络后再试。",
+    "retry": "再试"
   }
 }

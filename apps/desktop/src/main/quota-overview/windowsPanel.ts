@@ -23,6 +23,22 @@ function withoutWindowAnimation(changeVisibility: () => void): void {
   }
 }
 
+/**
+ * Widest measured tube count across the current view, matching macOS `MenubarStore.widestLayer`.
+ * Every routing layer shares one panel width so drilling down or switching tabs never resizes the card.
+ */
+export function widestQuotaPanelTubes(view: MenubarView | null): number {
+  if (!view || view.gate) return 0;
+  const routing = view.routing;
+  if (!routing) return view.sources.filter(source => source.fill !== null).length;
+  const measured = (ids: readonly string[]) => ids.filter(id => routing.nodes[id]?.cell.fill !== null && routing.nodes[id]?.cell.fill !== undefined).length;
+  let tubes = 0;
+  for (const scope of routing.scopes) tubes = Math.max(tubes, measured(scope.nodeIds));
+  for (const node of Object.values(routing.nodes)) tubes = Math.max(tubes, measured(node.childIds));
+  // The All models tab needs the full 368px width for name, horizontal bar, value, and reset time.
+  return routing.allModels ? Math.max(tubes, 5) : tubes;
+}
+
 export class WindowsQuotaPanel {
   private window: BrowserWindow | null = null;
   private active = false;
@@ -219,7 +235,7 @@ export class WindowsQuotaPanel {
       } else if (action === 'detail-action' && typeof id === 'string' && this.panel.view?.details[id]) {
         this.panel.handle({ type: 'detail-action', sourceId: id });
         this.dismiss();
-      } else if (action === 'open-provider-settings' || action === 'open-remote-control-settings') {
+      } else if (action === 'open-provider-settings' || action === 'open-device-management') {
         this.panel.handle({ type: action });
         this.dismiss();
       } else if (action === 'open-session' && typeof id === 'string') {
@@ -276,7 +292,7 @@ export class WindowsQuotaPanel {
         : { ...screen.getCursorScreenPoint(), width: 0, height: 0 });
     const area = screen.getDisplayNearestPoint({ x: anchor.x + anchor.width / 2, y: anchor.y + anchor.height / 2 }).workArea;
     const zoom = win.webContents.getZoomFactor();
-    const width = Math.min(Math.ceil(quotaPanelWidth(this.panel.view?.sources.filter(source => source.fill !== null).length ?? 0) * zoom), area.width);
+    const width = Math.min(Math.ceil(quotaPanelWidth(widestQuotaPanelTubes(this.panel.view)) * zoom), area.width);
     const height = Math.min(Math.ceil(this.contentHeight * zoom), Math.floor(area.height * QUOTA_PANEL_DESIGN.metrics.heightShare));
     const next = placeTrayCard({ anchor, area, width, height });
     const current = win.getBounds();

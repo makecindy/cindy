@@ -55,6 +55,7 @@ import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
   buildHandoff,
   buildUserReplayHandoff,
+  isHandoffSafetyRefusal,
   resolvePluginHandoffMaxUtf8Bytes,
   type BuildHandoffOptions,
   type UserReplayHandoff,
@@ -400,6 +401,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   listMessagesForHandoff(
     sessionId: string,
     after?: { createdAt: number; rowid: number },
+    visibleProgressOnly?: boolean,
   ): Promise<HandoffSourceMessage[]>;
   /**
    * Phase 2:查目标引擎的停泊原生会话(边界行派生)。缺省(测试最小 harness /
@@ -1638,8 +1640,16 @@ export async function performSessionAgentSwitch(
   const parked = deps.findParkedEngineSession && toDbKind !== 'acp' && !rebuildingRoute && !orcaGroupReturnRebuild
     ? await readBeforeAgentSwitch(deps.findParkedEngineSession(sessionId, toDbKind, currentAgentDeviceId), signal)
     : null;
-  const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal);
+  const visibleProgressOnly = !sameEngine && (row.source == null || row.source === 'desktop')
+    && !row.orcaRole && !row.orcaRemoteLead;
+  const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, undefined, visibleProgressOnly), signal);
   throwIfAgentSwitchAborted(signal);
+  if (visibleProgressOnly && params.retryClientId) {
+    const retryIndex = fullSourceMessages.findIndex(message => message.role === 'user' && message.clientId === params.retryClientId);
+    if (fullSourceMessages.some((message, index) => index > retryIndex && isHandoffSafetyRefusal(message))) {
+      throwIpcError('PRECONDITION_FAILED', 'A refused turn cannot be retried on another engine');
+    }
+  }
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
@@ -1653,6 +1663,7 @@ export async function performSessionAgentSwitch(
     // 附带早期原文检索指引(get_chat_history / search_chat_history 定向到本会话)。
     sessionId,
     reason: 'agent-switch' as const,
+    visibleProgressOnly,
     // Only the local ACP endpoint's reports are available here; remote and shared targets keep the fallback.
     targetContextWindow: !builtinTarget
       ? (!targetAgentDeviceId && pluginTarget && typeof normalizedProviderId === 'string'
@@ -1680,13 +1691,18 @@ export async function performSessionAgentSwitch(
   const buildFullHandoff = () => full ??= buildHandoff(fullSourceMessages, handoffOptsBase);
   let replay: ReturnType<typeof buildHandoff>;
   if (parked) {
-    const deltaMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, {
-      createdAt: parked.watermarkCreatedAt,
-      rowid: parked.watermarkRowid,
-    }), signal);
+    // Match deliveries and cards from one read, including the rowid tie at departure.
+    const deltaMessages = visibleProgressOnly
+      ? fullSourceMessages.filter(message => message.createdAt > parked.watermarkCreatedAt
+        || (message.createdAt === parked.watermarkCreatedAt && (message.rowid ?? 0) > parked.watermarkRowid))
+      : await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, {
+        createdAt: parked.watermarkCreatedAt,
+        rowid: parked.watermarkRowid,
+      }), signal);
     replay = buildHandoff(deltaMessages, {
       ...handoffOptsBase,
       mode: 'delta',
+      deltaWatermarkCreatedAt: parked.watermarkCreatedAt,
       workStateMessages: fullSourceMessages,
     });
   } else {
@@ -2479,8 +2495,9 @@ export function applyPendingAgentSwitchIfIdle(
         targetAgentKind: intent.targetAgentKind,
         err: err instanceof Error ? err.message : String(err),
       });
-      // Preserve the original fail-continue policy for ordinary same-device
-      // cross-engine picks. The final dispatch snapshot explains every fallback.
+      // A companion task's explicit choice must not dispatch its queued input
+      // through the old engine when the chosen target fails. Keep ordinary
+      // same-device tasks' existing fail-continue policy.
       if (
         opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
@@ -2488,7 +2505,8 @@ export function applyPendingAgentSwitchIfIdle(
         intent.runtimeSource === 'agent' ||
         intent.targetAgentDeviceId !== undefined ||
         intent.localAutomationSwitch ||
-        intent.targetAgentKind === 'acp'
+        intent.targetAgentKind === 'acp' ||
+        (isUserPendingAgentSwitchIntent(intent) && (await deps.getSessionRow(sessionId))?.source === 'bot')
       ) {
         throw err;
       }
@@ -2545,7 +2563,7 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('PRECONDITION_FAILED', 'remote model-window confirmation is unsupported');
       }
       const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
-      // 共享任务的访客只能在主人给的范围内改设置，不能把 Agent 挪到主人的其他电脑上。
+      // 共享任务的访客只能在用户给的范围内改设置，不能把 Agent 挪到用户的其他电脑上。
       if (agentDeviceId !== undefined && context?.sharedTask) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'shared task guests cannot move the agent to another computer');
       }
@@ -2574,9 +2592,17 @@ export function registerMakerSessionAgentSwitchHandler(
       }
       const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
       const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
-      return typeof sessionId === 'string' && sessionId && deps.withSessionLock
+      const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
         ? deps.withSessionLock(sessionId, run)
         : run();
+      // Electron's own handler error line names no task; this one ties the refusal to it.
+      return switched.catch((err: unknown) => {
+        deps.log.warn('agent-switch: switch request failed', {
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+          code: isIpcError(err) ? err.code : undefined,
+        });
+        throw err;
+      });
     },
   );
   registry.handle(

@@ -548,7 +548,9 @@ describe('task image delivery', () => {
   // Read/import the same native file through chat and IM, not a mock importer
   // (unit tier; existing in-memory DB and per-test temporary directory).
   it.each(['xdt-image', 'xdt-file'])('delivers a raw-percent hostless %s image through chat and IM', async (scheme) => {
-    const source = path.join(work, 'shot (100%).png');
+    const folder = path.join(work, '预览');
+    await fs.mkdir(folder);
+    const source = path.join(folder, 'shot (100%).png');
     await fs.writeFile(source, PNG);
     const url = pathToFileURL(source).href.replace(/^file:/, `${scheme}:`).replace(/%20/g, ' ').replace(/%25/g, '%');
     const text = `![hostless](<${url}>)`;
@@ -723,6 +725,7 @@ describe('task image delivery', () => {
     'xdt-image:////attacker/share/a.png',
     'xdt-file:///%2Fattacker/share/a.png',
     'xdt-image:///%5C%5Cattacker%5Cshare%5Ca.png',
+    'xdt-file:///%2Fattacker/share/100%.png',
   ])('does not resolve network targets after Markdown URL decoding: %s', async (url) => {
     const realpath = vi.spyOn(fs, 'realpath').mockRejectedValue(new Error('unexpected filesystem access'));
     const text = `![network](<${url}>)`;
@@ -774,6 +777,14 @@ it.each([true, false])('removes shared private definitions in both channels (rea
 });
 
 describe('Markdown image contract', () => {
+  // #15390, unit: generated destinations are parsed again before import.
+  // A hidden directory and a literal entity must identify exactly the original file.
+  it('preserves a Windows filename through Markdown rewriting and parsing', () => {
+    const file = String.raw`C:\work\.cindy-worktrees\cat&amp;dog.png`;
+    const rewritten = rewriteTaskImageReferences('![cat](cat.png)', new Map([['cat.png', file]]));
+    expect(taskImageReferences(rewritten).map(image => image.url)).toEqual([file]);
+  });
+
   it('preserves code and HTML, and rewrites images in lists, tables and reference syntax', async () => {
     const source = path.join(path.sep, 'work', 'shot.png');
     const image = `![pic](${source})`;

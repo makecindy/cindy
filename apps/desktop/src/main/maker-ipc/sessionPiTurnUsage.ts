@@ -12,6 +12,7 @@ import { recordSessionTurnSpend, recordSessionTurnTokens } from '../sessionSpend
 import { piUsageToTokens, recordSchedulerTurnCost, recordTurnUsageOnMessage } from '../turnCostBroadcaster.js';
 import { triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
 import { recordProviderAccountActivity } from '../maker-host/provider-account-usage.js';
+import { recordSubscriptionCapacityTurn } from '../usage/subscriptionCapacityRuntime.js';
 import { getGatewayModelPricingForModel } from '../usage/modelPricing.js';
 import { triggerClaudeSubscriptionUsageRefresh, triggerCodexAccountUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './usage.js';
 import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnSpend } from '../usageBroadcaster.js';
@@ -27,6 +28,7 @@ bindTurnUsagePorts({
   recordTurnUsageOnMessage: (...args) => recordTurnUsageOnMessage(...args),
   triggerClaudeAccountUsageRefresh: (...args) => triggerClaudeAccountUsageRefresh(...args),
   recordProviderAccountActivity: (...args) => recordProviderAccountActivity(...args),
+  recordSubscriptionCapacityTurn: (...args) => recordSubscriptionCapacityTurn(...args),
   getGatewayModelPricingForModel: (...args) => getGatewayModelPricingForModel(...args),
   triggerClaudeSubscriptionUsageRefresh: (...args) => triggerClaudeSubscriptionUsageRefresh(...args),
   triggerCodexAccountUsageRefresh: (...args) => triggerCodexAccountUsageRefresh(...args),

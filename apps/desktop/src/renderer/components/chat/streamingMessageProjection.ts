@@ -1,6 +1,11 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { HistoryReadingTail } from '@cindy/maker-shared/message-window';
-import { groupWorkRuns, isCompletedAssistantMessage, type RenderItem } from './messageWorkGroups';
+import {
+  groupWorkRuns,
+  isCompletedAssistantMessage,
+  type RenderItem,
+  type WorkGroupChildItem,
+} from './messageWorkGroups';
 
 export interface MessageRenderProjection {
   items: RenderItem[];
@@ -20,7 +25,16 @@ function sameFieldsExcept<T extends object>(previous: T, next: T, ignored: keyof
   );
 }
 
-/** Only a nonempty, plain streaming answer may bypass content-dependent history work. */
+/**
+ * Only a nonempty, plain streaming answer or streaming thinking block may
+ * bypass content-dependent history work.
+ *
+ * Thinking text is display-only: render-item building, work-run grouping and
+ * every metadata consumer read a thinking row's role, ids and timestamps, never
+ * its content (unlike answer text, whose length and structure decide delivery
+ * prose). Extended-thinking / reasoning streams flush every 32ms for long
+ * stretches, so excluding them rebuilt the whole history on every flush.
+ */
 export function isStreamingTextOnlyUpdate(
   previous: readonly ChatMessage[],
   next: readonly ChatMessage[],
@@ -31,7 +45,7 @@ export function isStreamingTextOnlyUpdate(
   const before = previous[last];
   const after = next[last];
   if (
-    before.role !== 'assistant' ||
+    (before.role !== 'assistant' && before.role !== 'thinking') ||
     before.systemCardType ||
     before.isStreaming !== true ||
     after.isStreaming !== true ||
@@ -100,6 +114,30 @@ export function createMessageMetadataProjection() {
   };
 }
 
+type TrailingItem = RenderItem | WorkGroupChildItem;
+
+/**
+ * True when `after` differs from `before` only by streaming text in its last
+ * row: the row itself, or the last row of the trailing work-group chain (a
+ * streaming thinking block sits inside the active work group).
+ */
+function isTrailingTextOnlyItemUpdate(before: TrailingItem, after: TrailingItem): boolean {
+  if (before === after) return true;
+  if (before.key !== after.key) return false;
+  if (before.type === 'message' && after.type === 'message') {
+    return isStreamingTextOnlyUpdate([before.message], [after.message]);
+  }
+  if (before.type !== 'work_group' || after.type !== 'work_group') return false;
+  const last = after.children.length - 1;
+  return (
+    last >= 0 &&
+    before.children.length === after.children.length &&
+    sameFieldsExcept(before, after, 'children') &&
+    after.children.every((child, index) => index === last || child === before.children[index]) &&
+    isTrailingTextOnlyItemUpdate(before.children[last], after.children[last])
+  );
+}
+
 /** Metadata-only render-item consumers (gallery membership and user navigation).
  * Never feed this snapshot to text rendering, copy, search or answer previews.
  */
@@ -113,16 +151,39 @@ export function createRenderItemMetadataProjection() {
         const before = previous![index];
         return (
           item === before ||
-          (index === items.length - 1 &&
-            item.type === 'message' &&
-            before.type === 'message' &&
-            item.key === before.key &&
-            isStreamingTextOnlyUpdate([before.message], [item.message]))
+          (index === items.length - 1 && isTrailingTextOnlyItemUpdate(before, item))
         );
       });
     if (!unchanged) previous = items;
     return previous!;
   };
+}
+
+/**
+ * Replace `before` with `after` at the end of the trailing work-group chain,
+ * copying only the groups on that path. Returns null when `before` is not the
+ * trailing row (the caller then regroups from scratch).
+ */
+function replaceTrailingItem<T extends TrailingItem>(
+  list: readonly T[],
+  before: TrailingItem,
+  after: TrailingItem,
+): T[] | null {
+  const last = list.at(-1);
+  if (!last) return null;
+  let replacement: TrailingItem;
+  if (last === before) {
+    replacement = after;
+  } else if (last.type === 'work_group') {
+    const children = replaceTrailingItem(last.children, before, after);
+    if (!children) return null;
+    replacement = { ...last, children };
+  } else {
+    return null;
+  }
+  const copy = list.slice();
+  copy[copy.length - 1] = replacement as T;
+  return copy;
 }
 
 /** A view owns this projection; no session data survives its unmount. */
@@ -211,6 +272,8 @@ export function createWorkGroupProjection() {
  * already grouped history instead of rebuilding timestamps and nested wrappers.
  * Only the last standalone, unsealed answer qualifies: earlier answers can cross
  * delivery-prose thresholds and change which completed groups remain visible.
+ * A streaming thinking tail may also sit at the end of the active work group:
+ * grouping never reads thinking text, so only that group's last child changes.
  */
 export function createStreamingWorkGroupProjection(group = groupWorkRuns) {
   const reuseGroups = createWorkGroupProjection();
@@ -236,11 +299,15 @@ export function createStreamingWorkGroupProjection(group = groupWorkRuns) {
         !isCompletedAssistantMessage(before.message) &&
         isStreamingTextOnlyUpdate([before.message], [after.message]) &&
         previous.items.length === items.length &&
-        previous.result.at(-1) === before &&
         items.every((item, index) => index === items.length - 1 || item === previous!.items[index])
       ) {
-        result = previous.result.slice();
-        result[result.length - 1] = after;
+        if (previous.result.at(-1) === before) {
+          result = previous.result.slice();
+          result[result.length - 1] = after;
+        } else if (before.message.role === 'thinking') {
+          // Answer text inside a group stays excluded: its length decides delivery prose.
+          result = replaceTrailingItem(previous.result, before, after) ?? undefined;
+        }
       }
     }
     result ??= reuseGroups(alreadyGrouped ? items : group(items, streaming));

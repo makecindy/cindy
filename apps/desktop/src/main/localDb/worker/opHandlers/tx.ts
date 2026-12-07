@@ -1,6 +1,7 @@
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
+import { groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
@@ -15,7 +16,7 @@ import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../../sharedTaskClosureSql.j
 import { IDLE_ARCHIVE_GUARD_SQL } from '../../../task-management/eligibility.js';
 import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL, ORCA_WORKER_LINK_TEAM_SQL, SIDE_CHAT_CLOSE_TARGET_SQL } from '../../sessionDeleteTarget.js';
 import { botProfileModelSelectionChanged } from '../../../../shared/botModelChain.js';
-import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind } from '../../../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { normalizeBotName } from '../../../../shared/botCreation.js';
 import { inferBotTemplatePresetId } from '../../../../shared/botTemplatePreset.js';
@@ -37,6 +38,7 @@ import {
   wechatCommitPreDispatchFailure,
   wechatCommitPollBatch,
   wechatCommitTerminal,
+  wechatExpirePendingTasks,
   wechatLeaseNextTask,
   wechatMarkAccepted,
   wechatMarkOutboxDelivered,
@@ -236,6 +238,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return wechatActivateBindingEpoch(db, txArgs);
     case 'wechatCommitPollBatch':
       return wechatCommitPollBatch(db, txArgs);
+    case 'wechatExpirePendingTasks':
+      return wechatExpirePendingTasks(db, txArgs);
     case 'wechatLeaseNextTask':
       return wechatLeaseNextTask(db, txArgs);
     case 'wechatReleaseDispatch':
@@ -551,7 +555,7 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
           // before the async profile refresh. This record is never restored:
           // only acceptance of this permanent choice may consume it.
           const baseline = parseScheduledModelBaseline(target.baseline) ?? parseScheduledModelBaseline(JSON.stringify({
-            scopeId: `${target.id}:profile:${nextVersion}`, agentKind: dbToMakerAgentKind(target.agentKind),
+            scopeId: `${target.id}:profile:${nextVersion}`, agentKind: dbToMakerEngineKind(target.agentKind),
             model: target.model, providerId: target.providerId, effort: target.effort,
             fastMode: fastModeFromStorage(target.fastMode),
           }));
@@ -563,7 +567,7 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
       // their next runtime bootstrap. Route/worker links remain pinned to their
       // creation version.
       db.prepare(`UPDATE bot_session_links SET profile_version = ?
-        WHERE bot_id = ? AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL`)
+        WHERE bot_id = ? AND role IN ('canonical', 'group', 'channel', 'thread', 'routine', 'collab') AND archived_at IS NULL`)
         .run(nextVersion, id);
     }
     if (permissionMode !== undefined) {
@@ -1129,6 +1133,18 @@ function tableColumns(db: Database.Database, table: string): Set<string> {
  * Delegation targets are foreign keys; null them before delete so cascade cannot
  * remove the requester's task. Direct messages are address text, not profile keys.
  */
+function effectiveBotLanePermissionMode(
+  canonicalMode: string,
+  role: string,
+  routeKey: string | null | undefined,
+): string {
+  if (role !== 'group') return canonicalMode;
+  const policy = groupLaneGuestPolicy(routeKey);
+  if (policy === 'ro') return 'ask';
+  if (policy === 'auto' && canonicalMode === 'bypassPermissions') return 'auto';
+  return canonicalMode;
+}
+
 function botsPersistSessionPermission(
   db: Database.Database,
   args: unknown,
@@ -1170,10 +1186,12 @@ function botsPersistSessionPermission(
       }
       return { updated: true };
     }
-    const link = db.prepare(`SELECT bot_id AS botId FROM bot_session_links
+    const link = db.prepare(`SELECT bot_id AS botId, role, route_key AS routeKey FROM bot_session_links
       WHERE session_id = ? AND role IN ('canonical', 'channel', 'group', 'thread', 'routine')
-        AND archived_at IS NULL`).get(sessionId) as { botId: string } | undefined;
-    if (link) {
+        AND archived_at IS NULL`).get(sessionId) as { botId: string; role: string; routeKey: string | null } | undefined;
+    // Guest policy-clamped lanes (:policy:ro / :policy:auto) keep their own ceiling and must not overwrite the companion's canonical profile.
+    const clampedGuestLane = link?.role === 'group' && (groupLaneGuestPolicy(link.routeKey) === 'ro' || groupLaneGuestPolicy(link.routeKey) === 'auto');
+    if (link && !clampedGuestLane) {
       const profile = db.prepare('SELECT current_version AS version FROM bot_profiles WHERE id = ?')
         .get(link.botId) as { version: number } | undefined;
       const version = profile
@@ -1200,15 +1218,25 @@ function botsPersistSessionPermission(
         }
       }
     }
-    if (link) {
-      db.prepare(`UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE source = 'bot' AND status = 'active' AND id IN
-        (SELECT session_id FROM bot_session_links WHERE bot_id = ?
-          AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL)`)
-        .run(mode, Date.now(), link.botId);
+    if (link && !clampedGuestLane) {
+      const now = Date.now();
+      const siblings = db.prepare(`SELECT l.session_id AS sessionId, l.role, l.route_key AS routeKey
+        FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
+        WHERE l.bot_id = ? AND l.role IN ('canonical', 'group', 'channel', 'thread', 'routine')
+          AND l.archived_at IS NULL AND s.source = 'bot' AND s.status = 'active'`)
+        .all(link.botId) as Array<{ sessionId: string; role: string; routeKey: string | null }>;
+      const updateStmt = db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?');
+      for (const sibling of siblings) {
+        updateStmt.run(effectiveBotLanePermissionMode(mode, sibling.role, sibling.routeKey), now, sibling.sessionId);
+      }
       if (nextBaseline) {
         db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?')
           .run(nextBaseline, sessionId);
       }
+    } else if (link && clampedGuestLane) {
+      const effectiveMode = effectiveBotLanePermissionMode(mode, link.role, link.routeKey);
+      db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ?')
+        .run(effectiveMode, Date.now(), sessionId);
     } else if (crossPluginTemp) {
       db.prepare('UPDATE sessions SET scheduled_model_baseline = ?, updated_at = ? WHERE id = ?')
         .run(nextBaseline, Date.now(), sessionId);
@@ -1227,14 +1255,14 @@ function botsPersistSessionPermission(
 function botsReconcileLanePermission(db: Database.Database, args: unknown): { mode: string | null; changed: boolean; canonicalSessionId?: string } {
   const sessionId = expectString(asRecord(args, 'args').sessionId, 'sessionId');
   return db.transaction(() => {
-    const row = db.prepare(`SELECT v.capabilities_json AS json, l.bot_id AS botId, l.role,
+    const row = db.prepare(`SELECT v.capabilities_json AS json, l.bot_id AS botId, l.role, l.route_key AS routeKey,
         s.permission_mode AS previousMode FROM bot_session_links l
       JOIN sessions s ON s.id = l.session_id
       JOIN bot_profiles p ON p.id = l.bot_id
       LEFT JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
       WHERE l.session_id = ? AND l.role IN ('canonical', 'channel', 'group', 'thread', 'routine') AND l.archived_at IS NULL
         AND s.source = 'bot' AND s.status = 'active' AND p.status = 'active'`).get(sessionId) as
-      { json: string | null; botId: string; role: string; previousMode: string } | undefined;
+      { json: string | null; botId: string; role: string; routeKey: string | null; previousMode: string } | undefined;
     if (!row) return { mode: null, changed: false };
     let parsed: unknown;
     try { parsed = typeof row.json === 'string' ? JSON.parse(row.json) : null; }
@@ -1249,22 +1277,28 @@ function botsReconcileLanePermission(db: Database.Database, args: unknown): { mo
         AND s.source = 'bot' AND s.status = 'active'`).get(row.botId) as { id: string; mode: string } | undefined;
     if (canonical && ['ask', 'auto', 'bypassPermissions'].includes(canonical.mode)) {
       const permission = canonical.mode === 'bypassPermissions' ? 'trusted' : canonical.mode;
-      const staleLane = db.prepare(`SELECT 1 FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
+      const effectiveRowMode = effectiveBotLanePermissionMode(canonical.mode, row.role, row.routeKey);
+      const siblingLanes = db.prepare(`SELECT l.role, l.route_key AS routeKey, s.permission_mode AS mode
+        FROM bot_session_links l JOIN sessions s ON s.id = l.session_id
         WHERE l.bot_id = ? AND l.role IN ('channel', 'group', 'thread', 'routine') AND l.archived_at IS NULL
-          AND s.source = 'bot' AND s.status = 'active' AND s.permission_mode != ? LIMIT 1`)
-        .get(row.botId, canonical.mode);
+          AND s.source = 'bot' AND s.status = 'active'`)
+        .all(row.botId) as Array<{ role: string; routeKey: string | null; mode: string }>;
+      const staleLane = siblingLanes.some(
+        (lane) => lane.mode !== effectiveBotLanePermissionMode(canonical.mode, lane.role, lane.routeKey),
+      );
       if (config.permissions !== permission || staleLane) {
         // The read and cascade share this transaction: a later explicit tightening
         // cannot be undone by an earlier snapshot. Preserve all other capabilities.
         botsPersistSessionPermission(db, { sessionId: canonical.id, mode: canonical.mode });
-        return { mode: canonical.mode, changed: row.previousMode !== canonical.mode, canonicalSessionId: canonical.id };
+        return { mode: effectiveRowMode, changed: row.previousMode !== effectiveRowMode, canonicalSessionId: canonical.id };
       }
-      return { mode: canonical.mode, changed: false };
+      return { mode: effectiveRowMode, changed: false };
     }
     // Legacy session-only modes have no Profile equivalent. Do not convert them
     // implicitly; lanes retain the configured Profile when no three-way mode exists.
     if (row.role === 'canonical') return { mode: null, changed: false };
-    const mode = config.permissions === 'trusted' ? 'bypassPermissions' : config.permissions === 'auto' ? 'auto' : 'ask';
+    const profileMode = config.permissions === 'trusted' ? 'bypassPermissions' : config.permissions === 'auto' ? 'auto' : 'ask';
+    const mode = effectiveBotLanePermissionMode(profileMode, row.role, row.routeKey);
     const changed = db.prepare('UPDATE sessions SET permission_mode = ?, updated_at = ? WHERE id = ? AND permission_mode != ?')
       .run(mode, Date.now(), sessionId, mode).changes > 0;
     return { mode, changed };

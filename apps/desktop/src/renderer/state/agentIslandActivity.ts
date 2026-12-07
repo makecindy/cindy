@@ -16,6 +16,8 @@ import { useCallback, useSyncExternalStore } from 'react';
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland';
 
 let activityMap: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
+type TurnInboxPolicy = NonNullable<AgentIslandSessionActivity['turnInboxPolicy']>;
+let inboxPolicies: ReadonlyMap<string, TurnInboxPolicy> = new Map();
 const listeners = new Set<() => void>();
 let subscribed = false;
 
@@ -26,6 +28,7 @@ function emit(): void {
 function sameActivity(a: AgentIslandSessionActivity, b: AgentIslandSessionActivity): boolean {
   return (
     a.phase === b.phase &&
+    a.turnInboxPolicy === b.turnInboxPolicy &&
     a.workingPhase === b.workingPhase &&
     a.recordStatus === b.recordStatus &&
     a.compactDetail === b.compactDetail &&
@@ -46,8 +49,10 @@ function sameActivity(a: AgentIslandSessionActivity, b: AgentIslandSessionActivi
 /** 收到全量列表 → 构建新 Map,内容未变的条目复用旧引用;无实质变化则不通知。 */
 function applyList(list: AgentIslandSessionActivity[]): void {
   const next = new Map<string, AgentIslandSessionActivity>();
+  const policies = new Map<string, TurnInboxPolicy>();
   let changed = list.length !== activityMap.size;
   for (const incoming of list) {
+    if (incoming.turnInboxPolicy) policies.set(incoming.sessionId, incoming.turnInboxPolicy);
     const prev = activityMap.get(incoming.sessionId);
     if (prev && sameActivity(prev, incoming)) {
       next.set(incoming.sessionId, prev); // 稳定引用
@@ -66,6 +71,9 @@ function applyList(list: AgentIslandSessionActivity[]): void {
   }
   if (!changed) return;
   activityMap = next;
+  if (policies.size !== inboxPolicies.size || [...policies].some(([id, policy]) => inboxPolicies.get(id) !== policy)) {
+    inboxPolicies = policies;
+  }
   emit();
 }
 
@@ -132,5 +140,14 @@ function getActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
 /** 测试缝:清掉进程内快照,避免用例之间互相看到对方的活动。 */
 export function __resetAgentIslandActivityForTests(): void {
   activityMap = new Map();
+  inboxPolicies = new Map();
   emit();
+}
+
+function getLocalTurnInboxPolicies(): ReadonlyMap<string, TurnInboxPolicy> {
+  return inboxPolicies;
+}
+
+export function useLocalTurnInboxPolicies(): ReadonlyMap<string, TurnInboxPolicy> {
+  return useSyncExternalStore(subscribe, getLocalTurnInboxPolicies, getLocalTurnInboxPolicies);
 }

@@ -28,6 +28,7 @@ import {
   getSidebarFilterChangeSnapshot,
   loadCreators,
   loadHideAutomations,
+  loadHideIm,
   loadHideTaskCreated,
   loadLastActivity,
   loadProjects,
@@ -139,6 +140,7 @@ export function buildAgentIslandSidebarVisibilityInput(
     knownSessionIds,
     fallbackRules: {
       hideAutomations: context.rules.hideAutomations,
+      hideIm: context.rules.hideIm === true,
       hideTaskCreated: context.rules.hideTaskCreated,
       hideTeammates: context.rules.creators === 'none',
     },
@@ -257,6 +259,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
       rules: {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
+        hideIm: loadHideIm(taskListMode),
         hideTaskCreated: loadHideTaskCreated(taskListMode),
         creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
         projects: loadProjects(ownerId, taskListMode),

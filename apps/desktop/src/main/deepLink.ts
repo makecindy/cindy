@@ -119,7 +119,7 @@ export type DeepLinkPayload =
    */
   | {
       type: 'settings';
-      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot';
+      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups';
       connect?: string;
       focusDeviceId?: string;
       intent?: 'topup';
@@ -146,7 +146,12 @@ export type DeepLinkPayload =
    * 「设置 → 模型供应商」里某个插件引擎的页面。只由 main 在插件页面的请求通过校验后发出
    * (cindy-brain 的 /harnesses/open-settings)，没有对应的 cindy:// 链接，外部无法构造。
    */
-  | { type: 'plugin-engine-settings'; engineKey: string };
+  | { type: 'plugin-engine-settings'; engineKey: string }
+  /**
+   * 「状态与设备」弹窗的设备页。只由 main 发出（菜单栏 / 托盘设备页底部的「设备管理」），
+   * 没有对应的 cindy:// 链接，外部无法构造。
+   */
+  | { type: 'device-management' };
 
 /**
  * 解析 cindy:// / xdt-maker:// URL 为 typed payload(两种 scheme 都认,
@@ -561,9 +566,9 @@ export function openMainWindowVoiceSettings(tab: 'voice-input' | 'providers'): v
   dispatchDeepLink({ type: 'settings', tab });
 }
 
-/** Internal menu-bar entry; reuse the existing main-window navigation queue. */
-export function openMainWindowRemoteControlSettings(): void {
-  dispatchDeepLink({ type: 'settings', tab: 'remote-control' });
+/** Internal menu-bar / tray entry to the Devices & Status dialog; reuses the main-window navigation queue. */
+export function openMainWindowDeviceManagement(): void {
+  dispatchDeepLink({ type: 'device-management' });
 }
 
 /** 主进程内部入口(菜单栏余量面板)打开账单页的充值流程;URL 深链不开放这个 tab。 */

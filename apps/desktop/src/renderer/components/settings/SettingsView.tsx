@@ -394,6 +394,7 @@ function SettingsViewContent() {
     platform: window.electronAPI?.platform ?? '',
     linuxX11: getAppShortcutLinuxX11(),
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
+    hostClientMode: window.electronAPI?.hostClientMode,
     linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
@@ -643,6 +644,7 @@ function SettingsViewContent() {
                     key={`billing:${dataOwnerId ?? 'none'}`}
                     accountId={dataOwnerId}
                     accountName={user?.name ?? null}
+                    accountEmail={user?.email ?? null}
                   />
                 </section>
               </div>

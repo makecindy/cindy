@@ -622,20 +622,19 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       owner.assertCurrent();
     }
     if (profileContentChanged || acceptsSavedModel) {
-      const [canonical] = await db
-        .select({ sessionId: botSessionLinks.sessionId })
+      const followers = await db
+        .select({ sessionId: botSessionLinks.sessionId, role: botSessionLinks.role })
         .from(botSessionLinks)
-        .where(
-          and(
-            eq(botSessionLinks.botId, id),
-            eq(botSessionLinks.role, 'canonical'),
-            isNull(botSessionLinks.archivedAt),
-          ),
-        )
-      .limit(1);
+        .where(and(
+          eq(botSessionLinks.botId, id),
+          inArray(botSessionLinks.role, ['canonical', 'collab']),
+          isNull(botSessionLinks.archivedAt),
+        ));
       owner.assertCurrent();
-      if (canonical) ports.requestRuntimeRefresh(canonical.sessionId,
-        acceptsModelSelection ? 'model' : 'profile');
+      for (const follower of followers) {
+        ports.requestRuntimeRefresh(follower.sessionId,
+          follower.role === 'canonical' && acceptsModelSelection ? 'model' : 'profile');
+      }
     }
     const profile = await ports.readProfile(client, id);
     owner.assertCurrent();

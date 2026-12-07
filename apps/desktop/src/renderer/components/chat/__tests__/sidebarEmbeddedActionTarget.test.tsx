@@ -12,6 +12,7 @@ vi.mock('react-i18next', async (original) => ({
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ open, children }: { open: boolean; children: ReactNode }) =>
     open ? <>{children}</> : null,
+  DropdownMenuFixedAnchor: () => null,
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,

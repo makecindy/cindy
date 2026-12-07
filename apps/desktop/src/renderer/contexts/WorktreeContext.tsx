@@ -98,6 +98,21 @@ interface WorktreeContextValue {
 
 const WorktreeContext = createContext<WorktreeContextValue | null>(null);
 
+const unavailableWorktrees: WorktreeContextValue = {
+  metas: {},
+  rawMetas: {},
+  reportLiveness: () => {},
+  observed: createObservedStore(),
+  refreshObserved: async () => {},
+  refreshSession: async () => {},
+};
+
+/** For detached topic windows that render the task view without worktree access. */
+export function UnavailableWorktreeProvider({ children }: { children: ReactNode }) {
+  return <WorktreeContext.Provider value={unavailableWorktrees}>{children}</WorktreeContext.Provider>;
+}
+
+
 export function WorktreeProvider({ children }: { children: ReactNode }) {
   const [observed] = useState(createObservedStore);
   // Sidebar and composer share one in-flight query per session. A tool result arriving

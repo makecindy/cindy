@@ -24,9 +24,10 @@ export interface RemoteSessionHandoffRequest {
   action?: 'create';
   create?: RemoteSessionCreation;
   message: string;
-  sender: { sessionId: string; title?: string } | { kind: 'plugin'; pluginId: string; name?: string };
+  sender: { sessionId: string; title?: string; messageClientId?: string } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
+  silent?: boolean;
 }
 
 export type RemoteSessionHandoffResult =
@@ -37,7 +38,30 @@ export type RemoteSessionHandoffResult =
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
     } & Partial<RemoteSessionCreated>)
-  | { ok: false; errorCode: RemoteSessionHandoffErrorCode; message: string };
+  | {
+      ok: false;
+      errorCode: RemoteSessionHandoffErrorCode;
+      message: string;
+      /** TASK_MOVED: the task continues there now; send to it instead. */
+      movedTo?: TaskMovedTo;
+    };
+
+/** Where a task that moved to another computer continues (TASK_MOVED). */
+export interface TaskMovedTo {
+  deviceId: string;
+  sessionId: string;
+  deviceName?: string;
+}
+
+/** A well-formed `movedTo` from the target computer, or undefined. */
+export function readTaskMovedTo(value: unknown): TaskMovedTo | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { deviceId, sessionId, deviceName } = value as Record<string, unknown>;
+  const valid = (text: unknown, max: number): text is string =>
+    typeof text === 'string' && text.length > 0 && text.length <= max && !text.includes('::');
+  if (!valid(deviceId, 256) || !valid(sessionId, 512)) return undefined;
+  return { deviceId, sessionId, ...(valid(deviceName, 200) ? { deviceName } : {}) };
+}
 
 export type RemoteSessionHandoffErrorCode =
   | 'NOT_FOUND'
@@ -54,13 +78,18 @@ export type RemoteSessionHandoffErrorCode =
   | 'CREATED_NOT_DELIVERED'
   | 'WORKTREE_UNAVAILABLE'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
-  | 'PROVIDER_ROUTE_UNAVAILABLE';
+  | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'TASK_MOVED'
+  | 'TASK_MOVING';
 
 /**
  * 目标电脑明确拒绝、消息没有进入目标任务的错误码（与本机 send_to_session 同名同义）。
  * AGENT_NOT_READY 不在其中：它可能发生在消息已记入目标任务之后，按结果未知处理。
  */
 const TARGET_REJECTIONS = new Set<string>([
+  // The task moved to another computer (or is moving): nothing was recorded here.
+  'TASK_MOVED',
+  'TASK_MOVING',
   'NOT_FOUND',
   'ARCHIVED',
   'DELETED',
@@ -147,6 +176,7 @@ export function createRemoteSessionHandoff(deps: {
       /** 在账号记录之后读取，使来源查询也落在同一道 owner 检查之内。 */
       sender(): Promise<RemoteSessionHandoffRequest['sender']>;
       create?(): Promise<RemoteSessionCreation>;
+      silent?: boolean;
     },
   ): Promise<RemoteSessionHandoffResult> => {
     const notSent = (): RemoteSessionHandoffResult => ({
@@ -194,8 +224,9 @@ export function createRemoteSessionHandoff(deps: {
       if (!support.ok) return capabilityProbeFailure(support.error.code, support.error.message);
       const capability = support.result as {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
-        ordinaryCreatePluginEngine?: unknown; ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
-        ordinaryCreateBaseRef?: unknown;
+        ordinaryCreatePluginEngine?: unknown; ordinaryCreateModelGroup?: unknown;
+        ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
+        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
@@ -203,10 +234,14 @@ export function createRemoteSessionHandoff(deps: {
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support ordinary task creation. No task was created.' };
       if (creation && (creation.agentKind === 'acp' || creation.providerId !== undefined) && capability.ordinaryCreatePluginEngine !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support plugin-engine task creation. No task was created.' };
+      if (creation?.modelGroup !== undefined && capability.ordinaryCreateModelGroup !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support custom routes / model_group for new tasks. No task was created.' };
       // An older destination would reject the unknown key or, worse, cut the worktree from its
       // default branch. Refuse before anything is created.
       if (creation?.baseRef !== undefined && capability.ordinaryCreateBaseRef !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support base_ref for new task worktrees. No task was created.' };
+      if (request.silent === true && capability.silentDelivery !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support silent delivery (silent=true). No message was sent.' };
       if ('pluginId' in sender && capability.pluginCaller !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer does not support Plugin callers; no message was sent.' };
       assertCurrent();
@@ -230,6 +265,7 @@ export function createRemoteSessionHandoff(deps: {
           ? { requestSource: source } : {}),
         sender,
         taskActionReceipt,
+        ...(request.silent === true ? { silent: true } : {}),
       };
       mutationStarted = true;
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
@@ -272,6 +308,7 @@ export function createRemoteSessionHandoff(deps: {
         return transportFailure('UNKNOWN', '');
       }
       releaseReceipt();
+      const movedTo = result.errorCode === 'TASK_MOVED' ? readTaskMovedTo(result.movedTo) : undefined;
       return {
         ok: false,
         errorCode: result.errorCode as RemoteSessionHandoffErrorCode,
@@ -279,6 +316,7 @@ export function createRemoteSessionHandoff(deps: {
           typeof result.message === 'string'
             ? result.message.slice(0, 500)
             : '目标电脑没有接受这条消息。',
+        ...(movedTo ? { movedTo } : {}),
       };
     }
     if (
@@ -304,6 +342,7 @@ export function createRemoteSessionHandoff(deps: {
           ? { agentDeviceId: typeof result.agentDeviceId === 'string' ? result.agentDeviceId.slice(0, 128) : null } : {}),
         ...(result.worktreeStatus === 'provisioning' ? { worktreeStatus: 'provisioning' as const } : {}),
         model: typeof result.model === 'string' ? result.model : undefined,
+        ...(typeof result.modelGroup === 'string' && result.modelGroup ? { modelGroup: result.modelGroup.slice(0, 64) } : {}),
         providerId: typeof result.providerId === 'string' ? result.providerId : null,
         effort: remoteSessionCreationSchema.shape.effort.safeParse(result.effort).data ?? null,
         fastMode: remoteSessionCreationSchema.shape.fast.safeParse(result.fastMode).data ?? false,

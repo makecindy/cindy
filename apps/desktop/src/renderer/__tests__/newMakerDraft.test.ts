@@ -2278,14 +2278,73 @@ describe('Bot default model write-through', () => {
     store.patchDraft({ agentDeviceId: 'share:old', remoteModelChoice: {
       deviceId: 'share:old', vendor: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false,
     } });
-    expect(store.applyAppDefaultModelSelection(selection)).toBe(true);
+    // Stale expectedRoute without active remoteModelChoice is rejected by CAS.
+    expect(store.applyAppDefaultModelSelection(selection)).toBe(false);
+    expect(store.applyAppDefaultModelSelection({
+      ...selection,
+      expectedRoute: { ...selection.expectedRoute, agentDeviceId: 'share:old' },
+    })).toBe(true);
     expect(store.getDraft().agentDeviceId).toBeNull();
+    expect(store.getDraft().remoteModelChoice).toBeUndefined();
     const reloaded = await reloadModule();
     reloaded.setNewMakerDraftOwner('bot-owner');
     expect(reloaded.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', effort: 'low', providerId: 'openai' });
     expect(reloaded.getDraft().vendor).toBe('codex');
     expect(reloaded.getDraft().agentDeviceId).toBeNull();
     expect(reloaded.getDraft().defaultTupleSelectionCustomized).toBe(true);
+  });
+  // PR #14869 (unit): the default mirror and a restarted draft must keep a custom route's
+  // remote source; the existing local replacement case cannot catch a dropped location.
+  it('confirms and restores a local model group with a remote source', async () => {
+    const { store, selection } = await setup();
+    const route = { ...selection.route, providerId: 'remote-provider', agentDeviceId: 'share:source', modelGroup: 'expert' };
+    expect(store.applyAppDefaultModelSelection({ ...selection, route })).toBe(true);
+    expect(store.appDefaultModelRouteForDraft(store.getDraftForPreferenceSync())).toEqual(route);
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.getDraft()).toMatchObject({ agentDeviceId: 'share:source', modelGroup: { type: 'route', id: 'expert' } });
+    expect(reloaded.appDefaultModelRouteForDraft(reloaded.getDraft())).toEqual(route);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：通过 applyAppDefaultModelSelection 选择预览落在远程电脑的自定义路由后，
+  //   重载草稿并调用 clearUnavailableRemoteAgentDevice 清理已解除配对的电脑，验证激活期远程自定义路由的
+  //   isDraftSourcePinned 为 false，而清理远程回到本机 Codex 供应商后原本机根级 sourcePinned: true 完整保留。
+  // - 规则/Bug 依据：PR #14634 复审（6195019428 P2）：此前合并远程分支时在 nextModelGroup 存在时覆盖了根级
+  //   sourcePinned: false，导致清理远程后本机固定供应商回退为未固定，触发普通首发隐式改派。
+  // - 现有覆盖缺口：此前远程回退回归未覆盖携带 modelGroup 的远程自定义路由分支。
+  // - 最小失败输入（unit）：本机 Codex sourcePinned: true → applyAppDefaultModelSelection 写入带 agentDeviceId +
+  //   modelGroup 的远程自定义路由 → 重载并 clearUnavailableRemoteAgentDevice；旧代码清理后 isDraftSourcePinned 变为 false。
+  // - tier：unit（纯内存 localStorage，无真实等待）。
+  it('preserves root local sourcePinned after selecting a remote custom route, reloading, and clearing the unpaired remote device', async () => {
+    const { store, selection } = await setup();
+    store.patchDraft({ sourcePinned: true });
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+
+    const remoteCustomRoute = {
+      ...selection.route,
+      providerId: 'remote-provider',
+      agentDeviceId: 'computer-a',
+      modelGroup: 'expert',
+    };
+    expect(store.applyAppDefaultModelSelection({
+      ...selection,
+      route: remoteCustomRoute,
+      deviceName: 'Computer A',
+    })).toBe(true);
+    // While the remote custom route is active, its nested remoteModelChoice.sourcePinned stays false.
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(false);
+    expect(store.getDraft().remoteModelChoice?.sourcePinned).toBe(false);
+    expect(store.getDraft().sourcePinned).toBe(true);
+
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.isDraftSourcePinned(reloaded.getDraft())).toBe(false);
+    expect(reloaded.clearUnavailableRemoteAgentDevice('computer-a')).toBe(true);
+    expect(reloaded.getDraft().vendor).toBe('codex');
+    expect(reloaded.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai' });
+    expect(reloaded.getDraft().sourcePinned).toBe(true);
+    expect(reloaded.isDraftSourcePinned(reloaded.getDraft())).toBe(true);
   });
   it.each(['owner', 'expiry', 'selection', 'disk'] as const)('refuses %s changes without reporting success', async reason => {
     const { store, selection } = await setup();
@@ -2296,6 +2355,378 @@ describe('Bot default model write-through', () => {
     const before = store.getDraft();
     expect(store.applyAppDefaultModelSelection(selection)).toBe(false);
     expect(store.getDraft()).toEqual(before);
+  });
+
+  // 依据：应用默认模型需支持本机/远程 ACP 插件引擎与远程内置供应商，重启保留且离线/不可用时回退本机内置偏好。
+  // 覆盖缺口：此前 applyAppDefaultModelSelection 仅读写 lastByVendor 并清空 remoteModelChoice，不支持 pluginEngine 或远程路由。
+  // 最小失败输入（unit）：写入远程 ACP（带 effort）与远程内置路由后重启校验持久化与底层 lastByVendor 回退，并验证 ACP Fast/并发 CAS 拒绝。
+  it('persists local/remote ACP and remote built-in defaults while preserving local fallback and enforcing CAS', async () => {
+    const { store, selection } = await setup();
+    store.patchDraft({
+      pluginModel: { pluginId: 'g1', modelId: 'm1' },
+      modelGroup: { type: 'route', id: 'grp-1' },
+    });
+    const remoteAcp = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false as const,
+      agentDeviceId: 'imac-1',
+    };
+    // ACP rejects Fast mode and unsupported effort without mutating the draft.
+    expect(store.applyAppDefaultModelSelection({
+      ...selection, route: { ...remoteAcp, fastMode: true },
+    })).toBe(false);
+    expect(store.applyAppDefaultModelSelection({
+      ...selection, route: { ...remoteAcp, effort: 'bogus' },
+    })).toBe(false);
+
+    // Switch local built-in -> remote ACP (explicitly acknowledging existing overlays).
+    expect(store.applyAppDefaultModelSelection({
+      ...selection,
+      expectedRoute: { ...selection.expectedRoute, modelGroup: 'grp-1' },
+      route: remoteAcp,
+      expectedOverlay: { modelGroupId: 'grp-1', pluginModel: { pluginId: 'g1', modelId: 'm1' } },
+    })).toBe(true);
+    expect(store.getDraft()).toMatchObject({
+      pluginEngine: {
+        providerId: remoteAcp.providerId,
+        deviceId: 'imac-1',
+        modelId: 'gemini-3-pro',
+        effort: 'high',
+      },
+      pluginModel: null,
+      modelGroup: null,
+      agentDeviceId: null,
+      remoteModelChoice: undefined,
+    });
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(remoteAcp);
+    // Underlying local built-in prefs remain untouched as offline/unavailable fallback.
+    expect(store.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai', effort: 'medium' });
+
+    // Survives reload; if the remote computer is offline (not in engine list), resolveActivePluginEngine falls back cleanly.
+    const afterAcpReload = await reloadModule();
+    afterAcpReload.setNewMakerDraftOwner('bot-owner');
+    expect(afterAcpReload.readAppDefaultModelRoute(afterAcpReload.getDraft())).toEqual(remoteAcp);
+    expect(resolveActivePluginEngine([], afterAcpReload.getDraft().pluginEngine)).toBeNull();
+    expect(afterAcpReload.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai', effort: 'medium' });
+
+    // Stale CAS expectedRoute (still expecting old local codex instead of active remoteAcp) is rejected.
+    const remoteBuiltin = {
+      harness: 'claude' as const,
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+      fastMode: false as const,
+      agentDeviceId: 'imac-1',
+    };
+    expect(afterAcpReload.applyAppDefaultModelSelection({
+      ...selection,
+      route: remoteBuiltin,
+      deviceName: "Studio Mac",
+    })).toBe(false);
+
+    // Switch remote ACP -> remote built-in with matching expectedRoute.
+    expect(afterAcpReload.applyAppDefaultModelSelection({
+      ...selection,
+      expectedRoute: remoteAcp,
+      route: remoteBuiltin,
+      deviceName: "Studio Mac",
+    })).toBe(true);
+    expect(afterAcpReload.getDraft()).toMatchObject({
+      vendor: 'cc',
+      pluginEngine: null,
+      agentDeviceId: 'imac-1',
+      agentDeviceName: "Studio Mac",
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        deviceName: "Studio Mac",
+        vendor: 'cc',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    // Local cc/codex prefs are never overwritten by a remote built-in selection.
+    expect(afterAcpReload.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai' });
+    expect(afterAcpReload.getDraft().lastByVendor.cc.model).not.toBe('claude-sonnet-4-6');
+
+    const afterRemoteReload = await reloadModule();
+    afterRemoteReload.setNewMakerDraftOwner('bot-owner');
+    expect(afterRemoteReload.readAppDefaultModelRoute(afterRemoteReload.getDraft())).toEqual(remoteBuiltin);
+    expect(afterRemoteReload.getDraft().agentDeviceName).toBe("Studio Mac");
+  });
+
+  // 依据：PR #14634 P2 评审回归（另一窗口在 set_app_default_model 写入前选了模型组或插件模型时，过期请求不得清空它们）。
+  // 覆盖缺口：此前 CAS 只比较底层内置路由，忽略 modelGroup 与 pluginModel 变化。
+  // 最小失败输入（unit）：窗口 A 发出基于无 overlay 的 selection，窗口 B 随后选中 modelGroup 或 pluginModel，再由窗口 A 落盘。
+  it.each(['modelGroup', 'pluginModel'] as const)(
+    'rejects a stale selection when another window selects a %s concurrently',
+    async (overlayKind) => {
+      const { store: winA, selection } = await setup();
+      const winB = await openSecondWindow();
+      winB.setNewMakerDraftOwner('bot-owner');
+      if (overlayKind === 'modelGroup') {
+        winB.patchDraft({ modelGroup: { type: 'route', id: 'coding' }, pluginModel: null, pluginEngine: null });
+      } else {
+        winB.patchDraft({ pluginModel: { pluginId: 'g1', modelId: 'm1' }, modelGroup: null, pluginEngine: null });
+      }
+      expect(winA.applyAppDefaultModelSelection({
+        ...selection,
+        expectedOverlay: { modelGroupId: null, pluginModel: null },
+      })).toBe(false);
+      // Stale idempotent target write also must not wipe the newly selected overlay.
+      expect(winA.applyAppDefaultModelSelection({
+        ...selection,
+        route: selection.expectedRoute,
+        expectedOverlay: { modelGroupId: null, pluginModel: null },
+      })).toBe(false);
+      const reloaded = await reloadModule();
+      reloaded.setNewMakerDraftOwner('bot-owner');
+      if (overlayKind === 'modelGroup') {
+        expect(reloaded.getDraft().modelGroup).toEqual({ type: 'route', id: 'coding' });
+      } else {
+        expect(reloaded.getDraft().pluginModel).toEqual({ pluginId: 'g1', modelId: 'm1' });
+      }
+    },
+  );
+
+  // 依据：PR #14634 复审 P1 回归（本机默认为 Codex 时设为远程 Claude，草稿 vendor 切为 cc 后不得把本机回退从 Codex 换成 Claude）。
+  // 覆盖缺口：此前 syncNewMakerPrefs 按 lastByVendor[draft.vendor] 构造本机回退，且缓存单测直接传入了准备好的本机路由。
+  // 最小失败输入（unit）：本机默认 Codex，通过草稿 setter 设为远程 Claude，走真实镜像写入 newMakerDefaultsCache 并模拟重开后读回。
+  it('keeps local Codex fallback across remote Claude selection, main mirror, tidy selection, and restart', async () => {
+    const { store, selection } = await setup();
+    const providerMemory = await import('@/state/providerModelMemory');
+    const deviceMemory = await import('@/state/agentDeviceModelMemory');
+    const mirror = await import('@/state/appDefaultModelMirror');
+    const cache = await import('../../main/maker-host/newMakerDefaultsCache');
+    const { selectLocalTidyRoute } = await import('../../main/maker-ipc/globalMemoryTidy');
+
+    providerMemory.setProviderModelMemoryOwner('bot-owner');
+    deviceMemory.setAgentDeviceModelMemoryOwner('bot-owner');
+    store.patchVendorPrefs('cc', { model: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'medium' });
+    store.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'high' });
+    store.switchVendor('codex');
+    const expectedLocalCodex = {
+      harness: 'codex' as const,
+      providerId: 'openai',
+      model: 'luna',
+      effort: 'high',
+      fastMode: false,
+    };
+    const remoteClaude = {
+      harness: 'claude' as const,
+      providerId: 'anthropic',
+      model: 'claude-opus-4-7',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'imac-1',
+    };
+    const ownerStamp = { dataOwnerId: 'bot-owner', ownerGeneration: 8 };
+    const ownerScope = 'owner:bot-owner';
+
+    expect(mirror.applyAppDefaultModelSelectionAndSyncMemory({
+      ...selection,
+      expectedRoute: expectedLocalCodex,
+      route: remoteClaude,
+      deviceName: 'Studio Mac',
+    })).toBe(true);
+    expect(store.getDraft().vendor).toBe('cc');
+    expect(store.getDraft().localBuiltinVendor).toBe('codex');
+
+    const mirrored = mirror.buildNewMakerDraftMirrorPayload({
+      ownerStamp,
+      appDefaultModelRequestId: selection.requestId,
+    });
+    expect(mirrored).not.toBeNull();
+    cache.syncNewMakerDraftCache(mirrored!.payload, ownerStamp, ownerScope, false);
+    expect(cache.getSelectedNewMakerRoute(ownerScope)).toEqual(expectedLocalCodex);
+    expect(cache.getSelectedAppDefaultRoute(ownerScope)).toEqual(remoteClaude);
+
+    // Background global memory tidy still prefers the saved local Codex fallback even when Claude is first in catalog.
+    const tidyRoute = selectLocalTidyRoute(
+      {
+        current: remoteClaude,
+        available: [
+          {
+            route: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false },
+          },
+          {
+            route: expectedLocalCodex,
+          },
+        ],
+      },
+      cache.getSelectedNewMakerRoute(ownerScope),
+    );
+    expect(tidyRoute).toEqual({
+      agentKind: 'codex',
+      model: 'luna',
+      providerId: 'openai',
+    });
+
+    // Simulate desktop restart: reload renderer modules from localStorage and mirror again to main cache.
+    const reloadedDraft = await reloadModule();
+    const reloadedProviderMemory = await import('@/state/providerModelMemory');
+    const reloadedDeviceMemory = await import('@/state/agentDeviceModelMemory');
+    const reloadedMirror = await import('@/state/appDefaultModelMirror');
+    const reloadedCache = await import('../../main/maker-host/newMakerDefaultsCache');
+    reloadedDraft.setNewMakerDraftOwner('bot-owner');
+    reloadedProviderMemory.setProviderModelMemoryOwner('bot-owner');
+    reloadedDeviceMemory.setAgentDeviceModelMemoryOwner('bot-owner');
+
+    const mirroredAfterRestart = reloadedMirror.buildNewMakerDraftMirrorPayload({ ownerStamp });
+    expect(mirroredAfterRestart).not.toBeNull();
+    reloadedCache.syncNewMakerDraftCache(mirroredAfterRestart!.payload, ownerStamp, ownerScope, false);
+    expect(reloadedCache.getSelectedNewMakerRoute(ownerScope)).toEqual(expectedLocalCodex);
+    expect(reloadedCache.getSelectedAppDefaultRoute(ownerScope)).toEqual(remoteClaude);
+
+    // Ordinary transient disconnect: an offline paired computer remains in selectableDevices, so the draft keeps
+    // the explicit remote target (send fails closed / prompts user) while local-only callers stay on local Codex.
+    const { toSelectableDevices } = await import('@/hooks/useControllableDevices');
+    const pairedOffline = toSelectableDevices([{
+      deviceId: 'imac-1',
+      name: 'Studio Mac',
+      platform: 'darwin',
+      app: 'cindy',
+      appVersion: '1.0.0',
+      lastSeenAt: '2026-12-01T00:00:00Z',
+      busy: false,
+      isSelf: false,
+      online: false,
+      controlEnabled: true,
+      remoteControlEnabled: false,
+    }]);
+    expect(pairedOffline.map((d) => d.deviceId)).toContain('imac-1');
+    expect(reloadedDraft.getDraft().agentDeviceId).toBe('imac-1');
+    expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(remoteClaude);
+    expect(reloadedDraft.readLocalBuiltinFallbackRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
+
+    // Manual return to local restores the original local Codex default.
+    reloadedDraft.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    expect(reloadedDraft.getDraft().vendor).toBe('codex');
+    expect(reloadedDraft.getDraft().remoteModelChoice).toBeUndefined();
+    expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
+
+    // Target removed (unpaired or online with remoteControlEnabled=false): no longer in selectableDevices,
+    // so NewMakerDraftRoute's unavailable-device cleanup clears agentDeviceId and restores local Codex.
+    reloadedDraft.patchDraft({
+      agentDeviceId: 'imac-1',
+      agentDeviceName: 'Studio Mac',
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        deviceName: 'Studio Mac',
+        vendor: 'cc',
+        model: 'claude-opus-4-7',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    const revokedDevices = toSelectableDevices([{
+      deviceId: 'imac-1',
+      name: 'Studio Mac',
+      platform: 'darwin',
+      app: 'cindy',
+      appVersion: '1.0.0',
+      lastSeenAt: '2026-12-01T00:00:00Z',
+      busy: false,
+      isSelf: false,
+      online: true,
+      controlEnabled: true,
+      remoteControlEnabled: false,
+    }]);
+    expect(revokedDevices.some((d) => d.deviceId === 'imac-1')).toBe(false);
+    if (!revokedDevices.some((d) => d.deviceId === reloadedDraft.getDraft().agentDeviceId)) {
+      reloadedDraft.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    }
+    expect(reloadedDraft.getDraft().vendor).toBe('codex');
+    expect(reloadedDraft.getDraft().agentDeviceId).toBeNull();
+    expect(reloadedDraft.getDraft().remoteModelChoice).toBeUndefined();
+    expect(reloadedDraft.readAppDefaultModelRoute(reloadedDraft.getDraft())).toEqual(expectedLocalCodex);
+  });
+
+  // 依据：PR #14634 第三轮复审 P1 回归（模型面板跨引擎选远程模型：先 patchDraft 写远程选择再 switchVendor，不得因 vendor 不匹配在 rebase 时丢掉远程目标或改写本机回退）。
+  // 覆盖缺口：此前仅测试草稿 setter（applyAppDefaultModelSelection），未覆盖模型面板 patchDraft → switchVendor 写入顺序与落盘重读。
+  // 最小失败输入（unit）：本机默认 Codex，按模型面板顺序 patchDraft({ agentDeviceId, remoteModelChoice(cc) }) 后 switchVendor('cc')，校验内存、持久化与主进程镜像。
+  it('preserves remote target and local Codex fallback across model-picker cross-engine patchDraft + switchVendor sequence', async () => {
+    const { store } = await setup();
+    const providerMemory = await import('@/state/providerModelMemory');
+    const deviceMemory = await import('@/state/agentDeviceModelMemory');
+    const mirror = await import('@/state/appDefaultModelMirror');
+    const cache = await import('../../main/maker-host/newMakerDefaultsCache');
+
+    providerMemory.setProviderModelMemoryOwner('bot-owner');
+    deviceMemory.setAgentDeviceModelMemoryOwner('bot-owner');
+    store.patchVendorPrefs('cc', { model: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'medium' });
+    store.patchVendorPrefs('codex', { model: 'luna', providerId: 'openai', effort: 'high' });
+    store.switchVendor('codex');
+
+    const expectedLocalCodex = {
+      harness: 'codex' as const,
+      providerId: 'openai',
+      model: 'luna',
+      effort: 'high',
+      fastMode: false,
+    };
+    const expectedRemoteClaude = {
+      harness: 'claude' as const,
+      providerId: 'anthropic',
+      model: 'claude-opus-4-7',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'imac-1',
+    };
+
+    // Exact write order of NewMakerDraftRoute.handleUnifiedModelSelect for a cross-engine remote model choice.
+    store.patchDraft({
+      agentDeviceId: 'imac-1',
+      agentDeviceName: 'Studio Mac',
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        deviceName: 'Studio Mac',
+        vendor: 'cc',
+        model: 'claude-opus-4-7',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    store.switchVendor('cc', { userSelected: true });
+
+    expect(store.getDraft()).toMatchObject({
+      vendor: 'cc',
+      localBuiltinVendor: 'codex',
+      agentDeviceId: 'imac-1',
+      agentDeviceName: 'Studio Mac',
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        vendor: 'cc',
+        model: 'claude-opus-4-7',
+        providerId: 'anthropic',
+      },
+    });
+
+    const ownerStamp = { dataOwnerId: 'bot-owner', ownerGeneration: 8 };
+    const ownerScope = 'owner:bot-owner';
+    const mirrored = mirror.buildNewMakerDraftMirrorPayload({ ownerStamp });
+    expect(mirrored).not.toBeNull();
+    cache.syncNewMakerDraftCache(mirrored!.payload, ownerStamp, ownerScope, false);
+    expect(cache.getSelectedNewMakerRoute(ownerScope)).toEqual(expectedLocalCodex);
+    expect(cache.getSelectedAppDefaultRoute(ownerScope)).toEqual(expectedRemoteClaude);
+
+    // Persisted localStorage state survives restart with both remote target and local Codex fallback intact.
+    const reloaded = await reloadModule();
+    reloaded.setNewMakerDraftOwner('bot-owner');
+    expect(reloaded.getDraft()).toMatchObject({
+      vendor: 'cc',
+      localBuiltinVendor: 'codex',
+      agentDeviceId: 'imac-1',
+      remoteModelChoice: { deviceId: 'imac-1', vendor: 'cc', model: 'claude-opus-4-7', providerId: 'anthropic' },
+    });
+    expect(reloaded.readLocalBuiltinFallbackRoute(reloaded.getDraft())).toEqual(expectedLocalCodex);
+    expect(reloaded.readAppDefaultModelRoute(reloaded.getDraft())).toEqual(expectedRemoteClaude);
   });
 });
 
@@ -2421,16 +2852,13 @@ describe('confirmed provider deletion default recovery', () => {
     },
   );
 
-  it.each(['failure', 'confirmation', 'owner', 'generation', 'selection', 'other-window', 'remote'] as const)(
+  it.each(['failure', 'confirmation', 'owner', 'generation', 'selection', 'other-window'] as const)(
     'does not overwrite defaults after %s', async scenario => {
       const { store, owner, remove, deleteCustomProvider, scope } = await setup();
       let finish!: (result: { ok: true }) => void;
       remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
       if (scenario === 'failure') remove.mockRejectedValue(new Error('delete failed'));
       if (scenario === 'confirmation') remove.mockResolvedValue({ ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 });
-      if (scenario === 'remote') store.patchDraft({ remoteModelChoice: {
-        deviceId: 'test-remote', vendor: 'pi', model: 'test-shared-model', providerId: 'test-source-a', effort: 'high', fastMode: false,
-      } });
       const result = deleteCustomProvider('test-source-a', scope);
       if (scenario === 'owner') { owner.setDataOwnerGeneration('other-owner', 11); store.setNewMakerDraftOwner('other-owner'); }
       if (scenario === 'generation') owner.setDataOwnerGeneration(scope.dataOwnerId, 11);
@@ -2450,6 +2878,338 @@ describe('confirmed provider deletion default recovery', () => {
       }
     },
   );
+
+  // Review #14634 P2 (unit): existing deletion tests only ran while a local built-in default was
+  // active or skipped remote drafts entirely. Minimal failure: local Codex source X is the saved
+  // fallback while a remote built-in or ACP default is active (or selected mid-deletion); deleting
+  // X must preserve the active remote/ACP default yet mark the local Codex slot pending so reload
+  // and returning to local never resurrect deleted source X.
+  it.each([
+    { mode: 'remote-builtin-active', timing: 'before' },
+    { mode: 'acp-active', timing: 'before' },
+    { mode: 'remote-builtin-mid-delete', timing: 'during' },
+    { mode: 'acp-mid-delete', timing: 'during' },
+  ] as const)(
+    'marks the independent local Codex fallback slot pending without clobbering active default ($mode)',
+    async ({ mode, timing }) => {
+      const { store, remove, deleteCustomProvider, scope } = await setup();
+      store.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'codex-source-x' });
+      store.switchVendor('codex');
+      let finish!: (result: { ok: true }) => void;
+      remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+
+      const activateNonLocalDefault = () => {
+        if (mode.startsWith('remote-builtin')) {
+          expect(store.applyAppDefaultModelSelection({
+            requestId: `remote-${mode}`,
+            expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+            route: {
+              harness: 'claude',
+              model: 'claude-sonnet-5',
+              providerId: 'remote-claude',
+              effort: 'high',
+              fastMode: false,
+              agentDeviceId: 'computer-b',
+            },
+            deviceName: 'Computer B',
+            ownerStamp: scope,
+            expiresAt: Date.now() + 5000,
+          })).toBe(true);
+        } else {
+          expect(store.applyAppDefaultModelSelection({
+            requestId: `acp-${mode}`,
+            expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+            route: {
+              harness: 'acp',
+              model: 'acp-model-1',
+              providerId: 'acp-plugin:demo:engine',
+              effort: '',
+              fastMode: false,
+              agentDeviceId: 'computer-b',
+            },
+            ownerStamp: scope,
+            expiresAt: Date.now() + 5000,
+          })).toBe(true);
+        }
+      };
+
+      if (timing === 'before') activateNonLocalDefault();
+      const deletion = deleteCustomProvider('codex-source-x', scope);
+      if (timing === 'during') activateNonLocalDefault();
+      finish({ ok: true });
+      await deletion;
+
+      // Active remote/ACP default stays intact while the local Codex fallback slot is invalidated.
+      const expectedActive = mode.startsWith('remote-builtin')
+        ? { harness: 'claude', providerId: 'remote-claude', model: 'claude-sonnet-5', agentDeviceId: 'computer-b' }
+        : { harness: 'acp', providerId: 'acp-plugin:demo:engine', model: 'acp-model-1', agentDeviceId: 'computer-b' };
+      expect(store.readAppDefaultModelRoute(store.getDraft())).toMatchObject(expectedActive);
+      expect(store.appDefaultModelRouteForDraft(store.getDraft())).toMatchObject(expectedActive);
+      expect(store.readLocalBuiltinFallbackRoute(store.getDraft())).toBeNull();
+      expect(store.getDraft().lastByVendor.codex).toMatchObject({ providerId: 'codex-source-x', modelSelectionPending: true });
+
+      // Reload and clear the remote/ACP selection: returning to local must not read back deleted X.
+      store.__reloadForTest();
+      store.setNewMakerDraftOwner(scope.dataOwnerId);
+      expect(store.readAppDefaultModelRoute(store.getDraft())).toMatchObject(expectedActive);
+      expect(store.readLocalBuiltinFallbackRoute(store.getDraft())).toBeNull();
+      if (mode.startsWith('remote-builtin')) {
+        store.patchDraft({ agentDeviceId: null, remoteModelChoice: undefined });
+      } else {
+        store.patchDraft({ pluginEngine: null });
+      }
+      expect(store.getDraft().vendor).toBe('codex');
+      expect(store.readAppDefaultModelRoute(store.getDraft())).toBeNull();
+      expect(store.appDefaultModelRouteForDraft(store.getDraft())).toBeUndefined();
+      expect(store.getPersistedVendorModel('codex')).toBe('');
+    },
+  );
+
+  // Review #14634 P2 (unit): deleting a provider removes the entire source across models and
+  // local harnesses. Existing deletion tests assumed model and active local harness stayed fixed
+  // until completion. Minimal failure: (a) another window switches X/M1 -> X/M2 then to remote
+  // before deletion finishes; (b) user switches local harness codex -> pi while deleting codex's
+  // provider X, then switches back to codex. Both must invalidate every slot still referencing X
+  // while keeping the latest model name and any other provider intact.
+  it('invalidates deleted provider X after concurrent same-source model switch to M2 and remote switch', async () => {
+    const { store, remove, deleteCustomProvider, scope } = await setup();
+    secondWindow.setNewMakerDraftOwner(scope.dataOwnerId);
+    store.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'codex-source-x' });
+    store.switchVendor('codex');
+    let finish!: (result: { ok: true }) => void;
+    remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+
+    const deletion = deleteCustomProvider('codex-source-x', scope);
+    secondWindow.patchVendorPrefs('codex', { model: 'gpt-5.5', providerId: 'codex-source-x' });
+    secondWindow.patchDraft({
+      agentDeviceId: 'computer-b',
+      agentDeviceName: 'Computer B',
+      remoteModelChoice: {
+        deviceId: 'computer-b',
+        deviceName: 'Computer B',
+        vendor: 'cc',
+        model: 'claude-sonnet-5',
+        providerId: 'remote-claude',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: true,
+      },
+    });
+    finish({ ok: true });
+    await deletion;
+
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toMatchObject({
+      harness: 'claude', providerId: 'remote-claude', agentDeviceId: 'computer-b',
+    });
+    expect(store.getDraft().lastByVendor.codex).toMatchObject({
+      model: 'gpt-5.5', providerId: 'codex-source-x', modelSelectionPending: true,
+    });
+    expect(store.readLocalBuiltinFallbackRoute(store.getDraft())).toBeNull();
+    store.patchDraft({ agentDeviceId: null, remoteModelChoice: undefined });
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toBeNull();
+    expect(store.getPersistedVendorModel('codex')).toBe('');
+  });
+
+  it('invalidates codex slot referencing deleted provider X even after switching local harness mid-deletion', async () => {
+    const { store, remove, deleteCustomProvider, scope } = await setup();
+    store.patchVendorPrefs('pi', { model: 'claude-sonnet-5', providerId: 'pi-source-y' });
+    store.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'codex-source-x' });
+    store.switchVendor('codex');
+    let finish!: (result: { ok: true }) => void;
+    remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+
+    const deletion = deleteCustomProvider('codex-source-x', scope);
+    store.switchVendor('pi');
+    finish({ ok: true });
+    await deletion;
+
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    // The switched-to Pi slot stays active and healthy, while Codex is marked pending.
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toMatchObject({
+      harness: 'pi', providerId: 'pi-source-y', model: 'claude-sonnet-5',
+    });
+    expect(store.getDraft().lastByVendor.pi.modelSelectionPending).toBeUndefined();
+    expect(store.getDraft().lastByVendor.codex).toMatchObject({
+      providerId: 'codex-source-x', modelSelectionPending: true,
+    });
+    store.switchVendor('codex');
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toBeNull();
+    expect(store.getPersistedVendorModel('codex')).toBe('');
+  });
+
+  // Review #14634 P1 & P2 (unit): existing cross-window default tuple tests did not cover
+  // per-source sourcePinned. Minimal failure: (a) an unpinned draft on a multi-computer provider
+  // route receives set_app_default_model for computer A — sourcePinned must bind to that remote
+  // selection and sync across windows; (b) removing the remote built-in or ACP target after reload
+  // must restore the local built-in model's original pinned/unpinned flag instead of inheriting
+  // the remote source's pinned flag.
+  it('persists and cross-window syncs per-source sourcePinned when set_app_default_model targets an explicit source', async () => {
+    const { store, scope } = await setup();
+    secondWindow.__reloadForTest();
+    secondWindow.setNewMakerDraftOwner(scope.dataOwnerId);
+    store.patchDraft({
+      modelGroup: { type: 'route', id: 'src:multi-pc' },
+      sourcePinned: false,
+    });
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(false);
+    expect(secondWindow.isDraftSourcePinned(secondWindow.getDraft())).toBe(false);
+
+    expect(store.applyAppDefaultModelSelection({
+      requestId: 'pin-computer-a',
+      expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+      expectedOverlay: { modelGroupId: 'src:multi-pc', pluginModel: null },
+      route: {
+        harness: 'claude',
+        model: 'claude-sonnet-5',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: 'computer-a',
+      },
+      deviceName: 'Computer A',
+      ownerStamp: scope,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+    expect(store.getDraft().sourcePinned).toBe(false);
+    expect(store.getDraft().modelGroup).toBeNull();
+
+    // Another window rebasing on an unrelated write must adopt the pinned remote source.
+    secondWindow.patchDraft({ workingDir: '/tmp/other-window-project' });
+    expect(secondWindow.isDraftSourcePinned(secondWindow.getDraft())).toBe(true);
+    expect(secondWindow.getDraft().remoteModelChoice?.deviceId).toBe('computer-a');
+
+    // Reload preserves the remote source's pinned flag while keeping the local flag untouched.
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+    expect(store.getDraft().sourcePinned).toBe(false);
+    expect(store.getDraft().modelGroup).toBeNull();
+    expect(store.getDraft().agentDeviceId).toBe('computer-a');
+
+    // Re-selecting a merged route clears remote pinning and syncs false to other windows on storage event.
+    store.patchDraft({ modelGroup: { type: 'route', id: 'src:multi-pc' }, sourcePinned: false });
+    onStorage?.({ key: `${store.__STORAGE_KEY}:${scope.dataOwnerId}` } as StorageEvent);
+    secondWindow.patchDraft({ workingDir: '/tmp/after-unpin' });
+    expect(secondWindow.isDraftSourcePinned(secondWindow.getDraft())).toBe(false);
+  });
+
+  it.each([
+    { remoteKind: 'remote-builtin', localInitiallyPinned: false },
+    { remoteKind: 'remote-builtin', localInitiallyPinned: true },
+    { remoteKind: 'remote-acp', localInitiallyPinned: false },
+    { remoteKind: 'remote-acp', localInitiallyPinned: true },
+  ] as const)(
+    'restores local sourcePinned=$localInitiallyPinned after removing $remoteKind across reload',
+    async ({ remoteKind, localInitiallyPinned }) => {
+      const { store, scope } = await setup();
+      store.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'local-codex' });
+      store.switchVendor('codex');
+      store.patchDraft({ sourcePinned: localInitiallyPinned });
+      expect(store.isDraftSourcePinned(store.getDraft())).toBe(localInitiallyPinned);
+
+      if (remoteKind === 'remote-builtin') {
+        expect(store.applyAppDefaultModelSelection({
+          requestId: `pin-remote-${String(localInitiallyPinned)}`,
+          expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+          route: {
+            harness: 'claude',
+            model: 'claude-sonnet-5',
+            providerId: 'remote-claude',
+            effort: 'high',
+            fastMode: false,
+            agentDeviceId: 'computer-a',
+          },
+          deviceName: 'Computer A',
+          ownerStamp: scope,
+          expiresAt: Date.now() + 5000,
+        })).toBe(true);
+      } else {
+        expect(store.applyAppDefaultModelSelection({
+          requestId: `pin-acp-${String(localInitiallyPinned)}`,
+          expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+          route: {
+            harness: 'acp',
+            model: 'acp-model-1',
+            providerId: 'acp-plugin:demo:engine',
+            effort: '',
+            fastMode: false,
+            agentDeviceId: 'computer-a',
+          },
+          ownerStamp: scope,
+          expiresAt: Date.now() + 5000,
+        })).toBe(true);
+      }
+      expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+
+      store.__reloadForTest();
+      store.setNewMakerDraftOwner(scope.dataOwnerId);
+      expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+
+      if (remoteKind === 'remote-builtin') {
+        expect(store.clearUnavailableRemoteAgentDevice('computer-a')).toBe(true);
+      } else {
+        expect(store.clearUnavailableRemotePluginEngine({
+          deviceId: 'computer-a',
+          providerId: 'acp-plugin:demo:engine',
+          modelId: 'acp-model-1',
+        })).toBe(true);
+      }
+      expect(store.getDraft().vendor).toBe('codex');
+      expect(store.isDraftSourcePinned(store.getDraft())).toBe(localInitiallyPinned);
+      expect(store.getDraft().sourcePinned).toBe(localInitiallyPinned);
+    },
+  );
+
+  // Review #14634 P2 (unit): existing per-source sourcePinned tests only wrote the new nested
+  // field. Minimal failure: (a) an upgraded main-branch draft has root sourcePinned: true and
+  // remoteModelChoice without a nested sourcePinned — reload must preserve pinning; (b) a new-
+  // format draft with explicit remoteModelChoice.sourcePinned: false must stay unpinned even when
+  // root sourcePinned is true.
+  it('preserves legacy root sourcePinned on upgrade while respecting explicit false in the new format', async () => {
+    const { store, scope } = await setup();
+    const key = `${store.__STORAGE_KEY}:${scope.dataOwnerId}`;
+    memStorage.setItem(key, JSON.stringify({
+      vendor: 'pi',
+      sourcePinned: true,
+      remoteModelChoice: {
+        deviceId: 'computer-a',
+        deviceName: 'Computer A',
+        vendor: 'pi',
+        model: 'test-shared-model',
+        providerId: 'test-source-a',
+        effort: 'high',
+        fastMode: false,
+      },
+    }));
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().agentDeviceId).toBe('computer-a');
+    expect(store.getDraft().remoteModelChoice?.sourcePinned).toBe(true);
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(true);
+
+    memStorage.setItem(key, JSON.stringify({
+      vendor: 'pi',
+      sourcePinned: true,
+      remoteModelChoice: {
+        deviceId: 'computer-a',
+        deviceName: 'Computer A',
+        vendor: 'pi',
+        model: 'test-shared-model',
+        providerId: 'test-source-a',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: false,
+      },
+    }));
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().remoteModelChoice?.sourcePinned).toBe(false);
+    expect(store.isDraftSourcePinned(store.getDraft())).toBe(false);
+  });
 });
 
 // Agent 在同账号另一台电脑运行:任务、项目与命令仍在本机,只记下运行 Agent 的电脑。
@@ -2718,7 +3478,9 @@ describe('applyPluginEngineDraftRoute', () => {
     });
     expect(draft.pluginModel).toBeNull();
     expect(draft.modelGroup).toBeNull();
-    expect(draft.sourcePinned).toBe(true);
+    expect(draftStore.isDraftSourcePinned(draft)).toBe(true);
+    expect(draft.pluginEngineSourcePinned).toBe(true);
+    expect(draft.sourcePinned).toBe(false);
     expect(draft.agentDeviceId).toBeNull();
     expect(draft.agentDeviceName).toBeNull();
     expect(draft.lastByVendor.cc).toMatchObject({
@@ -2815,7 +3577,9 @@ describe('cross-window tuple sync for exclusive model selections', () => {
       effort: 'high',
     });
     expect(winA.getDraft().modelGroup).toBeNull();
-    expect(winA.getDraft().sourcePinned).toBe(true);
+    expect(winA.getDraft().pluginEngineSourcePinned).toBe(true);
+    expect(winA.isDraftSourcePinned(winA.getDraft())).toBe(true);
+    expect(winA.getDraft().sourcePinned).toBe(false);
 
     // 同一份快照再次 rebaseDraftFromStorage 不因 permissionMode/effort 键序错位制造无意义通知。
     const listener = vi.fn();
@@ -2824,7 +3588,7 @@ describe('cross-window tuple sync for exclusive model selections', () => {
     expect(listener).not.toHaveBeenCalled();
     unsub();
 
-    // 窗口 B 附挂归属该插件引擎的合并路由并通过 storage 事件同步，窗口 A 原子更新 modelGroup 与 sourcePinned。
+    // 窗口 B 附挂归属该插件引擎的合并路由并通过 storage 事件同步，窗口 A 原子更新 modelGroup 与插件引擎固定标记。
     secondWindow.patchDraft({
       modelGroup: { type: 'route', id: 'src:agy-neon' },
       sourcePinned: false,
@@ -2843,7 +3607,8 @@ describe('cross-window tuple sync for exclusive model selections', () => {
       effort: 'high',
     });
     expect(winA.getDraft().modelGroup).toEqual({ type: 'route', id: 'src:agy-neon' });
-    expect(winA.getDraft().sourcePinned).toBe(false);
+    expect(winA.getDraft().pluginEngineSourcePinned).toBe(false);
+    expect(winA.isDraftSourcePinned(winA.getDraft())).toBe(false);
 
     // 窗口 B 切到非空 pluginModel（清空 pluginEngine/modelGroup），窗口 A 无关写入先 rebase 后完整同步 pluginModel。
     secondWindow.patchDraft({
@@ -2872,5 +3637,291 @@ describe('cross-window tuple sync for exclusive model selections', () => {
     expect(winA.getDraft().pluginEngine).toBeNull();
     expect(winA.getDraft().modelGroup).toBeNull();
     expect(winA.getDraft().sourcePinned).toBe(true);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实双模块实例 newMakerDraft store + 共享 memStorage，直调生产 updatePluginEngineEffortIfCurrent。
+  // - 规则/Bug 依据：Review #14634 (6165635489) P2：此前 updatePluginEngineEffortIfCurrent 第一次读盘校验通过后
+  //   按旧值构造完整 pluginEngine 再调 patchDraft 二次读盘，若窗口 B 在两次读盘间把同一引擎固定到电脑 B，
+  //   第二次读盘会保留 B 的 modelGroup: null / pinned: true 却把 pluginEngine 覆回电脑 A。
+  // - 现有覆盖缺口：此前双 store 测试仅测 B 在第一次读盘前写入，未覆盖单次读盘就地更新、禁止二次读盘合入旧引擎对象与不提前 emit。
+  // - 最小失败输入：窗口 A（R, computer-a, medium）调档，在第二次 getItem 触发窗口 B 固定 computer-b / low（旧代码必写入 computer-a + pinned: true）。
+  // - tier：unit（双模块实例 + 共享内存 localStorage）。
+  it('updates ACP effort from a single storage read without re-reading and overwriting another window’s pinned computer', async () => {
+    const winA = await loadModule();
+    const providerId = 'acp-plugin:agy:agy';
+    const modelId = 'gemini-4-neon';
+    const routeId = 'src:agy-neon';
+
+    winA.patchDraft({
+      pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+      modelGroup: { type: 'route', id: routeId },
+      sourcePinned: false,
+    });
+    secondWindow.__reloadForTest();
+    // 窗口 B 改了无关 worktree 偏好但保留电脑 A / 路由 R：验证单次读盘一并收敛 worktree 且不在写盘前提前 emit。
+    secondWindow.setWorktreePreference(true);
+
+    const originalGetItem = memStorage.getItem.bind(memStorage);
+    const originalSetItem = memStorage.setItem.bind(memStorage);
+    const events: string[] = [];
+    let getItemCount = 0;
+    let secondReadInjected = false;
+    let intercepting = true;
+    const unsub = winA.subscribeDraft(() => {
+      if (intercepting) events.push('emit');
+    });
+    memStorage.getItem = (key: string) => {
+      if (intercepting && key === winA.__STORAGE_KEY) {
+        getItemCount += 1;
+        events.push(`getItem:${getItemCount}`);
+        if (getItemCount === 2) {
+          // 若生产路径仍存在第二次读盘（如再次调 patchDraft），在此刻让窗口 B 固定电脑 B：旧实现会把引擎覆回电脑 A。
+          secondReadInjected = true;
+          intercepting = false;
+          secondWindow.__reloadForTest();
+          secondWindow.patchDraft({
+            pluginEngine: { providerId, deviceId: 'computer-b', modelId, effort: 'low' },
+            modelGroup: null,
+            sourcePinned: true,
+          });
+          intercepting = true;
+        }
+      }
+      return originalGetItem(key);
+    };
+    memStorage.setItem = (key: string, value: string) => {
+      if (intercepting && key === winA.__STORAGE_KEY) {
+        events.push('setItem');
+      }
+      return originalSetItem(key, value);
+    };
+
+    try {
+      const updated = winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'high' },
+        { modelGroupId: routeId, modelGroupDeviceId: null, sourcePinned: false },
+      );
+      expect(updated).toBe(true);
+      expect(getItemCount).toBe(1);
+      expect(secondReadInjected).toBe(false);
+      expect(events).toEqual(['getItem:1', 'setItem', 'emit']);
+
+      // 重载验证：电脑 A 档位更新为 high、路由 R 保留且并发 worktreeEnabled=true 未丢失。
+      intercepting = false;
+      secondWindow.__reloadForTest();
+      const persistedSynced = secondWindow.getDraft();
+      expect(persistedSynced.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(persistedSynced.modelGroup).toEqual({ type: 'route', id: routeId });
+      expect(persistedSynced.pluginEngineSourcePinned).toBe(false);
+      expect(persistedSynced.worktreeEnabled).toBe(true);
+
+      // 对照：窗口 B 在窗口 A 读取并应用变更前把同一引擎固定到电脑 B，窗口 A 调档必须返回 false、零 setItem，
+      // 重载后保留电脑 B / low / modelGroup: null / pluginEngineSourcePinned: true。
+      secondWindow.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-b', modelId, effort: 'low' },
+        modelGroup: null,
+        sourcePinned: true,
+      });
+      events.length = 0;
+      getItemCount = 0;
+      intercepting = true;
+      const rejected = winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'xhigh' },
+        { modelGroupId: routeId, modelGroupDeviceId: null, sourcePinned: false },
+      );
+      expect(rejected).toBe(false);
+      expect(getItemCount).toBe(1);
+      expect(events).toEqual(['getItem:1', 'emit']);
+
+      intercepting = false;
+      secondWindow.__reloadForTest();
+      const persistedPinnedB = secondWindow.getDraft();
+      expect(persistedPinnedB.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-b',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedPinnedB.modelGroup).toBeNull();
+      expect(persistedPinnedB.pluginEngineSourcePinned).toBe(true);
+      expect(secondWindow.isDraftSourcePinned(persistedPinnedB)).toBe(true);
+    } finally {
+      intercepting = false;
+      unsub();
+      memStorage.getItem = originalGetItem;
+      memStorage.setItem = originalSetItem;
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实双模块实例 newMakerDraft store + 共享 memStorage，直调生产
+  //   setProjectWorktreePreference 与三条单次读盘条件写路径（updatePluginEngineEffortIfCurrent /
+  //   clearUnavailableRemoteAgentDevice / clearUnavailableRemotePluginEngine），验证内存与重载落盘结果。
+  // - 规则/Bug 依据：Review #14634 (6180327189) P1：合入 #15134 后 rebaseFromSingleStoredSnapshot
+  //   漏合并 worktreeEnabledByProject，导致上述三条路径在 preserveStoredWorktreePreference: false 写盘时
+  //   覆盖清空另一窗口刚保存的项目级 worktree 开关。
+  // - 现有覆盖缺口：此前单次读盘双 store 测试只验证了全局 worktreeEnabled，未覆盖按项目记忆 worktreeEnabledByProject
+  //   在三条条件写路径上的新增、翻转与重置保留。
+  // - 最小失败输入：窗口 B 调 setProjectWorktreePreference('/repo/alpha', true)（无 storage 事件送达窗口 A），
+  //   随后窗口 A 依次执行三条条件写并从共享存储重载；旧代码会丢失 '/repo/alpha'。
+  // - tier：unit（双模块实例 + 共享内存 localStorage）。
+  it('preserves another window’s per-project worktreeEnabledByProject across single-snapshot conditional writes', async () => {
+    const winA = await loadModule();
+    const providerId = 'acp-plugin:agy:agy';
+    const modelId = 'gemini-4-neon';
+
+    // 1) updatePluginEngineEffortIfCurrent：窗口 B 新增项目级 worktreeEnabledByProject 后，窗口 A 调 ACP 档位不得冲掉它。
+    winA.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'openai', effort: 'high' });
+    winA.switchVendor('codex');
+    winA.patchDraft({
+      pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+      modelGroup: null,
+      sourcePinned: true,
+    });
+    secondWindow.__reloadForTest();
+    secondWindow.setProjectWorktreePreference('/repo/alpha', true);
+
+    expect(
+      winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'high' },
+        { modelGroupId: null, modelGroupDeviceId: null, sourcePinned: true },
+      ),
+    ).toBe(true);
+    expect(winA.resolveProjectWorktreeEnabled(winA.getDraft(), '/repo/alpha')).toBe(true);
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().pluginEngine?.effort).toBe('high');
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({ '/repo/alpha': true });
+    expect(secondWindow.resolveProjectWorktreeEnabled(secondWindow.getDraft(), '/repo/alpha')).toBe(true);
+
+    // 2) clearUnavailableRemotePluginEngine：窗口 B 翻转已有项目并新增第二个项目，窗口 A 清理失效远程 ACP 不得丢失或回滚。
+    secondWindow.setProjectWorktreePreference('/repo/alpha', false);
+    secondWindow.setProjectWorktreePreference('/repo/beta', true);
+
+    expect(
+      winA.clearUnavailableRemotePluginEngine({
+        deviceId: 'computer-a',
+        providerId,
+        modelId,
+      }),
+    ).toBe(true);
+    expect(winA.getDraft().pluginEngine).toBeNull();
+    expect(winA.getDraft().vendor).toBe('codex');
+    expect(winA.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+    });
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().pluginEngine).toBeNull();
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+    });
+
+    // 3) clearUnavailableRemoteAgentDevice：窗口 A 选远程内置模型后，窗口 B 再更新第三个项目（含全局偏好保持不变），
+    //    窗口 A 清理失效远程设备时必须完整保留所有项目记忆。
+    winA.patchDraft({
+      agentDeviceId: 'computer-b',
+      agentDeviceName: 'Computer B',
+      remoteModelChoice: {
+        deviceId: 'computer-b',
+        deviceName: 'Computer B',
+        vendor: 'cc',
+        model: 'claude-sonnet-5',
+        providerId: 'remote-claude',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: true,
+      },
+    });
+    secondWindow.__reloadForTest();
+    secondWindow.setProjectWorktreePreference('/repo/gamma', true);
+
+    expect(winA.clearUnavailableRemoteAgentDevice('computer-b')).toBe(true);
+    expect(winA.getDraft().agentDeviceId).toBeNull();
+    expect(winA.getDraft().remoteModelChoice).toBeUndefined();
+    expect(winA.getDraft().vendor).toBe('codex');
+    expect(winA.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+      '/repo/gamma': true,
+    });
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().agentDeviceId).toBeNull();
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+      '/repo/gamma': true,
+    });
+
+    // 4) 对照：当存储中的 worktreeEnabledByProject 被清空回 {} 时，单次读盘也会收敛清空，不复活窗口 A 内存旧项目记忆。
+    winA.patchDraft({
+      pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+      modelGroup: null,
+      sourcePinned: true,
+    });
+    const storedBeforeReset = JSON.parse(memStorage.getItem(winA.__STORAGE_KEY) ?? '{}');
+    memStorage.setItem(
+      winA.__STORAGE_KEY,
+      JSON.stringify({ ...storedBeforeReset, worktreeEnabledByProject: {} }),
+    );
+    expect(
+      winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+        { modelGroupId: null, modelGroupDeviceId: null, sourcePinned: true },
+      ),
+    ).toBe(true);
+    expect(winA.getDraft().worktreeEnabledByProject).toEqual({});
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({});
+  });
+
+  // 依据：手机端选择自定义路由后需同步回被控电脑的新建默认，切回内置模型时一并清除（protocol-compatibility.md）。
+  // 覆盖缺口：此前 patchVendorPrefs 与 onMakerDraftPrefApply 均不读写 modelGroup。
+  // 最小失败输入（unit）：被控端处于远程插件/远程模型默认（且窗口指向远程任务目标），远端写入本机自定义路由后再写入 null。
+  it('applies and clears remote custom model group preferences while preserving window-local task targets', async () => {
+    const store = await loadModule();
+    store.__resetForTest();
+    store.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'openai', effort: 'high' });
+    store.switchVendor('codex', { userSelected: true });
+    store.patchDraft({
+      deviceLinkDeviceId: 'other-pc',
+      deviceLinkDeviceName: 'Other PC',
+      pluginModel: { pluginId: 'p1', modelId: 'm1' },
+      pluginEngine: { providerId: 'acp-plugin:acme:engine', modelId: 'gemini-3-pro', effort: 'high' },
+      sourcePinned: true,
+    });
+
+    // 非本机自定义路由（src:/auto:）被拒绝，不改写当前草稿。
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'src:merged:opus' })).toBe(false);
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'auto:openai' })).toBe(false);
+    expect(store.getDraft().modelGroup).toBeNull();
+
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'route-fast' })).toBe(true);
+    expect(store.getDraft()).toMatchObject({
+      modelGroup: { type: 'route', id: 'route-fast' },
+      pluginModel: null,
+      pluginEngine: null,
+      pluginEngineSourcePinned: false,
+      sourcePinned: false,
+      deviceLinkDeviceId: 'other-pc',
+      deviceLinkDeviceName: 'Other PC',
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+    });
+    // 幂等重复写入不重复触发变更。
+    expect(store.applyRemoteDraftModelGroupPreference({ type: 'route', id: 'route-fast' })).toBe(false);
+
+    // 清除自定义路由后保留底层内置模型与窗口本地目标。
+    expect(store.applyRemoteDraftModelGroupPreference(null)).toBe(true);
+    expect(store.getDraft().modelGroup).toBeNull();
+    expect(store.getDraft().lastByVendor.codex).toMatchObject({ model: 'gpt-5.4', providerId: 'openai' });
+    expect(store.getDraft().deviceLinkDeviceId).toBe('other-pc');
+    expect(store.applyRemoteDraftModelGroupPreference(null)).toBe(false);
   });
 });

@@ -314,6 +314,34 @@ describe('GitContextBadge', () => {
     composer.focus();
     return { ...view, triggers, composer, openExternal, context };
   }
+  it('停留后才读取 CI 与审核，面板展示排序、评论与同仓链接', async () => {
+    const { context, triggers, openExternal } = renderHeader();
+    const status = context.prStatuses.get('github:github.com/octo/repo#7');
+    if (!status?.ok) throw new Error('missing fixture');
+    Object.assign(status, { commentCount: 13, headSha: 'details-head' });
+    const read = vi.fn(async (_method: string, args: { kind: string }) => ({
+      ok: true, head_sha: 'details-head', has_more: false,
+      items: args.kind === 'checks' ? [
+        { name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' },
+        { name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/octo/repo/actions/runs/4' },
+      ] : [{ author: { login: 'alex' }, state: 'APPROVED' }],
+    }));
+    Object.assign(window.electronAPI.gitContext, { readGithub: read });
+    pointer(triggers[0], 'over');
+    advance(300);
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(read.mock.calls.map(([method, args]) => [method, args.kind])).toEqual([
+      ['get_pr_details', 'checks'], ['get_pr_details', 'reviews'],
+    ]);
+    const dialog = screen.getByRole('dialog');
+    expect([...dialog.querySelectorAll('[data-check-state]')].map(el => el.getAttribute('data-check-state'))).toEqual(['failed', 'passed']);
+    expect(dialog.querySelector('[data-pr-comments]')?.textContent).toContain('13 · ');
+    expect(dialog.querySelector('[data-reviewer-verdict]')?.textContent).toBe('alex');
+    fireEvent.click(screen.getByRole('link', { name: /lint/ }));
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/octo/repo/actions/runs/4');
+  });
+
   function pointer(element: Element, type: 'over' | 'out' | 'down', pointerType = 'mouse') {
     fireEvent(
       element,
@@ -365,9 +393,9 @@ describe('GitContextBadge', () => {
     pointer(a, 'out');
     pointer(b, 'over');
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(screen.getByRole('link').textContent).toBe(
-      'octo/repo #8 · ccAgent.gitContext.pr.status.open',
-    );
+    const link = screen.getByRole('link');
+    expect(link.firstElementChild?.textContent).toBe('octo/repo #8 · ccAgent.gitContext.pr.status.open');
+    expect(link.querySelector('[data-pr-branch]')?.textContent).toBe('fix');
     fireEvent.keyDown(b, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     pointer(b, 'out');

@@ -60,6 +60,7 @@ interface InstallTargetPickerProps {
   runAction?: (params: {
     name: string;
     installPath?: string;
+    destinationGrantToken?: string;
     force?: boolean;
     catalogScope?: SkillhubCatalogScope;
   }) => Promise<InstallTargetActionResult>;
@@ -79,12 +80,14 @@ const INSTALL_PICKER_TITLE_ID = 'skillhub-install-picker-title';
 async function runMarketInstall(params: {
   name: string;
   installPath?: string;
+  destinationGrantToken?: string;
   force?: boolean;
   catalogScope?: SkillhubCatalogScope;
 }): Promise<InstallTargetActionResult> {
   return window.electronAPI.skillhub.install({
     name: params.name,
     installPath: params.installPath,
+    destinationGrantToken: params.destinationGrantToken,
     force: params.force,
     catalogScope: params.catalogScope,
   });
@@ -208,7 +211,7 @@ export function InstallTargetPicker({
     setInstalling(false);
   };
 
-  const performInstall = async (installPath?: string) => {
+  const performInstall = async (installPath?: string, destinationGrantToken?: string) => {
     setBannerError(null);
     try {
       const execute = runAction ?? (target ? async (): Promise<InstallTargetActionResult> => {
@@ -219,7 +222,9 @@ export function InstallTargetPicker({
         if (!target.current()) return { success: false, errorCode: 'CANCELLED' };
         return result.phase === 'succeeded' ? { success: true } : { success: false, errorCode: result.phase === 'cancelled' ? 'CANCELLED' : 'UNAVAILABLE' };
       } : runMarketInstall);
-      const res = await execute({ name: skill.name, installPath, catalogScope: skill.catalogScope });
+      const request = { name: skill.name, installPath, catalogScope: skill.catalogScope,
+        ...(destinationGrantToken === undefined ? {} : { destinationGrantToken }) };
+      const res = await execute(request);
       if (res.success) {
         toast.success(
           t(successToastKey, {
@@ -242,7 +247,7 @@ export function InstallTargetPicker({
           cancelText: t('skillhub.installPicker.conflictDialog.cancel'),
         });
         if (!ok) return;
-        const forced = await execute({ name: skill.name, installPath, force: true, catalogScope: skill.catalogScope });
+        const forced = await execute({ ...request, force: true });
         if (forced.success) {
           toast.success(
             t(successToastKey, {
@@ -276,10 +281,11 @@ export function InstallTargetPicker({
   const handleOtherDirectory = async () => {
     if (target || !beginInstallBusy()) return;
     try {
-      const r = await window.electronAPI.dialog.showOpenDirectory({});
-      if (!r.success || !r.path) return;
-      const installPath = joinSkillInstallPath(r.path, skill.name);
-      await performInstall(installPath);
+      const selection = await window.electronAPI.skillhub.pickDestination(skill.name);
+      if (selection.canceled) return;
+      await performInstall(selection.installPath, selection.destinationGrantToken);
+    } catch (error) {
+      setBannerError(error instanceof Error ? error.message : String(error));
     } finally {
       endInstallBusy();
     }
