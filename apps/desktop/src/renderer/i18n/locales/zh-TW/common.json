@@ -23346,7 +23346,6 @@
       "missingDirectory": "目錄已不存在，請重新選擇。",
       "label": "專案",
       "current": "目前專案",
-      "leadDialogue": "Lead 的對話目錄",
       "shared": "與 Lead 共用：{{project}} · {{branch}}",
       "direct": "將直接在 {{project}} 的 {{branch}} 分支上修改",
       "inferred": "根據 Lead 最近的操作辨識",

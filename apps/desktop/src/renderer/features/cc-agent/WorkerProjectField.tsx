@@ -283,14 +283,8 @@ export function WorkerProjectField({
       });
   };
   const selectedName = context ? workerProjectName(context) : '';
-  const inheritedLabel = context?.dialogue && dialogueAllowed ? t('orca.workerProject.leadDialogue') : t('orca.workerProject.current');
-  const projectOptions = context && (remoteDevice || (context.dialogue && dialogueAllowed))
-    ? context.projects.map(project => ({
-        ...project,
-        ...(context.dialogue && dialogueAllowed && project.path === (context.inherited.baseRepo ?? context.recordedDirectory)
-          ? { name: inheritedLabel } : {}),
-        ...(remoteDevice ? { remoteDevice } : {}),
-      }))
+  const projectOptions = remoteDevice
+    ? context?.projects.map(project => ({ ...project, remoteDevice }))
     : context?.projects;
   const sharedName = context
     ? `${selectedName}${context.selected.isWorktree ? ` (${context.selected.worktreeName ?? basename(context.selected.directory)})` : ''}`
@@ -351,7 +345,7 @@ export function WorkerProjectField({
             >
               {dialogueSelected ? <MessageCircle size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}
               <span className="truncate">
-                {dialogueSelected ? t('newChat.folderPicker.dialogue') : sameProject ? inheritedLabel : selectedName}
+                {dialogueSelected ? t('newChat.folderPicker.dialogue') : sameProject ? t('orca.workerProject.current') : selectedName}
               </span>
               <ChevronDown size={12} className="shrink-0" />
             </button>

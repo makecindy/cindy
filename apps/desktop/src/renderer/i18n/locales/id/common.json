@@ -23440,7 +23440,6 @@
       "missingDirectory": "Direktori ini sudah tidak ada. Pilih direktori lain.",
       "label": "Proyek",
       "current": "Proyek saat ini",
-      "leadDialogue": "Direktori obrolan Lead",
       "shared": "Dipakai bersama Lead: {{project}} · {{branch}}",
       "direct": "Perubahan dilakukan langsung di {{project}} pada branch {{branch}}",
       "inferred": "Dikenali dari tindakan terakhir Lead",

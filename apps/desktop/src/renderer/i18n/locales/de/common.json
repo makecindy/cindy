@@ -23477,7 +23477,6 @@
       "missingDirectory": "Dieses Verzeichnis existiert nicht mehr. Wähle ein anderes Verzeichnis.",
       "label": "Projekt",
       "current": "Aktuelles Projekt",
-      "leadDialogue": "Dialogordner des Leads",
       "shared": "Mit Lead geteilt: {{project}} · {{branch}}",
       "direct": "Änderungen werden direkt in {{project}} auf {{branch}} vorgenommen",
       "inferred": "Aus den letzten Aktionen des Leads ermittelt",

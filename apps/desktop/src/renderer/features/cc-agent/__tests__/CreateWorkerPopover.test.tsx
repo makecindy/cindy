@@ -3977,15 +3977,15 @@ describe('local Worker project selection', () => {
     const onCreate = vi.fn();
     render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={onCreate} />);
     await openMoreSettings();
-    const current = await screen.findByRole('button', { name: 'orca.workerProject.leadDialogue' });
+    const current = await screen.findByRole('button', { name: 'orca.workerProject.current' });
     fireEvent.click(current);
-    expect(screen.getAllByRole('button', { name: /orca.workerProject.leadDialogue/ }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: /lead-dir/ })).toBeTruthy();
     if (chooseNew) {
       fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.dialogue' }));
       await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
     } else {
-      // The renamed current row remains the inherited directory, never a new one.
-      const row = screen.getAllByRole('button', { name: /orca.workerProject.leadDialogue/ }).find(b => b !== current)!;
+      // The real current folder name still selects the inherited directory.
+      const row = screen.getByRole('button', { name: /lead-dir/ });
       fireEvent.click(row);
     }
     expect(screen.queryByText('orca.workerProject.newWorktree')).toBeNull();

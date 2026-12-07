@@ -2302,7 +2302,7 @@ function CreateWorkerPopoverForm({
       ? project.dialogueSelected
         ? t('newChat.folderPicker.dialogue')
         : project.sameProject
-          ? t(project.context.dialogue && dialogueAllowed ? 'orca.workerProject.leadDialogue' : 'orca.workerProject.current')
+          ? t('orca.workerProject.current')
           : workerProjectName(project.context)
       : executionDevice
         ? remoteDirMode === 'dialogue'
