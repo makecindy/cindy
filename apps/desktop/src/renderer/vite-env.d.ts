@@ -1614,6 +1614,7 @@ interface ElectronAPI {
     setEnabled: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
     uiPrompts: () => Promise<Array<{id: string; name: string; version: string}>>;
     deferUiPrompt: (id: string, version: string) => Promise<void>;
+    onUiPromptsChanged: (callback: () => void) => () => void;
     requestUiApproval: (id: string) => Promise<{ granted: boolean }>;
     requestTaskApproval: (id: string, capability?: 'observe' | 'companions' | 'checks') => Promise<{ granted: boolean }>;
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
@@ -1954,6 +1955,9 @@ interface ElectronAPI {
 
   /** Plugin Protocol v2 市场；网络、下载与安装全部在 main 进程完成。 */
   pluginMarket: {
+    taskRecommendations: (taskId: string) => Promise<import('../shared/pluginMarket').TaskPluginRecommendationBatch | null>;
+    muteTaskRecommendation: (taskId: string, pluginId: string) => Promise<void>;
+    onTaskRecommendationsChanged: (callback: (taskId: unknown, ownerStamp: unknown) => void) => () => void;
     reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest) => Promise<import('../shared/pluginMarket').PluginReviewTarget>;
     reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null) => Promise<import('@cindy/plugin-protocol').PluginReviewsPage>;
     myReview: (target: import('../shared/pluginMarket').PluginReviewTarget) => Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse>;
@@ -4578,6 +4582,7 @@ interface ElectronAPI {
       error?: string;
       orphanCount: number;
       orphanBytes: number;
+      orphanScanIncomplete?: boolean;
       missingCount: number;
       strayCount: number;
       tmpFileCount: number;

@@ -1,3 +1,4 @@
+import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 /**
  * 首页伙伴段的一行（伙伴与群聊共用，对齐任务行的几何）：固定 78 高；44 头像距左 16，文字列从 72 开始，
@@ -8,7 +9,7 @@ import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
  */
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
@@ -59,8 +60,8 @@ export function CompanionListRow({
   const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
   const hasInlineSuffix = Boolean(titleBadge || device);
   const fillsTitleRow = !titleBadge || Boolean(device);
-  return <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
-    disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, pressed && !disabled && styles.pressed]} testID={testID}>
+  return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+    disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => pressed && !disabled && styles.pressed} testID={testID}>
     <View style={styles.avatar}>{avatar}</View>
     <View style={[styles.body, !last && styles.divider]}>
       <View style={styles.titleRow}>
@@ -88,7 +89,7 @@ export function CompanionListRow({
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
     </View>
-  </Pressable>;
+  </HomeReadingRow>;
 }
 
 function CompanionTime({ iso }: { iso: string }) {

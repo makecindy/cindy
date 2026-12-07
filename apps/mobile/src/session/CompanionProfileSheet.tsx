@@ -22,7 +22,7 @@ import { CompanionSheet } from './CompanionSheet';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
   companionWallpaperKey,
-  supportsAppWallpaper,
+  supportsCompanionWallpaper,
   useClearCompanionWallpaper,
   useCompanionWallpaperSummary,
 } from '@/theme/wallpaper';
@@ -394,7 +394,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const wallpaperValue = wallpaperSummary.customized && wallpaperSummary.selected
     ? t(`settings.appearance.wallpaper.options.${wallpaperSummary.selected}`)
     : t('settings.appearance.wallpaper.followApp');
-  const openWallpaper = supportsAppWallpaper(Platform.OS) && wallpaperKey
+  const openWallpaper = supportsCompanionWallpaper(Platform.OS) && wallpaperKey
     ? () => {
         pendingWallpaper.current = { key: wallpaperKey, name };
         onClose();

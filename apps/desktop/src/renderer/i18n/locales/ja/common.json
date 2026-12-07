@@ -3383,7 +3383,13 @@
         "busy": "別の Pi 更新が進行中です。",
         "installFailed": "Pi のインストールに失敗しました。以前のバージョンを引き続き使用します。ネットワークとディスクの空き容量を確認し、再試行してください。",
         "openFailed": "リリースノートを開けませんでした。",
-        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。"
+        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。",
+        "verifying": "結果を確認中…",
+        "selectedRestart": "{{version}} を選択済み。Cindy の再起動後に有効",
+        "notApplied": "Pi {{version}} はインストールされませんでした。以前のバージョンを引き続き使用します。再試行できます。",
+        "notNewer": "この Pi バージョン以降をすでに使用しています。",
+        "versionUnknown": "現在の Pi のバージョンを確認できませんでした。しばらくしてからもう一度お試しください。",
+        "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。"
       },
       "autoUpdateWindowLabel": "自動更新の時間帯",
       "autoUpdateWindowDescription": "指定時間帯内で、コンピュータがアイドルかつ実行中のタスクがない場合のみ自動で再起動して更新します。",
@@ -4066,6 +4072,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "画像生成のみ",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 件実行中",
@@ -4957,6 +4964,13 @@
         "deviceOAuthDesc": "ワンタイムデバイスコードを使い、プロバイダーの認証ページで認証します",
         "authorizeInBrowser": "ブラウザで認証",
         "authorizeWithDeviceCode": "デバイスコードを使用",
+        "copilot": {
+          "hostLabel": "GitHub アカウントの種類",
+          "enterpriseDomain": "会社の GitHub Enterprise ドメイン",
+          "enterpriseDomainHint": "会社の GitHub のアドレス（例: company.ghe.com）。",
+          "enterpriseDomainInvalid": "GitHub Enterprise のドメインを入力してください（例: company.ghe.com）。",
+          "notEntitled": "この GitHub アカウントでは Copilot を利用できません。Copilot を契約するか、組織にシートの割り当てを依頼してください。"
+        },
         "preparingDeviceCode": "デバイスコードを準備しています…",
         "deviceCodePrompt": "認証ページで、次のワンタイムデバイスコードを入力してください：",
         "deviceCodeWaiting": "認証が完了するまで、このウィンドウを開いたままにしてください。",
@@ -6025,6 +6039,7 @@
       },
       "emptySlot": "未選択",
       "customHint": "選んだ順に試し、内蔵モデルが使えない場合は自動レビューにも使います。選択したプロバイダーに送るレビュー情報には、メッセージと引用内容、Agent の公開テキスト（参考用）、タスク・操作の詳細（ブロック済みの操作を含む）、依頼者の識別・権限情報、ファイルパス、OS が含まれます。",
+      "compatibilityHint": "互換性のあるテキストモデルのみ表示されます。画像専用の接続と、Google ネイティブなどの未対応プロトコルは表示されません。Gemini のテキストモデルには、OpenAI Chat を使用する Google Gemini API 接続を追加してください。",
       "claudeSubscriptionHint": "Claude のサブスクリプションは内蔵の Claude Code エンジンで利用できます。ここで Claude モデルを使うには、API キーを設定済みの対応プロバイダーを選んでください。API の利用料金はサブスクリプションとは別に請求されます。",
       "signInHint": "Cindy にログインすると自動おすすめを使えます。未ログイン時は「カスタム」で設定済みの他のプロバイダーのモデルを選択してください。",
       "chooseAgent": "Agent を選択",
@@ -9511,6 +9526,18 @@
         "recommendedSection": "おすすめ",
         "allPlugins": "すべてのプラグイン",
         "searchResults": "検索結果",
+        "categories": {
+          "label": "用途でプラグインを絞り込む",
+          "all": "すべてのカテゴリ",
+          "productivity": "仕事効率化",
+          "communication": "コミュニケーション",
+          "creative": "制作・デザイン",
+          "knowledge": "検索・知識",
+          "development": "開発ツール",
+          "assistant": "AI アシスタント",
+          "lifestyle": "暮らし・娯楽",
+          "other": "その他"
+        },
         "marketSort": {
           "label": "並べ替え"
         },
@@ -14108,6 +14135,9 @@
           "indexEmptySearch": "一致するスレッドがありません",
           "viewAllThreads": "すべてのスレッドを見る",
           "syncingHistory": "以前のスレッドを読み込み中…",
+          "loadMore": "さらにスレッドを読み込む",
+          "loadingMore": "スレッドを読み込み中…",
+          "loadFailed": "読み込みに失敗しました。再試行",
           "rootKind": {
             "task": "タスク",
             "image": "画像",
@@ -18718,6 +18748,13 @@
       "locateProject": "プロジェクトを表示",
       "shiftClick": "Shift+クリック"
     },
+    "pluginRecommendation": {
+      "title": "おすすめのプラグイン",
+      "install": "{{name}} をインストール",
+      "mute": "今後はおすすめしない",
+      "muteNamed": "今後 {{name}} をおすすめしない",
+      "installed": "インストール済み"
+    },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
       "legend": "ハイライト = プラグインのマニフェスト由来の注入値 · それ以外はシステム固定テンプレート",
@@ -20651,6 +20688,13 @@
           "truncatedNotice": "先頭 {{shownRows}} 行・{{shownCols}} 列のみ表示しています（全 {{totalRows}} 行・{{totalCols}} 列）",
           "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
           "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "アウトライン",
+          "ariaLabel": "ドキュメントのアウトライン",
+          "toggleAria": "ドキュメントのアウトラインを切り替え",
+          "showTooltip": "アウトラインを表示",
+          "hideTooltip": "アウトラインを隠す"
         }
       },
       "sessionTabs": {
@@ -23173,6 +23217,7 @@
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
+      "leadComputer": "Lead のコンピューター",
       "deviceOnline": "オンライン",
       "deviceNeedsUpdate": "要アップデート",
       "executionDeviceHint": "同じアカウントで、オンラインかつリモート操作が有効なコンピューターのみ表示します。",
@@ -23276,7 +23321,10 @@
       "emptyRepo": "このリポジトリにはまだコミットがないため、worktree を作成できません。Worker は {{directory}} で作業します。",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "{{project}} の {{branch}} で直接変更します",
-      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。"
+      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。",
+      "remoteUnsupported": "リモートコンピューターが Worker のプロジェクト設定に対応しているか確認できません。Worker は作成されていません。",
+      "fallbackDefault": "Lead の既定のディレクトリで Worker を作成できます。",
+      "useDefault": "Lead の既定のディレクトリを使う"
     },
     "editWorker": {
       "title": "Worker を編集",

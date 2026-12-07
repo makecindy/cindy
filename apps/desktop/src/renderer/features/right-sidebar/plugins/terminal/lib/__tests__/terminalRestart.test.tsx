@@ -26,6 +26,67 @@ const page = (generation: string, data: string, exit: Page['exit'] = null): Page
   generation, chunks: [{ sequence: 1, data }], cursor: 1, hasMore: false, resetRequired: false, exit,
 });
 
+it.each([
+  { trigger: 'gap', generation: 'G1' },
+  { trigger: 'reconnect', generation: 'G1' },
+  { trigger: 'gap', generation: 'G2' },
+  { trigger: 'reconnect', generation: 'G2' },
+])('reconciles only replacement grids during $trigger recovery ($generation)', async ({ trigger, generation }) => {
+  const tabId = 'backfill-grid';
+  const entry = getOrCreateXterm(tabId);
+  entry.ptyAttached = true;
+  entry.output = { generation: 'G1', cursor: 1 };
+  vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
+  vi.spyOn(entry.fitAddon, 'fit').mockImplementation(() => {});
+  const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const reading = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Page>();
+  const read = vi.fn(() => { reading.resolve(); return reply.promise; });
+  const resize = vi.fn(async () => {});
+  const create = vi.fn();
+  const dataListeners = new Set<(event: TerminalDataEvent) => void>();
+  const recoverListeners = new Set<(event: { id: string }) => void>();
+  vi.stubGlobal('electronAPI', { terminal: {
+    create, read, resize, onExit: () => () => {},
+    onData: (listener: (event: TerminalDataEvent) => void) => {
+      dataListeners.add(listener);
+      return () => { dataListeners.delete(listener); };
+    },
+    onRecover: (listener: (event: { id: string }) => void) => {
+      recoverListeners.add(listener);
+      return () => { recoverListeners.delete(listener); };
+    },
+  } });
+  const ctx = {
+    tabId, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+  };
+  render(<TerminalTabBody active ctx={ctx} state={{
+    created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'G1',
+  }} />);
+
+  const replacement = generation !== 'G1';
+  const sequence = replacement ? 1 : 2;
+  await act(async () => {
+    if (trigger === 'gap') {
+      for (const listener of dataListeners) listener({ id: tabId, generation, sequence: sequence + 1, chunk: 'live' });
+    } else {
+      for (const listener of recoverListeners) listener({ id: tabId });
+    }
+    await reading.promise;
+    expect(resize).not.toHaveBeenCalled();
+    reply.resolve({
+      ...page(generation, 'backfill'), chunks: [{ sequence, data: 'backfill' }],
+      cursor: sequence, resetRequired: replacement, session: { ...shell(generation), cols: 100, rows: 40 },
+    });
+  });
+  expect(read).toHaveBeenCalledExactlyOnceWith(tabId, 1, 'G1');
+  expect(write.mock.calls.map(([chunk]) => chunk)).toEqual(trigger === 'gap' ? ['backfill', 'live'] : ['backfill']);
+  expect(resize.mock.calls).toEqual(replacement ? [[tabId, entry.lastSize.cols, entry.lastSize.rows]] : []);
+  expect(create).not.toHaveBeenCalled();
+});
+
 const gridOutcomes = ['different', 'matching', 'exited', 'handed-off', 'closed'] as const;
 it.each([
   ...gridOutcomes.map(outcome => ({ outcome, replacement: false })),

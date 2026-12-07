@@ -39,6 +39,7 @@ import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } fr
 import { TaskMoveDialog } from './TaskMoveDialog';
 import { canContinueElsewhere } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
+import { SessionProjectSettingsDialog } from './SessionProjectMenuButton';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from '../hooks/useProjectInfo';
@@ -94,6 +95,7 @@ type TaskMenuDialog =
   | { kind: 'migration'; deviceId?: string }
   | { kind: 'browse-project' }
   | { kind: 'runtime-plugins' }
+  | { kind: 'project-settings' }
   | SharedTaskExitTarget;
 
 /** One menu order for the header, text rows and cards. Keep row-specific action handlers. */
@@ -263,6 +265,12 @@ function ActiveSessionTaskMenu({
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
   const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
+  // Pinned, flat and inbox rows sit outside their project group. Same gate as the composer entry.
+  const taskProjectInfo = session.deviceLinkDeviceId
+    ? remoteProjectInfo.get(session.deviceLinkDeviceId)
+    : localProjectInfo;
+  const showProjectSettings = session.workspaceKind === 'project' && !peer &&
+    (taskProjectInfo?.settingsVersion ?? 0) >= 6;
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
   const renameShortcut = useAppShortcutDisplay('rename-task');
@@ -473,6 +481,17 @@ function ActiveSessionTaskMenu({
               )}
               {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}
                 disabled={ownerActionsBlocked || archived} className={MENU_ITEM_CLASS} />}
+              {showProjectSettings && (
+                <>
+                  {separator}
+                  <DropdownMenuItem
+                    className={MENU_ITEM_CLASS}
+                    onSelect={() => setDialog({ kind: 'project-settings' })}
+                  >
+                    {t('projectSettings.title')}
+                  </DropdownMenuItem>
+                </>
+              )}
             </>
           )}
         </div>
@@ -499,6 +518,9 @@ function ActiveSessionTaskMenu({
         />
       )}
       {dialog?.kind === 'runtime-plugins' && <TaskRuntimePluginsDialog session={session} onDismiss={dismissDialog} />}
+      {dialog?.kind === 'project-settings' && (
+        <SessionProjectSettingsDialog session={session} onClose={dismissDialog} />
+      )}
       {dialog?.kind === 'migration' && (
         <TaskMoveDialog
           session={session}
@@ -529,7 +551,8 @@ function ActiveSessionTaskMenu({
         dialog.kind !== 'custom-snooze' &&
         dialog.kind !== 'manage' &&
         dialog.kind !== 'migration' &&
-        dialog.kind !== 'runtime-plugins' && (
+        dialog.kind !== 'runtime-plugins' &&
+        dialog.kind !== 'project-settings' && (
           <SharedTaskExitDialog
             target={dialog}
             onDismiss={dismissDialog}

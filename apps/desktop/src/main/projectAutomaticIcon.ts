@@ -20,7 +20,12 @@ import {
   collapseWorktreeDirForGrouping,
   sessionProjectDirectory,
 } from '@cindy/maker-shared/worktree-paths';
-import { isProjectImage, type AutomaticProjectIcon } from '@cindy/maker-shared/project-alias-sync';
+import {
+  isProjectImage,
+  parseProjectIconReadOptions,
+  type AutomaticProjectIcon,
+  type ProjectIconImageOptions,
+} from '@cindy/maker-shared/project-alias-sync';
 import { projectAutomaticIconExpiresAt } from './projectAutomaticIconExpiry.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 import {
@@ -55,7 +60,7 @@ export interface LocalAutomaticProjectIconEntry {
   assertCurrent: () => void;
 }
 interface LocalAutomaticProjectIconResolution extends LocalAutomaticProjectIconEntry {
-  readImage: () => Promise<string | null>;
+  readImage: (options?: ProjectIconImageOptions) => Promise<string | null>;
 }
 const cache = createOverrideSettingsFile<{ entries: Record<string, Entry> }>({
   filePath: () => ownerScopedUserDataPath('project-auto-icons.json'),
@@ -91,11 +96,13 @@ const waiters: (() => void)[] = [];
 const EMPTY: AutomaticProjectIcon = { image: null, source: '', kind: 'none', candidate: false };
 
 export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () => void): Promise<AutomaticProjectIcon> {
-  const resolution = await resolveLocalAutomaticProjectIconEntry(input, preSend);
+  const body = requireObject(input, 'input');
+  const iconOptions = parseProjectIconReadOptions(body);
+  const resolution = await resolveLocalAutomaticProjectIconEntry(body, preSend);
   if (!resolution) return EMPTY;
   const { entry, assertCurrent } = resolution;
   assertCurrent();
-  const image = await resolution.readImage();
+  const image = await resolution.readImage(iconOptions);
   assertCurrent();
   return { image, source: entry.source, kind: entry.kind, candidate: entry.candidate };
 }
@@ -184,7 +191,11 @@ export async function resolveLocalAutomaticProjectIconEntry(
       return {
         entry,
         assertCurrent,
-        readImage: () => image ??= entry.icon ? readProjectIconBytes(entry.icon).catch(() => null) : Promise.resolve(null),
+        readImage: (options) => {
+          if (!entry.icon) return Promise.resolve(null);
+          if (options) return readProjectIconBytes(entry.icon, options).catch(() => null);
+          return image ??= readProjectIconBytes(entry.icon).catch(() => null);
+        },
       };
     };
     if (previous && projectAutomaticIconExpiresAt(previous) > Date.now())

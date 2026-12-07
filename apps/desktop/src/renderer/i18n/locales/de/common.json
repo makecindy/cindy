@@ -3421,7 +3421,13 @@
         "busy": "Eine andere Pi-Aktualisierung läuft bereits.",
         "installFailed": "Die Installation von Pi ist fehlgeschlagen. Die vorherige Version ist weiterhin ausgewählt. Prüfe deine Verbindung und den verfügbaren Speicherplatz und versuch es erneut.",
         "openFailed": "Die Versionshinweise konnten nicht geöffnet werden.",
-        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren."
+        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren.",
+        "verifying": "Ergebnis wird geprüft…",
+        "selectedRestart": "{{version}} ausgewählt. Nach einem Neustart von Cindy aktiv",
+        "notApplied": "Pi {{version}} wurde nicht installiert. Die vorherige Version ist weiterhin ausgewählt. Du kannst es erneut versuchen.",
+        "notNewer": "Diese Pi-Version oder eine neuere wird bereits verwendet.",
+        "versionUnknown": "Die aktuelle Pi-Version lässt sich gerade nicht bestätigen. Versuche es gleich noch einmal.",
+        "selectionInvalid": "Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung."
       },
       "autoUpdateWindowLabel": "Zeitfenster für automatische Updates",
       "autoUpdateWindowDescription": "Startet Updates nur innerhalb dieses Zeitfensters neu, wenn der Computer inaktiv ist und keine Aufgaben laufen.",
@@ -4115,6 +4121,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Nur Bilder",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} aktiv",
@@ -5019,6 +5026,13 @@
         "deviceOAuthDesc": "Auf der Verifizierungsseite des Anbieters mit einem einmaligen Gerätecode autorisieren",
         "authorizeInBrowser": "Im Browser autorisieren",
         "authorizeWithDeviceCode": "Gerätecode verwenden",
+        "copilot": {
+          "hostLabel": "GitHub-Kontotyp",
+          "enterpriseDomain": "GitHub-Enterprise-Domain des Unternehmens",
+          "enterpriseDomainHint": "Die GitHub-Adresse deines Unternehmens, z. B. company.ghe.com.",
+          "enterpriseDomainInvalid": "Gib eine GitHub-Enterprise-Domain ein, z. B. company.ghe.com.",
+          "notEntitled": "Dieses GitHub-Konto hat kein Copilot. Abonniere Copilot oder bitte deine Organisation, dir eine Lizenz zuzuweisen."
+        },
         "preparingDeviceCode": "Gerätecode wird vorbereitet…",
         "deviceCodePrompt": "Gib diesen einmaligen Gerätecode auf der Verifizierungsseite ein:",
         "deviceCodeWaiting": "Lass dieses Fenster geöffnet, während du die Autorisierung abschließt.",
@@ -6087,6 +6101,7 @@
       },
       "emptySlot": "Nicht ausgewählt",
       "customHint": "Die Modelle werden in deiner gewählten Reihenfolge ausprobiert und dienen auch als Ersatz für die automatische Überprüfung, wenn deren integrierte Modelle nicht verfügbar sind. Ausgewählte Anbieter erhalten den Überprüfungskontext: Nachrichten und Referenzen, öffentliche Texte des Agents (nur als Referenz), Aufgaben- und Aktionsdetails (einschließlich blockierter Aktionen), Identität und Berechtigungen, Dateipfade und Betriebssystem.",
+      "compatibilityHint": "Hier erscheinen nur kompatible Textmodelle. Reine Bildquellen und nicht unterstützte Protokolle, darunter natives Google, fehlen. Für Gemini-Text füge eine Google Gemini API-Verbindung mit OpenAI Chat hinzu.",
       "claudeSubscriptionHint": "Claude-Abos funktionieren mit der integrierten Claude-Code-Engine. Wähle hier einen kompatiblen Anbieter mit eingerichtetem API-Schlüssel, um ein Claude-Modell zu verwenden. Die API-Nutzung wird getrennt vom Abo abgerechnet.",
       "signInHint": "Melde dich bei Cindy an, um die automatischen Empfehlungen zu nutzen. Wenn du nicht angemeldet bist, wähle unter „Benutzerdefiniert“ ein konfiguriertes Modell eines anderen Anbieters aus.",
       "chooseAgent": "Agent auswählen",
@@ -9573,6 +9588,18 @@
         "recommendedSection": "Empfohlen",
         "allPlugins": "Alle Plugins",
         "searchResults": "Suchergebnisse",
+        "categories": {
+          "label": "Plugins nach Kategorie filtern",
+          "all": "Alle Kategorien",
+          "productivity": "Produktivität",
+          "communication": "Kommunikation",
+          "creative": "Kreativität",
+          "knowledge": "Suche & Wissen",
+          "development": "Entwicklung",
+          "assistant": "KI-Assistenten",
+          "lifestyle": "Freizeit",
+          "other": "Sonstige"
+        },
         "marketSort": {
           "label": "Sortierung"
         },
@@ -14177,6 +14204,9 @@
           "indexEmptySearch": "Keine passenden Threads",
           "viewAllThreads": "Alle Threads anzeigen",
           "syncingHistory": "Ältere Threads werden geladen…",
+          "loadMore": "Mehr Threads laden",
+          "loadingMore": "Weitere Threads werden geladen…",
+          "loadFailed": "Laden fehlgeschlagen, erneut versuchen",
           "rootKind": {
             "task": "Aufgabe",
             "image": "Bild",
@@ -18775,6 +18805,13 @@
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
     },
+    "pluginRecommendation": {
+      "title": "Empfohlene Plugins",
+      "install": "{{name}} installieren",
+      "mute": "Nicht mehr empfehlen",
+      "muteNamed": "{{name}} nicht mehr empfehlen",
+      "installed": "Installiert"
+    },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
       "legend": "Hervorgehoben = aus dem Plugin-Manifest eingefügt · der Rest ist die feste Systemvorlage",
@@ -20779,6 +20816,13 @@
           "truncatedNotice": "Es werden die ersten {{shownRows}} Zeilen und {{shownCols}} Spalten von {{totalRows}} Zeilen und {{totalCols}} Spalten angezeigt",
           "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
           "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
+        },
+        "outline": {
+          "title": "Gliederung",
+          "ariaLabel": "Dokumentgliederung",
+          "toggleAria": "Dokumentgliederung umschalten",
+          "showTooltip": "Gliederung anzeigen",
+          "hideTooltip": "Gliederung ausblenden"
         }
       },
       "sessionTabs": {
@@ -23303,6 +23347,7 @@
       "moreSettings": "Weitere Einstellungen",
       "executionDeviceLabel": "Ausführen auf",
       "thisComputer": "Lokal",
+      "leadComputer": "Computer des Leads",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Update erforderlich",
       "executionDeviceHint": "Es werden nur Computer dieses Kontos angezeigt, die online sind und auf denen die Fernsteuerung aktiviert ist.",
@@ -23407,7 +23452,10 @@
       "emptyRepo": "Dieses Repository hat noch keine Commits, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Änderungen werden direkt in {{project}} bei {{branch}} vorgenommen",
-      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden."
+      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden.",
+      "remoteUnsupported": "Die Unterstützung für Worker-Projekte auf dem entfernten Computer konnte nicht bestätigt werden. Es wurde kein Worker erstellt.",
+      "fallbackDefault": "Der Worker kann weiterhin im Standardverzeichnis des Leads erstellt werden.",
+      "useDefault": "Standardverzeichnis des Leads verwenden"
     },
     "editWorker": {
       "title": "Worker bearbeiten",

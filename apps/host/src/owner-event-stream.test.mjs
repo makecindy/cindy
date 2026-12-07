@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHostClient, startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
+import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { createEventHub } from './events.mjs';
 import { createHostServer } from './server.mjs';
 
@@ -55,6 +56,55 @@ test('owner event stream synchronizes before opening, hides payloads, and reconn
   t.after(stop);
   await result.promise;
   assert.deepEqual(observed, ['first', 'second']);
+});
+
+test('the Host shares one native owner filter for GitHub and window terminal events', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const ownerStamp = { dataOwnerId: 'fixture-owner', ownerGeneration: 3 };
+  const token = 'fixture-bearer';
+  const instanceId = 'fixture-host';
+  const server = createHostServer({
+    token, instanceId, events, requiresNativeOwnerEvent,
+    readSessionOwnerStamp: () => ownerStamp,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+
+  const privateEvents = [
+    { type: 'plugin_push', channel: 'git-context:github-connected' },
+    { type: 'terminal_data', id: 'fixture-tab', chunk: 'fixture-output' },
+    { type: 'terminal_exit', id: 'fixture-tab', exit: { code: 1, signal: null } },
+  ];
+  const published = privateEvents.map(event => events.publish({ ...event, ownerStamp }));
+  const fence = events.publish({ type: 'plugin_push', channel: 'fixture:public' });
+  const nativeHeaders = {
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': ownerStamp.dataOwnerId,
+    'x-cindy-host-owner-generation': String(ownerStamp.ownerGeneration),
+  };
+  async function readEvents(headers) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?since=0', {
+      headers: { authorization: 'Bearer ' + token, ...headers }, signal: AbortSignal.timeout(4000),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (!buffer.includes('"channel":"fixture:public"')) {
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false);
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      return buffer.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+  assert.deepEqual(await readEvents(nativeHeaders), [...published, fence]);
+  const hidden = [...published.map(({ seq }) => ({ type: 'host_event_hidden', seq })), fence];
+  assert.deepEqual(await readEvents({}), hidden);
+  assert.deepEqual(await readEvents({ ...nativeHeaders, 'x-cindy-host-owner-generation': '2' }), hidden);
 });
 
 test('native Skill progress is fenced to the subscribed owner and generation at the Host exit', { timeout: 5000 }, async t => {

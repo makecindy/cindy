@@ -108,13 +108,15 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
   const recoverOutput = useCallback(async (entry: XtermEntry, replay?: Promise<TerminalReplayPage | undefined>) => {
     const revision = entry.ptyAttachmentRevision;
+    const generation = entry.output?.generation;
+    const restoring = entry.needsHostRestore;
     const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
     const previousExit = getXtermExit(tabId);
     try {
       const page = await (replay ?? recoverHostXterm(tabId, entry));
       if (!page || !isCurrent() || (entry.output && entry.output.generation !== page.generation)) return;
       const exit = getXtermExit(tabId);
-      if (page.session) reconcilePtySize(entry, tabId, page.session);
+      if (page.session && (restoring || generation !== page.generation)) reconcilePtySize(entry, tabId, page.session);
       setRuntimeExit(exit);
       if (exit !== previousExit) patchState({ exited: exit });
       setRuntimeError(error => error?.replay ? null : error);

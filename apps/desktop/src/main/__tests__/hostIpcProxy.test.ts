@@ -24,6 +24,7 @@ import {
   HOST_IPC_CONTRACT_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 
+import { registerEmbeddedGhostSessionFocus } from '../cindy-brain/sessionFocusIpc';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
 import { buildScheduleInput, type ScheduleFormState } from '../../renderer/features/scheduler/lib/scheduleFormLogic';
 import { mapIpcErrorToI18nKey } from '../../shared/ipcError';
@@ -94,7 +95,7 @@ function fakeHost(preconditionMessage?: () => string) {
     applyAuthState: (state) => { applied.push(state); view = state as HostIpcOwnerView; },
     log: (message) => { logs.push(message); },
   });
-  return { host, fetch, proxy, applied, logs };
+  return { host, fetch, proxy, applied, logs, setView: (next: HostIpcOwnerView) => { view = next; } };
 }
 
 const NULLABLE_ENTRY: HostIpcEntry = {
@@ -553,6 +554,8 @@ describe('client-mode registration', () => {
   const ipcMain = {
     removeHandler: (channel: string) => handlers.delete(channel),
     handle: (channel: string, listener: (event: never, ...args: unknown[]) => unknown) => { handlers.set(channel, listener as never); },
+    removeAllListeners: () => {},
+    on: () => {},
   };
   function event(kind: 'trusted' | 'external' | 'child') {
     const frame = { url: kind === 'external' ? 'https://untrusted.example/' : 'http://localhost:5173/', parent: null };
@@ -570,7 +573,7 @@ describe('client-mode registration', () => {
 
   it('admits the sender with the embedded check before any Host request', async () => {
     const { host, proxy } = fakeHost();
-    expect(registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent } }))
+    expect(registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } }))
       .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel));
     const handler = handlers.get(ENTRY.channel)!;
     for (const kind of ['external', 'child'] as const) {
@@ -583,7 +586,7 @@ describe('client-mode registration', () => {
 
   it('isolates window documents and aborts their requests on navigation or destruction', async () => {
     const { host, proxy } = fakeHost();
-    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent } });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } });
     const handler = handlers.get(ENTRY.channel)!;
     const windowA = event('trusted');
     const windowB = event('trusted');
@@ -623,7 +626,7 @@ describe('client-mode registration', () => {
     const { host, proxy } = fakeHost();
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
     host.offered.set(runNow.channel, hostIpcFingerprint(runNow));
-    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent } });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } });
     const handler = handlers.get(runNow.channel)!;
     const window = event('trusted');
     const entered = Promise.withResolvers<void>();
@@ -649,7 +652,7 @@ describe('client-mode registration', () => {
     const { host, proxy } = fakeHost();
     const window = event('trusted');
     const oldDocumentIds = new Set<string>();
-    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent },
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent },
       trackWebContents: track => { if (early) track(window.sender as never); } });
     const handler = handlers.get(ENTRY.channel)!;
     window.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
@@ -692,7 +695,7 @@ describe('client-mode registration', () => {
         readOwner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true }),
         applyAuthState: () => {},
       });
-      registerHostIpcProxies({ ipcMain, proxy, admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent } });
+      registerHostIpcProxies({ ipcMain, proxy, admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent } });
       const window = event('trusted');
       const pending = Promise.resolve(handlers.get(runNow.channel)!(window, 'schedule-1')).catch(error => error);
       await host.ipcReceived;
@@ -905,4 +908,159 @@ it('formats a structured release refusal using the supplied application language
     code: 'PRECONDITION_FAILED', reason: 'HOST_PROFILE_RELEASE_FAILED', message: '/private/example',
   } } }));
   await expect(proxy().invoke(ENTRY, ['parent'])).rejects.toThrow('[PRECONDITION_FAILED] App locale precondition');
+});
+
+describe('registerHostIpcProxies event entries and main-shell sender admission', () => {
+  it('forwards ipcKind=event entries in sender order and silently drops untrusted senders', async () => {
+    const eventEntry = findHostIpcEntry('ghosts:session-focused')!;
+    const mainShellEntry = findHostIpcEntry('ghosts:activate-browser')!;
+    const calls: Array<{ channel: string; args: readonly unknown[] }> = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const proxy = {
+      invoke: vi.fn(async (entry: HostIpcEntry, args: readonly unknown[]) => {
+        if (entry.channel === eventEntry.channel && calls.length === 0) {
+          calls.push({ channel: entry.channel, args });
+          await firstGate;
+          return undefined;
+        }
+        calls.push({ channel: entry.channel, args });
+        return { ok: true };
+      }),
+      captureEvent: (entry: HostIpcEntry, args: readonly unknown[]) => async () => { await proxy.invoke(entry, args); },
+      invalidate: vi.fn(),
+    };
+    const handles = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const listeners = new Map<string, (event: unknown, ...args: unknown[]) => void>();
+    registerHostIpcProxies({
+      ipcMain: {
+        removeHandler: (ch) => { handles.delete(ch); },
+        handle: (ch, fn) => { handles.set(ch, fn as (event: unknown, ...args: unknown[]) => unknown); },
+        removeAllListeners: (ch) => { listeners.delete(ch); },
+        on: (ch, fn) => { listeners.set(ch, fn as (event: unknown, ...args: unknown[]) => void); },
+      },
+      proxy,
+      entries: [eventEntry, mainShellEntry],
+      admit: {
+        'trusted-app-renderer': (event) => {
+          if (!(event as unknown as { trusted?: boolean }).trusted) throw new Error('untrusted');
+        },
+        'trusted-main-shell-renderer': (event) => {
+          if (!(event as unknown as { mainShell?: boolean }).mainShell) throw new Error('not main shell');
+        },
+      },
+    });
+
+    expect(handles.has(eventEntry.channel)).toBe(false);
+    expect(listeners.has(eventEntry.channel)).toBe(true);
+    expect(handles.has(mainShellEntry.channel)).toBe(true);
+
+    const sender = new EventEmitter();
+    // Untrusted event is dropped without throwing or forwarding.
+    expect(() => listeners.get(eventEntry.channel)!({ trusted: false, sender }, 's-bad')).not.toThrow();
+    expect(calls).toHaveLength(0);
+
+    // Two rapid trusted events stay strictly ordered behind the first in-flight invoke.
+    listeners.get(eventEntry.channel)!({ trusted: true, sender }, 's-1');
+    listeners.get(eventEntry.channel)!({ trusted: true, sender }, 's-2');
+    await vi.waitFor(() => {
+      expect(calls).toEqual([{ channel: eventEntry.channel, args: ['s-1'] }]);
+    });
+    releaseFirst();
+    await vi.waitFor(() => {
+      expect(calls).toEqual([
+        { channel: eventEntry.channel, args: ['s-1'] },
+        { channel: eventEntry.channel, args: ['s-2'] },
+      ]);
+    });
+
+    // trusted-main-shell-renderer rejects non-main windows before invoking proxy.
+    await expect(handles.get(mainShellEntry.channel)!({ mainShell: false, sender }, 'helper')).rejects.toThrow('not main shell');
+    await expect(handles.get(mainShellEntry.channel)!({ mainShell: true, sender }, 'helper')).resolves.toEqual({ ok: true });
+  });
+
+  // Client startup installs the Host proxy before the embedded registration site.
+  // The same admitted focus updates local window bookkeeping once and dispatches
+  // only on the Host. Tier: unit, real registration with an IPC emitter.
+  it('records focus locally without registering a second plugin focus dispatcher', async () => {
+    const entry = findHostIpcEntry('ghosts:session-focused')!;
+    const ipc = new EventEmitter();
+    const sender = new EventEmitter();
+    const record = vi.fn();
+    const dispatch = vi.fn();
+    const forwarded = vi.fn(async (..._args: unknown[]) => {});
+    const admit = () => {};
+    registerHostIpcProxies({
+      ipcMain: { handle() {}, removeHandler() {}, on: ipc.on.bind(ipc), removeAllListeners: ipc.removeAllListeners.bind(ipc) },
+      proxy: { invoke: vi.fn(), captureEvent: (_entry, args) => () => forwarded(...args), invalidate() {} },
+      admit: { 'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit },
+      entries: [entry],
+      observeEvent: (_channel, event, [sessionId]) => { record(event.sender, sessionId); },
+    });
+    registerEmbeddedGhostSessionFocus({
+      hostOwnsFocus: true,
+      on: ipc.on.bind(ipc),
+      admit: () => true,
+      record: (window, id) => { record(window, id); return id as string; },
+      dispatch,
+    });
+    expect(ipc.listenerCount(entry.channel)).toBe(1);
+    ipc.emit(entry.channel, { sender }, 'focused');
+    await Promise.resolve();
+    expect(record.mock.calls).toEqual([[sender, 'focused']]);
+    expect(forwarded.mock.calls).toEqual([['focused']]);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'generation', 'connection'] as const)('drops queued focus after %s changes', async (boundary) => {
+    const fixture = fakeHost();
+    const { host } = fixture;
+    const proxy = fixture.proxy();
+    const entry = findHostIpcEntry('ghosts:session-focused')!;
+    host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    let receive!: (...args: unknown[]) => void;
+    const sender = new EventEmitter();
+    let resolveFirst!: (reply: Reply) => void;
+    let firstSent!: () => void;
+    let nextSent!: () => void;
+    const first = new Promise<void>(resolve => { firstSent = resolve; });
+    const next = new Promise<void>(resolve => { nextSent = resolve; });
+    const ok = { status: 200, body: { ok: true } };
+    host.replies.push(() => new Promise(resolve => { resolveFirst = resolve; firstSent(); }));
+    host.replies.push(call => { if (call.body.args[0] === 'current') nextSent(); return ok; });
+    host.replies.push(() => { nextSent(); return ok; });
+    registerHostIpcProxies({ proxy, entries: [entry],
+      admit: { 'trusted-app-renderer': () => {}, 'trusted-main-shell-renderer': () => {} },
+      ipcMain: { handle: () => {}, removeHandler: () => {}, on: (_channel, listener) => {
+        receive = (...args) => listener({ sender } as never, ...args);
+      } },
+    });
+    receive('first');
+    await first;
+    receive('stale');
+    if (boundary === 'connection') proxy.invalidate();
+    else fixture.setView({ ...host.auth, ownerGeneration: 2,
+      dataOwnerId: boundary === 'owner' ? 'owner-2' : host.auth.dataOwnerId });
+    receive('current');
+    resolveFirst(ok);
+    await next;
+    expect(host.ipc.map(call => call.body.args)).toEqual([['first'], ['current']]);
+  });
+
+  it('rechecks the received owner after asynchronous focus capability negotiation', async () => {
+    const fixture = fakeHost();
+    const entry = findHostIpcEntry('ghosts:session-focused')!;
+    let manifestRequested!: () => void;
+    let release!: (reply: Reply) => void;
+    const requested = new Promise<void>(resolve => { manifestRequested = resolve; });
+    fixture.host.manifestOnce.push(() => new Promise(resolve => { release = resolve; manifestRequested(); }));
+    const send = fixture.proxy().captureEvent(entry, ['stale']);
+    const result = send();
+    await requested;
+    fixture.setView({ ...fixture.host.auth, ownerGeneration: 2 });
+    release({ status: 200, body: { protocol: 1, instanceId: fixture.host.instanceId,
+      entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] } });
+    await result;
+    expect(fixture.host.ipc).toEqual([]);
+  });
 });

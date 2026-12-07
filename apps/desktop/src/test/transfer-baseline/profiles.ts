@@ -111,3 +111,63 @@ export const DESKTOP: ControllerProfile = {
 };
 
 export const PROFILES: readonly ControllerProfile[] = [PHONE, DESKTOP];
+
+export type NetworkProfileId = 'loopback' | 'inflight-weak';
+
+export interface NetworkProfile {
+  id: NetworkProfileId;
+  label: string;
+  /** Target round-trip propagation delay in simulated milliseconds (0 = unshaped loopback). */
+  rttMs: number;
+  /** Target one-way propagation delay in simulated milliseconds. */
+  oneWayDelayMs: number;
+  /** Deterministic bounded per-frame jitter (+/- jitterMs / 2) in simulated milliseconds. */
+  jitterMs: number;
+  /** Bottleneck link throughput per direction in bytes/sec (null = unlimited). */
+  bandwidthBytesPerSec: number | null;
+  /**
+   * Wall-clock compression factor during loopback benchmark runs so shaped stages finish
+   * in seconds instead of minutes while preserving the exact RTT/bandwidth ratio and
+   * virtual-clock duration accounting (`1` = 1:1 real time).
+   */
+  defaultTimeScale: number;
+  /** Reference reliable-transport retry interval (ms) before timeScale compression. */
+  transportRetryIntervalMs: number;
+}
+
+export const LOOPBACK_NETWORK: NetworkProfile = {
+  id: 'loopback',
+  label: 'Unshaped loopback',
+  rttMs: 0,
+  oneWayDelayMs: 0,
+  jitterMs: 0,
+  bandwidthBytesPerSec: null,
+  defaultTimeScale: 1,
+  transportRetryIntervalMs: 2_000,
+};
+
+/**
+ * Models the 2026-12-07 in-flight Wi-Fi link (~1000 ms RTT, ~25–32 KiB/s effective throughput)
+ * where hundred-KB responses took tens of seconds and triggered reliable-transport retransmits.
+ */
+export const INFLIGHT_WEAK_NETWORK: NetworkProfile = {
+  id: 'inflight-weak',
+  label: 'In-flight Wi-Fi weak network (~1000 ms RTT, 28 KiB/s)',
+  rttMs: 1_000,
+  oneWayDelayMs: 500,
+  jitterMs: 100,
+  bandwidthBytesPerSec: 28 * 1024,
+  defaultTimeScale: 0.02,
+  transportRetryIntervalMs: 2_000,
+};
+
+export const NETWORK_PROFILES: readonly NetworkProfile[] = [LOOPBACK_NETWORK, INFLIGHT_WEAK_NETWORK];
+
+export function resolveNetworkProfile(id: string | undefined): NetworkProfile {
+  if (!id) return LOOPBACK_NETWORK;
+  const found = NETWORK_PROFILES.find((profile) => profile.id === id);
+  if (!found) {
+    throw new Error(`Unknown network profile "${id}"; expected one of: ${NETWORK_PROFILES.map((p) => p.id).join(', ')}`);
+  }
+  return found;
+}

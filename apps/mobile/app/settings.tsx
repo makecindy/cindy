@@ -1,17 +1,10 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { supportsAppWallpaper, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
+import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
-import * as Updates from 'expo-updates';
-import { useUpdates } from 'expo-updates';
-import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
+import { Stack, useRouter } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   Alert,
-  AppState,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -24,15 +17,6 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { loginText } from '@/auth/loginMessages';
-import {
-  clearAnalyticsEnabledOverride,
-  getAnalyticsConsentState,
-  hydrateAnalyticsConsent,
-  setAnalyticsEnabled,
-  subscribeAnalyticsConsent,
-} from '@/analytics/analyticsConsentStore';
-import { initMobileTapdb, setTapdbUser, stopMobileTapdbReporting } from '@/analytics/mobileTapdb';
-import { hasPrivacyConsent } from '@/update/updateConsentGate';
 import { CLASSICAL_REPLY_STYLES, isClassicalReplyStyle } from '@cindy/maker-shared/classical-reply';
 import { SUPPORTED_LOCALES, type LocalePreference } from '@/i18n';
 import { isClassicalLocale, type ClassicalLocale } from '@/i18n/locale';
@@ -56,57 +40,17 @@ import {
   APP_BINARY_VERSION,
   AUTH_API_BASE_URL,
   AUTH_REGION,
-  DESKTOP_PACKAGE_VERSION,
-  ENDPOINT_MANIFEST_BASE_URL,
-  IS_OTA_SELFHOST,
-  IS_TESTFLIGHT_BUILD,
-  REVIEW_MODE,
 } from '@/config/env';
-import { LEGAL_LINKS } from '@/config/legalLinks';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { buildMobileDeviceName } from '@/device-link/mobileDeviceIdentity';
 import { formatRemoteError } from '@/device-link/remoteStatus';
-import { clearSelfHostedRelay, useSelfHostedRelay } from '@/device-link/selfHostedRelay';
-import { useRelayAccountOffers } from '@/device-link/relayAccountDirectory';
-import { RELAY_JOIN_ROUTE, startRelayAccountJoin } from '@/device-link/relayJoinIntent';
-import { AgentNetSettingsGroup } from '@/device-link/AgentNetSettingsGroup';
+import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
-import {
-  resolveMobileDownloadPageUrl,
-  shouldShowIosBetaWebsiteHint,
-} from '@/settings/betaPreviewHint';
-import {
-  isPushSupported,
-  readPushEnabled,
-  syncPushRegistration,
-  enablePushNotifications,
-  writePushEnabled,
-  readPushPreviewEnabled,
-  writePushPreviewEnabled,
-} from '@/notifications/pushNotifications';
-import { CHAT_BACKGROUND_MODES, type ChatBackgroundMode, isChatBackgroundSupported, readChatBackgroundMode, writeChatBackgroundMode } from '@/notifications/chatBackground';
-import { AppIconSettings, useAppIconChoice } from '@/settings/AppIconSettings';
-import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting } from '@/settings/ReadingAppearanceSettings';
-import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
+import { SETTINGS_CONTENT_MAX_WIDTH, SettingsPaneHeader, SettingsPaneProvider } from '@/settings/SettingsSubpage';
+import { useSessionPaneLayout } from '@/session/ResidentHomeList';
+import { isPushSupported } from '@/notifications/pushNotifications';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
-import { shouldCheckBundleUpdate } from '@/update/bundleUpdate';
-import { isGooglePlayInstallation } from '@/update/androidInstallSource';
-import {
-  manualUpdateCheckMessage,
-  runManualUpdateCheck,
-  type ManualUpdateCheckOutcome,
-} from '@/update/manualUpdateCheck';
-import { runSelfHostedOtaRequest } from '@/update/otaRequestCoordinator';
-import { mobileUpdateNoticeStore } from '@/update/mobileUpdateNoticeStore';
-import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
-import {
-  reconcileTestFlightManualOutcome,
-  type TestFlightCheckOutcome,
-} from '@/update/testFlightUpdate';
-import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
-import { useUpdateChannelGate } from '@/update/useUpdateChannelGate';
-import { useBetaChannel } from '@/update/useBetaChannel';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
@@ -115,22 +59,23 @@ import type { MobileChoiceOption } from '@/session/agentCapabilities';
 import {
   ActionInfoRow,
   ChoicePickerRow,
-  InfoRow,
   SettingsGroup,
   SettingsCardFill,
-  SettingsSwitchRow,
-  useSettingsRowStyles,
 } from '@/session/SettingsGroupRows';
-import { useSettingsDeviceDirectory } from '@/session/settingsDeviceDirectory';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { isHandheldModeSupported, useHandheldSettings } from '@/handheld/handheldMode';
 import { confirmLogout } from '@/session/confirmLogout';
-import { THEME_PREFERENCES, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { agentActivityNative } from '@/widgets/agentActivityPush';
+import AboutSettingsScreen from './settings/about';
+import AppearanceSettingsScreen from './settings/appearance';
+import ConnectionSettingsScreen from './settings/connection';
+import NotificationSettingsScreen from './settings/notifications';
+import VoiceSettingsScreen from './settings/voice';
 
-type UpdatePhase = 'idle' | 'checking' | 'downloading' | 'uptodate' | 'error';
 // 显示语言选项:「跟随系统」在前,英语作为第一个显式语言,其余语言按支持列表顺序排列;
 // 文言等古典版本在菜单里合为一项放最后,选中后下方出现简繁与文风两行。
 // 简体中文 / 繁體中文界面不占额外选项,只在下方多出一行「AI 作答文风」。
@@ -147,42 +92,45 @@ const CLASSICAL_SCRIPTS: readonly { locale: ClassicalLocale; key: 'hans' | 'hant
   { locale: 'zh-Hant-x-lzh', key: 'hant' },
 ];
 type ClassicalPicker = 'script' | 'style';
+/** Categories with their own page; in the wide-window split they open in the detail column. */
+type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'about';
+const CATEGORY_PAGES: Record<SettingsCategory, ComponentType> = {
+  about: AboutSettingsScreen,
+  appearance: AppearanceSettingsScreen,
+  connection: ConnectionSettingsScreen,
+  notifications: NotificationSettingsScreen,
+  voice: VoiceSettingsScreen,
+};
 
 function hasRunningRemoteTasks(): boolean {
   return remoteSessionStore.getSessions().some((session) => remoteSessionStore.isSessionRunning(session.id));
 }
 
 /**
- * 设置页。二级页(语音词典、本机名称、开发者等)是独立 stack 路由(app/settings/*),
- * 系统返回只退回这里。
+ * 设置首页。只放分类入口与最常改的一两项,具体设置在各自的二级页(app/settings/*):
+ * 通知、外观、语音、连接、关于 Cindy;系统返回只退回这里。
  *
  * 卡片里只放「名称 + 取值 / 开关 / 箭头」;成句说明与操作结果写在分组下方的 footer。
+ *
+ * 宽屏(与任务列表常驻侧栏同一判断)分两栏:左栏是这一页,右栏显示选中的分类页;
+ * 分类页里再往下的页面(壁纸、开发者等)照常整页打开,返回后回到原来的分类。
  */
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
-  const rowStyles = useSettingsRowStyles();
-  const appIconChoice = useAppIconChoice();
-  const { colors, mode, preference: themePreference, setPreference: setThemePreference } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
-  const headerHeight = useOptionalHeaderHeight();
+  const { colors, mode, preference: themePreference } = useTheme();
+  const appWallpaper = useAppWallpaper();
+  const { selected: wallpaper, appearance } = appWallpaper;
   const router = useRouter();
   const push = useGuardedPush();
   const auth = useAuth();
   const { t } = useTranslation();
-  const wallpaperLabel = t('settings.appearance.wallpaper.title');
-  const wallpaperName = t(`settings.appearance.wallpaper.options.${wallpaper}`);
   const { locale, effectiveLocale, setLocale, classicalStyle, setClassicalStyle } = useLocale();
   const classical = isClassicalLocale(locale) ? locale : null;
   const languageOption: LanguageOption = classical ? CLASSICAL_OPTION : locale;
   const windowDimensions = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
-  const { status, connectionIssue } = useDeviceLink();
-  // 中转服务:官方中转或自建中转(docs/self-hosted-relay-plan.md §5.3)。
+  const { status } = useDeviceLink();
   const selfHostedRelay = useSelfHostedRelay();
-  // 同账号电脑正在用的中转:不用链接,点一下确认就加入(§5.4)。
-  const accountRelays = useRelayAccountOffers().filter((offer) => offer.relayId !== selfHostedRelay?.relayId);
-  const [relaySwitching, setRelaySwitching] = useState(false);
-  const [relayMessage, setRelayMessage] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [accountDeletionAvailable, setAccountDeletionAvailable] =
     useState(false);
@@ -190,37 +138,15 @@ export default function SettingsScreen() {
   const [languagePickerSnap, setLanguagePickerSnap] = useState<ContextSheetSnap>('half');
   const [classicalPicker, setClassicalPicker] = useState<ClassicalPicker | null>(null);
   const [classicalPickerSnap, setClassicalPickerSnap] = useState<ContextSheetSnap>('half');
-  const [appearancePickerOpen, setAppearancePickerOpen] = useState(false);
-  const [appearancePickerSnap, setAppearancePickerSnap] = useState<ContextSheetSnap>('half');
-  const [updatePhase, setUpdatePhase] = useState<UpdatePhase>('idle');
-  const [updateOutcome, setUpdateOutcome] = useState<ManualUpdateCheckOutcome | null>(null);
-  const [pushEnabled, setPushEnabled] = useState(false);
-  const [pushPreview, setPushPreview] = useState(true);
-  const [chatBackground, setChatBackground] = useState<ChatBackgroundMode>('auto');
-  const [backgroundPickerOpen, setBackgroundPickerOpen] = useState(false);
-  const [backgroundPickerSnap, setBackgroundPickerSnap] = useState<ContextSheetSnap>('half');
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushMessage, setPushMessage] = useState<string | null>(null);
-  // 使用统计(TapDB)开关。真相在 analyticsConsentStore,这里只是视图态。
-  const [analyticsEnabled, setAnalyticsEnabledState] = useState(true);
-  const [analyticsCustomized, setAnalyticsCustomized] = useState(false);
-  const [analyticsBusy, setAnalyticsBusy] = useState(false);
-  // hydration 完成前开关必须禁用:此时显示的是 fail-closed 默认值,可能与盘上
-  // 相反;放行点击会让 toggleAnalytics 对着真值取反,做出与所见相反的动作。
-  const [analyticsReady, setAnalyticsReady] = useState(false);
-  const [analyticsMessage, setAnalyticsMessage] = useState<string | null>(null);
-  // beta 测试渠道(设备级)开关在二级页「开发者」;这里只读状态,显示版本旁的徽标。
-  const { enabled: betaEnabled, ready: betaReady } = useBetaChannel();
-  const showBetaBadge = betaReady && betaEnabled;
-  const updateCheckInFlightRef = useRef(false);
-  const { selfDeviceName } = useSettingsDeviceDirectory();
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
+  const paneLayout = useSessionPaneLayout();
+  const split = paneLayout.persistent;
 
-  const systemDeviceName = buildMobileDeviceName({
+  // 首页只显示账号头部,不显示本机名称,所以不读设备清单;名称在「连接」页读取并修改。
+  const deviceName = buildMobileDeviceName({
     constantsDeviceName: Constants.deviceName,
     platform: Platform.OS,
   });
-  const deviceName = selfDeviceName ?? systemDeviceName;
   const overview = useMemo(
     () => buildMobileSettingsOverview({
       authBaseUrl: AUTH_API_BASE_URL,
@@ -237,44 +163,6 @@ export default function SettingsScreen() {
     [auth.deviceId, auth.user?.email, auth.user?.id, auth.user?.name, deviceName, status, t],
   );
 
-  // 整包版本必须读原生烧进的值(CFBundleShortVersionString / versionName):
-  // OTA 热更会把 manifest 里内嵌的 expoClient.version 覆盖给 Constants.expoConfig.version,
-  // 而热更不改原生包,若读 expoConfig 会在热更后回退成打热更时主仓 app.json 的旧值。
-  // APP_BINARY_VERSION 优先取原生层、热更后不漂移(与 mobileTapdb / env 上报同口径)。
-  const appVersion = APP_BINARY_VERSION || '0.0.0';
-  const updatesEnabled = Updates.isEnabled;
-  // 当前运行的 OTA bundle 信息:检查更新时判断应急启动;版本细节展示在二级页「开发者」。
-  const { currentlyRunning } = useUpdates();
-  const updateChannel = useUpdateChannelGate(IS_OTA_SELFHOST);
-  // 允许整包分发时统一入口先查整包;TestFlight 等禁用整包的环境直接进入 JS OTA。
-  const { checkNow: checkBundleUpdate } = useBundleUpdatePrompt({
-    auto: false,
-    channel: updateChannel.channel,
-  });
-  const {
-    enabled: tfUpdateCheckEnabled,
-    checkNow: checkTestFlightUpdate,
-  } = useTestFlightUpdatePrompt({ auto: false });
-  const playManagedUpdates = Platform.OS === 'android' && isGooglePlayInstallation();
-  const bundleCheckEnabled = shouldCheckBundleUpdate({
-    isSelfHosted: IS_OTA_SELFHOST,
-    isReviewMode: REVIEW_MODE,
-    isTestFlightBuild: IS_TESTFLIGHT_BUILD,
-    isGooglePlayInstallation: playManagedUpdates,
-  });
-  const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;
-  const manualUpdateCheckAvailable = updateCheckEnabled || tfUpdateCheckEnabled;
-  // 保存未翻译的结果，语言切换触发重渲染时用当前 t() 重新生成提示。
-  const updateMessage = useMemo(
-    () => updateOutcome && manualUpdateCheckMessage(updateOutcome, {
-      isTestFlightBuild: IS_TESTFLIGHT_BUILD,
-      isGooglePlayInstallation: playManagedUpdates,
-      t,
-    }),
-    [playManagedUpdates, t, updateOutcome],
-  );
-
-  const aboutSection = overview.sections.find((section) => section.id === 'about');
   const languagePickerOptions = useMemo<readonly MobileChoiceOption[]>(
     () => LANGUAGE_OPTIONS.map((option) => ({
       id: option,
@@ -332,27 +220,6 @@ export default function SettingsScreen() {
     setClassicalPicker(null);
     if (isClassicalReplyStyle(next)) setClassicalStyle(next);
   }, [setClassicalStyle]);
-  const appearancePickerOptions = useMemo<readonly MobileChoiceOption[]>(
-    () => THEME_PREFERENCES.map((option) => ({
-      id: option,
-      label: t(`settings.appearance.options.${option}`),
-    })),
-    [t],
-  );
-  const openAppearancePicker = useCallback(() => {
-    setAppearancePickerSnap('half');
-    setAppearancePickerOpen(true);
-  }, []);
-  const selectAppearance = useCallback((next: string) => {
-    const nextPreference = THEME_PREFERENCES.find((option) => option === next);
-    if (!nextPreference) return;
-    setAppearancePickerOpen(false);
-    // 本次会话已切换;只有本机存储写失败时提示下次启动会回到原设置。
-    setThemePreference(nextPreference).catch(() => {
-      Alert.alert(t('settings.appearance.modeLabel'), t('settings.appearance.saveFailed'));
-    });
-  }, [setThemePreference, t]);
-
 
   useEffect(() => {
     if (!auth.isAuthenticated) {
@@ -375,91 +242,6 @@ export default function SettingsScreen() {
       cancelled = true;
     };
   }, [auth.getAccountDeletionAvailability, auth.isAuthenticated]);
-
-  const openPrivacyPolicy = useCallback(() => {
-    void Linking.openURL(LEGAL_LINKS.privacyPolicy).catch(() => undefined);
-  }, []);
-
-  const openUserAgreement = useCallback(() => {
-    void Linking.openURL(LEGAL_LINKS.termsOfService).catch(() => undefined);
-  }, []);
-
-  const checkForUpdate = useCallback(async () => {
-    // 审核模式:入口按钮已隐藏,这里再挡一层(状态由代码保证,不依赖 UI 层记得隐藏)。
-    if (REVIEW_MODE || !manualUpdateCheckAvailable || updateCheckInFlightRef.current) return;
-    updateCheckInFlightRef.current = true;
-    setUpdateOutcome(null);
-    try {
-      let tfOutcome: TestFlightCheckOutcome = 'skipped';
-      if (tfUpdateCheckEnabled) {
-        setUpdatePhase('checking');
-        tfOutcome = await checkTestFlightUpdate();
-        if (tfOutcome === 'update-available') {
-          setUpdateOutcome({ kind: 'bundle-update-available' });
-          setUpdatePhase('idle');
-          return;
-        }
-        if (tfOutcome === 'busy') {
-          setUpdateOutcome({ kind: 'busy' });
-          setUpdatePhase('idle');
-          return;
-        }
-      }
-      const manualOutcome = await runManualUpdateCheck({
-        checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,
-        otaEnabled: updatesEnabled,
-        // 自建线由事务协调器覆盖共享 UUID，因此不再借用 analytics consent；EAS /
-        // TestFlight 仍保留原同意闸门，TapDB 的 consent 状态也完全不在这里修改。
-        ...(IS_OTA_SELFHOST
-          ? {
-              withOtaClient: (operation) => runSelfHostedOtaRequest(
-                updateChannel.channel,
-                operation,
-              ),
-            }
-          : { isConsented: hasPrivacyConsent }),
-        checkOtaUpdate: () => Updates.checkForUpdateAsync(),
-        fetchOtaUpdate: () => Updates.fetchUpdateAsync(),
-        reload: () => Updates.reloadAsync(),
-        isEmergencyLaunch: () => currentlyRunning.isEmergencyLaunch,
-        onPhase: (phase) => setUpdatePhase(phase),
-      });
-      const outcome = reconcileTestFlightManualOutcome(tfOutcome, manualOutcome);
-      setUpdateOutcome(outcome);
-      if (outcome.kind === 'bundle-update-available') {
-        setUpdatePhase('idle');
-      } else if (outcome.kind === 'up-to-date') {
-        setUpdatePhase('uptodate');
-      } else if (outcome.kind === 'ota-unavailable') {
-        setUpdatePhase('uptodate');
-      } else if (outcome.kind === 'reloading') {
-        setUpdatePhase('downloading');
-      } else if (outcome.kind === 'restart-required') {
-        // 更新已经拿到了,只是本进程重启不了 —— 不是失败态,提示文案负责说明要手动重开。
-        setUpdatePhase('uptodate');
-      } else if (outcome.kind === 'busy') {
-        setUpdatePhase('idle');
-      } else {
-        setUpdatePhase('error');
-      }
-    } finally {
-      updateCheckInFlightRef.current = false;
-    }
-  }, [
-    bundleCheckEnabled,
-    checkBundleUpdate,
-    checkTestFlightUpdate,
-    currentlyRunning.isEmergencyLaunch,
-    manualUpdateCheckAvailable,
-    t,
-    tfUpdateCheckEnabled,
-    updateChannel.channel,
-    updatesEnabled,
-  ]);
-
-  const openSelfDeviceNameEditor = useCallback(() => {
-    push('/settings/device-name');
-  }, [push]);
 
   const logoutMountedRef = useRef(true);
   useEffect(() => () => { logoutMountedRef.current = false; }, []);
@@ -492,196 +274,10 @@ export default function SettingsScreen() {
     router.push('/account-deletion');
   }, [router]);
 
-  // 切回官方中转:先确认(之后要再用这个中转得在电脑上重新加入);删掉本机设置与凭证,
-  // 连接随路由变化重建。不会自动切回,只在用户确认后执行。
-  const switchToOfficialRelay = useCallback(async () => {
-    if (relaySwitching) return;
-    setRelaySwitching(true);
-    setRelayMessage(null);
-    try {
-      await clearSelfHostedRelay();
-    } catch {
-      setRelayMessage(t('relay.settings.switchFailed'));
-    } finally {
-      setRelaySwitching(false);
-    }
-  }, [relaySwitching, t]);
-
-  const requestSwitchToOfficialRelay = useCallback(() => {
-    if (!selfHostedRelay || relaySwitching) return;
-    Alert.alert(
-      t('relay.settings.confirmTitle'),
-      t('relay.settings.confirmBody', { name: selfHostedRelay.name }),
-      [
-        { text: t('devices.common.cancel'), style: 'cancel' },
-        { text: t('relay.settings.confirmAction'), style: 'destructive', onPress: () => void switchToOfficialRelay() },
-      ],
-    );
-  }, [relaySwitching, selfHostedRelay, switchToOfficialRelay, t]);
-
-  const requestJoinAccountRelay = useCallback((offer: (typeof accountRelays)[number]) => {
-    if (relaySwitching) return;
-    Alert.alert(
-      t('relay.settings.accountSwitchTitle', { name: offer.name }),
-      [
-        t('relay.settings.accountSwitchBody', { device: offer.ownerDeviceName }),
-        selfHostedRelay ? t('relay.join.switchNote', { current: selfHostedRelay.name }) : '',
-      ].filter(Boolean).join('\n\n'),
-      [
-        { text: t('devices.common.cancel'), style: 'cancel' },
-        {
-          text: t('relay.settings.accountSwitchAction'),
-          onPress: () => {
-            startRelayAccountJoin(offer);
-            router.push(RELAY_JOIN_ROUTE);
-          },
-        },
-      ],
-    );
-  }, [relaySwitching, router, selfHostedRelay, t]);
-
-  // 自建中转下:被用户移出 / 中转停用(4410)或中转凭证被拒(401),以及本机凭证缺失,
-  // 都要在这里给出原因,并配「切回官方中转」。
-  // 只走 V2 的网络(别人分享来的中转)本来就没有旧版凭证。
-  const relayIssueMessage = !selfHostedRelay
-    ? null
-    : selfHostedRelay.credential === null && !selfHostedRelay.agentNetOnly
-      ? t('relay.settings.credentialMissingHint')
-      : status !== 'online' && (connectionIssue?.kind === 'device-removed' || connectionIssue?.kind === 'auth-failed')
-        ? t('relay.settings.removedHint')
-        : null;
-
-  // 任务完成通知开关:开 → 请求系统权限 + 注册 APNs token 到 device-link server;
-  // 关 → 注销 token。开关状态本机持久化,server 注册表是唯一发送依据。
-  useEffect(() => {
-    let cancelled = false;
-    void readPushEnabled().then((enabled) => {
-      if (!cancelled) setPushEnabled(enabled);
-    });
-    void readPushPreviewEnabled().then(value => { if (!cancelled) setPushPreview(value); });
-    const refreshBackground = () => { void readChatBackgroundMode().then(value => { if (!cancelled) setChatBackground(value); }); };
-    refreshBackground();
-    const foreground = AppState.addEventListener('change', state => { if (state === 'active') refreshBackground(); });
-    return () => {
-      cancelled = true;
-      foreground.remove();
-    };
-  }, []);
-
-  // 使用统计开关的当前值。store 是本机唯一真相,订阅它以免多个入口写入后本页陈旧。
-  useEffect(() => {
-    let cancelled = false;
-    const sync = () => {
-      if (cancelled) return;
-      const snapshot = getAnalyticsConsentState();
-      setAnalyticsEnabledState(snapshot.enabled);
-      setAnalyticsCustomized(snapshot.enabledCustomized);
-    };
-    void hydrateAnalyticsConsent()
-      .then(sync)
-      .catch(() => undefined)
-      // 读失败也放开:store 已 fail closed 到已 hydrate 的默认态,此后的交互
-      // 操作的是真值,不再有「对陈旧显示取反」的问题。
-      .finally(() => {
-        if (!cancelled) setAnalyticsReady(true);
-      });
-    const unsubscribe = subscribeAnalyticsConsent(sync);
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, []);
-
-  const togglePushNotifications = useCallback(async () => {
-    if (pushBusy) return;
-    setPushBusy(true);
-    setPushMessage(null);
-    const next = !pushEnabled;
-    try {
-      if (!next) {
-        // 关闭是用户明确的 opt-out:先落盘生效(离线也不允许开关弹回),
-        // 注销请求失败则排队补偿,下次联网启动自动补上。
-        await writePushEnabled(false);
-        setPushEnabled(false);
-        try {
-          await syncPushRegistration({ enabled: false, apiFetch: auth.apiFetch });
-        } catch {
-          setPushMessage(t('settings.notifications.unregisterQueued'));
-        }
-        return;
-      }
-      const result = await enablePushNotifications({ apiFetch: auth.apiFetch,
-        onEnabled: () => setPushEnabled(true) });
-      if (result === 'permission-denied') {
-        setPushMessage(t('settings.notifications.permissionDenied'));
-        return; // 权限被拒:开关保持关闭,不落盘
-      }
-      if (result === 'local-only') setPushMessage(t('settings.notifications.googleUnavailable'));
-    } catch (error) {
-      setPushMessage(formatRemoteError(error));
-    } finally {
-      setPushBusy(false);
-    }
-  }, [auth.apiFetch, pushBusy, pushEnabled, t]);
-
-  /* ── 使用统计(TapDB)开关 ──
-     语义是 opt-out:用户在登录页同意《隐私政策》后默认开启,这里随时可关。
-     关闭后立即解绑账号标识、不再主动上报;原生 SDK 不支持反初始化,本次进程内
-     已初始化的实例要到下次冷启动才彻底不再初始化(见 analytics/mobileTapdb)。
-
-     关闭路径**先停上报再落盘**:写盘失败时本次运行已经不再上报(偏安全的一侧),
-     而开关值不变,如实反映「重启后仍是开启」。 */
-  /* 重新开启统计时必须**重新绑定当前账号**。关闭路径已经调过 clearNativeTapdbUser(),
-     而 AuthContext 里负责绑定的 effect 依赖 [initialized, user?.id] —— 拨开关不会
-     让这两个值变化,所以它不会再跑。不补这一下的话,账号维度的用量会一直空到下次
-     重启或下一次登录态变化。 */
-  const resumeAnalyticsReporting = useCallback(async () => {
-    const status = await initMobileTapdb();
-    if (!status.ok) return;
-    await setTapdbUser(auth.user?.tapdbUsageAlias);
-  }, [auth.user?.id]);
-
-  const toggleAnalytics = useCallback(async () => {
-    if (analyticsBusy) return;
-    setAnalyticsBusy(true);
-    setAnalyticsMessage(null);
-    try {
-      // 必须先 hydrate 再取反:AsyncStorage 读慢时 getAnalyticsConsentState() 返回的
-      // 是 fail-closed 默认值,直接取反会算错方向,对着一个陈旧值执行 stop/start。
-      await hydrateAnalyticsConsent();
-      const next = !getAnalyticsConsentState().enabled;
-      if (!next) await stopMobileTapdbReporting();
-      await setAnalyticsEnabled(next);
-      if (next) await resumeAnalyticsReporting();
-    } catch {
-      // 只可能是本机存储异常(无服务端往返)。开关值由 store 回推,保持落盘前的
-      // 真值;这里显式告诉用户没存住,而不是让它看起来「点了没反应」。
-      setAnalyticsMessage(t('settings.legal.analyticsSaveFailed'));
-    } finally {
-      setAnalyticsBusy(false);
-    }
-  }, [analyticsBusy, resumeAnalyticsReporting, t]);
-
-  /* 恢复默认:只删掉开关 override 让它重新跟随版本默认值,同意事实不动
-     (configuration-and-overrides §4)。仅在用户显式拨过开关时出现。 */
-  const resetAnalytics = useCallback(async () => {
-    if (analyticsBusy) return;
-    setAnalyticsBusy(true);
-    setAnalyticsMessage(null);
-    try {
-      await clearAnalyticsEnabledOverride();
-      if (getAnalyticsConsentState().enabled) await resumeAnalyticsReporting();
-      else await stopMobileTapdbReporting();
-    } catch {
-      setAnalyticsMessage(t('settings.legal.analyticsSaveFailed'));
-    } finally {
-      setAnalyticsBusy(false);
-    }
-  }, [analyticsBusy, resumeAnalyticsReporting, t]);
-
   const openVoiceSettings = useCallback(() => {
-    push('/settings/voice');
-  }, [push]);
+    if (split) setSelectedCategory('voice');
+    else push('/settings/voice');
+  }, [push, split]);
 
   // 掌机模式:只有带 cindy-handheld 原生模块的 Android 包显示入口。
   const handheldSupported = isHandheldModeSupported();
@@ -690,67 +286,24 @@ export default function SettingsScreen() {
     push('/settings/handheld');
   }, [push]);
 
-  const updateBusy = updatePhase === 'checking' || updatePhase === 'downloading';
-  const updateActionLabel = t(
-    IS_TESTFLIGHT_BUILD || playManagedUpdates
-      ? 'settings.version.testFlightCheckAction'
-      : 'settings.version.checkAction',
+  // 首页取值只做提示:具体开关都在二级页。
+  const appVersion = APP_BINARY_VERSION || '0.0.0';
+  const relayName = selfHostedRelay?.name ?? t('relay.settings.official');
+  const notificationsAvailable = isPushSupported() || Boolean(agentActivityNative);
+  const [selectedCategory, setSelectedCategory] = useState<SettingsCategory>(
+    notificationsAvailable ? 'notifications' : 'appearance',
   );
-  // 「版本」分组下方的说明:TestFlight / Google Play 由商店管理安装包;其余说明 App 内的更新方式。
-  // 检查不了时直接不显示「检查更新」行,原因就写在这里。OTA 版本号等技术细节在「开发者」里。
-  const updateMethodHint = IS_TESTFLIGHT_BUILD
-    ? t('settings.version.testFlightUpdateManaged')
-    : playManagedUpdates
-      ? t('settings.version.googlePlayUpdateManaged')
-      : REVIEW_MODE
-        ? null
-        : updatesEnabled
-          ? t('settings.version.updateMethodInApp')
-          : bundleCheckEnabled
-            ? t('settings.version.updateMethodPackage')
-            : t('settings.version.updateMethodUnavailable');
-  const showUpdateCheck = !REVIEW_MODE && updateCheckEnabled;
-  const showManualUpdateCheck = showUpdateCheck || (!REVIEW_MODE && tfUpdateCheckEnabled);
-  const showReleaseNotes = !REVIEW_MODE && IS_OTA_SELFHOST && Boolean(ENDPOINT_MANIFEST_BASE_URL);
-  const openReleaseNotes = useCallback(() => {
-    if (!showReleaseNotes) return;
-    mobileUpdateNoticeStore.openChangelog({
-      cdnBaseUrl: ENDPOINT_MANIFEST_BASE_URL,
-      locale: effectiveLocale,
-    });
-  }, [effectiveLocale, showReleaseNotes]);
-  const showIosBetaWebsiteHint = shouldShowIosBetaWebsiteHint({
-    platform: Platform.OS,
-    isReviewMode: REVIEW_MODE,
-    isTestFlightBuild: IS_TESTFLIGHT_BUILD,
-  });
-  const openIosBetaWebsite = useCallback(() => {
-    void Linking.openURL(resolveMobileDownloadPageUrl()).catch(() => undefined);
-  }, []);
-  const openDeveloperSettings = useCallback(() => {
-    push('/settings/developer');
-  }, [push]);
+  // 窄屏进入二级页;宽屏只切换右栏,不改变导航栈。
+  const openCategory = useCallback((category: SettingsCategory) => {
+    if (split) setSelectedCategory(category);
+    else push(`/settings/${category}`);
+  }, [push, split]);
+  const categoryRow = (category: SettingsCategory) => (
+    split ? { chevron: false, selected: selectedCategory === category } : {}
+  );
 
-  return (
-    <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="settings.screen">
-      <WallpaperBackdrop scope="app" />
-      <SimpleStackHeader
-        scrollEdge
-        backTestID="settings.backButton"
-        onBack={() => goBackGuarded(router)}
-        title={t('settings.title')}
-        titleTestID="settings.title"
-      />
-
-      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
-      <ScrollView
-        {...simpleScrollInsetProps}
-        contentContainerStyle={[
-          styles.content,
-          floatingVoiceTopInset > 0 && { paddingTop: spacing.lg + floatingVoiceTopInset },
-        ]}
-        testID="settings.scroll"
-      >
+  const homeContent = (
+      <>
         {/* 账号头部:身份 + 连接状态一次性呈现,下面分组不再重复 */}
         <View style={styles.headerCard} testID="settings.accountHeader">
           <MobileUserAvatar imageUrl={auth.user?.avatar} name={overview.header.name} size="large" />
@@ -768,270 +321,41 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* 中转服务:当前走官方中转还是自建中转;自建时提供「切回官方中转」。
-            同账号电脑正在用的中转列在这里,点一下确认就加入;别人分享的中转用相机扫码打开加入页,这里不放扫码入口。 */}
-        <SettingsGroup
-          footer={selfHostedRelay?.shared
-            ? t('relay.settings.sharedHint', { address: selfHostedRelay.baseUrl })
-            : selfHostedRelay
-              ? t('relay.settings.selfHostedHint', { address: selfHostedRelay.baseUrl })
-              : t('relay.settings.officialHint')}
-          messages={[
-            relayIssueMessage ? { text: relayIssueMessage, testID: 'settings.relay.issue' } : null,
-            relayMessage ? { text: relayMessage, testID: 'settings.relay.message' } : null,
-          ]}
-          testID="settings.relay"
-          title={t('relay.settings.sectionTitle')}
-        >
-          <InfoRow
-            key="relay-current"
-            label={t('relay.settings.currentLabel')}
-            testID="settings.relay.current"
-            value={selfHostedRelay
-              ? selfHostedRelay.shared?.ownerName
-                ? t('relay.settings.sharedCurrent', { name: selfHostedRelay.name, owner: selfHostedRelay.shared.ownerName })
-                : selfHostedRelay.name
-              : t('relay.settings.official')}
+        {/* 常用:通知、外观、语音各有二级页;语言是单行选择器,放在组末直接改,说明紧接在下方。 */}
+        <SettingsGroup footer={t('settings.language.hint')} testID="settings.general">
+          {notificationsAvailable ? (
+            <ActionInfoRow
+              accessibilityLabel={t('settings.notifications.sectionTitle')}
+              label={t('settings.notifications.sectionTitle')}
+              onPress={() => openCategory('notifications')}
+              testID="settings.notifications.row"
+              {...categoryRow('notifications')}
+            />
+          ) : null}
+          <ActionInfoRow
+            accessibilityLabel={t('settings.appearance.title')}
+            label={t('settings.appearance.title')}
+            onPress={() => openCategory('appearance')}
+            testID="settings.appearance.row"
+            {...categoryRow('appearance')}
+            value={t(`settings.appearance.options.${themePreference}`)}
           />
-          {accountRelays.map((offer) => (
-            <ActionInfoRow
-              accessibilityLabel={t('relay.settings.accountSwitchTitle', { name: offer.name })}
-              disabled={relaySwitching}
-              key={`relay-account-${offer.ownerDeviceId}-${offer.relayId}`}
-              label={offer.name}
-              onPress={() => requestJoinAccountRelay(offer)}
-              testID={`settings.relay.account.${offer.relayId}`}
-              value={offer.kind === 'shared'
-                ? t(offer.sharedBy ? 'relay.settings.accountSharedBy' : 'relay.settings.accountSharedOn',
-                  { device: offer.ownerDeviceName, owner: offer.sharedBy ?? '' })
-                : t('relay.settings.accountManagedOn', { device: offer.ownerDeviceName })}
-            />
-          ))}
-          {selfHostedRelay ? (
-            <ActionInfoRow
-              accessibilityLabel={t('relay.settings.switchToOfficial')}
-              chevron={false}
-              disabled={relaySwitching}
-              key="relay-switch-official"
-              label={t('relay.settings.switchToOfficial')}
-              onPress={requestSwitchToOfficialRelay}
-              testID="settings.relay.switchToOfficial"
-            />
-          ) : null}
-        </SettingsGroup>
-
-        <AgentNetSettingsGroup deviceName={deviceName} />
-
-        {/* 版本:当前版本 + 统一检查入口(允许整包分发时先查整包,否则直接查热更);
-            更新方式与检查结果写在分组下方。检查不可用或审核模式时不显示检查行。 */}
-        <SettingsGroup
-          footer={updateMethodHint}
-          footerAction={showIosBetaWebsiteHint ? {
-            accessibilityLabel: t('settings.version.tryBetaHintAccessibility'),
-            accessibilityRole: 'link',
-            label: t('settings.version.tryBetaHint'),
-            onPress: openIosBetaWebsite,
-            testID: 'settings.version.betaWebsiteHint',
-          } : null}
-          footerTestID="settings.updateMethod"
-          messages={[updateMessage ? { text: updateMessage, testID: 'settings.updateMessage' } : null]}
-          testID="settings.version"
-          title={t('settings.version.sectionTitle')}
-        >
-          <View key="current-version" style={rowStyles.row}>
-            <View style={rowStyles.rowLine}>
-              <Text style={rowStyles.rowLabel}>{t('settings.version.currentLabel')}</Text>
-              {showBetaBadge ? (
-                <View style={styles.betaChannelBadge} testID="settings.betaChannelBadge">
-                  <Text style={styles.betaChannelBadgeText}>{t('settings.betaChannel.badge')}</Text>
-                </View>
-              ) : null}
-              <Text style={rowStyles.rowValue} numberOfLines={1} testID="settings.appVersion">{appVersion}</Text>
-            </View>
-          </View>
-          {/* 二级版本号:自建线打包所配对的桌面产品线版本(0.0.x),不是在线电脑的实时版本;仅自建线且已注入时显示 */}
-          {IS_OTA_SELFHOST && DESKTOP_PACKAGE_VERSION ? (
-            <InfoRow
-              key="desktop-version"
-              label={t('settings.version.pairedDesktopLabel')}
-              testID="settings.desktopVersion"
-              value={DESKTOP_PACKAGE_VERSION}
-            />
-          ) : null}
-          {showManualUpdateCheck ? (
-            <ActionInfoRow
-              accessibilityLabel={updateBusy
-                ? t(
-                  IS_TESTFLIGHT_BUILD || playManagedUpdates
-                    ? 'settings.version.testFlightCheckingAccessibility'
-                    : 'settings.version.checkingAccessibility',
-                )
-                : updateActionLabel}
-              chevron={false}
-              disabled={updateBusy}
-              key="check-update"
-              label={updateActionLabel}
-              onPress={() => void checkForUpdate()}
-              testID="settings.checkUpdateButton"
-              value={updateBusy ? t('settings.version.checking') : ''}
-            />
-          ) : null}
-          {showReleaseNotes ? (
-            <ActionInfoRow
-              accessibilityLabel={t('settings.version.releaseNotesAction')}
-              key="release-notes"
-              label={t('settings.version.releaseNotesAction')}
-              onPress={openReleaseNotes}
-              testID="settings.releaseNotesButton"
-            />
-          ) : null}
-        </SettingsGroup>
-
-        {/* Notification permission and preview preferences belong to this installation. */}
-        {isPushSupported() ? (
-          <SettingsGroup
-            footer={t('settings.notifications.taskDoneHint')
-              + (isChatBackgroundSupported() ? ` ${t('settings.notifications.backgroundHint')}` : '')
-              + (selfHostedRelay ? ` ${t('relay.settings.pushUnavailable')}` : '')}
-            messages={[pushMessage ? { text: pushMessage, testID: 'settings.pushMessage' } : null]}
-            title={t('settings.notifications.sectionTitle')}
-          >
-            <SettingsSwitchRow
-              accessibilityLabel={t('settings.notifications.taskDone')}
-              disabled={pushBusy}
-              key="push-toggle"
-              label={t('settings.notifications.taskDone')}
-              onValueChange={() => void togglePushNotifications()}
-              switchTestID="settings.pushToggle"
-              testID="settings.pushToggleRow"
-              value={pushEnabled}
-            />
-            <SettingsSwitchRow
-              accessibilityLabel={t('settings.notifications.preview')}
-              label={t('settings.notifications.preview')}
-              value={pushPreview}
-              disabled={pushBusy || !pushEnabled}
-              onValueChange={() => {
-                const next = !pushPreview;
-                setPushBusy(true);
-                void writePushPreviewEnabled(next).then(() => {
-                  setPushPreview(next);
-                  return syncPushRegistration({ enabled: pushEnabled, apiFetch: auth.apiFetch });
-                }).catch(error => setPushMessage(formatRemoteError(error))).finally(() => setPushBusy(false));
-              }}
-            />
-            {isChatBackgroundSupported() ? <ChoicePickerRow
-              expanded={backgroundPickerOpen}
-              label={t('settings.notifications.background')}
-              value={t(`settings.notifications.backgroundModes.${chatBackground}`)}
-              onPress={() => { setBackgroundPickerSnap('half'); setBackgroundPickerOpen(true); }}
-              testID="settings.backgroundPicker"
-            /> : null}
-          </SettingsGroup>
-        ) : null}
-
-        {/* 语音:统一承载全局语音对话配置(与电脑同步)、语音词典与识别我的声音 */}
-        <SettingsGroup
-          footer={t('settings.voice.entryHint')}
-          testID="settings.voice.group"
-          title={t('settings.voice.sectionTitle')}
-        >
           <ActionInfoRow
             accessibilityLabel={t('settings.voice.openAccessibility')}
-            key="voice-settings"
-            label={t('settings.voice.label')}
+            label={t('settings.voice.sectionTitle')}
             onPress={openVoiceSettings}
             testID="settings.voice.row"
-            value=""
+            {...categoryRow('voice')}
           />
-        </SettingsGroup>
-
-        {handheldSupported ? (
-          <SettingsGroup
-            footer={t('settings.handheld.entryHint')}
-            title={t('settings.handheld.sectionTitle')}
-          >
+          {handheldSupported ? (
             <ActionInfoRow
               accessibilityLabel={t('settings.handheld.openAccessibility')}
-              key="handheld"
               label={t('settings.handheld.label')}
               onPress={openHandheldSettings}
               testID="settings.handheld.row"
               value={t(handheld.settings.enabled ? 'settings.handheld.on' : 'settings.handheld.off')}
             />
-          </SettingsGroup>
-        ) : null}
-
-        {/* 礼品卡:与外部链接共用根级兑换面板,这里只负责打开。 */}
-        <SettingsGroup footer={t('giftCard.settingsFooter')} testID="settings.giftCard" title={t('giftCard.sectionTitle')}>
-          <ActionInfoRow
-            accessibilityLabel={t('giftCard.action')}
-            chevron={false}
-            label={t('giftCard.action')}
-            onPress={openManualGiftCard}
-            testID="settings.giftCard.redeem"
-          />
-        </SettingsGroup>
-
-        <SettingsGroup title={t('sharedTask.title')}>
-          <ActionInfoRow
-            accessibilityLabel={t('sharedTask.manageSharing')}
-            label={t('sharedTask.manageSharing')}
-            value=""
-            onPress={() => router.push({ pathname: '/shared-session', params: { mode: 'manage' } })}
-            testID="settings.sharedTasks.row"
-          />
-        </SettingsGroup>
-
-        {/* 供应商分享:查看配额、生成分享链接、处理申请(分享保存在供应商所在的电脑上)。 */}
-        <SettingsGroup testID="settings.providerShares" title={t('providerShare.link.title')}>
-          <ActionInfoRow
-            accessibilityLabel={t('providerShare.manage.list.title')}
-            label={t('providerShare.manage.list.title')}
-            onPress={() => router.push('/provider-shares')}
-            testID="settings.providerShares.row"
-          />
-        </SettingsGroup>
-
-        <PromptRecommendationSettings />
-
-        {/* 显示模式:默认跟随系统,手动选择浅色 / 深色即持久化 override(恢复跟随系统 = 清除 override) */}
-        <SettingsGroup title={t('settings.appearance.title')}>
-          <NativePullDownMenu
-            actions={THEME_PREFERENCES.map((option) => ({
-              id: option,
-              state: option === themePreference ? 'on' : 'off',
-              title: t(`settings.appearance.options.${option}`),
-            }))}
-            onAction={selectAppearance}
-          >
-            <ChoicePickerRow
-              expanded={appearancePickerOpen}
-              label={t('settings.appearance.modeLabel')}
-              onPress={usesNativePullDownMenu() ? () => undefined : openAppearancePicker}
-              testID="settings.appearance.picker"
-              value={t(`settings.appearance.options.${themePreference}`)}
-            />
-          </NativePullDownMenu>
-          <ReadingSizeSetting />
-          <StatusColorsSetting />
-          <ReadingAppearancePreview />
-          {supportsAppWallpaper(Platform.OS) && <ActionInfoRow
-            label={wallpaperLabel}
-            value={wallpaperName}
-            accessibilityLabel={`${wallpaperLabel}: ${wallpaperName}`}
-            onPress={() => push('/settings/wallpaper')}
-            testID="settings.wallpaper.open"
-          />}
-          <UserBubbleSettings />
-          {appIconChoice ? <AppIconSettings choice={appIconChoice} /> : null}
-        </SettingsGroup>
-
-        {/* 显示语言:默认跟随系统,手动选择即持久化 override(恢复跟随系统 = 清除 override) */}
-        <SettingsGroup
-          footer={t('settings.language.hint')}
-          title={t('settings.language.title')}
-        >
+          ) : null}
           <NativePullDownMenu
             actions={LANGUAGE_OPTIONS.map((option) => ({
               id: option,
@@ -1086,94 +410,52 @@ export default function SettingsScreen() {
           ) : null}
         </SettingsGroup>
 
-        {/* 关于这台手机 */}
-        {aboutSection ? (
-          <SettingsGroup footer={aboutSection.footer} title={aboutSection.title}>
-            {aboutSection.rows.map((row) => (
-              row.id === 'about.deviceName' ? (
-                <ActionInfoRow
-                  accessibilityLabel={t('settings.about.editAccessibility', { label: row.label })}
-                  key={row.id}
-                  label={row.label}
-                  onPress={openSelfDeviceNameEditor}
-                  testID="settings.selfDeviceNameRow"
-                  value={row.value}
-                />
-              ) : (
-                <InfoRow key={row.id} label={row.label} testID={`settings.row.${row.id}`} value={row.value} />
-              )
-            ))}
-          </SettingsGroup>
-        ) : null}
+        <PromptRecommendationSettings />
 
-        {/* 法律信息:隐私政策/用户协议始终显示(链接区域分流走 legalLinks 单点);App 备案号仅国内版显示。
-            使用统计开关(合规要求关闭途径可被找到)单独成组,说明与保存失败紧接在开关下方的 footer;
-            「恢复默认」再单独成组,避免 footer 被夹在开关和它之间。 */}
-        <SettingsGroup title={t('settings.legal.sectionTitle')}>
+        {/* 连接:中转服务、Agent-Net 与这台手机的名称都在二级页。 */}
+        <SettingsGroup testID="settings.connectionGroup">
           <ActionInfoRow
-            accessibilityLabel={t('settings.legal.openPrivacyPolicy')}
-            accessibilityRole="link"
-            key="privacy-policy"
-            label={t('settings.legal.privacyPolicy')}
-            onPress={openPrivacyPolicy}
-            testID="settings.privacyPolicy"
-            value={t('settings.legal.view')}
-          />
-          <ActionInfoRow
-            accessibilityLabel={t('settings.legal.openUserAgreement')}
-            accessibilityRole="link"
-            key="user-agreement"
-            label={t('settings.legal.userAgreement')}
-            onPress={openUserAgreement}
-            testID="settings.userAgreement"
-            value={t('settings.legal.view')}
-          />
-          {AUTH_REGION === 'cn' ? (
-            <InfoRow
-              key="app-filing-number"
-              label={t('settings.legal.appFilingNumber')}
-              testID="settings.appFilingNumber"
-              value="沪ICP备11033765号-89A"
-            />
-          ) : null}
-        </SettingsGroup>
-
-        <SettingsGroup
-          footer={t('settings.legal.analyticsHint')}
-          messages={[analyticsMessage ? { text: analyticsMessage, testID: 'settings.analyticsMessage' } : null]}
-        >
-          <SettingsSwitchRow
-            accessibilityLabel={t('settings.legal.analytics')}
-            disabled={analyticsBusy || !analyticsReady}
-            key="analytics-toggle"
-            label={t('settings.legal.analytics')}
-            onValueChange={() => void toggleAnalytics()}
-            switchTestID="settings.analyticsToggle"
-            testID="settings.analyticsToggleRow"
-            value={analyticsEnabled}
+            accessibilityLabel={t('settings.connection.title')}
+            label={t('settings.connection.title')}
+            onPress={() => openCategory('connection')}
+            testID="settings.connection.row"
+            {...categoryRow('connection')}
+            value={relayName}
           />
         </SettingsGroup>
-        {analyticsCustomized ? (
-          <SettingsGroup>
-            <ActionInfoRow
-              accessibilityLabel={t('settings.legal.analyticsReset')}
-              chevron={false}
-              onPress={() => void resetAnalytics()}
-              label={t('settings.legal.analyticsReset')}
-              testID="settings.analyticsReset"
-              value={t('settings.legal.analyticsResetAction')}
-            />
-          </SettingsGroup>
-        ) : null}
 
-        {/* 开发者:Debug 日志、Beta 渠道、标识与更新信息在二级页,按用途分组。 */}
-        <SettingsGroup testID="settings.debugGroup">
+        {/* 分享与兑换:共享任务、供应商分享各有管理页;礼品卡与外部链接共用根级兑换面板,这里只负责打开。 */}
+        <SettingsGroup testID="settings.sharing" title={t('settings.sharing.title')}>
           <ActionInfoRow
-            accessibilityLabel={t('settings.developer.title')}
-            key="developer"
-            label={t('settings.developer.title')}
-            onPress={openDeveloperSettings}
-            testID="settings.developerRow"
+            accessibilityLabel={t('sharedTask.manageSharing')}
+            label={t('sharedTask.title')}
+            onPress={() => router.push({ pathname: '/shared-session', params: { mode: 'manage' } })}
+            testID="settings.sharedTasks.row"
+          />
+          <ActionInfoRow
+            accessibilityLabel={t('providerShare.manage.list.title')}
+            label={t('providerShare.link.title')}
+            onPress={() => router.push('/provider-shares')}
+            testID="settings.providerShares.row"
+          />
+          <ActionInfoRow
+            accessibilityLabel={t('giftCard.action')}
+            chevron={false}
+            label={t('giftCard.action')}
+            onPress={openManualGiftCard}
+            testID="settings.giftCard.redeem"
+          />
+        </SettingsGroup>
+
+        {/* 关于 Cindy:版本与更新、法律信息、使用统计、开发者都在二级页。 */}
+        <SettingsGroup testID="settings.version">
+          <ActionInfoRow
+            accessibilityLabel={t('settings.aboutCindy.title')}
+            label={t('settings.aboutCindy.title')}
+            onPress={() => openCategory('about')}
+            testID="settings.about.row"
+            {...categoryRow('about')}
+            value={appVersion}
           />
         </SettingsGroup>
 
@@ -1212,63 +494,12 @@ export default function SettingsScreen() {
             </Pressable>
           ) : null}
         </View>
-      </ScrollView>
-      </SettingsCardFill.Provider>
-      {wallpaper !== 'none' && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
-      <SheetModal
-        nativePresentation
-        visible={backgroundPickerOpen}
-        onBackdropPress={() => setBackgroundPickerOpen(false)}
-        onRequestClose={() => setBackgroundPickerOpen(false)}
-      >
-        <NotificationPickerContent>
-          <SheetSurface
-            bottomInset={safeAreaInsets.bottom}
-            heights={choicePickerHeights}
-            onClose={() => setBackgroundPickerOpen(false)}
-            onSnapChange={setBackgroundPickerSnap}
-            snap={backgroundPickerSnap}
-            title={t('settings.notifications.background')}
-          >
-            <MobileChoicePickerList
-              activeId={chatBackground}
-              options={CHAT_BACKGROUND_MODES.map(id => ({ id, label: t(`settings.notifications.backgroundModes.${id}`) }))}
-              onSelect={value => {
-                const mode = CHAT_BACKGROUND_MODES.find(mode => mode === value);
-                if (!mode) return;
-                setBackgroundPickerOpen(false);
-                void writeChatBackgroundMode(mode).then(() => setChatBackground(mode))
-                  .catch(error => setPushMessage(formatRemoteError(error)));
-              }}
-              testID="settings.backgroundPicker.option"
-            />
-          </SheetSurface>
-        </NotificationPickerContent>
-      </SheetModal>
-      <SheetModal
-        backdropTestID="settings.appearancePicker.backdrop"
-        nativePresentation
-        onBackdropPress={() => setAppearancePickerOpen(false)}
-        onRequestClose={() => setAppearancePickerOpen(false)}
-        visible={appearancePickerOpen}
-      >
-        <SheetSurface
-          bottomInset={safeAreaInsets.bottom}
-          heights={choicePickerHeights}
-          onClose={() => setAppearancePickerOpen(false)}
-          onSnapChange={setAppearancePickerSnap}
-          snap={appearancePickerSnap}
-          testID="settings.appearancePicker"
-          title={t('settings.appearance.modeLabel')}
-        >
-          <MobileChoicePickerList
-            activeId={themePreference}
-            onSelect={selectAppearance}
-            options={appearancePickerOptions}
-            testID="settings.appearancePicker.option"
-          />
-        </SheetSurface>
-      </SheetModal>
+      </>
+  );
+
+  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance);
+  const sheets = (
+    <>
       <SheetModal
         backdropTestID="settings.languagePicker.backdrop"
         nativePresentation
@@ -1319,15 +550,78 @@ export default function SettingsScreen() {
           />
         </SheetSurface>
       </SheetModal>
+    </>
+  );
+
+  if (split) {
+    // 双栏:系统顶栏收起,两栏各自画标题行;整屏共用一张壁纸,两栏之间没有接缝。
+    // 与单栏同一套底边规则(iOS 由滚动视图自动避开底部安全区,其他平台连底边一起留出),
+    // 只是顶栏收起后由这里留出顶部;退出登录和右栏末行不会被导航栏挡住。
+    const sideEdges = simpleScrollScreenSafeAreaEdges();
+    return (
+      <SafeAreaView edges={sideEdges ? ['top', ...sideEdges] : undefined} style={styles.safeArea} testID="settings.screen">
+        <Stack.Screen options={{ headerShown: false }} />
+        <WallpaperBackdrop scope="app" />
+        <SettingsCardFill.Provider value={cardFill}>
+          <View style={[styles.split, floatingVoiceTopInset > 0 && { paddingTop: floatingVoiceTopInset }]}>
+            <View style={{ width: paneLayout.sidebarWidth }} testID="settings.sidebar">
+              <SettingsPaneHeader
+                backTestID="settings.backButton"
+                onBack={() => goBackGuarded(router)}
+                title={t('settings.title')}
+                titleTestID="settings.title"
+              />
+              <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.scroll">
+                {homeContent}
+              </ScrollView>
+            </View>
+            {/* 折叠屏的折痕本身就是分隔:留出等宽空白,不画线。 */}
+            <View style={paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider} />
+            <View style={styles.detail} testID="settings.detail">
+              <SettingsPaneProvider value>
+                <CategoryPage category={selectedCategory} key={selectedCategory} />
+              </SettingsPaneProvider>
+            </View>
+          </View>
+        </SettingsCardFill.Provider>
+        {sheets}
+      </SafeAreaView>
+    );
+  }
+
+  return (
+    <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="settings.screen">
+      <WallpaperBackdrop scope="app" />
+      <SimpleStackHeader
+        wallpaper={appWallpaper}
+        scrollEdge
+        backTestID="settings.backButton"
+        onBack={() => goBackGuarded(router)}
+        title={t('settings.title')}
+        titleTestID="settings.title"
+      />
+
+      <SettingsCardFill.Provider value={cardFill}>
+      <ScrollView
+        {...simpleScrollInsetProps}
+        contentContainerStyle={[
+          styles.content,
+          styles.singleColumn,
+          floatingVoiceTopInset > 0 && { paddingTop: spacing.lg + floatingVoiceTopInset },
+        ]}
+        testID="settings.scroll"
+      >
+        {homeContent}
+      </ScrollView>
+      </SettingsCardFill.Provider>
+      {sheets}
     </SafeAreaView>
   );
 }
 
-// Native sheets measure RN contents intrinsically; use the actual sheet/pane width
-// so the centered heading and choice rows do not shrink to the shortest label.
-function NotificationPickerContent({ children }: { children: ReactNode }) {
-  const viewport = usePaneViewport();
-  return <View style={{ width: viewport.width }}>{children}</View>;
+function CategoryPage({ category }: { category: SettingsCategory }) {
+  const Page = CATEGORY_PAGES[category];
+  return <Page />;
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
@@ -1338,6 +632,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
   },
+  singleColumn: { alignSelf: 'center', maxWidth: SETTINGS_CONTENT_MAX_WIDTH, width: '100%' },
+  // —— 双栏 ——
+  split: { flex: 1, flexDirection: 'row' },
+  splitDivider: { backgroundColor: colors.border, width: StyleSheet.hairlineWidth },
+  detail: { flex: 1, minWidth: 0 },
   // —— 账号头部 ——
   headerCard: {
     alignItems: 'center',
@@ -1351,19 +650,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   headerEmail: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   headerStatusRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs },
   headerStatusText: { color: colors.textSecondary, flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, minWidth: 0 },
-  // —— 版本 ——
-  betaChannelBadge: {
-    backgroundColor: colors.betaChannelBadgeBackground,
-    borderRadius: radius.pill,
-    flexShrink: 0,
-    paddingHorizontal: spacing.sm,
-  },
-  betaChannelBadgeText: {
-    color: colors.betaChannelBadgeForeground,
-    fontSize: typeScale.micro,
-    lineHeight: lineHeight.micro,
-    fontWeight: fontWeight.semibold,
-  },
   // —— 退出 ——
   dangerArea: { gap: spacing.md, paddingTop: spacing.sm },
   dangerHint: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },

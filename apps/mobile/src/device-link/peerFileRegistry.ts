@@ -1,6 +1,6 @@
 import { FILE_PEER_MAX_BYTES } from '@cindy/device-link';
 import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
-import type { FilePeerRange } from '@cindy/device-link';
+import type { FilePeerPreview, FilePeerRange } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
 type PeerUpload = (device: string, uri: string, metadata: Omit<PeerAttachment, 'ticket'>, signal?: AbortSignal) => Promise<string | null>;
 let upload: PeerUpload | null = null;
@@ -49,6 +49,8 @@ export interface LocalPeerMedia {
   size: number;
   mimeType: string;
   version?: string;
+  /** True only when the peer returned a transcoded preview rendition instead of the original file. */
+  preview?: boolean;
 }
 const localUris = new WeakMap<object, { uri: string; expiresAt: string }>();
 const owned = new Map<
@@ -100,6 +102,7 @@ type Download = (
   onProgress?: (loaded: number, total: number) => void,
   range?: FilePeerRange,
   onStart?: () => void,
+  preview?: FilePeerPreview,
 ) => Promise<LocalPeerMedia | null>;
 let download: Download | null = null;
 export function installPeerFileDownload(value: Download) {
@@ -115,7 +118,11 @@ export async function tryMobilePeerFile(
   trace?: number,
   metadata?: FileVersionMetadata,
   onProgress?: (loaded: number, total: number) => void,
+  preview?: FilePeerPreview,
 ) {
+  if (preview) {
+    return download?.(device, url, signal, trace, metadata, onProgress, undefined, undefined, preview) ?? null;
+  }
   return download?.(device, url, signal, trace, metadata, onProgress) ?? null;
 }
 

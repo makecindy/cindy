@@ -7749,6 +7749,1467 @@ describe('sidebar topic reply navigation', () => {
     expect(mocks.getBotGroup).not.toHaveBeenCalled();
   });
 
+  // Unit tier: when "与我有关" only has threads older than 7 days, auto-expand the Older section so
+  // the panel does not appear blank behind a single collapsed header button.
+  it('auto-expands the Older section when no unread or recent threads exist in the active filter', async () => {
+    const oldRootId = '80000000-0000-4000-8000-000000000052';
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: {
+        ...detail({
+          serverBacked: true,
+          threadsReady: true,
+          threads: [
+            {
+              rootId: oldRootId,
+              rootAuthorName: 'Alice',
+              rootAuthorBotId: 'alice',
+              rootText: 'Older participated topic',
+              rootCreatedAt: Date.now() - 14 * 86_400_000,
+              replyCount: 2,
+              following: false,
+              participated: true,
+              unread: { count: 0, mentioned: false },
+              lastReply: { authorName: 'Me', text: 'Done', createdAt: Date.now() - 10 * 86_400_000 },
+            },
+          ],
+        }),
+      },
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    expect(within(panel).getByText('Older participated topic')).toBeTruthy();
+    const olderBtn = within(panel).getByRole('button', { name: /ccAgent.sidebar.dateGroup.older/ });
+    expect(olderBtn.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  // Unit tier: when group.supportsGroupThreadIndex is true, opening the thread panel queries
+  // chatServer.listThreads directly without getBotGroup backfill, paginates via "Load more",
+  // and recovers cleanly from page errors via the retry button.
+  it('loads paginated server threads on demand, appends older pages on Load more, and supports retry', async () => {
+    const recentId = '80000000-0000-4000-8000-000000000061';
+    const olderId = '80000000-0000-4000-8000-000000000062';
+    const listThreads = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        threads: [{
+          rootId: recentId, rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+          rootText: 'Recent mine thread', rootCreatedAt: Date.now() - 60_000,
+          replyCount: 2, following: false, participated: true,
+          unread: { count: 0, mentioned: false },
+          lastReply: { authorName: 'Me', text: 'Latest', createdAt: Date.now() - 30_000 },
+        }],
+        hasMore: true,
+        nextBefore: '500',
+      })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'RATE_LIMITED' })
+      .mockResolvedValueOnce({
+        ok: true,
+        threads: [{
+          rootId: olderId, rootAuthorName: 'Bob', rootAuthorBotId: 'bob',
+          rootText: 'Older historical thread', rootCreatedAt: Date.now() - 20 * 86_400_000,
+          replyCount: 4, following: true, participated: false,
+          unread: { count: 0, mentioned: false },
+          lastReply: { authorName: 'Bob', text: 'History', createdAt: Date.now() - 15 * 86_400_000 },
+        }],
+        hasMore: false,
+        nextBefore: null,
+      });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({ serverBacked: true, supportsGroupThreadIndex: true, threads: [] }),
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    mocks.getBotGroup.mockClear();
+
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Recent mine thread');
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+    expect(listThreads).toHaveBeenCalledWith({ groupId: 'g1', scope: 'mine', limit: 20 });
+
+    // First Load more fails -> explicit retry button appears; retry succeeds and auto-expands Older.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    const retryBtn = await within(panel).findByTestId('bot-group-thread-load-more-retry');
+    fireEvent.click(retryBtn);
+    await within(panel).findByText('Older historical thread');
+    expect(listThreads).toHaveBeenLastCalledWith({ groupId: 'g1', scope: 'mine', before: '500', limit: 20 });
+    expect(within(panel).queryByTestId('bot-group-thread-load-more')).toBeNull();
+  });
+
+  // Unit tier: a window-truncated 0 unread in live group.threads must never wipe out an
+  // authoritative non-zero server unread count, and Load more stays paused while a cached page-1
+  // refresh is in flight.
+  it('preserves server unread counts when live snapshot window is 0 and pauses Load more during cached refresh', async () => {
+    const unreadId = '80000000-0000-4000-8000-000000000071';
+    let resolveReopen!: (value: unknown) => void;
+    const listThreads = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        threads: [{
+          rootId: unreadId, rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+          rootText: 'Historical unread thread', rootCreatedAt: Date.now() - 86_400_000,
+          replyCount: 5, following: true, participated: false, mentionedMe: true,
+          unread: { count: 3, mentioned: true, latest: 220 },
+          lastReply: { authorName: 'Alice', text: 'Need review', createdAt: Date.now() - 3_600_000 },
+        }],
+        hasMore: true,
+        nextBefore: '220',
+      })
+      .mockImplementationOnce(() => new Promise(resolve => { resolveReopen = resolve; }));
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [{
+          rootId: unreadId, rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+          rootText: 'Historical unread thread', rootCreatedAt: Date.now() - 86_400_000,
+          replyCount: 5, following: true, participated: false, mentionedMe: true,
+          // Unread replies slid outside the 100-message snapshot window.
+          unread: { count: 0, mentioned: false },
+          lastReply: { authorName: 'Alice', text: 'Need review', createdAt: Date.now() - 3_600_000 },
+        }],
+      }),
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Historical unread thread');
+    // Server's unread section ("listNews") and count 3 must remain intact.
+    expect(within(panel).getByText('bots.groupChat.server.thread.listNews')).toBeTruthy();
+    expect(panel.querySelector('[data-thread-index-unread="3"]')).toBeTruthy();
+
+    // Close and reopen: cached item renders immediately, while Load more is disabled until refresh settles.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+    fireEvent.click(headerBtn);
+    const reopened = await screen.findByTestId('bot-group-thread-list-panel');
+    const loadMoreBtn = within(reopened).getByTestId('bot-group-thread-load-more') as HTMLButtonElement;
+    expect(loadMoreBtn.disabled).toBe(true);
+    resolveReopen({ ok: true, threads: [], hasMore: false, nextBefore: null });
+    await waitFor(() => expect(within(reopened).queryByTestId('bot-group-thread-load-more')).toBeNull());
+  });
+
+  // Unit, PR #15099 Codex P2 (single-flight live refresh + preserve loaded older pages):
+  // Existing server thread tests only check initial page + single Load more. Minimal input:
+  // page 1 (2 items) + Load more page 2 (1 older item, cursor 40) + 2 live pushes while live refresh #1 is in flight.
+  it('coalesces live server-thread refreshes in flight and preserves already-loaded older pages and pagination cursor', async () => {
+    const headKeepId = '80000000-0000-4000-8000-000000000061';
+    const headDeleteId = '80000000-0000-4000-8000-000000000062';
+    const headBottomId = '80000000-0000-4000-8000-000000000065';
+    const page2Id = '80000000-0000-4000-8000-000000000063';
+    const page3Id = '80000000-0000-4000-8000-000000000064';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string, createdAt: number) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: createdAt - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt },
+    });
+
+    let resolveLive1!: (value: unknown) => void;
+    let resolveLive2!: (value: unknown) => void;
+    const listThreadsCalls: Array<Record<string, unknown>> = [];
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      listThreadsCalls.push(input);
+      if (input.before === '90') {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(page2Id, 'Page 2 thread', '40', now - 20_000)],
+          hasMore: true,
+          nextBefore: '40',
+        });
+      }
+      if (input.before === '40') {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(page3Id, 'Page 3 thread', '10', now - 30_000)],
+          hasMore: false,
+          nextBefore: null,
+        });
+      }
+      const headCallIndex = listThreadsCalls.filter(call => !call.before).length;
+      if (headCallIndex === 1) {
+        return Promise.resolve({
+          ok: true,
+          threads: [
+            makeRow(headKeepId, 'Head thread v1', '100', now - 5_000),
+            makeRow(headDeleteId, 'Head deleted thread', '95', now - 8_000),
+            makeRow(headBottomId, 'Head bottom thread', '90', now - 10_000),
+          ],
+          hasMore: true,
+          nextBefore: '90',
+        });
+      }
+      if (headCallIndex === 2) {
+        return new Promise(resolve => { resolveLive1 = resolve; });
+      }
+      return new Promise(resolve => { resolveLive2 = resolve; });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeRow(headKeepId, 'Head thread v1', '100', now - 5_000)],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Head thread v1');
+    await within(panel).findByText('Head deleted thread');
+
+    // Load page 2 (cursor '90' -> next cursor '40')
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Page 2 thread');
+
+    vi.useFakeTimers();
+    try {
+      // Trigger live push #1 -> after 150ms debounce, starts live head refresh #1 (in-flight).
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeRow(headKeepId, 'Head thread v2', '101', now - 2_000)],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(2);
+
+      // Load more stays enabled while background live refresh is in flight.
+      expect((within(panel).getByTestId('bot-group-thread-load-more') as HTMLButtonElement).disabled).toBe(false);
+
+      // Trigger live push #2 while live refresh #1 is STILL in flight -> must NOT launch a 3rd concurrent call.
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeRow(headKeepId, 'Head thread v3', '102', now - 1_000)],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(2);
+
+      // Resolve live refresh #1: head advances (101, 95) pushing headBottomId (90 < 95) and page2Id (40 < 95)
+      // into preservedTail, AND exactly one coalesced trailing refresh (#3) starts.
+      await act(async () => {
+        resolveLive1({
+          ok: true,
+          threads: [
+            makeRow(headKeepId, 'Head thread v2', '101', now - 2_000),
+            makeRow(headDeleteId, 'Head deleted thread', '95', now - 8_000),
+          ],
+          hasMore: true,
+          nextBefore: '95',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(3);
+      expect(within(panel).getByText('Head bottom thread')).toBeTruthy();
+      expect(within(panel).getByText('Page 2 thread')).toBeTruthy();
+
+      await act(async () => {
+        resolveLive2({
+          ok: true,
+          threads: [
+            makeRow(headKeepId, 'Head thread v3', '102', now - 1_000),
+            makeRow(headDeleteId, 'Head deleted thread', '95', now - 8_000),
+          ],
+          hasMore: true,
+          nextBefore: '95',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Head thread v3')).toBeTruthy();
+      expect(within(panel).getByText('Head bottom thread')).toBeTruthy();
+      expect(within(panel).getByText('Page 2 thread')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Pagination cursor '40' remained intact: clicking Load more fetches page 3 instead of rewinding to '95'.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Page 3 thread');
+    expect(listThreadsCalls.some(call => call.before === '40')).toBe(true);
+  });
+
+  // Unit, PR #15099 Codex Wave-3 (P1 historyRevision reset + P2 in-flight load-more boundary +
+  // P2 cross-device threadReadSignature refresh + P2 pause live refreshes while window hidden).
+  // Minimal input: 2-item page 1 + in-flight page 2 + live head push + hidden read-sig change + historyRevision bump.
+  it('preserves in-flight pagination boundary, refreshes on read-state changes while pausing when hidden, and resets on historyRevision change', async () => {
+    const id101 = '80000000-0000-4000-8000-000000000071';
+    const id100 = '80000000-0000-4000-8000-000000000072';
+    const id81 = '80000000-0000-4000-8000-000000000073';
+    const id80 = '80000000-0000-4000-8000-000000000074';
+    const idNewRev = '80000000-0000-4000-8000-000000000075';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string, unreadCount = 0) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: now - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: unreadCount, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt: now - 1_000 },
+    });
+
+    const hiddenListeners = new Set<(hidden: boolean) => void>();
+    const prevOnWindowHiddenChange = (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange;
+    (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = (cb: (hidden: boolean) => void) => {
+      hiddenListeners.add(cb);
+      return () => { hiddenListeners.delete(cb); };
+    };
+
+    let resolveLoadMore!: (value: unknown) => void;
+    let headCallCount = 0;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.before === '81') {
+        return new Promise(resolve => { resolveLoadMore = resolve; });
+      }
+      headCallCount += 1;
+      if (headCallCount === 1) {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id100, 'Thread 100', '100', 2), makeRow(id81, 'Boundary 81', '81')],
+          hasMore: true,
+          nextBefore: '81',
+        });
+      }
+      if (headCallCount === 2) {
+        // Live refresh arrives while Load more (before: '81') is STILL in flight, pushing '81' past nextBefore '82'.
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id101, 'New Thread 101', '101'), makeRow(id100, 'Thread 100', '100', 2)],
+          hasMore: true,
+          nextBefore: '82',
+        });
+      }
+      if (headCallCount === 3) {
+        // Triggered on window restore after cross-device threadReadSignature update: unread cleared to 0.
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id101, 'New Thread 101', '101'), makeRow(id100, 'Thread 100', '100', 0)],
+          hasMore: true,
+          nextBefore: '82',
+        });
+      }
+      // After historyRevision changes (RESET_REQUIRED): only newly authorized thread exists.
+      return Promise.resolve({
+        ok: true,
+        threads: [makeRow(idNewRev, 'Authorized Rev2 Thread', '200')],
+        hasMore: true,
+        nextBefore: '200',
+      });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      historyRevision: 'rev-1',
+      threadReadSignature: `${id100}:50:1`,
+      threads: [makeRow(id100, 'Thread 100', '100', 0)],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    try {
+      renderView();
+      const headerBtn = await screen.findByTestId('bot-group-threads-button');
+      fireEvent.click(headerBtn);
+      const panel = await screen.findByTestId('bot-group-thread-list-panel');
+      await within(panel).findByText('Boundary 81');
+      expect(panel.querySelector('[data-thread-index-unread="2"]')).toBeTruthy();
+
+      // 1) Start first Load more (before: '81') — leave it in flight.
+      fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+      await waitFor(() => expect(resolveLoadMore).toBeTypeOf('function'));
+
+      vi.useFakeTimers();
+      try {
+        // 2) Live head refresh lands BEFORE Load more finishes -> 'Boundary 81' must NOT be dropped.
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-1',
+          threadReadSignature: `${id100}:50:1`,
+          threads: [makeRow(id101, 'New Thread 101', '101', 0), makeRow(id100, 'Thread 100', '100', 0)],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(headCallCount).toBe(2);
+        expect(within(panel).getByText('New Thread 101')).toBeTruthy();
+        expect(within(panel).getByText('Boundary 81')).toBeTruthy();
+
+        // Now resolve Load more ('80'): all of 101, 100, 81, 80 must be present with zero gaps.
+        await act(async () => {
+          resolveLoadMore({
+            ok: true,
+            threads: [makeRow(id80, 'Page2 80', '80')],
+            hasMore: true,
+            nextBefore: '80',
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(within(panel).getByText('Boundary 81')).toBeTruthy();
+        expect(within(panel).getByText('Page2 80')).toBeTruthy();
+
+        // 3) Hide desktop window -> cross-device threadReadSignature changes (window-local group.threads unchanged).
+        // Must NOT call /threads while hidden!
+        await act(async () => {
+          for (const cb of hiddenListeners) cb(true);
+        });
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-1',
+          threadReadSignature: `${id100}:100:1`,
+          threads: [makeRow(id101, 'New Thread 101', '101', 0), makeRow(id100, 'Thread 100', '100', 0)],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(headCallCount).toBe(2);
+
+        // Restore window -> single coalesced refresh runs and clears historical unread badge.
+        await act(async () => {
+          for (const cb of hiddenListeners) cb(false);
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(headCallCount).toBe(3);
+        expect(panel.querySelector('[data-thread-index-unread="2"]')).toBeNull();
+
+        // 4) historyRevision changes (RESET_REQUIRED) -> older tail pages from rev-1 MUST be cleared!
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-2',
+          threadReadSignature: `${id100}:100:1`,
+          threads: [makeRow(idNewRev, 'Authorized Rev2 Thread', '200', 0)],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(headCallCount).toBe(4);
+        expect(within(panel).getByText('Authorized Rev2 Thread')).toBeTruthy();
+        expect(within(panel).queryByText('Boundary 81')).toBeNull();
+        expect(within(panel).queryByText('Page2 80')).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = prevOnWindowHiddenChange;
+    }
+  });
+
+  // Unit, PR #15099 Codex Wave-4 (head-page gap reset + 429 retryAt cooldown + fixed coalescing deadline):
+  // Minimal input: page 1 (100) + page 2 (61) -> 429 (60s retryAt) during burst -> cooldown expiry -> gap head (130..111).
+  it('honors 429 retryAt deadlines, bounds burst wait, and resets pagination when a head-page gap occurs', async () => {
+    const id100 = '80000000-0000-4000-8000-000000000081';
+    const id61 = '80000000-0000-4000-8000-000000000082';
+    const id130 = '80000000-0000-4000-8000-000000000083';
+    const id111 = '80000000-0000-4000-8000-000000000084';
+    const id110 = '80000000-0000-4000-8000-000000000085';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: now - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt: now - 1_000 },
+    });
+
+    const calls: Array<Record<string, unknown>> = [];
+    let headCall = 0;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      calls.push(input);
+      if (input.before === '100') {
+        return Promise.resolve({ ok: true, threads: [makeRow(id61, 'Old 61', '61')], hasMore: true, nextBefore: '61' });
+      }
+      if (input.before === '111') {
+        return Promise.resolve({ ok: true, threads: [makeRow(id110, 'Gap 110', '110')], hasMore: true, nextBefore: '110' });
+      }
+      headCall += 1;
+      if (headCall === 1) {
+        return Promise.resolve({ ok: true, threads: [makeRow(id100, 'Head 100', '100')], hasMore: true, nextBefore: '100' });
+      }
+      if (headCall === 2) {
+        return Promise.resolve({ ok: false, errorCode: 'RATE_LIMITED', retryAt: Date.now() + 60_000 });
+      }
+      // Fresh head jumps strictly above prevMaxSeq (111 > 100): gap detected -> reset cursor to '111'.
+      return Promise.resolve({
+        ok: true,
+        threads: [makeRow(id130, 'Fresh 130', '130'), makeRow(id111, 'Fresh 111', '111')],
+        hasMore: true,
+        nextBefore: '111',
+      });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeRow(id100, 'Head 100', '100')],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Head 100');
+
+    // Load page 2 (seq 61, cursor '61').
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Old 61');
+
+    vi.useFakeTimers();
+    try {
+      // Rapid burst (<150ms apart): fixed coalescing deadline must still fire at 150ms (returns 429 with 60s retryAt).
+      for (let i = 1; i <= 4; i++) {
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          threadReadSignature: `r:${i}`,
+          threads: [makeRow(id100, `Head 100 burst ${i}`, '100')],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(100);
+        });
+      }
+      expect(headCall).toBe(2);
+
+      // More updates during 60s cooldown must NOT trigger extra /threads requests.
+      for (let i = 5; i <= 7; i++) {
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          threadReadSignature: `r:${i}`,
+          threads: [makeRow(id100, `Head 100 burst ${i}`, '100')],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(500);
+        });
+      }
+      expect(headCall).toBe(2);
+
+      // Advance past 60s cooldown -> exactly one coalesced refresh runs, detects gap (111 > 100), resets pagination.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(headCall).toBe(3);
+      expect(within(panel).getByText('Fresh 130')).toBeTruthy();
+      expect(within(panel).queryByText('Old 61')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Next Load more starts from reset cursor '111' so intervening 'Gap 110' is reachable (never skipped).
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Gap 110');
+    expect(calls.some(call => call.before === '111')).toBe(true);
+  });
+
+  // Unit, PR #15099 Codex Wave-5 (invalidate obsolete Load more after gap reset):
+  // Minimal input: Load more #1 (before '81') in flight -> gap refresh resets cursor to '111' ->
+  // Load more #2 (before '111') starts -> stale #1 settles first and must be ignored.
+  it('ignores an obsolete Load more response that settles after a gap reset started a new page', async () => {
+    const id100 = '80000000-0000-4000-8000-000000000091';
+    const id81 = '80000000-0000-4000-8000-000000000092';
+    const id130 = '80000000-0000-4000-8000-000000000093';
+    const id111 = '80000000-0000-4000-8000-000000000094';
+    const id110 = '80000000-0000-4000-8000-000000000095';
+    const id61 = '80000000-0000-4000-8000-000000000096';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: now - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt: now - 1_000 },
+    });
+
+    let resolveStaleLoadMore!: (value: unknown) => void;
+    let resolveFreshLoadMore!: (value: unknown) => void;
+    let headCall = 0;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.before === '81') return new Promise(resolve => { resolveStaleLoadMore = resolve; });
+      if (input.before === '111') return new Promise(resolve => { resolveFreshLoadMore = resolve; });
+      headCall += 1;
+      if (headCall === 1) {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id100, 'Head 100', '100'), makeRow(id81, 'Tail 81', '81')],
+          hasMore: true,
+          nextBefore: '81',
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        threads: [makeRow(id130, 'Fresh 130', '130'), makeRow(id111, 'Fresh 111', '111')],
+        hasMore: true,
+        nextBefore: '111',
+      });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeRow(id100, 'Head 100', '100')],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Tail 81');
+
+    // Start Load more #1 (before: '81') and keep it pending.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await waitFor(() => expect(resolveStaleLoadMore).toBeTypeOf('function'));
+
+    vi.useFakeTimers();
+    try {
+      // Gap live refresh resets pagination to 130..111 (cursor '111') and clears loadingMore.
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: 'r:gap',
+        threads: [makeRow(id130, 'Fresh 130', '130')],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(within(panel).getByText('Fresh 111')).toBeTruthy();
+
+      // Start Load more #2 (before: '111') BEFORE stale #1 settles.
+      fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+      expect(resolveFreshLoadMore).toBeTypeOf('function');
+
+      // Stale #1 settles FIRST -> must be ignored (must NOT append 'Stale 61' or clear loadingMore).
+      await act(async () => {
+        resolveStaleLoadMore({
+          ok: true,
+          threads: [makeRow(id61, 'Stale 61', '61')],
+          hasMore: true,
+          nextBefore: '61',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).queryByText('Stale 61')).toBeNull();
+
+      // Fresh #2 settles -> must append 'Intervening 110' cleanly.
+      await act(async () => {
+        resolveFreshLoadMore({
+          ok: true,
+          threads: [makeRow(id110, 'Intervening 110', '110')],
+          hasMore: false,
+          nextBefore: null,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Intervening 110')).toBeTruthy();
+      expect(within(panel).queryByText('Stale 61')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit, PR #15099 Codex Wave-6 (refresh server index on in-place reply text/ref edits + update versioned follow cache):
+  // Existing server-index tests only changed replyCount/readSignature and never tested unfollow + reopen cache fallback.
+  // Minimal input: 1 live thread edited from PR #10 to PR #20 (same replyCount/createdAt) + 1 historical followed thread unfollowed before reopen with failed head refresh.
+  it('refreshes server-indexed PR refs on in-place reply edits and updates versioned follow pageCache across scopes', async () => {
+    const editedId = '80000000-0000-4000-8000-0000000000a1';
+    const histId = '80000000-0000-4000-8000-0000000000a2';
+    const now = Date.now();
+    const pr10 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 10, url: 'https://github.com/makecindy/cindy/pull/10' };
+    const pr20 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 20, url: 'https://github.com/makecindy/cindy/pull/20' };
+    const makeEditedRow = (pr: typeof pr10, text: string) => ({
+      rootId: editedId,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: 'Release checklist',
+      rootCreatedAt: now - 60_000,
+      replyCount: 1,
+      following: false,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      refs: [pr],
+      lastReplySeq: '20',
+      lastReply: { authorName: 'Bob', text, createdAt: now - 5_000 },
+    });
+    const histFollowed = {
+      rootId: histId,
+      rootAuthorName: 'Carol',
+      rootAuthorBotId: null,
+      rootText: 'Historical followed thread',
+      rootCreatedAt: now - 120_000,
+      replyCount: 3,
+      following: true,
+      participated: false,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '5',
+      lastReply: { authorName: 'Carol', text: 'Old note', createdAt: now - 10_000 },
+    };
+
+    let prRef = pr10;
+    let replyText = 'Check https://github.com/makecindy/cindy/pull/10';
+    let failNextQuery = false;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (failNextQuery) return Promise.resolve({ ok: false, errorCode: 'NETWORK_ERROR' });
+      const rows = [makeEditedRow(prRef, replyText), histFollowed];
+      return Promise.resolve({ ok: true, threads: rows, hasMore: false, nextBefore: null, scope: input.scope });
+    });
+    const followThread = vi.fn().mockResolvedValue({ ok: true, following: false });
+    const getPrStatuses = vi.fn().mockResolvedValue([]);
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, {
+      listThreads,
+      followThread,
+    });
+    (window.electronAPI as unknown as { gitContext?: { getPrStatuses?: unknown } }).gitContext = { getPrStatuses };
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      historyRevision: 'rev-follow-cache',
+      threads: [makeEditedRow(pr10, replyText)],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('#10');
+    expect(panel.querySelector('[data-thread-ref-number="10"]')).toBeTruthy();
+
+    // Populate both 'all' and 'mine' versioned cache entries before unfollowing.
+    fireEvent.click(within(panel).getByRole('tab', { name: 'bots.groupChat.server.thread.filterAll' }));
+    await waitFor(() => expect(listThreads).toHaveBeenCalledWith({ groupId: 'g1', scope: 'all', limit: 20 }));
+    fireEvent.click(within(panel).getByRole('tab', { name: 'bots.groupChat.server.thread.filterMine' }));
+    await waitFor(() => expect(within(panel).getByText('Historical followed thread')).toBeTruthy());
+
+    // 1) In-place edit on the latest reply changes only text + PR ref (same replyCount & createdAt).
+    vi.useFakeTimers();
+    try {
+      prRef = pr20;
+      replyText = 'Check https://github.com/makecindy/cindy/pull/20';
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        historyRevision: 'rev-follow-cache',
+        threads: [makeEditedRow(pr20, replyText)],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(panel.querySelector('[data-thread-ref-number="20"]')).toBeTruthy();
+      expect(panel.querySelector('[data-thread-ref-number="10"]')).toBeNull();
+      expect(getPrStatuses).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ prNumber: 20 })]));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2) Unfollow the historical thread (absent from live group.threads), then close & reopen while head fetch fails.
+    const followBtn = within(panel).getByRole('button', { name: 'bots.groupChat.server.thread.following' });
+    fireEvent.click(followBtn);
+    await waitFor(() => expect(followThread).toHaveBeenCalledWith({ groupId: 'g1', rootId: histId, following: false }));
+    await waitFor(() => expect(within(panel).queryByText('Historical followed thread')).toBeNull());
+
+    failNextQuery = true;
+    fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+    const reopened = await screen.findByTestId('bot-group-thread-list-panel');
+    await waitFor(() => expect(within(reopened).getByText('Release checklist')).toBeTruthy());
+    expect(within(reopened).queryByText('Historical followed thread')).toBeNull();
+
+    // Switching to 'all' also reads the updated versioned cache entry with following: false.
+    fireEvent.click(within(reopened).getByRole('tab', { name: 'bots.groupChat.server.thread.filterAll' }));
+    await within(reopened).findByText('Historical followed thread');
+    expect(within(reopened).queryByRole('button', { name: 'bots.groupChat.server.thread.following' })).toBeNull();
+  });
+
+  // Unit, PR #15099 Greptile + Codex P2 (reconcile read & follow state on paginated older rows when cross-device threadReadSignature changes):
+  // Existing tests only checked head-page refreshes, not page-2 rows preserved in olderItems.
+  // Minimal input: page 1 (seq 100) + page 2 unread row (seq 50) + page 2 followed-only row (seq 45) -> cross-device read & unfollow via threadReadSignature.
+  it('reconciles cross-device read clears and unfollows on paginated page-2 threads via threadReadSignature', async () => {
+    const idHead = '80000000-0000-4000-8000-0000000000b1';
+    const idPage2 = '80000000-0000-4000-8000-0000000000b2';
+    const idPage2Follow = '80000000-0000-4000-8000-0000000000b3';
+    const now = Date.now();
+    const headRow = {
+      rootId: idHead,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: 'Page 1 topic',
+      rootCreatedAt: now - 60_000,
+      replyCount: 1,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '100',
+      lastReply: { authorName: 'Alice', text: 'Latest head', createdAt: now - 1_000 },
+    };
+    const page2UnreadRow = {
+      rootId: idPage2,
+      rootAuthorName: 'Bob',
+      rootAuthorBotId: null,
+      rootText: 'Page 2 unread topic',
+      rootCreatedAt: now - 120_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: true,
+      unread: { count: 2, mentioned: true, latest: 50 },
+      lastReplySeq: '50',
+      lastReply: { authorName: 'Bob', text: 'Old unread reply', createdAt: now - 30_000 },
+    };
+    const page2FollowOnlyRow = {
+      rootId: idPage2Follow,
+      rootAuthorName: 'Carol',
+      rootAuthorBotId: null,
+      rootText: 'Page 2 followed-only topic',
+      rootCreatedAt: now - 130_000,
+      replyCount: 2,
+      following: true,
+      participated: false,
+      mentionedMe: false,
+      unread: { count: 1, mentioned: false, latest: 45 },
+      lastReplySeq: '45',
+      lastReply: { authorName: 'Carol', text: 'Followed reply', createdAt: now - 40_000 },
+    };
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.before === '100') {
+        return Promise.resolve({ ok: true, threads: [page2UnreadRow, page2FollowOnlyRow], hasMore: false, nextBefore: null });
+      }
+      return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: `${idPage2}:40:1|${idPage2Follow}:40:1`,
+      threads: [headRow],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Page 1 topic');
+
+    // Load page 2 -> both page-2 rows appear in Mine with unread badges.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Page 2 unread topic');
+    expect(within(panel).getByText('Page 2 followed-only topic')).toBeTruthy();
+    expect(panel.querySelector('[data-thread-index-unread="2"]')).toBeTruthy();
+
+    // Another device reads idPage2 up to seq 50 and unfollows idPage2Follow -> threadReadSignature updates.
+    vi.useFakeTimers();
+    try {
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: `${idPage2}:50:1|${idPage2Follow}:40:0`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(within(panel).getByText('Page 2 unread topic')).toBeTruthy();
+      expect(within(panel).queryByText('Page 2 followed-only topic')).toBeNull();
+      expect(panel.querySelector('[data-thread-index-unread]')).toBeNull();
+
+      // Another device follows a historical thread (seq 70) falling below head page while Mine had reached hasMore: false.
+      const idNewHistFollow = '80000000-0000-4000-8000-0000000000b4';
+      const newHistFollowRow = {
+        rootId: idNewHistFollow,
+        rootAuthorName: 'Dave',
+        rootAuthorBotId: null,
+        rootText: 'Newly followed historical topic',
+        rootCreatedAt: now - 110_000,
+        replyCount: 2,
+        following: true,
+        participated: false,
+        mentionedMe: false,
+        unread: { count: 0, mentioned: false },
+        lastReplySeq: '70',
+        lastReply: { authorName: 'Dave', text: 'Historical reply', createdAt: now - 20_000 },
+      };
+      listThreads.mockImplementation((input: Record<string, unknown>) => {
+        if (input.before === '100') {
+          return Promise.resolve({ ok: true, threads: [newHistFollowRow, page2UnreadRow], hasMore: false, nextBefore: null });
+        }
+        return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+      });
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: `${idPage2}:50:1|${idPage2Follow}:40:0|${idNewHistFollow}:70:1`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      // Pagination must reset so "Load more" reappears and fetches the newly followed historical thread.
+      const loadMoreBtn = within(panel).getByTestId('bot-group-thread-load-more');
+      await act(async () => {
+        fireEvent.click(loadMoreBtn);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Newly followed historical topic')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit, PR #15099 Codex P2 (reset pagination during active server search on live refresh + defer hidden-window queries):
+  // Existing thread-index tests only checked non-search pagination preservation and live-refresh hidden gating.
+  // Minimal failing input: paginated search reaching hasMore=false + historical edit matching query + hidden window during debounce/historyRevision.
+  it('resets active search pagination on live updates and defers desktop queries while the window is hidden', async () => {
+    const idHead = '80000000-0000-4000-8000-0000000000d1';
+    const idOld = '80000000-0000-4000-8000-0000000000d2';
+    const idEdited = '80000000-0000-4000-8000-0000000000d3';
+    const idHotfix = '80000000-0000-4000-8000-0000000000d4';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string, lastText = 'reply') => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: title,
+      rootCreatedAt: now - 10_000,
+      replyCount: 1,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: lastText, createdAt: now - 1_000 },
+    });
+
+    const headRow = makeRow(idHead, 'Release head match', '100', 'release note v1');
+    const oldRow = makeRow(idOld, 'Release old match', '50', 'old release');
+    const editedRow = makeRow(idEdited, 'Release newly edited match', '70', 'edited to match release');
+
+    const hiddenListeners = new Set<(hidden: boolean) => void>();
+    const prevOnWindowHiddenChange = (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange;
+    (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = (cb: (hidden: boolean) => void) => {
+      hiddenListeners.add(cb);
+      return () => { hiddenListeners.delete(cb); };
+    };
+
+    try {
+      let includeEdited = false;
+      const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+        if (input.query === 'release') {
+          if (input.before === '100') {
+            return Promise.resolve({
+              ok: true,
+              threads: includeEdited ? [editedRow, oldRow] : [oldRow],
+              hasMore: false,
+              nextBefore: null,
+            });
+          }
+          return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+        }
+        if (input.query === 'hotfix') {
+          return Promise.resolve({ ok: true, threads: [makeRow(idHotfix, 'Hotfix match', '101')], hasMore: false, nextBefore: null });
+        }
+        return Promise.resolve({ ok: true, threads: [headRow], hasMore: false, nextBefore: null });
+      });
+      Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+      let currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        historyRevision: 'rev-1',
+        threads: [headRow],
+      });
+      mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+      renderView();
+      fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+      const panel = await screen.findByTestId('bot-group-thread-list-panel');
+      await within(panel).findByText('Release head match');
+
+      vi.useFakeTimers();
+      try {
+        // 1) Active search reaches hasMore: false on page 2.
+        const searchInput = within(panel).getByTestId('bot-group-thread-search');
+        await act(async () => {
+          fireEvent.change(searchInput, { target: { value: 'release' } });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        const loadMore1 = within(panel).getByTestId('bot-group-thread-load-more');
+        await act(async () => {
+          fireEvent.click(loadMore1);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(within(panel).getByText('Release old match')).toBeTruthy();
+        expect(within(panel).queryByTestId('bot-group-thread-load-more')).toBeNull();
+
+        // 2) Live edit arrives while searching -> pagination resets so Load more reappears and fetches newly matching historical thread.
+        includeEdited = true;
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-1',
+          threads: [makeRow(idHead, 'Release head match', '100', 'release note v2')],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        const loadMore2 = within(panel).getByTestId('bot-group-thread-load-more');
+        await act(async () => {
+          fireEvent.click(loadMore2);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(within(panel).getByText('Release newly edited match')).toBeTruthy();
+
+        // 3) Hide window before search debounce fires + bump historyRevision while hidden -> zero queries while hidden.
+        const callsBeforeHidden = listThreads.mock.calls.length;
+        await act(async () => {
+          fireEvent.change(searchInput, { target: { value: 'hotfix' } });
+          for (const cb of hiddenListeners) cb(true);
+        });
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-2',
+          threads: [headRow],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(500);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+        });
+        expect(listThreads.mock.calls.length).toBe(callsBeforeHidden);
+
+        // Restoring window fires exactly one coalesced query with the latest search term.
+        await act(async () => {
+          for (const cb of hiddenListeners) cb(false);
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(listThreads.mock.calls.length).toBe(callsBeforeHidden + 1);
+        expect(listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'hotfix' }));
+        expect(within(panel).getByText('Hotfix match')).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = prevOnWindowHiddenChange;
+    }
+  });
+
+  // Unit, PR #15099 Codex P2 (preserve earlier unread mentions after single-message markMentionsRead + bound 429 live retries):
+  // Existing tests only checked full-thread read clearing and single 429 recovery, not partial mention-read or repeated 429s.
+  // Minimal failing input: unfollowed thread with mentionReadIds containing lastMention + live window missing older mention; 3+ consecutive 429s.
+  it('preserves earlier unread thread mentions after single-mention read and caps automatic 429 live retries', async () => {
+    const idMention = '80000000-0000-4000-8000-0000000000e1';
+    const now = Date.now();
+    const serverMentionRow = {
+      rootId: idMention,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: 'Unfollowed multi-mention topic',
+      rootCreatedAt: now - 10_000,
+      replyCount: 3,
+      following: false,
+      participated: false,
+      mentionedMe: true,
+      lastMention: { messageId: 'm-latest-mention', authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+      unread: { count: 1, mentioned: true, latest: 50 },
+      lastReplySeq: '50',
+      lastReply: { authorName: 'Alice', text: '@Me latest', createdAt: now - 2_000 },
+    };
+    const liveRowWithoutOlderMention = {
+      ...serverMentionRow,
+      unread: { count: 0, mentioned: false },
+    };
+
+    let rateLimitMode = false;
+    const listThreads = vi.fn().mockImplementation(() => {
+      if (rateLimitMode) {
+        return Promise.resolve({ ok: false, errorCode: 'RATE_LIMITED', retryAt: Date.now() + 60_000 });
+      }
+      return Promise.resolve({ ok: true, threads: [serverMentionRow], hasMore: false, nextBefore: null });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: '#m-latest-mention',
+      threads: [liveRowWithoutOlderMention],
+    });
+    mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Unfollowed multi-mention topic');
+
+    // 1) Marking only lastMention read must NOT clear authoritative server unread.mentioned when an earlier mention remains unread.
+    expect(within(panel).getByText('bots.groupChat.server.thread.mentionedYou')).toBeTruthy();
+    expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeTruthy();
+
+    // 2) Continuous 429s during live refresh must stop after bounded automatic retries instead of polling forever.
+    vi.useFakeTimers();
+    try {
+      rateLimitMode = true;
+      const callsBefore429 = listThreads.mock.calls.length;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-latest-mention',
+        threads: [{ ...liveRowWithoutOlderMention, replyCount: 4 }],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      // Initial live attempt (1) + 2 automatic retries (at +60s and +120s) = 3 calls, then stop.
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+      }
+      expect(listThreads.mock.calls.length).toBe(callsBefore429 + 3);
+
+      // A new live notification restores the retry budget and triggers a fresh attempt once cooldown allows.
+      rateLimitMode = false;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: '#m-latest-mention',
+        threads: [{ ...liveRowWithoutOlderMention, replyCount: 5 }],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(listThreads.mock.calls.length).toBe(callsBefore429 + 4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit, PR #15099 Codex P2 (reject stale followThread acknowledgement after newer cross-device threadReadSignature update):
+  // Existing follow tests resolved followThread before any concurrent read-state update.
+  // Minimal failing input: delayed followThread(true) resolving after cross-device threadReadSignature changed to following=0.
+  it('ignores stale desktop followThread acknowledgement when threadReadSignature advanced while in flight', async () => {
+    const idRace = '80000000-0000-4000-8000-0000000000f1';
+    const now = Date.now();
+    const baseRow = {
+      rootId: idRace,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: 'Follow race topic',
+      rootCreatedAt: now - 10_000,
+      replyCount: 1,
+      following: false,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '50',
+      lastReply: { authorName: 'Alice', text: 'Reply', createdAt: now - 2_000 },
+    };
+    let resolveFollow!: (value: { ok: true; following: boolean }) => void;
+    const followThread = vi.fn().mockImplementation(() => new Promise(resolve => { resolveFollow = resolve; }));
+    const listThreads = vi.fn().mockResolvedValue({ ok: true, threads: [baseRow], hasMore: false, nextBefore: null });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, {
+      listThreads,
+      followThread,
+    });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: `${idRace}:40:0`,
+      threads: [baseRow],
+    });
+    mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Follow race topic');
+
+    // Start followThread(true) from this desktop client, leaving the HTTP ack delayed.
+    const followBtn = within(panel).getByRole('button', { name: 'bots.groupChat.server.thread.follow' });
+    fireEvent.click(followBtn);
+    await waitFor(() => expect(followThread).toHaveBeenCalledWith({ groupId: 'g1', rootId: idRace, following: true }));
+
+    // Before the ack lands, another device performs a newer unfollow that updates threadReadSignature.
+    currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: `${idRace}:50:0`,
+      threads: [baseRow],
+    });
+    await act(async () => {
+      for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+    });
+
+    // Now the stale HTTP ack { ok: true, following: true } arrives: must NOT install a sticky following=true override.
+    await act(async () => {
+      resolveFollow({ ok: true, following: true });
+      await Promise.resolve();
+    });
+    const updatedBtn = within(panel).getByRole('button', { name: 'bots.groupChat.server.thread.follow' });
+    expect(updatedBtn.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  // Unit, PR #15099 Codex P2 (invalidate active server search on out-of-window historical edits + evict deleted page-2 roots):
+  // Existing search refresh tests mutated live group.threads; out-of-window edits only advance threadMutationSignature.
+  // Minimal failing input: open search query='release' + threadMutationSignature bump (live threads unchanged) + deleted page-2 root.
+  it('refreshes active search on out-of-window threadMutationSignature changes and evicts deleted paginated roots', async () => {
+    const idHead = '80000000-0000-4000-8000-0000000000g1';
+    const idTailDelete = '80000000-0000-4000-8000-0000000000g2';
+    const idOutOfWindowMatch = '80000000-0000-4000-8000-0000000000g3';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: title,
+      rootCreatedAt: now - 10_000,
+      replyCount: 1,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: 'Reply', createdAt: now - 1_000 },
+    });
+    const headRow = makeRow(idHead, 'Head topic', '100');
+    const tailDeleteRow = makeRow(idTailDelete, 'Historical deleted tail topic', '50');
+    const histMatchRow = makeRow(idOutOfWindowMatch, 'Release out-of-window match', '40');
+
+    let histMatchReady = false;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.query === 'release') {
+        return Promise.resolve({
+          ok: true,
+          threads: histMatchReady ? [histMatchRow] : [],
+          hasMore: false,
+          nextBefore: null,
+        });
+      }
+      if (input.before === '100') {
+        return Promise.resolve({ ok: true, threads: [tailDeleteRow], hasMore: false, nextBefore: null });
+      }
+      return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [headRow],
+    });
+    mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Head topic');
+
+    // 1) Load page 2, then delete tailDeleteRow on another device via threadMutationSignature -> evicted immediately.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Historical deleted tail topic');
+    currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadMutationSignature: `101#${idTailDelete}`,
+      threads: [headRow],
+    });
+    await act(async () => {
+      for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+    });
+    await waitFor(() => expect(within(panel).queryByText('Historical deleted tail topic')).toBeNull());
+
+    // 2) Active search sees no match yet; out-of-window edit bumps threadMutationSignature (live threads unchanged) -> refreshes and shows match.
+    vi.useFakeTimers();
+    try {
+      const searchInput = within(panel).getByTestId('bot-group-thread-search');
+      await act(async () => {
+        fireEvent.change(searchInput, { target: { value: 'release' } });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).queryByText('Release out-of-window match')).toBeNull();
+
+      histMatchReady = true;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadMutationSignature: `102#${idTailDelete}`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(within(panel).getByText('Release out-of-window match')).toBeTruthy();
+
+      // 3) Clear search, load page 2 with unread mention, then advance tail cursor (reply deletion) -> resets pagination so re-fetching page 2 gets fresh state.
+      await act(async () => {
+        fireEvent.change(searchInput, { target: { value: '' } });
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      let replyMentionCleared = false;
+      const tailMentionRow = {
+        ...makeRow(idOutOfWindowMatch, 'Historical tail mention topic', '45'),
+        following: false,
+        mentionedMe: true,
+        unread: { count: 1, mentioned: true, latest: 45 },
+      };
+      listThreads.mockImplementation((input: Record<string, unknown>) => {
+        if (input.before === '100') {
+          return Promise.resolve({
+            ok: true,
+            threads: [replyMentionCleared ? { ...tailMentionRow, unread: { count: 0, mentioned: false } } : tailMentionRow],
+            hasMore: false,
+            nextBefore: null,
+          });
+        }
+        return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+      });
+      await act(async () => {
+        fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Historical tail mention topic')).toBeTruthy();
+      expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeTruthy();
+      expect(within(panel).queryByTestId('bot-group-thread-load-more')).toBeNull();
+
+      replyMentionCleared = true;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadMutationSignature: `105:105#${idTailDelete}`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      const reloadPage2 = within(panel).getByTestId('bot-group-thread-load-more');
+      await act(async () => {
+        fireEvent.click(reloadPage2);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Historical tail mention topic')).toBeTruthy();
+      expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -6,6 +6,14 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { buildGhostToolsJson, expandGhostCommand } from '@cindy/maker-shared/ghost-command';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  clearComposerPluginCache,
+  COMPOSER_COMMAND_CACHE_TTL_MS,
+  evictComposerPluginCacheForDevice,
+  invalidateComposerPluginCatalogCache,
+  MAX_CACHED_COMPOSER_ICONS,
+  resetComposerPluginConnection,
+} from '@/session/remoteComposerPlugins';
 import type { QueuedRemoteMessage } from '@/session/types';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { endOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
@@ -48,7 +56,14 @@ function harness(catalog: unknown = [plugin], deviceId = 'task-host') {
   const invoke = vi.fn(async (_device, channel, _args) => channel === 'ghosts:composer-list' ? catalog : { accepted: true });
   return { invoke, maker: createMobileMakerTransport({ deviceId, invoke: invoke as RemoteInvoke }) };
 }
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  clearComposerPluginCache();
+});
+afterEach(() => {
+  clearComposerPluginCache();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('actual durable outbox plugin delivery', () => {
   function record(newTask = false): DurableOutboxRecord {
@@ -62,7 +77,11 @@ describe('actual durable outbox plugin delivery', () => {
     const original = structuredClone(row);
     const { invoke } = harness();
     await outboxSender(() => invoke as RemoteInvoke)(row);
-    expect(invoke.mock.calls[0]).toEqual(['task-host', 'ghosts:composer-list', ['/project']]);
+    expect(invoke.mock.calls[0]).toEqual([
+      'task-host',
+      'ghosts:composer-list',
+      ['/project', { iconRefs: 1, omitIcons: true }],
+    ]);
     const [device, channel, args] = invoke.mock.calls.at(-1)!;
     expect([device, channel]).toEqual(['task-host', 'maker:input:enqueue']);
     expect(args).toEqual([row.item.sessionId, { ...row.prepared, text: expandGhostCommand('$art cat', [plugin]) },
@@ -104,9 +123,9 @@ describe('mobile plugin catalog and send routing', () => {
   it('reads the existing task-host channel and validates its public projection', async () => {
     const { maker, invoke } = harness([{ ...plugin, installationDir: '/private', credentials: 'private' }]);
     expect(await maker.listComposerPlugins('/project')).toEqual([plugin]);
-    expect(invoke).toHaveBeenCalledWith('task-host', 'ghosts:composer-list', ['/project']);
+    expect(invoke).toHaveBeenCalledWith('task-host', 'ghosts:composer-list', ['/project', { iconRefs: 1 }]);
     await maker.listComposerPlugins();
-    expect(invoke).toHaveBeenLastCalledWith('task-host', 'ghosts:composer-list', []);
+    expect(invoke).toHaveBeenLastCalledWith('task-host', 'ghosts:composer-list', ['', { iconRefs: 1 }]);
   });
   it.each(['enqueue', 'steer', 'updateContent'] as const)('expands %s with the Desktop template while retaining the draft echo', async (method) => {
     const { maker, invoke } = harness();
@@ -121,13 +140,19 @@ describe('mobile plugin catalog and send routing', () => {
     expect(sent.chatMessage).toBe(original.chatMessage);
     expect(sent.createOpts).toBe(original.createOpts);
     expect(original.text).toBe('$art cat');
-    expect(invoke.mock.calls[0]).toEqual(['task-host', 'ghosts:composer-list', ['/project']]);
+    expect(invoke.mock.calls[0]).toEqual([
+      'task-host',
+      'ghosts:composer-list',
+      ['/project', { iconRefs: 1, omitIcons: true }],
+    ]);
   });
   it('rejects a plugin edit through the legacy text channel before it can overwrite the draft', async () => {
     const { maker, invoke } = harness();
     await expect(maker.input.updateText('session', 'client-1', '$art cat', undefined, undefined, '/project'))
       .rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
-    expect(invoke.mock.calls).toEqual([['task-host', 'ghosts:composer-list', ['/project']]]);
+    expect(invoke.mock.calls).toEqual([
+      ['task-host', 'ghosts:composer-list', ['/project', { iconRefs: 1, omitIcons: true }]],
+    ]);
   });
   it.each(['ordinary text', '$unknown cat', '$art cat'])('preserves legacy text edit %s when no plugin expands', async (text) => {
     const { maker, invoke } = harness([{ ...plugin, enabled: false }]);
@@ -218,5 +243,242 @@ describe('mobile plugin catalog and send routing', () => {
     vi.stubGlobal('TextEncoder', undefined);
     expect(buildGhostToolsJson(exact)).toBe(JSON.stringify(exact));
     expect(buildGhostToolsJson(huge)).toBeNull();
+  });
+
+  it('deduplicates plugin icons with iconRefs/knownIcons, restores omitted icons, scopes by device, and evicts on auth owner change', async () => {
+    setMobileAuthOwner('owner-icons-1');
+    const iconRef = 'a'.repeat(32);
+    const iconDataUrl = 'data:image/png;base64,ICON_PAYLOAD';
+    const tagged = { ...plugin, iconRef };
+    const invoke = vi.fn(async (_device, _channel, args?: unknown[]) => {
+      const opts = args?.[1] as { knownIcons?: string[] } | undefined;
+      return opts?.knownIcons?.includes(iconRef)
+        ? [tagged]
+        : [{ ...tagged, iconDataUrl }];
+    });
+    const hostA = createMobileMakerTransport({ deviceId: 'host-a', invoke: invoke as RemoteInvoke });
+    const hostB = createMobileMakerTransport({ deviceId: 'host-b', invoke: invoke as RemoteInvoke });
+
+    // Cold read on host-a sends { iconRefs: 1 } and caches iconRef -> iconDataUrl.
+    const first = await hostA.listComposerPlugins('/project');
+    expect(invoke).toHaveBeenNthCalledWith(1, 'host-a', 'ghosts:composer-list', [
+      '/project',
+      { iconRefs: 1 },
+    ]);
+    expect(first[0]?.iconDataUrl).toBe(iconDataUrl);
+    expect(first[0]?.iconRef).toBe(iconRef);
+
+    // Warm read on host-a sends knownIcons and restores omitted iconDataUrl from cache.
+    const second = await hostA.listComposerPlugins('/other');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'host-a', 'ghosts:composer-list', [
+      '/other',
+      { iconRefs: 1, knownIcons: [iconRef] },
+    ]);
+    expect(second[0]?.iconDataUrl).toBe(iconDataUrl);
+
+    // Device isolation: host-b must not report or reuse host-a's cached iconRef.
+    await hostB.listComposerPlugins('/project');
+    expect(invoke).toHaveBeenNthCalledWith(3, 'host-b', 'ghosts:composer-list', [
+      '/project',
+      { iconRefs: 1 },
+    ]);
+
+    // Auth-owner switch immediately evicts cached icons across devices.
+    setMobileAuthOwner('owner-icons-2');
+    const hostAAfterSwitch = createMobileMakerTransport({ deviceId: 'host-a', invoke: invoke as RemoteInvoke });
+    await hostAAfterSwitch.listComposerPlugins('/project');
+    expect(invoke).toHaveBeenNthCalledWith(4, 'host-a', 'ghosts:composer-list', [
+      '/project',
+      { iconRefs: 1 },
+    ]);
+  });
+
+  it('bounds the composer icon LRU cache and evicts least-recently-used entries', async () => {
+    setMobileAuthOwner('owner-lru');
+    const count = MAX_CACHED_COMPOSER_ICONS + 2;
+    const refs = Array.from({ length: count }, (_, i) => i.toString(16).padStart(32, '0'));
+    const invoke = vi.fn(async (_device: string, _channel: string, _args?: unknown[]) =>
+      refs.map((ref, idx) => ({
+        manifest: { id: `p-${idx}`, name: `P ${idx}` },
+        enabled: true,
+        iconRef: ref,
+        iconDataUrl: `data:image/png;base64,P${idx}`,
+      })),
+    );
+    const maker = createMobileMakerTransport({ deviceId: 'lru-host', invoke: invoke as RemoteInvoke });
+    await maker.listComposerPlugins('/repo');
+    await maker.listComposerPlugins('/repo');
+    const secondOpts = invoke.mock.calls[1]?.[2]?.[1] as { knownIcons?: string[] };
+    expect(secondOpts.knownIcons).toHaveLength(MAX_CACHED_COMPOSER_ICONS);
+    expect(secondOpts.knownIcons).not.toContain(refs[0]);
+    expect(secondOpts.knownIcons).not.toContain(refs[1]);
+    expect(secondOpts.knownIcons).toContain(refs.at(-1));
+  });
+
+  it('restores a reported icon even when an earlier item in the same response evicts it', async () => {
+    setMobileAuthOwner('owner-icon-snapshot');
+    const originalIcons = Array.from({ length: MAX_CACHED_COMPOSER_ICONS }, (_, index) => ({
+      ...plugin,
+      iconRef: index.toString(16).padStart(32, '0'),
+      iconDataUrl: 'data:image/png;base64,ORIGINAL',
+    }));
+    const firstIcon = originalIcons[0]!;
+    const { iconDataUrl, ...omittedIcon } = firstIcon;
+    const newIcon = { ...plugin, iconRef: 'f'.repeat(32), iconDataUrl: 'data:image/png;base64,NEW' };
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(originalIcons)
+      .mockResolvedValueOnce([newIcon, omittedIcon]);
+    const maker = createMobileMakerTransport({ deviceId: 'snapshot-host', invoke: invoke as RemoteInvoke });
+    await maker.listComposerPlugins('/repo');
+    const result = await maker.listComposerPlugins('/repo');
+    expect(invoke).toHaveBeenLastCalledWith('snapshot-host', 'ghosts:composer-list', [
+      '/repo', { iconRefs: 1, knownIcons: originalIcons.map((icon) => icon.iconRef) },
+    ]);
+    expect(result[1]?.iconDataUrl).toBe(iconDataUrl);
+  });
+
+  it('falls back cleanly for old hosts that return inline icons without iconRef or reject the second argument with INVALID_PARAMS', async () => {
+    setMobileAuthOwner('owner-legacy');
+    const inlineIcon = 'data:image/png;base64,LEGACY';
+    // Case 1: Old host ignores the 2nd arg and returns inline iconDataUrl without iconRef.
+    const ignoreInvoke = vi.fn(async () => [{ ...plugin, iconDataUrl: inlineIcon }]);
+    const ignoreMaker = createMobileMakerTransport({ deviceId: 'old-ignore', invoke: ignoreInvoke as RemoteInvoke });
+    expect(await ignoreMaker.listComposerPlugins('/repo')).toEqual([{ ...plugin, iconDataUrl: inlineIcon }]);
+    expect(ignoreInvoke).toHaveBeenCalledTimes(1);
+
+    // Case 2: Old host rejects the 2nd arg with INVALID_PARAMS -> retries once with legacy 1-arg form and remembers.
+    let supportsOptions = false;
+    const rejectInvoke = vi.fn(async (_device, _channel, args?: unknown[]) => {
+      if (!supportsOptions && args && args.length > 1) {
+        throw Object.assign(new Error('[INVALID_PARAMS] unexpected options'), { code: 'INVALID_PARAMS' });
+      }
+      return [{ ...plugin, iconDataUrl: inlineIcon }];
+    });
+    const rejectMaker = createMobileMakerTransport({ deviceId: 'old-reject', invoke: rejectInvoke as RemoteInvoke });
+    expect(await rejectMaker.listComposerPlugins('/repo')).toEqual([{ ...plugin, iconDataUrl: inlineIcon }]);
+    expect(rejectInvoke.mock.calls).toEqual([
+      ['old-reject', 'ghosts:composer-list', ['/repo', { iconRefs: 1 }]],
+      ['old-reject', 'ghosts:composer-list', ['/repo']],
+    ]);
+    // Subsequent calls go straight to legacy form without another INVALID_PARAMS round-trip.
+    await rejectMaker.listComposerPlugins();
+    expect(rejectInvoke).toHaveBeenLastCalledWith('old-reject', 'ghosts:composer-list', []);
+
+    supportsOptions = true;
+    resetComposerPluginConnection('old-reject');
+    rejectInvoke.mockClear();
+    await rejectMaker.listComposerPlugins('/repo');
+    expect(rejectInvoke.mock.calls).toEqual([['old-reject', 'ghosts:composer-list', ['/repo', { iconRefs: 1 }]]]);
+  });
+
+  it('keeps send-time command expansion lightweight with command cache reuse, omitIcons, TTL expiry, and plugin-push invalidation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-06T00:00:00.000Z'));
+    setMobileAuthOwner('owner-expand');
+    const iconRef = 'b'.repeat(32);
+    const iconDataUrl = 'data:image/png;base64,BIG_ICON';
+    let enabled = true;
+    const invoke = vi.fn(async (_device, channel, args?: unknown[]) => {
+      if (channel === 'ghosts:composer-list') {
+        const opts = args?.[1] as { omitIcons?: boolean; knownIcons?: string[] } | undefined;
+        return [
+          {
+            ...plugin,
+            enabled,
+            iconRef,
+            ...(opts?.omitIcons || opts?.knownIcons?.includes(iconRef) ? {} : { iconDataUrl }),
+          },
+        ];
+      }
+      return { accepted: true };
+    });
+    const maker = createMobileMakerTransport({ deviceId: 'expand-host', invoke: invoke as RemoteInvoke });
+
+    // 1. Opening the palette fetches icons once and populates the command metadata cache.
+    const palette = await maker.listComposerPlugins('/project');
+    expect(palette[0]?.iconDataUrl).toBe(iconDataUrl);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // 2. Sending `$art cat` within the 60 s TTL reuses cached command metadata with ZERO catalog RPCs.
+    await maker.input.enqueue('session', item());
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls[1]?.[1]).toBe('maker:input:enqueue');
+    expect((invoke.mock.calls[1]?.[2]?.[1] as QueuedRemoteMessage).text).toContain('mcp__cindy__ghost_call');
+
+    // 3. A host `plugins` push invalidates command metadata immediately (while preserving cached icons).
+    enabled = false;
+    invalidateComposerPluginCatalogCache('expand-host');
+    await maker.input.enqueue('session', item());
+    expect(invoke.mock.calls[2]).toEqual([
+      'expand-host',
+      'ghosts:composer-list',
+      ['/project', { iconRefs: 1, knownIcons: [iconRef], omitIcons: true }],
+    ]);
+    expect((invoke.mock.calls[3]?.[2]?.[1] as QueuedRemoteMessage).text).toBe('$art cat');
+
+    // 4. After TTL expires, send re-fetches with omitIcons + knownIcons.
+    enabled = true;
+    vi.advanceTimersByTime(COMPOSER_COMMAND_CACHE_TTL_MS + 1);
+    await maker.input.enqueue('session', item());
+    expect(invoke.mock.calls[4]).toEqual([
+      'expand-host',
+      'ghosts:composer-list',
+      ['/project', { iconRefs: 1, knownIcons: [iconRef], omitIcons: true }],
+    ]);
+    expect((invoke.mock.calls[5]?.[2]?.[1] as QueuedRemoteMessage).text).toContain('mcp__cindy__ghost_call');
+  });
+
+  it('restores known icons after a plugins push without caching stale commands', async () => {
+    setMobileAuthOwner('owner-inflight');
+    const iconRef = 'c'.repeat(32);
+    const iconDataUrl = 'data:image/png;base64,KNOWN';
+    let resolveWarm!: (value: unknown) => void;
+    let callNum = 0;
+    const invoke = vi.fn((_device: string, channel: string, _args?: unknown[]) => {
+      if (channel === 'ghosts:composer-list') {
+        callNum += 1;
+        if (callNum === 1) return Promise.resolve([{ ...plugin, iconRef, iconDataUrl }]);
+        if (callNum === 2) {
+          return new Promise((done) => { resolveWarm = done; });
+        }
+        return Promise.resolve([{ ...plugin, enabled: false }]);
+      }
+      return Promise.resolve({ accepted: true });
+    });
+    const maker = createMobileMakerTransport({ deviceId: 'race-host', invoke: invoke as RemoteInvoke });
+
+    await maker.listComposerPlugins('/project');
+    const inflight = maker.listComposerPlugins('/project');
+    expect(invoke).toHaveBeenLastCalledWith('race-host', 'ghosts:composer-list', [
+      '/project', { iconRefs: 1, knownIcons: [iconRef] },
+    ]);
+    invalidateComposerPluginCatalogCache('race-host');
+    resolveWarm([{ ...plugin, iconRef }]);
+    expect((await inflight)[0]?.iconDataUrl).toBe(iconDataUrl);
+
+    // Because the host plugins changed mid-flight, the next send must re-fetch rather than trust the stale list.
+    await maker.input.enqueue('session', item());
+    expect(callNum).toBe(3);
+    expect((invoke.mock.calls.at(-1)?.[2]?.[1] as QueuedRemoteMessage).text).toBe('$art cat');
+  });
+
+  it.each([
+    ['disconnect', resetComposerPluginConnection],
+    ['revocation', evictComposerPluginCacheForDevice],
+  ] as const)('rejects a late icon snapshot after %s', async (_event, invalidate) => {
+    setMobileAuthOwner('owner-late-icons');
+    const deviceId = 'late-icon-host';
+    const iconRef = 'd'.repeat(32);
+    const iconDataUrl = 'data:image/png;base64,KNOWN';
+    let resolveWarm!: (value: unknown) => void;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce([{ ...plugin, iconRef, iconDataUrl }])
+      .mockImplementationOnce(() => new Promise((done) => { resolveWarm = done; }));
+    const maker = createMobileMakerTransport({ deviceId, invoke: invoke as RemoteInvoke });
+    await maker.listComposerPlugins('/project');
+    const inflight = maker.listComposerPlugins('/project');
+    invalidate(deviceId);
+    resolveWarm([{ ...plugin, iconRef }]);
+    await expect(inflight).rejects.toThrow('Plugin catalog read superseded');
   });
 });
