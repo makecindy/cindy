@@ -2835,12 +2835,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (remoteSessionStore.isSessionRunning(session.id)) ids.add(session.id);
       if (liveActivityIndex.get(session.id)?.phase === 'running') ids.add(session.id);
       if (scheduleIndex.get(session.id)?.running) ids.add(session.id);
+    }
+    return ids;
+  }, [homeSessions, homeStatusVersion, liveActivityIndex, scheduleIndex]);
+  const hasOwnRunningTasks = runningSessionIdsRaw.size > 0;
+  const displayRunningSessionIdsRaw = useMemo(() => {
+    if (orcaLeadRunningIds.size === 0) return runningSessionIdsRaw;
+    const ids = new Set(runningSessionIdsRaw);
+    for (const session of homeSessions) {
       if (orcaLeadRunningIds.has(session.id)) ids.add(session.id);
     }
     return ids;
-  }, [homeSessions, homeStatusVersion, liveActivityIndex, orcaLeadRunningIds, scheduleIndex]);
+  }, [homeSessions, orcaLeadRunningIds, runningSessionIdsRaw]);
   const runningSessionIds = useStableValue(
-    runningSessionIdsRaw,
+    displayRunningSessionIdsRaw,
     (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
   );
   const homePriorityItems = useMemo(
@@ -4859,13 +4867,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           setChromeMenuOpen(false);
           guardedPush('/settings');
         }}
-        hasRunningTasks={runningSessionIds.size > 0}
+        hasRunningTasks={hasOwnRunningTasks}
         onLogout={() => void logout()}
         open={chromeMenuOpen}
         user={user}
       />}</MountOnFirstOpen>
       <MountOnFirstOpen open={accountSwitcherOpen}>{() => <AccountSwitcherSheet
-        hasRunningTasks={runningSessionIds.size > 0}
+        hasRunningTasks={hasOwnRunningTasks}
         onAddAccount={() => {
           pendingAccountSwitcherActionRef.current = () => {
             void auth.beginAddAccount();
