@@ -10,7 +10,13 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { formatScheduleDeadline, parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
-import type { CreateScheduleInput, Schedule, ScheduleTemplate, ScheduleWorkspaceKind } from '@cindy/maker-scheduler';
+import {
+  resolveResidentConfig,
+  type CreateScheduleInput,
+  type Schedule,
+  type ScheduleTemplate,
+  type ScheduleWorkspaceKind,
+} from '@cindy/maker-scheduler';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { getDraft, getPersistedVendorModel } from '@/state/newMakerDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -24,6 +30,7 @@ import {
   applyRunMode,
   buildScheduleInput,
   captureBinding,
+  parseScriptTimeoutMs,
   scheduleEngineFormFields,
   sessionAgentKindToScheduleAgentKind,
   PENDING_SESSION_ID,
@@ -575,11 +582,18 @@ export function useScheduleForm(initial: Schedule | null = null): UseScheduleFor
         return { key: 'scheduler.editor.lifecycle.projectWorkspaceRequired' };
       }
       // 心跳超时小于心跳间隔 = 下一拍还没到就被判无响应，保存时就直接拦下。
-      // 留空的两项按引擎默认值算，不参与比较。
-      const heartbeatSec = Number(current.residentHeartbeatSec?.trim() || NaN);
-      const heartbeatTimeoutSec = Number(current.residentHeartbeatTimeoutSec?.trim() || NaN);
-      if (Number.isFinite(heartbeatSec) && Number.isFinite(heartbeatTimeoutSec) && heartbeatTimeoutSec < heartbeatSec) {
-        return { key: 'scheduler.editor.lifecycle.heartbeatTimeoutTooSmall' };
+      // 留空的一项按引擎默认值算：只填 30s 间隔时默认 60s 超时仍合法；
+      // 只填 5s 超时时默认 10s 间隔会被拦下，而不是交给宿主拒收。
+      const heartbeatIntervalMs = parseScriptTimeoutMs(current.residentHeartbeatSec ?? '');
+      const heartbeatTimeoutMs = parseScriptTimeoutMs(current.residentHeartbeatTimeoutSec ?? '');
+      if (heartbeatIntervalMs !== undefined || heartbeatTimeoutMs !== undefined) {
+        const resolved = resolveResidentConfig({
+          ...(heartbeatIntervalMs !== undefined ? { heartbeatIntervalMs } : {}),
+          ...(heartbeatTimeoutMs !== undefined ? { heartbeatTimeoutMs } : {}),
+        });
+        if (resolved.heartbeatTimeoutMs < resolved.heartbeatIntervalMs) {
+          return { key: 'scheduler.editor.lifecycle.heartbeatTimeoutTooSmall' };
+        }
       }
     }
     if (!current.cronExpr.trim()) return { key: 'scheduler.editor.validation.scheduleRequired' };

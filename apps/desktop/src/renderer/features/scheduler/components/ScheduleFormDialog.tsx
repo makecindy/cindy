@@ -132,14 +132,20 @@ print(json.dumps({
     "resultText": "done"
 }))`;
 
-/** 持续运行的协议样板:先 ready,之后每个事件回 event_result,收 stop 才退出。 */
-const SCRIPT_PROTOCOL_RESIDENT_PYTHON_EXAMPLE = `import json, sys
+/** 持续运行的协议样板:先 ready,之后定时心跳、每个事件回 event_result,收 stop 才退出。 */
+const SCRIPT_PROTOCOL_RESIDENT_PYTHON_EXAMPLE = `import json, sys, threading, time
 
 def send(frame):
     print(json.dumps(frame), flush=True)
 
+def heartbeat():
+    while True:
+        time.sleep(10)
+        send({"protocol": "cindy-script/1", "type": "heartbeat"})
+
 send({"protocol": "cindy-script/1", "type": "ready",
       "lifecycle": "resident", "heartbeatIntervalMs": 10000})
+threading.Thread(target=heartbeat, daemon=True).start()
 
 for line in sys.stdin:
     frame = json.loads(line)

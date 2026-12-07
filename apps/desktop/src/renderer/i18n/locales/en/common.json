@@ -21434,7 +21434,7 @@
       },
       "script": {
         "protocolSummary": "stdout must emit one complete cindy-script/1 JSON object per line (JSONL); type must be call or complete. Write regular logs to stderr, and always finish with a complete frame.",
-        "residentProtocolSummary": "A resident script starts once and stays alive: send a ready frame with lifecycle resident, answer every event frame with event_result, and exit only after the host sends stop and you return complete. Regular logs go to stderr.",
+        "residentProtocolSummary": "A resident script starts once and stays alive: send a ready frame with lifecycle resident, then a heartbeat frame at the declared interval, answer every event frame with event_result, and exit only after the host sends stop and you return complete. Regular logs go to stderr.",
         "protocolCapabilities": "When using granted capabilities, the script must also read the host's start and call_result JSONL frames from stdin, then wait for each call result before continuing or emitting complete.",
         "protocolExample": "View minimal Python example without capabilities",
         "command": "Script command",

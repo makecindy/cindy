@@ -1160,6 +1160,10 @@ it('offers resident only for script automations and saves its thresholds', async
   // 协议摘要与示例一起换成常驻样板，用户照抄的就不是一次性 run 结尾的写法。
   expect(screen.getByText('scheduler.editor.script.residentProtocolSummary')).toBeTruthy();
   expect(screen.getByText(/event_result/)).toBeTruthy();
+  // 示例必须演示定时心跳：默认 60s 无响应就会被重启/熔断，照抄无心跳的样板跑不出
+  // 稳定执行体。只断言帧字面量不够——要确认那段发送循环真的被启动了。
+  expect(screen.getByText(/type": "heartbeat"/)).toBeTruthy();
+  expect(screen.getByText(/threading.Thread\(target=heartbeat/)).toBeTruthy();
   // 前置检查只属于一次性运行：切过来后连输入框都不出现。
   expect(screen.queryByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder')).toBeNull();
   fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
@@ -1214,6 +1218,32 @@ it('refuses a heartbeat timeout shorter than its interval', async () => {
       true,
     ),
   );
+});
+
+// 只填了其中一项时，另一项要按引擎默认值参与比较，而不是跳过校验交给宿主拒收。
+it('compares a single heartbeat input against the default for the other one', async () => {
+  const h = mount(schedule({ workingDir: '/tmp/proj' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.lifecycle.resident' }));
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
+    target: { value: 'node app.mjs' },
+  });
+  // 默认间隔 10s：5s 超时必然在下一拍之前判无响应。
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '5' },
+  });
+  h.save();
+  expect(state.warning).toHaveBeenCalledWith('scheduler.editor.lifecycle.heartbeatTimeoutTooSmall');
+  expect(h.onSubmit).not.toHaveBeenCalled();
+  // 默认超时 60s：30s 间隔仍然合法。
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatInterval'), {
+    target: { value: '30' },
+  });
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalled());
 });
 
 it('loads remote host plugin engine catalogue so remote ACP automations can be saved', async () => {

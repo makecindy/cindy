@@ -21681,7 +21681,7 @@
       },
       "script": {
         "protocolSummary": "stdout doit émettre un objet JSON cindy-script/1 complet par ligne (JSONL) ; type doit valoir call ou complete. Écrivez les journaux ordinaires sur stderr et terminez toujours par une trame complete.",
-        "residentProtocolSummary": "Un script en exécution continue démarre une fois et reste actif : envoyez un frame ready avec lifecycle resident, répondez à chaque frame event par event_result, et ne quittez qu'après le frame stop de l'hôte suivi de votre complete. Les journaux ordinaires vont sur stderr.",
+        "residentProtocolSummary": "Un script en exécution continue démarre une fois et reste actif : envoyez un frame ready avec lifecycle resident, puis un frame heartbeat à l’intervalle déclaré, répondez à chaque frame event par event_result, et ne quittez qu’après le frame stop de l’hôte suivi de votre complete. Les journaux ordinaires vont sur stderr.",
         "protocolCapabilities": "Lorsqu'il utilise des capacités accordées, le script doit aussi lire sur stdin les trames JSONL start et call_result de l'hôte, puis attendre le résultat de chaque appel avant de continuer ou d'émettre complete.",
         "protocolExample": "Voir un exemple Python minimal sans capacités",
         "command": "Commande du script",

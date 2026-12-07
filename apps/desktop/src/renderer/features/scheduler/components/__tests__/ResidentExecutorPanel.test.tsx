@@ -67,6 +67,10 @@ describe('ResidentExecutorPanel', () => {
     expect(screen.getByText('scheduler.resident.uptime')).toBeTruthy();
     expect(screen.getByText('scheduler.resident.restarts:3')).toBeTruthy();
     expect(screen.getByText('scheduler.resident.memory')).toBeTruthy();
+    // 这三个读数会原位刷新；数字宽度不固定会让整行左右跳（DESIGN.md 等宽数字）。
+    for (const label of ['scheduler.resident.uptime', 'scheduler.resident.restarts:3', 'scheduler.resident.memory']) {
+      expect(screen.getByText(label).className).toContain('tabular-nums');
+    }
   });
 
   it('reads the log only on demand, caps it at 200 lines and marks restarts', async () => {
@@ -88,5 +92,21 @@ describe('ResidentExecutorPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logRefresh' }));
     await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(2));
+  });
+
+  it('reads the new log instead of showing an empty one when the executor restarts while open', async () => {
+    const residentLog = stubLog(async () => ({ lines: ['first-generation'], restartMarkers: [] }));
+    const { rerender } = render(
+      <ResidentExecutorPanel scheduleId="s1" status={status({})} refreshKey="1000:0" />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logShow' }));
+    await screen.findByText(/first-generation/);
+
+    residentLog.mockImplementation(async () => ({ lines: ['second-generation'], restartMarkers: [] }));
+    rerender(<ResidentExecutorPanel scheduleId="s1" status={status({})} refreshKey="2000:1" />);
+    // 保持展开时必须去读新一代日志：只把旧日志置空会显示成「没有日志」。
+    await screen.findByText(/second-generation/);
+    await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('scheduler.resident.logEmpty')).toBeNull();
   });
 });

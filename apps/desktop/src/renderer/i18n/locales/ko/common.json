@@ -21308,7 +21308,7 @@
       },
       "script": {
         "protocolSummary": "stdout에는 cindy-script/1 형식의 완전한 JSON 객체를 한 줄씩(JSONL) 출력해야 합니다. type은 call 또는 complete만 사용할 수 있습니다. 일반 로그는 stderr에 기록하고 마지막에는 반드시 complete 프레임을 출력하세요.",
-        "residentProtocolSummary": "상주 스크립트는 한 번 시작해 계속 살아 있습니다. lifecycle이 resident인 ready 프레임을 보내고, event 프레임마다 event_result로 응답하며, 호스트가 stop을 보낸 뒤 complete를 반환하고 나서 종료합니다. 일반 로그는 stderr에 기록합니다.",
+        "residentProtocolSummary": "상주 스크립트는 한 번 시작해 계속 살아 있습니다. lifecycle이 resident인 ready 프레임을 보내고, 선언한 간격으로 heartbeat 프레임을 보내며, event 프레임마다 event_result로 응답하고, 호스트가 stop을 보낸 뒤 complete를 반환하고 나서 종료합니다. 일반 로그는 stderr에 기록합니다.",
         "protocolCapabilities": "허용된 기능을 호출하려면 스크립트가 host가 stdin으로 보내는 start 및 call_result JSONL 프레임도 한 줄씩 읽고, 해당 호출 결과를 기다린 뒤 계속 진행하거나 complete를 출력해야 합니다.",
         "protocolExample": "기능을 호출하지 않는 최소 Python 예제 보기",
         "command": "스크립트 명령",

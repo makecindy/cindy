@@ -25,6 +25,7 @@ import {
   scheduleToUserCreateInput,
   buildHookCommandForScriptFile,
   applyRunMode,
+  buildResidentConfig,
   buildScheduleInput,
   scheduleEngineFormFields,
   webhookSourceFormFields,
@@ -1426,5 +1427,31 @@ describe('plugin engine selection', () => {
       modelGroup: 'group-worker',
     }));
     expect(withoutDispatch.modelGroup).toBeUndefined();
+  });
+});
+
+// 运行方式的阈值只有心跳两项可编辑，其余高级项由 API 维护。清空输入必须
+// 真的把这两项从保存载荷里摘掉，否则界面显示「恢复默认」但库里仍是旧值。
+describe('buildResidentConfig', () => {
+  it('drops editable heartbeat fields when their inputs are cleared', () => {
+    expect(buildResidentConfig({
+      lifecycle: 'resident',
+      residentHeartbeatSec: '',
+      residentHeartbeatTimeoutSec: '',
+      residentConfigBase: {
+        heartbeatIntervalMs: 5_000,
+        heartbeatTimeoutMs: 30_000,
+        startTimeoutMs: 45_000,
+      },
+    })).toEqual({ startTimeoutMs: 45_000 });
+  });
+
+  it('writes only the fields the user actually filled', () => {
+    expect(buildResidentConfig({
+      lifecycle: 'resident',
+      residentHeartbeatSec: '15',
+      residentHeartbeatTimeoutSec: '',
+      residentConfigBase: { heartbeatIntervalMs: 5_000, heartbeatTimeoutMs: 30_000, stopGraceMs: 8_000 },
+    })).toEqual({ heartbeatIntervalMs: 15_000, stopGraceMs: 8_000 });
   });
 });

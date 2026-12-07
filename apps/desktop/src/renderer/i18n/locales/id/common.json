@@ -21404,7 +21404,7 @@
       },
       "script": {
         "protocolSummary": "stdout harus menulis satu objek JSON cindy-script/1 lengkap per baris (JSONL); type hanya boleh call atau complete. Tulis log biasa ke stderr, dan skrip harus selalu berakhir dengan satu frame complete.",
-        "residentProtocolSummary": "Skrip yang berjalan terus dimulai sekali dan tetap hidup: kirim frame ready dengan lifecycle resident, jawab setiap frame event dengan event_result, dan keluar hanya setelah host mengirim stop lalu Anda mengirim complete. Log biasa ditulis ke stderr.",
+        "residentProtocolSummary": "Skrip yang berjalan terus dimulai sekali dan tetap hidup: kirim frame ready dengan lifecycle resident, lalu frame heartbeat pada interval yang dinyatakan, jawab setiap frame event dengan event_result, dan keluar hanya setelah host mengirim stop lalu Anda mengirim complete. Log biasa ditulis ke stderr.",
         "protocolCapabilities": "Saat memakai kemampuan yang diizinkan, skrip juga harus membaca frame JSONL start dan call_result dari host di stdin, lalu menunggu hasil setiap panggilan sebelum melanjutkan atau menulis complete.",
         "protocolExample": "Lihat contoh Python minimal tanpa kemampuan",
         "command": "Perintah skrip",

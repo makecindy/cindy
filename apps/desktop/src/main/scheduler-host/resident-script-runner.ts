@@ -101,10 +101,8 @@ export class ResidentScriptExecutor {
   /** 观察到的后代身份（pid → 出生标识）：根退出后中间父进程消失，仍需按血缘回收。 */
   private readonly knownDescendants = new Map<number, string>();
   private descendantScanTimer: NodeJS.Timeout | null = null;
-  /** 宿主主动杀过进程树；此时退出清理已由 taskkill/组杀负责，避免重复扫描。 */
+  /** 宿主已主动执行树杀：退出清理由 taskkill/进程组杀负责，避免重复扫描。 */
   private hostTerminating = false;
-  /** 已请求 stop/收尾，根进程退出属于预期路径；只对意外退出做后代清扫。 */
-  private exitRequested = false;
   private readonly stderrLinesPerSecond: number;
   private peerProtocol: 'cindy-script/1' | 'xdt-maker-script/1' | null = null;
   private readonly session = createScriptFrameSession({ mode: 'resident' });
@@ -264,13 +262,11 @@ export class ResidentScriptExecutor {
 
   /** Ask the script to exit; it must answer with a final complete. */
   sendStop(reason: string): void {
-    this.exitRequested = true;
     this.writeFrame({ type: 'stop', reason });
   }
 
   /** Close stdin after the final complete and all inflight calls settled. */
   finishLifecycle(): void {
-    this.exitRequested = true;
     const finish = () => {
       try {
         this.child?.stdin?.end();
@@ -576,9 +572,10 @@ export class ResidentScriptExecutor {
 
   private async finalizeExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): Promise<void> {
     try {
-      // 根进程自行退出时先清完后代再通知监督器；宿主主动 kill / stop / 收尾
-      // 的路径已由 taskkill、进程组杀或脚本自身负责，不再重复扫描。
-      if (!this.hostTerminating && !this.exitRequested) await this.killLeftoverDescendants();
+      // 自行退出与收到 stop 都先清完后代再通知监督器：脚本可能先起一个后台
+      // 子进程再自己退出，若按「stop 是预期路径」跳过，停用后它会继续活着，
+      // 并在重启时与新执行体抢同一份资源。宿主主动树杀由 kill 路径负责。
+      if (!this.hostTerminating) await this.killLeftoverDescendants();
     } finally {
       this.exitInfo = { code, signal, ...(error ? { error } : {}) };
       // 正常退出同样要撤销进程面板登记，否则面板会留下一个已经不存在的脚本条目。

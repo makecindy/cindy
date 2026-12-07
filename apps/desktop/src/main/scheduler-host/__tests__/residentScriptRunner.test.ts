@@ -113,6 +113,24 @@ rl.on('line', line => {
 rl.on('close', () => process.exit(0));
 `;
 
+const orphanOnStopFixture = (pidFile: string) => `
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000);'], { stdio: 'ignore', detached: process.platform === 'win32' });
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs }) + '\\n');
+  } else if (frame.type === 'stop') {
+    // 只退出根进程，把后台子进程留给宿主按血缘清掉。
+    setTimeout(() => process.exit(0), 50);
+  }
+});
+`;
+
 const orphanFixture = (pidFile: string) => `
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -251,6 +269,30 @@ describe('ResidentScriptExecutor (real child process)', () => {
     await vi.waitFor(async () => {
       await expect(readFile(pidFile, 'utf8')).resolves.toMatch(/^\d+$/);
     }, { timeout: 5_000 });
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 10_000 });
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    await vi.waitFor(() => {
+      let alive = true;
+      try {
+        process.kill(pid, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    }, { timeout: 5_000 });
+  });
+
+  it('kills descendants left behind when the script exits after a normal stop', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-resident-stop-orphan-'));
+    dirs.push(dir);
+    const pidFile = join(dir, 'grandchild.pid');
+    const { instance, onExit } = executor(await fixtureCommand(orphanOnStopFixture(pidFile)));
+    instance.start();
+    await instance.waitForReady(5_000);
+    await vi.waitFor(async () => {
+      await expect(readFile(pidFile, 'utf8')).resolves.toMatch(/^\d+$/);
+    }, { timeout: 5_000 });
+    instance.sendStop('pause');
     await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 10_000 });
     const pid = Number((await readFile(pidFile, 'utf8')).trim());
     await vi.waitFor(() => {

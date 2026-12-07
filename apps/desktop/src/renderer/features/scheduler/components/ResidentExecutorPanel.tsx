@@ -5,7 +5,7 @@
  * 日志只读、手动刷新，最多 200 行；重启分界用行号表达，这里渲染成一条分隔。
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
@@ -37,6 +37,8 @@ export function ResidentExecutorPanel({
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const cacheKey = `${scheduleId}:${refreshKey ?? ''}`;
+  const cacheKeyRef = useRef(cacheKey);
+  cacheKeyRef.current = cacheKey;
 
   const loadLog = useCallback(async () => {
     const api = window.electronAPI?.maker?.schedule;
@@ -48,13 +50,22 @@ export function ResidentExecutorPanel({
     setFailed(false);
     try {
       const next = await api.residentLog(scheduleId);
+      // 请求期间切换了自动化或执行体已重启：迟到结果不能覆盖当前键的日志。
+      if (cacheKeyRef.current !== cacheKey) return;
       setLog({ key: cacheKey, lines: next.lines.slice(-LOG_LIMIT), restartMarkers: next.restartMarkers });
     } catch {
-      setFailed(true);
+      if (cacheKeyRef.current === cacheKey) setFailed(true);
     } finally {
-      setLoading(false);
+      if (cacheKeyRef.current === cacheKey) setLoading(false);
     }
   }, [cacheKey, scheduleId]);
+
+  // 展开状态下 cacheKey 变化（切换自动化/执行体重启）时主动读取新日志：
+  // 只把旧日志置空会让用户看到「没有日志」，而不是「尚未读取」。
+  useEffect(() => {
+    if (!open || log?.key === cacheKey) return;
+    void loadLog();
+  }, [cacheKey, loadLog, log?.key, open]);
 
   const toggleLog = () => {
     if (open) {
@@ -62,7 +73,6 @@ export function ResidentExecutorPanel({
       return;
     }
     setOpen(true);
-    if (log?.key !== cacheKey) void loadLog();
   };
 
   const state = status?.state ?? 'unknown';
@@ -84,17 +94,17 @@ export function ResidentExecutorPanel({
         </span>
         <ResidentStateChip state={state} />
         {status?.startedAt != null && state !== 'unknown' && (
-          <span className="text-11 text-[var(--cmd-palette-item-meta)]">
+          <span className="text-11 tabular-nums text-[var(--cmd-palette-item-meta)]">
             {t('scheduler.resident.uptime', { duration: formatDuration(status.startedAt, Date.now()) })}
           </span>
         )}
         {status && status.restartCount > 0 && (
-          <span className="text-11 text-[var(--cmd-palette-item-meta)]">
+          <span className="text-11 tabular-nums text-[var(--cmd-palette-item-meta)]">
             {t('scheduler.resident.restarts', { count: status.restartCount })}
           </span>
         )}
         {status?.memoryMb != null && (
-          <span className="text-11 text-[var(--cmd-palette-item-meta)]">
+          <span className="text-11 tabular-nums text-[var(--cmd-palette-item-meta)]">
             {t('scheduler.resident.memory', { mb: Math.round(status.memoryMb) })}
           </span>
         )}

@@ -655,6 +655,42 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(supervisor.statusFor(input.id).state).toBe('ready');
   });
 
+  it('does not resurrect a schedule stopped while a manual restart was waiting for the old process', async () => {
+    const { supervisor, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+
+    // 重启先同步地把旧执行体 kill 掉，再在 waitForExit 上让出事件循环；
+    // 停用请求正好落在这段窗口里，它就是更新的用户决定。
+    const restarting = supervisor.restart(input);
+    await supervisor.release({
+      schedule: { ...input, status: 'paused' },
+      signal: signal(),
+    });
+    await restarting;
+
+    // 旧进程的退出回调只会落一条 stopped 租约，不能再起一个新的执行体。
+    expect(fakes).toHaveLength(1);
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+  });
+
+  it('refuses a manual restart for an automation that is not active', async () => {
+    const { supervisor, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    await supervisor.restart({ ...input, status: 'paused' });
+    expect(fakes).toHaveLength(1);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
   it('lets only the newer generation survive a concurrent takeover', async () => {
     const leaseStore = new MemoryLeaseStore();
     const fakes: ReturnType<typeof makeFake>[] = [];

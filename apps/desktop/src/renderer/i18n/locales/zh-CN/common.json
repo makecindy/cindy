@@ -21308,7 +21308,7 @@
       },
       "script": {
         "protocolSummary": "stdout 必须逐行输出 cindy-script/1 的完整 JSON 对象（JSONL）；type 只能是 call 或 complete。普通日志请写入 stderr，并且脚本必须最终输出一个 complete 帧。",
-        "residentProtocolSummary": "常驻脚本只启动一次：先发一条 ready 帧（lifecycle 为 resident），之后每个事件帧都用 event_result 应答；宿主发 stop 帧、脚本回 complete 后退出。普通日志请写入 stderr。",
+        "residentProtocolSummary": "常驻脚本只启动一次：先发一条 ready 帧（lifecycle 为 resident），之后按声明间隔定时发送 heartbeat 帧，每个事件帧都用 event_result 应答；宿主发 stop 帧、脚本回 complete 后退出。普通日志请写入 stderr。",
         "protocolCapabilities": "如需调用已授权能力，脚本还必须逐行读取 stdin 中 host 发送的 start 和 call_result JSONL 帧，并等待对应调用结果后再继续或输出 complete。",
         "protocolExample": "查看不调用能力的最小 Python 示例",
         "command": "脚本命令",

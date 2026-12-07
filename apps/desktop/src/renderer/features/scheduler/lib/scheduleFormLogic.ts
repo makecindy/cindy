@@ -734,8 +734,12 @@ export function buildResidentConfig(
   const heartbeatTimeoutMs = parseScriptTimeoutMs(form.residentHeartbeatTimeoutSec ?? '');
   // 从已有配置出发：界面只改两项，其余（启动超时、停止宽限、重启上限、
   // 熔断冷却、内存上限）必须原样带回，否则保存一次就把其他入口设的值抹回默认。
+  // 这两个可编辑字段必须先摘掉再按输入重建：清空输入表示恢复引擎默认值，
+  // 若只做条件覆盖，旧值会继续被保存，界面看起来「清不掉」。
+  const { heartbeatIntervalMs: _ignoredInterval, heartbeatTimeoutMs: _ignoredTimeout, ...base } =
+    form.residentConfigBase ?? {};
   return {
-    ...(form.residentConfigBase ?? {}),
+    ...base,
     ...(heartbeatIntervalMs ? { heartbeatIntervalMs } : {}),
     ...(heartbeatTimeoutMs ? { heartbeatTimeoutMs } : {}),
   };

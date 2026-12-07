@@ -122,6 +122,11 @@ interface Instance {
   startTimedOut: boolean;
   desired: boolean;
   stopping: boolean;
+  /**
+   * 停用/收尾的次数。手动重启会在等待旧进程退出时丢掉 desired，
+   * 用这个计数分辨「重启自己放下」和「用户在等待期间停用」。
+   */
+  stopEpoch: number;
   executor: ResidentScriptExecutor | null;
   pid: number | null;
   startedAt: number | null;
@@ -209,6 +214,7 @@ export class ResidentSupervisor {
     inst.schedule = input.schedule;
     inst.desired = false;
     inst.stopping = true;
+    inst.stopEpoch += 1;
     await this.stopInstance(inst, input.signal, inst.config.stopGraceMs);
   }
 
@@ -310,7 +316,9 @@ export class ResidentSupervisor {
 
   /** 手动重启：清熔断、立即尝试，不等冷却。 */
   async restart(schedule: Schedule): Promise<void> {
+    if (this.shuttingDown || schedule.status !== 'active') return;
     const inst = this.instanceFor(schedule, resolveResidentConfig(schedule.residentConfig));
+    const stopEpoch = inst.stopEpoch;
     inst.hardCircuit = false;
     inst.circuitUntil = null;
     inst.attempt = 0;
@@ -323,6 +331,9 @@ export class ResidentSupervisor {
       await executor.waitForExit(inst.config.stopGraceMs);
       this.clearBackoff(inst);
     }
+    // 等待旧进程退出期间，用户可能从其他控制端停用了这条自动化：
+    // 那是一个更新的决定，重启不能再把 desired/stopping 改回去。
+    if (this.shuttingDown || inst.stopEpoch !== stopEpoch) return;
     inst.desired = true;
     inst.stopping = false;
     await this.startInstance(inst);
@@ -498,6 +509,7 @@ export class ResidentSupervisor {
       startTimedOut: false,
       desired: false,
       stopping: false,
+      stopEpoch: 0,
       executor: null,
       pid: null,
       startedAt: null,

@@ -21308,7 +21308,7 @@
       },
       "script": {
         "protocolSummary": "stdout 必須逐行輸出 cindy-script/1 的完整 JSON 物件（JSONL）；type 只能是 call 或 complete。普通日誌請寫入 stderr，並且指令碼必須最終輸出一個 complete 幀。",
-        "residentProtocolSummary": "常駐腳本只啟動一次：先送一條 ready 幀（lifecycle 為 resident），之後每個事件幀都用 event_result 應答；宿主送 stop 幀、腳本回 complete 後結束。一般日誌請寫入 stderr。",
+        "residentProtocolSummary": "常駐腳本只啟動一次：先送一條 ready 幀（lifecycle 為 resident），之後按宣告間隔定時送出 heartbeat 幀，每個事件幀都用 event_result 應答；宿主送 stop 幀、腳本回 complete 後結束。一般日誌請寫入 stderr。",
         "protocolCapabilities": "如需呼叫已授權能力，指令碼還必須逐行讀取 stdin 中 host 傳送的 start 和 call_result JSONL 幀，並等待對應呼叫結果後再繼續或輸出 complete。",
         "protocolExample": "檢視不呼叫能力的最小 Python 示例",
         "command": "指令碼命令",
