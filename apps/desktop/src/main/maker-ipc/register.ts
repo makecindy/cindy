@@ -43,6 +43,7 @@ import {
 import {
   invalidateLocalUserPromptRuntimes,
   whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
 } from '../maker-host/user-prompt-runtime-invalidation.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
@@ -10249,7 +10250,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
         maker.readLocalStartupUserPromptGeneration();
     }
-    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && o.userPrompt !== undefined) {
+    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId) {
       (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
         maker.readLocalStartupUserPromptGeneration();
       try {
@@ -14915,6 +14916,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       if (live) {
+        lockStage = 'live-send-gate';
+        await whenUserPromptInvalidationSettled();
+        if (
+          live.hasPendingSoftRetirement?.()
+          && (await live.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+        ) {
+          live = undefined;
+        } else {
         lockStage = 'live-send';
         try {
           const sendResult = await sendUserMessageWithAwaitedGitBaseline(live, message, clientId, {
@@ -15000,6 +15009,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             errorCode: 'INTERNAL' as const,
             message: err instanceof Error ? err.message : String(err),
           };
+        }
         }
       }
 

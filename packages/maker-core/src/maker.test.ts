@@ -850,6 +850,24 @@ describe('Maker user prompt generation fence', () => {
     expect(session.id).toBe('local-cx-ok');
   });
 
+  it('fails closed on the startup-prompt fence for unknown agent kinds', async () => {
+    const handle = createHandle({ id: 'cx-unknown-kind', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    await expect(maker.createSession({
+      id: 'local-unknown-kind',
+      agentKind: 'future-engine',
+      workingDir: '/repo',
+      model: 'm',
+    } as unknown as Parameters<typeof maker.createSession>[0])).rejects.toThrow();
+    expect(maker.listActiveSessions()).toEqual([]);
+  });
+
   it('retires a startup whose snapshot predates a save made during preflight via startupUserPromptGeneration', async () => {
     const handle = createHandle({ id: 'cx-preflight', agentKind: 'codex' });
     handle.close = vi.fn(async () => undefined);

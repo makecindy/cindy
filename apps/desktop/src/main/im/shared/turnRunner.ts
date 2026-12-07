@@ -2955,7 +2955,7 @@ export function createTurnRunner(
     } = {};
     if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
       await whenColdCodexMarkerSweepSettled();
-      try {
+      const applyStartupPromptPatch = async (): Promise<void> => {
         const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
         if (typeof latestPrompt.userPrompt === 'string') {
           coldStartPatch = {
@@ -2964,7 +2964,12 @@ export function createTurnRunner(
             startupUserPromptGeneration: latestPrompt.generation,
           };
         }
+      };
+      try {
+        await applyStartupPromptPatch();
       } catch {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        await applyStartupPromptPatch();
       }
     }
     const makerSession = await runtime.createSession({

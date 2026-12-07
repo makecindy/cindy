@@ -59,6 +59,22 @@ export interface SessionBeforeStartContext {
   remoteHostId?: string;
 }
 
+function consumesStartupUserPrompt(kind: EngineKind): boolean {
+  switch (kind) {
+    case 'claude-code':
+    case 'codex':
+    case 'pi':
+      return true;
+    case 'acp':
+      return false;
+    default: {
+      const exhaustive: never = kind;
+      void exhaustive;
+      return true;
+    }
+  }
+}
+
 export interface SessionStartFailureContext {
   sessionId: string;
   options: CreateSessionOptions;
@@ -606,7 +622,7 @@ export class Maker {
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
     const localUserPromptGeneration = (
-      opts.agentKind !== 'acp' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
+      consumesStartupUserPrompt(opts.agentKind) && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? (typeof opts.startupUserPromptGeneration === 'number'
       ? opts.startupUserPromptGeneration
       : this.localUserPromptRuntimeGeneration)
