@@ -7388,6 +7388,10 @@ export function handleStreamEvent(
             )
           : -1;
       if (existingUpdatableToolIdx >= 0) {
+        const previous = finalized.messages[existingUpdatableToolIdx];
+        if (toolName === 'update_plan' && !event.source &&
+            (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
+            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) return finalized;
         const messages = finalized.messages.slice();
         messages[existingUpdatableToolIdx] = {
           ...messages[existingUpdatableToolIdx],

@@ -2364,17 +2364,16 @@ function rememberLivePlanContent(
 function overlayLivePlanSnapshot(sessionId: string, message: RemoteMessage): RemoteMessage {
   if (message.role !== 'tool_use') return message;
   const sessionSnapshots = livePlanSnapshots.get(sessionId);
-  if (!sessionSnapshots) return message;
   const contentToolUseId = readString(message.content, 'toolUseId');
-  const snapshot = sessionSnapshots.get(`persist:${message.id}`)
-    ?? sessionSnapshots.get(`persist:${message.clientId}`)
-    ?? (message.toolUseId ? sessionSnapshots.get(`tool:${message.toolUseId}`) : undefined)
-    ?? (contentToolUseId ? sessionSnapshots.get(`tool:${contentToolUseId}`) : undefined);
+  const toolUseId = message.toolUseId || contentToolUseId;
+  const snapshot = sessionSnapshots?.get(`persist:${message.id}`)
+    ?? sessionSnapshots?.get(`persist:${message.clientId}`)
+    ?? (toolUseId ? sessionSnapshots?.get(`tool:${toolUseId}`) : undefined);
   // A reconnect can deliver the durable terminal row without its live done.
   // Promote the seal into the overlay so a later ordinary DB echo cannot undo it.
-  if (snapshot && isRecord(message.content) &&
+  if (toolUseId?.startsWith('plan:') && isRecord(message.content) && message.content.toolName === 'update_plan' &&
       (message.content.terminalPlanSnapshot === true || message.content.turnCompleted === false)) {
-    rememberLivePlanContent(sessionId, snapshot.toolUseId, message.content);
+    rememberLivePlanSnapshot(sessionId, { toolUseId, persistId: message.clientId || message.id, content: message.content });
     return message;
   }
   return snapshot
@@ -2442,6 +2441,11 @@ function applyLivePlanToolUseMessage(
 
   const toolUseId = readString(data, 'toolUseId');
   if (!toolUseId) return { handled: true, changed: false };
+  const previous = livePlanSnapshots.get(sessionId)?.get(`tool:${toolUseId}`)?.content;
+  if (event.source == null && data.runtimeActivity === 'snapshot' &&
+      (previous?.terminalPlanSnapshot === true || previous?.turnCompleted === false)) {
+    return { handled: true, changed: false };
+  }
   const content = {
     toolUseId,
     toolName: 'update_plan',
@@ -4411,7 +4415,8 @@ export const remoteSessionStore = {
   ): void {
     if (!messageWriteAllowed(sessionId, options.authority)) return;
     const textFlushed = flushPendingTextDelta(sessionId);
-    const next = normalizeWindowForRetention(sessionId, normalizeMessages(list));
+    const next = normalizeWindowForRetention(sessionId, normalizeMessages(list))
+      .map(message => overlayLivePlanSnapshot(sessionId, message));
     const projectionSettled = settleInputProjectionFromMessages(sessionId, next);
     // 记账在相等早退**之前**:这一页是服务端一次给出的连续段,它带来的连续性结论与"窗口内容有没有
     // 变"无关。冷开缓存恰好与服务端最新页逐行相同时(常态)若被早退跳过,这次权威响应就白来了 ——
@@ -4452,7 +4457,9 @@ export const remoteSessionStore = {
       }
     }
     const existingKeys = new Set(existing.map(messageKey));
-    const next = normalizeMessages([...list.filter((message) => !existingKeys.has(messageKey(message))), ...existing]);
+    const added = list.filter(message => !existingKeys.has(messageKey(message)))
+      .map(message => overlayLivePlanSnapshot(sessionId, message));
+    const next = normalizeMessages([...added, ...existing]);
     if (next.length === 0) {
       if (textFlushed) emit();
       return;

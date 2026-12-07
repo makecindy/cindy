@@ -1323,6 +1323,8 @@ describe('makerChatStore text delta batching', () => {
     }
     onEvent?.({ sessionId: SESSION_ID, event: { type, data: { ...data, acpPlanTurnId: 'current' } } });
     onEvent?.({ sessionId: SESSION_ID, event: { type: 'done', data: { stopReason: 'end_turn', acpPlanTurnId: 'current' } } });
+    onEvent?.({ sessionId: SESSION_ID, persistId: 'current', event: { type: 'tool_use',
+      data: { toolUseId: 'plan:current', toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: [] } } } });
     const plans = makerChatStore.getSnapshot(SESSION_ID).messages.filter(m => m.toolName === 'update_plan');
     expect(plans[1]?.terminalPlanSnapshot === true).toBe(type === 'done' && 'stopReason' in data && data.stopReason === 'end_turn');
     expect(plans[0]).not.toMatchObject(stamp);

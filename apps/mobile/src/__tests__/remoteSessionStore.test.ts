@@ -2347,8 +2347,15 @@ describe('remoteSessionStore', () => {
     remoteSessionStore.setMessages('s1', [row]);
     remoteSessionStore.applyMakerEvent('s1', { type: 'tool_use', data: row.content }, 'plan-row');
     remoteSessionStore.applyMakerEvent('s1', { type, data: { ...data, acpPlanTurnId: 'owned' } });
+    const staleEvent = { type: 'tool_use', data: { ...row.content, runtimeActivity: 'snapshot', input: { plan: [] } } };
+    remoteSessionStore.applyMakerEvent('s1', staleEvent, 'plan-row');
     remoteSessionStore.mergeMessages('s1', [row]);
     expect(remoteSessionStore.getMessages('s1')[0]?.content).toMatchObject({ ...stamp, input: row.content.input });
+    const coldRow = { ...row, sessionId: 'cold' };
+    remoteSessionStore.setMessages('cold', [{ ...coldRow, content: { ...row.content, ...stamp } }]);
+    remoteSessionStore.mergeMessages('cold', [coldRow]);
+    remoteSessionStore.applyMakerEvent('cold', staleEvent, 'plan-row');
+    expect(remoteSessionStore.getMessages('cold')[0]?.content).toMatchObject({ ...stamp, input: row.content.input });
   });
 
   it('stamps the turn plan as failed on a codex terminal error, through live-plan overlays', () => {
