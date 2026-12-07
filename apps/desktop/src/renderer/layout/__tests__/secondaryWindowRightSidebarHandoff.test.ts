@@ -1,18 +1,3 @@
-/**
- * secondaryWindowRightSidebarHandoff.test.ts
- * ---------------------------------------------------------------------------
- * 测试价值:
- * - 生产入口与可观察结果: yieldRightSidebarToSecondaryWindow / applySecondaryWindowRightSidebarHandoff；
- *   验证老窗口正开着目标任务右侧栏时会保留展开偏好（不覆写 collapsed=true）、释放该任务的
- *   browser webview 与 terminal PTY、退出最大化、关闭老窗口右侧栏并回传非持久化快照；新窗口
- *   收到交接后按当前是否已落地该 session 立即展开或登记待展开，并导入快照。
- * - Bug／规则依据: 任务在新窗口中打开时右侧栏无缝迁移到新窗口且老窗口同步关闭，避免双窗口争夺
- *   webview/PTY 或因老窗口关闭把任务偏好误写回折叠。
- * - 现有覆盖缺口: 新增 renderer 侧右侧栏移交辅助逻辑，此前无测试覆盖。
- * - 最小失败输入: 纯依赖注入调用。
- * - tier: unit。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {

@@ -1,19 +1,3 @@
-/**
- * Orca Lead 行汇总 Worker 的出错 / 等待确认(2026-10 用户裁决)。
- *
- * Worker 不进普通侧栏；出错读取 sessionAttentionStore 的 error，等待确认读取
- * awaiting 或未处理交互，避免看过 Worker 后丢失蓝点。
- * 这里把它投到所属 Lead 行上,只做读侧派生:
- *   - 只汇总 error / awaiting;Worker 的 'done' 不汇总(完成由 Lead 被回报唤起的那一轮表达)。
- *   - 优先级:出错 > 等待确认 > Lead 自己的状态(与行内 error > awaiting > done 同一张表)。
- *   - 等待确认在未处理交互或任务 awaiting 任一存在时保持；不新增清除或通知逻辑。
- *
- * ⚠️ 汇总结果**不写回** sessionAttentionStore:那份会同步到 Main(Dock / 灵动岛 / 远端),
- * 还会被「导航即已读」的被动清除抹掉,破坏 Lead 自己的 attention 生命周期与完成保持判定。
- *
- * 提问按真实聊天任务读取本机状态或设备活动镜像；完成和出错沿用原有本机汇总规则。
- */
-
 import { useSyncExternalStore } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -48,7 +32,6 @@ type LeadWorkerSessions = readonly [leadSessionId: string, workerSessionIds: rea
 
 const ATTENTION_RANK: Record<AttentionKind, number> = { done: 1, awaiting: 2, error: 3 };
 
-/** 按 Lead 汇总其 Worker 的 error / awaiting;Worker 的 done 不汇总。 */
 export function deriveOrcaLeadWorkerAttention(
   leads: Iterable<LeadWorkerSessions>,
   attentionKinds: ReadonlyMap<string, AttentionKind>,
@@ -73,7 +56,6 @@ export function deriveOrcaLeadWorkerAttention(
   return result;
 }
 
-/** Resolve on activation: a question can be answered while its Lead is visible. */
 export function pendingOrcaWorkerQuestion(leadId: string): { workerSessionId: string; chatSessionId: string } | undefined {
   refreshCache();
   if (cachedStatuses?.get(leadId)?.hasPendingAskUser ||
@@ -81,7 +63,6 @@ export function pendingOrcaWorkerQuestion(leadId: string): { workerSessionId: st
   return cachedQuestionTargets.get(leadId);
 }
 
-/** Lead 自身 kind 与 Worker 汇总取严重度更高的一档(error > awaiting > done)。 */
 export function mergeOrcaLeadAttentionKind(
   own: AttentionKind | undefined,
   worker: OrcaLeadWorkerAttentionKind | undefined,
@@ -91,7 +72,6 @@ export function mergeOrcaLeadAttentionKind(
   return ATTENTION_RANK[worker] > ATTENTION_RANK[own] ? worker : own;
 }
 
-/** 整表合并;没有任何改动时原样返回入参引用,下游 memo 不被打穿。 */
 export function mergeOrcaLeadAttentionKinds(
   attentionKinds: ReadonlyMap<string, AttentionKind>,
   leadAttention: ReadonlyMap<string, OrcaLeadWorkerAttentionKind>,
@@ -107,7 +87,6 @@ export function mergeOrcaLeadAttentionKinds(
   return merged ?? attentionKinds;
 }
 
-/** 未读集合并入有 Worker 汇总的 Lead;没有新增成员时原样返回入参引用。 */
 export function mergeOrcaLeadNotifications(
   notifications: ReadonlySet<string>,
   leadAttention: ReadonlyMap<string, OrcaLeadWorkerAttentionKind>,
@@ -132,9 +111,6 @@ function sameLeadAttention(
   return true;
 }
 
-// —— 模块级派生快照 ——
-// useSyncExternalStore 要求内容不变时返回同一引用:按上游快照引用 / 版本号缓存,
-// 内容没变就复用旧 Map,逐行订阅与整表订阅都不会被无关广播惊动。
 const EMPTY_LEAD_ATTENTION: ReadonlyMap<string, OrcaLeadWorkerAttentionKind> = new Map();
 let cachedAttentionKinds: ReadonlyMap<string, AttentionKind> | null = null;
 let cachedProjectionVersion = -1;
@@ -228,8 +204,6 @@ function refreshCache(): void {
   cachedLeadAttention = leadAttention;
 }
 
-// 两组订阅者只在各自关心的派生结果换引用时才被唤醒:逐行订阅 Lead 汇总的组件不会因
-// 无关会话的 attention 或 Worker 状态变化而全部重跑 getSnapshot。上游订阅按需建立。
 const leadAttentionListeners = new Set<() => void>();
 const mergedKindsListeners = new Set<() => void>();
 let unsubscribeUpstream: (() => void) | null = null;
@@ -281,32 +255,24 @@ function subscribeDerived(listeners: Set<() => void>, listener: () => void): () 
   };
 }
 
-/** Lead 汇总表换引用(内容变化)时通知。 */
 export function subscribeOrcaLeadWorkerAttention(listener: () => void): () => void {
   return subscribeDerived(leadAttentionListeners, listener);
 }
 
-/** 合并后的 kind 表换引用时通知(与 sessionAttentionStore 每次广播同频)。 */
 export function subscribeSessionAttentionKindsWithOrcaLeads(listener: () => void): () => void {
   return subscribeDerived(mergedKindsListeners, listener);
 }
 
-/** Lead → 汇总的 Worker kind。 */
 export function getOrcaLeadWorkerAttention(): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
   refreshCache();
   return cachedLeadAttention;
 }
 
-/** sessionAttentionStore 的 kind 表并入 Lead 汇总;无 Orca 汇总时与原表同一引用。 */
 export function getSessionAttentionKindsWithOrcaLeads(): ReadonlyMap<string, AttentionKind> {
   refreshCache();
   return cachedMergedKinds;
 }
 
-/**
- * Worker 自身事件是否单独发通知:只放行本机 Worker 的出错与需要确认;完成仍不单独通知,
- * 等 Lead 被回报唤起的那一轮以 Lead 名义统一通知。远程控制另一台电脑的 Worker 不在范围内。
- */
 export function shouldNotifyOrcaWorkerEvent(
   kind: 'done' | 'error' | 'needs-reply',
   worker: { deviceLinkDeviceId?: string | null },
@@ -314,7 +280,6 @@ export function shouldNotifyOrcaWorkerEvent(
   return kind !== 'done' && !worker.deviceLinkDeviceId;
 }
 
-/** Worker 通知标题:「Lead 标题 · Worker 标题」;找不到 Lead 时退回 Worker 标题。 */
 export function formatOrcaWorkerNotificationTitle(
   workerTitle: string,
   leadTitle: string | null,
@@ -322,7 +287,6 @@ export function formatOrcaWorkerNotificationTitle(
   return leadTitle ? `${leadTitle} · ${workerTitle}` : workerTitle;
 }
 
-/** Worker 会话所属的本机 Lead(按已持有的投影反查);查不到返回 null。 */
 export function findOrcaLeadSessionIdForWorker(workerSessionId: string): string | null {
   for (const [leadSessionId, snapshot] of listRetainedWorkerProjections()) {
     if (snapshot.workers.some((worker) => worker.sessionId === workerSessionId)) {
@@ -332,10 +296,6 @@ export function findOrcaLeadSessionIdForWorker(workerSessionId: string): string 
   return null;
 }
 
-/**
- * 逐行用:只订阅本行 Lead 的汇总 kind(primitive 快照),其它 Lead 或无关会话变化不重渲染。
- * 性能不变量同 useSessionAttentionKind,列表行禁止改用下面的整表 hook。
- */
 export function useOrcaLeadWorkerAttentionKind(
   sessionId: string,
 ): OrcaLeadWorkerAttentionKind | undefined {
@@ -343,7 +303,6 @@ export function useOrcaLeadWorkerAttentionKind(
   return useSyncExternalStore(subscribeOrcaLeadWorkerAttention, getSnapshot, getSnapshot);
 }
 
-/** 聚合视图用:整张 Lead 汇总表(只在内容变化时换引用)。 */
 export function useOrcaLeadWorkerAttention(): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
   return useSyncExternalStore(
     subscribeOrcaLeadWorkerAttention,
@@ -361,10 +320,6 @@ export function useRemoteOrcaQuestionLeadRows(): ReadonlySet<string> {
   return useSyncExternalStore(subscribeOrcaLeadWorkerAttention, getRemoteOrcaQuestionLeadRows, getRemoteOrcaQuestionLeadRows);
 }
 
-/**
- * 聚合视图用:替代 useSessionAttentionKinds,Lead 的 kind 已并入 Worker 汇总。
- * 与 useSessionAttentionKinds 一样每次 attention 广播都可能换引用,不要进逐行组件。
- */
 export function useSessionAttentionKindsWithOrcaLeads(): ReadonlyMap<string, AttentionKind> {
   return useSyncExternalStore(
     subscribeSessionAttentionKindsWithOrcaLeads,

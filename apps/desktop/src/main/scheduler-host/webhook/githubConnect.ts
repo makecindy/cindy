@@ -12,9 +12,6 @@ interface ConnectDeps {
   onConnected(grant?: GithubUserGrant): void | Promise<void>;
 }
 
-/** Browser authorization must return to the initiating Desktop. No server polling
- * can retrieve its code, and the private verifier never leaves this process until redemption.
- */
 export async function beginGithubConnect(deps: ConnectDeps): Promise<{ url: string; close(): void }> {
   const state = randomBytes(32).toString('base64url');
   const verifier = randomBytes(32).toString('base64url');

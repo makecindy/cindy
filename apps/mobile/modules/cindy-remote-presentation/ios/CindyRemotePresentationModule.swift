@@ -23,13 +23,22 @@ public class CindyRemotePresentationModule: Module {
       }
     }.runOnQueue(agentNetRtc.queue)
     Function("rtcSend") { (id: String, frame: Data) -> Bool in
-      self.agentNetRtc.queue.sync { self.agentNetRtc.send(id, frame) }
+      self.agentNetRtc.send(id, frame)
     }
-    Function("rtcClose") { (id: String) in self.agentNetRtc.queue.sync { self.agentNetRtc.close(id) } }
-    Function("rtcSuspend") { (scope: String) in self.agentNetRtc.queue.sync { self.agentNetRtc.suspend(scope) } }
-    OnAppEntersBackground { self.agentNetRtc.queue.sync { self.agentNetRtc.setBackground(true) } }
-    OnAppEntersForeground { self.agentNetRtc.queue.sync { self.agentNetRtc.setBackground(false) } }
-    OnDestroy { self.agentNetRtc.queue.sync { self.agentNetRtc.suspend() } }
+    Function("rtcClose") { (id: String) in self.agentNetRtc.close(id) }
+    Function("rtcSuspend") { (scope: String) in self.agentNetRtc.suspend(scope) }
+    Function("thermalState") { () -> String in
+      switch ProcessInfo.processInfo.thermalState {
+      case .nominal: return "nominal"
+      case .fair: return "fair"
+      case .serious: return "serious"
+      case .critical: return "critical"
+      @unknown default: return "unknown"
+      }
+    }
+    OnAppEntersBackground { self.agentNetRtc.setBackground(true) }
+    OnAppEntersForeground { self.agentNetRtc.setBackground(false) }
+    OnDestroy { self.agentNetRtc.suspend() }
     AsyncFunction("keyFeedback") {
       guard UIApplication.shared.applicationState == .active else { return }
       self.keyboardFeedback.play()
@@ -94,8 +103,6 @@ public class CindyRemotePresentationModule: Module {
       let session = AVAudioSession.sharedInstance()
       if enabled {
         if self.previousAudio == nil { self.previousAudio = (session.category, session.mode, session.categoryOptions) }
-        // WebRTC reapplies its own template when playout starts. Keep it aligned
-        // with PiP playback instead of restoring a cached ambient category.
         let configuration = RTCAudioSessionConfiguration()
         configuration.category = AVAudioSession.Category.playback.rawValue
         configuration.mode = AVAudioSession.Mode.moviePlayback.rawValue
@@ -104,10 +111,8 @@ public class CindyRemotePresentationModule: Module {
         try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
         try session.setActive(true)
       } else if let previous = self.previousAudio {
-        // Do not overwrite a newer voice/audio owner's category.
         if session.category == .playback && session.mode == .moviePlayback
           && session.categoryOptions == [.mixWithOthers] {
-          // Release playback before restoring a potentially non-mixing category.
           try session.setActive(false, options: .notifyOthersOnDeactivation)
           try session.setCategory(previous.0, mode: previous.1, options: previous.2)
         }
@@ -117,8 +122,6 @@ public class CindyRemotePresentationModule: Module {
   }
 }
 
-/** A short UI sound uses System Sound Services, never changing the shared
- * AVAudioSession used by remote playback or voice capture. */
 private final class RemoteKeyboardFeedback {
   private let impact = UIImpactFeedbackGenerator(style: .light)
   private var sounds: [String: SystemSoundID] = [:]
@@ -140,7 +143,6 @@ private final class RemoteKeyboardFeedback {
   }
 
   func play(skin: String = "modern", code: String = "") {
-    // Retro samples are style pairings, not recordings of these exact computers.
     let name: String
     switch skin {
     case "classic", "compact", "edge": name = "classic-key"
@@ -150,8 +152,6 @@ private final class RemoteKeyboardFeedback {
     default: name = code == "Space" ? "macbook-space" : "macbook-key"
     }
     if let sound = sounds[name] { AudioServicesPlaySystemSound(sound) }
-    // Use the light preset's full pulse; scaling it to 0.3 is barely perceptible
-    // when holding the unfolded phone by its edges.
     impact.impactOccurred()
     impact.prepare()
   }
@@ -161,7 +161,6 @@ private final class RemoteKeyboardFeedback {
   }
 }
 
-/** One atomic portable item; never dereference clipboard file URLs. */
 enum RemoteClipboard {
   static let limit = RemoteClipboardSize.limit
   static func failure(_ code: String) -> NSError {
@@ -178,9 +177,6 @@ enum RemoteClipboard {
     guard !items.isEmpty else { throw failure("CLIPBOARD_EMPTY") }
     guard items.count == 1 else { throw failure("CLIPBOARD_UNSUPPORTED") }
     let item = items[0]
-    // UIKit resolves the source app's alternative image representations. Do not
-    // guess an encoding by sorting UTIs, or reject a real image merely because
-    // the same item includes its source URL. Never dereference those URLs here.
     let image = board.image
     if image == nil && item.keys.contains(where: { UTType($0)?.conforms(to: .fileURL) == true }) {
       throw failure("CLIPBOARD_UNSUPPORTED")

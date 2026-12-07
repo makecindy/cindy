@@ -57,7 +57,6 @@ export const appModelConfiguration = z.discriminatedUnion('setting', [
   z.strictObject({ setting: z.literal('imageInput'), value: z.boolean().nullable() }),
   z.strictObject({ setting: z.literal('price'), value: quote.nullable() }),
 ]);
-/** A provider whose accounts Cindy manages: a subscription provider or a plugin engine provider. */
 const accountProviderId = z.string().regex(/^(?:[a-z0-9_-]{1,40}|acp-plugin:[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}(?:~[a-z0-9]{8})?)$/);
 export const appProviderChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rename'), providerId: id, name: z.string().trim().min(1).max(128) }),
@@ -68,25 +67,18 @@ export const appProviderChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rediscover'), providerId: id }),
   z.strictObject({ action: z.literal('remove'), providerId: id }),
   z.strictObject({ action: z.literal('restore'), providerId: id }),
-  // 2026-11-13: any provider that holds subscription accounts (built-in, created by Cindy, or a
-  // legacy Codex connection); the host resolves it and rejects others with the settings page's checks.
-  // 2026-11-23: also plugin engine providers (acp-plugin:…). Never a secret: keys are typed on the
-  // computer that has the plugin, in its own window.
   z.strictObject({ action: z.literal('subscriptionAccounts'), providerId: accountProviderId,
     command: z.strictObject({
       action: z.enum(['read', 'add', 'create', 'login', 'cancel', 'remove', 'configure', 'place', 'merge', 'remove-provider', 'reorder']),
       accountId: id.optional(),
-      // reorder: every account id read returned for this provider, in the new order (Settings drag handle).
       accountIds: z.array(id).min(2).max(512).refine(values => new Set(values).size === values.length).optional(), loginKey: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional(),
       methodId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
       target: accountProviderId.nullable().optional(),
-      // Same strategies as smart routes; the four former names are still accepted and converted on the computer.
       strategy: z.enum(['expiring', 'order', 'rotate', 'weighted', 'drain', 'headroom', 'least', 'round', 'weight', 'usage']).optional(),
       paused: z.boolean().optional(), limit: z.number().int().min(1).max(16).nullable().optional(), weight: z.number().int().min(1).max(100).optional(),
       label: z.string().trim().min(1).max(64).nullable().optional(),
     }) }),
 ]);
-// Same limits and choices as Settings → Smart routing (apps/desktop/src/shared/modelGroups.ts MODEL_GROUP_LIMITS).
 const routeId = z.string().trim().min(1).max(64);
 const routeName = z.string().trim().min(1).max(40).describe('路由名称，最多 40 字。');
 const routeNote = z.string().max(300).describe('用途说明（最多 300 字）。');
@@ -191,8 +183,6 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
       return errorPayload('CODEX_CALLER_WOULD_STOP', '此操作会中断当前 Codex 执行。请用 Claude Code 或 Pi 执行这次连接修改。');
     try {
       signal?.throwIfAborted();
-      // 2026-11-28: an Agent gets the compact catalog (providers, then one provider's models by
-      // page). A plugin's own code keeps the full catalog shape it was installed against.
       const request = { ...input, callerSessionId: ctx.sessionId,
         ...((input.operation === 'list' || input.operation === 'provider') && ctx.hostCaller?.kind === 'plugin' ? { catalog: 'full' as const } : {}) };
       const result = await (signal ? callbacks.call(request, signal) : callbacks.call(request));
@@ -219,7 +209,7 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
     description: '管理这台电脑的供应商名称（rename 重命名、resetName 恢复内置或新建订阅供应商默认名称）、顺序、开关与模型发现；改动后返回受影响供应商的摘要与型号首页（顺序调整返回全部供应商摘要），其余型号用 list_model_providers 继续读取。subscriptionAccounts 管 Anthropic/OpenAI 订阅账号，providerId 可以是 anthropic/openai 或 list_model_providers 里带 subscriptionAccountPool 的同类供应商（每个供应商只分配自己的账号）：command.action=read 查看该供应商的账号；create（providerId 只能是 anthropic/openai）登录另一个账号并作为单独的新供应商，add 登录另一个账号并加入 providerId 指定的供应商，login 重新登录已有账号，这三者都用官方 CLI 浏览器登录（需唯一 loginKey），cancel 用同一 loginKey；place 把 accountId 移到 target 指定的同类供应商，target=null 为拿出来作为单独供应商；merge 把该供应商的全部账号并入 target；remove-provider 删除 Cindy 新建的订阅供应商，不再使用其账号、保留 CLI 文件。所有订阅账号均可移动和移出；内部账号 ID default 仅标识官方 CLI 目录，不代表优先账号。移动、并入与拿出不改任务与账号的绑定：已有任务继续用原账号；拿出生成的新供应商默认不开远程调用、分享和供应商组。configure 设置策略或账号显示名称（label，传 null 恢复默认）、暂停、并发上限（limit=null 为不限制，未设置过即不限制；达到上限不再分配新任务）、权重；remove 移出指定账号，保留 CLI 文件。reorder 按 accountIds 调整账号先后（须恰好列出 read 返回的该供应商全部账号 id；先后即「按顺序」时先用谁、「自动」同等条件时的先后）。read 的 planTier（Claude）与 planType（Codex）保留上游套餐档位，缺失时不推测。账号 id 来自 read，不收凭证或自定义路径。插件引擎（providerId=acp-plugin:…，来自 list_available_models 的 plugin_engines）在插件声明支持时同样管理账号：add/create/login 用 methodId 选插件的登录方式，只能用浏览器登录类方式（create 需传基础引擎 providerId，登录后直接生成单独供应商）；需要填 Key 的方式请用户在这台电脑的设置页填写。供应商 remove/restore 只管理已断开内置来源的显示。',
     inputShape: { change: appProviderChange }, handler: input => invoke({ operation: 'provider', ...input }) });
   registry.register({ name: 'configure_model_connection', category: 'settings',
-    description: '直接配置这台电脑的 API 模型连接，无需 Computer Use。presets 查看模板；create 使用 presetId 或显式 runtimes（模型可先为空），返回新连接 ID；read 查看连接。API key 只由主人通过 Cindy 安全输入卡交给宿主，禁止在参数、对话或文件中传密钥；不同端点分别填写。none 仅用于免密本机服务。setKey 更换指定引擎密钥；setRuntime 设置一个引擎的端点、协议与型号，变更端点时重新安全输入密钥，保留其它引擎；remove 删除该连接及专属凭证，不删历史。refreshModels 获取并合并型号、保留用户覆盖；setModels 设置型号名单；test 经保存路线发最小推理请求，可能计费。保存、目录发现、推理验证分别报告。需要重载且 Codex 正忙时返回 confirmationRequired，不写入；主人同意中断后可从 Claude Code/Pi 使用 interruptCodex=true，不能中断调用工具的 Codex 自己。不支持 SSH；手机可经原有加密代输入卡填写密钥。',
+    description: '直接配置这台电脑的 API 模型连接，无需 Computer Use。presets 查看模板；create 使用 presetId 或显式 runtimes（模型可先为空），返回新连接 ID；read 查看连接。API key 只由用户通过 Cindy 安全输入卡交给宿主，禁止在参数、对话或文件中传密钥；不同端点分别填写。none 仅用于免密本机服务。setKey 更换指定引擎密钥；setRuntime 设置一个引擎的端点、协议与型号，变更端点时重新安全输入密钥，保留其它引擎；remove 删除该连接及专属凭证，不删历史。refreshModels 获取并合并型号、保留用户覆盖；setModels 设置型号名单；test 经保存路线发最小推理请求，可能计费。保存、目录发现、推理验证分别报告。需要重载且 Codex 正忙时返回 confirmationRequired，不写入；用户同意中断后可从 Claude Code/Pi 使用 interruptCodex=true，不能中断调用工具的 Codex 自己。不支持 SSH；手机可经原有加密代输入卡填写密钥。',
     inputShape: { change: providerConnectionChange }, handler: (input, signal) => invoke({ operation: 'connection', ...input }, signal) });
   registry.register({ name: 'manage_custom_routes', category: 'settings',
     description: '管理这台电脑上的智能路由定义（与设置页「智能路由」同一份配置、同一套校验）。改的是全局路由本身：所有选了这条路由的新任务、新任务默认、自动化和伙伴都会受影响，不是只改当前任务；只想给当前任务换模型或换路由请用 set_session_runtime（Worker 用 create_worker / set_worker_runtime，默认模型用 set_app_default_model，伙伴用 update_teammate_profile）。' +

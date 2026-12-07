@@ -88,12 +88,6 @@ function buildSelectionForRealtimeModel(model: RealtimeVoiceModel): RealtimeVoic
   };
 }
 
-/**
- * App-wide Voice Conversation settings centerpiece:
- * Configures default voice mode (Realtime default vs Speech/TTS), model, protocol,
- * voice (with live audition), speaking speed, and sentence playback for all tasks
- * and companions (companions inherit these by default and may override mode/voice).
- */
 export function VoiceConversationGlobalSettingsCard() {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -121,13 +115,11 @@ export function VoiceConversationGlobalSettingsCard() {
   const [error, setError] = useState(false);
   const [secondaryOpen, setSecondaryOpen] = useState(false);
 
-  // Realtime local drafts (speed slider & unconfirmed custom proxy protocol).
   const [rtDraft, setRtDraft] = useState<RealtimeVoiceSelection | null>(null);
   const [customTierOpen, setCustomTierOpen] = useState(false);
   const [rtSpeedDraft, setRtSpeedDraft] = useState<number>();
   const manualRealtimeInputRef = useRef<HTMLInputElement>(null);
 
-  // Speech local drafts (voice/speed/autoSelect).
   const [speechModelDraft, setSpeechModelDraft] = useState<VoiceConversationSelection | null>(null);
   const [speechVoiceDraft, setSpeechVoiceDraft] = useState<string>();
   const [speechSpeedDraft, setSpeechSpeedDraft] = useState<number>();
@@ -225,7 +217,6 @@ export function VoiceConversationGlobalSettingsCard() {
     if (callOpen) void preview.stop();
   }, [callOpen, preview]);
 
-  // ── Effective Realtime state ──────────────────────────────────────────
   const standardTierModel = useMemo(
     () => findRecommendedRealtimeTierModel(realtimeModels, 'standard'),
     [realtimeModels],
@@ -379,7 +370,6 @@ export function VoiceConversationGlobalSettingsCard() {
     );
   }, [hasRecommendedTiers, isCustomRealtime, selectedRealtimeModel, t]);
 
-  // ── Effective Speech (TTS) state ──────────────────────────────────────
   const speechPreference = speechModelDraft ?? pref.speechSelection;
   const speechResolved = resolveVoiceConfiguration(
     speechModels,
@@ -400,7 +390,6 @@ export function VoiceConversationGlobalSettingsCard() {
     [t],
   );
 
-  // ── Persistence helpers ───────────────────────────────────────────────
   const runWrite = useCallback(
     async (
       action: () => Promise<GlobalVoiceConversationPreference>,
@@ -458,7 +447,6 @@ export function VoiceConversationGlobalSettingsCard() {
         void runWrite(() => api.setGlobalRealtimeTier!(tier, voicePref));
         return;
       }
-      // Fallback for legacy hosts/mocks without tier-pointer IPC.
       if (tier === null) {
         void runWrite(() => api.setGlobalRealtimePreference!(null));
         return;
@@ -635,7 +623,6 @@ export function VoiceConversationGlobalSettingsCard() {
   const selectCustomRealtimeModel = useCallback(
     (model: RealtimeVoiceModel) => {
       const next = buildSelectionForRealtimeModel(model);
-      // A Gateway model without a guide uses the server's default voice.
       if (model.protocol && (model.providerId === 'xd' || next.voice)) handleRealtimeSave(next);
       else setRtDraft(next);
     },
@@ -684,6 +671,7 @@ export function VoiceConversationGlobalSettingsCard() {
                 placeholder={t('bots.voiceMode.noModels')}
                 disabled={loading || saving || visibleRealtimeModels.length === 0}
                 width="full"
+                className="shrink"
                 truncateOptions
                 onValueChange={(value) => {
                   if (value === TIER_STANDARD_VALUE) {
@@ -718,8 +706,6 @@ export function VoiceConversationGlobalSettingsCard() {
                     if (fallback) {
                       selectCustomRealtimeModel(fallback);
                     } else {
-                      // Transition catalog with only virtual Cindy aliases: open the
-                      // custom picker locally without bouncing back to tier mode.
                       setCustomTierOpen(true);
                     }
                   }
@@ -734,6 +720,7 @@ export function VoiceConversationGlobalSettingsCard() {
                 placeholder={t('bots.voiceMode.noModels')}
                 disabled={loading || saving || visibleRealtimeModels.length === 0}
                 width="full"
+                className="shrink"
                 truncateOptions
                 onValueChange={(key) => {
                   const model = realtimeModels.find((m) => voiceModelKey(m) === key);
@@ -921,6 +908,7 @@ export function VoiceConversationGlobalSettingsCard() {
               placeholder={t('bots.voiceMode.noModels')}
               disabled={loading || saving || pickerSpeechModels.length === 0}
               width="full"
+              className="shrink"
               truncateOptions
               onValueChange={(key) => {
                 const model = speechModels.find((item) => voiceModelKey(item) === key);

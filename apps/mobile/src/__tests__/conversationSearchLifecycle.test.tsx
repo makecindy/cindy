@@ -109,7 +109,6 @@ async function start() {
     await vi.advanceTimersByTimeAsync(250);
   });
 }
-// Review P1, unit: real mobile hook and fan-out, one uncached result behind the device's page limit.
 it('propagates a changed source before the executing device ranks and limits matches', async () => {
   vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
   const match = page.results[0]!;
@@ -137,11 +136,6 @@ it('propagates a changed source before the executing device ranks and limits mat
 });
 
 describe('mobile search scope refresh', () => {
-  // Test value (unit): mount the real hook and fan-out, mocking only the network.
-  // Final-only mock pages miss partial result visibility and request invalidation.
-  // Minimal inputs: two devices with deferred responses, then a changed query
-  // while a prior invoke is queued. No real timers, sockets, or source assertions.
-  // Standalone Vitest runtime: 1.82s (2026-11-04).
   it('shows the fast device before the slow device and stays loading until both finish', async () => {
     vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
     const replies = new Map<string, (value: ConversationSearchResponse) => void>();

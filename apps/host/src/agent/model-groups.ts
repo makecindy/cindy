@@ -62,6 +62,7 @@ export interface HostModelGroupsPorts {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
+  isProfileHeld?(): boolean;
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -82,10 +83,6 @@ async function readUserMessageAt(sessionId: string, clientId: string): Promise<n
   return parseCreatedAtMs(row?.createdAt);
 }
 
-/**
- * Node Host assembly of Smart Routing (`model-groups`), built over the exact same
- * pure-Node cores as Desktop (`runtimeCore`, `handlersCore`, `sessionStart`, `auxiliaryRouteRefsCore`).
- */
 export function createHostModelGroups(ports: HostModelGroupsPorts) {
   const locale = () => Intl.DateTimeFormat().resolvedOptions().locale;
   const i18n = createMainI18n(() => [locale()]);
@@ -125,8 +122,9 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
+      permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    if (!row || row.scheduledModelBaseline) return null;
+    if (!row) return null;
     return {
       source: row.source,
       agentKind: row.agentKind,
@@ -139,6 +137,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      scheduledModelBaseline: row.scheduledModelBaseline,
+      permissionMode: row.permissionMode,
     };
   }
 
@@ -151,7 +151,6 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
-    // Node Host 不承载本机 ACP 插件引擎任务(plugin-engines-and-models §4)。
     localPluginEngineAvailable: () => false,
     harnessInstalled: async (agent, agentDeviceId) => {
       if (agentDeviceId) return false;
@@ -232,6 +231,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const auxRefs = createAuxiliaryRouteRefs({
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),
+    mayResolve: () => ports.isProfileHeld?.() !== true,
   });
 
   registerModelGroupStartBridge({
@@ -274,7 +274,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       if (!row || !isModelGroupRecoverySource(row.source)) return null;
       const binding = await readModelGroupBindingForDispatch(sessionId);
       if (!binding) return null;
-      const projected = projectModelGroupSessionBinding({
+      const project = () => projectModelGroupSessionBinding({
         binding,
         config: readModelGroupsConfigForSelected(),
         current: {
@@ -285,6 +285,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         },
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
+      let projected = project();
+      if (!projected) {
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: true }).catch(() => undefined);
+        projected = project();
+      }
       if (!projected) return null;
       return projected.autoSwitch ? 'enabled' : 'disabled';
     } catch {

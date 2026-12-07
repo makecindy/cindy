@@ -1,21 +1,3 @@
-/**
- * composerDraftPersistence — 输入框草稿正文跨重启保留(只存文字,对齐手机端)。
- * ---------------------------------------------------------------------------
- * composerDraftStore 仍是内存里的唯一事实源;本模块只负责把「任务输入框」的
- * 正文(Tiptap JSON)镜像到 localStorage,并在登录账号确定后读回。
- *
- * 取舍(2026-12-05 用户确认第一版只做文字):
- *   - 只存正文,不存附件、页面评论、群聊引用/点名、权限覆盖、路由意图等。
- *     附件依赖草稿托盘的活引用登记防回收,跨重启需要单独设计。
- *   - 只存任务输入框(普通任务 id 与新任务页);群聊、话题、侧边对话、排队消息
- *     编辑等带 `:` 作用域的临时输入框不存。
- *   - 按账号分开存;未登录(无数据归属人)不落盘。
- *   - 生命周期:发送成功、删除任务、清空输入框即删除;30 天没改过或超过
- *     200 条时,在下次读回时淘汰最旧的。单条超过 512 KB 不存。
- *   - 读写失败(配额满、存储不可用、内容损坏)一律静默降级为「不保留」,
- *     不影响输入本身;日志不带正文。
- */
-
 import type { JSONContent } from '@tiptap/core';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 
@@ -24,6 +6,7 @@ export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 400;
 export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
 export const COMPOSER_DRAFT_MAX_BYTES = 512 * 1024;
+const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 
 interface StoredComposerDraft {
   v: 1;
@@ -44,13 +27,11 @@ function storage(): Storage | null {
   }
 }
 
-/** 只有任务输入框的键参与持久化;作用域键(`bot-group:` / `queue-edit:` / `side-chat-pending:` …)都带冒号。 */
 export function isPersistableComposerDraftSessionId(sessionId: string): boolean {
   if (sessionId === NEW_MAKER_DRAFT_KEY) return true;
   return sessionId.length > 0 && !sessionId.includes(':') && !sessionId.startsWith('__');
 }
 
-/** `ownerScopedKey` 即 composerDraftStore 的内存键(`owner:<账号>:<sessionId>`)。 */
 function storageKeyFor(ownerScopedKey: string): string {
   return `${STORAGE_PREFIX}${ownerScopedKey}`;
 }
@@ -75,7 +56,6 @@ function parseStored(raw: string): StoredComposerDraft | null {
   }
 }
 
-/** 写入一条正文;超限或写失败时删除旧值,避免重启后读回过时内容。返回是否已写入。 */
 export function writePersistedComposerDraft(
   ownerScopedKey: string,
   text: JSONContent,
@@ -96,20 +76,15 @@ export function writePersistedComposerDraft(
     try {
       store.removeItem(key);
     } catch {
-      // 存储不可用:放弃这一条。
     }
     return false;
   }
 }
 
-/**
- * 解析另一个窗口写入 localStorage 后收到的 `storage` 事件。只认当前账号命名空间下
- * 任务输入框的键及尚未被覆盖的写入;返回 `text: null` 表示对方已删除(发送成功、清空、删除任务)。
- * 损坏的新值同样按删除处理,与读回时淘汰损坏条目的口径一致。
- */
 export function readPersistedComposerDraftChange(
   storageKey: string,
   newValue: string | null,
+  oldValue: string | null,
   ownerPrefix: string,
 ): { sessionId: string; text: JSONContent | null } | null {
   const prefix = storageKeyFor(ownerPrefix);
@@ -121,22 +96,24 @@ export function readPersistedComposerDraftChange(
   } catch {
     return null;
   }
+  if (newValue === null && oldValue !== CLEARED_MARKER) return null;
   return { sessionId, text: newValue ? parseStored(newValue)?.text ?? null : null };
 }
 
 export function removePersistedComposerDraft(ownerScopedKey: string): void {
+  const store = storage();
+  if (!store) return;
+  const key = storageKeyFor(ownerScopedKey);
   try {
-    storage()?.removeItem(storageKeyFor(ownerScopedKey));
+    store.setItem(key, CLEARED_MARKER);
   } catch {
-    // 存储不可用:没有可删的内容。
+  }
+  try {
+    store.removeItem(key);
+  } catch {
   }
 }
 
-/**
- * 读回某个账号命名空间(`owner:<账号>:`)下的全部草稿正文。过期、损坏、
- * 不再属于任务输入框的条目,以及超出条数上限的最旧条目,在这里直接删除,
- * 不让它们无限期留在磁盘上。
- */
 export function readPersistedComposerDrafts(
   ownerPrefix: string,
   now = Date.now(),
@@ -172,7 +149,6 @@ export function readPersistedComposerDrafts(
     try {
       store.removeItem(key);
     } catch {
-      // 下次读回时再淘汰。
     }
   }
   return live.map(({ sessionId, draft }) => ({ sessionId, text: draft.text }));

@@ -1,10 +1,3 @@
-/**
- * 官方 Telegram 进度载体: msg.op 版 TelegramProgressDeps + 个人 bot 同一生命周期。
- * 覆盖: 首帧 send / 后续 edit、HTML 被拒回落 plain、not modified 视为成功、429 按
- * retryAfterMs 退避并合并到最新帧、回执未知时 send 原 opId 重发、服务端声明本轮
- * 进度不归客户端时停手、finish 的同步冲刷。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MESSAGE_OP_ERROR_OUTCOME_UNKNOWN,
@@ -92,7 +85,6 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
   it('首帧 send(HTML, purpose=turn-progress), 后续 edit 同一条消息', async () => {
     const h = harness();
     h.carrier.update('**工作中**');
-    // 与个人 bot 同一尾沿节流: 窗口结束前不出站。
     expect(h.sent).toHaveLength(0);
     await advance(THROTTLE_MS);
     expect(h.sent).toHaveLength(1);
@@ -128,7 +120,6 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     h.reply({ ok: true, messageId: '7' });
     await flushMicrotasks();
 
-    // edit 的 400 回落剥标签纯文本(与个人 editHtml 同一判据)。
     h.carrier.update('**粗体** 后续');
     await advance(THROTTLE_MS);
     h.reply({ ok: false, channelErrorCode: 400, error: "Bad Request: can't parse entities" });
@@ -156,7 +147,6 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     });
     await flushMicrotasks();
     expect(h.sent).toHaveLength(2);
-    // 同一帧不会再发(已视为显示成功)。
     await advance(THROTTLE_MS * 3);
     expect(h.sent).toHaveLength(2);
   });
@@ -173,14 +163,12 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     const limited = h.last().payload;
     h.reply({ ok: false, channelErrorCode: 429, retryAfterMs: 10_000, error: 'Too Many Requests' });
     await flushMicrotasks();
-    // 退避期间新帧只进缓冲, 不出站。
     h.carrier.update('第 3 帧');
     await advance(THROTTLE_MS);
     h.carrier.update('第 4 帧');
     await advance(THROTTLE_MS);
     expect(h.sent).toHaveLength(2);
 
-    // retry_after 到点: 在途那次按 429 规则重试一次(新 opId), 之后合并发最新帧。
     await advance(10_000);
     expect(h.sent).toHaveLength(3);
     expect(h.last().payload.opId).not.toBe(limited.opId);
@@ -200,7 +188,6 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     await advance(5_000);
     h.carrier.update('A 继续');
     await advance(THROTTLE_MS);
-    // 服务端按 opId + 内容指纹去重: 换正文会撞 IDEMPOTENCY_CONFLICT, 所以原样重发。
     expect(h.last().payload).toEqual(first);
     h.reply({ ok: true, messageId: '42' });
     await flushMicrotasks();
@@ -287,7 +274,6 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     h.reply({ ok: true, messageId: '1' });
     await flushMicrotasks();
     h.carrier.update('最后一帧');
-    // 尾沿窗口还没到 —— finish 必须同步冲刷, 不能等定时器。
     h.carrier.finish();
     expect(h.sent).toHaveLength(2);
     expect(h.last().payload.action).toMatchObject({ kind: 'edit', text: '最后一帧' });
@@ -313,7 +299,6 @@ describe('官方 Telegram 进度载体(msg.op)', () => {
     b.carrier.update('B');
     await advance(THROTTLE_MS);
     expect(a.last().payload.opId).not.toBe(b.last().payload.opId);
-    // b 的回执投到 a 的路由器上: a 不认, 仍在等自己的。
     expect(a.router.settle({ opId: b.last().payload.opId, ok: true, messageId: '2' })).toBe(false);
   });
 });
@@ -339,10 +324,6 @@ describe('createMsgOpResultRouter', () => {
   });
 });
 
-/**
- * 终稿用自动应答: 每发一帧就按 responder 的决定回执(在下一个微任务里, 模拟服务端异步)。
- * responder 返回 null = 不回执(回执未知, 靠超时收口)。
- */
 function autoHarness(
   responder: (payload: HookMessageOpMessage['payload']) => Partial<MessageOpResultPayload> | null,
   opts: {
@@ -380,11 +361,6 @@ let nextId = 100;
 const okWithId = () => ({ ok: true, messageId: String(nextId++) });
 
 describe('官方 Telegram 终稿由客户端发布(turn-final)', () => {
-  // 回归 2026-10-27 终稿长期 pending：生产 publishFinal 遇小时级 429 时必须交回
-  // 服务端，而不是一直挡住 turn.end。现有测试只覆盖短退避与单次回执超时；unit 假时钟。
-  // 回归 2026-12-03：限流给的等待(实测 937s / 997s, 服务端自判 RATE_LIMITED)本身就越过
-  // 120s 交接期限时, 旧实现仍把期限等满才交回, 那两分钟群里没有任何回复。最小失败输入
-  // 是「retryAfterMs 大于期限」; 断言不推进时钟就交回, 且不再多发一次注定被拒的终稿。
   it.each(['turn-progress', 'turn-final'] as const)(
     '%s 的退避越过交接期限 → 立即交回服务端；交接后不再重发旧 op',
     async (limitedPurpose) => {
@@ -410,7 +386,6 @@ describe('官方 Telegram 终稿由客户端发布(turn-final)', () => {
     },
   );
 
-  // 上一条的反面(unit 假时钟)：期限内等得完的退避仍由本端等完并重试, 不提前交回。
   it('终稿退避在交接期限内 → 本端等完后重试并完整确认', async () => {
     let limited = true;
     const h = autoHarness((p) => {
@@ -540,7 +515,6 @@ describe('官方 Telegram 终稿由客户端发布(turn-final)', () => {
     await advance(5_000);
     await expect(done).resolves.toBe(false);
     const finals = h.sent.filter((m) => m.payload.purpose === 'turn-final');
-    // 首发 + 2 次原样重发; 不换 opId、不回落 HTML(没有应答就不能判定 Rich 没落地)。
     expect(finals).toHaveLength(3);
     expect(finals[1].payload).toEqual(finals[0].payload);
     expect(finals[2].payload).toEqual(finals[0].payload);
@@ -608,7 +582,6 @@ describe('isClientFinalEligible', () => {
     expect(isClientFinalEligible({ status: 'cancelled', finalText: '答案' })).toBe(false);
     expect(isClientFinalEligible({ status: 'ok', finalText: '  ' })).toBe(false);
     expect(isClientFinalEligible({ status: 'ok', finalText: ' NO_REPLY ' })).toBe(false);
-    // 带附件整轮交回服务端: 持久兜底只存文本, 本端上传中途退出会丢附件。
     expect(
       isClientFinalEligible({
         status: 'ok',
@@ -621,7 +594,7 @@ describe('isClientFinalEligible', () => {
 });
 
 describe('官方共享 Bot 群聊署名(telegramTurnCarrier)', () => {
-  it('群聊进度与终稿均带斜体主人署名（去 @、按 locale），私聊一律不加', async () => {
+  it('群聊进度与终稿均带斜体所属用户署名（去 @、按 locale），私聊一律不加', async () => {
     const group = autoHarness(() => okWithId(), {
       directMessage: false,
       ownerName: '@DashHuang',
@@ -679,7 +652,6 @@ describe('官方共享 Bot 群聊署名(telegramTurnCarrier)', () => {
       if (p.action.kind === 'send' && p.action.tier === 'rich') {
         return { ok: false, channelErrorCode: 400, error: 'Bad Request: rich unsupported' };
       }
-      // 模拟最后一片 HTML 被拒，验证 plain 回落无裸星号
       if (p.action.kind === 'send' && p.action.tier === 'html' && (p.finalPart ?? 0) > 0) {
         return { ok: false, channelErrorCode: 400, error: "Bad Request: can't parse entities" };
       }
@@ -707,7 +679,7 @@ describe('官方共享 Bot 群聊署名(telegramTurnCarrier)', () => {
     expect(lastText).not.toContain('*— Dash 的 Cindy*');
   });
 
-  it('末尾代码块闭合后署名落在代码块之外；拿不到可读主人名或已有署名时不双署名', async () => {
+  it('末尾代码块闭合后署名落在代码块之外；拿不到可读所属用户名或已有署名时不双署名', async () => {
     const h = autoHarness(
       (p) =>
         p.action.kind === 'send' && p.action.tier === 'rich'

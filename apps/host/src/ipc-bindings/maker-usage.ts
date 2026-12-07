@@ -1,21 +1,3 @@
-/**
- * Host IPC bindings for the `maker-usage` registry family:
- * - `maker:usage:account`
- * - `maker:usage:claude-subscription`
- * - `maker:usage:codex-rate-limit-reset`
- * - `maker:usage:codex-rate-limits`
- * - `maker:usage:codex-reset-auto-use`
- * - `maker:usage:device-rows`
- * - `maker:usage:history`
- * - `maker:usage:subscription-capacity`
- * - `maker:usage:today`
- * - `maker:usage:xai-subscription`
- *
- * Delegates directly to the shared `HostUsageService` (also used by Device Link) so
- * local client mode works even when Device Link is disabled and shares the exact same
- * Codex reset offer and device-row delta caches.
- */
-
 import type {
   CodexResetAutoUseSettings,
   CodexResetAutoUseState,

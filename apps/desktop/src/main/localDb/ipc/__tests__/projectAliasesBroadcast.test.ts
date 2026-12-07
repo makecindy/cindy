@@ -1,10 +1,4 @@
 vi.mock('../../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects' }));
-/**
- * Test value: real snapshot/mutation handlers expose only host-owned names and scoped invalidations.
- * Regression: project renames never reached device-link; existing SQLite tests did not exercise
- * IPC authorization or broadcasts. Minimal input is one local/SSH alias plus a device override,
- * or an owner change during the awaited read/write. Unit tier with injected DB/renderer boundaries.
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -75,8 +69,6 @@ describe('project alias remote snapshot and owner boundary', () => {
     h.tx.mockResolvedValue(null);
   });
 
-  // PR #11126: the IPC adapter, not request data, supplies core authorization.
-  // Unit handler regression; existing snapshot tests did not exercise mutation admission.
   it('binds local writes to the actual sender and only trusts authenticated remote dispatch', async () => {
     registerProjectAliasesIpc();
     const handler = h.handle.mock.calls.find(
@@ -196,8 +188,6 @@ describe('project alias remote snapshot and owner boundary', () => {
   });
 });
 
-// Unit: a split Host must call back into the original Main window before importing;
-// a stale request cannot reopen the sheet or consume another form's picker selection.
 it('checks delegated consent in the original window only while its request is open', async () => {
   let id = '';
   const signal = new AbortController().signal;

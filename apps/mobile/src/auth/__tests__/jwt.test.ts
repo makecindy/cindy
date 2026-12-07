@@ -18,7 +18,7 @@ function makeJwt(payload: object): string {
   return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url(payload)}.sig`;
 }
 
-const NOW = 1_700_000_000_000; // epoch ms == 1_700_000_000 s
+const NOW = 1_700_000_000_000;
 
 describe('jwt helpers', () => {
   it('decodes a non-empty orgSlug claim', () => {
@@ -44,12 +44,12 @@ describe('jwt helpers', () => {
   });
 
   it('flags tokens at/within the skew window as expiring', () => {
-    expect(isAccessTokenExpiring(makeJwt({ exp: 1_700_000_020 }), NOW)).toBe(true); // 20s out < 30s skew
-    expect(isAccessTokenExpiring(makeJwt({ exp: 1_699_999_990 }), NOW)).toBe(true); // already expired
+    expect(isAccessTokenExpiring(makeJwt({ exp: 1_700_000_020 }), NOW)).toBe(true);
+    expect(isAccessTokenExpiring(makeJwt({ exp: 1_699_999_990 }), NOW)).toBe(true);
   });
 
   it('treats a comfortably-future token as not expiring', () => {
-    expect(isAccessTokenExpiring(makeJwt({ exp: 1_700_000_600 }), NOW)).toBe(false); // 10min out
+    expect(isAccessTokenExpiring(makeJwt({ exp: 1_700_000_600 }), NOW)).toBe(false);
   });
 
   it('does not force refresh when exp is unknown (REST 401-retry still covers it)', () => {

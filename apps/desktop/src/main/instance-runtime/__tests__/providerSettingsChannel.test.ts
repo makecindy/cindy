@@ -1,5 +1,3 @@
-// Unit: the cloud providers page channel. Owner-gated, full catalog including hidden models,
-// display-only routing, and every write delegated to the exact native Host channel.
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { connectTestMaintenanceGate, disconnectTestMaintenanceGate } from './maintenanceGateFixture';
 import {
@@ -12,7 +10,6 @@ const OWNER = { dataOwnerId: 'owner-1', ownerGeneration: 7 };
 function setup(overrides: Partial<ProviderSettingsChannelDeps> = {}) {
   let owner: typeof OWNER | null = OWNER;
   let isOwner = true;
-  // The window's visibility choices as the provider list and Main mirror report them.
   const visibility = { revision: 'rev-1', overrides: { 'codex:xd:hidden': false } as Record<string, boolean> };
   const call = vi.fn<ProviderSettingsChannelDeps['call']>(async (channel) =>
     channel === 'maker:provider:list'
@@ -89,8 +86,6 @@ const run = (h: ReturnType<typeof setup>, request: unknown) =>
   h.channel.handle('same-account-mac', request);
 
 describe('cloud provider settings channel', () => {
-  // Unit: a provider change counts as maintenance work; once maintenance has begun it is refused
-  // with a retryable code before reaching Main, while the list still answers.
   it('refuses provider changes once maintenance has begun and still lists', async () => {
     const gate = connectTestMaintenanceGate();
     onTestFinished(disconnectTestMaintenanceGate);
@@ -384,7 +379,6 @@ describe('cloud provider settings channel', () => {
     });
     await share({ action: 'leave', memberId: 'm1' });
     expect(f.deps.shareCommand).toHaveBeenCalledTimes(2);
-    // The share's quota and usage as this instance (the member) reads them.
     await expect(share({ action: 'insights', shareId: 's1', includeUsage: false })).resolves.toMatchObject({
       value: { command: { action: 'insights', shareId: 's1', includeUsage: false } },
     });

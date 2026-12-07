@@ -120,7 +120,6 @@ it('uses the original portrait control and sends only the items still selected',
   fireEvent.click(await screen.findByRole('button', { name: /Ada.*Hermes/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'existing-portrait-picker' }));
   fireEvent.click(screen.getByRole('checkbox', { name: 'bots.import.memory' }));
-  // The unused skill remains unselected; the selected skill is deliberately kept.
   fireEvent.click(screen.getByRole('button', { name: 'bots.import.submit' }));
   await waitFor(() => expect(api.start).toHaveBeenCalledTimes(1));
   expect(vi.mocked(api.start).mock.calls[0]![0]).toMatchObject({ name: 'Ada', entryIds: ['skill'], avatarImageBase64: 'chosen' });
@@ -149,13 +148,6 @@ it('uses the existing credential checkboxes as alternatives without selecting an
   await waitFor(() => expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['personal'] })));
 });
 
-// Regression (#12342 review PRRT_kwDOTgdRUs67AjO1). Production entry: BotImportForm category row.
-// Bulk selection never guesses between exclusive credentials, so clicking a partial category whose
-// only unselected entries are an exclusive pair leaves the selection — and the `indeterminate`
-// prop — unchanged. The browser still clears the native flag on click; the shared Checkbox must
-// restore it, or the row reads "unselected" while Shared is still imported. Existing tests only
-// covered the pair inside the category page. Minimal input: Shared selected, Work/Personal not,
-// click the category box. Tier: unit (jsdom).
 it('keeps a partially imported category visibly partial after its checkbox is clicked', async () => {
   const api: CompanionImportApi = { sources: async () => [{ id: 'source', name: 'Ada', kind: 'hermes' }], preview: async () => ({ id: 'preview', name: 'Ada', source: { id: 'source', name: 'Ada', kind: 'hermes' }, entries: [
     { id: 'shared', category: 'connections', name: 'Shared', selected: false },
@@ -237,7 +229,6 @@ it('shows messaging bots as their own row with the source handover note, owner a
   render(<BotImportForm api={api} onCreated={() => {}} onBack={() => {}} onBusy={() => {}} />);
   fireEvent.click(await screen.findByRole('button', { name: /Ada.*Hermes/ }));
   fireEvent.click(await screen.findByRole('button', { name: /bots\.import\.bots.*bots\.import\.botsNote Hermes/ }));
-  // A short list needs no search box.
   expect(screen.queryByRole('textbox', { name: 'bots.import.search' })).toBeNull();
   expect(screen.getByText('bots.import.botOwner 1111')).toBeTruthy();
   expect(screen.queryByText('bots.import.botOwner ou_fixture')).toBeNull();
@@ -247,7 +238,6 @@ it('shows messaging bots as their own row with the source handover note, owner a
   fireEvent.click(screen.getAllByLabelText('bots.channels.platform.telegram · Ada')[1]!);
   fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
   fireEvent.click(screen.getByRole('button', { name: 'bots.import.submit' }));
-  // Choosing the other owner replaces the first one.
   await waitFor(() => expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ entryIds: ['lark', 'owner-b'] })));
 });
 
@@ -288,8 +278,6 @@ it('imports a Grok Bot from pasted JSON into preview, hides takeover, shows AI r
   await waitFor(() => expect(created).toHaveBeenCalledWith('grok-bot-1'));
 });
 
-// Unit, PR #14873: refreshing Download sources must keep a same-name manual
-// export selectable. The single-source test skips the list and cannot cover it.
 it('keeps separately registered same-name Grok exports after window focus', async () => {
   const fresh = { id: 'pasted-scout', name: 'Scout', kind: 'grok-bot' as const };
   const older = { ...fresh, id: 'downloads-scout' };
@@ -313,8 +301,6 @@ it('keeps separately registered same-name Grok exports after window focus', asyn
   await waitFor(() => expect(api.preview).toHaveBeenCalledWith(fresh.id));
 });
 
-// Regression: BotImportForm must show loading feedback before sources resolve, auto-open a deep-linked
-// initialSourceId preview, and return to the source picker on Back when multiple sources exist.
 it('shows loading feedback, auto-opens initialSourceId, and returns to source picker on Back with multiple sources', async () => {
   let resolveSources!: (value: Array<{ id: string; name: string; kind: 'openclaw' | 'hermes' }>) => void;
   const api: CompanionImportApi = {
@@ -331,7 +317,6 @@ it('shows loading feedback, auto-opens initialSourceId, and returns to source pi
   const onBack = vi.fn();
   render(<BotImportForm api={api} initialSourceId="s2" onCreated={() => {}} onBack={onBack} onBusy={() => {}} />);
 
-  // While sources are pending, loading feedback renders instead of an empty form.
   expect(screen.getByText('bots.import.loading')).toBeTruthy();
 
   resolveSources([
@@ -339,17 +324,14 @@ it('shows loading feedback, auto-opens initialSourceId, and returns to source pi
     { id: 's2', name: 'Hermes', kind: 'hermes' },
   ]);
 
-  // Auto-selects the deep-linked source straight into preview.
   await screen.findByRole('button', { name: 'bots.import.submit' });
   expect(api.preview).toHaveBeenCalledExactlyOnceWith('s2');
 
-  // Back from preview returns to the multi-source picker rather than exiting the whole form.
   fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
   expect(onBack).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: /Atlas.*OpenClaw/ })).toBeTruthy();
   expect(screen.getByRole('button', { name: /Hermes.*Hermes/ })).toBeTruthy();
 
-  // Clicking Back on the source list exits the import form.
   fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
   expect(onBack).toHaveBeenCalledTimes(1);
 });

@@ -1,16 +1,9 @@
-/**
- * Unified standalone OAuth callback/result page used by Desktop-owned browser
- * flows. These pages run in the system browser, so renderer theme tokens are
- * unavailable; the inlined values mirror docs/design-rules/cindy-design-system.md's default light/dark theme.
- */
-
 import { resolveSystemLocale, type SupportedLocale } from '../shared/locale.js';
 import { DEEP_LINK_URL_PREFIX } from '../shared/deepLinkSchemes';
 import { LOGIN_CALLBACK_CHIBI } from './assets/loginCallbackAssets';
 
 export type OAuthResultPageLang = Exclude<SupportedLocale, 'zh-CN'> | 'zh';
 
-/** Receipt is not token-exchange success. The authoritative result stays in the cloud card. */
 export function getRemoteOAuthCallbackCopy(lang: OAuthResultPageLang): { title: string; body: string } {
   return {
     zh: { title: '已收到授权回调', body: '请返回 Cindy，查看远程设备的授权结果。' },
@@ -50,14 +43,11 @@ export function getRemoteOAuthCallbackCopy(lang: OAuthResultPageLang): { title: 
 export type OAuthResultPageVariant = 'success' | 'warning' | 'error';
 export type OAuthResultPageTheme = 'light' | 'dark';
 
-/** 业务来源(三层 adapter 之一,PR3)。目前仅 desktop-login 切换到 wave4 新品牌卡。 */
 export type OAuthResultPageKind =
   'desktop-login' | 'ghost-oauth' | 'xai-oauth' | 'generic-oauth';
 
-/** 视觉三分类(三层 adapter 之三,callback-pages-classification.md 页壳改造点 1)。 */
 export type OAuthResultVisualKind = 'success' | 'failure' | 'neutral';
 
-/** 旧 variant → 视觉三分类的默认映射(error→failure / warning→neutral)。 */
 const VARIANT_TO_VISUAL: Record<OAuthResultPageVariant, OAuthResultVisualKind> = {
   success: 'success',
   error: 'failure',
@@ -65,28 +55,14 @@ const VARIANT_TO_VISUAL: Record<OAuthResultPageVariant, OAuthResultVisualKind> =
 };
 
 export interface OAuthResultPageInput {
-  /** BCP 47 tag for the html lang attribute. */
   htmlLang: string;
   variant: OAuthResultPageVariant;
   title: string;
   body: string;
-  /** Raw diagnostic text rendered as escaped monospace detail. */
   detail?: string;
-  /** Success-only countdown template; must contain a `{{count}}` placeholder. */
   closeCountdown?: string;
-  /** Optional CTA, normally a cindy://focus/... link back to the app. */
   action?: { href: string; label: string };
-  /** Preview-only override. Production omits it and follows the OS setting. */
   theme?: OAuthResultPageTheme;
-  /**
-   * 三层 adapter(PR3,全部 optional——旧调用不传即 legacy 页壳,ghost/claude/
-   * xai/generic 视觉零变化):
-   * - pageKind:业务来源;'desktop-login' → wave4 新品牌卡(成功 560×500、失败/警告 680×680,
-   *   chibi 立绘 + U-10 跨视口缩放),其余值与缺省 = legacy 页壳。
-   * - copyKind:文案族标签,不参与渲染分支,仅输出为 data-cindy-oauth-copy
-   *   供测试与验收矩阵定位文案来源。
-   * - visualKind:视觉三分类,缺省由 variant 映射(见 VARIANT_TO_VISUAL)。
-   */
   pageKind?: OAuthResultPageKind;
   copyKind?: string;
   visualKind?: OAuthResultVisualKind;
@@ -109,12 +85,10 @@ export const OAUTH_RESULT_HTML_LANG: Record<OAuthResultPageLang, string> = {
   'zh-Hans-x-lzh': 'zh-Hans-x-lzh',
 };
 
-/** Selects the first supported language in browser preference order. */
 export function pickOAuthResultPageLang(acceptLanguage: string | undefined): OAuthResultPageLang {
   if (typeof acceptLanguage !== 'string' || acceptLanguage.length === 0) return 'en';
   for (const part of acceptLanguage.split(',')) {
     const primary = part.trim().split(';')[0]?.trim().toLowerCase() ?? '';
-    // 文言(Classical Chinese)须先于 zh-Hans / zh-Hant 的判定命中。
     if (primary === 'zh-hans-x-lzh') return 'zh-Hans-x-lzh';
     if (primary === 'zh-hant-x-lzh' || primary === 'lzh' || primary.startsWith('lzh-')) {
       return 'zh-Hant-x-lzh';
@@ -167,7 +141,6 @@ function returnLabel(lang: OAuthResultPageLang, brandName: string): string {
   }
 }
 
-/** Builds the stable app-focus CTA shared by browser callback pages. */
 export function buildOAuthReturnAction(
   lang: OAuthResultPageLang,
   source: string,
@@ -188,7 +161,6 @@ interface ProviderOAuthCopy {
   exchangeFailedBody: string;
 }
 
-/** Localized copy shared by xAI and descriptor-driven model providers. */
 export function getProviderOAuthResultCopy(
   lang: OAuthResultPageLang,
   providerName: string,
@@ -315,23 +287,15 @@ export function getProviderOAuthResultCopy(
   }
 }
 
-/** 失败页文案键(免把中文散文当参数传, i18n 后统一走键)。 */
 export type GhostOAuthErrorKind = 'provider-error' | 'invalid-callback' | 'internal';
 
 interface GhostOAuthResultCopy {
   successTitle: string;
-  /** {brand} 占位替换品牌名。 */
   successBody: string;
   errorTitle: string;
-  /** {brand} / {detail} 占位由调用方替换(函数形式,防 $ 特殊模式展开)。 */
   errors: Record<GhostOAuthErrorKind, string>;
 }
 
-/**
- * Ghost(意识)OAuth 回调页文案。生产(cindy-brain/ghostOauthFlow)与 preview
- * 脚本共用这一份表——callback copy builder 生产/preview 合一(PR0b-callback),
- * 防止两处各维护一份翻译产生漂移。
- */
 const GHOST_OAUTH_PAGE_STRINGS: Record<OAuthResultPageLang, GhostOAuthResultCopy> = {
   zh: {
     successTitle: '授权成功',
@@ -470,7 +434,6 @@ const GHOST_OAUTH_PAGE_STRINGS: Record<OAuthResultPageLang, GhostOAuthResultCopy
   },
 };
 
-/** Ghost OAuth 回调页文案(占位符原样返回,替换责任在调用方)。 */
 export function getGhostOAuthResultCopy(lang: OAuthResultPageLang): GhostOAuthResultCopy {
   return GHOST_OAUTH_PAGE_STRINGS[lang];
 }
@@ -480,12 +443,6 @@ interface OAuthNeutralResultCopy {
   body: string;
 }
 
-/**
- * 回调「中性/需要继续操作」态文案(demo CALLBACK.neutral verbatim 源,PR0b-callback
- * 所有支持语言一次补齐)。
- * 当前生产端暂无中性态调用方(见 callback-pages-classification.md),preview 的
- * warning 页与未来的 Ghost 安装/Slack hook 等「需回 app 继续」场景共用此表。
- */
 export function getOAuthNeutralResultCopy(
   lang: OAuthResultPageLang,
   brandName: string,
@@ -550,7 +507,6 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/** Static monochrome Lucide paths; icons never animate. */
 const RESULT_ICON: Record<OAuthResultPageVariant, string> = {
   success: '<path d="M20 6 9 17l-5-5"/>',
   error: '<path d="M18 6 6 18M6 6l12 12"/>',
@@ -558,20 +514,6 @@ const RESULT_ICON: Record<OAuthResultPageVariant, string> = {
     '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
 };
 
-/**
- * 结果页内联布局脚本(U-10:整卡等比缩放 + 水平居中),并在登录成功页尝试
- * 自动关闭当前浏览器页面。成功卡和失败卡的尺寸由页面标记提供,这样成功态
- * 可以在移除 CTA 后收紧卡片而不改变失败态的既有几何。
- *
- * 抽成导出常量而不是直接内联在模板串里,是为了让**需要它 CSP sha256 的一方直接对
- * 这段源文本取值**——托管回调把结果页搬到 auth-server 后,导出脚本要为每页算
- * `script-src 'sha256-…'`。从渲染完成的 HTML 里反向抠这段,既依赖 HTML 解析细节,
- * 也会被 CodeQL 当成「对渲染结果做哈希」误报。直接引用常量则两端拿到同一份逐字节
- * 内容。
- *
- * `window.close()` 受浏览器的 script-closable 限制,失败时无副作用,正文仍告知用户
- * 手动关闭页面。改动这里等于改动 CSP hash,必须重新导出模板并同步到 auth-server。
- */
 export const LOGIN_CALLBACK_LAYOUT_SCRIPT = `
 /* U-10:整卡等比缩放,transform-origin=top center 语义经「缩放尺寸 wrapper +
    margin auto」实现水平居中;stage 布局尺寸取页面标记,缩到仍放不下时溢出走
@@ -609,22 +551,6 @@ updateCountdown();
 })();
 `;
 
-/**
- * wave4 新品牌回调卡(仅 pageKind='desktop-login',PR3)。
- *
- * 参数权威:callback-pages-classification.md「新设计三类卡片规格」(figma §6.1,
- * 失败/警告卡 680×680 r36;成功卡在移除 CTA 后采用 560×500 紧凑流式布局,
- * 这是 2026-09-02 登录成功回调 UX 裁决对旧成功态 Figma 帧的覆盖。
- * 2026-10-27 起卡片、描边、CTA 与页面底色同登录页墨水口径:卡 #FDFDF8 / #1F1F1F +
- * 墨水线,CTA 同主按钮,页面底 = login-bg-base #F2F2ED / #181818)+ U-10 裁决(topOffset = w<760?88:80;scale 按
- * 页面标记的卡片尺寸计算,transform-origin=top center,水平居中,缩不下时纵向
- * 滚动不裁内容)。色值按 token-decision-table 决策以可序列化常量内联(系统
- * 浏览器页拿不到 renderer token,表内「browser callback main 使用同一份可
- * 序列化常量」)。hover 仅 hover-capable 设备生效(触摸浏览器无 hover 差异)。
- * detail 按 U-2 = 现网行为:错误码单行(nowrap + ellipsis),仍走 escapeHtml。
- * chibi 立绘为构建期 data URI(U-7):占位盒固定 280×280,加载失败仅隐藏图片,
- * 文字与 CTA 不受影响(onerror 降级,adaptation §5 条 8 方向)。
- */
 function renderBrandLoginCallbackPage(
   input: OAuthResultPageInput,
   visual: OAuthResultVisualKind,
@@ -699,10 +625,7 @@ ${closeCountdown}
 </html>`;
 }
 
-/** Renders the production callback page shell shared by every Desktop OAuth flow. */
 export function renderOAuthResultPage(input: OAuthResultPageInput): string {
-  // 三层 adapter 分发:desktop-login → 新品牌卡;其余(含缺省)= legacy 页壳,
-  // 输出与 PR3 之前逐字节一致(ghost/claude/xai/generic 视觉零变化)。
   if (input.pageKind === 'desktop-login') {
     return renderBrandLoginCallbackPage(
       input,

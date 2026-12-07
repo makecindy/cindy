@@ -104,9 +104,6 @@ describe('desktop input permission detection', () => {
     expect(await readDesktopInputPermission()).toBe('unknown');
   });
 
-  // macOS 27.3 beta 2 (26C5047e): with control allowed for chosen apps only, the
-  // helper answers `chosen-apps`. It stays not-ready (macOS drops system-wide input);
-  // only local settings learn why. A helper older than --scope answers as before.
   it.each([
     ['chosen-apps\n', { status: 'missing', chosenAppsOnly: true }],
     ['permission\n', { status: 'missing' }],
@@ -117,8 +114,6 @@ describe('desktop input permission detection', () => {
     expect(await readDesktopInputPermission('postEvents')).toBe(expected.status);
   });
 
-  // Remote keyboard/mouse control needs event posting. Other users of the same
-  // helper (window inspection and the away guard) request only their AX access.
   it('checks event posting passively for remote control and requests it only on explicit action', async () => {
     mocks.exec.mockResolvedValue({ stdout: 'permission\n' });
     expect(await readDesktopInputPermission('postEvents')).toBe('missing');
@@ -131,10 +126,6 @@ describe('desktop input permission detection', () => {
     expect(mocks.exec.mock.calls[2][1]).toEqual(['--request-permission']);
   });
 
-  // Regression: a signed personal shell was probing an ad-hoc helper outside
-  // its app, so the visible app grant did not describe the input executable.
-  // Unit: actual resolver/probe, in-memory receipt/files; no existing case covered
-  // source-mode runtimes with shipped helpers. Missing promised helpers must fail.
   it.each([true, false])(
     'uses only the sealed personal input helper (present=%s)',
     async (present) => {
@@ -166,11 +157,6 @@ describe('desktop input permission detection', () => {
     expect(mocks.exec).not.toHaveBeenCalled();
   });
 
-  // #8571: resolveDesktopInputBinary must rebuild a cached Windows helper when
-  // CRT settings change and pass those settings to Cargo. Existing permission
-  // probes never enter the Windows source build. Minimal input: unchanged Rust
-  // sources and an existing binary, with only config.toml changed. Unit tier:
-  // in-memory filesystem/compiler; real native loading has explicit integration coverage.
   it('reuses a Windows input build only while its CRT configuration is unchanged', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const config = path.join(
@@ -205,7 +191,6 @@ describe('desktop input permission detection', () => {
       { timeout: 180_000 },
     );
   });
-  // Capability must come from the authenticated helper, not just a DISPLAY variable.
   it('probes XTest without granting control to missing helpers or XWayland', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     vi.stubEnv('DISPLAY', ':9');

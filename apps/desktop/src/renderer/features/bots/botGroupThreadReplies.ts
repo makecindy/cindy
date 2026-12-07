@@ -1,4 +1,3 @@
-/** Process-local thread attempts survive panel remounts, alongside their composer drafts. */
 import { useCallback, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
@@ -57,7 +56,6 @@ export function getBotGroupThreadReplyAttempt(scope: string): BotGroupThreadRepl
   return attempts.get(captureDraftDiscardToken(scope).ownerScopedKey)?.value;
 }
 
-/** Success/edit releases a retry; explicit draft discard also fences its late callbacks. */
 export function setBotGroupThreadReplyAttempt(scope: string, value: BotGroupThreadReplyAttempt | null): void {
   ensureOwner();
   const token = captureDraftDiscardToken(scope);

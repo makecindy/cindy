@@ -1,4 +1,3 @@
-// Unit: automatic defaults must prefer declared project artwork and never execute SVG/HTML.
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { discoverProjectIcon, projectIconThumbnail, safeIconUrl, localIconPath } from '../projectIconDiscovery';
@@ -56,8 +55,6 @@ it('uses artwork from the matching primary package in a workspace of checkouts',
 });
 
 
-// Review #11181: README links are URL paths and directory names can contain dots.
-// Unit tier: the production discovery entry must resolve both forms and skip malformed/escaping URLs.
 it.each([
   ['repos/product.v2', 'repos/product.v2'],
   ['repos/product%20client/', 'repos/product client'],

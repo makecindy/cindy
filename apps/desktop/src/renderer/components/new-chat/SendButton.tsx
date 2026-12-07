@@ -6,24 +6,13 @@ import { cn } from '@/lib/utils';
 
 interface SendButtonProps {
   disabled: boolean;
-  /** The event lets callers read modifier keys (modifier+click sends the other way). */
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** When true, renders the streaming Stop variant. */
   isStreaming?: boolean;
-  /** Highlighted while voice long-press is hovering over this button as a release target. */
   highlighted?: boolean;
-  /** Override for the accessible action name when Send visually means Queue. */
   ariaLabel?: string;
-  /** Save reuses the send button shell while queue content is edited in the composer. */
   action?: 'send' | 'save' | 'voice';
-  /** Companion call/send share one stationary 30px target; other composers stay unchanged. */
   companionVoice?: boolean;
-  /** CREATE AGENT 首页按 Figma 185:2724 使用独立私有 token。 */
   visualVariant?: 'default' | 'create-agent';
-  /**
-   * 发送键上的投递提示（SendDeliveryTip）指向「另一种方式」时，纸飞机换成那种方式的图标：
-   * steer 用 ↑（与排队消息上的「插话」同一个图标），queue 用时钟。
-   */
   alternateGlyph?: 'steer' | 'queue' | null;
 }
 
@@ -35,21 +24,8 @@ export function CreateAgentSendIcon() {
   );
 }
 
-/**
- * Covers the settle choreography in globals.css (`.composer-send[data-settling]`): the stop
- * square leaves, the plane glides back after --motion-instant, the button dims after
- * --motion-enter, and the working glow keeps turning while it fades out.
- */
 const SETTLE_MS = 700;
 
-/**
- * Send / Stop button — 30×30 circle (DESIGN.md §14.4「Desktop composer send / stop」).
- *
- * Send: filled paper plane on the neutral-inverse fill; nothing to send keeps 40% opacity.
- * Stop (streaming): the plane flies out, a 10×10 square lands, and the registered working
- * glow (`.composer-send-beam`) turns around the edge. When work ends the button settles back.
- * Motion lives in globals.css so durations stay on the motion tokens.
- */
 export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(function SendButton(
   {
     disabled,
@@ -68,11 +44,8 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const currentAction = isStreaming ? 'stop' : action;
   const pressedAction = useRef<typeof currentAction | null>(null);
   const showAlternate = Boolean(alternateGlyph) && action === 'send' && !isStreaming;
-  // Keep the last glyph while its layer fades out, so it does not flip mid-transition.
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
-  // Derived during render so data-settling lands in the same commit that clears
-  // streaming: the glow's animation must not detach for a frame and jump.
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
   const [settling, setSettling] = useState(false);
   if (prevStreaming !== isStreaming) {
@@ -97,9 +70,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
-      // A draft can change between press and release (ASR, attachments, keyboard or
-      // the turn ending). Never turn that press into a different action, such as
-      // Stop -> Send or Send -> Start call.
       onPointerDown={() => {
         pressedAction.current = currentAction;
       }}
@@ -108,9 +78,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       }}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
-          // Holding Enter across a successful send must not fire the action the shared button
-          // turns into (start a call, or Stop a turn the press just started or queued) when
-          // the composer state changes the focused button's action under the key.
           if (event.repeat) {
             event.preventDefault();
             return;
@@ -166,7 +133,6 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           />
         </>
       ) : (
-        // Press retracts only this fill by 1px; icon and hit region stay (§4 Button feedback).
         <span aria-hidden className="composer-send-face" />
       )}
       <span aria-hidden className="composer-send-beam" data-active={isStreaming ? 'true' : undefined}>

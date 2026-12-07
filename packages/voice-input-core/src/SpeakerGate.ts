@@ -1,41 +1,17 @@
 import type { AudioTrace } from './types';
 
-/**
- * Receives audio that already passed an AudioGate, in capture order. Chunks
- * keep their original size and trace; rejected speech arrives as silence.
- */
 export type AudioGateEmit = (chunk: ArrayBuffer, trace?: AudioTrace) => void;
 
-/**
- * Optional filter between microphone capture and the controller. The
- * controller owns the run lifecycle; the gate only decides which samples
- * reach the ASR. Every implementation must preserve order and never drop a
- * chunk: muted audio is replaced by silence so the ASR clock stays intact.
- */
 export interface AudioGate {
-  /** Starts a fresh run. Audio from an earlier run is never emitted again. */
   begin(emit: AudioGateEmit): void;
   push(chunk: ArrayBuffer, trace?: AudioTrace): void;
-  /** Decides everything still held and emits it. Resolves once emitted. */
   finish(): Promise<void>;
-  /** Drops held audio without emitting it (cancel / failure). */
   abort(): void;
 }
 
-/**
- * Platform inference behind the speaker gate. Desktop runs it in a worker
- * thread and mobile in a native module; both load the same VAD and speaker
- * embedding models.
- */
 export interface SpeakerGateEngine {
-  /** Clears VAD state before a new run. */
   resetVad(): Promise<void>;
-  /**
-   * Runs VAD over whole frames of SPEAKER_GATE_VAD_FRAME samples and returns
-   * one "speech detected" flag per frame, in order.
-   */
   detectSpeech(samples: Float32Array): Promise<boolean[]>;
-  /** Speaker embedding of 16 kHz mono samples; null when the clip is unusable. */
   embed(samples: Float32Array): Promise<Float32Array | null>;
 }
 
@@ -50,29 +26,20 @@ export type SpeakerGateDecision = {
 export type SpeakerGateOptions = {
   engine: SpeakerGateEngine;
   enrolledEmbedding: Float32Array;
-  /** Score needed when speech starts. */
   threshold?: number;
-  /** Lower score needed to keep going right after an accepted window. */
   continueThreshold?: number;
-  /** Longest speech held before a decision. */
   windowSec?: number;
-  /** Shortest audio used for one embedding, crossing short pauses. */
   minVerifySec?: number;
-  /** Silence held back so a late VAD onset still covers the first syllable. */
   prerollSec?: number;
-  /** One engine call taking longer than this disables the gate for the run. */
   engineTimeoutMs?: number;
-  /** finish() never holds the user's stop longer than this. */
   finishTimeoutMs?: number;
   onDecision?: (decision: SpeakerGateDecision) => void;
-  /** The gate stopped filtering this run and now passes audio through. */
   onPassthrough?: (reason: string) => void;
 };
 
 export const SPEAKER_GATE_SAMPLE_RATE = 16_000;
 export const SPEAKER_GATE_VAD_FRAME = 512;
 
-/** Defaults measured in the 2026-10 validation (CAM++ zh-en, 1.5 s window). */
 export const SPEAKER_GATE_DEFAULTS = {
   threshold: 0.5,
   continueThreshold: 0.4,
@@ -83,11 +50,6 @@ export const SPEAKER_GATE_DEFAULTS = {
   finishTimeoutMs: 1_500,
 } as const;
 
-/**
- * How long the "ignored another voice" notice stays after the most recent
- * rejected window. Every surface uses it so a misjudged phrase is explained
- * the same way on desktop and mobile.
- */
 export const SPEAKER_FILTER_NOTICE_MS = 4_000;
 
 export type SpeakerGateStrictness = 'relaxed' | 'standard' | 'strict';
@@ -100,12 +62,6 @@ export const SPEAKER_GATE_STRICTNESS_VALUES: readonly SpeakerGateStrictness[] = 
 
 export const DEFAULT_SPEAKER_GATE_STRICTNESS: SpeakerGateStrictness = 'standard';
 
-/**
- * Thresholds behind the user-facing strictness levels. In validation the
- * owner's own windows scored about 0.8 and one similar-sounding bystander
- * 0.44–0.50: "strict" blocks that bystander, "relaxed" clips the owner less in
- * noisy rooms.
- */
 export const SPEAKER_GATE_STRICTNESS_THRESHOLDS: Readonly<
   Record<SpeakerGateStrictness, { threshold: number; continueThreshold: number }>
 > = {
@@ -126,18 +82,6 @@ type HeldChunk = {
 
 class EngineTimeoutError extends Error {}
 
-/**
- * SpeakerGate passes the enrolled speaker's voice and mutes everyone else.
- *
- * Silence is released after a short pre-roll. Speech is held until the speaker
- * pauses or a full window has accumulated, then compared with the enrolled
- * voiceprint. Inference is asynchronous, so all work runs on one serial queue
- * and audio is emitted strictly in capture order.
- *
- * The gate fails open: an engine error or timeout releases everything held and
- * passes the rest of the run through unchanged. Losing the user's own words is
- * worse than letting a bystander through.
- */
 export class SpeakerGate implements AudioGate {
   private readonly engine: SpeakerGateEngine;
   private readonly enrolled: Float32Array;
@@ -164,7 +108,6 @@ export class SpeakerGate implements AudioGate {
   private pendingStart = 0;
   private lastAcceptedEnd = -1;
   private everRejected = false;
-  // Most recent accepted speech, used as context until a window is rejected.
   private speechTail: Float32Array;
   private speechTailLength = 0;
 
@@ -225,7 +168,6 @@ export class SpeakerGate implements AudioGate {
     clearTimeout(timer);
     if (token !== this.runToken) return;
     if (timedOut) this.enterPassthrough('finish_timeout');
-    // Whatever happened above, nothing of this run may stay held.
     this.releaseUpTo(this.total);
   }
 
@@ -300,9 +242,6 @@ export class SpeakerGate implements AudioGate {
 
   private async decide(token: number, start: number, end: number): Promise<void> {
     const speech = this.readHeld(start, end);
-    // VAD frame boundaries can make this window longer than speechTail's
-    // capacity. Preserve the whole window; only accepted history may pad a
-    // short one. Do not commit the current speech until it has been judged.
     const context = speech.length >= this.minVerifySamples
       ? speech
       : concatFloat(this.speechTailSlice(this.minVerifySamples - speech.length), speech);
@@ -312,12 +251,6 @@ export class SpeakerGate implements AudioGate {
     const computeMs = now() - startedAt;
     const score = embedding ? cosineSimilarity(embedding, this.enrolled) : -1;
     const continuing = this.lastAcceptedEnd >= 0 && start <= this.lastAcceptedEnd;
-    // A very short initial utterance ("好的", "发送") has no accepted speechTail
-    // yet and carries up to prerollSec of leading silence, which depresses CAM++
-    // similarity slightly and can even yield a null embedding when too few fbank
-    // frames exist. Before any rejection in this run, fail open on null
-    // embeddings (without polluting speechTail) and relax the first short window
-    // to continueThreshold; bystanders (score ~0) remain rejected.
     const shortInitialWindow = context.length < this.minVerifySamples
       && !this.everRejected
       && this.speechTailLength === 0;
@@ -332,7 +265,6 @@ export class SpeakerGate implements AudioGate {
         this.appendSpeechTail(speech);
       }
     } else {
-      // A rejected speaker breaks continuity, including older accepted audio.
       this.everRejected = true;
       this.lastAcceptedEnd = -1;
       this.speechTailLength = 0;
@@ -426,7 +358,6 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
   return dot / Math.sqrt(na * nb);
 }
 
-/** PCM16 little-endian to float samples in [-1, 1). */
 export function pcm16ToFloat(pcm: ArrayBuffer): Float32Array {
   return toFloat(new Int16Array(pcm, 0, Math.floor(pcm.byteLength / 2)));
 }

@@ -40,7 +40,6 @@ export function BotGroupRuntimeFailureNotice({
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Ignore clipboard failures in restricted environments.
     }
   };
 

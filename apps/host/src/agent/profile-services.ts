@@ -1,10 +1,9 @@
-import { createHostMemoryManager, createHostMemoryMcpProviders } from './memory.mjs';
+import { createHostMemoryManager, createHostMemoryMcpProviders } from './memory.ts';
 import { createHostToolService } from './host-tools.js';
 import { createHostProjectInfoUpdate } from '../project-info.js';
 import { createHostRuntimePluginSettings } from './task-runtime-plugins.js';
 import type { ProfileHold } from './profile-hold.js';
 
-/** The write services and the memory manager/MCP pair use the live queue draining this profile. */
 export function bindHostProfileServices(queue: {
   profileHoldReason(): ProfileHold | null;
   profileHoldGeneration(): number;

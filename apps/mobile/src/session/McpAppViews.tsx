@@ -22,8 +22,6 @@ const Context = createContext<{
 export const useMcpAppViews = () => useContext(Context);
 export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
 
-/** Hosts stay at the app root; native slots place their content inline inside
- * the real navigation screen. No root overlay, coordinates or touch interception. */
 export function McpAppViewsProvider({ children }: { children: ReactNode }) {
   const { invoke, readDeviceList, getUserCloseEpoch, onUserClose } = useDeviceLink();
   const views = useRef(new Set<McpAppView>());
@@ -88,7 +86,6 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
     const subscription = AppState.addEventListener('change', (state) => {
       const active = state === 'active';
       if (!active) void getMobileHeights()?.flush();
-      // iOS can briefly become inactive both before and after backgrounding.
       if (state === 'inactive') return;
       if (!active) for (const view of views.current) void view.close();
       setForeground(active);
@@ -123,16 +120,12 @@ function McpAppWebView({ view }: { view: McpAppView }) {
   if (!document || !nativeDocument) return null;
   return <WebView ref={bind} source={nativeDocument.source}
     style={{ height: view.state.height, backgroundColor: colors.surface }}
-    // size-changed owns the viewport height; the message list owns scrolling.
-    // In particular, keyboard insets must not turn an inline card into a scroller.
     scrollEnabled={view.isPageSession} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
     originWhitelist={['*']} allowFileAccess={false} allowUniversalAccessFromFileURLs={false}
     sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false}
     incognito={Platform.OS === 'ios'} cacheEnabled={false} domStorageEnabled
-    // A different loopback origin per View isolates web storage. Android's
-    // incognito prop clears the process-wide cookie jar, breaking other Apps.
     javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows
     allowsInlineMediaPlayback={false} mediaPlaybackRequiresUserAction
     onShouldStartLoadWithRequest={(request) => {

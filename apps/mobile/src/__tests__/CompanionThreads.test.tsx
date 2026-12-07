@@ -14,7 +14,6 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: h.ge
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, connectionEpoch: 1 }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { upsertDeviceSession: h.upsert } }));
-// Like production (reuseJsonSnapshot), an unchanged read keeps its value identity.
 const queryValues = vi.hoisted(() => ({
   profiles: new Map<boolean, unknown>(),
   topics: [{ sessionId: 'topic', rootClientId: 'root', replyCount: 2, lastReplyAt: 1000 }],
@@ -46,8 +45,6 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
-// New mobile topic flow (unit): existing quotation tests did not verify hidden
-// Session routing, duplicate opens or stale device/account results.
 it('opens the ensured topic with its exact root and keeps duplicate taps to one request', async () => {
   let resolve!: (v: unknown) => void;
   h.invoke.mockImplementation((_device, channel) => channel.endsWith(':ensure') ? new Promise(r => { resolve = r; })
@@ -98,10 +95,6 @@ it('shows a retryable error without navigating when the host rejects the root', 
   expect(result!.busy).toBe(false);
 });
 
-// Android row-storm regression (2026-12 emulator: the task page's background syncs flipped
-// controlsReady ~15x per teammate turn; each new object re-rendered every visible message row
-// through LegendList extraData). A short blip keeps the object while open() still refuses;
-// a sustained one shows the action as unavailable. Tier: unit/jsdom, fake timers.
 it('keeps its identity through short readiness blips and still refuses to open while unready', async () => {
   vi.useFakeTimers();
   try {

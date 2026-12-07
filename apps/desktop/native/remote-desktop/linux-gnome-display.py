@@ -41,7 +41,7 @@ DBUS_TIMEOUT_MS = 3000
 CONNECTOR_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MODE_ID_RE = re.compile(r"^[A-Za-z0-9_.@:+-]{1,128}$")
 
-Rect = tuple[int, int, int, int]  # (x, y, width, height)
+Rect = tuple[int, int, int, int]
 
 
 def _select_scale_for_mode(
@@ -169,7 +169,6 @@ def _find_non_overlapping_candidate(
     candidates: list[Rect] = []
 
     if side in ("right", "left"):
-        # Slide vertically along parent's edge to clear blockers while keeping contact.
         ys = [py, py + ph - ch]
         for other in placed_rects:
             _ox, oy, _ow, oh = other
@@ -178,7 +177,6 @@ def _find_non_overlapping_candidate(
             if min(py + ph, cand_y + ch) > max(py, cand_y):
                 candidates.append((cx, cand_y, cw, ch))
     else:
-        # Slide horizontally along parent's edge to clear blockers while keeping contact.
         xs = [px, px + pw - cw]
         for other in placed_rects:
             ox, _oy, ow, _oh = other
@@ -187,7 +185,6 @@ def _find_non_overlapping_candidate(
             if min(px + pw, cand_x + cw) > max(px, cand_x):
                 candidates.append((cand_x, cy, cw, ch))
 
-    # Also allow snapping to the outer edge of any already-placed monitor as fallback.
     for other in placed_rects:
         ox, oy, ow, oh = other
         candidates.extend(
@@ -234,7 +231,6 @@ def _adjust_layout_by_adjacency(
         nw, nh = new_sizes[0]
         return [(x, y, nw, nh)]
 
-    # Build adjacency list from pre-change layout.
     adj: list[list[tuple[int, str, int]]] = [[] for _ in range(n)]
     for i in range(n):
         for j in range(n):
@@ -255,7 +251,6 @@ def _adjust_layout_by_adjacency(
     queue = deque([target_idx])
     while queue:
         cur = queue.popleft()
-        # Deterministic neighbor order: preserve original monitor index order.
         for nxt, side, overlap in sorted(adj[cur], key=lambda item: item[0]):
             if nxt in placed:
                 continue
@@ -269,7 +264,6 @@ def _adjust_layout_by_adjacency(
                 placed[nxt] = chosen
                 queue.append(nxt)
 
-    # Attach any monitor that was detached or couldn't be placed without overlap.
     if len(placed) < n:
         remaining = [i for i in range(n) if i not in placed]
         remaining.sort(key=lambda i: (old_rects[i][0], old_rects[i][1], i))
@@ -281,7 +275,6 @@ def _adjust_layout_by_adjacency(
 
     result = [placed[i] for i in range(n)]
     if not _is_valid_layout(result):
-        # Guaranteed valid horizontal packing fallback in original left-to-right order.
         order = sorted(range(n), key=lambda i: (old_rects[i][0], old_rects[i][1], i))
         packed: dict[int, Rect] = {}
         cursor_x = 0
@@ -335,8 +328,6 @@ def compute_modes_from_state(state: tuple[Any, ...], connector: str) -> list[dic
     _serial, monitors, logical_monitors, properties = state
     layout_mode = int(properties.get("layout-mode", 1))
 
-    # Locate the active logical monitor containing `connector` for scale/transform,
-    # and snapshot the current layout so temporary switches can restore scale & positions.
     active_scale = 1.0
     active_transform = 0
     found_logical = False
@@ -361,7 +352,6 @@ def compute_modes_from_state(state: tuple[Any, ...], connector: str) -> list[dic
     if not found_logical:
         raise ValueError("display_missing")
 
-    # Find physical monitor modes for `connector`.
     monitor_modes = None
     for monitor in monitors:
         spec, modes, _mprops = monitor
@@ -421,7 +411,6 @@ def build_apply_config_from_state(
     serial, monitors, logical_monitors, properties = state
     layout_mode = int(properties.get("layout-mode", 1))
 
-    # Map connector -> { current, modes: { mode_id: (preferred_scale, supported_scales) }, sizes }
     monitor_map: dict[str, dict[str, Any]] = {}
     for monitor in monitors:
         spec, modes, _mprops = monitor
@@ -499,8 +488,6 @@ def build_apply_config_from_state(
     if target_idx < 0:
         raise ValueError("display_missing")
 
-    # Prefer exact saved monitor positions on restore if they cover every current
-    # logical monitor and still form a valid non-overlapping connected layout.
     restored_rects: list[Rect] | None = None
     if restore_positions:
         candidate: list[Rect] = []
@@ -526,8 +513,6 @@ def build_apply_config_from_state(
         for i, cfg in enumerate(logical_configs)
     ]
 
-    # Mutter answers "Can't set layout mode" when the property is passed but changing it is
-    # unsupported (the default on stock GNOME). Only echo the current mode back when allowed.
     apply_props: dict[str, Any] = {}
     if "layout-mode" in properties and bool(properties.get("supports-changing-layout-mode", False)):
         apply_props["layout-mode"] = int(properties["layout-mode"])
@@ -629,27 +614,23 @@ def run_self_test() -> int:
         {"connector": "eDP-1", "x": 0, "y": 0, "scale": 2.0},
         {"connector": "HDMI-1", "x": 1280, "y": 0, "scale": 2.0},
     ]
-    # 1920x1200 does not support 2.0 scale -> falls back to preferred_scale=1.0 -> 1920x1200 logical
     assert modes[1]["width"] == 1920 and modes[1]["height"] == 1200 and modes[1]["current"] is False
 
-    # Rotated monitor (transform=1) swaps width/height
     hdmi_modes = compute_modes_from_state(sample_state, "HDMI-1")
     assert hdmi_modes[0]["width"] == 1080 and hdmi_modes[0]["height"] == 1920
 
-    # Round-trip scale & layout restoration: 2560x1600@2x -> 1920x1200@1x -> restore 2560x1600@2x
     saved_restore = {
         "scale": modes[0]["scale"],
         "positions": {item["connector"]: [item["x"], item["y"]] for item in modes[0]["layout"]},
     }
     payload = build_apply_config_from_state(sample_state, "eDP-1", "1920x1200@60.000")
     assert payload[0] == 42 and payload[1] == METHOD_TEMPORARY
-    assert payload[2][0][2] == 1.0  # eDP-1 scale adapted to preferred_scale=1.0
+    assert payload[2][0][2] == 1.0
     assert payload[2][0][5] == [("eDP-1", "1920x1200@60.000", {})]
     assert payload[2][1][5] == [("HDMI-1", "3840x2160@60.000", {})]
     assert payload[2][1][0] == 1920 and payload[2][1][1] == 0
     assert _is_valid_layout(_rects_from_payload(sample_state[1], payload))
 
-    # Build post-switch state (eDP-1 now at 1920x1200@1.0x, HDMI-1 at 1920,0)
     grown_monitors = list(sample_state[1])
     grown_monitors[0] = (
         grown_monitors[0][0],
@@ -668,7 +649,6 @@ def run_self_test() -> int:
         ],
         {"layout-mode": 1},
     )
-    # Without restore_layout, scale stays 1.0; WITH restore_layout, scale returns to 2.0 & HDMI-1 to (1280, 0)!
     restored = build_apply_config_from_state(grown, "eDP-1", "2560x1600@60.000", restore_layout=saved_restore)
     assert restored[2][0][2] == 2.0
     assert restored[2][0][0] == 0 and restored[2][0][1] == 0
@@ -676,8 +656,6 @@ def run_self_test() -> int:
     assert _rects_from_payload(grown_monitors, restored) == [(0, 0, 1280, 800), (1280, 0, 1080, 1920)]
     assert _is_valid_layout(_rects_from_payload(grown_monitors, restored))
 
-    # Staggered dual-monitor (right monitor at (1920, 900)): shrinking primary 1920x1080 -> 1280x720
-    # must shift the right monitor in BOTH X and Y so no gap is left, then restore back to (1920, 900).
     staggered_monitors = [
         (
             ("DP-1", "DEL", "Main", "101"),
@@ -713,9 +691,8 @@ def run_self_test() -> int:
     shrunk_rects = _rects_from_payload(staggered_monitors, shrunk)
     assert _is_valid_layout(shrunk_rects), f"staggered shrink produced invalid layout: {shrunk_rects}"
     assert shrunk_rects[0] == (0, 0, 1280, 720)
-    assert shrunk_rects[1][0] == 1280 and shrunk_rects[1][1] == 540  # keeps 180px vertical edge overlap
+    assert shrunk_rects[1][0] == 1280 and shrunk_rects[1][1] == 540
 
-    # Round-trip restore puts DP-2 right back at (1920, 900).
     staggered_shrunk_monitors = [
         (
             staggered_monitors[0][0],
@@ -744,7 +721,6 @@ def run_self_test() -> int:
         (1920, 900, 1920, 1080),
     ]
 
-    # Left-staggered monitor: DP-2 on the LEFT at (0, 900), DP-1 at (1920, 0) shrinks to 1280x720.
     left_staggered = (
         52,
         staggered_monitors,
@@ -757,7 +733,6 @@ def run_self_test() -> int:
     left_staggered_out = build_apply_config_from_state(left_staggered, "DP-1", "1280x720@60.000")
     assert _is_valid_layout(_rects_from_payload(staggered_monitors, left_staggered_out))
 
-    # Bottom-staggered monitor: DP-2 below at (1700, 1080), DP-1 shrinks to 1280x720.
     bottom_staggered = (
         53,
         staggered_monitors,
@@ -770,7 +745,6 @@ def run_self_test() -> int:
     bottom_staggered_out = build_apply_config_from_state(bottom_staggered, "DP-1", "1280x720@60.000")
     assert _is_valid_layout(_rects_from_payload(staggered_monitors, bottom_staggered_out))
 
-    # 3-monitor L-shape: DP-1 shrinks from 1920x1080 -> 1280x720 with right & bottom neighbors.
     lshape_monitors = staggered_monitors + [
         (
             ("DP-3", "DEL", "Bottom", "103"),
@@ -791,7 +765,6 @@ def run_self_test() -> int:
     lshape_out = build_apply_config_from_state(lshape_state, "DP-1", "1280x720@60.000")
     assert _is_valid_layout(_rects_from_payload(lshape_monitors, lshape_out))
 
-    # A monitor to the left stays at x=0 when the right monitor grows.
     left = (
         44,
         sample_state[1],
@@ -805,7 +778,6 @@ def run_self_test() -> int:
     assert left_payload[2][0][0] == 1080 and left_payload[2][1][0] == 0
     assert _is_valid_layout(_rects_from_payload(sample_state[1], left_payload))
 
-    # Forged mode ID must be refused
     try:
         build_apply_config_from_state(sample_state, "eDP-1", "9999x9999@60.000")
         raise AssertionError("expected ValueError for forged mode")

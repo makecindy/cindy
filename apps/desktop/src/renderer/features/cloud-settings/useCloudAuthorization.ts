@@ -8,7 +8,6 @@ import type { CloudSettingsClient } from './client';
 import { toast } from '@/lib/toast';
 type Operation = Extract<ManagementResult, { kind: 'operation' }>;
 type Action = ManagementItem['actions'][number];
-/** An authorization whose progress could not be read: read back, never run or cancelled again. */
 type Unknown = { operationId: string; itemId?: string; intent?: Action['intent']; until?: number };
 const activeOperation = (op?: Operation) => !!op && ['running', 'waiting'].includes(op.phase);
 export const supportedActions = (item: ManagementItem) =>
@@ -27,13 +26,11 @@ export interface CloudAuthorizationProps {
   name: string;
   trial?: boolean;
   refresh?: number;
-  /** The page shows its own read failure: this block does not report one as well. */
   pageFailed?: boolean;
 }
 export function useCloudAuthorization(
   { client, online, active, name, trial = false, refresh = 0, pageFailed = false }: CloudAuthorizationProps,
   section: 'providers' | 'bots',
-  /** Keep items whose actions need fields (API keys, new connections). */
   { all = false }: { all?: boolean } = {},
 ) {
   const { t } = useTranslation();
@@ -59,15 +56,8 @@ export function useCloudAuthorization(
   const opened = useRef(new Set<string>());
   const operationRef = useRef(operation);
   operationRef.current = operation;
-  // Callers that need an outcome (e.g. a native toast) wait for the terminal phase.
   const settled = useRef(new Map<string, (phase: Operation['phase']) => void>());
   const itemsRef = useRef<ManagementItem[]>([]);
-  /**
-   * How a provider sign-in ends, as the client's provider wizard says it: 「已登录 X」,
-   * or 「X 登录失败，请重试」 for a failure or an expiry; a cancel says nothing. A caller that waits
-   * for the outcome (the shared wizard, the native login) says it itself. Bots keep their card's
-   * own line.
-   */
   const report = (phase: Operation['phase'], operationId: string, itemId?: string) => {
     if (section !== 'providers' || settled.current.has(operationId)) return;
     const name = itemsRef.current.find((item) => item.id === itemId)?.label ?? '';
@@ -103,11 +93,9 @@ export function useCloudAuthorization(
     finish(result);
     return result;
   };
-  /** Every listed item; undefined once the read is superseded. Throws when it cannot read. */
   const listAll = async (seq: number): Promise<ManagementItem[] | undefined> => {
     const values: ManagementItem[] = [];
     let offset = 0;
-    // Bounded pagination; never render a partial provider list as complete.
     for (let page = 0; page < 128; page++) {
       const result = await client.manage!({ operation: 'list', section, offset });
       if (!current() || sequence.current !== seq) return;
@@ -115,8 +103,6 @@ export function useCloudAuthorization(
         throw new Error('INVALID_PAGE');
       values.push(...result.items);
       if (result.nextOffset === undefined) {
-        // A connection form or a read-only state is still a real IM channel.
-        // Filtering by OAuth buttons hid every unconfigured personal bot.
         const visible =
           section === 'bots' || all
             ? values
@@ -132,7 +118,6 @@ export function useCloudAuthorization(
     }
     throw new Error('TOO_MANY_PAGES');
   };
-  /** Resolves with the listed items, so a caller can run a fresh action right away. */
   const load = async (): Promise<ManagementItem[] | undefined> => {
     if (!current() || !client.manage) return;
     const seq = ++sequence.current;
@@ -151,9 +136,6 @@ export function useCloudAuthorization(
       if (current() && sequence.current === seq) setLoading(false);
     }
   };
-  // Progress that could not be read is read back with a backoff, from the operation or, if
-  // that cannot be read, from the item's own state. A sign-in opened in the browser is waited for
-  // until it expires. Nothing is run or cancelled again on the user's behalf.
   const viaList = useRef(false);
   const unknown = useSettleUnknown<Unknown>({
     delays: SETTLE_DELAYS_MS.authorization,
@@ -171,7 +153,6 @@ export function useCloudAuthorization(
           return 'done';
         }
       } catch {
-        // Fall back to the item's state below.
       }
       const listed = await listAll(++sequence.current);
       const item = listed?.find((entry) => entry.id === pending.itemId);
@@ -185,7 +166,6 @@ export function useCloudAuthorization(
     onSettled: (verdict, pending) => {
       if (!current() || operationRef.current?.operationId !== pending.operationId) return;
       if (verdict === 'done' && !viaList.current) {
-        // The operation answered: an active one is polled as usual, a finished one reread.
         if (!activeOperation(operationRef.current)) void load();
         return;
       }
@@ -231,14 +211,12 @@ export function useCloudAuthorization(
     )
       return options.settled?.('cancelled');
     if (action.expiresAt <= Date.now()) {
-      // A provider says it as a failed sign-in; a bot card keeps its line.
       if (section === 'providers' && !options.settled)
         toast.error(t('settings.providers.wizard.authorizeFailed', { name: item.label }));
       else if (section === 'bots') setFailure('authExpired');
       void load();
       return options.settled?.('expired');
     }
-    // Lock before a confirmation dialog to prevent double clicks opening parallel requests.
     pending.current = true;
     setRequesting(true);
     try {
@@ -267,7 +245,6 @@ export function useCloudAuthorization(
         );
         if (!activeOperation(next)) await load();
       } catch {
-        // Keep the operation ID: reading its status is safe, running the login again is not.
         if (current()) settle({ operationId, itemId: item.id, intent: action.intent });
         else finish({ kind: 'operation', operationId, phase: 'unknown' });
       }
@@ -293,16 +270,13 @@ export function useCloudAuthorization(
       );
       accept(result, id);
       if (kind === 'cancel' && current()) {
-        // A cancel says nothing on the provider page.
         if (section === 'bots') setFailure('authCancelled');
         setOperation(undefined);
       }
       if (current() && !activeOperation(result as Operation)) await load();
     } catch {
       if (!current()) return;
-      // A stop whose result is unknown is read back like any other.
       if (kind === 'cancel') settle({ operationId: id, itemId: operationItem });
-      // A code that could not be sent is a failed sign-in.
       else if (section === 'providers') report('failed', id, operationItem);
       else setFailure('authResponseFailed');
     } finally {
@@ -333,7 +307,6 @@ export function useCloudAuthorization(
         }
       } catch {
         if (!cancelled && current() && version === operationVersion.current) {
-          // A sign-in already opened in the browser may still finish: wait for it until it expires.
           const shown = operation!.prompt;
           const signingIn = !!shown && opened.current.has(`${operation!.operationId}:${shown.url}`);
           settle({
@@ -362,7 +335,7 @@ export function useCloudAuthorization(
   const open = async (url: string) => {
     if (!current() || !prompt || url !== prompt.url || prompt.expiresAt <= Date.now())
       throw new Error('EXPIRED');
-    if (trial) return; // Trial never opens or logs in to an actual third-party account.
+    if (trial) return;
     const result = await window.electronAPI.openExternal(url);
     if (!result.success) throw new Error('OPEN_FAILED');
   };
@@ -375,15 +348,12 @@ export function useCloudAuthorization(
       if (current()) setFailure('authOpenFailed');
     });
   }, [active, prompt?.url, operation?.operationId, online]);
-  // A list that cannot be read is read again on its own before it says so.
   const readRetry = useBlockRetry({
     failed: failure === 'readFailed' && active && online,
     failures: readFailures,
     retry: () => void load(),
     paused: pageFailed,
   });
-  // A provider's progress that could not be read: a warning toast whose button reads it once
-  // more (as the client's remote page when a result is not confirmed).
   const unreadableNow = section === 'providers' && unknown.state === 'unreadable';
   useEffect(() => {
     if (!unreadableNow) return;
@@ -394,23 +364,13 @@ export function useCloudAuthorization(
   itemsRef.current = items;
   return {
     t,
-    /**
-     * What the authorization is doing, for the line under its buttons. While an unknown result is
-     * read back nothing is said, except that a sign-in opened in the browser is
-     * waited for, which the owner has to finish there.
-     */
-    // As the client: no line while it runs, waits or is read back; a provider's end
-    // is a toast (report). A bot card says only how a binding failed, in the card's own words.
     phaseText:
       section === 'bots' && !unknown.state && (operation?.phase === 'failed' || operation?.phase === 'expired')
         ? t(`settings.remoteControl.hook.binding.state.${operation.phase}`)
         : undefined,
-    /** Its progress could not be read: a reload reads it once more, it never signs in again. */
     progressUnreadable:
       section === 'bots' && unknown.state === 'unreadable' ? { reload: unknown.reload } : undefined,
-    /** Progress is being read back or could not be read: nothing else runs meanwhile. */
     settling: !!unknown.state,
-    /** An unknown result is being read back: only a spinner shows it. */
     checking: unknown.state === 'checking',
     readFailure: readRetry.exhausted ? { code: readCode, reload: readRetry.reload } : undefined,
     items,

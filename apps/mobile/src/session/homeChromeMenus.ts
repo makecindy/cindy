@@ -78,10 +78,6 @@ function checkable(
   };
 }
 
-/**
- * Collections the home scope menus offer. Teammates are the section at the top of the home, as on
- * desktop, so their collection is never a scope to switch to.
- */
 export function homeScopeCollections<T extends { id: string }>(collections: readonly T[], teammateCollectionId: string): T[] {
   return collections.filter((collection) => collection.id !== teammateCollectionId);
 }
@@ -100,19 +96,6 @@ export function openHomeRemoteCollection(
   });
 }
 
-/* ============================== 显示菜单 ============================== */
-
-/**
- * 显示菜单与桌面侧栏 SidebarFilterPopover（2026-11-28 改版）逻辑对齐，交互遵循移动原生下拉菜单习惯:
- *   - 顶部单行直接切换「切换到收件箱 / 切换到任务列表」，不引入自定义横向分段组件;
- *   - 任务状态、显示样式、筛选内的最近活跃继续使用原生子菜单 + 当前值副标题，复用系统勾选与布局;
- *   - 任务排序与项目排序合成一个「排序」子菜单，分两段并带简短说明;
- *   - 「隐藏」独立为一级行(自动化任务 / 由其他任务创建的任务 / 伙伴的任务)，与「筛选」互不影响;
- *   - Harness 支持多选并动态列出插件带来的 Harness;
- *   - 「任务信息」分「任务标识」与「右侧信息」两段，右侧信息勾两项以上时标出显示序号。
- * 四段依次是 模式 ｜ 分组 / 排序 ｜ 任务状态 / 筛选 / 隐藏 ｜ 显示 / 任务信息。
- * 收件箱模式只保留 模式 ｜ 筛选 / 隐藏 ｜ 显示 / 任务信息。
- */
 export interface HomeDisplayMenuState {
   groupByProject: boolean;
   groupDevice?: boolean;
@@ -143,7 +126,6 @@ export type HomeDisplayPatch = Partial<Omit<HomeDisplayMenuState, "taskInfoField
 export interface HomeDisplayMenuProject {
   key: string;
   title: string;
-  /** 多台电脑时用于区分同名项目(设备名)。 */
   subtitle?: string;
   count: number;
 }
@@ -181,10 +163,6 @@ function submenu(
   return { id, image, subactions, subtitle: value, title };
 }
 
-/**
- * 项目与 Harness 行只给明确选中的打勾,「全部」时只勾「全部」。系统菜单点保持展开的复选项会就地翻转
- * 勾选;若「全部」时每行都打勾,点一项(语义是只看它)反而会显示成取消它。
- */
 function projectExplicitlySelected(filter: HomeProjectFilter, key: string): boolean {
   return filter !== "all" && filter.includes(key);
 }
@@ -199,11 +177,9 @@ function sortLabelKey(sortBy: HomeListSortBy): string {
 
 export function buildHomeDisplayPullDownActions(input: {
   state: HomeDisplayMenuState;
-  /** 项目筛选的候选:完整项目集,不受最近活跃等筛选收窄。 */
   projects: readonly HomeDisplayMenuProject[];
   teammates?: readonly { key: string; title: string; subtitle?: string }[];
   plugins?: readonly PluginSessionSource[];
-  /** 当前范围内任务实际用到的插件 Harness;内置三种始终列出,不在此列。 */
   pluginHarnesses?: readonly HomeDisplayMenuPluginHarness[];
   dialogueCount: number;
   t: Translate;
@@ -281,9 +257,6 @@ export function buildHomeDisplayPullDownActions(input: {
   }
 
   const organize: NativePullDownAction[] = [
-    // 层级固定:设备 → 项目 → 对话 → 自动化,与桌面一致。
-    // 「按项目分组」会增删「排序」子菜单里的「项目排序」段,结构变了 iOS 需整份替换菜单,
-    // 所以它选完收起;只改勾选 / 副标题 / 禁用的项才保持展开。
     submenu("group", t(`${MENU}.groupHeading`), groupSummary, "list.bullet.indent", [
       ...(state.hasDeviceGroups
         ? [checkable("group.device", t(`${MENU}.groupDevice`), !!state.groupDevice, true, t(`${MENU}.groupHint.device`))]
@@ -345,7 +318,6 @@ export function buildHomeDisplayPullDownActions(input: {
               `${VENDOR_FILTER_PREFIX}${harness.key}`,
               harness.title,
               vendorExplicitlySelected(state.vendorFilter, harness.key),
-              // 仅因历史已选而临时补出的项取消后会消失,不设 keepPresented 以保持菜单结构稳定。
               knownPluginKeySet.has(harness.key),
             )),
           t(`${MENU}.filterVendorPluginHeading`),
@@ -361,7 +333,6 @@ export function buildHomeDisplayPullDownActions(input: {
     [
       submenu("filter.projects", t(`${MENU}.filterProjectsHeading`), projectValue, "folder", [
         section("filter.projects.allGroup", [
-          // 「所有项目」是重置动作:选完收起菜单。
           checkable("filter.projects.all", t(`${MENU}.filterAllProjects`), state.projectFilter === "all"),
         ]),
         section("filter.projects.list", projectRows),
@@ -425,7 +396,6 @@ export function buildHomeDisplayPullDownActions(input: {
     ],
   );
 
-  // 右侧信息按勾选先后显示:勾两项以上时标出显示序号。
   const orderedMetaFields = state.taskInfoFields.filter((field) =>
     (HOME_META_INFO_FIELDS as readonly string[]).includes(field));
   const metaOrderHint = (field: HomeTaskInfoField): string | undefined => {
@@ -463,7 +433,6 @@ export function buildHomeDisplayPullDownActions(input: {
         VIEW_OPTIONS.map((mode) =>
           checkable(`view.${mode}`, t(`${MENU}.view.${mode}`), state.viewMode === mode)),
       ),
-      // v3 默认仅勾 2 项(项目图标、时间),在一级行展示精简摘要,与桌面拉齐。
       submenu(
         "taskInfo",
         t(`${MENU}.taskInfoHeading`),
@@ -496,7 +465,6 @@ export function buildHomeDisplayPullDownActions(input: {
   ];
 }
 
-/** 菜单动作 → 偏好补丁;未知 id 返回 null(调用方忽略)。 */
 export function homeDisplayActionPatch(
   id: string,
   state: HomeDisplayMenuState,
@@ -510,7 +478,6 @@ export function homeDisplayActionPatch(
   if (id === "hide.im") return { hideIm: !state.hideIm };
   if (id === "hide.taskCreated") return { hideTaskCreated: !state.hideTaskCreated };
   if (id === "hide.teammates") return { teammateFilter: state.teammateFilter === "none" ? "all" : "none" };
-  // 「重置筛选」只清「筛选」里的条件,保留独立的任务状态与「隐藏」勾选(含隐藏伙伴的任务)。
   if (id === "filter.reset") return {
     projectFilter: "all",
     ...(Array.isArray(state.teammateFilter) ? { teammateFilter: "all" } : {}),
