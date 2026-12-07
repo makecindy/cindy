@@ -207,7 +207,8 @@ interface PrefsTarget {
 }
 
 function resolvePrefsTarget(profileDir: string, strict: boolean): PrefsTarget {
-  const destination = path.join(fs.realpathSync.native(profileDir), path.basename(sshHostPrefsPath(profileDir)));
+  const profile = fs.realpathSync.native(profileDir);
+  const destination = sshHostPrefsPath(profile);
   const entry = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
   if (!entry?.isSymbolicLink()) return { destination, source: destination };
 
@@ -219,6 +220,12 @@ function resolvePrefsTarget(profileDir: string, strict: boolean): PrefsTarget {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   if (source !== null) {
+    const relative = path.relative(profile, source);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      if (strict) throw new Error('SSH preferences link points outside the profile');
+      // The embedded writer inherits the data, then replaces the profile link.
+      return { destination, source, linkIdentity };
+    }
     const owner = process.geteuid?.();
     const file = fs.lstatSync(source, { bigint: true });
     const parent = fs.statSync(path.dirname(source), { bigint: true });
@@ -227,8 +234,6 @@ function resolvePrefsTarget(profileDir: string, strict: boolean): PrefsTarget {
     }
   }
   if (strict) throw new Error('Cannot verify ownership of the linked SSH preferences target');
-  // The old Desktop merged the bytes read through the link and replaced the
-  // profile entry. Keep that behavior when we cannot own the external target.
   return { destination, source, linkIdentity };
 }
 

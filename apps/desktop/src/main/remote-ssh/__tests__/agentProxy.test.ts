@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import fsSync, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -171,6 +172,57 @@ describe('SSH host display name preference', () => {
     });
     expect(await fs.readdir(directory)).toEqual(['ssh.json']);
   });
+
+  // The embedded adapter must merge external data into the profile while
+  // preserving the original target. Use real macOS ACL/xattr and POSIX modes.
+  for (const { layout, skip, metadata } of [
+    { layout: 'with ACL and xattr', skip: process.platform !== 'darwin', metadata: true },
+    { layout: 'in a read-only directory', skip: process.platform === 'win32' || process.geteuid?.() === 0, metadata: false },
+  ]) {
+    it.skipIf(skip)(`saves a linked preference file ${layout} without modifying its external target`, async () => {
+      const external = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-external-prefs-'));
+      const target = path.join(external, 'ssh.json');
+      const bytes = JSON.stringify({
+        'test-host': { displayName: 'Previous Desktop', autoConnect: true, agentProxy: TUNNEL_PREF },
+        other: { autoConnect: true },
+      });
+      const acl = () => execFileSync('/bin/ls', ['-lde', target], { encoding: 'utf8' })
+        .split('\n').slice(1).filter(Boolean);
+      const xattr = () => execFileSync('/usr/bin/xattr', ['-p', 'com.cindy.fixture', target], { encoding: 'utf8' });
+      try {
+        await fs.writeFile(target, bytes, { mode: 0o640 });
+        await fs.symlink(path.relative(prefsDir, target), prefsFile());
+        if (metadata) {
+          execFileSync('/usr/bin/xattr', ['-w', 'com.cindy.fixture', 'fixture', target]);
+          execFileSync('/bin/chmod', ['+a', 'everyone deny writeattr', target]);
+          expect(acl()).toEqual([expect.stringContaining('everyone deny writeattr')]);
+        } else {
+          await fs.chmod(external, 0o555);
+        }
+        const before = await fs.stat(target, { bigint: true });
+        const originalAcl = metadata ? acl() : [];
+        expect(getSshHostDisplayName('test-host')).toBe('Previous Desktop');
+        setSshHostDisplayName('test-host', 'Current Desktop');
+        if (metadata) {
+          expect(acl()).toEqual(originalAcl);
+          expect(xattr()).toBe('fixture\n');
+        }
+        expect(await fs.readFile(target, 'utf8')).toBe(bytes);
+        expect(await fs.stat(target, { bigint: true })).toMatchObject({
+          dev: before.dev, ino: before.ino, gid: before.gid, mode: before.mode,
+        });
+        expect(await fs.readdir(external)).toEqual(['ssh.json']);
+        expect((await fs.lstat(prefsFile())).isSymbolicLink()).toBe(false);
+        expect(JSON.parse(await fs.readFile(prefsFile(), 'utf8'))).toEqual({
+          'test-host': { displayName: 'Current Desktop', autoConnect: true, agentProxy: TUNNEL_PREF },
+          other: { autoConnect: true },
+        });
+      } finally {
+        await fs.chmod(external, 0o700);
+        await fs.rm(external, { recursive: true, force: true });
+      }
+    });
+  }
 
   it('reports a busy replace once and retains the concurrent Desktop edit', async () => {
     const original = { 'test-host': { displayName: 'Previous Desktop', autoConnect: true } };

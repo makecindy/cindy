@@ -247,7 +247,9 @@ test('SSH directory: an unreadable preference snapshot is preserved on a refused
 
 test('SSH directory: a linked preference file locks its physical destination', { skip: process.platform === 'win32' }, async t => {
   const f = fixture(t);
-  const actual = sshDirectoryPaths(f.other, f.homeDir).preferences;
+  const local = path.join(f.profileDir, 'linked');
+  fs.mkdirSync(local);
+  const actual = sshDirectoryPaths(local, f.homeDir).preferences;
   const bytes = '{"first":{"displayName":"Existing","autoConnect":true}}\n';
   fs.writeFileSync(actual, bytes);
   fs.symlinkSync(path.relative(f.profileDir, actual), f.files.preferences);
@@ -266,25 +268,57 @@ test('SSH directory: a linked preference file locks its physical destination', {
         assert.ok(status.held);
         pending = lease.commitPreferences(patch('linked', { displayName: 'Link write' }), logger);
         // Settle the write after the current holder commits a different key.
-        updateSshHostPrefsSync(f.other, patch('interleaved', { autoConnect: true }), logger);
+        updateSshHostPrefsSync(local, patch('interleaved', { autoConnect: true }), logger);
       });
       await pending;
     } finally {
       checkLocation.mock.restore();
     }
   });
-  const read = readSshHostPrefsSnapshot(f.other, logger).prefs;
+  const read = readSshHostPrefsSnapshot(local, logger).prefs;
   assert.equal(read.first.displayName, 'Existing');
   assert.equal(read.interleaved.autoConnect, true);
   assert.equal(read.linked.displayName, 'Link write');
   assert.equal(fs.lstatSync(f.files.preferences).isSymbolicLink(), true);
 });
 
+test('SSH directory: strict preferences reject a link resolving outside the profile before any write',
+  { skip: process.platform === 'win32' }, async t => {
+    const f = fixture(t);
+    const actual = path.join(f.other, 'external.json');
+    const bytes = '{"fixture":{"autoConnect":true}}\n';
+    fs.writeFileSync(actual, bytes);
+    // The apparent target is inside the profile, but its directory is a link.
+    const alias = path.join(f.profileDir, 'dotfiles');
+    fs.symlinkSync(f.other, alias);
+    fs.symlinkSync(path.join('dotfiles', 'external.json'), f.files.preferences);
+    await withSshDirectoryWriteLease(f.options, async lease => {
+      assert.equal(readSshHostPrefsSnapshot(f.profileDir, logger).prefs.fixture.autoConnect, true);
+      const open = fs.openSync;
+      const noLock = t.mock.method(fs, 'openSync', (file, ...args) => {
+        assert.ok(!(args[0] & fs.constants.O_CREAT), 'refusal must happen before locking or staging the preference');
+        return open(file, ...args);
+      });
+      try {
+        await assert.rejects(lease.commitPreferences(patch('fixture', { autoConnect: false }), logger),
+          /SSH preferences link points outside the profile/);
+      } finally {
+        noLock.mock.restore();
+      }
+    });
+    assert.equal(fs.readlinkSync(f.files.preferences), path.join('dotfiles', 'external.json'));
+    assert.equal(fs.readFileSync(actual, 'utf8'), bytes);
+    assert.deepEqual(fs.readdirSync(f.other), ['external.json']);
+    assert.deepEqual(fs.readdirSync(f.profileDir).sort(), ['dotfiles', 'ssh-host-prefs.json']);
+  });
+
 test('SSH directory: link retargeted during staging cannot publish to either preference file',
   { skip: process.platform === 'win32' }, async t => {
     const f = fixture(t);
-    const actual = path.join(f.other, 'first.json');
-    const other = path.join(f.other, 'second.json');
+    const local = path.join(f.profileDir, 'linked');
+    fs.mkdirSync(local);
+    const actual = path.join(local, 'first.json');
+    const other = path.join(local, 'second.json');
     const bytes = '{"fixture":{"autoConnect":true}}\n';
     fs.writeFileSync(actual, bytes);
     fs.writeFileSync(other, bytes);
@@ -306,5 +340,5 @@ test('SSH directory: link retargeted during staging cannot publish to either pre
     assert.equal(fs.readlinkSync(f.files.preferences), other);
     assert.equal(fs.readFileSync(actual, 'utf8'), bytes);
     assert.equal(fs.readFileSync(other, 'utf8'), bytes);
-    assert.deepEqual(fs.readdirSync(f.other).sort(), ['first.json', 'second.json']);
+    assert.deepEqual(fs.readdirSync(local).sort(), ['first.json', 'second.json']);
   });
