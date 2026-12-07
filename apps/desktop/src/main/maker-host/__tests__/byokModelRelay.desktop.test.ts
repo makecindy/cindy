@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvider, Provider } from '@cindy/model-providers';
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
+import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
 import type { openByokModelRelay } from '../byokModelRelay.js';
 
 type Relay = Parameters<typeof openByokModelRelay>[0];
@@ -17,6 +18,9 @@ const state = vi.hoisted(() => ({
   byokRelayApproval: true,
   pluginEnabled: true,
   runtimeMessages: true,
+  accounts: undefined as PluginHarness['accounts'],
+  suspended: false,
+  disabledModels: undefined as string[] | undefined,
   providersAllowed: undefined as string[] | undefined,
   installedInstanceId: 'fixture-plugin',
   organization: 'org-fixture' as string | null,
@@ -40,13 +44,21 @@ vi.mock('../../cindy-brain/index.js', () => ({
   }) : null,
   readByokModelRelayOrganization: () => state.organization,
 }));
-vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
-  readPublishedPluginHarness: () => state.pluginEnabled && state.runtimeMessages ? { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'], providers: state.providersAllowed } } : undefined,
-  getPluginHarnessRegistry: () => ({
-    list: () => state.pluginEnabled ? [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', byokModelRelay: true, hostModelRouting: { protocols: state.runtimeMessages ? ['anthropic-messages'] : ['openai-responses'], providers: state.providersAllowed } }] : [],
-    onChange: () => { state.beforeWatch?.(); return () => {}; },
-  }),
-}));
+vi.mock('../../cindy-brain/pluginHarnesses.js', () => {
+  const harness = (): PluginHarness => ({
+    key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid',
+    protocol: 'acp', availability: { state: 'available' }, hostModelRoutingDeclared: true,
+    byokModelRelay: true, accounts: state.accounts,
+    hostModelRouting: { protocols: state.runtimeMessages ? ['anthropic-messages'] : ['openai-responses'], providers: state.providersAllowed },
+  });
+  return {
+    readPublishedPluginHarness: () => state.pluginEnabled && state.runtimeMessages ? harness() : undefined,
+    getPluginHarnessRegistry: () => ({
+      list: () => state.pluginEnabled ? [harness()] : [],
+      onChange: () => { state.beforeWatch?.(); return () => {}; },
+    }),
+  };
+});
 vi.mock('../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: vi.fn() }));
 vi.mock('../../usageBroadcaster.js', () => ({ recordModelTurnUsage: state.record, rebroadcastTodaySpend: vi.fn() }));
 vi.mock('../../usage/turnUsageAdmission.js', () => ({
@@ -71,7 +83,8 @@ vi.mock('../model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({}),
   getHostModelAccessStore: () => ({ onChanged: () => () => {} }),
 }));
-vi.mock('../plugin-engine-prefs-store.js', () => ({ readPluginEnginePrefs: () => ({}), onPluginEnginePrefsChanged: () => () => {} }));
+vi.mock('../pluginEngineModelCache.js', () => ({ getCachedPluginHarnessModels: () => [] }));
+vi.mock('../plugin-engine-prefs-store.js', () => ({ readPluginEnginePrefs: () => ({ suspended: state.suspended, disabledModels: state.disabledModels }), onPluginEnginePrefsChanged: () => () => {} }));
 vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: state.send }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.fetch }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
@@ -134,6 +147,9 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.byokRelayApproval = true;
     state.pluginEnabled = true;
     state.runtimeMessages = true;
+    state.accounts = undefined;
+    state.suspended = false;
+    state.disabledModels = undefined;
     state.providersAllowed = undefined;
     state.installedInstanceId = 'fixture-plugin';
     state.organization = 'org-fixture';
@@ -315,6 +331,27 @@ describe('Desktop BYOK relay authority and accounting', () => {
       await relay?.close();
       state.opened.mockReset();
     }
+  });
+
+  // Unit: after pure routed harnesses left Model Providers settings, a stale
+  // suspended pref must not strand them. Exercise the Desktop opener and its
+  // live authority check, keeping the BYOK model and receipt otherwise valid.
+  it('ignores a stale suspended pref only while the BYOK harness is pure host-routed', async () => {
+    state.suspended = true;
+    const { relay } = await setup();
+    expect(state.opened).toHaveBeenCalledOnce();
+
+    state.disabledModels = [modelId];
+    expect(relay.current()).toBe(false);
+    state.disabledModels = undefined;
+    expect(relay.current()).toBe(true);
+
+    // A harness with its own accounts still has a provider settings entry.
+    state.accounts = { methods: [{ id: 'login', label: 'Sign in', kind: 'browser' }] };
+    expect(relay.current()).toBe(false);
+    await expect(openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'))
+      .rejects.toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
+    expect(state.opened).toHaveBeenCalledOnce();
   });
 
   it('rejects a different BYOK provider allowlist and revokes a live route when it changes', async () => {

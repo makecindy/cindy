@@ -1,6 +1,6 @@
 import { isByokProviderId, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 
-import { pluginEngineHostRoutedProviderId, supportsPluginEngineHostProvider } from '../../shared/pluginEngines.js';
+import { isPureHostRoutedPluginEngine, pluginEngineHostRoutedProviderId, supportsPluginEngineHostProvider } from '../../shared/pluginEngines.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { onAuthStateChange } from '../authManager.js';
@@ -18,6 +18,7 @@ import { hostModelProxyLimits } from './pluginHarnessModelProxy.js';
 import { checkModelRoute, describeModelRouteRejection } from './model-route-guard.js';
 import { getHostModelAccessStore, readModelDisableOverrides } from './model-disable-store.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
+import { getCachedPluginHarnessModels } from './pluginEngineModelCache.js';
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs } from './plugin-engine-prefs-store.js';
 
 const CLAUDE = 'claude-code';
@@ -77,7 +78,13 @@ export async function openDesktopByokModelRelay(
     if (!published || !supportsPluginEngineHostProvider(published, providerId)) return false;
     const prefs = readPluginEnginePrefs(harnessKey);
     const installed = findGhostForInstanceId(harness.ghostId);
-    return !prefs.suspended && !prefs.disabledModels?.includes(modelId) && !!installed?.enabled
+    // Pure routed engines are no longer in Model Providers settings, so an
+    // old suspension there cannot disable them. Keep actual model disables.
+    if (prefs.suspended && !isPureHostRoutedPluginEngine({
+      ...published,
+      models: published.models?.length ? published.models : getCachedPluginHarnessModels(published.key),
+    })) return false;
+    return !prefs.disabledModels?.includes(modelId) && !!installed?.enabled
       && installed.dir === ghost.dir && installed.approval?.state === 'approved'
       && installed.approval.revision === revision
       && installed.approvedByokModelRelay?.includes(harness.harnessId) === true

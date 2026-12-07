@@ -501,7 +501,7 @@ describe('BYOK Messages relay over loopback', () => {
     const body = JSON.stringify({
       type: 'error', error: { type: 'not_found_error', message: `Try another fixture: Bearer ${upstreamKey}` },
       raw: upstreamKey, encoded,
-      lowerHex: encoded.replace('%2F', '%2f'),
+      lowerHex: encoded.replaceAll('%2F', '%2f'),
       alternativeJson: upstreamKey,
     }).replace('"alternativeJson":' + JSON.stringify(upstreamKey),
       '"alternativeJson":' + JSON.stringify(upstreamKey).replace('"i', '"\\u0069').replace('/', '\\/'));

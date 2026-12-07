@@ -8369,7 +8369,8 @@ export class AgentInputCoordinator {
       latest.stickyError = null;
       clearErrorProjectionSignals(latest);
       setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
-      latest.recovery = originalRecovery ?? null;
+      // Preserve the turn, but invalidate clicks still reading the old recovery.
+      latest.recovery = originalRecovery ? { ...originalRecovery } : null;
       this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
       return;

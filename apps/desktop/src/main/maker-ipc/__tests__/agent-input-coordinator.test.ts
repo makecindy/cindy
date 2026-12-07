@@ -17341,6 +17341,59 @@ describe('Bot subscription startup admission', () => {
     );
   });
 
+  // Unit: use the real retry and send paths; only gate the two progress reads
+  // and refuse the first restart. Restoring the same recovery object used to
+  // revive the second click after access returned, without a fresh click.
+  it('discards a stale BYOK retry whose progress read outlives a revoked restart', async () => {
+    const failure = revokedStartup();
+    const h = startupHarness(false, false, false, false, { failure, byokRelay: true, failingSources: 0 });
+    await h.coordinator.ensureQueueRestored(h.sid);
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(h.sid, 'error', ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, {
+      reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+    });
+    await flush();
+
+    const firstProgress = deferred<boolean>();
+    const secondProgress = deferred<boolean>();
+    const readProgress = vi.fn()
+      .mockReturnValueOnce(firstProgress.promise)
+      .mockReturnValueOnce(secondProgress.promise);
+    h.setHasAssistantProgressAfter(readProgress);
+    h.bootstrap.mockRejectedValueOnce(failure);
+
+    const first = h.coordinator.retryLastErrorWithOutcome(h.sid);
+    const stale = h.coordinator.retryLastErrorWithOutcome(h.sid);
+    expect(readProgress).toHaveBeenCalledTimes(2);
+    firstProgress.resolve(true);
+    await first;
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    await h.sendToAgent.mock.results[1].value;
+    await flush();
+    const restored = {
+      errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+      recovery: { kind: 'active-turn', item: { clientId: h.item.clientId } },
+      pendingQueue: [],
+    };
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject(restored);
+    expect(h.session.send).toHaveBeenCalledOnce();
+
+    // The one refused bootstrap is consumed; subsequent starts can succeed.
+    secondProgress.resolve(true);
+    const staleResult = await stale;
+    await flush();
+    await h.sendToAgent.mock.results[2]?.value;
+    await flush();
+    expect(h.session.send).toHaveBeenCalledOnce();
+    expect(h.bootstrap).toHaveBeenCalledTimes(2);
+    expect(staleResult.outcome).toBe('superseded');
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject(restored);
+  });
+
   // Unit: run the real queue save/load boundary across coordinator lifetimes.
   // A single retained row must use the same projection before and after restart
   // and never become runnable during snapshot restoration or an idle wake.
