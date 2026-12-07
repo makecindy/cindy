@@ -24,6 +24,8 @@
  *   服务器写出前换代次或切号，窗口拿到 409（OWNER_CHANGED），不拿旧 200。
  *   r5（复验 r4 P1）：同一 owner、只是在作答后进入 hold 时，回包照常送达：已提交的保存报成功，
  *   设置文件是新值，模型探测只发一次；hold 前读完的结果照常返回。
+ *   r6（复验 r5 P1）：提交之后、handler 作答之前进入 hold（真实 store 的 onChanged 之后），同样报成功，
+ *   用户不必重试，POST 只有 1 次；提交前进入 hold 的保存仍报 hold、不写文件（上一条用例）。
  *   r4（复验 P2）：经回环正向代理先回 421 时，undici 在同一次 fetch 内重发，只有 dispatcher 层准入看得到；
  *   准入有效时 2 个 POST，首次响应后撤销准入时只有 1 个 POST（M22 可检出）。
  * - tier：integration（真实 loopback HTTP、真实临时 profile；Maker 只给 one-shot 用的最小替身；智能路由用例
@@ -722,6 +724,36 @@ test('a hold that begins after the answer, same owner, still delivers all seven 
   }
   assert.deepEqual((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models, [first]);
 });
+
+// Review r5 P1: the settings store notifies after the rename and the cache update, before the handler
+// answers. A hold that begins there (and one that is released again) blocks what comes next, not the
+// committed save: the window gets the saved settings, so the user does not retry and pay a second test.
+for (const release of [false, true]) {
+test(`a hold${release ? ' cycle' : ''} that begins once the save is committed, before the handler answers, still reports the save`, { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const [first] = await h.pins();
+  const owner = getActiveDataOwnerPushStamp();
+  let notified = 0;
+  const stop = h.aux.settings.getAuxiliaryModelSettingsStore().onChanged(() => {
+    notified += 1;
+    queueMicrotask(() => {
+      h.hold();
+      if (release) void h.queue.releaseDesktopHold();
+    });
+  });
+  t.after(stop);
+  const saved = await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:set', { models: [first] });
+  assert.equal(notified, 1);
+  assert.equal(h.queue.isHeldForDesktop(), !release);
+  assert.deepEqual(getActiveDataOwnerPushStamp(), owner);
+  assert.deepEqual(saved.models, [first], 'the window gets the saved settings');
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.settingsFile, 'utf8')).models, [first]);
+  assert.deepEqual((await h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:get')).models, [first]);
+  assert.equal(h.gateway.requests.length, 1, 'the model was tested once and nothing asks for a retry');
+  if (!release) await rejectsWithHold(h.invoke('maker:auxiliary-model-settings:set', { models: [first] }), 'the hold still blocks the next save');
+  assert.equal(h.gateway.requests.length, 1);
+});
+}
 
 // Review r2 P2: after a 421 for a request with a replayable body, undici dispatches it again within the same
 // fetch (undici lib/web/fetch/index.js, the 421 retry); the per-hop check before each undici call does not

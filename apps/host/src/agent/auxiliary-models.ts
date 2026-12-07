@@ -16,8 +16,11 @@
  *   in the same synchronous step (`assertDispatchAllowed`): on the HTTP routes at each send of the
  *   one-shot fetch, redirect hops included (outbound-fetch.ts admittedOutboundUndiciFetch), on the
  *   Maker path at each agent write (`dispatchAdmitted`, Codex: app-server thread/start and
- *   turn/start). The save is stopped inside the settings lock. The window then gets the hold error,
- *   never a result of the crossed run. A test runs only when a window asks.
+ *   turn/start). The save is stopped inside the settings lock, in the same synchronous step as the
+ *   commit. A test or save a hold crossed answers with the hold error, never a result of the crossed
+ *   run (a stopped test would read as a failed model). A save already committed when the hold
+ *   began answers with its result: the hold only blocks what has not happened yet, and an owner
+ *   change is refused by the route's final check (409). A test runs only when a window asks.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
@@ -113,8 +116,9 @@ export function hostOneshotCredentials(options: {
 
 export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
   // The gate of the test or save this async context runs for; none outside them.
-  const runGate = new AsyncLocalStorage<() => boolean>();
-  const dispatchAllowed = () => runGate.getStore()?.() ?? true;
+  // `committed` is the receipt of the save this run made, set once the settings file is replaced.
+  const runGate = new AsyncLocalStorage<{ readonly allowed: () => boolean; committed: boolean }>();
+  const dispatchAllowed = () => runGate.getStore()?.allowed() ?? true;
   const crossed = () => holdError(options.hold.reason() ?? HOLD_CROSSED);
   const assertWritable = () => {
     const held = options.hold.reason();
@@ -203,7 +207,11 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     isRoutePaymentRequired: (...args) => options.agent()?.oneShot.isUtilityRoutePaymentRequired(...args) ?? false,
     readSettings: () => settings.readAuxiliaryModelSettings(),
     readSettingsState: () => settings.readAuxiliaryModelSettingsState(),
-    writeSettingsPatch: (...args) => settings.writeAuxiliaryModelSettingsPatch(...args),
+    writeSettingsPatch: async (...args) => {
+      await settings.writeAuxiliaryModelSettingsPatch(...args);
+      const run = runGate.getStore();
+      if (run) run.committed = true;
+    },
     captureRoutes: (...args) => agent().oneShot.captureAuxiliaryRoutes(...args),
     requestText: (...args) => agent().oneShot.requestUtilityText(...args),
     getMaker: async () => admitted(agent().maker),
@@ -222,8 +230,10 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
 
   /**
    * Runs a test or save inside one hold cycle and one owner: refused while held, and every send and
-   * the commit check the gate right before they happen. A result from a run a hold crossed is
-   * replaced by the hold error, so the window never applies it.
+   * the commit check the gate in the same synchronous step as they happen. A run a hold crossed
+   * fails with the hold error: a stopped test answers as a failed model, not as stopped. Once its
+   * save is committed the result is delivered whatever the hold does afterwards; an owner change
+   * is refused by the route's final check.
    */
   async function gated<T>(work: () => Promise<T>): Promise<T> {
     assertWritable();
@@ -231,12 +241,13 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     const owner = options.owner.scopeKey();
     const sameCycle = () => options.hold.reason() === null && options.hold.generation() === generation;
     const allowed = () => sameCycle() && !options.owner.boundaryPending() && options.owner.scopeKey() === owner;
+    const run = { allowed, committed: false };
     try {
-      const result = await runGate.run(allowed, work);
-      if (!sameCycle()) throw crossed();
+      const result = await runGate.run(run, work);
+      if (!run.committed && !sameCycle()) throw crossed();
       return result;
     } catch (error) {
-      if (!sameCycle()) throw crossed();
+      if (!run.committed && !sameCycle()) throw crossed();
       throw error;
     }
   }
