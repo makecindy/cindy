@@ -9,6 +9,7 @@
  */
 
 import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { OwnerLocationResetPorts } from './owner-location-resets.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { ImBindingsDeps } from '../ipc-bindings/im-bindings.js';
@@ -32,6 +33,7 @@ export interface HostAssemblyContext {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly imBindings: ImBindingsDeps;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   /** The signed-in owner at call time; null before sign-in. */
   readonly ownerId: () => string | null;
   /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
@@ -47,6 +49,7 @@ export interface HostAssemblySources {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly imBindings?: ImBindingsDeps;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
@@ -58,6 +61,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     profileDir: sources.profileDir,
     github: sources.github,
     imBindings: { getImBindingReads: () => sources.imBindings?.getImBindingReads?.() },
+    ownerLocationResets: sources.ownerLocationResets,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {

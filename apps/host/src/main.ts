@@ -3047,8 +3047,10 @@ const imBindingReads = createHostImBindingReads({
 });
 
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const ownerLocations = { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user };
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
   imBindings: { getImBindingReads: () => imBindingReads },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
@@ -3095,7 +3097,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       token: () => currentSessionToken,
       baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
     },
-    ownerLocations: { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user },
+    ownerLocations,
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
     readHarnessVersion: createHostHarnessVersionReader({
       binaries: harnessBinaries, isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,

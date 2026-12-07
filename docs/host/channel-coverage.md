@@ -263,7 +263,7 @@
 | `buddy-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `buddy-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-has` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
 | `builtin-api-key-remove` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
 | `builtin-api-key-store` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` |
@@ -401,7 +401,7 @@
 | `dialogue-workspace:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `dialogue-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `dialogue-workspace:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `dialogue-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `dingtalkBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
 | `dingtalkBot:get-state` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/dingtalk/index.ts` |
 | `dingtalkBot:reconnect` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
@@ -1389,7 +1389,7 @@
 | `profile:update` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:choose` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
-| `projects-root:reset` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
+| `projects-root:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `provider-group:command` | invoke | A（供应商与模型） | — | 16 | `provider-group/ipc.ts` |
 | `provider-share:command` | invoke | A（供应商与模型） | — | 4 | `device-link/providerShareRuntime.ts` |
 | `provider-share:export-roster` | invoke | C-两段式（窗口做界面动作，数据调 Host）（供应商与模型，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `device-link/providerShareRuntime.ts` |
