@@ -147,7 +147,6 @@ import { requirePluginSessionView } from '../mcp-apps/pluginSession.js';
 import { markSessionNeedsAttention } from '../appBadgeService.js';
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
-import { findLatestTodoWriteRowForReconcile } from '../localDb/agentHandoffHistory.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
 import { notifyAgentIslandBotGroupChanged } from '../localDb/agentIslandSessionPatch.js';
 import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
@@ -1518,7 +1517,6 @@ import { clearSealedCodexPlanState, readCodexPlanState } from '../localDb/codexP
 import {
   buildCompletedPlanGuardNote,
   buildPlanReconcileNote,
-  summarizeOpenPlan,
 } from './planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { readReplyQuoteNote, REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
@@ -23229,39 +23227,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     peekPlanReconcileNote: (sessionId) =>
       enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, async () => {
-        const [row] = await getDbClient()
-          .drizzle.select({ agentKind: sessions.agentKind })
-          .from(sessions)
-          .where(eq(sessions.id, sessionId))
-          .limit(1);
-        // Codex 快照只对当前引擎仍是 codex 的会话生效：agent-switch 只翻
-        // agent_kind、不清 codexPlanJson，引擎切走后旧快照必须让位给新引擎的
-        // 计划来源，否则 pi 会话在自己已有 TodoWrite 清单后还会继续对账切走前
-        // 的旧 codex 步骤。反向切换（pi→codex）下的旧快照不自愈，但 codex 第一
-        // 次 update_plan 落库即刷新，不在对账层做跨引擎新旧比较。
-        if (row?.agentKind === 'codex') {
-          const snapshot = await readCodexPlanState(sessionId);
-          if (!snapshot) return null;
-          if (snapshot.state === 'sealed') {
-            return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
-          }
-          const openSteps = snapshot.plan
-            .filter((item) => item.status !== 'completed')
-            .map((item) => item.step);
-          if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
-          return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
+        // 规范化会话计划快照:任意引擎(codex update_plan / pi+claude TodoWrite)
+        // 的主线程计划写入都落同一份 codexPlanJson,写入端在
+        // parseSessionPlanUpdate 处一次性拒绝子代理行;最新写入胜出,引擎切换
+        // 无需读侧门控。读侧只认快照,没有消息窗口扫描(窗口/归属/rewind 类
+        // 边界在写入端已定,不逐消费方重推)。
+        const snapshot = await readCodexPlanState(sessionId);
+        if (!snapshot) return null;
+        if (snapshot.state === 'sealed') {
+          return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
         }
-        // Pi harness 没有引擎计划快照管道(TodoWrite 不写 codexPlanState),直接取
-        // 最新一条 TodoWrite 行做对账,与 IM/hook runner 同一条 summarizeOpenPlan
-        // 路径(maker-shared 本来就认 TodoWrite)。只服务 pi 会话：claude 引擎自带
-        // TodoWrite 使用间隔提醒,不必承担每次发送的查询成本。TodoWrite 每次提交
-        // 完整清单,单行自含计划全貌——不做 1000 行窗口扫描,长会话里较早的建单
-        // 行不会被截掉(未完成计划被静默遗忘的 P2)。查询与快照读同一个 FIFO key,
-        // 不会读到上一条回复尚未落库的行。
-        if (row?.agentKind !== 'pi') return null;
-        const planRow = await findLatestTodoWriteRowForReconcile(sessionId);
-        const summary = planRow ? summarizeOpenPlan([planRow]) : null;
-        return summary ? { note: buildPlanReconcileNote(summary) } : null;
+        const openSteps = snapshot.plan
+          .filter((item) => item.status !== 'completed')
+          .map((item) => item.step);
+        if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
+        return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
       }),
     consumeSealedPlanReconcileNote: (sessionId, turnId) =>
       enqueueDurableWrite(`plan-seal-consume:${sessionId}:${turnId}`, () =>

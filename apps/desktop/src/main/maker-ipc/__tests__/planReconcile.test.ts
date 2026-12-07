@@ -47,8 +47,9 @@ describe('summarizeOpenPlan', () => {
   });
 
   it('reconciles a pi TodoWrite plan without any snapshot pipeline', () => {
-    // Pi harness 没有 update_plan 快照管道(见 register 的 peekPlanReconcileNote
-    // 兜底):扫描直接认 TodoWrite 工具行的 input.todos,不需要 tool_result 配对。
+    // hook/scheduled 会话的对账扫描直接认 TodoWrite 工具行的 input.todos,
+    // 不需要 tool_result 配对;聊天主发送路径已改读 canonical 快照(register),
+    // 这条纯函数路径只服务无快照的消费方。
     const summary = summarizeOpenPlan([
       row('user', { text: '继续' }),
       row('tool_use', {

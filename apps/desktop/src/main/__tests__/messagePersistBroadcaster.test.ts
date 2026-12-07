@@ -787,6 +787,47 @@ describe('update_plan tool_use persistence', () => {
     });
   });
 
+  it('persists a main-thread pi TodoWrite row into the same canonical snapshot', async () => {
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'todo-1',
+        toolName: 'TodoWrite',
+        input: {
+          todos: [
+            { content: 'Pull upstream', status: 'completed' },
+            { content: 'Package 0.1.166', status: 'in_progress' },
+          ],
+        },
+      },
+      null,
+    );
+    await flushWrites();
+
+    expect(writeCodexPlanUpdate).toHaveBeenCalledWith(SESSION, {
+      turnId: 'todo-1',
+      plan: [
+        { step: 'Pull upstream', status: 'completed' },
+        { step: 'Package 0.1.166', status: 'in_progress' },
+      ],
+    });
+  });
+
+  it('does not persist a subagent TodoWrite row into the main-task snapshot', async () => {
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'todo-subagent',
+        toolName: 'TodoWrite',
+        input: { todos: [{ content: 'Worker step', status: 'in_progress' }] },
+      },
+      { parentUuid: 'parent-assistant-uuid' },
+    );
+    await flushWrites();
+
+    expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
+  });
+
   it('does not restore a queued plan update after /clear advances the session boundary', async () => {
     noteSessionAgentKind(SESSION, 'codex');
     onToolUseEvent(

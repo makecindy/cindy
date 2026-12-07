@@ -65,6 +65,48 @@ export function parseCodexPlanUpdate(
   return plan ? { turnId, plan } : null;
 }
 
+/**
+ * TodoWrite(pi/claude)写入的清单 → 与 codex update_plan 同构的计划更新。
+ * turnId 用本次调用的 toolUseId(每次提交完整清单,每次调用即一次权威全量写)。
+ */
+export function parseTodoWritePlanUpdate(
+  data: CodexPlanUpdateData | null | undefined,
+): { turnId: string; plan: CodexPlanEntry[] } | null {
+  if (data?.toolName !== 'TodoWrite') return null;
+  if (typeof data.toolUseId !== 'string' || data.toolUseId.length === 0) return null;
+  if (!data.input || typeof data.input !== 'object' || Array.isArray(data.input)) return null;
+  const todos = (data.input as Record<string, unknown>).todos;
+  if (!Array.isArray(todos)) return null;
+  const plan: CodexPlanEntry[] = [];
+  for (const item of todos) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const row = item as Record<string, unknown>;
+    const status = normalizePlanStatus(row.status);
+    if (typeof row.content !== 'string' || !status) return null;
+    plan.push({ step: row.content, status });
+  }
+  return plan ? { turnId: data.toolUseId, plan } : null;
+}
+
+export interface SessionPlanUpdateMeta {
+  parentUuid?: unknown;
+}
+
+/**
+ * 规范化会话计划快照的统一写入入口:任意引擎(codex update_plan / pi+claude
+ * TodoWrite)的主线程计划写都落同一份 codexPlanJson,最新写入胜出,引擎切换
+ * 无需读侧门控。子代理行在这里一次性拒绝(子代理流带 parentUuid,主线程
+ * tool_use 不写该字段),归属判定只做这一次,读取侧不做启发式重推——
+ * 子代理清单混入主任务、长会话窗口截断这类读侧地鼠从结构上消失。
+ */
+export function parseSessionPlanUpdate(
+  data: CodexPlanUpdateData | null | undefined,
+  meta?: SessionPlanUpdateMeta | null,
+): { turnId: string; plan: CodexPlanEntry[] } | null {
+  if (typeof meta?.parentUuid === 'string' && meta.parentUuid.length > 0) return null;
+  return parseCodexPlanUpdate(data) ?? parseTodoWritePlanUpdate(data);
+}
+
 export async function writeCodexPlanUpdate(
   sessionId: string,
   update: { turnId: string; plan: CodexPlanEntry[] },
@@ -151,14 +193,11 @@ export async function readCodexPlanState(
 ): Promise<CodexPlanStateSnapshot | null> {
   const db = getDbClient().drizzle;
   const [row] = await db
-    .select({
-      agentKind: sessions.agentKind,
-      planJson: sessions.codexPlanJson,
-    })
+    .select({ planJson: sessions.codexPlanJson })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
-  if (row?.agentKind !== 'codex' || typeof row.planJson !== 'string') {
+  if (typeof row?.planJson !== 'string') {
     return null;
   }
   try {

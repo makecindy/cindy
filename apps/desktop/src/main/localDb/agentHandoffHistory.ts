@@ -49,68 +49,6 @@ export async function listMessagesForAgentHandoff(
   return (await readHistoryPage(sessionId, { limit, role, after, before })).messages;
 }
 
-/** 与 planReconcile 的 PlanReconcileCandidateRow 同构的最小行形状。 */
-export interface TodoWriteReconcileRow {
-  clientId: string;
-  role: string;
-  content: Record<string, unknown>;
-  createdAt: number;
-}
-
-/**
- * Pi 计划对账(peekPlanReconcileNote 兜底)专用:直接取本会话最新一条
- * TodoWrite tool_use 行。TodoWrite 每次提交完整清单,单行自含计划全貌,
- * 无需回放历史——按 1000 行窗口扫描会把较早的建单行截掉,长会话里未完成
- * 计划会被静默遗忘(Codex #15830 P2)。/clear 边界与 rewind 口径与
- * readHistoryPage 一致。
- */
-export async function findLatestTodoWriteRowForReconcile(
-  sessionId: string,
-): Promise<TodoWriteReconcileRow | null> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (sessRow === undefined) return null;
-  const [row] = await db
-    .select({
-      rowid: messageRowid,
-      clientId: messages.clientId,
-      role: messages.role,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'tool_use'),
-        isNull(messages.rewindAt),
-        sessRow.clearedAt === null ? undefined : gt(messages.createdAt, sessRow.clearedAt),
-        // 持久化 tool_use 行的 content 即 parseMessageToolUse 的载荷,toolName 在顶层。
-        sql`json_valid(${messages.content}) AND json_extract(${messages.content}, '$.toolName') = 'TodoWrite'`,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
-  if (!row) return null;
-  let content: unknown;
-  try {
-    content = JSON.parse(row.content);
-  } catch {
-    return null;
-  }
-  if (!content || typeof content !== 'object' || Array.isArray(content)) return null;
-  return {
-    clientId: row.clientId,
-    role: row.role,
-    content: content as Record<string, unknown>,
-    createdAt: row.createdAt,
-  };
-}
-
 type HistoryCursor = { createdAt: number; rowid: number };
 type HistoryRole = 'user' | 'authorization' | 'replay';
 
