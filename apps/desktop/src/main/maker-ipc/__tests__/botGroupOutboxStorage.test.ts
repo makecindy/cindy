@@ -119,6 +119,23 @@ it('drops a rejected confirmed settlement in recoverConfirmed instead of project
   expect(retried.entry?.deliveryPending).toBeUndefined();
 });
 
+it('reports an unknown send result when the Host rejects the receipt before replying', async () => {
+  const storage = make(undefined, 'preserve');
+  const { sender } = windowSender();
+  const row = draft('rejected-before-reply');
+  await enqueue(storage, sender, row);
+  const execution = await claim(storage, sender, row);
+
+  await expect(storage.send(sender, row.input, execution, {
+    send: async (_saved, authority) => {
+      authority.acknowledge('msg-stale', () => false);
+      return { ok: true, messageId: 'msg-stale' };
+    },
+  })).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+  const snapshot = await command(storage, sender, { action: 'snapshot' });
+  expect(snapshot.entries).toMatchObject([{ status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' }]);
+});
+
 it('executes the production IPC adapters with actual sender ownership and legacy-send compatibility', async () => {
   const storage = make(); const a = windowSender().sender; const b = windowSender().sender;
   const ipc = createBotGroupOutboxIpc({ command: storage.command, send: storage.send, service: success,

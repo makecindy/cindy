@@ -479,7 +479,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         const next = sent(pending, receipt);
         const contents = encode(next);
         if (confirmed?.confirm && !confirmed.confirm(receipt, assertCurrent)) {
-          state.settlements.delete(key);
+          finishSettlement(state, key);
           publish(state);
           continue;
         }
@@ -807,7 +807,11 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         const assertSettlement = captureWrite(current);
         try { await flush(state, assertSettlement); } catch { /* Keep the receipt for the next writable call. */ }
       }
-      if (confirmed && state.settlements.has(key)) publish(state);
+      if (confirmed) {
+        if (state.settlements.has(key)) publish(state);
+        // Recovery discarded the receipt without replacing the pending row.
+        else if (state.rows.get(key) === pending) throwIpcError('RESULT_UNKNOWN', 'OUTBOX_RECEIPT_UNCONFIRMED');
+      }
     }).catch(storageFailure);
     if (failure) throw failure.error;
     return outcome;

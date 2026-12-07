@@ -528,8 +528,11 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
     createdAt: Date.now(),
     after: group.latestSequence,
   };
-  const previous = group.entries.find((existing) => existing.input.clientId === clientId);
-  group.entries = [...group.entries.filter((existing) => existing.input.clientId !== clientId), entry];
+  const previous = group.entries.find(existing => existing.input.clientId === clientId);
+  // A coordinated replacement gets its new queue slot only after Main accepts the enqueue.
+  group.entries = previous && coordinator()
+    ? group.entries.map(row => row === previous ? entry : row)
+    : [...group.entries.filter(row => row !== previous), entry];
   // Sent again after 编辑 (same clientId): a burn that failed before is tried afresh.
   preparing.delete(entryKey(groupId, clientId));
   emit();
@@ -746,7 +749,8 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     const current = group.entries.find(row => row.input.clientId === clientId);
     if (current?.entryRevision !== execution.entryRevision || current.editHold) return false;
     if (result.ok) {
-      confirmSent(group, entry, result.messageId);
+      // A newer Host snapshot may have rejected this receipt while the reply was in flight.
+      if (!hostOwnsOutbox || current.status !== 'failed') confirmSent(group, entry, result.messageId);
       resumeAuthControls();
     } else if (result.retryAt !== undefined && !isRecoverableOnAuthStateChange(result.errorCode)) {
       // Main committed the cooldown or final failure. Keep the optimistic bubble on that state.
