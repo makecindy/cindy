@@ -25,6 +25,7 @@ type InvalidationMaker = Pick<
   | 'getSessionMeta'
   | 'closeSessionIfCurrent'
   | 'advanceLocalUserPromptRuntimeGeneration'
+  | 'isIsolatedBotSession'
 >;
 
 function fakeSession(
@@ -58,6 +59,7 @@ function fakeMaker(
       closeCalls.push({ id: session.id, opts });
       return closeOutcome;
     }) as Maker['closeSessionIfCurrent'],
+    isIsolatedBotSession: async () => false,
     closeCalls,
   } as unknown as InvalidationMaker & { closeCalls: Array<{ id: string; opts: unknown }> };
 }
@@ -88,7 +90,7 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     const maker = {
       ...fakeMaker([fakeSession('pi-1', 'pi'), fakeSession('bot-1', 'pi')]),
       isIsolatedBotSession: (id: string) => id === 'bot-1',
-    } as unknown as Parameters<typeof invalidateLocalUserPromptRuntimes>[0];
+    } as unknown as InvalidationMaker & { closeCalls: Array<{ id: string; opts: unknown }> };
     listCodexMarker.mockResolvedValueOnce(['bot-1']);
     const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(result.requestedSessionIds).toEqual(['pi-1']);
