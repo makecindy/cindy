@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { BUNDLED_CATALOG, buildRegistry, type Catalog } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildRegistry, isModelVisible, visibleModelUnion, type Catalog } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   deviceAvailableModels,
+  visibleDiscoveryProviders,
   localAvailableModels,
   readOrcaWorkerProviderRoutingContext,
   readOrcaWorkerProviderRoutingContextSnapshot,
@@ -211,6 +212,48 @@ describe('localAvailableModels (#6970)', () => {
       snapshotOnly: true,
     }));
     expect(routing.availability.codex.some((p) => p.id === 'openai')).toBe(true);
+  });
+
+  it('matches picker visibility per connected source and preserves existing routes', async () => {
+    const agent = 'claude-code';
+    const base = BUNDLED_CATALOG.providers.find(provider => provider.id === 'anthropic')!;
+    const seed = base.models[agent]![0]!;
+    const models = ['hidden', 'shared', 'default-off', 'explicit-on'].map(id => ({
+      ...seed, id, defaultEnabled: id === 'shared' || id === 'hidden',
+    }));
+    const catalog = { ...BUNDLED_CATALOG, providers: ['whole-hidden', 'anthropic', 'alternate', 'disconnected'].map(id => ({
+      ...base, id, models: { [agent]: models },
+    })) };
+    const views = buildRegistry(catalog, { 'whole-hidden': true, anthropic: true, alternate: true, disconnected: false })
+      .map(provider => ({ ...provider, hidden: provider.id === 'whole-hidden' }));
+    const override = (_agent: string, provider: string, id: string) => {
+      if (id === 'hidden' || (provider === 'anthropic' && id === 'shared')) return false;
+      if (id === 'explicit-on') return true;
+      return undefined;
+    };
+    const deps = { providerService: { listProviders: vi.fn(async () => views) }, getCatalog: () => catalog };
+    const full = await readOrcaWorkerProviderRoutingContext({
+      ...deps, prepareImplicitProviderViews: async entries => visibleDiscoveryProviders(entries, override),
+    });
+    const visible = await readOrcaWorkerProviderRoutingContext({ ...deps, discoveryVisibility: override });
+    const orca = localAvailableModels(models.map(m => ({ id: m.id, displayName: m.id })),
+      visible.availability[agent], visible.resolveDefaultProviderIdForModel, agent);
+    const scheduler = deviceAvailableModels(visibleDiscoveryProviders(views, override), agent);
+    const picker = visibleModelUnion(views, agent, (provider, model) =>
+      isModelVisible(override(agent, provider, model.id), model.defaultEnabled));
+    expect(picker.map(m => m.id).sort()).toEqual(['explicit-on', 'shared']);
+    for (const catalog of [orca, scheduler]) {
+      expect(catalog.map(m => m.id).sort()).toEqual(['explicit-on', 'shared']);
+      const shared = catalog.find(m => m.id === 'shared')!;
+      expect(shared.providers.map(p => p.id)).toEqual(['alternate']);
+      expect(shared.defaultProviderId).toBe('alternate');
+    }
+    const visibleProvider = await full.getVisibleProviderResolver!(agent);
+    expect(visibleProvider('shared')).toBe('alternate');
+    expect(visibleProvider('hidden')).toBeNull();
+    expect(deviceAvailableModels(views, agent).flatMap(m => m.providers.map(p => p.id))).not.toContain('whole-hidden');
+    expect(full.availability[agent].find(p => p.id === 'whole-hidden')?.models).toContain('explicit-on');
+    expect(full.availability[agent].find(p => p.id === 'anthropic')?.models).toContain('hidden');
   });
 
   it('drops catalog models that no enabled provider offers', () => {

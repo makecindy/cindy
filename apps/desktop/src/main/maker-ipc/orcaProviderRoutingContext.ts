@@ -4,6 +4,7 @@ import {
   effectiveSourceIdForModel,
   findModelRegistryRoute,
   isModelSelectableForNewRoute,
+  isModelVisible,
   isLocalOnlyProviderForAgent,
   type Catalog,
   type CatalogModel,
@@ -16,6 +17,20 @@ import {
   type OrcaWorkerProviderRoutingContext,
   type OrcaWorkerProviderSnapshot,
 } from './orcaWorkerCreationService.js';
+
+type VisibilityOverride = (agent: AgentKind, providerId: string, modelId: string) => boolean | undefined;
+
+/** Apply picker preferences to discovery without narrowing the catalog used to resume tasks. */
+export function visibleDiscoveryProviders(views: ProviderView[], override: VisibilityOverride): ProviderView[] {
+  return views.filter(provider => provider.hidden !== true).map(provider => ({
+    ...provider,
+    models: Object.fromEntries(provider.agents.map(agent => [
+      agent,
+      (provider.models[agent] ?? []).filter(model =>
+        isModelVisible(override(agent, provider.id, model.id), model.defaultEnabled)),
+    ])),
+  }));
+}
 
 /** The SSH discovery projection is native OpenAI only and already ordered by remote default. */
 export function sshCodexWorkerRoutingContext(views: ProviderView[]): OrcaWorkerProviderRoutingContext {
@@ -74,7 +89,7 @@ export function deviceWorkerRoutingContext(views: ProviderView[], agent: AgentKi
       const sameAgent = lead.agentKind === kind;
       const leadModelOffered = sameAgent && models.some((model) => model.id === lead.model);
       return {
-        model: leadModelOffered ? lead.model : models[0]?.id,
+        model: leadModelOffered ? lead.model : undefined,
         providerId: leadModelOffered ? lead.providerId : null,
       };
     },
@@ -111,8 +126,9 @@ export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): 
   providers: Array<{ id: string; name: string; access?: OrcaWorkerProviderSnapshot['access']; modelDetails?: ReturnType<typeof modelDetails> }>;
   defaultProviderId: string | null;
 }> {
-  const providers = connectedProvidersForAgent(views, agent);
-  return deviceRoutableModels(views, agent).map((model) => ({
+  const visibleViews = views.filter(provider => provider.hidden !== true);
+  const providers = connectedProvidersForAgent(visibleViews, agent);
+  return deviceRoutableModels(visibleViews, agent).map((model) => ({
     id: model.id,
     label: model.name || model.id,
     providers: providers
@@ -121,7 +137,7 @@ export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): 
         access: provider.access,
         modelDetails: modelDetails(routableModels(provider, agent).find((entry) => entry.id === model.id)!),
       })),
-    defaultProviderId: effectiveSourceIdForModel(views, null, model.id, agent),
+    defaultProviderId: effectiveSourceIdForModel(visibleViews, null, model.id, agent),
   }));
 }
 
@@ -178,6 +194,8 @@ export function localAvailableModels(
 export async function readOrcaWorkerProviderRoutingContext(deps: {
   providerService: ProviderService;
   getCatalog: () => Catalog;
+  discoveryVisibility?: VisibilityOverride;
+  prepareImplicitProviderViews?: (views: ProviderView[]) => Promise<ProviderView[]>;
 }): Promise<OrcaWorkerProviderRoutingContext> {
   let postClaimCatalog: Catalog | undefined;
   const views = await deps.providerService.listProviders({
@@ -189,7 +207,11 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
     },
   });
   const catalog = postClaimCatalog ?? deps.getCatalog();
-  return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
+  return buildLocalProviderRoutingContext(
+    deps.discoveryVisibility ? visibleDiscoveryProviders(views, deps.discoveryVisibility) : views,
+    catalog.modelRegistry,
+    deps.prepareImplicitProviderViews,
+  );
 }
 
 /**
@@ -216,7 +238,10 @@ export async function readOrcaWorkerProviderRoutingContextSnapshot(deps: {
 }
 
 /** Both launchers project admission from their current provider views identically. */
-export function buildLocalProviderRoutingContext(views: ProviderView[], modelRegistry?: Catalog['modelRegistry']): OrcaWorkerProviderRoutingContext {
+export function buildLocalProviderRoutingContext(
+  views: ProviderView[], modelRegistry?: Catalog['modelRegistry'],
+  prepareImplicitProviderViews?: (views: ProviderView[]) => Promise<ProviderView[]>,
+): OrcaWorkerProviderRoutingContext {
 
   // Keep the route policy aligned with modelList.ts: disabled/non-chat capability entries do not
   // enter a new worker route, while the model registry identity remains provider-specific.
@@ -272,6 +297,12 @@ export function buildLocalProviderRoutingContext(views: ProviderView[], modelReg
       codex: availabilityFor('codex'),
       pi: availabilityFor('pi'),
     },
+    ...(prepareImplicitProviderViews && {
+      getVisibleProviderResolver: async (agent: AgentKind) => {
+        const visible = await prepareImplicitProviderViews(views);
+        return (model: string) => effectiveSourceIdForModel(visible, null, model, agent);
+      },
+    }),
     resolveDefaultProviderIdForModel: (agent, model) =>
       effectiveSourceIdForModel(views, null, model, agent),
   };

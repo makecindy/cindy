@@ -20,7 +20,8 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
-import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
@@ -268,7 +269,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         }
         const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
         const views = await ports.readProviderViews();
-        const context = buildLocalProviderRoutingContext(views);
+        const context = buildLocalProviderRoutingContext(visibleDiscoveryProviders(views, readHostModelVisibility));
         const pluginEngineViews = listPluginEngineViews();
         const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
         await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
