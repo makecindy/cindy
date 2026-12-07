@@ -604,6 +604,13 @@ export function createInputQueue(deps) {
       assertExpectedClearBoundary(id, check.expectedClearBoundary);
       return currentBoundary;
     }
+    function assertEditBoundary(id, boundary) {
+      assertCurrent();
+      refuseWhileHeld();
+      routeStartup.signal.throwIfAborted();
+      assertTaskNotBeingRemoved(id);
+      assertControlBoundary(id, boundary);
+    }
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
@@ -1399,7 +1406,9 @@ export function createInputQueue(deps) {
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          const prepared = await prepareAttachments(id, composeInput(item, await deps.readSession(id), control?.handoff), admission);
+          const stored = await deps.readSession(id);
+          if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
+          const prepared = await prepareAttachments(id, composeInput(item, stored, control?.handoff), admission);
           if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
           const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
           const previous = prepared.ownerId
@@ -1498,29 +1507,40 @@ export function createInputQueue(deps) {
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
         const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
-        return mutate(id, async () => {
-          if (sessionRefDevices && (await deps.readSession(id)).remoteHostId) assertSshPlainContent({ sessionRefDevices });
+        const boundary = parseControlBoundary(id, opts);
+        return mutate(id, () => {
+          if (coordinator.hasQueuedItemWhere(id, queued => queued.clientId === clientId && Boolean(queued.createOpts.remoteHostId))) {
+            assertSshPlainContent({ text, sessionRefDevices });
+          }
+          assertEditBoundary(id, boundary);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
             remote ? updated => {
               const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
               return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
             } : undefined, sessionRefDevices);
-        }, parseControlBoundary(id, opts));
+        }, boundary);
       },
       updateContent(id, clientId, item) {
+        const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
-          refuseWhileHeld();
+          const assertEditAdmitted = () => {
+            assertEditBoundary(id, boundary);
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+          };
+          assertEditAdmitted();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
           if (!old) return api.projection(id);
           const stored = await deps.readSession(id);
+          assertEditAdmitted();
           const edited = { ...old, ...item, clientId,
             persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
-          if (stored.remoteHostId) assertSshPlainContent(edited);
+          if (stored.remoteHostId || old.createOpts.remoteHostId) assertSshPlainContent(edited);
           const composed = composeInput(edited, stored);
           const prepared = await prepareAttachments(id, composed, admission);
           let accepted = false;
           const pausedBeforeWrite = pauseForWrite(id);
           try {
+            assertEditAdmitted();
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
             accepted = result.updated;
             if (accepted) {
