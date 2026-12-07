@@ -406,8 +406,6 @@ function CreateWorkerPopoverForm({
   const [remoteDir, setRemoteDir] = useState('');
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
   const directoryTargetRef = useRef<{ deviceId: string | null; open: boolean; pickerOpen: boolean }>({ deviceId: null, open, pickerOpen: false });
-  directoryTargetRef.current = { deviceId: executionDeviceId, open, pickerOpen: directoryPickerOpen };
-  useEffect(() => { setDirectoryPickerOpen(false); }, [executionDeviceId, open]);
   // Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑。没有手动记忆时跟 Lead。
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(null);
   const dataOwnerId = getDataOwnerGeneration().dataOwnerId;
@@ -430,6 +428,10 @@ function CreateWorkerPopoverForm({
     !leadDeviceId || id === controllerDeviceId || controllerDevices?.some((device) => device.deviceId === id && device.online) === true;
   const executionDeviceUnavailable = !!executionDeviceId
     && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId));
+  // Keep the selection and its route, but detach every catalogue/directory reader
+  // until that execution computer becomes readable again. Never read the Lead as a fallback.
+  directoryTargetRef.current = { deviceId: executionDeviceId, open, pickerOpen: directoryPickerOpen && !executionDeviceUnavailable };
+  useEffect(() => { setDirectoryPickerOpen(false); }, [executionDeviceId, executionDeviceUnavailable, open]);
   const agentDevices = executionRunsHere
     ? localExecutionAgentDevices ?? []
     : executionDeviceId
@@ -557,7 +559,7 @@ function CreateWorkerPopoverForm({
   );
   // 面板常驻挂载：只在打开期间订阅引擎列表，关闭即停止。
   const pickerPluginEngines = usePickerPluginEngines({
-    enabled: open && pluginEnginesAllowed,
+    enabled: open && pluginEnginesAllowed && !executionDeviceUnavailable,
     hostDeviceId: workerHostDeviceId,
     rememberedDeviceIds: rememberedPluginDeviceIds,
   });
@@ -565,12 +567,12 @@ function CreateWorkerPopoverForm({
   const remoteDirInvalid =
     !!executionDevice && remoteDirMode === 'path' && !isAbsoluteRemoteDir(trimmedRemoteDir);
 
-  const ccCaps = useAgentCapabilities('claude-code', catalogDeviceId);
-  const codexCaps = useAgentCapabilities('codex', catalogDeviceId);
-  const piCaps = useAgentCapabilities('pi', catalogDeviceId);
-  const pickerAgents = useModelPickerAgents(agent, catalogDeviceId);
+  const ccCaps = useAgentCapabilities(executionDeviceUnavailable ? null : 'claude-code', catalogDeviceId);
+  const codexCaps = useAgentCapabilities(executionDeviceUnavailable ? null : 'codex', catalogDeviceId);
+  const piCaps = useAgentCapabilities(executionDeviceUnavailable ? null : 'pi', catalogDeviceId);
+  const pickerAgents = useModelPickerAgents(agent, catalogDeviceId, !executionDeviceUnavailable);
   const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const remoteProviders = useDeviceProviders(executionDeviceUnavailable ? undefined : catalogDeviceId);
   // Agent 在另一台电脑运行时只能用那台允许被远程调用的供应商(那台是最终裁决方)。
   const providers = useMemo(
     () =>
@@ -626,7 +628,8 @@ function CreateWorkerPopoverForm({
   // 能否给 Worker 单独选 Agent 所在电脑：本机任务恒可以；远程控制的任务要那台声明支持(老端会把
   // 字段静默丢掉)。跨设备 Worker 还要工作电脑声明独立 Agent 能力。
   const agentLocationSelectable =
-    agentDevices !== undefined
+    !executionDeviceUnavailable
+    && agentDevices !== undefined
     && sshRemote !== true
     && (!executionDeviceId || executionDevice?.supportsAgentDevice === true)
     && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerAgentDevice === true);
@@ -694,7 +697,7 @@ function CreateWorkerPopoverForm({
       : undefined,
     [pluginEnginesAllowed, visiblePluginEngines, agentLocationSelectable, pickerPluginEngines.hasSources, pickerPluginEngines.readCatalogue, activePluginEngine],
   );
-  const modelGroupsAllowed = open
+  const modelGroupsAllowed = open && !executionDeviceUnavailable
     && (!leadDeviceId || taskHostCaps?.supportsOrcaWorkerModelGroup === true)
     && (!executionDeviceId || executionDevice?.supportsModelGroup === true);
   const localModelGroups = useModelGroups(modelGroupsAllowed && !workerHostDeviceId);
@@ -758,7 +761,7 @@ function CreateWorkerPopoverForm({
     visibilityVersion,
   ]);
   const currentModel = activeModels.find((m) => m.id === model);
-  const modelCatalogLoading = activeCapabilitiesState.loading || providersLoading;
+  const modelCatalogLoading = executionDeviceUnavailable || activeCapabilitiesState.loading || providersLoading;
   const remoteModelListBlocked =
     !!deviceId &&
     (activeCapabilitiesState.loading ||
@@ -1165,7 +1168,7 @@ function CreateWorkerPopoverForm({
   }, [executionDevicesEnabled, leadDeviceId, open]);
 
   useEffect(() => {
-    if (!open || !executionDeviceId || executionRunsHere || !executionDevice?.supportsAgentDevice) return;
+    if (!open || !executionDeviceId || executionDeviceUnavailable || executionRunsHere || !executionDevice?.supportsAgentDevice) return;
     let disposed = false;
     void window.electronAPI.deviceLink.invoke(executionDeviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [{}])
       .then((value) => {
@@ -1176,7 +1179,7 @@ function CreateWorkerPopoverForm({
       })
       .catch(() => { if (!disposed) setExecutionAgentDevices({ deviceId: executionDeviceId, devices: [] }); });
     return () => { disposed = true; };
-  }, [executionDevice?.supportsAgentDevice, executionDeviceId, executionRunsHere, open, remoteAgentDevices]);
+  }, [executionDevice?.supportsAgentDevice, executionDeviceId, executionDeviceUnavailable, executionRunsHere, open, remoteAgentDevices]);
 
   // 当前这份「上次选择」是不是任务所在的电脑自己记的(本机任务，或已读到被控端的记忆)。
   const hostPrefs =
@@ -1219,7 +1222,7 @@ function CreateWorkerPopoverForm({
   // 远程控制任务上 hostCaps 尚在读取时，先不要把 modelGroupsAllowed === false 当作已就绪/不支持，
   // 避免把刚恢复或跟随 Lead 的 modelGroup 立即清空或闪出「上次选择的模型不可用」。
   const hostCapsPending = Boolean(leadDeviceId && taskHostCaps === null && !hostCaps.error);
-  const modelGroupsLoaded = !hostCapsPending && (
+  const modelGroupsLoaded = !executionDeviceUnavailable && !hostCapsPending && (
     !modelGroupsAllowed
     || (workerHostDeviceId
       ? (remoteModelGroups.config !== null || remoteModelGroups.unsupported)
@@ -1229,8 +1232,8 @@ function CreateWorkerPopoverForm({
     && !!findModelGroupRoute(modelGroupsConfig, { type: 'route', id: modelGroup });
   const pluginEngineLoading = Boolean(
     pluginEngine && !activePluginEngine && pluginEnginesAllowed
-    && pickerPluginEngines.isDeviceSettled
-    && !pickerPluginEngines.isDeviceSettled(pluginEngine.deviceId ?? null),
+    && (executionDeviceUnavailable || (pickerPluginEngines.isDeviceSettled
+      && !pickerPluginEngines.isDeviceSettled(pluginEngine.deviceId ?? null))),
   );
   const restoredPluginEngineUnavailable =
     pluginEngineOrigin === 'restored'
@@ -2234,6 +2237,7 @@ function CreateWorkerPopoverForm({
   const executionDeviceLabel = (device: ExecutionDeviceOption) =>
     leadDeviceId && device.deviceId === controllerDeviceId ? `${device.name} · ${thisComputerLabel}` : device.name;
   const pickExecutionDirectory = async () => {
+    if (executionDeviceUnavailable) return;
     if (!executionRunsHere) {
       setDirectoryPickerOpen(true);
       return;
@@ -2614,7 +2618,11 @@ function CreateWorkerPopoverForm({
               {savedModelUnavailable ? (
                 <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
               ) : null}
-              <ModelSelector
+              {executionDeviceUnavailable ? (
+                <Button type="button" size="sm" variant="secondary" disabled>
+                  {t('settings.remote.deviceUnavailable')}
+                </Button>
+              ) : <ModelSelector
                 purpose="task-config"
                 openRequest={modelPickerOpenRequest}
                 onOpenRequestConsumed={(request) => setModelPickerOpenRequest((pending) => pending === request ? 0 : pending)}
@@ -2702,7 +2710,7 @@ function CreateWorkerPopoverForm({
                 onFastModeChange={
                   !(agent === 'codex' || agent === 'pi') ? undefined : updateFast
                 }
-              />
+              />}
               <VoiceInputButton
                 {...taskVoice.buttonProps}
                 disabled={isSubmitting || submittingVoice}
@@ -2825,7 +2833,7 @@ function CreateWorkerPopoverForm({
     {open && executionRunsHere && agentLocationSelectable
       ? <LocalExecutionAgentDevices onChange={setLocalExecutionAgentDevices} />
       : null}
-    {executionDeviceId && !executionRunsHere ? <AddRemoteProjectDialog
+    {executionDeviceId && !executionRunsHere && !executionDeviceUnavailable ? <AddRemoteProjectDialog
       open={open && directoryPickerOpen}
       onOpenChange={setDirectoryPickerOpen}
       initialDeviceId={executionDeviceId}
@@ -2950,6 +2958,7 @@ function ExecutionDeviceField({
             <button
               type="button"
               role="radio"
+              disabled={!canReadDevice(selected.deviceId)}
               aria-checked={dirMode === 'dialogue'}
               className={choiceChipClass(dirMode === 'dialogue')}
               onClick={() => onDirModeChange('dialogue')}
@@ -2959,6 +2968,7 @@ function ExecutionDeviceField({
             {allowDirectoryPath ? <button
               type="button"
               role="radio"
+              disabled={!canReadDevice(selected.deviceId)}
               aria-checked={dirMode === 'path'}
               className={choiceChipClass(dirMode === 'path')}
               onClick={() => onDirModeChange('path')}
@@ -2976,6 +2986,7 @@ function ExecutionDeviceField({
                   : 'border-[var(--border-default)] focus:border-[var(--text-secondary)]',
               )}
               aria-label={t('orca.createWorker.remoteDirLabel', { device: selected.name })}
+              disabled={!canReadDevice(selected.deviceId)}
               aria-invalid={dirInvalid}
               onClick={onPickDirectory}
             >

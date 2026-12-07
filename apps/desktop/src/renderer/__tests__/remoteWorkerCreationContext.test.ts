@@ -39,9 +39,10 @@ describe('remote Orca Worker creation context', () => {
     expect(popover).toContain(
       'const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);',
     );
-    expect(popover).toContain("useAgentCapabilities('claude-code', catalogDeviceId)");
-    expect(popover).toContain("useAgentCapabilities('codex', catalogDeviceId)");
-    expect(popover).toContain('useDeviceProviders(catalogDeviceId)');
+    expect(popover).toContain("useAgentCapabilities(executionDeviceUnavailable ? null : 'claude-code', catalogDeviceId)");
+    expect(popover).toContain("useAgentCapabilities(executionDeviceUnavailable ? null : 'codex', catalogDeviceId)");
+    expect(popover).toContain('useDeviceProviders(executionDeviceUnavailable ? undefined : catalogDeviceId)');
+    expect(popover).toContain('useModelPickerAgents(agent, catalogDeviceId, !executionDeviceUnavailable)');
     expect(popover).toContain(
       'providersUnsupported: deviceId ? remoteProviders.unsupported : false',
     );
