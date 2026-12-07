@@ -51,6 +51,21 @@ afterEach(() => {
 });
 
 describe('AppShortcutStore', () => {
+  // #1489: installations predating the default may already have a custom or explicitly cleared key.
+  it.each(['win32', 'darwin'])('preserves a saved main-window binding across restart and reset on %s', (platform) => {
+    const id = 'show-main-window';
+    const custom = combo('F17');
+    const platformDefault = combo('KeyC', { alt: true, ctrl: platform === 'win32', meta: platform === 'darwin' });
+    fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: { [id]: custom } }));
+    const store = makeStore(platform);
+    expect(store.getEffectiveCombos(id)).toEqual([custom]);
+    expect(store.setOverride(id, null)).toBeNull();
+    const reopened = makeStore(platform);
+    expect(reopened.getEffectiveCombos(id)).toEqual([]);
+    expect(reopened.clearOverride(id)).toBeNull();
+    expect(makeStore(platform).getEffectiveCombos(id)).toEqual([platformDefault]);
+  });
+
   // #15768 / unit. Dynamic profile IDs must round-trip through the actual
   // override file and participate in the same conflict checks after restart.
   it('reloads both Windows Buddy keys and rejects another action taking either binding', () => {
