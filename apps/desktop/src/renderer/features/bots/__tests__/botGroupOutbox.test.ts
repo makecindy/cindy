@@ -1171,7 +1171,7 @@ it('preserves the queue position of a legacy retry when enqueue and snapshot bot
   }
 });
 
-it('keeps a rejected Host receipt unconfirmed after an older success reply arrives', async () => {
+it.each(['before retry', 'after retry', 'refusal after retry'] as const)('ignores a stale Host reply %s', async (timing) => {
   vi.useFakeTimers();
   const events = new EventTarget();
   vi.stubGlobal('window', events);
@@ -1185,9 +1185,14 @@ it('keeps a rejected Host receipt unconfirmed after an older success reply arriv
   const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
   const reply = deferred();
   const hostSent = deferred();
+  const retryReply = deferred();
+  const retrySend = vi.fn(() => retryReply.promise);
+  let first = true;
   mocks.storage = request => host.access(request);
   mocks.command = request => host.command(sender, request);
   mocks.mainSend = async (input, execution) => {
+    if (!first) return host.send(sender, input, execution, retrySend);
+    first = false;
     const result = await host.send(sender, input, execution, {
       send: async (_saved, authority) => {
         authority.acknowledge('late-receipt', () => {
@@ -1213,10 +1218,26 @@ it('keeps a rejected Host receipt unconfirmed after an older success reply arriv
     events.dispatchEvent(new Event('focus'));
     const unconfirmed = { status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed', retryable: true };
     await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject(unconfirmed));
-    reply.resolve(result);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(getBotGroupOutbox('g1')[0]).toMatchObject(unconfirmed);
+    if (timing !== 'before retry') {
+      retryBotGroupSend('g1', 'c1');
+      await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sending' }));
+      expect(retrySend).not.toHaveBeenCalled();
+    }
+    reply.resolve(timing === 'refusal after retry'
+      ? { ok: false, errorCode: 'QUOTE_UNAVAILABLE', message: '' } : result);
+    await vi.advanceTimersByTimeAsync(0);
     expect(getBotGroupOutboxClaims('g1')).not.toContain('late-receipt');
+
+    if (timing === 'before retry') {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getBotGroupOutbox('g1')[0]).toMatchObject(unconfirmed);
+      expect(retrySend).not.toHaveBeenCalled();
+    } else {
+      expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sending' });
+      await vi.waitFor(() => expect(retrySend).toHaveBeenCalledTimes(1));
+      retryReply.resolve({ ok: true, messageId: 'retry-receipt' });
+      await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'retry-receipt' }));
+    }
   } finally {
     stop();
     vi.unstubAllGlobals();

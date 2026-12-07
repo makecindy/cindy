@@ -694,8 +694,10 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       if (request.action === 'retry') {
         if (requiresSubmit(row)) throwIpcError('PRECONDITION_FAILED', 'OUTBOX_LEGACY_EXPLICIT_SUBMIT');
         if (project(state, row).status !== 'failed' || row.retryable === false || row.editHold || state.intents.has(key)) fail('NOT_RETRYABLE');
-        await save(state, { ...row, status: 'sending', errorKey: undefined, deliveryPending: undefined }, assertCurrent);
-        if (preserveLegacy) state.claims.delete(key);
+        // A reply from the previous execution may still be in transit to a window.
+        await save(state, { ...row, entryRevision: request.entryRevision + 1,
+          status: 'sending', errorKey: undefined, deliveryPending: undefined }, assertCurrent);
+        state.claims.delete(key);
         return result(state, owner, state.rows.get(key));
       }
       if (request.action === 'edit' && row.editHold) {
