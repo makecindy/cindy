@@ -40,7 +40,7 @@ vi.mock('../../device-link/providerShareRuntime.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
-import type { ProviderGroupCandidate, ProviderGroupConfig } from '../../../shared/providerGroup';
+import type { LocalProviderKeyChecks, ProviderGroupCandidate, ProviderGroupConfig } from '../../../shared/providerGroup';
 import type { ProviderManagementRequest, ProviderShareManagementCommand } from '../../../shared/providerManagement';
 import {
   executeProviderGroupCommand,
@@ -58,7 +58,7 @@ import { getProviderGroupDirectory, getProviderGroupRouter } from '../runtime';
 import { invokeProviderManagement } from '../managementClient';
 import { captureProviderShareGroupRecovery } from '../../device-link/providerShareGuest';
 import { pruneProviderGroupBindings } from '../bindings.desktop';
-import { readProviderGroup, writeProviderGroup } from '../store';
+import { listProviderGroups, readProviderGroup, writeProviderGroup } from '../store';
 import { broadcast } from '../../device-link/index';
 import { setBroadcastTapListener } from '../../device-link/broadcast-tap';
 import { createProviderGroupDirectory } from '../directory';
@@ -336,6 +336,22 @@ describe('parseProviderGroupCommand', () => {
 });
 
 describe('executeProviderGroupCommand reads', () => {
+  // Unit through the trusted window IPC. Legacy clients must still get the bare group dictionary.
+  it('includes local connection holds only on the opted-in Settings list', async () => {
+    const health = await import('../localOpenAiAccounts');
+    const checks: LocalProviderKeyChecks[] = [{ providerId: 'fixture-key', checks: [{ agent: 'codex', hold: 'AUTH_INVALID' }] }];
+    const read = vi.spyOn(health, 'localOpenAiKeyChecks').mockReturnValue(checks);
+    onTestFinished(() => read.mockRestore());
+    vi.mocked(listProviderGroups).mockReturnValue({});
+    registerProviderGroupIpc();
+    const listener = vi.mocked(ipcMain.handle).mock.calls.at(-1)![1];
+    const event = {} as IpcMainInvokeEvent;
+    expect(await listener(event, { action: 'list' })).toEqual({});
+    expect(read).not.toHaveBeenCalled();
+    expect(await listener(event, { action: 'list', includeKeyChecks: true })).toEqual({ groups: {}, keyChecks: checks });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it('lists local groups without touching the network and forwards remote views', async () => {
     const d = deps([]);
     const listGroups = vi.fn(() => ({ anthropic: { strategy: 'expiring', autoSwitch: true, members: [] } }));

@@ -16,12 +16,13 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import type { ProviderGroupConfig } from '../../../shared/providerGroup';
+import type { LocalProviderGroupList, LocalProviderKeyChecks, ProviderGroupConfig } from '../../../shared/providerGroup';
 
 type LocalGroups = Readonly<Record<string, ProviderGroupConfig>>;
 
 export interface LocalProviderGroupsState {
   groups: LocalGroups;
+  keyChecks?: LocalProviderKeyChecks[];
   /** 当前账号至少读完过一次(读失败也算，按没有组处理)。 */
   ready: boolean;
   /** 最近一次未能读取设置；需要准确告知运行位置的审批不能把它当成没有组。 */
@@ -35,6 +36,7 @@ const EMPTY: LocalGroups = Object.freeze({});
 interface GroupsState {
   owner: DataOwnerGeneration | null;
   snapshot: LocalGroups;
+  keyChecks?: LocalProviderKeyChecks[];
   ready: boolean;
   failed: boolean;
   loading: boolean;
@@ -44,6 +46,7 @@ interface GroupsState {
 }
 
 const state: GroupsState = { owner: null, snapshot: EMPTY, ready: false, failed: false, loading: false, loaded: null, revision: 0 };
+let offProviders: (() => void) | null = null;
 let offChanged: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
@@ -59,6 +62,7 @@ function stateFor(owner: DataOwnerGeneration): GroupsState {
       state.ready = false;
       state.failed = false;
     }
+    state.keyChecks = undefined;
     state.owner = owner;
     state.loaded = null;
     state.loading = true;
@@ -71,21 +75,30 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-function reload(owner: DataOwnerGeneration): Promise<void> {
+function reload(owner: DataOwnerGeneration, catalogChanged = false): Promise<void> {
   const api = window.electronAPI?.providerGroup;
   stateFor(owner);
   if (typeof api?.command !== 'function') {
     // 读不到(旧窗口 / 测试)就当没有组，不让等 ready 的界面一直不出现。
     state.ready = true;
     state.failed = true;
+    state.keyChecks = undefined;
     state.loading = false;
     notify();
     return Promise.resolve();
   }
   const revision = ++state.revision;
-  state.loading = true;
-  const settle = (groups: LocalGroups | null) => {
+  // Credential edits only invalidate presentation data. Existing group controls
+  // should stay ready while their membership is unchanged.
+  const checksOnly = catalogChanged && state.ready && !state.failed && !state.loading;
+  if (!checksOnly) state.loading = true;
+  const settle = (groups: LocalGroups | null, checks?: LocalProviderKeyChecks[]) => {
     if (revision !== state.revision || !sameOwner(state.owner, owner) || !isDataOwnerGenerationCurrent(owner)) return;
+    state.keyChecks = checks;
+    if (checksOnly) {
+      notify();
+      return;
+    }
     if (groups) state.snapshot = groups;
     state.ready = true;
     state.failed = groups === null;
@@ -95,19 +108,27 @@ function reload(owner: DataOwnerGeneration): Promise<void> {
     notify();
   };
   state.loaded = Promise.resolve()
-    .then(() => api.command({ action: 'list' }))
+    .then(() => api.command({ action: 'list', includeKeyChecks: true }))
     .then(
-      (groups) => settle(groups ?? EMPTY),
+      (result) => {
+        // An older host returns just the group dictionary, even with the optional flag.
+        if (result && Array.isArray(result.keyChecks)) {
+          const { groups, keyChecks } = result as LocalProviderGroupList;
+          settle(groups, keyChecks);
+        } else settle((result ?? EMPTY) as LocalGroups);
+      },
       () => settle(null),
     )
     .catch(() => undefined);
-  notify();
+  if (!checksOnly) notify();
   return state.loaded;
 }
 
 function subscribe(owner: DataOwnerGeneration, listener: () => void): () => void {
   listeners.add(listener);
   if (!stateFor(owner).loaded) void reload(owner);
+  // Editing a key or its project can change the credential scope of a saved hold.
+  offProviders ??= window.electronAPI?.maker?.onProvidersChanged?.(() => void reload(getDataOwnerGeneration(), true)) ?? null;
   offChanged ??= window.electronAPI?.providerGroup?.onChanged?.(() => void reload(getDataOwnerGeneration())) ?? null;
   return () => {
     listeners.delete(listener);
@@ -121,7 +142,7 @@ export function peekLocalProviderGroup(providerId: string): { ready: boolean; co
 }
 
 function current(source: GroupsState): LocalProviderGroupsState {
-  return { groups: source.snapshot, ready: source.ready, failed: source.failed, loading: source.loading };
+  return { groups: source.snapshot, ...(source.keyChecks ? { keyChecks: source.keyChecks } : {}), ready: source.ready, failed: source.failed, loading: source.loading };
 }
 
 export function useLocalProviderGroupsState(): LocalProviderGroupsState {
@@ -148,6 +169,9 @@ export const __testing = {
     state.loading = false;
     state.loaded = null;
     state.revision = 0;
+    state.keyChecks = undefined;
+    offProviders?.();
+    offProviders = null;
     offChanged?.();
     offChanged = null;
     listeners.clear();
