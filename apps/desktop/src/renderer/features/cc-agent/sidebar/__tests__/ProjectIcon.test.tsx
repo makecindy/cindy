@@ -334,3 +334,30 @@ it.each(['empty', 'denied'] as const)('removes cached images after a %s refresh'
     await act(async () => root.unmount());
   }
 });
+
+it('rejects non-image icon URIs returned over IPC and falls back to the monogram', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  __resetProjectIconCacheForTests();
+  h.owner = { id: 'unsafe-uri' };
+  h.read.mockResolvedValue('javascript:alert(1)');
+  Object.assign(window, { electronAPI: { deviceLink: { invoke: h.read } } });
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectIcon
+          value={`cindy-media://blobs/${'e'.repeat(64)}.png`}
+          projectKey="local:/repo"
+          projectName="Repo"
+          deviceId="pc"
+        />,
+      ),
+    );
+    expect(element.querySelectorAll('img')).toHaveLength(0);
+    expect(element.querySelectorAll('[data-project-monogram]')).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    __resetProjectIconCacheForTests();
+  }
+});

@@ -27,6 +27,10 @@ function cachedProjectIconApi() {
   return api?.hostClientMode ? undefined : api?.localDb?.projectAliases;
 }
 
+function parseProjectIconImageSource(value: unknown): string | null {
+  return isProjectImage(value) || isProjectImageDraft(value) ? value : null;
+}
+
 export function ProjectIcon({
   value,
   projectKey,
@@ -83,13 +87,13 @@ export function ProjectIcon({
                   { background: true },
                 )
               : window.electronAPI.localDb.projectAliases.iconImage({ projectKey }),
-        ).then((data) => (typeof data === 'string' ? data : null)),
+        ).then((data) => parseProjectIconImageSource(data)),
       typeof cachedImageApi === 'function',
     );
     void read.promise
       .then((data) => {
         if (active && isDataOwnerGenerationCurrent(owner))
-          setLoaded({ identity: imageIdentity, retry, data: typeof data === 'string' ? data : null });
+          setLoaded({ identity: imageIdentity, retry, data: parseProjectIconImageSource(data) });
       })
       .catch(() => {});
     return () => {
@@ -97,14 +101,15 @@ export function ProjectIcon({
     };
   }, [imageIdentity, retry]);
   const cachedImage = iconCache.get(imageIdentity)?.value;
-  const source =
+  const source = parseProjectIconImageSource(
     value === null && !automatic.result?.candidate
       ? automatic.result?.image
       : isProjectImageDraft(value)
         ? value
         : loaded?.identity === imageIdentity && loaded.retry === retry
           ? loaded.data
-          : !retry && typeof cachedImage === 'string' ? cachedImage : null;
+          : !retry && typeof cachedImage === 'string' ? cachedImage : null,
+  );
   if (source && !(currentFailure?.source === source && currentFailure.retry === retry))
     return (
       <img

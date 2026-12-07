@@ -12,6 +12,7 @@ vi.mock('@/lib/annotationBurnIn', () => ({
 
 const {
   SHARE_AVATAR_FALLBACK_ATTR,
+  SHARE_DEFERRED_IMAGE_SRC_ATTR,
   SHARE_EXCLUDE_ATTR,
   SHARE_IDENTITY_ATTR,
   SHARE_MESSAGE_ATTR,
@@ -149,6 +150,20 @@ describe('prepareShareMessageClone', () => {
     expect(img?.style.maxWidth).toBe('480px');
     // 原节点不受影响,流里照旧等加载完成。
     expect(node.querySelector('img')?.style.display).toBe('none');
+  });
+
+  it('恢复延迟图片地址时仅接受安全图片协议且不作用于非 img 元素', () => {
+    const node = root(`
+      <div ${SHARE_MESSAGE_ATTR}="media-2">
+        <img class="ok" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="cindy-media://blobs/a.png" style="display: none;" />
+        <img class="bad" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="javascript:alert(1)" style="display: none;" />
+        <iframe ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="https://example.com/frame"></iframe>
+      </div>
+    `).firstElementChild as HTMLElement;
+    const clone = prepareShareMessageClone(node);
+    expect(clone?.querySelector('img.ok')?.getAttribute('src')).toBe('cindy-media://blobs/a.png');
+    expect(clone?.querySelector('img.bad')?.hasAttribute('src')).toBe(false);
+    expect(clone?.querySelector('iframe')?.hasAttribute('src')).toBe(false);
   });
 });
 

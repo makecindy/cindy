@@ -6,7 +6,7 @@
  * - 握手与 REST 都用 `Authorization: CindyRelay <凭证>`;不接受 `Bearer`,避免客户端误把账号
  *   token 发过来时被当成可用凭证继续流转。
  */
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 
 export const RELAY_AUTH_SCHEME = 'CindyRelay';
 
@@ -47,5 +47,5 @@ export function safeEqualHex(a: string, b: string): boolean {
 
 /** 4 位核对码:只供用户与申请设备肉眼核对,不参与鉴权。 */
 export function createVerifyCode(): string {
-  return String(randomBytes(2).readUInt16BE(0) % 10_000).padStart(4, '0');
+  return String(randomInt(0, 10_000)).padStart(4, '0');
 }

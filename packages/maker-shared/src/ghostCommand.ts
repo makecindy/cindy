@@ -566,7 +566,43 @@ const MENTION_DIRECTIVE_RE = new RegExp(
 );
 
 /** roster 单项解析(id 不含 `,` / `)`,与生成端的 manifest 约束一致)。 */
-const ROSTER_ITEM_RE = /「(.+?)」\(id: ([^,)]+)(?:,指令 \$(\S{1,32}))?\)/g;
+const ROSTER_ITEM_MARKER = '」(id: ';
+const ROSTER_ITEM_TAIL_RE = /([^,)]+)(?:,指令 \$(\S{1,32}))?\)/y;
+
+function parseRosterItems(roster: string): Array<{ name: string; ghostId: string; command?: string }> {
+  const ghosts: Array<{ name: string; ghostId: string; command?: string }> = [];
+  let cursor = 0;
+  let nextMarker = -1;
+  while (cursor < roster.length) {
+    const open = roster.indexOf('「', cursor);
+    if (open < 0) break;
+    if (nextMarker < open + 2) {
+      nextMarker = roster.indexOf(ROSTER_ITEM_MARKER, open + 2);
+      if (nextMarker < 0) break;
+    }
+    let matched = false;
+    while (nextMarker >= 0) {
+      const name = roster.slice(open + 1, nextMarker);
+      const nl = name.search(/[\r\n]/);
+      if (nl >= 0) {
+        cursor = open + 1 + nl + 1;
+        matched = true;
+        break;
+      }
+      ROSTER_ITEM_TAIL_RE.lastIndex = nextMarker + ROSTER_ITEM_MARKER.length;
+      const tail = ROSTER_ITEM_TAIL_RE.exec(roster);
+      if (tail) {
+        ghosts.push({ name, ghostId: tail[1]!, ...(tail[2] ? { command: tail[2] } : {}) });
+        cursor = ROSTER_ITEM_TAIL_RE.lastIndex;
+        matched = true;
+        break;
+      }
+      nextMarker = roster.indexOf(ROSTER_ITEM_MARKER, nextMarker + ROSTER_ITEM_MARKER.length);
+    }
+    if (!matched) break;
+  }
+  return ghosts;
+}
 
 /**
  * 从消息内容尾部拆出意识指令/提示段。命中返回 { 剥离后的正文, 结构化指令 };
@@ -645,10 +681,7 @@ export function splitGhostDirective(
   }
   const mention = MENTION_DIRECTIVE_RE.exec(content);
   if (mention) {
-    const ghosts: Array<{ name: string; ghostId: string; command?: string }> = [];
-    for (const m of mention[2].matchAll(ROSTER_ITEM_RE)) {
-      ghosts.push({ name: m[1], ghostId: m[2], ...(m[3] ? { command: m[3] } : {}) });
-    }
+    const ghosts = parseRosterItems(mention[2]);
     if (ghosts.length === 0) return null;
     return {
       body: content.slice(0, mention.index),
