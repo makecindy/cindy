@@ -1,5 +1,5 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
-import { cancelledCreationDraft } from "./cancelledCreationDraft";
+import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
@@ -207,8 +207,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       const unsent = isDurableOutboxUnsent(record);
       if (record.cancelRequested || !hasUncreatedHostSession(record) || !unsent || record.sendAtMs !== undefined
         || record.chat || record.resourceRef) return await finish(unsent);
-      const { state, suspended, creation } = cancelledCreationDraft(record, record.creation?.draft.workingDir);
-      await update({ state, suspended, creation: { ...creation, needsHostCreation: undefined, editReady: true } });
+      await update(deletedSessionCreationDraft(record));
     };
     const settleRetained = async (projection: DeliveryProjection) => {
       const retained = projection.unsentInputs?.find(({ item }) => item.clientId === record.item.clientId);

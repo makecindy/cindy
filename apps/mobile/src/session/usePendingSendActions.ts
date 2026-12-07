@@ -6,7 +6,8 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { getCurrentMobileOutboxRecords, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
 import { endOutboxBackgroundSend } from './outboxBackgroundSend';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxUnsent, isReturningOutboxCreationToEdit } from './durableOutbox';
+import { retryCreationPatch } from './cancelledCreationDraft';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxUnsent, isReturningOutboxCreationToEdit } from './durableOutbox';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { PendingSendBubbleActions } from './PendingSendBubble';
 import type { QueuedRemoteMessage } from './types';
@@ -46,17 +47,8 @@ export function usePendingOutboxActions({
           .catch((err) => setError(formatRemoteError(err)));
         return;
       }
-      void mobileDurableOutbox.update(record, {
-        state: 'queued',
-        suspended: false,
-        error: undefined,
-        creation: {
-          ...record.creation!,
-          needsHostCreation: true,
-          failureKind: undefined,
-          editReady: undefined,
-        },
-      }).catch((err) => setError(formatRemoteError(err)));
+      const patch = retryCreationPatch(record);
+      if (patch) void mobileDurableOutbox.update(record, patch).catch((err) => setError(formatRemoteError(err)));
       return;
     }
     setQueueSelectedClientId(null);
@@ -70,7 +62,7 @@ export function usePendingOutboxActions({
   }, [findDurableOutboxRecord, sessionId, setError, setQueueSelectedClientId]);
   const removeOutboxItem = useCallback((clientId: string) => {
     const record = findDurableOutboxRecord(clientId);
-    if (!record || record.historyConfirmation === 'requested') return;
+    if (!record || record.historyConfirmation === 'requested' || isDurableCreationDraft(record)) return;
     const owner = getMobileAuthOwner();
     const showConfirm = (candidate: typeof record) => {
       const unconfirmed = candidate.historyConfirmation === 'unconfirmed';
@@ -79,7 +71,7 @@ export function usePendingOutboxActions({
       const confirmRemove = () => {
         if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
         const latest = findDurableOutboxRecord(clientId);
-        if (!latest || latest.historyConfirmation === 'requested') return;
+        if (!latest || latest.historyConfirmation === 'requested' || isDurableCreationDraft(latest)) return;
         const latestUncreated = hasUncreatedHostSession(latest);
         const latestUnconfirmed = latest.historyConfirmation === 'unconfirmed';
         if (latestUncreated !== uncreatedSession || latestUnconfirmed !== unconfirmed) {

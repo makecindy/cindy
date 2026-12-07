@@ -9,7 +9,7 @@ import {
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { accountVaultKey } from '@cindy/auth-client';
-import { cancelledCreationDraft, outboxCreationRetryIdentity } from '../session/cancelledCreationDraft';
+import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetryIdentity, retryCreationPatch } from '../session/cancelledCreationDraft';
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
 import {
@@ -265,6 +265,10 @@ it.each(['missing', 'existing', 'archived', 'deleted'] as const)('resumes an int
     expect(outboxCreationRetryIdentity(saved, () => 'fresh-session')).toEqual({
       sessionId: 'fresh-session', storageSessionId: record.item.sessionId,
     });
+    expect(retryCreationPatch(saved)).toBeNull();
+    expect(retryCreationPatch(saved, { ...saved.creation!, draft: { ...saved.creation!.draft, model: 'new-model' } })).toBeNull();
+    expect(retryCreationPatch(saved, { ...saved.creation!, draft: { ...saved.creation!.draft, workingDir: '/base' } })).toBeNull();
+    expect(deletedSessionCreationDraft(saved)).toEqual(deletedSessionCreationDraft(record));
   } else if (state === 'archived') {
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(cold.getSnapshot()[0]).toMatchObject({ state: 'failed', item: record.item, creation: { hostCreated: true } });

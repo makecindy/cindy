@@ -76,6 +76,7 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/device-link/historyViewCapability.ts",
 	"apps/mobile/src/device-link/piSubagentControl.ts",
 	"apps/mobile/src/device-link/remoteRetry.ts",
+	"apps/mobile/src/session/cancelledCreationDraft.ts",
 	"apps/mobile/src/session/durableOutbox.ts",
 	"apps/mobile/src/session/durableOutboxDelivery.ts",
 	"apps/mobile/src/session/outboxHistoryConfirmation.ts",

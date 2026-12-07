@@ -90,7 +90,8 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
@@ -2042,7 +2043,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     .filter((r) => r.deviceId === deviceId && r.item.sessionId === sessionId && r.accountId === getMobileAuthOwner().accountKey),
     [durableOutboxRecords, deviceId, sessionId]);
   const failedCreationRecord = useMemo(
-    () => taskOutboxRecords.find((r) => r.state === 'failed' && hasUncreatedHostSession(r)) ?? null,
+    () => taskOutboxRecords.find((r) => r.state === 'failed' && hasUncreatedHostSession(r) && !isDurableCreationDraft(r)) ?? null,
     [taskOutboxRecords],
   );
   const outboxItems = useMemo(() => taskOutboxRecords.map(durableOutboxDisplayItem), [taskOutboxRecords]);
@@ -12421,22 +12422,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const owner = getMobileAuthOwner();
     const current = () => isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId
       && getCurrentMobileOutboxRecords().includes(record) && !record.cancelRequested
-      && !isDurableOutboxCreationHeld(sessionId);
-    if (!current()) return null;
+      && !isDurableCreationDraft(record) && !isDurableOutboxCreationHeld(sessionId);
+    if (!current()) return false;
     if (record.creation?.hostCreateStarted || (probeWorktree && !canDiscardUncreatedSession(record))) {
       const claim = await probeExactRemoteSessionClaim(sessionId, maker.getSession);
-      if (!current()) return null;
+      if (!current()) return false;
+      if (claim === 'deleted') {
+        await mobileDurableOutbox.update(record, deletedSessionCreationDraft(record));
+        return false;
+      }
       if (claim === 'claimed') {
         if (isReturningOutboxCreationToEdit(record)) {
           await mobileDurableOutbox.update(record, { state: 'queued', suspended: false, error: undefined });
         } else {
           retryStoredOutboxItem(record.item.clientId);
         }
-        return null;
+        return false;
       }
-      return claim;
     }
-    return 'absent';
+    return true;
   }, [maker, retryStoredOutboxItem, sessionId]);
   const applyPendingCreationModelUpdate = useCallback(async (
     buildPatch: (record: DurableOutboxRecord) => {
@@ -12458,26 +12462,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     try {
       if (isReturningOutboxCreationToEdit(target) || !await probeFailedOutboxCreationForEdit(target) || isDurableOutboxCreationHeld(sessionId)) return false;
       const { draft: nextDraft, modelRoute, permissionModeAtSend, sessionPatch } = buildPatch(target);
+      const patch = retryCreationPatch(target, {
+        ...target.creation,
+        draft: {
+          ...nextDraft,
+          modelGroup: modelRoute && !modelRoute.isSourceRoute
+            ? nextDraft.modelGroup?.id === modelRoute.routeId ? nextDraft.modelGroup : { id: modelRoute.routeId }
+            : undefined,
+        },
+        modelRoute,
+      });
+      if (!patch) return false;
       await mobileDurableOutbox.update(target, {
-        state: 'queued',
-        suspended: false,
-        error: undefined,
+        ...patch,
         ...(permissionModeAtSend !== undefined
           ? { item: { ...target.item, permissionModeAtSend } }
           : {}),
-        creation: {
-          ...target.creation,
-          draft: {
-            ...nextDraft,
-            modelGroup: modelRoute && !modelRoute.isSourceRoute
-              ? nextDraft.modelGroup?.id === modelRoute.routeId ? nextDraft.modelGroup : { id: modelRoute.routeId }
-              : undefined,
-          },
-          modelRoute,
-          needsHostCreation: true,
-          failureKind: undefined,
-          editReady: undefined,
-        },
       });
       if (!isMobileAuthOwnerCurrent(owner)) return false;
       remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionPatch);
@@ -12551,20 +12551,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const baseDir = target.creation.worktree.workingDir;
     try {
       if (isReturningOutboxCreationToEdit(target) || !await probeFailedOutboxCreationForEdit(target) || isDurableOutboxCreationHeld(sessionId)) return;
-      await mobileDurableOutbox.update(target, {
-        state: 'queued',
-        suspended: false,
-        error: undefined,
-        creation: {
-          ...target.creation,
-          draft: { ...target.creation.draft, workingDir: baseDir },
-          originalWorkingDir: undefined,
-          worktree: { ...target.creation.worktree, fallbackToBaseDir: true },
-          needsHostCreation: true,
-          failureKind: undefined,
-          editReady: undefined,
-        },
+      const patch = retryCreationPatch(target, {
+        ...target.creation,
+        draft: { ...target.creation.draft, workingDir: baseDir },
+        originalWorkingDir: undefined,
+        worktree: { ...target.creation.worktree, fallbackToBaseDir: true },
       });
+      if (!patch) return;
+      await mobileDurableOutbox.update(target, patch);
       if (!isMobileAuthOwnerCurrent(owner)) return;
       remoteSessionStore.applySessionPatch(deviceId, sessionId, {
         workingDir: baseDir,
@@ -12585,12 +12579,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!target?.creation) return;
     let release: (() => void) | undefined;
     try {
-      const claim = await probeFailedOutboxCreationForEdit(target, true);
-      if (!claim || isDurableOutboxCreationHeld(sessionId)) return;
+      if (!await probeFailedOutboxCreationForEdit(target, true) || isDurableOutboxCreationHeld(sessionId)) return;
       release = holdDurableOutboxCreation(sessionId);
       const worktree = target.creation.worktree;
       let current = target;
-      if (claim !== 'deleted' && worktree && (worktree.createStarted || worktree.createdPath)) {
+      if (worktree && (worktree.createStarted || worktree.createdPath)) {
         if (!target.suspended) {
           current = await mobileDurableOutbox.update(target, {
             suspended: true,
@@ -12625,7 +12618,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           hostCreateStarted: undefined,
           failureKind: undefined,
           editReady: true,
-          ...(claim === 'deleted' ? { cancelled: true } : {}),
         },
       });
       if (!isMobileAuthOwnerCurrent(owner)) return;

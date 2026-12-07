@@ -1,5 +1,5 @@
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
-import type { DurableOutboxRecord } from './durableOutbox';
+import { isDurableCreationDraft, type DurableOutboxRecord } from './durableOutbox';
 
 export function cancelledCreationDraft(
   record: DurableOutboxRecord,
@@ -20,6 +20,22 @@ export function cancelledCreationDraft(
       ...creation, cancelled: true, originalWorkingDir,
       draft: { ...creation.draft, workingDir: originalWorkingDir },
     },
+  };
+}
+
+export function deletedSessionCreationDraft(record: DurableOutboxRecord) {
+  const { state, suspended, creation } = cancelledCreationDraft(record, record.creation?.draft.workingDir);
+  return { state, suspended, creation: { ...creation, needsHostCreation: undefined, editReady: true as const } };
+}
+
+export function retryCreationPatch(
+  record: DurableOutboxRecord,
+  creation = record.creation,
+): Partial<DurableOutboxRecord> | null {
+  if (!creation || isDurableCreationDraft(record)) return null;
+  return {
+    state: 'queued', suspended: false, error: undefined,
+    creation: { ...creation, needsHostCreation: true, failureKind: undefined, editReady: undefined },
   };
 }
 
