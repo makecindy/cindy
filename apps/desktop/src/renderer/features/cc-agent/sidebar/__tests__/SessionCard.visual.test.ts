@@ -34,6 +34,7 @@ import { TASK_INFO_KEY, type TaskInfoField } from '../../hooks/helpers/sidebarFi
 import { SessionCard } from '../SessionCard';
 import type { Session } from '@/lib/ccAgent.types';
 import { SessionItem } from '../SessionItem';
+import { useMarkActiveTaskUnpinned } from '../../lib/scrollIntoNearestView';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -418,36 +419,44 @@ describe('SessionCard visual cases', () => {
       onRename: vi.fn(),
       onTogglePin: vi.fn(),
     };
-    // Pinned and main-list rows live under different parents, so moving between them remounts the row.
-    const sidebar = (place: 'pinned' | 'main' | 'none') =>
-      createElement(
+    // The pinned rows and the main list are different parents, so a move between them remounts the
+    // row. 'pinnedProject' is the task under its pinned project; 'none' is a collapsed section.
+    type Place = 'pinned' | 'pinnedProject' | 'main' | 'none';
+    function Sidebar({ pinned, place }: { pinned: boolean; place: Place }) {
+      useMarkActiveTaskUnpinned(props.session.id, pinned);
+      const row = (at: Place) => (place === at ? createElement(SessionItem, props) : null);
+      return createElement(
         'div',
         null,
-        createElement(
-          'div',
-          { 'data-sortable-scope': 'pinned' },
-          place === 'pinned' ? createElement(SessionItem, props) : null,
-        ),
-        createElement('div', null, place === 'main' ? createElement(SessionItem, props) : null),
+        createElement('div', { 'data-sortable-scope': 'pinned' }, row('pinned'), createElement('div', null, row('pinnedProject'))),
+        createElement('div', null, row('main')),
       );
+    }
+    const sidebar = (pinned: boolean, place: Place) => createElement(Sidebar, { pinned, place });
     const scrollIntoView = vi.mocked(HTMLElement.prototype.scrollIntoView);
-    const view = render(sidebar('pinned'));
+    const view = render(sidebar(true, 'pinned'));
     await Promise.resolve();
     scrollIntoView.mockClear();
 
-    view.rerender(sidebar('main'));
-    await Promise.resolve();
+    view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).not.toHaveBeenCalled();
 
-    view.rerender(sidebar('pinned'));
-    await Promise.resolve();
+    view.rerender(sidebar(true, 'pinned'));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
-    // A later mount in the main list (e.g. its project expanding) still reveals the open task.
-    view.rerender(sidebar('none'));
-    await Promise.resolve();
+    // Unpinned into its pinned project's list, still inside the pinned section.
     scrollIntoView.mockClear();
-    view.rerender(sidebar('main'));
+    view.rerender(sidebar(false, 'pinnedProject'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // Pinned while the pinned section is collapsed, then unpinned: there was no row to unmount.
+    view.rerender(sidebar(true, 'none'));
+    view.rerender(sidebar(false, 'main'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // A later mount in the main list (e.g. its project expanding) still reveals the open task.
+    view.rerender(sidebar(false, 'none'));
+    view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 

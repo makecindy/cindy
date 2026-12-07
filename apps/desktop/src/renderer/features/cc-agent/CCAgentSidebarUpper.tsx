@@ -177,7 +177,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollProjectGroupIntoView } from './lib/scrollIntoNearestView';
+import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -1846,6 +1846,11 @@ function ExpandedView({
   /* ---- Grouping & collapse ---- */
   const { mode: taskListMode } = useTaskListMode();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
+  // 取消置顶会让打开中的任务换到别处重新挂载,告诉那一行别滚动侧栏(置顶区收起时也成立)。
+  useMarkActiveTaskUnpinned(
+    activeSessionId,
+    pinnedSourceSessions.some((session) => session.id === activeSessionId && session.pinnedAt != null),
+  );
   const allGroups = useProjectGroups(
     pinnedSourceSessions,
     projectAliases.aliases,
