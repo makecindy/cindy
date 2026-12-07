@@ -9692,13 +9692,25 @@ export interface GhostTurnUsageSegment {
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
-  cacheCreationTokens?: number;
+  /** Pi/CC 分段命名(UsageSegment);ACP 的嵌套计数用 cacheCreationTokens,见 usage。 */
+  cacheCreateTokens?: number;
+  /** 1h TTL 写入部分(Pi/CC 分段才有)。 */
+  cacheCreate1hTokens?: number;
   reasoningTokens?: number;
   model?: string;
   modelConfirmed?: boolean;
   priceVariant?: string;
   complete?: boolean;
   requestBoundaryUnknown?: boolean;
+  /** ACP 形态:计数嵌在 part.usage(AcpTurnUsage),原样透传不拉平。 */
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+  };
+  /** ACP 行上与 usage 同级的模型名。 */
+  usageModel?: string;
 }
 
 /** did-session-* 载荷。 */

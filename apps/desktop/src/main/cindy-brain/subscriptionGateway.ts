@@ -1514,9 +1514,9 @@ export class GhostActivityTracker {
  *  CC `usageSegments` / ACP `usageParts`,取第一个非空数组。 */
 const USAGE_REQUEST_KEYS = ['segments', 'usageSegments', 'usageParts'] as const;
 
-/** 从终态 usage 里透传引擎的逐请求真实用量分段。宿主只做行级清洗
- *  (非对象行、缺有效输入 token 数的行丢弃),不改写字段口径;清洗后为空则
- *  整体缺省。 */
+/** 从终态事件里透传引擎的逐请求真实用量分段。宿主只做行级清洗
+ *  (非对象行、无有效输入 token 数的行丢弃——计数在行上或嵌在 row.usage
+ *  [ACP 形态]都算有效),不改写字段口径;清洗后为空则整体缺省。 */
 function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegment[] | undefined {
   let rows: unknown[] | undefined;
   for (const key of USAGE_REQUEST_KEYS) {
@@ -1527,27 +1527,48 @@ function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegme
     }
   }
   if (!rows) return undefined;
-  const cleaned = rows.filter((row): row is GhostTurnUsageSegment => {
-    if (typeof row !== 'object' || row === null || Array.isArray(row)) return false;
-    const rec = row as Record<string, unknown>;
+  const hasInputSignal = (rec: Record<string, unknown>): boolean => {
     const finiteNumber = (key: string): boolean =>
       typeof rec[key] === 'number' && Number.isFinite(rec[key]);
-    return (
+    if (
       finiteNumber('inputTokens') ||
       finiteNumber('input_tokens') ||
       finiteNumber('promptTokens')
+    ) {
+      return true;
+    }
+    // ACP 形态:计数嵌在 part.usage(AcpPromptUsageReceipt),按嵌套输入判定。
+    const nested = rec.usage;
+    if (typeof nested !== 'object' || nested === null || Array.isArray(nested)) return false;
+    const inner = nested as Record<string, unknown>;
+    return (
+      (typeof inner.inputTokens === 'number' && Number.isFinite(inner.inputTokens)) ||
+      (typeof inner.input_tokens === 'number' && Number.isFinite(inner.input_tokens)) ||
+      (typeof inner.promptTokens === 'number' && Number.isFinite(inner.promptTokens))
     );
+  };
+  const cleaned = rows.filter((row): row is GhostTurnUsageSegment => {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) return false;
+    return hasInputSignal(row as Record<string, unknown>);
   });
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
-/** 从终态事件的 usage 里尽力抽 token 数。三种真实形态都认:
- *  cc snake_case(input_tokens/cache_read_input_tokens…)、通用 camelCase、
- *  codex translator 形态(promptTokens/completionTokens/cachedTokens);
+/** 从终态事件载荷里尽力抽 token 数与逐请求分段。聚合与分段的落点因引擎
+ *  而异:Pi 展平在事件顶层(旧桥)或嵌在 data.usage(新桥),CC/ACP 与分段
+ *  同在事件顶层。合成视图:usage 层铺底、事件顶层覆盖,聚合与分段键查找
+ *  都在同一视图上进行——非数值键不会覆盖 usage 层的有效聚合。三种 token
+ *  命名都认: cc snake_case(input_tokens/cache_read_input_tokens…)、通用
+ *  camelCase、codex translator 形态(promptTokens/completionTokens/cachedTokens);
  *  抽不出的字段缺省——协议里 usage 字段全部可选。 */
 export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage'] {
   if (typeof raw !== 'object' || raw === null) return undefined;
-  const u = raw as Record<string, unknown>;
+  const data = raw as Record<string, unknown>;
+  const usageObj =
+    typeof data.usage === 'object' && data.usage !== null && !Array.isArray(data.usage)
+      ? (data.usage as Record<string, unknown>)
+      : undefined;
+  const u = { ...(usageObj ?? {}), ...data };
   const pick = (...keys: string[]): number | undefined => {
     for (const k of keys) {
       const v = u[k];
@@ -1653,11 +1674,7 @@ export class GhostTurnTranslator {
 
     if (isTurnContinuationBoundaryEvent(ev)) {
       if (this.state !== 'idle' && ev.type === 'done') {
-        const usage = normalizeTurnUsage(
-          typeof ev.data === 'object' && ev.data !== null
-            ? (ev.data as { usage?: unknown }).usage
-            : undefined,
-        );
+        const usage = normalizeTurnUsage(ev.data);
         this.continuationUsage = mergeTurnUsage(this.continuationUsage, usage);
       }
       return;
@@ -1695,7 +1712,8 @@ export class GhostTurnTranslator {
           ? ev.data as { isTerminal?: unknown; usage?: unknown }
           : undefined;
       if (ev.type === 'error' && data?.isTerminal === false) return;
-      const usage = normalizeTurnUsage(data?.usage);
+      // 传整份终态载荷:分段与聚合的落点因引擎而异(见 normalizeTurnUsage)。
+      const usage = normalizeTurnUsage(data);
       this.finish(base, ev.type === 'error' ? 'error' : 'completed', mergeTurnUsage(this.continuationUsage, usage));
     }
   }
