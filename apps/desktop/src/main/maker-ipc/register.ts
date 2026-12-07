@@ -1515,11 +1515,7 @@ import {
   rememberSessionLastLiveUsage,
 } from './sessionLastLiveUsage.js';
 import { clearSealedCodexPlanState, readCodexPlanState } from '../localDb/codexPlanState.js';
-import {
-  buildCompletedPlanGuardNote,
-  buildPlanReconcileNote,
-  shouldReconcileSessionPlan,
-} from './planReconcile.js';
+import { resolveSessionPlanReconcileDecision } from './planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { readReplyQuoteNote, REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
@@ -23228,31 +23224,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     peekPendingHandoff: (sessionId, retryClientId) => agentHandoffPending.peek(sessionId, retryClientId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     peekPlanReconcileNote: (sessionId) =>
-      enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, async () => {
-        // 规范化会话计划快照:任意引擎(codex update_plan / pi+claude TodoWrite)
-        // 的主线程计划写入都落同一份 codexPlanJson,写入端在
-        // parseSessionPlanUpdate 处一次性拒绝子代理行;最新写入胜出,引擎切换
-        // 无需读侧门控。读侧只认快照,没有消息窗口扫描(窗口/归属/rewind 类
-        // 边界在写入端已定,不逐消费方重推)。对账按引擎能力消费
-        // (shouldReconcileSessionPlan):关掉 TodoWrite 的 pi 会话清单无法更新,
-        // 继续对账只会永远重复同一份不可收拾的快照。
-        const [row] = await getDbClient()
-          .drizzle.select({ agentKind: sessions.agentKind })
-          .from(sessions)
-          .where(eq(sessions.id, sessionId))
-          .limit(1);
-        if (!shouldReconcileSessionPlan(row?.agentKind, isCindyTodoWriteEnabled())) return null;
-        const snapshot = await readCodexPlanState(sessionId);
-        if (!snapshot) return null;
-        if (snapshot.state === 'sealed') {
-          return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
-        }
-        const openSteps = snapshot.plan
-          .filter((item) => item.status !== 'completed')
-          .map((item) => item.step);
-        if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
-        return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
-      }),
+      enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, () =>
+        // 三条发送路径(register/IM 续聊/hook 定时任务)共用的唯一入口:
+        // 读侧门控(引擎+能力)→ canonical 快照 → 扫描兜底,语义修正只改这一处。
+        resolveSessionPlanReconcileDecision(sessionId),
+      ),
     consumeSealedPlanReconcileNote: (sessionId, turnId) =>
       enqueueDurableWrite(`plan-seal-consume:${sessionId}:${turnId}`, () =>
         clearSealedCodexPlanState(sessionId, turnId),

@@ -82,7 +82,7 @@ import {
   prependHandoffToUserMessage,
   prependNoteToWireUserMessage,
 } from '../maker-ipc/agentHandoff.js';
-import { summarizeOpenPlan, buildPlanReconcileNote } from '../maker-ipc/planReconcile.js';
+import { resolveSessionPlanReconcileDecision } from '../maker-ipc/planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
 import {
@@ -2128,11 +2128,11 @@ export function createMakerHookSessionRunner(
             : { type: 'user', content: sendContent };
           const planReconcileNote = req.source?.im ? await (async () => {
             try {
-              const rows = await readImRuntimePorts().enqueueDurableWrite(session.id, `plan-reconcile-read:${session.id}`, () =>
-                listMessagesForAgentHandoff(session.id, 1000),
+              const decision = await readImRuntimePorts().enqueueDurableWrite(session.id, `plan-reconcile-read:${session.id}`, () =>
+                // 三条发送路径共用的唯一入口(门控→快照→扫描兜底),与 main/IM 同语义。
+                resolveSessionPlanReconcileDecision(session.id),
               );
-              const summary = summarizeOpenPlan(rows);
-              return summary ? buildPlanReconcileNote(summary) : null;
+              return decision?.note ?? null;
             } catch {
               return null;
             }

@@ -1,5 +1,7 @@
 import { and, desc, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
+
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
 
@@ -106,7 +108,14 @@ export function parseSessionPlanUpdate(
   data: CodexPlanUpdateData | null | undefined,
   meta?: SessionPlanUpdateMeta | null,
 ): { turnId: string; plan: CodexPlanEntry[] } | null {
-  if (typeof meta?.parentUuid === 'string' && meta.parentUuid.length > 0) return null;
+  // 子代理归属复用 maker-shared 的共享判据:只认 SDK tool-parent 形态
+  // (toolu_/call_/chatcmpl-tool-/${ToolName}_${n})。legacy Claude 导入把
+  // transcript 链边(preceding-user-uuid 这类非 RFC 串)写在同一个
+  // agent_meta.parentUuid 键上,按真值一票拒绝会把顶层计划行误判成子代理、
+  // 让重建选中更旧的计划或清空(review P2)——与渲染投影 planReconcile 同一
+  // 条所有权边界。
+  const parentUuid = typeof meta?.parentUuid === 'string' ? meta.parentUuid : '';
+  if (parentUuid.length > 0 && isSubagentParentToolUseId(parentUuid)) return null;
   return parseCodexPlanUpdate(data) ?? parseTodoWritePlanUpdate(data);
 }
 
@@ -339,26 +348,48 @@ async function derivePlanLifecycle(
   clearedAt: number | null,
   planCompleted: boolean,
 ): Promise<CodexPlanLifecycle> {
-  const afterCondition = and(
-    eq(messages.sessionId, sessionId),
-    isNull(messages.rewindAt),
-    or(
-      gt(messages.createdAt, planRow.createdAt),
-      and(eq(messages.createdAt, planRow.createdAt), sql`rowid > ${planRow.rowid}`),
-    ),
-    ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
-  );
-  const afterRows = await db
-    .select({ role: messages.role })
-    .from(messages)
-    .where(afterCondition)
-    .limit(200);
-  if (afterRows.length === 0) return 'interrupted';
-  return afterRows.some((entry) => entry.role === 'error')
-    ? 'interrupted'
-    : planCompleted
-      ? 'sealed'
-      : 'active';
+  // 失败印记可能落在尾部任意深度(review P2):固定 LIMIT 会让 200 行外的
+  // terminal error 被漏看,全完成计划被误封成 sealed,下一轮拿到收口卫门而非
+  // 失败确认。光标分页翻尾部,error 优先于接管;上限 10 页 × 200 行,残界:
+  // 更深的尾部属于早已被后续轮次覆盖的历史,不再追(真实场景里那些行本身
+  // 就会被删除重写波及)。
+  let cursor: { createdAt: number; rowid: number } | null = null;
+  let sawTail = false;
+  for (let page = 0; page < 10; page++) {
+    const afterCondition = and(
+      eq(messages.sessionId, sessionId),
+      isNull(messages.rewindAt),
+      or(
+        gt(messages.createdAt, planRow.createdAt),
+        and(eq(messages.createdAt, planRow.createdAt), sql`rowid > ${planRow.rowid}`),
+      ),
+      ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
+      ...(cursor
+        ? [
+            or(
+              lt(messages.createdAt, cursor.createdAt),
+              and(eq(messages.createdAt, cursor.createdAt), sql`rowid < ${cursor.rowid}`),
+            ),
+          ]
+        : []),
+    );
+    const afterRows = await db
+      .select({ role: messages.role, createdAt: messages.createdAt, rowid: sql<number>`rowid` })
+      .from(messages)
+      .where(afterCondition)
+      .orderBy(desc(messages.createdAt), sql`rowid DESC`)
+      .limit(200);
+    if (afterRows.length === 0) break;
+    sawTail = true;
+    if (afterRows.some((entry) => entry.role === 'error')) return 'interrupted';
+    const last = afterRows[afterRows.length - 1]!;
+    cursor = { createdAt: last.createdAt, rowid: last.rowid };
+    if (afterRows.length < 200) break;
+  }
+  // 无任何尾部 = 计划行就是最后存活行,它所在的轮还没走到终态(轮终事件会在
+  // 之后补写 interrupted/sealed)——重建时宁可按 interrupted 多提醒。
+  if (!sawTail) return 'interrupted';
+  return planCompleted ? 'sealed' : 'active';
 }
 
 export async function clearSealedCodexPlanState(

@@ -86,7 +86,7 @@ describe('rebuildSessionPlanStateFromLedger', () => {
         input.sessionId,
         JSON.stringify(payload),
         input.toolUseId,
-        input.subagent ? JSON.stringify({ parentUuid: 'parent-assistant-uuid' }) : null,
+        input.subagent ? JSON.stringify({ parentUuid: 'toolu_parent_' + seq }) : null,
         input.createdAt,
         input.rewindAt ?? null,
       );
@@ -248,5 +248,39 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     await rebuildSessionPlanStateFromLedger(sessionId);
     expect(snapshotOf(sessionId)?.turnId).toBe('todo-top');
     expect(snapshotOf(sessionId)?.plan).toEqual([{ step: '顶层计划', status: 'pending' }]);
+  });
+
+  it('尾部 200 行外的 terminal error 仍被翻页找到:全完成计划恢复 interrupted 而非 sealed(dlBY)', async () => {
+    const sessionId = 's-deep-error';
+    insertSession(sessionId);
+    insertPlanRow({
+      sessionId,
+      toolUseId: 'todo-done',
+      toolName: 'TodoWrite',
+      steps: [{ step: '全部完成', status: 'completed' }],
+      createdAt: 1_000,
+    });
+    // 250 行普通 assistant 尾巴(非计划行),把 error 推到第一页窗口之外。
+    for (let index = 0; index < 250; index += 1) {
+      seq += 1;
+      sqlite
+        .prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at)
+           VALUES (?, ?, ?, 'assistant', '{}', NULL, NULL, ?, NULL)`,
+        )
+        .run(`m-assist-${index}`, `c-assist-${index}`, sessionId, 2_000 + index);
+    }
+    seq += 1;
+    sqlite
+      .prepare(
+        `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at)
+         VALUES (?, ?, ?, 'error', '{}', NULL, NULL, ?, NULL)`,
+      )
+      .run('m-err-deep', 'c-err-deep', sessionId, 3_000);
+
+    await rebuildSessionPlanStateFromLedger(sessionId);
+    const snapshot = snapshotOf(sessionId);
+    expect(snapshot?.turnId).toBe('todo-done');
+    expect(snapshot?.state).toBe('interrupted');
   });
 });

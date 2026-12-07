@@ -140,7 +140,7 @@ import {
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
-import { buildPlanReconcileNote, summarizeOpenPlan } from '../../maker-ipc/planReconcile';
+import { resolveSessionPlanReconcileDecision } from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
@@ -2231,13 +2231,12 @@ export function createTurnRunner(
       // 读库失败静默跳过,不挡发送。
       const planReconcileNote = await (async () => {
         try {
-          // 与 register.ts 同口径:读排在持久化 FIFO 之后,不然会读到终态章/失败
-          // 印记尚未落库的旧快照(review P2)。
-          const rows = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
-            listMessagesForAgentHandoff(rowId, 1000),
+          // 与 register.ts 同口径:唯一入口(门控→快照→扫描兜底),读排在持久化
+          // FIFO 之后,不然会读到终态章/失败印记尚未落库的旧快照(review P2)。
+          const decision = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
+            resolveSessionPlanReconcileDecision(rowId),
           );
-          const summary = summarizeOpenPlan(rows);
-          return summary ? buildPlanReconcileNote(summary) : null;
+          return decision?.note ?? null;
         } catch {
           return null;
         }

@@ -24,6 +24,12 @@ import {
   findLatestMessageTodoInsertion,
   type MessageRenderSourceMessageLike,
 } from '@cindy/maker-shared/message-render';
+import { eq } from 'drizzle-orm';
+import { isCindyTodoWriteEnabled } from '@cindy/maker-core';
+import { getDbClient } from '../localDb/client/current.js';
+import { readCodexPlanState } from '../localDb/codexPlanState.js';
+import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
+import { sessions } from '../localDb/schema.js';
 
 export interface PlanReconcileCandidateRow {
   clientId: string;
@@ -170,4 +176,44 @@ export function buildCompletedPlanGuardNote(): string {
     '若用户没有明确要求重做旧步骤,应说明当前没有未完成计划,并优先处理用户的新消息。',
     '== 状态说明结束,以下是用户的新消息 ==',
   ].join('\n');
+}
+
+export interface SessionPlanReconcileDecision {
+  note: string;
+  sealedTurnId?: string;
+}
+
+/**
+ * 会话当前计划的对账决策:唯一入口。register(main 发送)/turnRunner(IM 续聊)/
+ * session-runner(hook 定时任务)三条发送路径共用——此前 IM 与 hook 仍各自扫
+ * 1000 行消息:开关关掉的 pi 会话被指示用未挂载的工具,超窗计划静默漏提醒,
+ * 快照语义修正也落不到这两条路(review P2)。读侧门控(引擎+能力)→ canonical
+ * 快照 → 扫描兜底,快照语义修正只改这一处。调用方自带 enqueueDurableWrite
+ * 排序包装(读排在持久化 FIFO 之后)。
+ */
+export async function resolveSessionPlanReconcileDecision(
+  sessionId: string,
+): Promise<SessionPlanReconcileDecision | null> {
+  const [row] = await getDbClient()
+    .drizzle.select({ agentKind: sessions.agentKind })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!shouldReconcileSessionPlan(row?.agentKind, isCindyTodoWriteEnabled())) return null;
+  const snapshot = await readCodexPlanState(sessionId);
+  if (snapshot) {
+    if (snapshot.state === 'sealed') {
+      return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+    }
+    const openSteps = snapshot.plan
+      .filter((item) => item.status !== 'completed')
+      .map((item) => item.step);
+    if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
+    return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
+  }
+  // 无快照(如 hook 定时任务的纯扫描会话):沿用纯函数扫描兜底,窗口/归属边界
+  // 由写入端与渲染投影同一条判据兜住。
+  const rows = await listMessagesForAgentHandoff(sessionId, 1000);
+  const summary = summarizeOpenPlan(rows);
+  return summary ? { note: buildPlanReconcileNote(summary) } : null;
 }

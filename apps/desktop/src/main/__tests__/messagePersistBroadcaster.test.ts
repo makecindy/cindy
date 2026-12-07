@@ -825,7 +825,7 @@ describe('update_plan tool_use persistence', () => {
         toolName: 'TodoWrite',
         input: { todos: [{ content: 'Worker step', status: 'in_progress' }] },
       },
-      { parentUuid: 'parent-assistant-uuid' },
+      { parentUuid: 'toolu_parent_assistant' },
     );
     await flushWrites();
 
