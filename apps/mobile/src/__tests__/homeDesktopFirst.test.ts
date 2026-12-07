@@ -662,6 +662,7 @@ describe('mobile home desktop-first surface', () => {
     const stylesSource = source.slice(stylesStart) + readSource('src/session/HomeListVisuals.tsx');
 
     expect(desktopProjectNode).toContain('const Chevron = isCollapsed ? ChevronRight : ChevronDown;');
+    expect(projectRowSource).toMatch(/const header = \(\s*<HomeReadingRow[\s\S]*?rowStyle=\{styles\.projectRow\}/);
     expect(projectRowSource).toContain('project.title');
     // 折叠对齐桌面版:走共享 getRemoteSessionPreviewCollapse(24h 活动 / 需关注 / 运行中豁免),
     // 不再是 slice 硬截断。

@@ -3,17 +3,17 @@ import { Pressable, StyleSheet, View, type PressableProps } from 'react-native';
 import { ChevronsUpDown, Laptop } from 'lucide-react-native';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { Text } from '@/components/AppText';
-import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
+import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useTheme } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
-import { useWallpaper } from '@/theme/wallpaper';
 
 /** The press target spans the row; only its icon and label get a reading surface. */
 export function NewSessionSelector({ label, icon, disclosure = true, ...props }: Omit<PressableProps, 'style' | 'children'> & {
   label: string; icon?: ReactNode; disclosure?: boolean;
 }) {
   const { colors } = useTheme();
-  const surface = useWallpaperNavigationSurface(useWallpaper());
+  const surface = useWallpaperReadingSurface(useWallpaper());
   return <Pressable {...props} style={styles.row}>
     {({ pressed }) => <View style={[
       styles.contents, surface && styles.backing, surface,

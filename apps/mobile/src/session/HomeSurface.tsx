@@ -1,8 +1,9 @@
+import { HomeReadingRow } from './HomeReadingRow';
 import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useWallpaper, wallpaperReadingFill, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaper, WallpaperContext, wallpaperRaisedFill, type WallpaperScope } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
@@ -618,6 +619,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // The retained page and its visible sidebar must never release each other's subscriptions.
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
+  const listWallpaper = useWallpaper(embedded ? 'effective' : 'app');
   const homeGeometry = useAdaptiveWindow();
   const residentList = useResidentHomeList(embedded);
   // Captured here: Android draws the list above the route, outside its roster and navigation context.
@@ -634,7 +636,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const screenFocused = routeFocused;
   const screenFocusedRef = useRef(screenFocused);
   screenFocusedRef.current = screenFocused;
-  const styles = useHomeStyles();
+  const styles = useHomeStyles(embedded ? 'effective' : 'app');
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   // 项目筛选按账号身份存取(项目 key 跨账号无效);其余视图偏好仍按设备共用。
@@ -4531,7 +4533,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           prepareDisclosure={prepareListDisclosure}
         />
         {sharedRows.length > 0 ? <DisclosureItem clip style={styles.projectGroup} testID="home.sharedGroup">
-          <Pressable
+          <HomeReadingRow
             accessibilityRole="button"
             accessibilityLabel={t('sharedTask.title')}
             accessibilityState={{ expanded: !sharedCollapsed }}
@@ -4540,13 +4542,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               runDisclosure(() => setSharedCollapsed(value => !value));
             }}
             onPressIn={prepareListDisclosure}
-            style={({ pressed }) => [styles.projectRow, pressed && styles.pressed]}
+            rowStyle={styles.projectRow}
+            style={({ pressed }) => pressed && styles.pressed}
             testID="home.sharedHeader"
           >
             <DisclosureChevron open={!sharedCollapsed} color={colors.textSecondary} size={iconSize.xl} />
             <Text style={styles.projectTitle} numberOfLines={1}>{t('sharedTask.title')}</Text>
             <Text style={styles.projectCount} numberOfLines={1}>{sharedRows.length}</Text>
-          </Pressable>
+          </HomeReadingRow>
           {sharedCollapsed ? null : <DisclosureItem exit>{sharedRows.map((row, index) => {
             if (row.item) {
               const content = <HomeSessionRow
@@ -4566,12 +4569,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 onMarkRead={sessionSwipeControls.onMarkRead} registry={swipeRegistry} onArchive={archiveSession} onShowOptions={showSessionOptions} onTogglePin={toggleSessionPinned}
                 testID="home.sharedSessionRow.swipe">{content}</SwipeableSessionRow>;
             }
-            return <Pressable
+            return <HomeReadingRow
             key={row.key}
             accessibilityRole="button"
             accessibilityLabel={row.task.title + ', ' + t('sharedTask.roleHost')}
             onPress={() => guardedPush({ pathname: '/shared-session', params: { sharedTaskId: row.task.sharedTaskId } })}
-            style={({ pressed }) => [styles.sessionListRow, styles.sessionListRowSingleLine, pressed && styles.pressed]}
+            rowStyle={styles.sessionListRow}
+            style={({ pressed }) => [styles.sessionListRowSingleLine, pressed && styles.pressed]}
             testID="home.sharedOwnerRow"
           >
             <View style={[styles.sessionIconCell, styles.sessionIconCellSingleLine]}>
@@ -4590,7 +4594,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 <Text style={[styles.sessionTitle, styles.sessionTitleFill]} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
               </View>
             </View>
-          </Pressable>; })}</DisclosureItem>}
+          </HomeReadingRow>; })}</DisclosureItem>}
         </DisclosureItem> : null}
         </>}
         style={styles.homeList}
@@ -4652,7 +4656,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 ? colors.textTertiary
                 : colors.textSecondary;
             const header = (
-              <Pressable
+              <HomeReadingRow
                 accessibilityActions={deviceId ? [{ name: 'options', label: t('session.row.moreOptions') }] : undefined}
                 onAccessibilityAction={deviceId ? (event) => {
                   if (event.nativeEvent.actionName === 'options') openDeviceSectionOptions(deviceId, deviceTitle);
@@ -4665,8 +4669,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 onLongPress={deviceId ? () => openDeviceSectionOptions(deviceId, deviceTitle) : undefined}
                 onPress={() => toggleProject(section.key)}
                 onPressIn={prepareListDisclosure}
+                rowStyle={styles.deviceSectionHeader}
                 style={({ pressed }) => [
-                  styles.deviceSectionHeader,
                   isDeviceOffline && styles.deviceSectionOffline,
                   pressed && styles.pressed,
                 ]}
@@ -4713,7 +4717,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                     <SessionRightSpinner testID={`home.deviceCollapsedStatus.running.${deviceId}`} />
                   )}
                 </StatusSwap>
-              </Pressable>
+              </HomeReadingRow>
             );
             if (!deviceId) return header;
             return (
@@ -4730,7 +4734,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           }
           if (section.key.startsWith('inbox-')) {
             const closed = inboxCollapsed.has(section.key);
-            return <Pressable
+            return <HomeReadingRow
               testID={`home.${section.key}`}
               accessibilityRole="button"
               accessibilityState={{ expanded: !closed }}
@@ -4740,11 +4744,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                   const next = new Set(previous); if (next.has(section.key)) next.delete(section.key); else next.add(section.key); return next;
                 }));
               }}
-              style={({ pressed }) => [styles.projectRow, pressed && styles.pressed]}>
+              rowStyle={styles.projectRow}
+              style={({ pressed }) => pressed && styles.pressed}>
               <DisclosureChevron open={!closed} color={colors.textSecondary} size={iconSize.xl} />
               <Text style={styles.projectTitle}>{section.title}</Text>
               <Text style={styles.projectCount}>{section.count}</Text>
-            </Pressable>;
+            </HomeReadingRow>;
           }
           if (section.key !== 'pinned' || !section.title) return null;
           return (
@@ -4755,7 +4760,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               testID="home.pinnedHeader.swipe"
               actionTestID="home.pinnedSettings"
             >
-              <Pressable
+              <HomeReadingRow
                 accessibilityActions={[{ name: 'options', label: t('session.row.moreOptions') }]}
                 onAccessibilityAction={(event) => {
                   if (event.nativeEvent.actionName === 'options') openPinnedOptions();
@@ -4767,13 +4772,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 onLongPress={openPinnedOptions}
                 onPress={togglePinned}
                 onPressIn={prepareListDisclosure}
-                style={({ pressed }) => [styles.projectRow, pressed && styles.pressed]}
+                rowStyle={styles.projectRow}
+                style={({ pressed }) => pressed && styles.pressed}
                 testID="home.pinnedHeader"
               >
                 <DisclosureChevron open={!pinnedCollapsed} color={colors.textSecondary} size={iconSize.xl} />
                 <Text style={styles.projectTitle} numberOfLines={1}>{section.title}</Text>
                 <Text style={styles.projectCount} numberOfLines={1}>{filteredHome.pinned.length}</Text>
-              </Pressable>
+              </HomeReadingRow>
             </SwipeableSectionHeader>
           );
         }}
@@ -4865,7 +4871,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     </HomeListViewportContext.Provider>
     </HomeRowDisplayContext.Provider>
   );
-  const homeListNode = <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>;
+  const homeListNode = (
+    <WallpaperContext.Provider value={listWallpaper}>
+      <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+    </WallpaperContext.Provider>
+  );
   const homeListOverlays = (<>
 
 
@@ -6030,7 +6040,7 @@ function ProjectRow({
   }, [displayTitle, kind, onDragEnd, onDragMove, onDragStart, project.key, project.sessionCount]);
   const hasProjectTrailingDecor = projectMuted || isHomeProjectMachineLabelVisible(machineIdentity);
   const header = (
-    <Pressable
+    <HomeReadingRow
       accessibilityHint={reorderable ? t('devices.list.menu.projectOrderManualTip') : undefined}
       accessibilityLabel={kind === 'dialogue'
         ? t('devices.list.a11y.dialogue')
@@ -6070,8 +6080,8 @@ function ProjectRow({
         if (node) headerRefs.current.set(project.key, node);
         else headerRefs.current.delete(project.key);
       }}
+      rowStyle={styles.projectRow}
       style={({ pressed }) => [
-        styles.projectRow,
         pressed && !dragging && styles.pressed,
         dragging && styles.projectRowDragging,
       ]}
@@ -6125,7 +6135,7 @@ function ProjectRow({
           />
         ) : null}
       </StatusSwap>
-    </Pressable>
+    </HomeReadingRow>
   );
   return (
     <DisclosureGroupView
@@ -6218,13 +6228,13 @@ function ProjectRow({
           {trailingSpacerHeight > 0 ? <View pointerEvents="none" style={{ height: trailingSpacerHeight }} /> : null}
           {hiddenRowCount > 0 ? (
             <DisclosureItem nested>
-            <Pressable
+            <HomeReadingRow
               accessibilityLabel={t('devices.list.viewAllConversations', { count: project.sessionCount })}
               accessibilityRole="button"
               disabled={kind !== 'dialogue' && !project.deviceId}
               onPress={onOpenProject}
+              rowStyle={styles.viewAllRow}
               style={({ pressed }) => [
-                styles.viewAllRow,
                 pressed && styles.pressed,
                 kind !== 'dialogue' && !project.deviceId && styles.disabled,
               ]}
@@ -6234,7 +6244,7 @@ function ProjectRow({
                 {t('devices.list.viewAllConversations', { count: project.sessionCount })}
               </Text>
               <ChevronRight color={colors.textTertiary} size={iconSize.action} strokeWidth={iconStroke.regular} />
-            </Pressable>
+            </HomeReadingRow>
             </DisclosureItem>
           ) : null}
         </DisclosureItem>
@@ -6751,7 +6761,7 @@ function HomeSessionRowInner({
         ]
         : undefined}
     >
-      <Pressable
+      <HomeReadingRow
         ref={rowRef}
         accessibilityActions={accessibilityActions.length > 0 ? accessibilityActions : undefined}
         onAccessibilityAction={accessibilityActions.length > 0 ? (event) => {
@@ -6790,9 +6800,8 @@ function HomeSessionRowInner({
             : onLongPress}
         onPress={dragging ? undefined : handlePress}
         onPressIn={dragging ? undefined : group && !groupRowOpensPrimary && !selectionMode ? () => prepareDisclosure(true) : undefined}
+        rowStyle={styles.sessionListRow}
         style={({ pressed }) => [
-          styles.sessionListRow,
-          wallpaper !== 'none' && { backgroundColor: wallpaperReadingFill(colors.surface, mode, paperAppearance) },
           pinnedView === 'card' && styles.pinnedCard,
           active && { backgroundColor: wallpaper === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, paperAppearance) },
           !showPreviewLine && styles.sessionListRowSingleLine,
@@ -7015,7 +7024,7 @@ function HomeSessionRowInner({
             </View>
           ) : null}
         </View>
-      </Pressable>
+      </HomeReadingRow>
       {group && groupExpanded && !selectionMode ? (
         <DisclosureItem exit>
           <AutomationGroupChildren
@@ -7158,12 +7167,12 @@ function AutomationGroupChildren({
       })}
       {range.trailingSpacerHeight > 0 ? <View pointerEvents="none" style={{ height: range.trailingSpacerHeight }} /> : null}
       {hasViewAllRow ? (
-        <Pressable
+        <HomeReadingRow
           accessibilityLabel={t('devices.list.viewAllRuns', { count: group.sessionCount })}
           accessibilityRole="button"
           onPress={() => onOpenGroup?.(group)}
+          rowStyle={styles.viewAllRow}
           style={({ pressed }) => [
-            styles.viewAllRow,
             !inBlock && !suppressTrailingDivider && styles.automationViewAllRowDivider,
             pressed && styles.pressed,
           ]}
@@ -7173,7 +7182,7 @@ function AutomationGroupChildren({
             {t('devices.list.viewAllRuns', { count: group.sessionCount })}
           </Text>
           <ChevronRight color={colors.textTertiary} size={iconSize.action} strokeWidth={iconStroke.regular} />
-        </Pressable>
+        </HomeReadingRow>
       ) : null}
     </Reanimated.View>
   );
@@ -7295,8 +7304,8 @@ function pruneHomeDeviceConnectionStates(
   return changed ? next : current;
 }
 
-function useHomeStyles() {
-  const { selected } = useWallpaper();
+function useHomeStyles(scope?: WallpaperScope) {
+  const { selected } = useWallpaper(scope);
   return useThemedStyles(selected === 'none' ? makeStyles : makeWallpaperStyles);
 }
 

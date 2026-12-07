@@ -1,4 +1,5 @@
-import { useWallpaper, wallpaperReadingSurface, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
@@ -3588,11 +3589,13 @@ export function MessageRenderer({
 const RenderItemView = memo(function RenderItemView({
   item,
   groupTimestamp,
+  readingSurface,
   actions,
   focused = false,
 }: {
   item: MobileMessageRenderItem | MobileWorkChildItem;
   groupTimestamp?: number;
+  readingSurface?: ViewStyle;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused?: boolean;
 }) {
@@ -3819,7 +3822,7 @@ const RenderItemView = memo(function RenderItemView({
       aligned
     );
   return (
-    <View style={focused ? styles.focusedItem : undefined} testID={focused ? 'message.focusedItem' : undefined}>
+    <View style={focused ? styles.focusedItem : readingSurface} testID={focused ? 'message.focusedItem' : undefined}>
       {groupTimestamp !== undefined ? (
         <CompanionTimeGroupStamp timestamp={groupTimestamp} />
       ) : null}
@@ -3839,6 +3842,9 @@ const RenderListItemView = memo(function RenderListItemView({
   focused: boolean;
   companionTurnContinuation: boolean;
 }) {
+  // Only the list cell paints it. Expanded work groups recursively render items
+  // inside that cell; their cards and the focused-row material keep their own fills.
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = focused || isViewable;
   // 本项(含 work_group / subagent 内层)点开的 payload 都带上顶层 key 作来源:
@@ -3854,7 +3860,7 @@ const RenderListItemView = memo(function RenderListItemView({
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
     <TableDocumentRow rowKey={item.key}>
-      <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
+      <RenderItemView actions={itemActions} readingSurface={readingSurface} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
@@ -4794,13 +4800,11 @@ function MessageBubble({
       }} />
   ) : null;
 
-  const readingSurface = wallpaperReadingSurface(wallpaper, colors.surface, mode, paperAppearance);
   const messageNode = isBotLetter ? (
     <View
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}
       style={[
         styles.messageItem,
-        readingSurface,
         styles.agentMessageItem,
         actions.companionAvatar ? styles.companionAvatarInset : null,
       ]}
@@ -4841,7 +4845,6 @@ function MessageBubble({
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}
       style={[
         styles.messageItem,
-        readingSurface,
         isUser ? styles.userMessageItem : styles.agentMessageItem,
       ]}
     >

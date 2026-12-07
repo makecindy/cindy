@@ -97,6 +97,7 @@ vi.mock("react-native", async () => {
         "data-font-size": layoutStyle.fontSize,
         "data-line-height": layoutStyle.lineHeight,
         "data-reading-fill": wall.mode ? layoutStyle.backgroundColor : undefined,
+        "data-reading-ink": wall.mode ? layoutStyle.color : undefined,
         "data-min-height": layoutStyle.minHeight,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -460,7 +461,7 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
-it.each(['light', 'dark'] as const)('protects the ordinary Android assistant reply on full artwork in %s mode', mode => {
+it.each(['light', 'dark'] as const)('protects a reply and live work rows on full artwork in %s mode', mode => {
   wall.mode = mode;
   const previousPlatform = Platform.OS;
   Platform.OS = 'android';
@@ -468,6 +469,13 @@ it.each(['light', 'dark'] as const)('protects the ordinary Android assistant rep
   const host = document.createElement('div');
   const root = createRoot(host);
   const items = buildMobileMessageRenderItems([{ ...msg('answer', 'Ordinary answer', null), role: 'assistant' }], {});
+  items.push({ type: 'work_group', key: 'active-work', isStreaming: true, children: [], deferred: {
+    expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn(),
+    lines: [
+      { kind: 'thinking', key: 'thought', text: 'Reviewing the change' },
+      { kind: 'tool', key: 'read', toolName: 'read', descriptor: { kind: 'generic', toolName: 'read' }, status: 'running' },
+    ],
+  } });
   function Conversation() {
     const defaults = useContext(WallpaperContext);
     return <WallpaperContext.Provider value={{ ...defaults, selected: 'custom', appearance: { visibility: 100, blur: 0 } }}>
@@ -478,9 +486,20 @@ it.each(['light', 'dark'] as const)('protects the ordinary Android assistant rep
     act(() => root.render(<Conversation />));
     const bubble = host.querySelector<HTMLElement>('[data-testid="message.agentBubble"]')!;
     expect(bubble.textContent).toContain('Ordinary answer');
-    const fill = bubble.closest<HTMLElement>('[data-reading-fill^="#"]')?.dataset.readingFill;
+    const work = host.querySelector<HTMLElement>('[data-testid="message.workGroupToggle"]')!;
+    const steps = [...host.querySelectorAll<HTMLElement>('[data-testid="message.workLine"]')];
+    expect(steps).toHaveLength(2);
+    expect(steps[0]!.textContent).toContain('Reviewing the change');
     const frame = mode === 'dark' ? '#ffffff' : '#000000';
-    expect(contrastRatio(palettes[mode].textPrimary, compositeFill(fill, frame))).toBeGreaterThanOrEqual(4.5);
+    for (const row of [bubble, work, ...steps]) {
+      const fill = row.closest<HTMLElement>('[data-reading-fill^="#"]')?.dataset.readingFill;
+      const pixel = compositeFill(fill, frame);
+      expect(contrastRatio(palettes[mode].textTertiary, pixel)).toBeGreaterThanOrEqual(4.5);
+      if (row === bubble) continue;
+      const texts = [...row.querySelectorAll<HTMLElement>('[data-reading-ink^="#"]')].filter(el => el.textContent);
+      expect(texts.length).toBeGreaterThan(0);
+      for (const text of texts) expect(contrastRatio(text.dataset.readingInk!, pixel)).toBeGreaterThanOrEqual(4.5);
+    }
   } finally {
     act(() => root.unmount());
     Platform.OS = previousPlatform;

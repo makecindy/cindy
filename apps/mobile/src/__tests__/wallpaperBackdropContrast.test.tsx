@@ -173,6 +173,14 @@ it.each(['light', 'dark'] as const)('preserves existing iOS artwork intensity in
       const host = paint({ selected: 'custom', custom: photo, dynamic: false, appearance: { visibility, blur: 0 } });
       const opacity = Number(host.querySelector<HTMLElement>('[data-opacity]')!.dataset.opacity);
       expect(1 - opacity).toBeCloseTo((visibility ?? (mode === 'dark' ? 16 : 22)) / 100);
+      const frame = mode === 'dark' ? '#ffffff' : '#000000';
+      const open = compositeColor(palettes[mode].surface, frame, opacity);
+      for (const name of ['label', 'laptop', 'disclosure']) {
+        const control = host.querySelector<HTMLElement>(`[data-control="${name}"]`)!;
+        const pixel = compositeFill(control.parentElement?.dataset.color, open);
+        expect(contrastRatio(control.dataset.ink!, pixel)).toBeGreaterThanOrEqual(name === 'disclosure' ? 3 : 4.5);
+      }
+      expect(host.querySelector('[data-control="back"]')?.parentElement?.dataset.color).toBeUndefined();
     }
   } finally {
     theme.os = 'android';

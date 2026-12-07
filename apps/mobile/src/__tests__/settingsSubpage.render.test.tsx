@@ -135,7 +135,7 @@ describe('SettingsSubpage', () => {
     act(() => h.slider!.onLayout({ nativeEvent: { layout: { width: 120 } } }));
     for (const visibility of [0, 50, 100]) {
       act(() => h.slider!.onResponderMove({ nativeEvent: { locationX: 10 + visibility } }));
-      expect(byTestID('wallpaper')?.dataset.visibility).toBe(String(visibility));
+      expect(byTestID('wallpaper')?.getAttribute('data-visibility')).toBe(String(visibility));
       const local = byTestID('screen.backButton')!.parentElement?.getAttribute('data-fill');
       expect(local).toBe(visibility ? wallpaperReadingFill(palettes.dark.surface, 'dark', { visibility, blur: 0 }) : null);
     }

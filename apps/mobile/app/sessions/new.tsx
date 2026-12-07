@@ -1,6 +1,6 @@
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
-import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/remoteProjectAliases';
@@ -585,7 +585,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const { t, i18n: i18nInstance } = useTranslation();
   const paneLayout = useSessionPaneLayout();
   const wallpaper = useWallpaper();
-  const readingSurface = useWallpaperNavigationSurface(wallpaper);
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
   const headerHeight = useOptionalHeaderHeight();
   const wallpaperUnderHeader = Platform.OS === 'ios' && !paneLayout.persistent && wallpaper.selected !== 'none';
   const systemBack = useSystemNavigationBack();
