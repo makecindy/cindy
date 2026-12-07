@@ -1671,6 +1671,13 @@ const REMOTE_INVOKE_RESULT_OUTBOX_BYTES = 16 * 1024 * 1024;
 const REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_BYTES = 4 * 1024 * 1024;
 const REMOTE_INVOKE_RESULT_OUTBOX_RETRY_MS = 500;
 /**
+ * 已挂载 `onPeerSendProgress` 事件通知时的保守兜底扫表间隔（3s）：
+ * 可靠缓冲满（`reliable transport buffer is full`）或发送背压后，正常投递由
+ * ACK / 窗口释放事件在微任务内立即定向触发，不再以 500ms 盲目自旋；定时扫表仅
+ * 兜底静默排空（如原生 socket buffer 无 ACK 排空）与条目 TTL 过期清理。
+ */
+const REMOTE_INVOKE_RESULT_OUTBOX_FALLBACK_SWEEP_MS = 3_000;
+/**
  * relay 离线期间 outbox 不再按 500ms 盲自旋(每轮对每个 peer trySend → 必然抛
  * NOT_CONNECTED,空转最长两分钟、日志噪音掩盖真问题):离线时只按慢节奏做 TTL
  * 出清,真正的投递由事件驱动 —— ws-online 全量 flush(index.ts 接线)、link-open /
@@ -1732,6 +1739,11 @@ const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
 let remoteInvokeResultOutboxBytes = 0;
 let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
 let remoteInvokeResultOutboxTimer: ReturnType<typeof setTimeout> | null = null;
+let remoteInvokeResultOutboxTimerDelayMs = 0;
+/** 当前已通过 wireInboundDispatch 挂载 onPeerSendProgress 事件驱动的 client。 */
+let outboxProgressClient: PeerLinks | null = null;
+const pendingOutboxProgressPeers = new Set<string>();
+let outboxProgressMicrotaskScheduled = false;
 /** 显式 link-close/撤权世代；旧世代仍在执行的 IPC 完成后不得把结果送进新链路。 */
 const remoteInvokeLinkEpoch = new Map<string, number>();
 /** 这个分发器（进程里的这一份）与整体清空的次数：见 remoteInvokeEpoch。 */
@@ -4057,7 +4069,11 @@ function wireInboundDispatch(client: PeerLinks): () => void {
   if (!daemonBridgeClient) activeClient = client;
   // 历史页增量的被控端基页与列表增量基准同时释放：控制端被主动关掉时，普通断线保留。
   const offReleased = client.onInboundPeerReleased((peer) => clearHistoryViewDeltas(peer));
-  const offProgress = client.onPeerSendProgress?.((peer) => wakePeerPushStages(peer));
+  const offProgress = client.onPeerSendProgress?.((peer) => {
+    wakePeerPushStages(peer);
+    scheduleOutboxFlushOnPeerProgress(client, peer);
+  });
+  if (typeof offProgress === 'function') outboxProgressClient = client;
   const offFrame = client.onFrame((env: Envelope) => {
     // 可靠传输的 ACK 边界是“已进入本地执行状态机”，不是“耗时 IPC 已执行完成”。
     // handleInvoke 会在第一次 await 前登记 in-flight requestId 去重；这里不把它的
@@ -4069,6 +4085,7 @@ function wireInboundDispatch(client: PeerLinks): () => void {
   return () => {
     offReleased();
     offProgress?.();
+    if (outboxProgressClient === client) outboxProgressClient = null;
     offFrame();
   };
 }
@@ -5393,18 +5410,84 @@ function clearRemoteInvokeResultOutboxTimer(): void {
   if (!remoteInvokeResultOutboxTimer) return;
   clearTimeout(remoteInvokeResultOutboxTimer);
   remoteInvokeResultOutboxTimer = null;
+  remoteInvokeResultOutboxTimerDelayMs = 0;
+}
+
+function hasOutboxEntriesForPeer(src: string): boolean {
+  for (const entry of remoteInvokeResultOutbox.values()) {
+    if (entry.src === src) return true;
+  }
+  return false;
+}
+
+function hasEventDrivenOutboxProgress(client: PeerLinks | null): boolean {
+  if (!client || outboxProgressClient !== client) return false;
+  if (remoteInvokeResultOutbox.size === 0) return true;
+  for (const entry of remoteInvokeResultOutbox.values()) {
+    if (!canUsePeerDataPath(client, entry.src) || isKnownUnroutable(entry.src)) continue;
+    if (client.hasReliableSendProgress?.(entry.src) === false) return false;
+    // 只有对端可靠发送窗口确实存在在途待确认帧（depth > 0）时，后续 ACK 推进才会触发
+    // onPeerSendProgress 唤醒；若可靠队列深度为 0（旧版无可靠层对端或纯底层 WS 写缓冲
+    // 短暂满），不会有 ACK 事件到达，保留 500ms 快速重试避免平白多等 3s 兜底。
+    if ((client.getReliableSendQueueDepth?.(entry.src) ?? 0) === 0) return false;
+  }
+  return true;
+}
+
+/**
+ * 收到 peer 发送进展（ACK / 窗口释放 / 链路恢复）后在微任务中合批定向刷写该 peer
+ * 的 outbox：推迟到微任务避免在 `DeviceLinkClient.sendReliable` 驱逐队头时同步重入
+ * 抢占同一 `nextSeq`，同时把同一同步栈内的多次释放合并为单次 flush。
+ */
+function scheduleOutboxFlushOnPeerProgress(client: PeerLinks, peer: string): void {
+  if (activeClient !== client || remoteInvokeResultOutbox.size === 0) return;
+  if (!hasOutboxEntriesForPeer(peer)) return;
+  pendingOutboxProgressPeers.add(peer);
+  if (outboxProgressMicrotaskScheduled) return;
+  outboxProgressMicrotaskScheduled = true;
+  const generation = remoteInvokeClearGeneration;
+  queueMicrotask(() => {
+    outboxProgressMicrotaskScheduled = false;
+    const peers = [...pendingOutboxProgressPeers];
+    pendingOutboxProgressPeers.clear();
+    if (
+      generation !== remoteInvokeClearGeneration
+      || activeClient !== client
+      || outboxProgressClient !== client
+      || remoteInvokeResultOutbox.size === 0
+    ) {
+      return;
+    }
+    for (const dst of peers) {
+      if (activeClient !== client || outboxProgressClient !== client || remoteInvokeResultOutbox.size === 0) break;
+      flushRemoteInvokeResultOutbox(dst, { respectOfflineGate: true });
+    }
+  });
 }
 
 function scheduleRemoteInvokeResultOutboxFlush(): void {
-  if (remoteInvokeResultOutboxTimer || remoteInvokeResultOutbox.size === 0) return;
-  // relay 在线才值得 500ms 快重试;离线只保留慢节奏 TTL 出清,投递由事件驱动
-  // (ws-online 全量 / link-open、subscribe 定向)。
-  const delayMs = activeClient?.getStatus() === 'online'
-    || activeClient?.crossAccountConnection?.().getStatus() === 'online'
-    ? REMOTE_INVOKE_RESULT_OUTBOX_RETRY_MS
-    : REMOTE_INVOKE_RESULT_OUTBOX_OFFLINE_SWEEP_MS;
+  if (remoteInvokeResultOutbox.size === 0) return;
+  const online = activeClient?.getStatus() === 'online'
+    || activeClient?.crossAccountConnection?.().getStatus() === 'online';
+  // 已接入 onPeerSendProgress 且待刷对端确有可靠在途帧等待 ACK 时，窗口释放会立即触发
+  // 微任务 flush，定时器拉长到 3s 保守兜底扫表，消除弱网下 500ms 盲目自旋；无可靠在途帧
+  // （旧版非可靠对端、纯底层 socket 写缓冲满或未挂载事件源的桥接/替身）沿用 500ms 兼容重试，
+  // 离线保持 5s TTL 慢扫。
+  const delayMs = !online
+    ? REMOTE_INVOKE_RESULT_OUTBOX_OFFLINE_SWEEP_MS
+    : hasEventDrivenOutboxProgress(activeClient)
+      ? REMOTE_INVOKE_RESULT_OUTBOX_FALLBACK_SWEEP_MS
+      : REMOTE_INVOKE_RESULT_OUTBOX_RETRY_MS;
+  if (remoteInvokeResultOutboxTimer) {
+    if (delayMs >= remoteInvokeResultOutboxTimerDelayMs) return;
+    clearTimeout(remoteInvokeResultOutboxTimer);
+    remoteInvokeResultOutboxTimer = null;
+    remoteInvokeResultOutboxTimerDelayMs = 0;
+  }
+  remoteInvokeResultOutboxTimerDelayMs = delayMs;
   remoteInvokeResultOutboxTimer = setTimeout(() => {
     remoteInvokeResultOutboxTimer = null;
+    remoteInvokeResultOutboxTimerDelayMs = 0;
     flushRemoteInvokeResultOutbox();
   }, delayMs);
   (remoteInvokeResultOutboxTimer as unknown as { unref?: () => void }).unref?.();
@@ -5456,7 +5539,10 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
   });
 }
 
-function flushRemoteInvokeResultOutbox(onlySrc?: string): void {
+function flushRemoteInvokeResultOutbox(
+  onlySrc?: string,
+  options?: { respectOfflineGate?: boolean },
+): void {
   const client = activeClient;
   if (!client) {
     scheduleRemoteInvokeResultOutboxFlush();
@@ -5477,12 +5563,12 @@ function flushRemoteInvokeResultOutbox(onlySrc?: string): void {
     // 离线轮只做上面的 TTL 出清:trySend 必然 NOT_CONNECTED,不空转、不刷日志。
     if (!canUsePeerDataPath(client, queued.src)) continue;
     if (blockedPeers.has(queued.src)) continue;
-    // presence 已明确宣告该控制端离线、且它当下也没有 accepted link:全量轮跳过盲发
-    // (每 500ms 一帧必弹 DEVICE_OFFLINE,只喂 relay 聚合背压),条目保留、TTL 照常。
-    // 判据与 fail-open 边界见 isKnownUnroutable。门禁只作用于全量轮(onlySrc 为空):
-    // 定向轮由 link-open 触发,「对端刚主动建链」是比 presence 更强、更新的在线证据,
+    // presence 已明确宣告该控制端离线、且它当下也没有 accepted link:全量轮（及
+    // 由过期清理触发的 progress 回调）跳过盲发，条目保留、TTL 照常。
+    // 判据与 fail-open 边界见 isKnownUnroutable。link-open / subscribe 触发的定向轮
+    // 不传 respectOfflineGate:「对端刚主动建链」是比 presence 更强、更新的在线证据,
     // presence 短暂滞后/误报不得把这条恢复事件一并拦死(review P2)。
-    if (!onlySrc && isKnownUnroutable(queued.src)) {
+    if ((!onlySrc || options?.respectOfflineGate) && isKnownUnroutable(queued.src)) {
       blockedPeers.add(queued.src);
       continue;
     }
@@ -7702,6 +7788,9 @@ const __testing = {
     remoteInvokeResultOutboxBytes = 0;
     remoteInvokeResultOutboxCoalescedWaiterCount = 0;
     clearRemoteInvokeResultOutboxTimer();
+    outboxProgressClient = null;
+    pendingOutboxProgressPeers.clear();
+    outboxProgressMicrotaskScheduled = false;
     remoteInvokeLinkEpoch.clear();
     topicSubscriptionControllers.clear();
     clearAcceptedControllerLinks();
@@ -7752,6 +7841,7 @@ const __testing = {
   remoteInvokeOrphanTimeoutForChannelMs: remoteInvokeOrphanTimeoutMs,
   remoteInvokeResultOutboxLimit: REMOTE_INVOKE_RESULT_OUTBOX_LIMIT,
   remoteInvokeResultOutboxPerControllerLimit: REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_LIMIT,
+  remoteInvokeResultOutboxFallbackSweepMs: REMOTE_INVOKE_RESULT_OUTBOX_FALLBACK_SWEEP_MS,
   remoteInvokeResultOutboxSize: () => remoteInvokeResultOutbox.size,
   completedRemoteInvokeResultSnapshot: (src: string, requestId: string) =>
     completedRemoteInvokeResults.get(`${src}\u0000${requestId}`),

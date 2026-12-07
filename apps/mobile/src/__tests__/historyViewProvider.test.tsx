@@ -187,13 +187,21 @@ const transport = vi.hoisted(() => {
     restartConnections = vi.fn((reason?: string, _options?: { keepPrimary?: boolean }) => { this.restartConnection(reason); });
     /** The Provider's main-connection options (its socket factory opens the Agent-Net socket). */
     options: unknown;
+    crossAccountOptions: unknown;
+    legacyOptions: unknown;
   }
   return { Client, clients: [] as Client[] };
 });
 vi.mock('@cindy/device-link', async (importOriginal) => ({
   ...await importOriginal<typeof import('@cindy/device-link')>(),
   RoutedDeviceLinkClient: class extends transport.Client {
-    constructor(options?: unknown) { super(); this.options = options; transport.clients.push(this); }
+    constructor(options?: unknown, crossAccount?: unknown, legacy?: unknown) {
+      super();
+      this.options = options;
+      this.crossAccountOptions = crossAccount;
+      this.legacyOptions = legacy;
+      transport.clients.push(this);
+    }
   },
 }));
 
@@ -2885,5 +2893,27 @@ describe('Provider Agent-Net peer redial window', () => {
     activeClient.stop.mockClear();
     await act(async () => { setMobileAuthOwner(null); });
     expect(activeClient.stop).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实挂载 DeviceLinkProvider，检查注入给主连接、跨账号连接与兼容
+  //   legacy 连接的 timing 配置（快速网络保留 10s/1-miss/15s 秒级断联感知，高 RTT 弱网启用
+  //   weakNetPongMissLimit=4 与 weakNetRequestTimeoutMs=30_000 自适应放宽）。
+  // - Bug／规则依据：航班弱网（RTT 929–1174ms）下移动端固定 10s/1-miss/15s 触发 91 次误断连。
+  // - 现有覆盖缺口：此前无用例锁定 Mobile DeviceLinkProvider 的弱网自适应心跳与超时接线。
+  // - 最小失败输入：挂载真实 DeviceLinkProvider 核对 RoutedDeviceLinkClient 三路构造参数。
+  // - tier：unit（jsdom + 假传输层，<50ms）。
+  it('configures adaptive weak-network heartbeat and timeout ceilings across primary, cross-account, and legacy connections', () => {
+    const client = transport.clients[0]!;
+    const expectedTiming = {
+      pingIntervalMs: 10_000,
+      pongMissLimit: 1,
+      weakNetPongMissLimit: 4,
+      requestTimeoutMs: 15_000,
+      weakNetRequestTimeoutMs: 30_000,
+    };
+    expect((client.options as { timing?: unknown })?.timing).toMatchObject(expectedTiming);
+    expect((client.crossAccountOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
+    expect((client.legacyOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
   });
 });

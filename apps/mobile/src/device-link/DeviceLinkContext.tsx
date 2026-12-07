@@ -1660,20 +1660,22 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // Desktop 版本都支持的 link-open，不增加 wire/capability 要求。
       peerFailurePolicy: 'isolate-peer',
       backoffOfflineLinkOpen: true,
-      // 手机弱网(切基站 / 弱 WiFi)下 TCP 半开假活远比桌面常见,收紧心跳把
-      // 半开检测从默认 ~60s(20s×3 tick)压到 ~20s(10s×2 tick);检测到即
-      // fail 全部 pending invoke,不让用户操作干等 30s 请求超时。仅手机端
-      // opt-in 覆盖,桌面端默认曲线不变。
+      // 手机弱网(切基站 / 弱 WiFi)下 TCP 半开假活远比桌面常见,正常网络下保持
+      // 快速半开检测(~20s = 10s×2 tick),检测到即 fail 全部 pending invoke,不让用户
+      // 干等 30s 请求超时。高 RTT(>500ms)或大包分片持续入站时,由 DeviceLinkClient
+      // 按 weakNet* 上限自适应放宽心跳容错(最多 4 miss / 50s)与默认请求超时(30s),
+      // 减少航班/卫星等高延迟弱网下的无谓自杀重连;仅手机端 opt-in,桌面端默认不变。
       timing: {
         pingIntervalMs: 10_000,
         pongMissLimit: 1,
+        weakNetPongMissLimit: 4,
         getTokenTimeoutMs: 10_000,
         handshakeTimeoutMs: 12_000,
-        // 请求超时收紧到 15s(默认 30s):被控端卡死时 30s 才失败让用户干等半分钟,
-        // 也把熔断器凑齐「连续超时」信号的时间拖长一倍。长执行通道(desktop-cmd:run /
-        // worktree:create / schedule 等)在 sendInvoke 按 invokeTimeouts 解析规则单独放宽,
-        // 与桌面控制端同一张协议契约表,不受此默认值影响。
+        // 正常网络保持 15s(默认 30s):被控端卡死时不让用户干等半分钟,也避免熔断器
+        // 信号拉长一倍;长执行通道按 invokeTimeouts 单独放宽。高 RTT(>500ms)或大包
+        // 分片入站期间自动放宽到 30s(仍在被控端默认 orphan/outbox 预算内)。
         requestTimeoutMs: 15_000,
+        weakNetRequestTimeoutMs: 30_000,
       },
     };
     const legacyOptions: DeviceLinkClientOptions = {
