@@ -2353,7 +2353,6 @@ describe('BotGroupChatView', () => {
     expect(body.textContent).toContain('line 23');
     expect(within(row).queryByText('newChat.pastedText.chipLabel')).toBeNull();
 
-    // The ten-line cap is a view: selection copy still carries every line.
     const { formats } = copyRenderedSelection(body);
     expect(formats.get('text/plain')).toContain('line 23');
 
@@ -2375,9 +2374,6 @@ describe('BotGroupChatView', () => {
   });
 
   it('collapses a long single-line paste that only overflows after wrapping', async () => {
-    // 真实踩坑：折叠条件只数换行符，一段没有换行、在窄面板里折成几十行的粘贴
-    // 会被当成一行——既不上限高，也不给展开按钮，单条消息占几屏。
-    // jsdom 没有排版，这里直接把 clientHeight / scrollHeight 造出来。
     const body = 'x'.repeat(4000);
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
       msg({ id: 'one-line', authorKind: 'user', authorBotId: null, content: body }),
@@ -2399,7 +2395,6 @@ describe('BotGroupChatView', () => {
       const expand = within(row).getByRole('button', { name: /expandFullMessage/ });
       fireEvent.click(expand);
       await waitFor(() => expect(node.getAttribute('data-collapsed')).toBeNull());
-      // 展开后仍然要能收回去：溢出过一次就一直算可折叠。
       expect(within(row).getByRole('button', { name: 'chat.userMessage.collapseLongMessage' })).toBeTruthy();
     } finally {
       delete (proto as unknown as Record<string, unknown>).clientHeight;

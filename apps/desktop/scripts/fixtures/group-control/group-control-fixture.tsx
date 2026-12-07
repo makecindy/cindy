@@ -52,7 +52,6 @@ interface GroupData {
   unreadBacklog?: boolean;
   sidebar: boolean;
   bubbles?: boolean;
-  /** A 24-line human message for the inline long-text disclosure. */
   longHuman?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;

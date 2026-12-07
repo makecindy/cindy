@@ -138,7 +138,6 @@ function collectMentionRanges(root: HTMLElement, labels: readonly string[]): Ran
 const MENTION_CARD_OPEN_MS = 250;
 const NO_MENTIONS: BotGroupMention = { all: false, botIds: [] };
 const MENTION_CARD_CLOSE_MS = 150;
-/** Sent human group messages show this many lines before offering the full text. */
 const BOT_GROUP_MESSAGE_VISIBLE_LINES = 10;
 
 const READ_TAIL_WIDTH = 22;
@@ -178,7 +177,6 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   readableLinks?: boolean;
   onRichSend?: (text: string) => Promise<boolean>;
   readTail?: boolean;
-  /** Group timelines keep a sent human message inline: ten lines, then an expand control. */
   clampLongText?: boolean;
   sharing: boolean;
   authorKind?: BotGroupAuthorKind; content: string; mentionLabels: readonly string[]; members: readonly BotGroupMemberView[];
@@ -189,21 +187,14 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   const [textPreview, setTextPreview] = useState(false);
   const [longTextExpanded, setLongTextExpanded] = useState(false);
   const bodyId = useId();
-  // A folded paste belongs to the sender's composer. Only the private topic root still
-  // reads it here; group messages always show their body (bot-group-chat.md).
   const folded = !clampLongText && !sharing && authorKind !== 'bot' && isLongPasteText(content);
   const eligible = clampLongText && !sharing && authorKind !== 'bot';
   const newlineCount = useMemo(
     () => (eligible ? countPasteLines(content) : 0),
     [eligible, content],
   );
-  // 换行符少不代表放得下：一段没有换行的长粘贴在气泡里会折成几十行。
-  // 折叠后量一次真实溢出，把这类「一行超长」也纳入折叠；一旦溢出过就保持可折叠，
-  // 否则展开后（没有高度上限）量不出溢出，按钮会自己消失、收不回去。
   const [overflows, setOverflows] = useState(false);
   const collapsible = eligible && (newlineCount > BOT_GROUP_MESSAGE_VISIBLE_LINES || overflows);
-  // capped：只是把高度夹住，用来量「换行符少但实际很长」的段落；clamped：真的在折叠态。
-  // 两者分开，data-collapsed 才不会对每条人类消息都写 true。
   const capped = eligible && !longTextExpanded;
   const clamped = collapsible && !longTextExpanded;
   const sender = useMemo(() => onRichSend ? { send: onRichSend } : null, [onRichSend]);
@@ -215,10 +206,8 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !eligible) { setOverflows(false); return; }
-    // 只在被高度上限裁着的时候量：此时 scrollHeight 才是整段内容的真实高度。
     if (!capped) return;
     const measure = () => {
-      // jsdom 没有布局（clientHeight 恒为 0），保持 false，退回换行符计数。
       if (!root.clientHeight) return;
       if (root.scrollHeight > root.clientHeight + 1) setOverflows(true);
     };
