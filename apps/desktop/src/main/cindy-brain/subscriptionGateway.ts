@@ -50,6 +50,7 @@ import {
   type GhostEventInteractionActivityData,
   type GhostEventThinkingData,
   type GhostEventTurnEndData,
+  type GhostTurnUsageSegment,
   type GhostEventTurnStartData,
   type GhostMessageHookData,
   type GhostPipeEventPush,
@@ -1509,6 +1510,37 @@ export class GhostActivityTracker {
   }
 }
 
+/** 引擎逐请求用量分段在终态 usage 里的三种键:Pi `segments` /
+ *  CC `usageSegments` / ACP `usageParts`,取第一个非空数组。 */
+const USAGE_REQUEST_KEYS = ['segments', 'usageSegments', 'usageParts'] as const;
+
+/** 从终态 usage 里透传引擎的逐请求真实用量分段。宿主只做行级清洗
+ *  (非对象行、缺有效输入 token 数的行丢弃),不改写字段口径;清洗后为空则
+ *  整体缺省。 */
+function normalizeUsageRequests(u: Record<string, unknown>): GhostTurnUsageSegment[] | undefined {
+  let rows: unknown[] | undefined;
+  for (const key of USAGE_REQUEST_KEYS) {
+    const candidate = u[key];
+    if (Array.isArray(candidate) && candidate.length > 0) {
+      rows = candidate;
+      break;
+    }
+  }
+  if (!rows) return undefined;
+  const cleaned = rows.filter((row): row is GhostTurnUsageSegment => {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) return false;
+    const rec = row as Record<string, unknown>;
+    const finiteNumber = (key: string): boolean =>
+      typeof rec[key] === 'number' && Number.isFinite(rec[key]);
+    return (
+      finiteNumber('inputTokens') ||
+      finiteNumber('input_tokens') ||
+      finiteNumber('promptTokens')
+    );
+  });
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 /** 从终态事件的 usage 里尽力抽 token 数。三种真实形态都认:
  *  cc snake_case(input_tokens/cache_read_input_tokens…)、通用 camelCase、
  *  codex translator 形态(promptTokens/completionTokens/cachedTokens);
@@ -1532,11 +1564,13 @@ export function normalizeTurnUsage(raw: unknown): GhostEventTurnEndData['usage']
     'cachedTokens',
   );
   const cacheCreationTokens = pick('cacheCreationTokens', 'cacheCreateTokens', 'cache_creation_input_tokens');
+  const requests = normalizeUsageRequests(u);
   const usage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(requests !== undefined ? { requests } : {}),
   };
   return Object.keys(usage).length > 0 ? usage : undefined;
 }
@@ -1549,7 +1583,12 @@ function mergeTurnUsage(
     usage: GhostEventTurnEndData['usage'],
   ): GhostEventTurnEndData['usage'] => {
     if (!usage) return undefined;
-    const entries = Object.entries(usage).filter(([, value]) => value > 0);
+    // 数值字段只留正数;requests 分段数组只留非空(数组不能参与 > 0 比较)
+    const entries = Object.entries(usage).filter(([, value]) =>
+      Array.isArray(value)
+        ? value.length > 0
+        : typeof value === 'number' && value > 0,
+    );
     return entries.length > 0
       ? (Object.fromEntries(entries) as NonNullable<GhostEventTurnEndData['usage']>)
       : undefined;
@@ -1558,6 +1597,7 @@ function mergeTurnUsage(
   right = compact(right);
   if (!left) return right;
   if (!right) return left;
+  const requests = [...(left.requests ?? []), ...(right.requests ?? [])];
   const merged = {
     inputTokens: (left.inputTokens ?? 0) + (right.inputTokens ?? 0),
     outputTokens: (left.outputTokens ?? 0) + (right.outputTokens ?? 0),
@@ -1565,9 +1605,10 @@ function mergeTurnUsage(
     cacheCreationTokens:
       (left.cacheCreationTokens ?? 0) + (right.cacheCreationTokens ?? 0),
   };
-  return Object.fromEntries(
+  const positive = Object.fromEntries(
     Object.entries(merged).filter(([, value]) => value > 0),
   ) as NonNullable<GhostEventTurnEndData['usage']>;
+  return requests.length > 0 ? { ...positive, requests } : positive;
 }
 
 /** status(false) 后等 done/error 定性的宽限窗:两个 agent 的真实事件序都是

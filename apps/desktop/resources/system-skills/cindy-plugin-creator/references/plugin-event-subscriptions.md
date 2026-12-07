@@ -68,6 +68,7 @@ async function reconcileSessionStates(sessionIds) {
 ### 元数据旁听与消息钩子
 
 以下为原有元数据旁听与消息钩子，行为保持：一种事件模型,两个类型:
+
 - **监听(`did-`)** = 纯数据通知,事后告诉你发生了什么,你改变不了流程——适合做
   统计面板、成本记账、工作流水、"跟随用户正在看的会话"联动等纯观察型能力;
 - **钩子(`will-`)** = 主机在对话流的关键点**停下来把数据交给你,做完再继续**。
@@ -81,8 +82,8 @@ async function reconcileSessionStates(sessionIds) {
     allow/rewrite/**render**——rewrite 同样是任意变换(后置合规改写、双语对照、
     补充署名…),render 则是**基于结果重新绘制呈现**,卡片形态与原文无关
     (图表、评分卡、警告卡、摘要卡都行)——见 §4.6.1。
-  纯副作用场景(审计留痕、上报你自己的系统、记账)两头都支持:干完活回 allow
-  即可,对话零感知。
+    纯副作用场景(审计留痕、上报你自己的系统、记账)两头都支持:干完活回 allow
+    即可,对话零感知。
 - 除了这两个消息钩子,Cindy 还在自动化流程里预埋了**控制节点**(自动化运行前、新任务选模型
   时…),同样用 `subscribe.hooks` 声明、回 `event-verdict`;只问用户在任务「前置检查」里选了
   本插件的任务,出错处理也由用户在任务里设置,见 §4.6.2。
@@ -105,7 +106,16 @@ cindy.onHostMessage(function (msg) {
   if (msg.name === 'did-turn-end') {
     // msg.data = { sessionId, agent, model?, durationMs, endReason, usage? }
     // usage 各字段可选(各引擎上报详尽度不同,别假设字段必在):
-    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens? }
+    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
+    //     requests? }
+    // usage.requests(可选)= 引擎上报的**逐请求真实用量分段**:Pi `segments` /
+    //   CC `usageSegments` / ACP `usageParts` 原样透传,形状参考 maker-core
+    //   `UsageSegment`(常用字段:id/model/modelConfirmed/inputTokens/
+    //   outputTokens/cacheReadTokens/cacheCreateTokens/reasoningTokens/
+    //   priceVariant/complete/requestBoundaryUnknown,全可选)。宿主只做行级
+    //   清洗(丢弃无有效输入 token 数的行),不改字段口径;缺省 = 引擎本回合
+    //   未上报分段。适合计费、成本统计、监控与节省量估算类插件;行内数字是
+    //   引擎侧真实用量,不要与本地估算混用。
     // error 终态也可带已消耗的 usage；Pi 输出上限会保留它，不要只统计 completed。
     // msg.seq 每个插件单调递增;msg.dropped(可选)= 你熄灯期溢出丢弃的事件数。
     // 生命周期:会话被关掉或引擎被替换时,主机会给还在场的那一轮补发
@@ -150,21 +160,31 @@ cindy.onHostMessage(function (msg) {
     // msg.hookId 原样带回。
     if (/(内部代号|密钥)/.test(msg.data.text)) {
       // ① block:打回,不继续(reason 展示在被拦气泡上)。
-      cindy.send({ type:'event-verdict', hookId: msg.hookId, action:'block', reason:'疑似包含敏感信息' });
+      cindy.send({
+        type: 'event-verdict',
+        hookId: msg.hookId,
+        action: 'block',
+        reason: '疑似包含敏感信息',
+      });
     } else if (msg.data.text.indexOf('润色') === 0) {
       // ② rewrite:改写正文再继续(提示词优化 / 合规改写)。text 替换即将
       //    落库/显示/交给 agent 的正文;v1 静默替换(气泡直接显示改写版,无标记)。
-      cindy.send({ type:'event-verdict', hookId: msg.hookId, action:'rewrite',
-                   text: '请结构化回答:' + msg.data.text.slice(2) });
+      cindy.send({
+        type: 'event-verdict',
+        hookId: msg.hookId,
+        action: 'rewrite',
+        text: '请结构化回答:' + msg.data.text.slice(2),
+      });
     } else {
       // ③ allow:原样继续(纯副作用的钩子也走这条:记完账放行)。
-      cindy.send({ type:'event-verdict', hookId: msg.hookId, action:'allow' });
+      cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: 'allow' });
     }
   }
 });
 ```
 
 硬规则(主机代码强制):
+
 - **旁听 topic**:`turn`(轮次开始/结束,带 agent / 模型 / 耗时 / token 用量)、
   `session`(会话创建 / 归档 / 切换——切换 = 用户把哪个会话切到台前,连续停留
   同一会话不重发)、`activity`(思考 / 审批 / 等待用户输入的开始结束边界)。
@@ -221,11 +241,11 @@ cindy.onHostMessage(function (msg) {
 
 `data` 包含 `{sessionId,engine,nativeEvent,metadata}`。字段按原生事件提供，仅含下表列出的状态。
 
-| 引擎 | `nativeEvent` 与 `metadata` |
-| --- | --- |
-| Claude Code | `PreCompact`、`PostCompact` 带 `trigger`，`Stop` 带 `stop_hook_active`，`StopFailure` 带错误分类 `error`。使用当前 SDK 提供的事件。 |
-| Codex | `contextCompaction`，当前轮的 `turn/completed` 带 `status`，原生 `error` 带 `willRetry`。 |
-| Pi | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 和 `agent_settled` 带 `aborted`。 |
+| 引擎        | `nativeEvent` 与 `metadata`                                                                                                              |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | `PreCompact`、`PostCompact` 带 `trigger`，`Stop` 带 `stop_hook_active`，`StopFailure` 带错误分类 `error`。使用当前 SDK 提供的事件。      |
+| Codex       | `contextCompaction`，当前轮的 `turn/completed` 带 `status`，原生 `error` 带 `willRetry`。                                                |
+| Pi          | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 和 `agent_settled` 带 `aborted`。 |
 
 此主题用于观察。消息、压缩摘要、转录路径、原生错误详情和模型凭据不进入事件。
 主动重试任务或手动压缩可调用 [`control_session`](plugin-queue-control.md)。

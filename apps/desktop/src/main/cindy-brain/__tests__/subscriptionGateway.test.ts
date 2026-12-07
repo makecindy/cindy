@@ -1938,6 +1938,48 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(normalizeTurnUsage({})).toBeUndefined();
     expect(normalizeTurnUsage('x')).toBeUndefined();
   });
+
+  it('normalizeTurnUsage:usage.requests 三种引擎分段键都透传,行原样保留', () => {
+    const piRow = {
+      id: 'req-1',
+      model: 'glm-5.3',
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 80,
+      complete: true,
+    };
+    expect(normalizeTurnUsage({ inputTokens: 150, outputTokens: 30, segments: [piRow] })).toEqual({
+      inputTokens: 150,
+      outputTokens: 30,
+      requests: [piRow],
+    });
+    // CC 的 usageSegments / ACP 的 usageParts 同一条通道
+    expect(
+      normalizeTurnUsage({ usageSegments: [{ inputTokens: 5, model: 'step-5', modelConfirmed: true }] })
+        ?.requests,
+    ).toEqual([{ inputTokens: 5, model: 'step-5', modelConfirmed: true }]);
+    expect(normalizeTurnUsage({ usageParts: [{ promptTokens: 9 }] })?.requests).toEqual([
+      { promptTokens: 9 },
+    ]);
+  });
+
+  it('normalizeTurnUsage:usage.requests 行级清洗——脏行丢弃,全脏则整体缺省', () => {
+    const mixed = normalizeTurnUsage({
+      segments: ['garbage', null, { outputTokens: 3 }, { inputTokens: Number.NaN }, { inputTokens: 7 }],
+    });
+    expect(mixed?.requests).toEqual([{ inputTokens: 7 }]);
+    // 全脏 → requests 不出现;聚合字段也没有 → usage 整体 undefined
+    expect(normalizeTurnUsage({ segments: ['x', { outputTokens: 1 }] })).toBeUndefined();
+    // 多键并存取第一个非空(segments 优先于 usageSegments)
+    expect(
+      normalizeTurnUsage({ segments: [{ inputTokens: 1 }], usageSegments: [{ inputTokens: 2 }] })
+        ?.requests,
+    ).toHaveLength(1);
+    // 只有分段、无聚合字段也照常下发
+    expect(normalizeTurnUsage({ usageSegments: [{ inputTokens: 4 }] })).toEqual({
+      requests: [{ inputTokens: 4 }],
+    });
+  });
 });
 
 describe('readStatusIsRunning', () => {
