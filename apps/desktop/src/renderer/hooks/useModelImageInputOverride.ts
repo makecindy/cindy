@@ -68,7 +68,14 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
             )
           : await read();
         if (write && current() && pendingWrite.current?.refresh) {
-          view = await read();
+          // The setter's response is the commit result. A later catalog refresh
+          // is only for the view; if it fails, keep the committed response and
+          // never tell the caller to compensate a write that already succeeded.
+          try {
+            view = await read();
+          } catch (refreshError) {
+            log.warn('model image input post-save refresh failed', refreshError);
+          }
         }
         if (current()) setState({ ...view, key, loading: false, error: false });
         // Once IPC resolves, the override is committed. A closed drawer or a

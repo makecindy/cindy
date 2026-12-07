@@ -1814,10 +1814,34 @@ function computeMerged(): Catalog {
         ? provider.models[mediaModel.sourceAgent]
             ?.find((m) => m.id === modelId)?.userModelConfig
         : undefined;
+    const userMetadata = userModel ? runtimeUserModelMetadata(userModel) : undefined;
+    const localPatch = pickModelMetadata(localOverrides.patches[key]?.base);
+    const supportsImageInput = localPatch?.supportsImageInput
+      ?? userMetadata?.supportsImageInput
+      ?? userModel?.supportsImageInput;
+    // Image capability declarations must reach media consumers too. The regular
+    // model projection carries this boolean, while image/video runtime checks use
+    // `modalities.input`; project the same explicit declaration into that view.
+    // Keep the authored modalities untouched in storage so switching back to
+    // `undeclared` restores their exact original value.
+    const declaredImageModalities = supportsImageInput === undefined
+      ? undefined
+      : (() => {
+          const modalities = localPatch?.modalities ?? userMetadata?.modalities ?? mediaModel.modalities;
+          const input = modalities?.input ?? ['text'];
+          const nextInput = supportsImageInput
+            ? [...new Set([...input, 'image'])]
+            : input.filter((modality) => modality !== 'image');
+          return { ...modalities, input: nextInput };
+        })();
     return {
       ...(identity ? localOverrides.baseModels?.[identity] : {}),
-      ...(userModel ? runtimeUserModelMetadata(userModel) : {}),
-      ...pickModelMetadata(localOverrides.patches[key]?.base),
+      ...(userMetadata ?? {}),
+      ...localPatch,
+      // An explicit account-level declaration wins over a stale cached media
+      // modality; clearing the declaration lets the normal override precedence
+      // become visible again.
+      ...(declaredImageModalities ? { modalities: declaredImageModalities } : {}),
     };
   };
   providers = providers.map((provider) =>

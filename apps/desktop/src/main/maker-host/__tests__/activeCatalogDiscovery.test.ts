@@ -27,6 +27,7 @@ import {
   setDiscoveredProviderMediaModels,
   setDiscoveredProviderModels,
   clearDiscoveredProviderModels,
+  setCustomProviderConfigs,
 } from '../active-catalog.js';
 
 function openaiIds(agent: 'claude-code' | 'codex' | 'pi'): string[] {
@@ -255,11 +256,44 @@ describe('active-catalog discovered augment', () => {
   afterEach(() => {
     // 复位全局状态,避免测试间串扰
     setActiveCatalog(BUNDLED_CATALOG);
+    setCustomProviderConfigs([]);
     clearDiscoveredProviderModels();
     setDiscoveredCodexModels([]);
     setAnthropicDiscoveredModels([]);
     setXaiDiscoveredModels(null);
     setDiscoveredProviderMediaModels('xai', null);
+  });
+
+  it('projects explicit image-input declarations into custom media runtime modalities', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    const config = (supportsImageInput?: boolean) => ({
+      id: 'custom-image',
+      name: 'Custom image provider',
+      auth: { method: 'apiKey' as const },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://image.example.invalid/v1',
+          imageApi: 'openai-images' as const,
+          models: [{
+            id: 'image-model',
+            name: 'Image model',
+            mode: 'image_generation' as const,
+            modalities: { input: ['text'] as ('text' | 'image')[], output: ['image'] as ('text' | 'image' | 'video')[] },
+            ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+          }],
+        },
+      },
+    });
+    const mediaModel = () => getActiveCatalog().providers.find((provider) => provider.id === 'custom-image')
+      ?.imageModels?.find((model) => model.id === 'image-model');
+
+    setCustomProviderConfigs([config(true)]);
+    expect(mediaModel()?.modalities?.input).toEqual(['text', 'image']);
+    setCustomProviderConfigs([config(false)]);
+    expect(mediaModel()?.modalities?.input).toEqual(['text']);
+    setCustomProviderConfigs([config()]);
+    // Undeclared reveals the exact authored media input modalities.
+    expect(mediaModel()?.modalities?.input).toEqual(['text']);
   });
 
   it('keeps native subscription maxima through Registry refresh and Claude projection', () => {
