@@ -13,7 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { AutoReviewDecision, PermissionMode, SendOrigin } from '@cindy/maker-core';
 import { getDesktopMcpToolApprovalPolicy } from '../../maker-host/mcp-tool-approval-policy.js';
 import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
-import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
+import { createOrcaMcpServer, createWorkerBatchStore, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/index.js';
 import { createDbTransportError, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SupportedLocale } from '../../../shared/locale.js';
@@ -572,6 +572,62 @@ describe('Owner-delegated scheduled task actions', () => {
   const scheduledSend = () => ({
     ...call('send_to_session'),
     args: { target_session_id: 'target', message: 'Dispatch the new PR feedback' },
+  });
+
+  // #16188: returning a progress response ends the originating turn and revokes
+  // its active-input key. Keep the mutation pending while exposing progress to readers.
+  it.each(['companion', 'scheduled', 'revoked'] as const)('keeps a %s batch under its original admission', async kind => {
+    const h = kind === 'scheduled' ? scheduledFixture() : desktopFixture('private');
+    let allowed = true;
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => allowed };
+    vi.useFakeTimers();
+    const created: string[] = [];
+    const host: Partial<OrcaMcpDeps> = {
+      authorizeCall: h.authorize, getWorkerBatchStore: createWorkerBatchStore(() => h),
+      requiresActiveBatchTurn: () => captureTaskActionGuard() !== undefined,
+      listWorkers: async () => ({ ok: true, workers: [] }),
+      createWorker: async ({ label }) => {
+        const guard = captureTaskActionGuard();
+        if (!guard) throw new Error('missing batch admission');
+        await guard();
+        await new Promise(resolve => setTimeout(resolve, 20_000));
+        await guard();
+        created.push(label);
+        return { ok: true, workerId: label, workerSessionId: label, dispatched: true };
+      },
+    };
+    const server = createOrcaMcpServer(host as OrcaMcpDeps, { sessionId: 'companion', agentKind: 'codex', workingDir: '/fixture' });
+    const handlers = (server as unknown as {
+      _registeredTools: Record<string, { handler(args: unknown): Promise<{ content: {text: string}[] }> }>;
+    })._registeredTools;
+    let turnEnded = false;
+    try {
+      const response = handlers.create_workers.handler({ workers: ['first', 'second'].map(label => ({
+        label, agent: 'codex', role: 'developer', initial_task: 'Review changes',
+      })) }).then(reply => {
+        turnEnded = true;
+        h.activeInput.key = 'idle';
+        h.runtime.getCurrentTurnOrigin = () => null;
+        return JSON.parse(reply.content[0].text);
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(turnEnded).toBe(false);
+      const progress = await handlers.list_workers.handler({});
+      expect(JSON.parse(progress.content[0].text).creation_batches[0].status).toBe('in_progress');
+      if (kind === 'revoked') allowed = false;
+      await vi.advanceTimersByTimeAsync(25_000);
+      if (kind === 'revoked') {
+        expect(await response).toMatchObject({ ok: false });
+        expect(created).toEqual([]);
+      } else {
+        expect(await response).toMatchObject({ ok: true, success_count: 2 });
+        expect(created).toEqual(['first', 'second']);
+      }
+      expect(turnEnded).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
   });
 
   it('reuses a live scheduled permission flow without invoking the recovery reviewer', async () => {

@@ -4176,6 +4176,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Apenas imagens",
       "tasksInUse": {
         "count": {
           "running_many": "{{count}} em execução",
@@ -6168,6 +6169,7 @@
       },
       "emptySlot": "Não selecionado",
       "customHint": "Os modelos são experimentados pela ordem escolhida e também servem de alternativa à revisão automática quando os modelos integrados estão indisponíveis. Os fornecedores selecionados recebem o contexto da revisão: mensagens e referências, texto público do Agent (apenas referência), detalhes das tarefas e ações (incluindo ações bloqueadas), identidade e permissões, caminhos de ficheiros e sistema operativo.",
+      "compatibilityHint": "Apenas são listados modelos de texto compatíveis. As fontes exclusivas de imagens e os protocolos não suportados, incluindo o nativo da Google, são omitidos. Para texto do Gemini, adicione uma ligação Google Gemini API com OpenAI Chat.",
       "claudeSubscriptionHint": "As subscrições Claude funcionam com o motor Claude Code integrado. Para usar um modelo Claude aqui, escolha um fornecedor compatível configurado com uma chave de API. A utilização da API é faturada separadamente da subscrição.",
       "signInHint": "Inicie sessão na Cindy para utilizar as recomendações automáticas. Sem sessão iniciada, escolha um modelo configurado de outro fornecedor em Personalizado.",
       "chooseAgent": "Escolher um Agent",
@@ -9670,6 +9672,18 @@
         "recommendedSection": "Recomendado",
         "allPlugins": "Todos os plugins",
         "searchResults": "Resultados da pesquisa",
+        "categories": {
+          "label": "Filtrar extensões por categoria",
+          "all": "Todas as categorias",
+          "productivity": "Produtividade",
+          "communication": "Comunicação",
+          "creative": "Criação",
+          "knowledge": "Pesquisa e conhecimento",
+          "development": "Desenvolvimento",
+          "assistant": "Assistentes de IA",
+          "lifestyle": "Estilo de vida",
+          "other": "Outras"
+        },
         "marketSort": {
           "label": "Ordenar"
         },
@@ -19612,7 +19626,7 @@
       "unknown": "Ainda sem dados",
       "continueHint": "Continue. Ainda não é necessário ajustar.",
       "unknownHint": "A utilização atual é apresentada quando o modelo a comunica.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} restantes",
       "compact": "Compactar contexto",
       "compactHelp": "Resumir o conteúdo anterior para libertar espaço. Alguns detalhes podem ser omitidos.",
       "adjust": "Ajustar janela",
@@ -26605,7 +26619,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que já tem em Fornecedores numa única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide que fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes numa única opção. Uma rota personalizada reúne vários modelos específicos e escolhe um para usar. Um fornecedor combinado junta várias contas ou computadores do mesmo fornecedor: escolha um modelo como habitualmente e a rota decide qual o executa. Os fornecedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Combine várias fontes numa única opção. Um modelo inteligente reúne vários modelos específicos e escolhe um para usar. Um fornecedor inteligente junta várias contas ou computadores do mesmo fornecedor: escolha um modelo como habitualmente e a rota decide qual o executa. Os fornecedores da mesma marca são combinados automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
@@ -26659,7 +26673,7 @@
       "managedBy": "Gerido por «{{name}}»",
       "detach": "Desassociar",
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
-      "autoTab": "Auto",
+      "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",
       "taskEffortHint": "Apenas esta tarefa",
       "draftEffortHint": "Apenas esta tarefa",
@@ -26723,8 +26737,8 @@
       "noteHint": "Explique quando usar esta rota para que a IA a possa escolher adequadamente.",
       "notePlaceholder": "ex.: arquitetura complexa, depuração difícil ou tarefas leves do dia a dia",
       "routeType": "Tipo de rota",
-      "routeTypeModel": "Rota personalizada",
-      "routeTypeProvider": "Fornecedor combinado",
+      "routeTypeModel": "Modelo inteligente",
+      "routeTypeProvider": "Fornecedor inteligente",
       "switchTypeConfirmTitle": "Mudar o tipo de rota?",
       "switchTypeConfirmDescription": "As fontes já adicionadas serão removidas. O nome, a regra de escolha e as exceções mantêm-se.",
       "switchTypeConfirmTargetWarning": "As exceções de horário de outras rotas que apontam para esta rota também serão removidas.",
@@ -26749,8 +26763,8 @@
       "chooseModel": "Escolher um modelo",
       "editSource": "Editar origem",
       "duplicateSource": "Esta rota já contém esta combinação de origem, modelo e motor.",
-      "mergedUnavailable": "Fornecedor combinado indisponível",
-      "coveredByMerged": "Já faz parte de {{name}} combinado; conta apenas uma vez",
+      "mergedUnavailable": "Fornecedor inteligente indisponível",
+      "coveredByMerged": "Já faz parte do fornecedor inteligente {{name}}; conta apenas uma vez",
       "notConnected": "Sem ligação",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
@@ -26875,8 +26889,8 @@
       "sameModelsCount_other": "Apenas {{count}} modelos correspondentes"
     },
     "kinds": {
-      "byModel": "Rotas personalizadas",
-      "byProvider": "Fornecedores combinados"
+      "byModel": "Modelos inteligentes",
+      "byProvider": "Fornecedores inteligentes"
     },
     "buddies": {
       "title": "Modelos dos parceiros",

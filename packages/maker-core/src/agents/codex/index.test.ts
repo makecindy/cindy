@@ -12234,9 +12234,13 @@ describe('CodexAgent MCP thread context hooks', () => {
   it('applies instance-bound MCP URLs to both thread/start and thread/resume', async () => {
     const buildConfig = (sessionInstanceId?: string) => ({
       'mcp_servers.cindy_ghosts.url': `http://127.0.0.1:47100/mcp/cindy_ghosts?instance=${sessionInstanceId}`,
+      'mcp_servers.orca_worker_bridge.url': 'http://127.0.0.1:47100/mcp/worker',
+      'mcp_servers.orca_worker_bridge.enabled': false,
     });
 
-    const startAgent = new CodexAgent(createDeps());
+    const startDeps = createDeps();
+    const startInfo = vi.spyOn(startDeps.logger, 'info');
+    const startAgent = new CodexAgent(startDeps);
     const startHost = installFakeHost(startAgent, undefined, {
       buildSessionMcpConfig: buildConfig,
     });
@@ -12251,8 +12255,13 @@ describe('CodexAgent MCP thread context hooks', () => {
     )?.[1] as { config?: Record<string, unknown> };
     expect(startHost.getSessionMcpConfig).toHaveBeenCalledWith('instance-start', expect.objectContaining({ vendorOptions: expect.any(Object) }));
     expect(startParams.config).toMatchObject(buildConfig('instance-start'));
+    expect(startInfo).toHaveBeenCalledWith('session startup context footprint', expect.objectContaining({
+      engine: 'codex', mcpServerCount: 1, mcpServerNames: ['cindy_ghosts'],
+    }));
 
-    const resumeAgent = new CodexAgent(createDeps());
+    const resumeDeps = createDeps();
+    const resumeInfo = vi.spyOn(resumeDeps.logger, 'info');
+    const resumeAgent = new CodexAgent(resumeDeps);
     const resumeHost = installFakeHost(resumeAgent, undefined, {
       buildSessionMcpConfig: buildConfig,
     });
@@ -12269,6 +12278,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(resumeHost.getSessionMcpConfig).toHaveBeenCalledWith('instance-resume', expect.objectContaining({ vendorOptions: expect.any(Object) }));
     expect(resumeParams.config).toMatchObject(buildConfig('instance-resume'));
     expect(resumeParams.config).not.toEqual(startParams.config);
+    expect(resumeInfo).toHaveBeenCalledWith('session startup context footprint', expect.objectContaining({
+      engine: 'codex', mcpServerCount: 1, mcpServerNames: ['cindy_ghosts'],
+    }));
 
     await startHandle.close();
     await resumeHandle.close();
@@ -21477,6 +21489,48 @@ describe('CodexAgent MCP thread context hooks', () => {
     } finally {
       await handle.close();
       nowSpy.mockRestore();
+    }
+  });
+
+  it.each(['error', 'turn/completed'])('publishes a later tool-round sample and reports the rejected prompt before idle (%s)', async channel => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({ sessionId: 'local-document', model: 'fixture', workingDir: '/repo' });
+    const handlers = host.getThreadHandlers()!;
+    const threadId = 'start-thread-id';
+    const turnId = 'document-turn';
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of handle.events()) events.push(event); })();
+    try {
+      handlers.turnStarted!({ threadId, turn: { id: turnId } });
+      for (const [inputTokens, cumulative] of [[29432, 29432], [33375, 62807]]) {
+        handlers.tokenUsageUpdated!({ threadId, turnId, tokenUsage: {
+          modelContextWindow: 40960,
+          total: { totalTokens: cumulative, inputTokens: cumulative, outputTokens: 0, cachedInputTokens: 0 },
+          last: { totalTokens: inputTokens, inputTokens, outputTokens: 0, cachedInputTokens: 0 },
+        } });
+      }
+      await waitForExpectation(() => expect(events).toContainEqual(expect.objectContaining({
+        type: 'status', data: expect.objectContaining({ contextTokens: 33375, isRunning: true }),
+      })));
+      const measured = { type: 'exceed_context_size_error', n_ctx: 40960, n_prompt_tokens: 41007 };
+      const body = JSON.stringify({ error: { code: 'upstream_error', message: JSON.stringify({ error: measured }) } });
+      const message = `unexpected status 400 Bad Request: ${body}, url: http://localhost/v1/responses`;
+      const terminalStart = events.length;
+      if (channel === 'error') handlers.error!({ threadId, turnId, willRetry: false, error: { message } });
+      else handlers.turnCompleted!({ threadId, turn: { id: turnId, status: 'failed', error: { message } } });
+      expect(handle.getUsageSnapshot()).toMatchObject({ contextTokens: 41007, contextWindow: 40960 });
+      await waitForExpectation(() => expect(events).toContainEqual(expect.objectContaining({
+        type: 'status', data: expect.objectContaining({ contextTokens: 41007, isRunning: false }),
+      })));
+      const terminal = events.slice(terminalStart);
+      const errorIndex = terminal.findIndex(event => event.type === 'error' && (event.data as { isTerminal?: boolean }).isTerminal);
+      const idleIndex = terminal.findIndex(event => event.type === 'status' && !(event.data as { isRunning: boolean }).isRunning);
+      expect(errorIndex).toBeGreaterThanOrEqual(0);
+      expect(idleIndex).toBeGreaterThan(errorIndex);
+      if (channel === 'error') expect(handle.getUsageSnapshot().tokenUsage).toBe(62807);
+    } finally {
+      await handle.close();
     }
   });
 

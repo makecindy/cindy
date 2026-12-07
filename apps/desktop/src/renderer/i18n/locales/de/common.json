@@ -4117,6 +4117,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Nur Bilder",
       "tasksInUse": {
         "count": {
           "running_one": "{{count}} aktiv",
@@ -6089,6 +6090,7 @@
       },
       "emptySlot": "Nicht ausgewählt",
       "customHint": "Die Modelle werden in deiner gewählten Reihenfolge ausprobiert und dienen auch als Ersatz für die automatische Überprüfung, wenn deren integrierte Modelle nicht verfügbar sind. Ausgewählte Anbieter erhalten den Überprüfungskontext: Nachrichten und Referenzen, öffentliche Texte des Agents (nur als Referenz), Aufgaben- und Aktionsdetails (einschließlich blockierter Aktionen), Identität und Berechtigungen, Dateipfade und Betriebssystem.",
+      "compatibilityHint": "Hier erscheinen nur kompatible Textmodelle. Reine Bildquellen und nicht unterstützte Protokolle, darunter natives Google, fehlen. Für Gemini-Text füge eine Google Gemini API-Verbindung mit OpenAI Chat hinzu.",
       "claudeSubscriptionHint": "Claude-Abos funktionieren mit der integrierten Claude-Code-Engine. Wähle hier einen kompatiblen Anbieter mit eingerichtetem API-Schlüssel, um ein Claude-Modell zu verwenden. Die API-Nutzung wird getrennt vom Abo abgerechnet.",
       "signInHint": "Melde dich bei Cindy an, um die automatischen Empfehlungen zu nutzen. Wenn du nicht angemeldet bist, wähle unter „Benutzerdefiniert“ ein konfiguriertes Modell eines anderen Anbieters aus.",
       "chooseAgent": "Agent auswählen",
@@ -9575,6 +9577,18 @@
         "recommendedSection": "Empfohlen",
         "allPlugins": "Alle Plugins",
         "searchResults": "Suchergebnisse",
+        "categories": {
+          "label": "Plugins nach Kategorie filtern",
+          "all": "Alle Kategorien",
+          "productivity": "Produktivität",
+          "communication": "Kommunikation",
+          "creative": "Kreativität",
+          "knowledge": "Suche & Wissen",
+          "development": "Entwicklung",
+          "assistant": "KI-Assistenten",
+          "lifestyle": "Freizeit",
+          "other": "Sonstige"
+        },
         "marketSort": {
           "label": "Sortierung"
         },
@@ -19412,7 +19426,7 @@
       "unknown": "Noch keine Daten",
       "continueHint": "Mach weiter. Noch keine Anpassung nötig.",
       "unknownHint": "Die aktuelle Nutzung erscheint, sobald das Modell sie meldet.",
-      "tokens": "{{used}} / {{total}} Tokens",
+      "tokens": "{{used}} / {{total}} Tokens · {{remaining}} übrig",
       "compact": "Kontext komprimieren",
       "compactHelp": "Frühere Inhalte zusammenfassen, um Platz zu schaffen. Einige Details können entfallen.",
       "adjust": "Fenster anpassen",
@@ -26302,7 +26316,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine eigene Route stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein zusammengefasster Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Ein smartes Modell stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein smarter Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
@@ -26354,7 +26368,7 @@
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
-      "autoTab": "Auto",
+      "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",
       "taskEffortHint": "Nur diese Aufgabe",
       "draftEffortHint": "Nur diese Aufgabe",
@@ -26418,8 +26432,8 @@
       "noteHint": "Beschreibe, wofür sich diese Route eignet, damit die KI sie passend auswählen kann.",
       "notePlaceholder": "z. B. komplexe Architektur, tiefes Debugging oder einfache Routineaufgaben",
       "routeType": "Routentyp",
-      "routeTypeModel": "Eigene Route",
-      "routeTypeProvider": "Zusammengefasster Anbieter",
+      "routeTypeModel": "Smartes Modell",
+      "routeTypeProvider": "Smarter Anbieter",
       "switchTypeConfirmTitle": "Routentyp wechseln?",
       "switchTypeConfirmDescription": "Bereits hinzugefügte Quellen werden entfernt. Name, Auswahlregel und Ausnahmen bleiben erhalten.",
       "switchTypeConfirmTargetWarning": "Zeitregeln anderer Routen, die auf diese Route verweisen, werden ebenfalls entfernt.",
@@ -26444,8 +26458,8 @@
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
-      "mergedUnavailable": "Zusammengefasster Anbieter nicht verfügbar",
-      "coveredByMerged": "Bereits Teil des zusammengefassten {{name}}; zählt nur einmal",
+      "mergedUnavailable": "Smarter Anbieter nicht verfügbar",
+      "coveredByMerged": "Bereits Teil des smarten Anbieters {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
@@ -26566,8 +26580,8 @@
       "sameModelsCount_other": "Nur {{count}} gleichnamige Modelle"
     },
     "kinds": {
-      "byModel": "Eigene Routen",
-      "byProvider": "Zusammengefasste Anbieter"
+      "byModel": "Smarte Modelle",
+      "byProvider": "Smarte Anbieter"
     },
     "buddies": {
       "title": "Buddy-Modelle",

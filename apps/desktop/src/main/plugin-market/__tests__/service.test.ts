@@ -8273,6 +8273,7 @@ describe('server default UI approval receipts', () => {
   it('installs a public community recommendation through the existing Host approval and package receipt', async () => {
     const h = await setup({ defaultInstall: false });
     h.item.publisherKind = 'personal';
+    h.item.marketCategory = 'knowledge';
     const { id, ghostId, currentRelease } = h.item;
     const legacyId = `c${'z'.repeat(24)}`;
     const fetcher = vi.fn().mockImplementation(async (url, options) => {
@@ -8291,7 +8292,7 @@ describe('server default UI approval receipts', () => {
     });
     const service = new PluginMarketService(new PluginMarketApi(fetcher), h.ledger);
     const local = await service.recommendations(undefined, 'public');
-    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', sourceType: 'server', installState: 'not-installed' }]);
+    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', marketCategory: 'knowledge', sourceType: 'server', installState: 'not-installed' }]);
     const current = () => () => true;
     const host = new RemotePluginManagement({
       list: () => h.manager.list(), capture: current, captureReceipt: current,

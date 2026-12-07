@@ -89,6 +89,12 @@ export interface PluginEnginePermissionMode {
   description?: string;
 }
 
+/** A local task, or one running on a borrowed engine under a device-scoped binding. */
+export type PluginEngineUsageTask = { sessionId: string } & (
+  | { hosted?: false }
+  | { hosted: true; hostedForDeviceId?: string }
+);
+
 export interface PluginEngineView {
   reportsUsage?: true;
   /** `<pluginInstance>:<harnessId>`. */

@@ -371,6 +371,19 @@ describe('orca remote worker host', () => {
     expect(stopped).toEqual(lostReply ? ['first', 'second'] : ['second']);
   });
 
+  // The current provider's run failed at startup (e.g. not authenticated): its startup receipt confirms the archive.
+  it('archives a Worker whose current provider run ended at startup', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn(async (_device, sessionId) => ({ sessionId, runId: 'failed', startupEnded: true }));
+    const prepared = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(prepared)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.providerArchive).toHaveBeenLastCalledWith('dev-xdpc', request.sessionId, 'failed');
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'failed');
+  });
+
   it('explicitly archives the selected local runtime even with an active turn, and rejects replacement instances', async () => {
     const { host, deps } = setup();
     await host.open(request);

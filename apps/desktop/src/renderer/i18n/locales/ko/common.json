@@ -4068,6 +4068,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "이미지 전용",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}}개 실행 중",
@@ -6027,6 +6028,7 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "compatibilityHint": "호환되는 텍스트 모델만 표시됩니다. 이미지 전용 소스와 Google 기본 프로토콜 등 지원되지 않는 프로토콜은 표시되지 않습니다. Gemini 텍스트 모델은 OpenAI Chat을 사용하는 Google Gemini API 연결을 추가하세요.",
       "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
       "chooseAgent": "Agent 선택",
@@ -9513,6 +9515,18 @@
         "recommendedSection": "추천",
         "allPlugins": "모든 플러그인",
         "searchResults": "검색 결과",
+        "categories": {
+          "label": "용도별 플러그인 필터",
+          "all": "전체 카테고리",
+          "productivity": "생산성",
+          "communication": "커뮤니케이션",
+          "creative": "창작·디자인",
+          "knowledge": "검색·지식",
+          "development": "개발 도구",
+          "assistant": "AI 도우미",
+          "lifestyle": "생활·여가",
+          "other": "기타"
+        },
         "marketSort": {
           "label": "정렬"
         },
@@ -19309,7 +19323,7 @@
       "unknown": "데이터 없음",
       "continueHint": "계속 대화하세요. 아직 조정할 필요가 없습니다.",
       "unknownHint": "모델이 사용량을 보고하면 현재 사용량이 표시됩니다.",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · {{remaining}} 남음",
       "compact": "컨텍스트 압축",
       "compactHelp": "이전 내용을 요약해 공간을 확보합니다. 일부 세부 내용은 생략될 수 있습니다.",
       "adjust": "창 조정",
@@ -26155,7 +26169,7 @@
     "title": "스마트 라우팅",
     "description": "모델 제공자에 이미 있는 소스 몇 개를 하나의 선택지로 묶습니다. 모델 선택의 '스마트 라우팅'에서 고르면 어떤 소스를 쓸지는 Cindy가 정합니다.",
     "routes": "라우트",
-    "routesDescription": "여러 소스를 하나의 선택지로 묶습니다. 사용자 지정 라우트는 지정한 여러 모델을 한데 모으고 라우트가 그중 하나를 골라 씁니다. 묶은 제공자는 같은 제공자의 여러 계정이나 컴퓨터를 하나로 묶어, 평소처럼 모델을 고르면 어느 쪽이 실행할지는 라우트가 정합니다. 같은 브랜드의 제공자는 자동으로 묶입니다.",
+    "routesDescription": "여러 소스를 하나의 선택지로 묶습니다. 스마트 모델은 지정한 여러 모델을 한데 모으고 라우트가 그중 하나를 골라 씁니다. 스마트 제공자는 같은 제공자의 여러 계정이나 컴퓨터를 하나로 묶어, 평소처럼 모델을 고르면 어느 쪽이 실행할지는 라우트가 정합니다. 같은 브랜드의 제공자는 자동으로 묶입니다.",
     "sourceCount_one": "소스 {{count}}개",
     "sourceCount_other": "소스 {{count}}개",
     "strategy": {
@@ -26206,7 +26220,7 @@
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
-      "autoTab": "자동",
+      "autoTab": "스마트 모델",
       "routeDefault": "경로 기본",
       "taskEffortHint": "이 작업만",
       "draftEffortHint": "이 작업만",
@@ -26270,8 +26284,8 @@
       "noteHint": "이 라우트를 언제 쓰면 좋은지 적어 두면 AI가 모델을 고를 때 참고합니다.",
       "notePlaceholder": "예: 복잡한 설계·까다로운 디버깅, 또는 일상적인 가벼운 작업",
       "routeType": "라우트 유형",
-      "routeTypeModel": "사용자 지정 라우트",
-      "routeTypeProvider": "묶은 제공자",
+      "routeTypeModel": "스마트 모델",
+      "routeTypeProvider": "스마트 제공자",
       "switchTypeConfirmTitle": "라우트 유형을 전환할까요?",
       "switchTypeConfirmDescription": "이미 추가된 소스는 제거됩니다. 이름, 선택 규칙, 예외는 유지됩니다.",
       "switchTypeConfirmTargetWarning": "다른 경로에서 이 경로를 가리키는 시간대 예외도 삭제됩니다.",
@@ -26296,8 +26310,8 @@
       "chooseModel": "모델 선택",
       "editSource": "소스 편집",
       "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
-      "mergedUnavailable": "묶은 제공자를 지금 사용할 수 없음",
-      "coveredByMerged": "묶은 {{name}}에 이미 포함되어 한 번만 계산됩니다",
+      "mergedUnavailable": "스마트 제공자를 지금 사용할 수 없음",
+      "coveredByMerged": "스마트 제공자 {{name}}에 이미 포함되어 한 번만 계산됩니다",
       "notConnected": "연결되지 않음",
       "remove": "이 라우트에서 제외",
       "useSource": "이 라우트에서 {{name}} 사용",
@@ -26418,8 +26432,8 @@
       "sameModelsCount_other": "이름이 같은 모델 {{count}}개만 사용"
     },
     "kinds": {
-      "byModel": "사용자 지정 라우트",
-      "byProvider": "묶은 제공자"
+      "byModel": "스마트 모델",
+      "byProvider": "스마트 제공자"
     },
     "buddies": {
       "title": "버디 모델",

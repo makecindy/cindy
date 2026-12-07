@@ -898,7 +898,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         references.set(key, {
           id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
           name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
-          detail: [t('modelGroups.kinds.byProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
+          detail: [t('modelGroups.settings.routeTypeProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
           ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
         });
         referenceTargets.set(id, { owner, ...(child ? { child } : {}) });

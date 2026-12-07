@@ -4068,6 +4068,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "画像生成のみ",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 件実行中",
@@ -6027,6 +6028,7 @@
       },
       "emptySlot": "未選択",
       "customHint": "選んだ順に試し、内蔵モデルが使えない場合は自動レビューにも使います。選択したプロバイダーに送るレビュー情報には、メッセージと引用内容、Agent の公開テキスト（参考用）、タスク・操作の詳細（ブロック済みの操作を含む）、依頼者の識別・権限情報、ファイルパス、OS が含まれます。",
+      "compatibilityHint": "互換性のあるテキストモデルのみ表示されます。画像専用の接続と、Google ネイティブなどの未対応プロトコルは表示されません。Gemini のテキストモデルには、OpenAI Chat を使用する Google Gemini API 接続を追加してください。",
       "claudeSubscriptionHint": "Claude のサブスクリプションは内蔵の Claude Code エンジンで利用できます。ここで Claude モデルを使うには、API キーを設定済みの対応プロバイダーを選んでください。API の利用料金はサブスクリプションとは別に請求されます。",
       "signInHint": "Cindy にログインすると自動おすすめを使えます。未ログイン時は「カスタム」で設定済みの他のプロバイダーのモデルを選択してください。",
       "chooseAgent": "Agent を選択",
@@ -9513,6 +9515,18 @@
         "recommendedSection": "おすすめ",
         "allPlugins": "すべてのプラグイン",
         "searchResults": "検索結果",
+        "categories": {
+          "label": "用途でプラグインを絞り込む",
+          "all": "すべてのカテゴリ",
+          "productivity": "仕事効率化",
+          "communication": "コミュニケーション",
+          "creative": "制作・デザイン",
+          "knowledge": "検索・知識",
+          "development": "開発ツール",
+          "assistant": "AI アシスタント",
+          "lifestyle": "暮らし・娯楽",
+          "other": "その他"
+        },
         "marketSort": {
           "label": "並べ替え"
         },
@@ -19309,7 +19323,7 @@
       "unknown": "データ待ち",
       "continueHint": "そのまま会話を続けられます。調整はまだ不要です。",
       "unknownHint": "モデルから使用量が報告されると、現在の使用量が表示されます。",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · 残り {{remaining}}",
       "compact": "コンテキストを圧縮",
       "compactHelp": "過去の内容を要約して空きを増やします。一部の詳細は省略される場合があります。",
       "adjust": "ウィンドウを調整",
@@ -26155,7 +26169,7 @@
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",
-    "routesDescription": "複数のソースをひとつの選択肢にまとめます。カスタムルートは指定した複数のモデルをまとめ、ルートがその中から 1 つを選びます。まとめたプロバイダーは同じプロバイダーの複数のアカウントやコンピューターを 1 つにまとめ、いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます。同じブランドのプロバイダーは自動でまとめられます。",
+    "routesDescription": "複数のソースをひとつの選択肢にまとめます。スマートモデルは指定した複数のモデルをまとめ、ルートがその中から 1 つを選びます。スマートプロバイダーは同じプロバイダーの複数のアカウントやコンピューターを 1 つにまとめ、いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます。同じブランドのプロバイダーは自動でまとめられます。",
     "sourceCount_one": "ソース {{count}} 件",
     "sourceCount_other": "ソース {{count}} 件",
     "strategy": {
@@ -26206,7 +26220,7 @@
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
-      "autoTab": "自動",
+      "autoTab": "スマートモデル",
       "routeDefault": "ルート既定",
       "taskEffortHint": "このタスクのみ",
       "draftEffortHint": "このタスクのみ",
@@ -26270,8 +26284,8 @@
       "noteHint": "このルートを使う場面を書いておくと、AI がモデル選択の参考にします。",
       "notePlaceholder": "例：複雑な設計・難しい調査、または普段の軽い作業",
       "routeType": "ルート種別",
-      "routeTypeModel": "カスタムルート",
-      "routeTypeProvider": "まとめたプロバイダー",
+      "routeTypeModel": "スマートモデル",
+      "routeTypeProvider": "スマートプロバイダー",
       "switchTypeConfirmTitle": "ルート種別を切り替えますか？",
       "switchTypeConfirmDescription": "追加済みのソースは削除されます。名前、選び方、例外は残ります。",
       "switchTypeConfirmTargetWarning": "ほかのルートでこのルートを指定している時間帯の例外も削除されます。",
@@ -26296,8 +26310,8 @@
       "chooseModel": "モデルを選択",
       "editSource": "ソースを編集",
       "duplicateSource": "このソース、モデル、実行エンジンの組み合わせはすでにこのルートにあります。",
-      "mergedUnavailable": "まとめたプロバイダーは現在利用できません",
-      "coveredByMerged": "まとめた {{name}} に含まれています。1 回だけ数えます",
+      "mergedUnavailable": "スマートプロバイダーは現在利用できません",
+      "coveredByMerged": "スマートプロバイダー {{name}} に含まれています。1 回だけ数えます",
       "notConnected": "未接続",
       "remove": "このルートから外す",
       "useSource": "このルートで {{name}} を使う",
@@ -26418,8 +26432,8 @@
       "sameModelsCount_other": "同名のモデル {{count}} 件のみ使用"
     },
     "kinds": {
-      "byModel": "カスタムルート",
-      "byProvider": "まとめたプロバイダー"
+      "byModel": "スマートモデル",
+      "byProvider": "スマートプロバイダー"
     },
     "buddies": {
       "title": "バディのモデル",

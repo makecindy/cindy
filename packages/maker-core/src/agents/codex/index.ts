@@ -76,6 +76,10 @@ import {
   isolatedBotProfile,
 } from '../base-agent.js';
 import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
+import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
 import { snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import type { AgentCredentialMode } from '../../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
@@ -149,6 +153,7 @@ import {
   type AutoReviewDecision,
 } from '../shared/auto-review-decision.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
+import { CONTEXT_OVERFLOW_REASON, llamaContextSizeRejection } from '../shared/context-overflow-error.js';
 import { UsageTracker, type UsageSegment } from '../shared/usage-tracker.js';
 import { attachLiveGeneration } from '../shared/live-generation-snapshot.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
@@ -4221,6 +4226,13 @@ assertRouteCurrent();
     }
     const usageTracker = new UsageTracker();
     const translatorRt: CodexRuntimeState = newCodexRuntimeState();
+    const recordRejectedContext = (reason: unknown, message: unknown): boolean => {
+      if (reason !== CONTEXT_OVERFLOW_REASON || typeof message !== 'string') return false;
+      const measured = llamaContextSizeRejection(message);
+      if (!measured) return false;
+      usageTracker.markContextOverflow(measured);
+      return true;
+    };
     const liveUsageSnapshot = () => {
       const speed = codexSpeedSnapshot(translatorRt);
       return attachLiveGeneration({ ...usageTracker.snapshot(), requestUsage: usageTracker.getRequestMetering() }, {
@@ -6291,7 +6303,10 @@ assertRouteCurrent();
         [`mcp_servers.${client.mcpName ?? 'client'}.default_tools_approval_mode`]: 'approve',
       };
       if (hosted) return readHostedMcpConfig();
-      const config = host.getSessionMcpConfig(opts.sessionInstanceId, { vendorOptions: vo });
+      const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
+        vendorOptions: vo,
+        workingDir: opts.workingDir,
+      });
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
         && typeof config['mcp_servers.cindy_helper.url'] !== 'string') {
         throw new Error('Remote Codex Bot tools are not ready. Retry after the active remote task finishes.');
@@ -7946,7 +7961,7 @@ assertRouteCurrent();
         throw error;
       }
     }
-    const developerInstructions = buildCodexDeveloperInstructions({
+    const developerInstructionParts = {
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
       ghostRosterPrompt,
@@ -7964,7 +7979,38 @@ assertRouteCurrent();
       botProfileContextPrompt: reviewMode ? undefined : opts.botProfileContextPrompt,
       botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
       userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
-    });
+    };
+    const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
+    const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
+      const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
+        const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
+        if (!match || config?.[`mcp_servers.${match[1]}.enabled`] === false) return [];
+        return [match[1]];
+      });
+      log.info('session startup context footprint', {
+        ...buildStartupContextFootprint({
+          engine: 'codex',
+          sessionMode: deriveContextSessionMode({
+            reviewMode,
+            remoteHostId: opts.remoteHostId,
+            isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+            hostedGuest,
+          }),
+          mcpServerNames,
+          systemBlocks: {
+            answerDelivery: developerInstructionParts.answerDeliveryPrompt,
+            botProfile: developerInstructionParts.botProfilePrompt,
+            botProfileContext: developerInstructionParts.botProfileContextPrompt,
+            botUserProfile: developerInstructionParts.botUserProfilePrompt,
+            ghostRoster: developerInstructionParts.ghostRosterPrompt,
+            hostSystem: developerInstructionParts.runtimeSystemPrompt,
+            makerMemoryIndex: developerInstructionParts.makerMemoryIndex,
+            makerMemoryRules: developerInstructionParts.makerMemoryRules,
+            userPrompt: developerInstructionParts.userPrompt,
+          },
+        }),
+        });
+    };
     const useProxyChannel = isCodexProxyChannelReady();
     let threadId!: string;
     let sessionRolloutPath: string | undefined;
@@ -8165,6 +8211,7 @@ assertRouteCurrent();
         mutableCatalogModel = resp.model;
       }
       hostedThreadModelCatalog = params.config?.model_catalog_json;
+      logStartupContextFootprint(params.config);
       await captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
@@ -8433,6 +8480,7 @@ assertRouteCurrent();
         }
         threadId = resp.thread.id;
         hostedThreadModelCatalog = params.config?.model_catalog_json;
+        logStartupContextFootprint(params.config);
         await captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
@@ -12917,6 +12965,9 @@ assertRouteCurrent();
             },
             source: 'codex',
           });
+          if (turn.status === 'failed' && recordRejectedContext(classified.reason, classified.message)) {
+            eventQueue.push({ type: 'status', data: { status: 'Done', ...liveUsageSnapshot(), isRunning: false }, source: 'codex' });
+          }
         } else if (turn.status === 'failed') {
           // failed turn 缺 error detail 时也必须推 terminal error —— 否则 renderer
           // 的 state.error 不置位, running→stopped 的通知链路把这次失败当正常完成
@@ -14183,6 +14234,8 @@ assertRouteCurrent();
           // the true latest request context size while turn totals match `delta`.
           // Root foreground segments settle at turn boundary (`done`, terminal `error`,
           // or non-done flush) rather than emitting an extra event per intermediate frame.
+          const hadRequestThisTurn = usageTracker.getCacheStats().turn.apiCalls > 0;
+          const previousContextTokens = usageTracker.snapshot().contextTokens;
           for (const seg of acceptedSegments) {
             usageTracker.ingestApiCallUsage(seg);
           }
@@ -14196,7 +14249,11 @@ assertRouteCurrent();
           }
           // The tool can run for minutes with no further delta to flush this settlement, and a
           // request's own reading must not wait for the next request's events (at most one a request).
-          if (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading)) pushStatus(lastStatusText);
+          // A new request can consume a large tool result without producing a speed sample.
+          // Publish its context once while this turn is active, even if no text delta follows.
+          const contextChanged = isTurnInFlight && currentTurnId === params.turnId
+            && hadRequestThisTurn && totalInput > 0 && totalInput !== previousContextTokens;
+          if (contextChanged || (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading))) pushStatus(lastStatusText);
           else maybePushUsageRefresh();
           // Maker Memory flush 观察 (A 轻版: 只打日志). makerMemoryEnabled 关时 controller 为 null。
           if (memoryFlushController) {
@@ -14973,6 +15030,8 @@ assertRouteCurrent();
           ...eventQueue,
           push(ev: AgentEvent): boolean {
             if (ev.type === 'error' && isTerminalAgentErrorEvent(ev)) {
+              const data = ev.data as { reason?: unknown; message?: unknown };
+              recordRejectedContext(data?.reason, data?.message);
               const unsettledUsage = takeUnsettledTurnUsage(effectiveParams.turnId || currentTurnId || undefined);
               if (unsettledUsage && ev.data && typeof ev.data === 'object') {
                 return eventQueue.push({

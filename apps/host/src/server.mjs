@@ -371,8 +371,9 @@ export function createHostServer(input) {
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
         if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
+          const trustedNativeClient = isTrustedNativeClient();
           const documentFromUntrusted = expectedInstance !== undefined
-            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined && !isTrustedNativeClient();
+            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined && !trustedNativeClient;
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
           if (nativeUninstallDrain && body?.args?.[0]?.phase !== 'settle') {
@@ -390,12 +391,15 @@ export function createHostServer(input) {
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           let routed;
           try {
-            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal, trustedNativeClient: isTrustedNativeClient() });
+            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal, trustedNativeClient });
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
           }
-          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
+          if (!response.writableEnded && !response.destroyed) {
+            const result = routed.finalizeReply?.() ?? routed;
+            send(response, result.status, result.body);
+          }
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();

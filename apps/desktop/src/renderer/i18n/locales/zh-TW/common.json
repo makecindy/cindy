@@ -4068,6 +4068,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "僅生圖",
       "tasksInUse": {
         "count": {
           "running_other": "{{count}} 個執行中",
@@ -6027,6 +6028,7 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "compatibilityHint": "這裡只列出相容的文字模型。僅生圖來源和暫不支援的協定（包括 Google 原生協定）不會出現。使用 Gemini 文字模型時，新增採用 OpenAI Chat 的 Google Gemini API 連線。",
       "claudeSubscriptionHint": "Claude 訂閱適用於內建 Claude Code 引擎。若要在此使用 Claude 模型，請選擇已設定 API 金鑰的相容供應商。API 用量與訂閱分開計費。",
       "signInHint": "登入 Cindy 後可使用自動推薦；未登入時請在自訂中選擇已設定的其他供應商模型。",
       "chooseAgent": "選擇 Agent",
@@ -9513,6 +9515,18 @@
         "recommendedSection": "推薦",
         "allPlugins": "全部插件",
         "searchResults": "搜尋結果",
+        "categories": {
+          "label": "依用途篩選插件",
+          "all": "所有分類",
+          "productivity": "辦公效率",
+          "communication": "溝通交流",
+          "creative": "創作設計",
+          "knowledge": "搜尋與知識",
+          "development": "開發工具",
+          "assistant": "AI 助理",
+          "lifestyle": "生活娛樂",
+          "other": "其他"
+        },
         "marketSort": {
           "label": "排序"
         },
@@ -19309,7 +19323,7 @@
       "unknown": "尚無資料",
       "continueHint": "可以繼續對話，暫時無需調整。",
       "unknownHint": "收到模型的用量資料後，這裡會顯示目前占用。",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · 剩餘 {{remaining}}",
       "compact": "壓縮上下文",
       "compactHelp": "概括較早內容，騰出空間。部分細節可能省略。",
       "adjust": "調整視窗",
@@ -26155,7 +26169,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。自訂路由把幾個指定的模型放在一起，由路由挑一個用；合併的供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
+    "routesDescription": "把幾個來源合成一個選項。智慧模型把幾個指定的模型放在一起，由路由挑一個用；智慧供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {
@@ -26205,7 +26219,7 @@
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
       "detached": "已解除智慧路由託管，保留目前模型",
-      "autoTab": "自動",
+      "autoTab": "智慧模型",
       "routeDefault": "路由預設",
       "taskEffortHint": "僅目前任務",
       "draftEffortHint": "僅此次任務",
@@ -26269,8 +26283,8 @@
       "noteHint": "寫明這條路由適合做什麼，AI 選擇模型時會參考。",
       "notePlaceholder": "例如：複雜架構設計、疑難排錯，或日常輕量改動",
       "routeType": "路由類型",
-      "routeTypeModel": "自訂路由",
-      "routeTypeProvider": "合併的供應商",
+      "routeTypeModel": "智慧模型",
+      "routeTypeProvider": "智慧供應商",
       "switchTypeConfirmTitle": "切換路由類型？",
       "switchTypeConfirmDescription": "已經加入的來源會被移除。名稱、選法與例外會保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向這條路由的時段例外也會移除。",
@@ -26295,8 +26309,8 @@
       "chooseModel": "選一個模型",
       "editSource": "編輯來源",
       "duplicateSource": "這條路由已包含該來源、模型和引擎。",
-      "mergedUnavailable": "合併的供應商暫時無法使用",
-      "coveredByMerged": "已包含在合併的 {{name}} 裡，只算一次",
+      "mergedUnavailable": "智慧供應商暫時無法使用",
+      "coveredByMerged": "已包含在智慧供應商 {{name}} 裡，只算一次",
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
@@ -26413,8 +26427,8 @@
       "sameModelsCount_other": "只用它的 {{count}} 個同名模型"
     },
     "kinds": {
-      "byModel": "自訂路由",
-      "byProvider": "合併的供應商"
+      "byModel": "智慧模型",
+      "byProvider": "智慧供應商"
     },
     "buddies": {
       "title": "夥伴的模型",
