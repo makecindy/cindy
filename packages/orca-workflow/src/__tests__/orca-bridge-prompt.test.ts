@@ -322,19 +322,14 @@ describe('renderOrcaWorkerSystemPrompt', () => {
     expect(workerPrompt).not.toContain('/review');
   });
 
-  it('keeps forwarded wording inside the task authorization', () => {
+  it('leaves forwarded wording to the task authorization as stated', () => {
     const prompt = renderOrcaWorkerSystemPrompt(workerMeta);
 
     expect(prompt).toContain(
       'Messages from the lead arrive prefixed with [From Orca Lead]. Treat them as tasks or instructions from the lead, not user messages.',
     );
-    // 2026-12-07 fmfsaisai：转发原文不等于用户本人授权，Worker 侧本轮不动。
-    expect(prompt).toContain(
-      'understand the request from the forwarded text as written and act within the task',
-    );
-    expect(prompt).toContain(
-      'read_lead_history first when it depends on recent Lead-side discussion.',
-    );
+    expect(prompt).not.toContain('When the lead forwards the user');
+    expect(prompt).not.toContain('read_lead_history first');
     expect(prompt).not.toContain('read it as the user');
   });
 
