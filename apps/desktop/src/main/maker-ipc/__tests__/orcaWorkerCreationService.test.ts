@@ -2909,14 +2909,14 @@ describe('OrcaWorkerCreationService', () => {
     { explicit: undefined, visible: null, expected: null },
   ])('uses the advertised source when a Codex Lead creates a Claude Worker: %j', async ({ explicit, visible, expected }) => {
     const model = 'claude-sonnet-4-6';
-    const resolveVisibleProviderIdForModel = vi.fn(async () => visible);
+    const getVisibleProviderResolver = vi.fn(async () => () => visible);
     const { deps, service } = createDeps({
       getProviderRoutingContext: async () => ({
         ...providerRoutingContext({
           'claude-code': ['anthropic', 'alternate'].map(id => ({ id, name: id, models: [model] })),
           codex: [],
         }),
-        resolveVisibleProviderIdForModel,
+        getVisibleProviderResolver,
       }),
     });
     const result = await service.createWorker({
@@ -2929,7 +2929,23 @@ describe('OrcaWorkerCreationService', () => {
       expect(result).toMatchObject({ ok: true, resolved: { providerId: expected } });
       expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ providerId: expected }));
     }
-    expect(resolveVisibleProviderIdForModel).toHaveBeenCalledTimes(explicit ? 0 : 1);
+    expect(getVisibleProviderResolver).toHaveBeenCalledTimes(explicit ? 0 : 1);
+  });
+
+  it('uses the first visible model when a cross-agent worker has no saved model', async () => {
+    const models = ['hidden', 'default-off', 'visible'];
+    const getVisibleProviderResolver = vi.fn(async () => (model: string) => model === 'visible' ? 'alternate' : null);
+    const { service, deps } = createDeps({
+      getAvailableModels: () => models.map(id => ({ id })),
+      getProviderRoutingContext: async () => ({
+        ...providerRoutingContext({ 'claude-code': [{ id: 'alternate', name: 'Alternate', models }], codex: [] }),
+        getVisibleProviderResolver,
+      }),
+    });
+    const result = await service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'claude-code' });
+    expect(result).toMatchObject({ ok: true, resolved: { model: 'visible', providerId: 'alternate' } });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'visible', providerId: 'alternate' }));
+    expect(getVisibleProviderResolver).toHaveBeenCalledTimes(1);
   });
 
   it('returns a route-specific error when no connected provider offers an explicit worker model', async () => {

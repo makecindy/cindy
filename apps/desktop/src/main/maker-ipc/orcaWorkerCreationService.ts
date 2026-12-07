@@ -185,7 +185,7 @@ export interface OrcaWorkerProviderRoutingContext {
   availability: Record<AgentKind, OrcaWorkerProviderSnapshot[]>;
   resolveDefaultProviderIdForModel(agent: AgentKind, model: string): string | null;
   /** Discovery's default for a new worker without a pinned or inherited source. */
-  resolveVisibleProviderIdForModel?(agent: AgentKind, model: string): Promise<string | null>;
+  getVisibleProviderResolver?(agent: AgentKind): Promise<(model: string) => string | null>;
 }
 
 /** worker 创建边界只依赖 model 的运行能力，不直接耦合完整 capabilities 类型。 */
@@ -602,27 +602,6 @@ type ResolveWorkerModelIdResult =
   | { ok: false; message: string };
 
 const ORCA_MANAGED_GATEWAY_PROVIDER_ID = 'xd';
-
-/** Worker 的候选 model；此函数只读快照，不迁移 Lead/default 的持久化值。 */
-function selectWorkerModel(params: {
-  input: OrcaWorkerCreateParams;
-  lead: OrcaLeadSessionSnapshot;
-  defaults: OrcaWorkerDefaultsSnapshot;
-  /** Worker 那一处的目录里有 Lead 的模型(或与 Lead 同一处)时才沿用它；缺省沿用。 */
-  inheritLeadModel?: boolean;
-  availableModels: readonly OrcaWorkerModelCapabilities[];
-  providers: readonly OrcaWorkerProviderSnapshot[];
-}): string {
-  const { input, lead, defaults, inheritLeadModel = true } = params;
-  return input.model
-    ?? defaults.model
-    ?? (input.agent === lead.agentKind && inheritLeadModel ? lead.model : undefined)
-    // 新建任务草稿还没推过来时不写死型号：取目录里排第一、且有已连接来源提供的模型；
-    // 一个都没有则留空，由后续模型解析明确报错。
-    ?? params.availableModels.find((model) =>
-      params.providers.some((provider) => provider.models.includes(model.id)))?.id
-    ?? '';
-}
 
 /**
  * 将旧短 ID 解析为 managed Gateway 的规范 ID。
@@ -1588,14 +1567,22 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       params.model === undefined
       && defaults.model !== undefined
       && defaults.model !== null;
-    const selectedModel = explicitModelResolution?.model ?? selectWorkerModel({
-      input: params,
-      lead,
-      defaults,
-      inheritLeadModel: sameLocationAsLead || availableModels.some((model) => model.id === lead.model),
-      availableModels,
-      providers: agentProviders,
-    });
+    const canInheritLead = params.agent === lead.agentKind && (availableModels.some(m => m.id === lead.model)
+      || (sameLocationAsLead && !providerRouting.remoteWorkerDefaults));
+    let selectedModel = explicitModelResolution?.model ?? defaults.model ?? (canInheritLead ? lead.model : undefined);
+    let visibleProviderForModel: ((model: string) => string | null) | undefined;
+    if (selectedModel == null) {
+      if (explicitSourceId === null) {
+        visibleProviderForModel = await providerRouting.getVisibleProviderResolver?.(params.agent);
+      }
+      const sources = explicitSourceId === null ? agentProviders : agentProviders.filter(p => p.id === explicitSourceId);
+      selectedModel = availableModels.find(model => visibleProviderForModel
+        ? visibleProviderForModel(model.id) !== null
+        : sources.some(provider => provider.models.includes(model.id)))?.id ?? '';
+      if (!selectedModel && visibleProviderForModel) {
+        return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: `${params.agent} 没有可见的可用模型。` };
+      }
+    }
     const leadProviderId =
       params.agent === routeLead.agentKind && typeof routeLead.providerId === 'string' && routeLead.providerId.trim()
         ? routeLead.providerId.trim()
@@ -1693,9 +1680,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       ? inheritedProviderSnapshot
       : undefined;
     const needsImplicitSource = explicitSourceId === null && !inheritedProvider && !inheritedLeadProviderUnusable;
-    const visibleDefault = needsImplicitSource && providerRouting.resolveVisibleProviderIdForModel;
+    if (needsImplicitSource && !visibleProviderForModel) {
+      visibleProviderForModel = await providerRouting.getVisibleProviderResolver?.(params.agent);
+    }
+    const visibleDefault = needsImplicitSource && visibleProviderForModel;
     const defaultProviderId = visibleDefault
-      ? await visibleDefault(params.agent, resolvedConfig.model)
+      ? visibleDefault(resolvedConfig.model)
       : providerRouting.resolveDefaultProviderIdForModel(params.agent, resolvedConfig.model);
     const resolved = {
       ...resolvedConfig,

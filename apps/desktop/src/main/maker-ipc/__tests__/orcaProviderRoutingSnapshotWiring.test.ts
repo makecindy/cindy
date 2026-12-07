@@ -248,8 +248,9 @@ describe('localAvailableModels (#6970)', () => {
       expect(shared.providers.map(p => p.id)).toEqual(['alternate']);
       expect(shared.defaultProviderId).toBe('alternate');
     }
-    expect(await full.resolveVisibleProviderIdForModel!(agent, 'shared')).toBe('alternate');
-    expect(await full.resolveVisibleProviderIdForModel!(agent, 'hidden')).toBeNull();
+    const visibleProvider = await full.getVisibleProviderResolver!(agent);
+    expect(visibleProvider('shared')).toBe('alternate');
+    expect(visibleProvider('hidden')).toBeNull();
     expect(deviceAvailableModels(views, agent).flatMap(m => m.providers.map(p => p.id))).not.toContain('whole-hidden');
     expect(full.availability[agent].find(p => p.id === 'whole-hidden')?.models).toContain('explicit-on');
     expect(full.availability[agent].find(p => p.id === 'anthropic')?.models).toContain('hidden');

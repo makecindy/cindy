@@ -89,7 +89,7 @@ export function deviceWorkerRoutingContext(views: ProviderView[], agent: AgentKi
       const sameAgent = lead.agentKind === kind;
       const leadModelOffered = sameAgent && models.some((model) => model.id === lead.model);
       return {
-        model: leadModelOffered ? lead.model : models[0]?.id,
+        model: leadModelOffered ? lead.model : undefined,
         providerId: leadModelOffered ? lead.providerId : null,
       };
     },
@@ -298,8 +298,10 @@ export function buildLocalProviderRoutingContext(
       pi: availabilityFor('pi'),
     },
     ...(prepareImplicitProviderViews && {
-      resolveVisibleProviderIdForModel: async (agent: AgentKind, model: string) =>
-        effectiveSourceIdForModel(await prepareImplicitProviderViews(views), null, model, agent),
+      getVisibleProviderResolver: async (agent: AgentKind) => {
+        const visible = await prepareImplicitProviderViews(views);
+        return (model: string) => effectiveSourceIdForModel(visible, null, model, agent);
+      },
     }),
     resolveDefaultProviderIdForModel: (agent, model) =>
       effectiveSourceIdForModel(views, null, model, agent),

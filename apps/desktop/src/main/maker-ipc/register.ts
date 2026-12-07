@@ -21145,9 +21145,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Worker 的 Agent 在另一台电脑(或分享)运行：模型与来源按那台的目录。
       ? {
           ...deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId), agent ?? 'claude-code'),
-          resolveVisibleProviderIdForModel: async (kind, model) => {
+          getVisibleProviderResolver: async (kind) => {
             const views = await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId, { visibleOnly: true });
-            return effectiveSourceIdForModel(views.filter(view => !view.hidden), null, model, kind);
+            const visible = views.filter(view => !view.hidden);
+            return model => effectiveSourceIdForModel(visible, null, model, kind);
           },
         }
       : agent === 'codex' && remoteHostId
