@@ -29,7 +29,11 @@ import {
   finishNewSessionVoiceRecording,
   newSessionVoiceComposerProps,
 } from '@/session/newSessionVoiceInput';
-import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+import {
+  NEW_SESSION_VOICE_DICTATION_SCOPE,
+  applyNewSessionVoiceDictation,
+  useNewSessionVoiceDictationMarks,
+} from '@/session/useNewSessionVoiceDictation';
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
@@ -571,8 +575,6 @@ interface WorktreeBranchCompatibilitySelection {
   sourceBranch: string;
 }
 
-const NEW_SESSION_VOICE_DICTATION_SCOPE = 'new-session';
-
 export default function NewRemoteSessionScreen() {
   const creatingRef = useRef(false);
   return (
@@ -1096,6 +1098,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const latestUploadError = useRef<string | null>(null);
   const outboxRecoveryRef = useRef<DurableOutboxRecord | null>(null);
   const userTouchedDeviceRef = useRef(false);
+  const {
+    marks: voiceDictationMarks,
+    noteRestoredFirstMessage: noteRestoredVoiceDictation,
+  } = useNewSessionVoiceDictationMarks(draft.firstMessage);
   const restoreCreationDraft = useCallback((
     saved: NewSessionDraft,
     files: RemoteSerializedAttachment[],
@@ -1127,7 +1133,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       plan,
       controlledDeviceId,
     );
-  }, []);
+    noteRestoredVoiceDictation(saved);
+  }, [noteRestoredVoiceDictation]);
   const leaveForeignOutboxRecovery = useCallback(() => {
     const record = outboxRecoveryRef.current;
     if (!record || record.accountId === getMobileAuthOwner().accountKey) return false;
@@ -2210,11 +2217,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ),
     [browseEntries, showHiddenDirectories],
   );
-
-  const [voiceDictationMarks] = useState(createComposerVoiceDictationMarks);
-  useEffect(() => {
-    voiceDictationMarks.noteDraft(NEW_SESSION_VOICE_DICTATION_SCOPE, draft.firstMessage);
-  }, [draft.firstMessage, voiceDictationMarks]);
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
     patchNewSessionDraft(
@@ -5154,12 +5156,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (latestDraftText === null) return;
         effectiveDraft = { ...effectiveDraft, firstMessage: latestDraftText };
       }
-      {
-        const { voiceDictation: _previous, ...withoutVoiceDictation } = effectiveDraft;
-        effectiveDraft = voiceDictationMarks.has(NEW_SESSION_VOICE_DICTATION_SCOPE) && effectiveDraft.firstMessage.trim()
-          ? { ...withoutVoiceDictation, voiceDictation: true }
-          : withoutVoiceDictation;
-      }
+      effectiveDraft = applyNewSessionVoiceDictation(
+        effectiveDraft, voiceDictationMarks.has(NEW_SESSION_VOICE_DICTATION_SCOPE));
       await waitForPastePlaceholdersSettled();
       if (!isCurrentOwner() || !ensureDeviceAlive() || !navigation.isFocused()) return;
       const sendAttachments = [...attachmentsRef.current];

@@ -5434,6 +5434,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 clientId: firstMessageIdentity.clientId,
                 attachments: excludeCommentScreenshots(recoveredFiles, browserComments),
                 browserComments,
+                ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
               };
             };
             failedPreview = () => {
@@ -5806,6 +5807,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 clientId: firstMessageIdentity.clientId,
                 attachments: excludeCommentScreenshots(recoveredFiles, browserComments),
                 browserComments,
+                ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
               };
             };
             failedPreview = () => {
@@ -5979,6 +5981,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               text: preNavDraftDoc ?? plainTextToTiptapDoc(message),
               attachments: excludeCommentScreenshots(rehydratedFiles, preNavBrowserComments),
               browserComments: preNavBrowserComments,
+              ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
             });
             emitAutoTitlePreviewCleared(newSession.id);
             clearSessionStarting(newSession.id);
@@ -6582,7 +6585,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const recoveryFragment = () => {
               const browserComments = rewriteBrowserCommentsFromRehomedFiles(submittedDraft.browserComments, recoveredFiles);
               return { ...submittedDraft, clientId: firstMessageIdentity.clientId,
-                attachments: excludeCommentScreenshots(recoveredFiles, browserComments), browserComments };
+                attachments: excludeCommentScreenshots(recoveredFiles, browserComments), browserComments,
+                ...(opts?.voiceDictation ? { voiceDictation: true } : {}) };
             };
             failedPreview = () => {
               if (!isCurrentDataOwner()) return;
@@ -6979,6 +6983,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
                   attachments: excludeCommentScreenshots(rehomedFiles, rehomedComments),
                   browserComments: rehomedComments,
+                  ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
                 });
                 emitAutoTitlePreviewCleared(newSession.id);
                 clearSessionStarting(newSession.id);
@@ -7271,6 +7276,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 clientId: firstMessageIdentity.clientId,
                 attachments: excludeCommentScreenshots(recoveredFiles, browserComments),
                 browserComments,
+                ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
               };
             };
             failedPreview = () => {
@@ -7518,6 +7524,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
               attachments: excludeCommentScreenshots(rehydratedFiles, preNavBrowserComments),
               browserComments: preNavBrowserComments,
+              ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
             });
             emitAutoTitlePreviewCleared(newSession.id);
             clearSessionStarting(newSession.id);

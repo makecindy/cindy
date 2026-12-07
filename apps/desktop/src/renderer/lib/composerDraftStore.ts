@@ -59,6 +59,7 @@ export interface RemoteOptimisticDraftFragment {
   text: JSONContent | null;
   attachments: readonly AttachedFile[];
   browserComments: readonly BrowserCommentDraftItem[];
+  voiceDictation?: boolean;
 }
 
 export interface RemoteOptimisticDraftSnapshot {
@@ -791,6 +792,7 @@ export function restoreRemoteOptimisticDraft(
     silent: effectiveOverride !== undefined,
     preserveRemoteOptimisticRecovery: true,
   });
+  if (fragment.voiceDictation && tiptapDocHasContent(fragment.text)) voiceDictatedDraftKeys.add(key);
   const saved = drafts.get(key) ?? restored;
   rememberBatchSnapshot(saved);
   return saved;

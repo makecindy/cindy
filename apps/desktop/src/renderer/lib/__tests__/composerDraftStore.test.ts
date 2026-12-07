@@ -373,6 +373,31 @@ describe('voice dictation marker', () => {
       setComposerDraftOwner(null);
     }
   });
+
+  it('restores the marker with a failed dictated first message and only adds it', () => {
+    try {
+      restoreRemoteOptimisticDraft('voice-restore-dictated', {
+        clientId: 'first-dictated', text: plainTextToTiptapDoc('spoken first message'),
+        attachments: [], browserComments: [], voiceDictation: true,
+      });
+      expect(hasComposerVoiceDictation('voice-restore-dictated')).toBe(true);
+
+      restoreRemoteOptimisticDraft('voice-restore-typed', {
+        clientId: 'first-typed', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-typed')).toBe(false);
+
+      markComposerVoiceDictation('voice-restore-kept');
+      restoreRemoteOptimisticDraft('voice-restore-kept', {
+        clientId: 'first-typed-kept', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-kept')).toBe(true);
+    } finally {
+      for (const key of ['voice-restore-dictated', 'voice-restore-typed', 'voice-restore-kept']) clearDraft(key);
+    }
+  });
 });
 
 describe('draft discard lifecycle', () => {

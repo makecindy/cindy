@@ -10,6 +10,7 @@ import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInput
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -36,6 +37,7 @@ const voiceDictationBindings = () => ({
   voiceDictationMarks: createComposerVoiceDictationMarks(),
   voiceDictationScope: () => 'task',
   NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
+  applyNewSessionVoiceDictation,
 });
 function pageCallback(name: string, bindings: Record<string, unknown>) {
   const compiled = pageCallbacks.get(name);
