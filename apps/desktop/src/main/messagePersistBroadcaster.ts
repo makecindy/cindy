@@ -1752,9 +1752,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
     }
     const existingPersistId =
-      (acpPlan || (!acpTool && isUpdatableToolUse(toolName))) && toolUseId
-        ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
-        : undefined;
+      acpPlan
+        ? codexPlanRowByTurnToolUseId.get(sessionId)?.get(toolUseId)?.persistId
+        : !acpTool && isUpdatableToolUse(toolName) && toolUseId
+          ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
+          : undefined;
     if (existingPersistId) {
       const content = { toolUseId, toolName, input: persistedInput };
       enqueueWrite(`tool_use_update:${sessionId}:${existingPersistId}`, () =>

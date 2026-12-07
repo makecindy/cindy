@@ -1039,6 +1039,7 @@ describe('update_plan tool_use persistence', () => {
     const tool = { toolName: 'update_plan', toolUseId: 'plan:owned', runtimeActivity: 'snapshot' };
     const plan = [{ step: 'Run tests', status: 'in_progress' }];
     const first = onToolUseEvent(SESSION, { ...tool, input: { plan: [] } }, null, 'turn', undefined, undefined, true);
+    resetTurnPersistState(SESSION);
     const second = onToolUseEvent(SESSION, { ...tool, input: { plan } }, null, 'turn', undefined, undefined, true);
     expect(first).toBe(second);
     const event = { type, data: { ...data, acpPlanTurnId: 'owned' } };

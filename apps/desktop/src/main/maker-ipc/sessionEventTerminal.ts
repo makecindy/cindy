@@ -567,7 +567,9 @@ export function finishSessionTerminalEvent(
       // 逻辑 turn 结束:跨段存活的计划行引用到此回收(continuation boundary
       // 上必须保留,否则最终 done 找不到计划行 → 无章无失败印记 → 胶囊永久
       // 钉住,review P1-1)。
-      clearCodexPlanRowsForSession(session.id);
+      // ACP removes its own row in persistAcpPlanTerminal. An unowned or late
+      // terminal must leave the current ACP prompt's row available.
+      if (session.agentKind !== 'acp') clearCodexPlanRowsForSession(session.id);
     }
     preserveTurnPersistStateForBackground(session.id);
     resetTurnPersistState(session.id);
