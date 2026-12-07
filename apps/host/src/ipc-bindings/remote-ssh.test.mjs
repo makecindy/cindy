@@ -1947,11 +1947,6 @@ esac
   await fs.access(started);
 });
 
-/*
- * Batch 2c integration: trusted Desktop's delegated IPC, Host HTTP, the ordinary
- * task table and durable queue, and a real SSH daemon transport. The remote
- * shell and the Codex harness answer with synthetic directory and turn data.
- */
 const SSH_PROJECT = '/tmp';
 const SAVED_TASK_ID = 'fixture-saved-project';
 const TASK_DRAFT = {
@@ -2051,7 +2046,6 @@ async function sshTaskFixture(t, {
             };
           },
           addProject(id) {
-            // Legacy Desktop SSH project rows store the selected directory as workingDir.
             database.drizzle.insert(sessions).values(sessionCreateToRow(SAVED_TASK_ID, {
               ...TASK_DRAFT, remoteHostId: id, workspaceKind: 'project',
             }, Date.now())).run();
@@ -2211,11 +2205,6 @@ for (const boundary of ['stored alias', 'hold', 'owner']) {
 }
 
 
-/*
- * Review regressions through the same Desktop worker proxy or authenticated
- * loopback task paths. All writes target disposable SQLite files. Latches
- * control the worker receipt and the exact transition after INSERT.
- */
 function workerSessionCreator(f, runInsert) {
   const { db } = f.taskOptions;
   const proxy = createDrizzleProxy({

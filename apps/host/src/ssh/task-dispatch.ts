@@ -35,7 +35,6 @@ export function checkSshDispatch(id: string, facts: { remoteHostId?: string | nu
   return scope;
 }
 
-/** Shared Codex transport looks up the current dispatch at the write boundary. */
 export function assertSshDispatchHost(hostId: string) {
   const scope = dispatchScope.getStore();
   if (!scope) return;

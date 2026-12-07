@@ -39,9 +39,6 @@ const CREATE_FIELDS = new Set([
 const directoryError = () => createIpcError('PERMISSION_DENIED', 'Choose a saved project on this SSH host');
 
 function assertSavedProject(db: Db, { remoteHostId, workingDir }: Selection) {
-  // Desktop's saved SSH projects come from active task directories. The legacy
-  // rows can omit projectDir. A row with a different projectDir is a different
-  // execution checkout and cannot grant either directory through its grouping.
   const saved = db.select({ id: sessions.id }).from(sessions).where(and(
     eq(sessions.remoteHostId, remoteHostId),
     eq(sessions.workingDir, workingDir),

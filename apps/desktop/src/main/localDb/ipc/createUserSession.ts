@@ -38,9 +38,7 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 
 export interface UserSessionCreatePorts {
   assertCurrent?: () => void;
-  /** Write admission, checked in the same turn as INSERT. A committed write uses assertCurrent for its receipt. */
   assertBeforeInsert?: () => void;
-  /** Ignore the local New Maker draft when resolving omitted provider/effort. */
   ignoreLocalDraftDefaults?: boolean;
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;

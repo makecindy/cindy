@@ -655,8 +655,6 @@ test('move: an idle Codex task moves to a project; its runtime is closed, and th
   assert.ok((await listRecentWorkdirs()).find(entry => entry.path === storedDir(to))?.lastUsedAt > new Date(1_000).toISOString());
 });
 
-// L338, unit: preserve the executor cleanup for cold Pi/Codex tasks even when Maker
-// has already released its live session but executor bindings can still exist.
 test('move: a legacy SSH project cannot mint a saved directory through the generic update', async t => {
   const f = await fixture(t);
   const id = 'legacy-ssh-project';

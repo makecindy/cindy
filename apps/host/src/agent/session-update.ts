@@ -75,8 +75,6 @@ export function createHostSessionUpdate(deps: {
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
-    // Saved SSH task directories anchor new task admission. The generic update
-    // has no trusted remote directory selection and cannot move that anchor.
     if (patch.workingDir !== undefined || patch.workspaceKind === 'project') {
       const [stored] = await db.select({
         remoteHostId: sessionTable.remoteHostId,
