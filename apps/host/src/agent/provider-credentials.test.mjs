@@ -257,7 +257,7 @@ async function heldCatalog(t, ownerId) {
     readKey: () => key, writeKey: value => { if (!writable) return false; key = value; return true; },
     request: async () => respond(),
     publish: status => catalog.noteCredentialStatus(status),
-    onKeyChanged: () => {},
+    onKeyChanged: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0,
   });
   t.after(() => access.close());
   assert.equal((await access.start()).state, 'ok');

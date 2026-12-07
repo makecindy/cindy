@@ -454,6 +454,10 @@ type LinkState = 'connecting' | 'connected' | 'releasing' | 'released' | 'closed
 /** 尚未完成的远程启动(按任务 id)：任务结束或用户改选时只退役这些尝试。 */
 const pendingStarts = new Map<string, Set<(reason?: Error) => void>>();
 
+export function hasPendingRemoteStart(sessionId: string): boolean {
+  return pendingStarts.has(sessionId);
+}
+
 /**
  * 任务被删除或归档时调用。第一次启动还没完成(对方可能还在准备、在供应商组里换电脑或启动 Agent)的，
  * 立即告诉对方结束这个任务，不让它迟到地启动并跑完这一轮(2026-10-22：慢启动期间删掉的任务，对方几分钟后
@@ -750,6 +754,7 @@ async function prepareAndStartRemoteAgentSession(
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
   /** 正在连或连着的那条连接(Codex 的执行环境帧经它推给对方)。 */
   let active: RemoteAgentRunClient | null = null;
+  let latestRunId: string | undefined;
   let linkState: LinkState = 'connecting';
   let idleReclaimedByHost = false;
   /** 远端连回成功后待附带给下一条 send 的一次性本机后台命令说明标记。 */
@@ -1141,6 +1146,7 @@ async function prepareAndStartRemoteAgentSession(
     }, deps.newId, deps.log);
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     active = client;
+    latestRunId = client.runId;
     let remoteStarted = false;
     try {
       const raw = await client.open(kind, payload, reconnect ? undefined : requireOpen,
@@ -1580,6 +1586,19 @@ async function prepareAndStartRemoteAgentSession(
   }
 
   const link: RemoteAgentLink = {
+    guardRunForArchive(runId, phase) {
+      if (latestRunId !== runId || reconnecting || releasing || inflight || relay?.busy()
+        || controller?.hasActiveTurn() || linkState === 'connecting') return false;
+      if (phase === 'seal') {
+        linkState = 'closed';
+        if (active) {
+          active.abandon('closed');
+          closeRunMcpInstance(active.runId);
+          active = null;
+        }
+      }
+      return true;
+    },
     live: async () => {
       if (reconnecting) return reconnecting.catch(() => null);
       return linkState === 'connected' ? active : null;

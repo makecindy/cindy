@@ -39,6 +39,24 @@ afterEach(() => {
 });
 
 describe('skillhub/snapshot', () => {
+  it('reads and diffs the snapshot scoped to the active owner', async () => {
+    const dir = makeTmpDir();
+    try {
+      const { computeSnapshotDiff, getSnapshotPath, snapshotExists, writeSnapshot } = await import('../snapshot');
+      const ownerId = 'fixture-owner';
+      writeFile(dir, 'SKILL.md', 'published');
+      await writeSnapshot(dir, 'demo-skill', ownerId);
+      expect(fs.existsSync(path.join(getSnapshotPath('demo-skill', ownerId), 'SKILL.md'))).toBe(true);
+      expect(snapshotExists('demo-skill', ownerId)).toBe(true);
+      writeFile(dir, 'SKILL.md', 'edited');
+      const diff = await computeSnapshotDiff(dir, 'demo-skill', ownerId);
+      expect(diff).toMatchObject({ hasSnapshot: true, changes: [{ path: 'SKILL.md', oldContent: 'published', newContent: 'edited' }] });
+      expect(await computeSnapshotDiff(dir, 'demo-skill', null)).toEqual({ hasSnapshot: false, changes: [] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps declared dotfile fixtures and excludes sensitive dotfiles', async () => {
     const dir = makeTmpDir();
     try {

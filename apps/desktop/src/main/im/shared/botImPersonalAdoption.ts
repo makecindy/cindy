@@ -19,6 +19,7 @@
  * 传输层装配由 im/index.ts 注入(configureBotImPersonalAdoption), 这里不 import host.ts。
  */
 
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { ipcMain } from 'electron';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
@@ -222,6 +223,7 @@ export async function switchPersonalBotReplyTarget(
   apply: () => void,
   options?: { allowWhileBusy?: boolean },
 ): Promise<void> {
+  assertDesktopImWritable(channel);
   const current = deps;
   if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
   if (inFlight) throwIpcError('PRECONDITION_FAILED', 'ADOPT_IN_PROGRESS');
@@ -257,6 +259,7 @@ export async function switchPersonalBotReplyTarget(
 
 /** 把个人 bot 移给伙伴: 先停个人 bot, 再按添加平台建连; 失败把个人 bot 恢复原样。 */
 export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promise<BotImConnectionAddResult> {
+  assertDesktopImWritable(input.channel);
   const current = deps;
   if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
   if (!ownerScopedImSecrets.isAvailable()) throwIpcError('PRECONDITION_FAILED', 'SECRET_STORAGE_UNAVAILABLE');

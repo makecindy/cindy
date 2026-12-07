@@ -24,6 +24,9 @@ export interface ConnectionPoolDeps {
   logger: RemoteHostDeps['logger'];
   /** Shared trust store with the caller's file lock. Connects fail closed when absent. */
   hostKeys?: HostKeyStore;
+  captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
+  requestPassphrase?: RemoteHostDeps['requestPassphrase'];
+  captureReconnectTarget?: RemoteHostDeps['captureReconnectTarget'];
   formatHostKeyError?: RemoteHostDeps['formatHostKeyError'];
   formatAgentUnavailableError?: RemoteHostDeps['formatAgentUnavailableError'];
 }
@@ -139,6 +142,9 @@ export class ConnectionPool {
     const host = new RemoteHost(cfg, {
       logger: this.deps.logger,
       hostKeys: this.deps.hostKeys,
+      captureDialAdmission: this.deps.captureDialAdmission,
+      requestPassphrase: this.deps.requestPassphrase,
+      captureReconnectTarget: this.deps.captureReconnectTarget,
       formatHostKeyError: this.deps.formatHostKeyError,
       formatAgentUnavailableError: this.deps.formatAgentUnavailableError,
     });
@@ -154,7 +160,7 @@ export class ConnectionPool {
   }
 }
 
-function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
+export function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
   return left.hostname !== right.hostname
     || left.port !== right.port
     || left.user !== right.user

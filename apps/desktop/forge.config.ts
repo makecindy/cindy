@@ -2561,6 +2561,12 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          // 全局语音输入浮窗与词典提示 toast：只暴露语音浮窗、外观、本地主题与恢复链路，不加载完整主 preload。
+          entry: 'src/preload/voiceInputOverlayPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           // 设备终端窗口：只有窗口外观与本窗口 SSH 会话的读写。
           entry: 'src/preload/deviceTerminalPreload.ts',
           config: 'vite.preload.config.ts',

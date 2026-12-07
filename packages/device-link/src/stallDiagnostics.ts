@@ -152,12 +152,14 @@ export class StallDiagnostics {
 
 const MAX_PENDING_PING_TIMESTAMPS = 8;
 
-/** One socket's ordered relay ping/pong samples. Never used for liveness or retries. */
+/** One socket's ordered relay ping/pong samples. */
 export class RelayHeartbeatMeasurements {
   lastRelayRttMs: number | null = null;
   private readonly sentAt: number[] = [];
   // The server replies in order. Each evicted timestamp still has a pong on the wire.
   private untrackedPongs = 0;
+  private latestEvictedPingAt = 0;
+  private readonly recentRttMs: number[] = [];
   private readonly samples: number[] = [];
   private overdue = 0;
   private dropped = 0;
@@ -173,6 +175,16 @@ export class RelayHeartbeatMeasurements {
     clearInterval(this.summaryTimer);
   }
 
+  get oldestPendingPingAt(): number | undefined {
+    // If the bounded FIFO overflowed, the most recently evicted ping is a
+    // conservative lower bound on the age of the oldest unanswered ping.
+    return this.untrackedPongs > 0 ? this.latestEvictedPingAt : this.sentAt[0];
+  }
+
+  get recentRelayRttMs(): readonly number[] {
+    return this.recentRttMs;
+  }
+
   sentPing(now: number): void {
     const oldest = this.sentAt[0];
     if (oldest !== undefined) {
@@ -183,7 +195,7 @@ export class RelayHeartbeatMeasurements {
       });
     }
     if (this.sentAt.length === MAX_PENDING_PING_TIMESTAMPS) {
-      this.sentAt.shift();
+      this.latestEvictedPingAt = this.sentAt.shift()!;
       this.untrackedPongs++;
       this.dropped++;
     }
@@ -206,6 +218,8 @@ export class RelayHeartbeatMeasurements {
     const rttMs = Math.max(0, Math.round(now - oldest));
     this.lastRelayRttMs = rttMs;
     this.samples.push(rttMs);
+    this.recentRttMs.push(rttMs);
+    if (this.recentRttMs.length > 5) this.recentRttMs.shift();
     if (rttMs >= 3_000) {
       this.diagnostics.record('heartbeat', { outcome: 'slow', rttMs, pending: this.sentAt.length });
     }

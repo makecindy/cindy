@@ -99,16 +99,31 @@ function navigateWebContents(
   return true;
 }
 
+function getLiveWebContents(win: BrowserWindow): WebContents | null {
+  if (win.isDestroyed()) return null;
+  let contents: WebContents | null | undefined;
+  try {
+    contents = win.webContents;
+    if (!contents || contents.isDestroyed()) return null;
+  } catch {
+    // During BrowserWindow teardown (e.g. win.destroy() on Windows), win.webContents
+    // can be null or throw "Object has been destroyed" while win.isDestroyed() is still false.
+    return null;
+  }
+  return contents;
+}
+
 function resolveFocusedBrowserGuest(
   win: BrowserWindow,
+  hostContents: WebContents,
   getFocusedWebContents: () => WebContents | null,
 ): WebContents | null {
   const focused = getFocusedWebContents();
-  if (!focused || focused.isDestroyed() || focused === win.webContents) return null;
+  if (!focused || focused.isDestroyed() || focused === hostContents) return null;
   if (!registeredBrowserGuests.has(focused)) return null;
   const host = (focused as WebContents & { hostWebContents?: WebContents | null }).hostWebContents;
   if (host && !host.isDestroyed()) {
-    return host.id === win.webContents.id ? focused : null;
+    return host.id === hostContents.id ? focused : null;
   }
   const ownerWindow = registeredBrowserGuests.get(focused);
   if (ownerWindow && !ownerWindow.isDestroyed()) {
@@ -138,14 +153,15 @@ export function installWindowNavigationGestures(
     direction: NavigationGestureDirection,
     source: 'swipe' | 'app-command',
   ): void => {
-    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
-    const focusedGuest = resolveFocusedBrowserGuest(win, getFocused);
+    const contents = getLiveWebContents(win);
+    if (!contents) return;
+    const focusedGuest = resolveFocusedBrowserGuest(win, contents, getFocused);
     if (focusedGuest) {
       navigateWebContents(focusedGuest, direction);
       return;
     }
     if (role === 'sidebar') {
-      win.webContents.send(RSB_BROWSER_COMMAND_CHANNEL, {
+      contents.send(RSB_BROWSER_COMMAND_CHANNEL, {
         command: direction === 'back' ? 'go-back' : 'go-forward',
       });
       return;
@@ -155,7 +171,7 @@ export function installWindowNavigationGestures(
       direction,
       source,
     };
-    win.webContents.send(WINDOW_NAVIGATION_GESTURE_CHANNEL, payload);
+    contents.send(WINDOW_NAVIGATION_GESTURE_CHANNEL, payload);
   };
 
   // macOS 三指（或系统偏好设定的双/三指）轻扫。
@@ -185,15 +201,17 @@ export function installWindowNavigationGestures(
     const addon = loadAddon();
     if (typeof addon?.watchScrollPhase === 'function') {
       try {
+        const windowId = win.id;
         const handle = win.getNativeWindowHandle();
         const id = addon.watchScrollPhase(handle, (phase) => {
-          if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+          const contents = getLiveWebContents(win);
+          if (!contents) return;
           const lifecycle = mapNativePhaseToLifecycle(phase);
           if (!lifecycle) return;
           if (role === 'main') {
-            win.webContents.send(WINDOW_NAVIGATION_GESTURE_CHANNEL, lifecycle);
+            contents.send(WINDOW_NAVIGATION_GESTURE_CHANNEL, lifecycle);
           }
-          const guests = browserGuestsByWindowId.get(win.id);
+          const guests = browserGuestsByWindowId.get(windowId);
           if (guests) {
             for (const guest of guests) {
               if (!guest.isDestroyed()) {
@@ -204,10 +222,10 @@ export function installWindowNavigationGestures(
         });
         if (typeof id === 'number') {
           nativeWatchId = id;
-          windowsWithNativeScrollPhase.add(win.id);
+          windowsWithNativeScrollPhase.add(windowId);
           win.once('closed', () => {
-            windowsWithNativeScrollPhase.delete(win.id);
-            browserGuestsByWindowId.delete(win.id);
+            windowsWithNativeScrollPhase.delete(windowId);
+            browserGuestsByWindowId.delete(windowId);
             if (nativeWatchId !== null) {
               try {
                 addon.unwatchScrollPhase?.(nativeWatchId);
@@ -226,12 +244,17 @@ export function installWindowNavigationGestures(
 
   // 非 macOS 或原生 addon 未就绪时，回落到 Electron WebContents input-event 生命周期。
   if (role === 'main' && nativeWatchId === null) {
-    win.webContents.on('input-event', (_event, inputEvent) => {
-      if (win.isDestroyed() || win.webContents.isDestroyed()) return;
-      const lifecycle = mapInputEventToLifecycle(inputEvent.type);
-      if (!lifecycle) return;
-      win.webContents.send(WINDOW_NAVIGATION_GESTURE_CHANNEL, lifecycle);
-    });
+    const contents = getLiveWebContents(win);
+    if (contents) {
+      contents.on('input-event', (_event, inputEvent) => {
+        if (contents.isDestroyed()) return;
+        const liveContents = getLiveWebContents(win);
+        if (!liveContents || liveContents !== contents) return;
+        const lifecycle = mapInputEventToLifecycle(inputEvent.type);
+        if (!lifecycle) return;
+        liveContents.send(WINDOW_NAVIGATION_GESTURE_CHANNEL, lifecycle);
+      });
+    }
   }
 }
 

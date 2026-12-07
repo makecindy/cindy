@@ -35,6 +35,7 @@ import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { captureChannelAccount } from './openChannelSession';
 import { beginTemporaryImPermission } from './temporaryTurnPermission';
 import { imText } from './imText';
+import { taskMoveImNotice } from './taskMoveNotice.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
 import { BOT_INACTIVE_INPUT_MESSAGE } from '../../maker-ipc/botSessionInputGuard';
@@ -4633,12 +4634,14 @@ export function createTurnRunner(
           unsupportedKind === 'agent'
             ? adapter.ui.error?.agentUnsupported
             : adapter.ui.error?.permissionModeUnsupported;
-        const message =
-          policyUnsupported && unsupportedCopy
+        // A task that moved to another computer takes no input here; say where it went.
+        const movedNotice = taskMoveImNotice(state.makerSession.id);
+        const message = movedNotice
+          ?? (policyUnsupported && unsupportedCopy
             ? typeof unsupportedCopy === 'function'
               ? unsupportedCopy(rejectedMode)
               : unsupportedCopy
-            : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason });
+            : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason }));
         // 早期拒绝终态交调用方消费(群主流 @ 开话题时 patch 开场白卡),
         // 消费了就不再另发。
         const consumed =

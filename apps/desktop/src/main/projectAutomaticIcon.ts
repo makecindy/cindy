@@ -21,6 +21,7 @@ import {
   sessionProjectDirectory,
 } from '@cindy/maker-shared/worktree-paths';
 import { isProjectImage, type AutomaticProjectIcon } from '@cindy/maker-shared/project-alias-sync';
+import { projectAutomaticIconExpiresAt } from './projectAutomaticIconExpiry.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 import {
   importProjectIcon,
@@ -49,6 +50,13 @@ export function configureProjectIconRuntime(ports: Partial<typeof runtime>) {
 }
 
 type Entry = Omit<AutomaticProjectIcon, 'image'> & { icon: string | null; checkedAt: number };
+export interface LocalAutomaticProjectIconEntry {
+  entry: Entry;
+  assertCurrent: () => void;
+}
+interface LocalAutomaticProjectIconResolution extends LocalAutomaticProjectIconEntry {
+  readImage: () => Promise<string | null>;
+}
 const cache = createOverrideSettingsFile<{ entries: Record<string, Entry> }>({
   filePath: () => ownerScopedUserDataPath('project-auto-icons.json'),
   defaults: { entries: {} },
@@ -77,12 +85,33 @@ const cache = createOverrideSettingsFile<{ entries: Record<string, Entry> }>({
   log: createLogger('project-auto-icons'),
   label: 'project-auto-icons',
 });
-const pending = new Map<string | symbol, Promise<AutomaticProjectIcon>>();
+const pending = new Map<string | symbol, Promise<LocalAutomaticProjectIconResolution | null>>();
 let active = 0;
 const waiters: (() => void)[] = [];
 const EMPTY: AutomaticProjectIcon = { image: null, source: '', kind: 'none', candidate: false };
 
 export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () => void): Promise<AutomaticProjectIcon> {
+  const resolution = await resolveLocalAutomaticProjectIconEntry(input, preSend);
+  if (!resolution) return EMPTY;
+  const { entry, assertCurrent } = resolution;
+  assertCurrent();
+  const image = await resolution.readImage();
+  assertCurrent();
+  return { image, source: entry.source, kind: entry.kind, candidate: entry.candidate };
+}
+
+function assertProjectIconOwner(owner: ReturnType<typeof getActiveDataOwnerPushStamp>): void {
+  const next = getActiveDataOwnerPushStamp();
+  if (!owner.dataOwnerId || isAppSessionBoundaryPending() ||
+    owner.dataOwnerId !== next.dataOwnerId || owner.ownerGeneration !== next.ownerGeneration) {
+    throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  }
+}
+
+export async function resolveLocalAutomaticProjectIconEntry(
+  input: unknown,
+  preSend?: () => void,
+): Promise<LocalAutomaticProjectIconResolution | null> {
   const body = requireObject(input, 'input');
   const parsedKey =
     typeof body.projectKey === 'string' && body.projectKey.length <= 4096
@@ -94,20 +123,13 @@ export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () =
   const owner = getActiveDataOwnerPushStamp();
   const assertCurrent = () => {
     preSend?.();
-    const next = getActiveDataOwnerPushStamp();
-    if (
-      !owner.dataOwnerId ||
-      isAppSessionBoundaryPending() ||
-      owner.dataOwnerId !== next.dataOwnerId ||
-      owner.ownerGeneration !== next.ownerGeneration
-    )
-      throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+    assertProjectIconOwner(owner);
   };
   assertCurrent();
   // A guarded lookup must not borrow the authority of another pending caller.
   const id = preSend ? Symbol(key) : `${activeOwnerScopeKey()}:${owner.ownerGeneration}:${key}`;
   if (pending.has(id)) return pending.get(id)!;
-  if (pending.size >= 128) return EMPTY;
+  if (pending.size >= 128) return null;
   const run = async () => {
     // Only projects already belonging to this account can cause file or network reads.
     const separator = key.startsWith('remote:') ? key.indexOf(':', 7) : -1;
@@ -153,15 +175,19 @@ export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () =
         ) === projectKeyComparisonKey(key, process.platform)
       );
     });
-    if (!known) return EMPTY;
+    if (!known) return null;
     cache.invalidateIfChanged();
     const previous = cache.read().entries[key];
-    const response = async (entry: Entry): Promise<AutomaticProjectIcon> => {
-      const image = entry.icon ? await readProjectIconBytes(entry.icon).catch(() => null) : null;
+    const response = (entry: Entry): LocalAutomaticProjectIconResolution => {
       assertCurrent();
-      return { image, source: entry.source, kind: entry.kind, candidate: entry.candidate };
+      let image: Promise<string | null> | undefined;
+      return {
+        entry,
+        assertCurrent,
+        readImage: () => image ??= entry.icon ? readProjectIconBytes(entry.icon).catch(() => null) : Promise.resolve(null),
+      };
     };
-    if (previous && Date.now() - previous.checkedAt < (previous.icon ? 86400000 : 3600000))
+    if (previous && projectAutomaticIconExpiresAt(previous) > Date.now())
       return response(previous);
     if (active >= 3) await new Promise<void>((resolve) => waiters.push(resolve));
     else active++;
@@ -281,7 +307,7 @@ export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () =
         ownerScopedUserDataPath('project-auto-icons-write.lock'),
         { label: 'project-auto-icons', waitMs: 12_000 },
         async (status) => {
-          if (!status.held) return previous ? response(previous) : EMPTY;
+          if (!status.held) return previous ? response(previous) : null;
           assertCurrent();
           cache.invalidateIfChanged();
           const retained = cache.read().entries[key] ?? previous;
@@ -323,4 +349,25 @@ export async function resolveAutomaticProjectIcon(input: unknown, preSend?: () =
   const promise = run().finally(() => pending.delete(id));
   pending.set(id, promise);
   return promise;
+}
+
+/**
+ * Fast local cache peek for Desktop renderer: returns the persisted cindy-media://
+ * icon entry with its original check time (24h hit / 1h miss),
+ * avoiding SQLite lookup and base64 encoding.
+ */
+export function readCachedLocalAutomaticProjectIcon(
+  projectKey: string,
+): LocalAutomaticProjectIconEntry | null {
+  const parsedKey =
+    typeof projectKey === 'string' && projectKey.length <= 4096
+      ? normalizeProjectKey(projectKey)
+      : null;
+  if (!parsedKey || (!parsedKey.startsWith('local:') && !parsedKey.startsWith('remote:'))) return null;
+  const owner = getActiveDataOwnerPushStamp();
+  if (!owner.dataOwnerId || isAppSessionBoundaryPending()) return null;
+  const key = projectKeyComparisonKey(parsedKey, process.platform) ?? parsedKey;
+  cache.invalidateIfChanged();
+  const entry = cache.read().entries[key];
+  return entry ? { entry, assertCurrent: () => assertProjectIconOwner(owner) } : null;
 }

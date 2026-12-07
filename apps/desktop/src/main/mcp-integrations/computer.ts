@@ -9,8 +9,8 @@ import { hasProxyEnvConfig, parseOutboundProxyUrl } from '@cindy/anthropic-compa
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import type { JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/index.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import type {
   ComputerMcpCallContext,
   ComputerDriverPermissionGrant,
@@ -2657,10 +2657,16 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
   });
   const stderr = transport.stderr;
   if (stderr) logCuaMcpStderr(sessionId, stderr);
-  const client = new Client({
-    name: 'xdt-maker-cua-driver',
-    version: '0.1.0',
-  });
+  const jsonSchemaValidator = getSharedMcpJsonSchemaValidator();
+  const client = new Client(
+    {
+      name: 'xdt-maker-cua-driver',
+      version: '0.1.0',
+    },
+    {
+      jsonSchemaValidator,
+    },
+  );
   const capabilities = cuaMcpSessionCursorCapabilities.get(sessionId);
   const entry: CuaMcpSessionEntry = {
     logicalSessionId: sessionId,
@@ -2675,7 +2681,6 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
     },
     ready: withTimeout(
       client.connect(transport).then(async () => {
-        const outputValidator = new AjvJsonSchemaValidator();
         let cursor: string | undefined;
         const seen = new Set<string>();
         do {
@@ -2686,7 +2691,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             if (tool.outputSchema && tool.execution?.taskSupport !== 'required') {
               entry.outputValidators.set(
                 tool.name,
-                outputValidator.getValidator(tool.outputSchema),
+                jsonSchemaValidator.getValidator(tool.outputSchema),
               );
             }
           }

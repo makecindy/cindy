@@ -590,6 +590,10 @@ export class Session {
   getPluginEngineCommandNames(): readonly string[] {
     return this.handle.getPluginEngineCommandNames?.() ?? [];
   }
+  /** ACP-only: whether the live plugin session accepted the named MCP server. */
+  hasAcceptedMcpServer(name: string): boolean | undefined {
+    return this.handle.hasAcceptedMcpServer?.(name);
+  }
   /** 见 SessionOptions.remoteHostId。 */
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */
@@ -2118,6 +2122,10 @@ export class Session {
 
   retryFailedRuntimeCapabilityCapture(): void {
     this.handle.retryFailedRuntimeCapabilityCapture?.();
+  }
+
+  guardRemoteRunForArchive(runId: string, phase: 'check' | 'seal'): boolean {
+    return this.handle.guardRemoteRunForArchive?.(runId, phase) === true;
   }
 
   /** Return the current per-session Pi runtime capability snapshot, if exposed. */

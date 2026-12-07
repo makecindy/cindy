@@ -434,7 +434,10 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       membershipReady = (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await Promise.race([membership.prime(), new Promise<void>(resolve => { timer = setTimeout(resolve, 3_000); })]);
+          // Bound pre-open wait to 1s so a slow /api/device-link/devices does not stall cold-start
+          // socket open for 3s; the 3s request still finishes in the background and applies via
+          // membership.apply / post-open check if it resolves later.
+          await Promise.race([membership.prime(), new Promise<void>(resolve => { timer = setTimeout(resolve, 1_000); })]);
         } finally { clearTimeout(timer); }
       })();
     }
@@ -626,6 +629,16 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
     });
     try { guard(); } catch (error) { socket.close(); throw error; }
+    if (official && membership.lists(options.deviceId) === false) {
+      socket.close(4410);
+      if (mobileAgentNetRequiresEncryption()) {
+        noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST');
+        throw new DeviceLinkRegistrationRemovedError();
+      }
+      turnOffMobileAgentNetAfterRemoval();
+      if (noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST')) throw new Error('AGENT_NET_IDENTITY_REFUSED');
+      throw new DeviceLinkRegistrationRemovedError();
+    }
     const previous = current; current = { socket, guard };
     previous?.socket.close();
     for (const [id, at] of connectedDuringOpen) peerConnectedAt.set(id, at);

@@ -18,6 +18,11 @@ describe('Bot task input guard', () => {
     ).toContain('未启用');
   });
 
+  it('allows active collaboration but blocks paused desktop companion sessions', () => {
+    expect(botSessionInputBlockReason({ source: 'desktop', role: 'collab', profileStatus: 'active' })).toBeNull();
+    expect(botSessionInputBlockReason({ source: 'desktop', role: 'collab', profileStatus: 'paused' })).toContain('未启用');
+  });
+
   it('keeps archived history read-only even after the Bot resumes', () => {
     expect(
       botSessionInputBlockReason({ source: 'bot', role: 'history', profileStatus: 'active' }),

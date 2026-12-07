@@ -73,6 +73,7 @@ import {
 } from '../xdt-helper/index.js';
 import type { ControlResult, ControlWorkerAgent, ControlWorkerEngine } from '../types.js';
 import { resolveLiziMcpSessionContext } from '../session-context.js';
+import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 // ── Host deps ──────────────────────────────────────────────────────────────
@@ -87,7 +88,7 @@ import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
  *
  * (从原 lizi_xdtHelperMcpServer.ts 拆出, 随 team 工具一起独立成 cindy_orca server。)
  */
-export interface OrcaMcpDeps {
+export interface OrcaMcpDeps extends WorkerBatchContext {
   authorizeCall?: ToolCallAuthorizer;
   logger?: import('../types.js').LiziMcpLogger;
   /** 启动 multi-worker workflow (只建 team, 不含 worker / initial_task)。 */
@@ -105,6 +106,7 @@ export interface OrcaMcpDeps {
   createWorker: (params: {
     leadSessionId: string;
     role: string;
+    botId?: string;
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
@@ -119,6 +121,7 @@ export interface OrcaMcpDeps {
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
+    retryRejectedInitialTask?: boolean;
   }) => Promise<import('../xdt-helper/create_worker.js').CreateWorkerControlResult>;
   /** 列出当前 workflow 所有 worker。 */
   listWorkers: (params: { leadSessionId: string }) => Promise<
@@ -279,7 +282,7 @@ export interface OrcaMcpDeps {
   endTeam: (params: { leadSessionId: string }) => Promise<ControlResult>;
   /** 归档单个 worker。 */
   archiveWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
-    ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND'>
+    ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'WORKER_STATE_CHANGED'>
   >;
   /** 修改已创建 worker 的角色名 / 标识。 */
   updateWorker: (params: {
@@ -565,6 +568,8 @@ export function createOrcaMcpServer(
     createWorker: deps.createWorker,
   });
   registerCreateWorkersTool(sink, {
+    getWorkerBatchStore: deps.getWorkerBatchStore,
+    requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
     sessionId: ctx.sessionId,
     getSessionContext,
     createWorker: deps.createWorker,
@@ -573,6 +578,7 @@ export function createOrcaMcpServer(
     sessionId: ctx.sessionId,
     getSessionContext,
     listWorkers: deps.listWorkers,
+    getWorkerBatchStore: deps.getWorkerBatchStore,
   });
   registerSwitchFocusTool(sink, {
     sessionId: ctx.sessionId,

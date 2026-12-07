@@ -19,6 +19,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
@@ -132,7 +133,7 @@ test('both settings GETs under a desktop hold leave custom-provider headers unmi
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: () => false,
     assertWritable: deps.assertWritable,
-    bindings: createHostIpcBindings(deps),
+    bindings: createHostIpcBindings(deps, testAssemblyContext({ profileDir, assertWritable: deps.assertWritable })),
   });
   const server = createHostServer({
     token: TOKEN,
@@ -276,7 +277,7 @@ async function createHeaderFixture(t) {
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: () => false,
     assertWritable: deps.assertWritable,
-    bindings: createHostIpcBindings(deps),
+    bindings: createHostIpcBindings(deps, testAssemblyContext({ profileDir, assertWritable: deps.assertWritable })),
   });
   const server = createHostServer({
     token: TOKEN,

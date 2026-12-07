@@ -232,6 +232,21 @@ enum StatusButtonTests {
     store.popRoute(to: 0)
     check(store.routeLayer(after.routing!)?.expiringItems.map { $0.id } == ["sibling"], "scope root still lists its expiring accounts")
     check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "Everything is used up", "scope root shows its own quota alert")
+
+    // Reopening the same account from a specific pool (e.g. Google Gemini) advances detailOpenToken
+    // so DetailPage resets any prior manual group tab selection back to detailGroupId.
+    let tokenBefore = store.detailOpenToken
+    store.openDetail("account", groupId: "gemini models")
+    check(store.page == .detail("account") && store.detailGroupId == "gemini models", "openDetail stores target group")
+    check(store.detailOpenToken == tokenBefore + 1, "openDetail increments detailOpenToken")
+    store.openDetail("account", groupId: "gemini models")
+    check(store.detailOpenToken == tokenBefore + 2, "reopening same account increments detailOpenToken again")
+    // Opening an account without a specific group (e.g. from Usage -> Plans) clears any prior detailGroupId.
+    store.openDetail("account")
+    check(store.page == .detail("account") && store.detailGroupId == nil, "openDetail without groupId clears stale group")
+    check(store.detailOpenToken == tokenBefore + 3, "openDetail without groupId still increments detailOpenToken")
+    store.go(.main)
+    check(store.page == .main, "go(.main) leaves detail page")
     print("PASS: expiring refresh and quota alert stay in the selected route layer")
   }
 
