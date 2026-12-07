@@ -4640,7 +4640,8 @@
           "updated": "Proveedor actualizado",
           "saveFailed": "Error al guardar",
           "deleted": "Proveedor eliminado",
-          "deleteFailed": "Error al eliminar"
+          "deleteFailed": "Error al eliminar",
+          "credentialsNotWritten": "La app de escritorio de Cindy está usando la configuración, así que esta conexión no se guardó por completo y puede que le falte la clave. Ábrela de nuevo en un momento, revísala y vuelve a introducir la clave."
         },
         "deleteConfirm": {
           "title": "¿Eliminar proveedor?",
@@ -19811,6 +19812,11 @@
       "markedAsRead_one": "Se marcó {{count}} ejecución como leída",
       "markedAsRead_other": "Se marcaron {{count}} ejecuciones como leídas",
       "markAllReadFailed": "No se pudo marcar todo como leído: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "El estado de la conexión remota cambió; inténtalo de nuevo",
+        "gaveUp": "La computadora remota no está disponible temporalmente; comprueba la conexión e inténtalo de nuevo",
+        "revoked": "El acceso a esta computadora fue revocado"
+      },
       "apiKeyDialog": {
         "title": "Se requiere Cindy AI",
         "description": "Conecta Cindy AI en Proveedores de modelos antes de enviar mensajes. Toca abajo para abrir la configuración",
@@ -24285,9 +24291,42 @@
         "emailSubject": "Solicitud de reembolso de Cindy - {{orderId}}",
         "sendAction": "Enviar solicitud de reembolso",
         "gmailFallbackDescription": "Tu solicitud de reembolso incluye los detalles del pedido. Al abrir Gmail, se compartirá esta información con Google. ¿Quieres continuar?",
-        "emailBody": "Hola, quisiera solicitar el reembolso del siguiente pedido. ¿Podrían ayudarme a tramitarlo?\n\nID del pedido: {{orderId}}\nID de transacción del proveedor: {{providerTransactionId}}\nAplicación: {{application}}\nMétodo de pago: {{paymentMethod}}\nImporte pagado: {{amount}}\n\nProblema encontrado:\n(Describe brevemente lo ocurrido)\n\nGracias.",
+        "emailBody": "Hola, quisiera solicitar el reembolso del siguiente pedido. ¿Podrían ayudarme a tramitarlo?\n\nID del pedido: {{orderId}}\nID de transacción del proveedor: {{providerTransactionId}}\nAplicación: {{application}}\nMétodo de pago: {{paymentMethod}}\nImporte pagado: {{amount}}\n\nProblema encontrado:\n{{reason}}\n\nGracias.",
         "fields": {
           "amount": "Importe pagado"
+        }
+      },
+      "refundRequest": {
+        "title": "Solicitar reembolso",
+        "progressTitle": "Estado del reembolso",
+        "viewAction": "Ver estado",
+        "description": "Cuéntanos brevemente por qué quieres el reembolso. Si se aprueba, el dinero vuelve a tu método de pago original y te avisaremos por correo.",
+        "reasonLabel": "Motivo",
+        "reasonPlaceholder": "Por ejemplo: compra por error, cobro duplicado, no era lo que esperaba",
+        "submit": "Enviar solicitud",
+        "submitted": "Solicitud de reembolso enviada",
+        "submitFailed": "No se pudo enviar. Inténtalo de nuevo más tarde.",
+        "notAvailable": "Ahora mismo no se puede solicitar el reembolso de este pedido",
+        "cancelAction": "Retirar solicitud",
+        "canceled": "Solicitud de reembolso retirada",
+        "cancelFailed": "No se pudo retirar. Inténtalo de nuevo más tarde.",
+        "status": {
+          "SUBMITTED": "Reembolso en revisión",
+          "WAITING_INVOICE_VOID": "Pendiente de anular factura",
+          "REFUNDING": "Reembolso en curso",
+          "REFUNDED": "Reembolsado",
+          "REJECTED": "Reembolso rechazado",
+          "ESCALATED": "En revisión manual",
+          "CANCELED": "Retirada"
+        },
+        "statusHint": {
+          "SUBMITTED": "Hemos recibido tu solicitud y la estamos revisando. Te enviaremos el resultado por correo.",
+          "WAITING_INVOICE_VOID": "Este pedido tiene una factura emitida. Primero hay que anularla y después el reembolso se hará automáticamente.",
+          "REFUNDING": "El reembolso se ha iniciado y lo está procesando el proveedor de pago.",
+          "REFUNDED": "El dinero se ha devuelto a tu método de pago original.",
+          "REJECTED": "Esta solicitud no se aprobó. Si tienes dudas, puedes volver a solicitarlo con más detalles.",
+          "ESCALATED": "Una persona del equipo necesita revisarlo. Te enviaremos el resultado por correo.",
+          "CANCELED": "Retiraste esta solicitud."
         }
       },
       "invoice": {

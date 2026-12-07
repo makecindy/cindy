@@ -10,11 +10,13 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { refreshRemoteDeviceSessions } from '../../../device-link/refreshRemoteSessions';
+import { refreshRemoteScheduleMirror } from '../../../device-link/refreshRemoteSessions';
+import { remoteProjectsStore } from '../../../device-link/remoteProjectsStore';
 
 vi.mock('../../../device-link/refreshRemoteSessions', { spy: true });
 
 import {
+  formatScheduleReadSyncError,
   markAllScheduleRunsReadAndSync,
   markScheduleRunReadAndSync,
   markScheduleRunsReadAndSync,
@@ -35,6 +37,7 @@ function stubScheduleApi(overrides: {
 }
 
 afterEach(() => {
+  remoteProjectsStore.clear();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
@@ -154,25 +157,54 @@ it.each(['gave-up', 'revoked', 'superseded'] as const)(
     stubScheduleApi({});
     Object.assign(window.electronAPI, { deviceLink: { invoke: vi.fn().mockResolvedValue(undefined) } });
     for (const runIds of [[], ['remote-run']]) {
-      vi.mocked(refreshRemoteDeviceSessions).mockResolvedValueOnce(result);
+      vi.mocked(refreshRemoteScheduleMirror).mockResolvedValueOnce({ result });
       const outcome = await markScheduleRunsReadAndSync(runIds, 'remote-device');
       expect(outcome.processed).toEqual(runIds);
       expect(outcome.failed).toEqual([]);
-      expect(outcome.firstError).toContain(result);
+      expect(outcome.firstError).toBe(result === 'gave-up' ? 'DEVICE_UNRESPONSIVE' : `Remote schedule refresh: ${result}`);
+      expect(outcome.refreshResult).toBe(result);
     }
   },
 );
+
+it('retries once when superseded while the remote device is already connected', async () => {
+  stubScheduleApi({});
+  remoteProjectsStore.setDeviceSessions('remote-device', 'Studio', []);
+  Object.assign(window.electronAPI, { deviceLink: { invoke: vi.fn().mockResolvedValue(undefined) } });
+  vi.mocked(refreshRemoteScheduleMirror)
+    .mockResolvedValueOnce({ result: 'superseded' })
+    .mockResolvedValueOnce({ result: 'ok' });
+
+  await expect(markScheduleRunsReadAndSync(['remote-run'], 'remote-device')).resolves.toEqual({
+    processed: ['remote-run'],
+    failed: [],
+  });
+});
+
+it('maps internal remote schedule refresh results to localized reasons', () => {
+  const t = (key: string) => key;
+  expect(formatScheduleReadSyncError(t, { failed: [], refreshResult: 'superseded' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.superseded',
+  );
+  expect(formatScheduleReadSyncError(t, { failed: [], firstError: 'Remote schedule refresh: gave-up' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.gaveUp',
+  );
+  expect(formatScheduleReadSyncError(t, { failed: [], firstError: '[DEVICE_LINK_ACCESS_REVOKED]' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.revoked',
+  );
+  expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: 'db locked' })).toBe('db locked');
+});
 
 it('reports a rejected refresh without losing a prior write error', async () => {
   stubScheduleApi({});
   const invoke = vi.fn().mockResolvedValue(undefined);
   Object.assign(window.electronAPI, { deviceLink: { invoke } });
-  vi.mocked(refreshRemoteDeviceSessions).mockRejectedValueOnce(new Error('refresh unavailable'));
+  vi.mocked(refreshRemoteScheduleMirror).mockRejectedValueOnce(new Error('refresh unavailable'));
   await expect(markScheduleRunsReadAndSync([], 'remote-device')).resolves.toEqual({
     processed: [], failed: [], firstError: 'refresh unavailable',
   });
   invoke.mockRejectedValueOnce(new Error('write failed'));
-  vi.mocked(refreshRemoteDeviceSessions).mockResolvedValueOnce('gave-up');
+  vi.mocked(refreshRemoteScheduleMirror).mockResolvedValueOnce({ result: 'gave-up' });
   await expect(markScheduleRunsReadAndSync(['remote-run'], 'remote-device')).resolves.toEqual({
     processed: [], failed: ['remote-run'], firstError: 'write failed',
   });

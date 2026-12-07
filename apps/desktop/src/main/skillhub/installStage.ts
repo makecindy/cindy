@@ -54,12 +54,13 @@ export function stageIo(check?: () => void) {
       }
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     },
-    write(file: string, bytes: string | Uint8Array) {
+    write(file: string, bytes: string | Uint8Array, executable = false) {
       if (!check) return fs.promises.writeFile(file, bytes);
       check();
       if (!installIdentity(path.dirname(file), true)) throw new Error('Skill staging parent disappeared');
       const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
       try {
+        if (executable) fs.fchmodSync(fd, 0o700);
         fs.writeFileSync(fd, bytes);
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }

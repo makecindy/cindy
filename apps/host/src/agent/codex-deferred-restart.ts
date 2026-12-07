@@ -97,6 +97,48 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     }
   };
 
+  /**
+   * Desktop prepareCodexForCustomProviderHostChange: hold the change guard and force-retire the
+   * shared local Codex Host before a custom provider route or credential is persisted, so no old
+   * Host keeps running with the previous key. The caller finalizes after the commit or cancels.
+   */
+  const prepareCustomProviderHostChange = async (assertAdmission: () => void) => {
+    const assertWritable = () => {
+      assertAdmission();
+      if (!deps.isCurrent()) throwIpcError('OWNER_CHANGED', 'Codex runtime belongs to an inactive account');
+    };
+    if (activeGuard || preparing) {
+      throw new Error('Codex credential mode change is already in progress');
+    }
+    preparing = true;
+    let guard: LocalCodexChangeGuard | null = null;
+    let prepared = false;
+    try {
+      guard = deps.codex
+        ? await deps.codex.beginLocalHostCredentialChange(
+            'Codex custom Provider route or credential changed',
+            { allLocalHosts: true, forceRetire: true },
+          )
+        : null;
+      assertWritable();
+      await guard?.retireActiveHost(assertWritable);
+      assertWritable();
+      activeGuard = guard;
+      prepared = true;
+      return {
+        finalize: async () => {
+          if (!guard || activeGuard !== guard) return;
+          assertWritable();
+          await finalize();
+        },
+        cancel: () => { if (guard && activeGuard === guard) cancel(); },
+      };
+    } finally {
+      preparing = false;
+      if (!prepared) guard?.release();
+    }
+  };
+
   const cancel = (): void => {
     const guard = activeGuard;
     activeGuard = null;
@@ -241,5 +283,12 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     service,
     applyCodexSpawnConfigChangeWithRestart,
     refreshMcpEnvironment,
+    customProviderHostChange: {
+      prepare: prepareCustomProviderHostChange,
+      /** Busy local Codex turns only; remote Codex and other agents are excluded. */
+      listBusyLocalSessionIds: () => listLocalCodexSessions()
+        .filter((session) => isLocalSessionBusy(session, deps.isSessionInTurn))
+        .map((session) => session.id),
+    },
   };
 }

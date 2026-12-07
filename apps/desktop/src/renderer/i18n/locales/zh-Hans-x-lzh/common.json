@@ -4508,7 +4508,8 @@
           "updated": "已更供方",
           "saveFailed": "存之未成",
           "deleted": "已删供方",
-          "deleteFailed": "删之未成"
+          "deleteFailed": "删之未成",
+          "credentialsNotWritten": "Cindy 桌面方用其设，此连未尽存，或阙其钥。少顷启而察之，复填其钥。"
         },
         "deleteConfirm": {
           "title": "删供方乎？",
@@ -19506,6 +19507,11 @@
       "markedAsRead_one": "已标 {{count}} 次运行为已读",
       "markedAsRead_other": "已标 {{count}} 次运行为已读",
       "markAllReadFailed": "尽标已读未成：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "远端连系有变，请再试之",
+        "gaveUp": "远机暂不可达，请核连系后再试",
+        "revoked": "此机之访问权柄已撤"
+      },
       "apiKeyDialog": {
         "title": "须连 Cindy AI",
         "description": "遣讯之前，须先于「模型供方」连 Cindy AI，点下方往设之",
@@ -23886,9 +23892,42 @@
         "emailSubject": "Cindy 退款之请 - {{orderId}}",
         "sendAction": "寄退款之请",
         "gmailFallbackDescription": "退款之请含订单信息。开 Gmail 则此信息将分享予 Google，续乎？",
-        "emailBody": "您好，欲请退还下列订单款项，烦请协助。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n实付金额：{{amount}}\n\n所遇之事：\n（请略述所遇之情）\n\n谨谢。",
+        "emailBody": "您好，欲请退还下列订单款项，烦请协助。\n\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n实付金额：{{amount}}\n\n所遇之事：\n{{reason}}\n\n谨谢。",
         "fields": {
           "amount": "实付金额"
+        }
+      },
+      "refundRequest": {
+        "title": "请退款",
+        "progressTitle": "退款之进",
+        "viewAction": "观其进",
+        "description": "请略陈退款之由。核验既毕，款循原途而返，其果以书函告之。",
+        "reasonLabel": "退款之由",
+        "reasonPlaceholder": "如：误购、重付、功用不合所期",
+        "submit": "呈请",
+        "submitted": "退款之请已呈",
+        "submitFailed": "呈请未成，稍后再试",
+        "notAvailable": "此单今不可请退款",
+        "cancelAction": "撤其请",
+        "canceled": "退款之请已撤",
+        "cancelFailed": "撤请未成，稍后再试",
+        "status": {
+          "SUBMITTED": "退款审核中",
+          "WAITING_INVOICE_VOID": "待废发票",
+          "REFUNDING": "退款办理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未准",
+          "ESCALATED": "人工复核中",
+          "CANCELED": "已撤"
+        },
+        "statusHint": {
+          "SUBMITTED": "请已收，方核验，其果以书函告之。",
+          "WAITING_INVOICE_VOID": "此单已开发票，须先废之，事毕自当退款。",
+          "REFUNDING": "退款已发，待付款之途入账。",
+          "REFUNDED": "款已循原途而返。",
+          "REJECTED": "此请未准。若有疑，可补陈其由再请。",
+          "ESCALATED": "须人工再核，其果以书函告之。",
+          "CANCELED": "此请已撤。"
         }
       },
       "invoice": {

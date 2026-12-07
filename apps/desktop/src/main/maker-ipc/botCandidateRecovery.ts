@@ -37,6 +37,8 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
 const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large)\b/i;
 
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
+/** Structured subscription-account startup/quota refusals that make the current source unusable. */
+const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i;
 
 /** A failed provider may be replaced, even when retrying that provider is forbidden. */
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
@@ -85,6 +87,8 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
     || isAcpTransientEntityNotFoundError(signals)
     || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
+    || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
+    || SUBSCRIPTION_LOGIN_TEXT.test(message)
     || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(message);
 }
 
@@ -211,7 +215,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     // OpenAI 的账号池只给一句普通的话，原来落到「原地再试」，同一个来源白试两次才换(2026-11-26 排查)。
     || Boolean(signals.providerGroupUsageLimit)
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message)
-    || /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i.test(message)
+    || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     // 任务绑定的订阅账号要重新登录或正在登录：账号池没能换号才会报到这里，换来源(§4.1)，不在原来源白试两次。
     || SUBSCRIPTION_LOGIN_TEXT.test(message)) {
     return 'connection';
