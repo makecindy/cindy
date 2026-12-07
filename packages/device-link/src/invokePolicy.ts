@@ -452,6 +452,39 @@ export function normalizeRemoteListingArgsKey(
   const allowed = options?.allowedChannels ?? COALESCIBLE_LISTING_CHANNELS;
   if (!channel || !allowed.has(channel)) return null;
   const rawArgs = args ?? [];
+  if (channel === 'maker:schedule:list-sidebar-index-runs') {
+    if (rawArgs.length === 0) {
+      return { key: `${channel}\u0000[]`, fresh: false };
+    }
+    const rawOptions = rawArgs[0];
+    const plainOptions =
+      rawOptions === undefined || rawOptions === null
+        ? undefined
+        : typeof rawOptions === 'object' && !Array.isArray(rawOptions)
+          ? (rawOptions as Record<string, unknown>)
+          : null;
+    if (rawArgs.length === 1 && plainOptions !== null) {
+      const entries: Array<[string, unknown]> = [];
+      if (plainOptions) {
+        for (const key of Object.keys(plainOptions).sort()) {
+          const value = plainOptions[key];
+          if (value === undefined) continue;
+          // compact:false is semantically identical to omitting the option; compact:true changes the
+          // response projection/row set and must stay isolated for both coalescing and delta bases.
+          if (key === 'compact' && value === false) continue;
+          entries.push([key, value]);
+        }
+      }
+      let serialized: string;
+      try {
+        serialized = entries.length > 0 ? JSON.stringify([Object.fromEntries(entries)]) : '[]';
+      } catch {
+        return null;
+      }
+      const key = `${channel}\u0000${serialized}`;
+      return key.length <= MAX_LISTING_KEY_CHARS ? { key, fresh: false } : null;
+    }
+  }
   if (channel !== 'local-db:sessions:list') {
     let serialized: string;
     try {
