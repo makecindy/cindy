@@ -133,10 +133,12 @@ const MODEL_CONTEXT_VIEW_TABLES = {
   'result.compaction': MODEL_COMPACTION_FIELDS,
 } as const;
 
-/** #12517: the global compaction view answers { pct, source } with source ∈ global | default. */
+// Channel map, not a table: the per-channel check happens where the channel is listed
+// (MAKER_CONTEXT_WINDOW_RESULT_FIELDS satisfies HostIpcResultFields). `satisfies` here
+// would compare the table one level too deep and fail the type.
 const GLOBAL_COMPACTION_VIEW_TABLES = {
   result: GLOBAL_COMPACTION_FIELDS,
-} as const satisfies HostIpcResultFields;
+} as const;
 
 export const MAKER_CONTEXT_WINDOW_RESULT_FIELDS = {
   'maker:get-context-window-bounds': { result: SESSION_BOUNDS_FIELDS },

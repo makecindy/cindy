@@ -3746,7 +3746,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         />
       </div>
 
-      {!loading && target.kind === 'local' && <GlobalCompactionSettings />}
+      {!loading && target.kind === 'local' && can('modelSettings') && <GlobalCompactionSettings />}
       {catalogError && <LocalModelCatalogNotice failure={catalogError} onRetry={refetch} />}
       {!loading && (
         <div
