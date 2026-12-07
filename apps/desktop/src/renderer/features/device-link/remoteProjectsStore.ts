@@ -193,7 +193,7 @@ type SnoozeFence = {
   sessionId: string;
   epoch: number;
   source: 'write' | 'push';
-  state: 'pending' | 'conflicted' | 'acknowledged' | 'reconciling' | 'settled' | 'superseded';
+  state: 'pending' | 'conflicted' | 'ready' | 'reconciling' | 'settled' | 'superseded';
   writeFinished: boolean;
   expected?: SnoozeFields;
   observation?: SnoozeObservation | 'mixed';
@@ -214,9 +214,20 @@ function sameSnooze(a: SnoozeObservation, b: SnoozeObservation): boolean {
   return a.snoozedUntil === b.snoozedUntil && (a.snoozedAt ?? null) === (b.snoozedAt ?? null);
 }
 
+function recordSnoozeObservation(receipt: SnoozeFence, observed: NonNullable<SnoozeFence['observation']>): void {
+  const previous = receipt.observation;
+  if (previous === 'mixed') return;
+  receipt.observation = !previous || (observed !== 'mixed' && sameSnooze(previous, observed))
+    ? observed : 'mixed';
+}
+
+function hasSnoozeConflict(observed: SnoozeFence['observation'], expected: SnoozeFields): boolean {
+  return observed !== undefined && (observed === 'mixed' || !sameSnooze(observed, expected));
+}
+
 function isUnacknowledgedSnooze(receipt: SnoozeFence, deviceId: string, sessionId: string): boolean {
   return receipt.deviceId === deviceId && receipt.sessionId === sessionId &&
-    receipt.epoch === detailDeviceEpoch.get(deviceId) &&
+    receipt.epoch === detailDeviceEpoch.get(deviceId) && !receipt.writeFinished &&
     (receipt.state === 'pending' || receipt.state === 'conflicted');
 }
 
@@ -279,10 +290,16 @@ function isCurrentSnoozeFence(fence: SnoozeFence): boolean {
 }
 
 async function reconcileSnooze(fence: SnoozeFence): Promise<void> {
-  if (!isCurrentSnoozeFence(fence) || fence.state !== 'acknowledged') return;
+  if (!isCurrentSnoozeFence(fence) || fence.state !== 'ready') return;
   // Neither dispatch order nor arrival order can date an overlapping observation.
   const { deviceId, sessionId } = fence;
   fence.state = 'reconciling';
+  // This read covers existing observations and supersedes older confirmations.
+  for (const receipt of snoozeFences) {
+    if (receipt === fence || receipt.deviceId !== deviceId || receipt.sessionId !== sessionId) continue;
+    if (receipt.state === 'reconciling') receipt.state = 'superseded';
+    else if (isUnacknowledgedSnooze(receipt, deviceId, sessionId)) receipt.observation = undefined;
+  }
   const channel = 'local-db:sessions:get';
   try {
     let detail: Session | undefined;
@@ -1406,7 +1423,7 @@ const actions = {
           const pushed = patch as Partial<SnoozeFields>;
           protectSnoozeInOlderSnapshots(deviceId, sessionId, snoozePush && previous ? {
             deviceId, sessionId, epoch: actions.getDeviceLifecycleEpoch(deviceId),
-            source: 'push', state: 'acknowledged', writeFinished: true,
+            source: 'push', state: 'ready', writeFinished: true,
             expected: {
               snoozedUntil: pushed.snoozedUntil === undefined ? previous.snoozedUntil : pushed.snoozedUntil,
               snoozedAt: pushed.snoozedAt === undefined ? previous.snoozedAt : pushed.snoozedAt,
@@ -1791,13 +1808,10 @@ const actions = {
         for (const receipt of snoozeFences) {
           if (!isUnacknowledgedSnooze(receipt, deviceId, sessionId)) continue;
           pendingWrite = true;
-          if (!receipt.observation) receipt.observation = observed;
-          else if (receipt.observation !== 'mixed' && !sameSnooze(receipt.observation, observed)) {
-            receipt.observation = 'mixed';
-          }
+          recordSnoozeObservation(receipt, observed);
         }
         const fence = snapshot.fences.get(sessionId);
-        if (fence?.expected && !(pendingWrite && fence.source === 'push') && !sameSnooze(observed, fence.expected)) {
+        if (fence?.expected && !(pendingWrite && fence.source === 'push') && hasSnoozeConflict(observed, fence.expected)) {
           void reconcileSnooze(fence);
         }
       },
@@ -1833,7 +1847,7 @@ const actions = {
         // displace an earlier success, and a receipt is not a host observation.
         updateSnoozeReceipts(deviceId, (id) => id === sessionId, { before: receipt });
         protectSnoozeInOlderSnapshots(deviceId, sessionId, receipt);
-        receipt.state = 'acknowledged';
+        receipt.state = 'ready';
         receipt.expected = fields;
         if (sawPush) {
           invalidateSessionDetailRead(deviceId, sessionId);
@@ -1845,12 +1859,25 @@ const actions = {
           actions.applyPatch(deviceId, sessionId, fields, 'snooze-receipt');
         }
         // The receipt still renders immediately for conflicts with reads only.
-        if (receipt.observation === 'mixed' || (receipt.observation && !sameSnooze(receipt.observation, fields))) {
-          void reconcileSnooze(receipt);
-        }
+        if (hasSnoozeConflict(receipt.observation, fields)) void reconcileSnooze(receipt);
       },
       release: () => {
+        const failed = isUnacknowledgedSnooze(receipt, deviceId, sessionId);
         receipt.writeFinished = true;
+        const observed = receipt.observation;
+        if (failed && observed) {
+          let pending = false;
+          for (const next of snoozeFences) {
+            if (!isUnacknowledgedSnooze(next, deviceId, sessionId)) continue;
+            recordSnoozeObservation(next, observed);
+            pending = true;
+          }
+          const current = mirrored();
+          if (!pending && current && hasSnoozeConflict(observed, current)) {
+            receipt.state = 'ready';
+            void reconcileSnooze(receipt);
+          }
+        }
         forgetSnoozeFence(receipt);
       },
     };

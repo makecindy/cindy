@@ -949,17 +949,28 @@ describe('clearing Pending', () => {
   it.each([
     ['before', 'archived'], ['after', 'deleted'], ['before', 'not found'],
     ['after', 'active'], ['before', 'unavailable'],
-  ] as const)('confirms a task missing from a complete list returned %s the receipt (%s)', async (order, outcome) => {
+    ['late batch', 'archived'], ['late batch', 'not found'], ['late batch', 'active'],
+    ['early batch', 'archived'], ['late batch', 'newer push'],
+  ] as const)('confirms a missing task with read order %s (%s)', async (order, outcome) => {
     const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
-    const row = task('missing-from-complete-list', { snoozedUntil: null, snoozedAt: null });
+    const row = task('missing-from-list', {
+      model: 'test', agentKind: 'cc', workingDir: null,
+      createdAt: saved.snoozedAt, updatedAt: saved.snoozedAt, snoozedUntil: null, snoozedAt: null,
+    });
     remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
     const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id);
     const { result } = renderHook(() => useSessionSnooze(mirror()!));
     const reply = Promise.withResolvers<typeof saved>();
     const list = Promise.withResolvers<Session[]>();
+    const batch = Promise.withResolvers<Session[]>();
+    const batchStarted = Promise.withResolvers<void>();
     const detail = Promise.withResolvers<Session>();
     const invoke = vi.fn((_device: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return list.promise;
+      if (channel === 'local-db:sessions:get-many') {
+        batchStarted.resolve();
+        return batch.promise;
+      }
       if (channel === 'local-db:sessions:get') return detail.promise;
       return Promise.resolve({ ok: true, sessions: [], hasMore: false });
     });
@@ -969,16 +980,28 @@ describe('clearing Pending', () => {
       let write!: Promise<void>;
       act(() => { write = result.current.snooze(saved.snoozedUntil); });
       const refresh = refreshRemoteDeviceSessions('studio', 'Studio', { coalescingMode: 'weak' });
-      const finishList = async () => {
-        list.resolve([]);
+      const bounded = order === 'late batch' || order === 'early batch';
+      if (bounded) {
+        list.resolve(Array.from({ length: 200 }, (_, i) => ({ ...row, id: `window-${i}` })));
+        await batchStarted.promise;
+        expect(invoke).toHaveBeenCalledWith('studio', 'local-db:sessions:get-many', [[row.id]]);
+      }
+      const finishRead = async () => {
+        (bounded ? batch : list).resolve(bounded && outcome === 'archived' ? [{ ...row, status: 'archived' }] : []);
         expect(await refresh).toBe('ok');
       };
       const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get');
-      if (order === 'before') await finishList();
+      if (order === 'before' || order === 'early batch') await finishRead();
       expect(reads()).toEqual([]);
       await act(async () => { reply.resolve(saved); await write; });
-      expect(mirror()).toMatchObject(saved);
-      if (order === 'after') await finishList();
+      expect(mirror()).toMatchObject({ ...saved, status: 'active' });
+      if (outcome === 'newer push') remoteProjectsStore.applyPatch('studio', row.id, { status: 'archived' });
+      if (order === 'after' || order === 'late batch') await finishRead();
+      if (outcome === 'newer push') {
+        expect(reads()).toEqual([]);
+        expect(mirror()).toMatchObject({ status: 'archived' });
+        return;
+      }
       expect(reads()).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
       await act(async () => {
         if (outcome === 'not found') detail.reject(new Error('[NOT_FOUND] Session does not exist'));
@@ -1127,7 +1150,11 @@ describe('clearing Pending', () => {
     expect(read()()).toBe(true);
   });
 
-  it.each(['all fail', 'one succeeds'] as const)('settles an overlapping empty list when %s', async (outcome) => {
+  it.each([
+    ['after', 'all fail'], ['after', 'one succeeds'],
+    ['before', 'all fail'], ['between starts', 'all fail'], ['before', 'one succeeds'],
+    ['before', 'newer conflict'],
+  ] as const)('settles an empty list returned %s overlapping writes (%s)', async (order, outcome) => {
     const row = task('missing', { snoozedUntil: null, snoozedAt: null });
     const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
     remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
@@ -1138,29 +1165,61 @@ describe('clearing Pending', () => {
     const reply = Promise.withResolvers<typeof saved>();
     const otherReply = Promise.withResolvers<typeof saved>();
     patchMeta.mockImplementationOnce(() => reply.promise).mockImplementationOnce(() => otherReply.promise);
-    const invoke = vi.fn((_device: string, channel: string) => channel === 'local-db:sessions:list'
-      ? list.promise
-      : Promise.resolve({ ok: true, sessions: [], hasMore: false }));
+    const detail = Promise.withResolvers<Session>();
+    const olderDetail = Promise.withResolvers<Session>();
+    let readsStarted = 0;
+    const invoke = vi.fn((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return list.promise;
+      if (channel === 'local-db:sessions:get') {
+        return ++readsStarted === 1 && outcome === 'newer conflict' ? olderDetail.promise : detail.promise;
+      }
+      return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+    });
+    const targetedReads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get');
     vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
     try {
       const refresh = refreshRemoteDeviceSessions('studio', 'Studio');
       let firstWrite!: Promise<void>;
       let secondWrite!: Promise<void>;
-      act(() => {
-        firstWrite = first.current.snooze(saved.snoozedUntil);
-        secondWrite = second.current.snooze(null);
-      });
+      act(() => { firstWrite = first.current.snooze(saved.snoozedUntil); });
+      const finishList = async () => {
+        list.resolve([]);
+        expect(await refresh).toBe('ok');
+      };
+      if (order === 'between starts') await finishList();
+      act(() => { secondWrite = second.current.snooze(null); });
+      if (order === 'before') await finishList();
+      expect(targetedReads()).toHaveLength(0);
       await act(async () => {
-        if (outcome === 'one succeeds') reply.resolve(saved);
-        else reply.reject(new Error('NOT_FOUND'));
-        otherReply.reject(new Error('NOT_FOUND'));
-        await Promise.all([firstWrite, secondWrite]);
+        if (outcome === 'all fail') reply.reject(new Error('NOT_FOUND'));
+        else reply.resolve(saved);
+        await firstWrite;
       });
-      list.resolve([]);
-      expect(await refresh).toBe('ok');
-      const mirrored = remoteProjectsStore.getDeviceSessions('studio');
-      if (outcome === 'all fail') expect(mirrored).toEqual([]);
-      else expect(mirrored).toMatchObject([saved]);
+      expect(targetedReads()).toHaveLength(order === 'before' && outcome !== 'all fail' ? 1 : 0);
+      if (outcome === 'newer conflict') {
+        // A second complete list observes an absence after the first GET started.
+        expect(await refreshRemoteDeviceSessions('studio')).toBe('ok');
+      }
+      await act(async () => {
+        otherReply.reject(new Error('NOT_FOUND'));
+        await secondWrite;
+      });
+      if (order === 'after') await finishList();
+      const mirrored = () => remoteProjectsStore.getDeviceSessions('studio');
+      if (order === 'after' && outcome === 'all fail') {
+        expect(targetedReads()).toHaveLength(0);
+        expect(mirrored()).toEqual([]);
+      } else if (outcome === 'newer conflict') {
+        expect(targetedReads()).toHaveLength(2);
+        await act(async () => { detail.resolve({ ...row, ...saved }); });
+        await act(async () => { olderDetail.reject(new Error('[NOT_FOUND] Session does not exist')); });
+        expect(mirrored()).toMatchObject([{ ...saved, status: 'active' }]);
+      } else {
+        expect(targetedReads()).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
+        if (outcome === 'one succeeds') expect(mirrored()).toMatchObject([saved]);
+        await act(async () => { detail.reject(new Error('[NOT_FOUND] Session does not exist')); });
+        expect(mirrored()).toEqual([]);
+      }
     } finally {
       vi.unstubAllGlobals();
     }

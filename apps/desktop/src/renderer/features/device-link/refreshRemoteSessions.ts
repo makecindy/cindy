@@ -420,14 +420,23 @@ async function probeMissingSessionStatuses(
     // 更强的 refresh / remove / disconnect 已使本轮失效时，不应用迟到的补查结果。
     if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return;
     for (const result of results) {
-      // A live push accepted while this GET was in flight is newer than its
-      // snapshot. Do not roll its model/status back; the next tick can reconcile.
       const current = remoteProjectsStore
         .getDeviceSessions(deviceId)
         .find((session) => session.id === result.sessionId);
       const session = result.value as Partial<Session> | undefined;
-      if (session?.id === result.sessionId && session.status === current?.status &&
-        read.protects(result.sessionId)) read.observe(result.sessionId, session);
+      const protectedSnooze = read.protects(result.sessionId);
+      if (protectedSnooze) {
+        const reportedStatus = session?.id === result.sessionId ? session.status : undefined;
+        if (result.errorCode === 'NOT_FOUND' || reportedStatus === 'deleted' ||
+          ((reportedStatus === 'active' || reportedStatus === 'archived') && reportedStatus !== current?.status)) {
+          // A receipt can change row identity without settling host membership.
+          // Neither a late result nor one received before the receipt can prove the move.
+          read.observe(result.sessionId, 'membership-conflict');
+          continue;
+        }
+        if (session && reportedStatus !== undefined) read.observe(result.sessionId, session);
+      }
+      // An accepted live update still wins over the probe's metadata.
       if (current !== snapshots.get(result.sessionId)) continue;
       if (result.errorCode === 'NOT_FOUND') {
         terminalIds.add(result.sessionId);
@@ -448,7 +457,7 @@ async function probeMissingSessionStatuses(
       // An older same-bucket GET can still reconcile unrelated metadata.
       if (session.status !== status) terminalIds.add(result.sessionId);
       const patch = { ...session };
-      if (session.status === status && read.protects(result.sessionId)) {
+      if (protectedSnooze) {
         delete patch.status;
         delete patch.snoozedUntil;
         delete patch.snoozedAt;
