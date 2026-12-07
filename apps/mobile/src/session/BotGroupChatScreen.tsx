@@ -1,4 +1,4 @@
-import { useWallpaper, wallpaperReadingFill, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaper, wallpaperReadingSurface, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionAllInBotGroup, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
@@ -2250,7 +2250,7 @@ function BotGroupTimelineItem({
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { colors, mode } = useTheme();
-  const readingSurface = wallpaper !== 'none' && { backgroundColor: wallpaperReadingFill(colors.surface, mode, paperAppearance) };
+  const readingSurface = wallpaperReadingSurface(wallpaper, colors.surface, mode, paperAppearance);
   if (message.kind === 'round-end') {
     return <BotGroupDivider testID="botGroup.roundEnd">
       <Text style={styles.dividerText}>{t('groupChat.timeline.roundEnded')}</Text>

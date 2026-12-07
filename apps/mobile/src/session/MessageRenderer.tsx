@@ -1,4 +1,4 @@
-import { useWallpaper, wallpaperReadingFill, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaper, wallpaperReadingSurface, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
@@ -4794,7 +4794,7 @@ function MessageBubble({
       }} />
   ) : null;
 
-  const readingSurface = wallpaper !== 'none' && { backgroundColor: wallpaperReadingFill(colors.surface, mode, paperAppearance) };
+  const readingSurface = wallpaperReadingSurface(wallpaper, colors.surface, mode, paperAppearance);
   const messageNode = isBotLetter ? (
     <View
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}

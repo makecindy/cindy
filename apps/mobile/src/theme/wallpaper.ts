@@ -279,6 +279,10 @@ export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearanc
   return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 6, 0);
 }
 
+export function wallpaperReadingSurface(selected: WallpaperId, surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
+  return selected === 'none' ? undefined : { backgroundColor: wallpaperReadingFill(surface, mode, appearance) };
+}
+
 export function wallpaperRaisedFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
   return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 1, mode === 'dark' ? 0xA3 : 0xB8);
 }
