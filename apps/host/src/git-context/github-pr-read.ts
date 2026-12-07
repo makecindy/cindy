@@ -21,6 +21,7 @@ import { addHostIpcReplyCheck } from '../ipc-reply-checks.js';
 
 type Context = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
 export type GitlabCredential = { token: string; isCurrent(): boolean };
+export type GitlabCredentialReader = (host: string) => GitlabCredential | null;
 export interface PullRequestScope {
   key: string;
   check(): void;
@@ -68,7 +69,7 @@ export function createHostPullRequestReader(deps: {
   capture(ctx: Context): PullRequestScope;
   deviceId(): string;
   readGitlabToken?(host: string): string | null;
-  readGitlabCredential?(host: string): GitlabCredential | null;
+  captureGitlabCredentialReader?(): GitlabCredentialReader | null;
 }) {
   const requests = new AsyncLocalStorage<Request>();
   function active() {
@@ -86,8 +87,10 @@ export function createHostPullRequestReader(deps: {
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>) {
     const scope = deps.capture(ctx);
     const gitlabChecks = new Map<string, () => boolean>();
+    let reader: GitlabCredentialReader | null | undefined;
     const readPluginToken = (host: string) => {
-      const credential = deps.readGitlabCredential?.(host);
+      if (reader === undefined) reader = deps.captureGitlabCredentialReader?.() ?? null;
+      const credential = reader?.(host);
       const token = credential?.token ?? deps.readGitlabToken?.(host);
       if (!token?.trim()) return null;
       const isCurrent = credential?.isCurrent ?? (() => deps.readGitlabToken?.(host) === token);

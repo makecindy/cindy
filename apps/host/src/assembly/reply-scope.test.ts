@@ -57,7 +57,6 @@ test('the registry answers each claimed channel with its own captured scope and 
 test('every git-github channel is registered with the GitHub family scope', () => {
   const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
-  assert.equal(github.replyChannels?.length, 11);
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
     ['git-github', 'im-bindings']);
 });

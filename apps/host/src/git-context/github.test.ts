@@ -1104,18 +1104,19 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   const tokens: string[] = [];
   const host = await fixture(t, { profile, initialOwner: { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 },
     beforeReply: () => beforeReply(), github: {
-      readGitlabCredential: runtime.readGitlabCredential,
+      captureGitlabCredentialReader: runtime.captureGitlabCredentialReader,
       outbound: { ...emptyInstallations, async outboundFetch(url, init, gate) {
         gate?.();
         tokens.push(new Headers(init?.headers).get('authorization')!);
-        return Response.json(new URL(String(url)).pathname === '/api/graphql' ? { data: {} }
-          : { iid: 2, title: 'Fixture MR', state: 'opened', source_branch: 'topic' });
+        const pathname = new URL(String(url)).pathname;
+        return Response.json(pathname === '/api/graphql' ? { data: {} }
+          : { iid: Number(pathname.split('/').at(-1)), title: 'Fixture MR', state: 'opened', source_branch: 'topic' });
       } },
     } });
   host.enterHold();
-  const read = () => host.invoke('git-context:mr-status', [[{
-    provider: 'gitlab', host: address, owner: 'group/sub', repo: 'project', prNumber: 2,
-  }], { refresh: true }]);
+  const read = (count = 1) => host.invoke('git-context:mr-status', [Array.from({ length: count }, (_, index) => ({
+    provider: 'gitlab', host: address, owner: 'group/sub', repo: 'project', prNumber: 2 + index,
+  })), { refresh: true }]);
   const registry = path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json');
   const healthy = await fs.readFile(registry);
   for (const contents of [healthy, null, Buffer.from('{ truncated')]) {
@@ -1126,6 +1127,38 @@ test('held MR reads preserve the plugin registry and reject a retired connection
     assert.deepEqual(await profileFingerprint(profile), before);
   }
   await fs.writeFile(registry, healthy);
+  host.releaseHold();
+  beforeReply = async () => host.enterHold();
+  assert.equal((await read()).status, 200);
+  beforeReply = async () => {
+    assert.equal(runtime.authorization.connections.upsert(instance, 'gitlab_conn', {
+      host: 'other.fixture.invalid', token: 'fixture-other', max: 5,
+    }).ok, true);
+  };
+  const unrelated = await read();
+  await t.test('an unrelated connection does not invalidate the MR reply', () => {
+    assert.equal(unrelated.status, 200);
+    assert.equal(unrelated.result[0].ok, true);
+  });
+  beforeReply = async () => {};
+  const scanner = manager as unknown as { scanInstalled(...args: unknown[]): unknown };
+  const scanInstalled = scanner.scanInstalled;
+  const scan = t.mock.method(scanner, 'scanInstalled', function (...args: unknown[]) {
+    return scanInstalled.apply(manager, args);
+  });
+  for (const count of [1, 4, 10]) {
+    scan.mock.resetCalls();
+    const calls = tokens.length;
+    const reply = await read(count);
+    const scans = scan.mock.callCount();
+    await t.test(`${count} MRs share one installation scan`, () => {
+      assert.equal(reply.status, 200);
+      assert.equal(reply.result.filter((row: { ok: boolean }) => row.ok).length, count);
+      assert.equal(tokens.length - calls, count * 2);
+      assert.equal(scans, 1);
+    });
+  }
+  scan.mock.restore();
   beforeReply = async () => save('fixture-replaced');
   assert.equal((await read()).status, 409);
   beforeReply = async () => {};

@@ -290,21 +290,31 @@ export class GhostConnectionManager {
   captureTokenByHost(ghostId: string, declKey: string, hostname: string) {
     const vault = this.deps.vault;
     const manifestKey = connectionsKey(declKey);
-    const manifestRevision = vault.revision?.(ghostId, manifestKey);
+    let manifestRevision = vault.revision?.(ghostId, manifestKey);
     const target = hostname.trim().toLowerCase();
-    const manifest = parseManifest(vault.read(ghostId, manifestKey));
-    const row = manifest.connections.find(connection => connection.host === target);
+    const readTarget = () => parseManifest(vault.read(ghostId, manifestKey)).connections.find(connection => connection.host === target);
+    const row = readTarget();
     if (!row) return null;
     const key = tokenKey(declKey, row.id);
     const tokenRevision = vault.revision?.(ghostId, key);
     const token = vault.read(ghostId, key);
     if (!token) return null;
-    const isCurrent = vault.revision ? () =>
-      vault.revision!(ghostId, manifestKey) === manifestRevision && vault.revision!(ghostId, key) === tokenRevision
-      : () => {
-          const latest = this.readTokenByHost(ghostId, declKey, hostname);
-          return latest?.id === row.id && latest.token === token;
-        };
+    const isCurrent = () => {
+      if (!vault.revision) {
+        const latest = this.readTokenByHost(ghostId, declKey, hostname);
+        return latest?.id === row.id && latest.token === token;
+      }
+      const latestRevision = vault.revision(ghostId, manifestKey);
+      if (latestRevision === null || latestRevision !== manifestRevision) {
+        // A manifest rewrite can be a label, default or another host change.
+        // Only the connection actually selected by this request confers authority.
+        if (readTarget()?.id !== row.id || vault.revision(ghostId, manifestKey) !== latestRevision) return false;
+        manifestRevision = latestRevision;
+      }
+      return tokenRevision !== null
+        ? vault.revision(ghostId, key) === tokenRevision
+        : vault.read(ghostId, key) === token && vault.revision(ghostId, key) === null;
+    };
     return !vault.revision || isCurrent() ? { token, isCurrent } : null;
   }
 

@@ -1335,25 +1335,23 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       || !plugin.manifest.network?.connections?.some(declaration => declaration.key === gitlabConnection)) return null;
     return plugin;
   };
-  const readGitlabCredential = (host: string) => {
+  const captureGitlabCredentialReader = () => {
     const plugin = readGitlabPlugin();
     if (!plugin) return null;
     const instance = installedGhostStoragePart(plugin);
-    const approvedRevision = revision(plugin);
-    const credential = authorization.connections.captureTokenByHost(instance, gitlabConnection, host);
-    if (!credential) return null;
-    return {
-      token: credential.token,
-      isCurrent() {
-        const current = readGitlabPlugin();
-        return !!current && installedGhostStoragePart(current) === instance
-          && revision(current) === approvedRevision && credential.isCurrent();
-      },
+    const isTargetCurrent = () => current() && !suspended.has(instance)
+      && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(plugin.manifest))
+      && options.manager.isReadOnlyRosterTargetCurrent(plugin);
+    return (host: string) => {
+      if (!isTargetCurrent()) return null;
+      const credential = authorization.connections.captureTokenByHost(instance, gitlabConnection, host);
+      if (!credential) return null;
+      return { token: credential.token, isCurrent: () => isTargetCurrent() && credential.isCurrent() };
     };
   };
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
-    readGitlabCredential,
+    captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();
       ghTokenSource.invalidate();

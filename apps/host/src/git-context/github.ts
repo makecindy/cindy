@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { createHostPullRequestReader } from './github-pr-read.js';
+import { createHostPullRequestReader, type GitlabCredentialReader } from './github-pr-read.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
@@ -46,7 +47,7 @@ export interface GithubHostDeps {
   changed(owner: Stamp): void;
   deviceId?: () => string;
   readGitlabToken?: (host: string) => string | null;
-  readGitlabCredential?: (host: string) => { token: string; isCurrent(): boolean } | null;
+  captureGitlabCredentialReader?: () => GitlabCredentialReader | null;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
@@ -342,7 +343,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
   const pulls = createHostPullRequestReader({
     deviceId: deps.deviceId ?? (() => 'local'),
     readGitlabToken: deps.readGitlabToken,
-    readGitlabCredential: deps.readGitlabCredential,
+    captureGitlabCredentialReader: deps.captureGitlabCredentialReader,
     capture(ctx) {
       const op = admit(ctx);
       const generation = appAccessGeneration;
@@ -394,13 +395,12 @@ export function createHostGithubService(deps: GithubHostDeps) {
     pulls,
     // The generic route supplies the owner check when it finalizes the HTTP reply.
     captureReplyScope(channel: string) {
-      const base = webhookBaseUrl();
-      const generation = appAccessGeneration;
       const credentialScoped = [
         'git-context:github-app:access', 'git-context:github-read', 'git-context:github-item:resolve',
         'git-context:pr-status', 'git-context:mr-status',
       ].includes(channel);
-      return () => webhookBaseUrl() === base && (!credentialScoped || appAccessGeneration === generation);
+      return credentialScoped ? captureReplyIdentity(webhookBaseUrl, () => appAccessGeneration)
+        : captureReplyIdentity(webhookBaseUrl);
     },
     cancelBackground() {
       pending?.close();
