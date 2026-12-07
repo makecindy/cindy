@@ -142,6 +142,7 @@ beforeEach(() => {
   entry.lastSize = { cols: 80, rows: 24 };
   entry.ptyAttached = true;
   entry.closing = false;
+  entry.ptyAttachmentRevision = undefined;
   entry.pendingTransitions = 0;
   entry.closeCancelledListeners.clear();
   entry.remoteDraft = undefined;
@@ -997,7 +998,7 @@ describe('TerminalTabBody remote ownership', () => {
     expect((host as HTMLInputElement).value).toBe('build');
     expect((screen.getByLabelText('rightSidebar.terminal.remote.user') as HTMLInputElement).value).toBe('builder');
     expect(describe.mock.calls[1][0]).toEqual({ id: ctx.tabId, sessionId: ctx.sessionId, deviceId: 'device-1' });
-    expect(window.electronAPI.terminal.create).toHaveBeenCalledTimes(1);
+    expect(window.electronAPI.terminal.create).not.toHaveBeenCalled();
     expect(screen.getByText('rightSidebar.terminal.remote.selectAgain')).toBeTruthy();
     expect((screen.getByText('rightSidebar.terminal.remote.connect') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.submit(host.closest('form')!);
@@ -1191,19 +1192,35 @@ describe('TerminalTabBody remote ownership', () => {
     await waitFor(() => expect(window.electronAPI.terminal.create).toHaveBeenCalledWith(expect.objectContaining({ remote: { sessionId: 'session-1', deviceId: 'device-1', ticket: 'prepared-ticket' } })));
     expect(describe).toHaveBeenLastCalledWith(expect.objectContaining({ connection: { host: 'chosen-host', user: undefined } }));
     await act(async () => { finishPrepare({ context: { sessionId: 'session-1' }, target: { key: 'target', label: 'Host', cwd: '/remote' }, connection: { host: 'chosen-host' }, candidates: [], ticket: 'late' }); });
-    expect(window.electronAPI.terminal.create).toHaveBeenCalledTimes(3);
+    expect(window.electronAPI.terminal.create).toHaveBeenCalledTimes(2);
   });
 
-  it('attaches a submitted host already created in main before preparing again', async () => {
+  it('prepares the transferred submission before attaching a newly mounted SSH tab', async () => {
     entry.remoteDraft = { contextKey: JSON.stringify(['session-1', 'device-1', null]), connection: { host: 'chosen-host' }, submitted: true };
     entry.ptyAttached = false;
     vi.mocked(window.electronAPI.terminal.create).mockResolvedValueOnce({ shellId: 'sh', shellDisplayName: 'SSH', pid: 1 });
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={ctx} active />);
     await waitFor(() => expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ created: true })));
-    expect(window.electronAPI.terminal.create).toHaveBeenCalledWith(expect.objectContaining({ remote: { sessionId: 'session-1', deviceId: 'device-1' } }));
-    expect(window.electronAPI.terminal.describeRemote).not.toHaveBeenCalled();
+    expect(window.electronAPI.terminal.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ remote: { sessionId: 'session-1', deviceId: 'device-1', ticket: 'prepared-ticket' } }));
+    expect(window.electronAPI.terminal.describeRemote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connection: { host: 'chosen-host' } }));
     expect(entry.remoteDraft).toBeUndefined();
+  });
+
+  it('reattaches without replaying a consumed submission ticket after the window yields', async () => {
+    const api = window.electronAPI.terminal;
+    const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
+    const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    entry.remoteDraft = { contextKey: JSON.stringify(['session-1', 'device-1', null]), connection: { host: 'chosen-host' }, submitted: true };
+    const result = { shellId: 'sh' as const, shellDisplayName: 'SSH · chosen-host', pid: 20 };
+    vi.mocked(api.create).mockResolvedValue(result);
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
+    await waitFor(() => expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: result.shellDisplayName })));
+    markPtyDetached(ctx.tabId);
+    view.rerender(<TerminalTabBody state={state} ctx={{ ...ctx, workdir: '/reopened' }} active />);
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.create).mock.calls.map(([params]) => params.remote?.ticket)).toEqual(['prepared-ticket', undefined]);
+    expect(api.describeRemote).toHaveBeenCalledOnce();
   });
 
   it('retains an unsubmitted draft across task switches without saving a binding', async () => {
@@ -1245,8 +1262,9 @@ describe('TerminalTabBody remote ownership', () => {
 
   it.each([
     { active: false, shellVisible: true, editing: false },
+    { active: true, shellVisible: false, editing: false },
     { active: true, shellVisible: false, editing: true },
-  ])('waits for visibility to prepare a hidden SSH tab (editing=$editing)', async ({ active, shellVisible, editing }) => {
+  ])('waits for visibility to attach or prepare an SSH tab (active=$active, shellVisible=$shellVisible, editing=$editing)', async ({ active, shellVisible, editing }) => {
     const api = window.electronAPI.terminal;
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
@@ -1266,7 +1284,7 @@ describe('TerminalTabBody remote ownership', () => {
     const view = render(<TerminalTabBody state={state} ctx={ctx} active={active} shellVisible={shellVisible} />);
     await act(async () => {});
     expect(api.describeRemote).not.toHaveBeenCalled();
-    expect(api.create).toHaveBeenCalledTimes(editing ? 0 : 1);
+    expect(api.create).not.toHaveBeenCalled();
 
     view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible />);
     if (editing) {
@@ -1340,6 +1358,38 @@ describe('TerminalTabBody remote ownership', () => {
     expect(entry.ptyAttached).toBe(false);
   });
 
+  it.each([false, true])('applies a late submitted connection after receiving an SSH tab (attach pending=%s)', async (pending) => {
+    const api = window.electronAPI.terminal;
+    const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
+    const state = { created: true, exited: null, title: '', shellId: 'sh', shellDisplayName: 'SSH · old-host' };
+    const oldResult = { shellId: 'sh' as const, shellDisplayName: 'SSH · old-host', pid: 42 };
+    const newResult = { ...oldResult, shellDisplayName: 'SSH · new-host', pid: 43 };
+    let finishAttach!: (result: typeof oldResult) => void;
+    vi.mocked(api.create).mockReturnValueOnce(pending
+      ? new Promise(resolve => { finishAttach = resolve; }) : Promise.resolve(oldResult))
+      .mockResolvedValueOnce(newResult);
+    render(<TerminalTabBody state={state} ctx={ctx} active />);
+    await act(async () => {});
+    expect(api.create).toHaveBeenCalledOnce();
+
+    const connection = { host: 'new-host', user: 'alice', port: 2222 };
+    act(() => importTabSnapshot({
+      sessionId: ctx.sessionId, activeTabId: null, persistable: true,
+      tabs: [{ id: ctx.tabId, kind: 'terminal', state: null, terminalDraft: {
+        contextKey: JSON.stringify([ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId]),
+        connection, submitted: true,
+      } }],
+    }));
+    await waitFor(() => expect(ctx.patchState).toHaveBeenCalledWith(expect.objectContaining({ shellDisplayName: 'SSH · new-host' })));
+    if (pending) await act(async () => finishAttach(oldResult));
+    expect(api.describeRemote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: ctx.tabId, connection }));
+    expect(api.create).toHaveBeenCalledTimes(2);
+    expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ remote: expect.objectContaining({ ticket: 'prepared-ticket' }) }));
+    expect(api.dispose).not.toHaveBeenCalled();
+    expect(entry.remoteDraft).toBeUndefined();
+    expect(entry.ptyAttached).toBe(true);
+  });
+
   it.each([80, 120])('syncs a hidden attached terminal on visibility even when the width is %i', async (cols) => {
     entry.ptyAttached = false;
     vi.mocked(window.electronAPI.terminal.create).mockResolvedValueOnce({
@@ -1347,8 +1397,10 @@ describe('TerminalTabBody remote ownership', () => {
     });
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
-    const view = render(<TerminalTabBody state={state} ctx={ctx} active={false} />);
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
     await waitFor(() => expect(entry.ptyAttached).toBe(true));
+    vi.mocked(resize).mockClear();
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active={false} />);
     expect(resize).not.toHaveBeenCalled();
     entry.terminal.cols = cols;
     view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
@@ -1376,8 +1428,9 @@ describe('TerminalTabBody remote ownership', () => {
     vi.stubGlobal('requestAnimationFrame', () => 1);
     const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
     const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
-    const view = render(<TerminalTabBody state={state} ctx={ctx} active={false} />);
-    view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active shellVisible />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible={false} />);
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible />);
     entry.terminal.cols = 120;
     entry.terminal.rows = 40;
     completeAttach({ shellId: 'sh', shellDisplayName: 'SSH', pid: 1 });

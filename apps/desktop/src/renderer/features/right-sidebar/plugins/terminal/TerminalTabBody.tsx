@@ -80,12 +80,13 @@ function RemoteTerminalUnavailable() {
 }
 
 /** Local and SSH shells share the same xterm pool, IPC and tab lifecycle. */
-export function TerminalSessionBody({ state, ctx, active, shellVisible = true, remote, allowHiddenLaunch = false, onConnectionDisposed, onEditConnection, onPrepare }: Props & {
+export function TerminalSessionBody({ state, ctx, active, shellVisible = true, remote, allowHiddenLaunch = false, onConnectionDisposed, onEditConnection, onPrepare, onTicketUsed }: Props & {
   remote?: RemoteTerminalContext & { ticket?: string };
   allowHiddenLaunch?: boolean;
   onConnectionDisposed?: () => void;
   onEditConnection?: () => void;
   onPrepare?: () => void;
+  onTicketUsed?: (ticket: string) => void;
 }) {
   const { tabId, workdir, patchState } = ctx;
   const isRemote = Boolean(remote);
@@ -227,7 +228,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       if (cancelled || entry.closing || restartingRef.current) return;
       const revision = entry.ptyAttachmentRevision;
       const hidden = activeRef.current === false || !shellVisibleRef.current;
-      if (hidden && (!isRemote || revision !== undefined || (remote?.ticket && !allowHiddenLaunch))) return;
+      if (hidden && (!remote?.ticket || !allowHiddenLaunch || revision !== undefined)) return;
       if ((pending && pending.revision === revision) || (settled && settled.revision === revision)) return;
       if (entry.ptyAttached && attachedEntryRef.current === entry) {
         setAttachmentPending(false);
@@ -237,6 +238,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       const request = { revision };
       pending = request;
       const isReattach = state.created;
+      const submittedDraft = entry.remoteDraft?.submitted ? entry.remoteDraft : undefined;
       setAttachmentPending(true);
       const previousExit = getXtermExit(tabId);
       attachedEntryRef.current = null;
@@ -260,7 +262,9 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         id: tabId, cwd: fallbackCwd, cols, rows,
         ...(remote ? { remote } : {}),
       }).then((result) => {
-        if (!finish()) return;
+        const applied = finish();
+        if (remote?.ticket) onTicketUsed?.(remote.ticket);
+        if (!applied) return;
         entry.ptyAttached = true;
         attachedEntryRef.current = entry;
         const clearStaleExit = exitRevisionRef.current === exitRevision;
@@ -268,7 +272,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
           setXtermExit(tabId, null);
           setRuntimeExit(null);
         }
-        if (remote && entry.remoteDraft?.submitted && entry.remoteDraft.contextKey === JSON.stringify([ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId])) {
+        if (remote?.ticket && submittedDraft && entry.remoteDraft === submittedDraft) {
           entry.remoteDraft = undefined;
         }
         const slot = slotRef.current;
@@ -277,7 +281,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         } else if (entry.lastSize.cols !== cols || entry.lastSize.rows !== rows) {
           void window.electronAPI.terminal.resize(tabId, entry.lastSize.cols, entry.lastSize.rows).catch(() => undefined);
         }
-        if (!isReattach) {
+        if (!isReattach || remote?.ticket) {
           patchState({
             rendererInstanceId: TERMINAL_RENDERER_INSTANCE_ID,
             created: true,
@@ -312,7 +316,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       attachWhenVisibleRef.current = null;
       entry.closeCancelledListeners.delete(attach);
     };
-  }, [state.created, suspended, tabId, workdir, patchState, remote, isRemote, allowHiddenLaunch, onPrepare]);
+  }, [state.created, suspended, tabId, workdir, patchState, remote, isRemote, allowHiddenLaunch, onPrepare, onTicketUsed]);
 
   useEffect(() => {
     if (visible && !restarting) attachWhenVisibleRef.current?.();
@@ -351,7 +355,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
     if (restarting) return;
     // Persisted created can roll back after both attach and exit writes fail.
     // The pool owns whether there is an existing PTY to restart.
-    if (remote && !entryRef.current?.ptyAttached) {
+    if (remote && (remote.ticket || !entryRef.current?.ptyAttached)) {
       onPrepare?.();
       return;
     }

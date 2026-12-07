@@ -528,6 +528,37 @@ describe('remote ticket IPC', () => {
     expect(mocks.spawn.mock.calls[0][1]).toContain('submitted');
   });
 
+  it('applies a handed-off submission to an already recovered SSH tab and reuses a matching launch', async () => {
+    const receiver = event();
+    const previous = create(receiver, (await prepare(receiver)).ticket);
+    const oldPty = pty;
+    const connection = { host: 'submitted', user: 'other-user', port: 2222 };
+    const submission = await prepare(receiver, { connection });
+    expect(() => create(source, submission.ticket)).toThrow(/PERMISSION_DENIED/);
+    expect(create(receiver, (await prepare(receiver)).ticket)).toEqual(previous);
+    expect(mocks.spawn).toHaveBeenCalledOnce();
+
+    expect(create(receiver, submission.ticket).shellDisplayName).toBe('SSH · submitted');
+    expect(oldPty.kill).toHaveBeenCalledOnce();
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.spawn.mock.lastCall?.[1]).toEqual(expect.arrayContaining(['other-user', '2222', 'submitted']));
+    expect(() => create(receiver, submission.ticket)).toThrow(/PERMISSION_DENIED/);
+    expect(create(receiver, (await prepare(receiver, { connection })).ticket).shellDisplayName).toBe('SSH · submitted');
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(manager.isOwned(params.id, receiver.sender)).toBe(true);
+  });
+
+  it('keeps the recovered SSH process if launching a handed-off submission fails', async () => {
+    const receiver = event();
+    const previous = create(receiver, (await prepare(receiver)).ticket);
+    const { ticket } = await prepare(receiver, { connection: { host: 'submitted' } });
+    mocks.spawn.mockImplementationOnce(() => { throw new Error('spawn failed'); });
+    expect(() => create(receiver, ticket)).toThrow(/TERMINAL_SPAWN_FAILED/);
+    expect(pty.kill).not.toHaveBeenCalled();
+    expect(create(receiver)).toEqual(previous);
+    expect(() => create(receiver, ticket)).toThrow(/PERMISSION_DENIED/);
+  });
+
   // PR #8881: only absent tickets request automatic preparation. Supplied stale
   // tickets must stop until explicit recovery, or a close can recreate an orphan.
   // Existing rejection coverage missed this observable IPC error-code distinction.

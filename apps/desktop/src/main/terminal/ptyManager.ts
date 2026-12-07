@@ -29,6 +29,7 @@
 
 import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { IPty, IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty';
 import type { WebContents } from 'electron';
 
@@ -342,7 +343,9 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
    */
   create(opts: CreateOptions<Owner>): CreateResult {
     const existing = this.sessions.get(opts.id);
-    if (existing) {
+    const replaceRemote = existing?.launch && opts.launch && opts.remoteIdentity
+      && (existing.cwd !== opts.cwd || !isDeepStrictEqual(existing.launch, opts.launch));
+    if (existing && !replaceRemote) {
       if (existing.exit && !existing.launch) {
         throw new Error(`terminal session already exists (exited): ${opts.id}`);
       }
@@ -369,6 +372,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       };
     }
     const session = this.spawnSession(opts);
+    if (existing) this.dispose(opts.id);
     this.sessions.set(opts.id, session);
     this.trackOwner(opts.owner);
     log.info('pty created', {

@@ -40,14 +40,18 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     | { phase: 'error'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean; handoff?: boolean }
   >(() => {
     const preparation = prepareState();
-    return preparation.editing ? preparation : { phase: 'terminal' };
+    return preparation.editing || preparation.connection ? preparation : { phase: 'terminal' };
   });
 
   useLayoutEffect(() => onTerminalDraftHandoff(ctx.tabId, draft => {
-    if (draft.contextKey !== draftKey || draft.submitted || getXterm(ctx.tabId)?.closing) return;
+    if (draft.contextKey !== draftKey || getXterm(ctx.tabId)?.closing || (draft.submitted && !draft.connection)) return;
     markPtyDetached(ctx.tabId);
+    if (draft.submitted) {
+      setSetup(prepareState());
+      return;
+    }
     setSetup(current => current.phase === 'handoff' ? current : { phase: 'handoff' });
-  }), [ctx.tabId, draftKey]);
+  }), [ctx.tabId, draftKey, prepareState]);
 
   const visible = props.active !== false && props.shellVisible !== false;
   const canPrepare = setup.phase === 'handoff' || visible || (setup.phase === 'prepare' && setup.userInitiated === true);
@@ -93,6 +97,9 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
 
   const ticket = setup.phase === 'terminal' ? setup.ticket : undefined;
   const remote = useMemo(() => ({ ...context, ...(ticket ? { ticket } : {}) }), [context, ticket]);
+  const onTicketUsed = useCallback((usedTicket: string) => {
+    setSetup(current => current.phase === 'terminal' && current.ticket === usedTicket ? { phase: 'terminal' } : current);
+  }, []);
   // A release can commit editing intent after this body mounted. Read the pool
   // at recovery time, using the same draft policy as the initial mount.
   const prepare = useCallback(() => setSetup(prepareState()), [prepareState]);
@@ -104,7 +111,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     setSetup({ phase: 'prepare', editing: true });
   }, []);
   if (setup.phase === 'terminal') {
-    return <TerminalSessionBody {...props} remote={remote} allowHiddenLaunch={setup.userInitiated} onPrepare={prepare} onConnectionDisposed={connectionDisposed} onEditConnection={editConnection} />;
+    return <TerminalSessionBody {...props} remote={remote} allowHiddenLaunch={setup.userInitiated} onPrepare={prepare} onTicketUsed={onTicketUsed} onConnectionDisposed={connectionDisposed} onEditConnection={editConnection} />;
   }
 
   return (

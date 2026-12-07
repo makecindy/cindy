@@ -74,6 +74,7 @@ interface RemoteTicket {
   epoch: number;
   context: string;
   expiresAt: number;
+  submitted: boolean;
   launch?: Pick<CreateOptions, 'launch' | 'cwd'>;
 }
 
@@ -151,7 +152,7 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     const account = remoteScope();
     const epoch = accountEpoch;
     const ticket = randomUUID();
-    const request: RemoteTicket = { id, owner: event.sender, scope: account, epoch, context: remoteContextKey(context), expiresAt: Infinity };
+    const request: RemoteTicket = { id, owner: event.sender, scope: account, epoch, context: remoteContextKey(context), expiresAt: Infinity, submitted: connection !== undefined };
     // Register before the first await so closing from any authorized window also
     // fences metadata, preparation and a binding write waiting for its lock.
     tickets.set(ticket, request);
@@ -211,15 +212,18 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     const key = closeKey(opts.id, remoteContextKey(context));
     assertCanPrepare(event.sender, key);
     // A tab can move between trusted windows, but cannot change its task or account.
-    if (manager.has(opts.id)) {
+    const existing = manager.has(opts.id);
+    if (existing) {
       const identity = manager.remoteIdentity(opts.id);
       if (!identity || identity.context !== remoteContextKey(context) || identity.ownerKey !== remoteOwnerKey()) {
         return throwIpcError('PERMISSION_DENIED', 'Terminal context mismatch');
       }
-      return spawn(resolvedOpts);
     }
     const ticket = (rawRemote as Record<string, unknown>).ticket;
-    if (ticket === undefined) return throwIpcError('PRECONDITION_FAILED', 'Remote terminal preparation is required');
+    if (ticket === undefined) {
+      if (existing) return spawn(resolvedOpts);
+      return throwIpcError('PRECONDITION_FAILED', 'Remote terminal preparation is required');
+    }
     if (typeof ticket !== 'string' || !ticket.length) return throwIpcError('INVALID_PARAMS', 'Invalid terminal ticket');
     const request = tickets.get(ticket);
     // A supplied ticket that lost authority requires explicit recovery. Returning
@@ -230,6 +234,7 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     }
     tickets.delete(ticket);
     if (request.expiresAt <= Date.now()) return throwIpcError('PERMISSION_DENIED', 'Remote terminal ticket expired');
+    if (existing && !request.submitted) return spawn(resolvedOpts);
     // Consume before spawn, including failures; create performs no asynchronous work.
     return spawn({
       ...resolvedOpts, ...request.launch,
