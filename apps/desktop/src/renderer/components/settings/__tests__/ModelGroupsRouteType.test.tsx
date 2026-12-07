@@ -89,7 +89,7 @@ vi.mock('@/hooks/useProviders', () => ({
     ],
   }),
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}) }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}), useLocalProviderGroupsState: () => ({}) }));
 vi.mock('@/features/provider-group/useProviderGroup', () => ({ useProviderGroup: () => ({ view: null, save: vi.fn() }) }));
 
 const namesOf = (candidate: { model: string; providerId: string }) => ({

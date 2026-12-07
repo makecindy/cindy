@@ -35,13 +35,15 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
     ? options.flatMap(item => item.pool?.accounts ?? []).find(item => item.apiKey?.connectionId === source.providerId)?.apiKey : undefined);
   const checks = keyAccount?.checks;
   const scoped = checks?.filter(check => check.agent === agent);
-  const relevant = scoped?.length ? scoped : checks;
+  const poolChecks = scoped?.length ? scoped : checks;
+  // Standalone connections are shown as a whole, even on a row for a particular engine.
+  const holds = poolChecks?.map(check => check.blocked ? check.result?.code : undefined)
+    ?? option?.keyChecks?.map(check => check.hold);
   // A temporary 429 can also mark a check or its pool account blocked. Only a
   // confirmed billing or authentication hold on every applicable check disables the key.
-  if (relevant?.length && relevant.every(check => check.blocked
-    && (check.result?.code === 'QUOTA_EXCEEDED' || check.result?.code === 'AUTH_INVALID'))) {
-    if (relevant.every(check => check.result?.code === 'QUOTA_EXCEEDED')) return t('modelGroups.settings.billingRecovery');
-    if (relevant.every(check => check.result?.code === 'AUTH_INVALID')) return t('modelGroups.settings.invalidKey');
+  if (holds?.length && holds.every(code => code === 'QUOTA_EXCEEDED' || code === 'AUTH_INVALID')) {
+    if (holds.every(code => code === 'QUOTA_EXCEEDED')) return t('modelGroups.settings.billingRecovery');
+    if (holds.every(code => code === 'AUTH_INVALID')) return t('modelGroups.settings.invalidKey');
     return t('modelGroups.settings.temporarilyUnavailable');
   }
   if (account?.status === 'signed-out' || (option?.provider ?? parent?.provider)?.connected === false) {

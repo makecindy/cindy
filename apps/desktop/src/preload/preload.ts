@@ -1072,6 +1072,8 @@ const fanOutDeviceLinkOwnershipChanged = createIpcFanOut('device-link:ownership-
 const fanOutDeviceLinkIdentityConflict = createIpcFanOut(DEVICE_LINK_PUSH.IDENTITY_CONFLICT);
 // 控制端:目标设备「无响应」熔断状态翻转(payload = { deviceId, unresponsive })
 const fanOutDeviceLinkResponsivenessChanged = createIpcFanOut('device-link:responsiveness-changed');
+// 控制端:目标设备 Agent-Net 传输模式签名校验拒链状态翻转(payload = { deviceId, untrusted })
+const fanOutDeviceLinkUntrustedTransportChanged = createIpcFanOut(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED);
 const fanOutDeviceLinkPeerLinkReopened = createIpcFanOut(DEVICE_LINK_PUSH.PEER_LINK_REOPENED);
 const fanOutDeviceLinkPeerLinkReset = createIpcFanOut(DEVICE_LINK_PUSH.PEER_LINK_RESET);
 // 远程连接拓扑:对端链路变化(payload = 全量快照)
@@ -5954,6 +5956,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       revokedControllers: string[];
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];
+      untrustedTransportDeviceIds?: string[];
     }> => ipcRenderer.invoke('device-link:get-state'),
     setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean }> =>
       ipcRenderer.invoke('device-link:set-enabled', enabled),
@@ -6037,7 +6040,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     deleteDevice: (deviceId: string): Promise<{ deviceId: string; deleted: boolean }> =>
       ipcRenderer.invoke('device-link:delete-device', { deviceId }),
     /** 本机被移除后「重新加入」(官方网络) */
-    rejoin: (): Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' }> => ipcRenderer.invoke('device-link:rejoin'),
+    rejoin: (): Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' | 'requires-approval' }> => ipcRenderer.invoke('device-link:rejoin'),
     /** 设备身份冲突时给这台电脑换一个新身份；成功后应用随即重启。 */
     replaceDeviceIdentity: (): Promise<{ restarting: true }> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.REPLACE_DEVICE_IDENTITY),
@@ -6083,6 +6086,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onIdentityConflict: fanOutDeviceLinkIdentityConflict,
     /** 控制端:目标设备「无响应」熔断状态翻转,payload: { deviceId, unresponsive } */
     onResponsivenessChanged: fanOutDeviceLinkResponsivenessChanged,
+    /** 控制端:目标设备 Agent-Net 传输模式签名校验拒链状态翻转,payload: { deviceId, untrusted } */
+    onUntrustedTransportChanged: fanOutDeviceLinkUntrustedTransportChanged,
     onPeerLinkReset: fanOutDeviceLinkPeerLinkReset,
     onPeerLinkReopened: fanOutDeviceLinkPeerLinkReopened,
     /**

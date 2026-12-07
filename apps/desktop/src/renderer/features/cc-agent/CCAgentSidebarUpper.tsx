@@ -12,6 +12,8 @@ import {
 } from '@/features/bots/botFollowScopes';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { Button } from '@/components/ui/button';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 /**
  * CCAgentFeature 的 Sidebar 上半内容。
  * ---------------------------------------------------------------------------
@@ -511,40 +513,50 @@ function RemoteSidebarLoadNotice({
   status,
   deviceLabel,
   partial,
+  identityUntrusted,
+  onOpenSettings,
 }: {
   kind: 'tasks' | 'devices';
   status: 'loading' | 'error';
   deviceLabel?: string;
   partial: boolean;
+  identityUntrusted?: boolean;
+  onOpenSettings?: () => void;
 }) {
   const { t } = useTranslation();
   const isError = status === 'error';
   // tasks 的读取失败有完整自动恢复链路(10s 起对账退避重试 + 熔断探测恢复后自动重新
   // bootstrap),失败态只是「自动重试进行中」的状态说明,不是要求用户行动的告警——
   // 用中性样式 + role=status,且**不提供手动按钮**(2026-08 弱网实测反馈:重连必须
-  // 全自动,红色 alert + 按钮读起来像必须人工干预)。设备目录失败不在侧栏展示:
-  // 本地与已缓存内容仍然可用,无需用连接状态打断用户。
-  const autoRetrying = isError && kind === 'tasks';
-  const alarming = isError && !autoRetrying;
+  // 全自动,红色 alert + 按钮读起来像必须人工干预)。但当对端 Agent-Net 身份校验被拒
+  // (identityUntrusted)时,重试不会自动恢复,须明确告知原因并提供设置入口。
+  // 设备目录失败不在侧栏展示:本地与已缓存内容仍然可用,无需用连接状态打断用户。
+  const isIdentityUntrusted = isError && kind === 'tasks' && identityUntrusted === true;
+  const autoRetrying = isError && kind === 'tasks' && !isIdentityUntrusted;
+  const alarming = isError && !autoRetrying && !isIdentityUntrusted;
   const quietDeviceLoading = kind === 'devices' && status === 'loading';
   const messageKey =
     kind === 'tasks'
       ? status === 'loading'
         ? 'ccAgent.sidebar.machineSwitcher.tasksLoading'
-        : partial
-          ? 'ccAgent.sidebar.machineSwitcher.tasksPartiallyFailed'
-          : 'ccAgent.sidebar.machineSwitcher.tasksLoadFailed'
+        : isIdentityUntrusted
+          ? 'ccAgent.sidebar.machineSwitcher.tasksIdentityUntrusted'
+          : partial
+            ? 'ccAgent.sidebar.machineSwitcher.tasksPartiallyFailed'
+            : 'ccAgent.sidebar.machineSwitcher.tasksLoadFailed'
       : 'ccAgent.sidebar.machineSwitcher.devicesLoading';
   if (alarming) return <ErrorNotice role="alert" className="mx-3" message={t(messageKey, { device: deviceLabel })} />;
   return (
     <div
-      role="status"
+      role={isIdentityUntrusted ? 'alert' : 'status'}
       className={cn(
         quietDeviceLoading
           ? 'mx-3 flex flex-col items-center gap-3 px-4 py-8 text-center text-[var(--text-secondary)]'
           : 'border',
         !quietDeviceLoading &&
-          'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)]',
+          (isIdentityUntrusted
+            ? 'border-[color-mix(in_srgb,var(--error-fg)_35%,var(--border-default))] bg-[var(--surface-chip)] text-[var(--text-primary)]'
+            : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)]'),
         !quietDeviceLoading &&
           (partial
             ? 'mx-3 flex items-start gap-2 rounded-lg px-3 py-2'
@@ -552,7 +564,10 @@ function RemoteSidebarLoadNotice({
       )}
     >
       {isError ? (
-        <CircleAlert size={partial ? 14 : 20} className="shrink-0" />
+        <CircleAlert
+          size={partial ? 14 : 20}
+          className={cn('shrink-0', isIdentityUntrusted && 'text-[var(--error-fg)]')}
+        />
       ) : (
         <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
           <Loader2 size={partial ? 14 : 20} />
@@ -562,6 +577,13 @@ function RemoteSidebarLoadNotice({
         <p className={cn(partial ? 'text-11 leading-[1.45]' : 'text-xs leading-relaxed')}>
           {t(messageKey, { device: deviceLabel })}
         </p>
+        {isIdentityUntrusted && onOpenSettings ? (
+          <div className={cn('mt-2', !partial && 'flex justify-center')}>
+            <Button type="button" variant="secondary" size="sm" compact onClick={onOpenSettings}>
+              {t('ccAgent.remoteSession.openRemoteSettings')}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -1747,12 +1769,23 @@ function ExpandedView({
       ),
     [i18n.language, remoteSessionBootstrapLoadingDevices],
   );
+  const untrustedTransportDevices = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
+  );
+  const untrustedBootstrapFailures = useMemo(
+    () => remoteSessionBootstrapFailures.filter((device) => untrustedTransportDevices.has(device.deviceId)),
+    [remoteSessionBootstrapFailures, untrustedTransportDevices],
+  );
   const failedRemoteDeviceLabel = useMemo(
     () =>
       new Intl.ListFormat(i18n.language, { style: 'short', type: 'conjunction' }).format(
-        remoteSessionBootstrapFailures.map((device) => device.name),
+        (untrustedBootstrapFailures.length > 0 ? untrustedBootstrapFailures : remoteSessionBootstrapFailures).map(
+          (device) => device.name,
+        ),
       ),
-    [i18n.language, remoteSessionBootstrapFailures],
+    [i18n.language, remoteSessionBootstrapFailures, untrustedBootstrapFailures],
   );
   const isLoadingSidebarSessions =
     sessionsHook.isLoading ||
@@ -4170,6 +4203,8 @@ function ExpandedView({
                   status="error"
                   deviceLabel={failedRemoteDeviceLabel}
                   partial={false}
+                  identityUntrusted={untrustedBootstrapFailures.length > 0}
+                  onOpenSettings={() => navigate('/settings?tab=remote-control')}
                 />
               </>
             ) : remoteDeviceDirectoryStatus === 'loading' && !hasVisibleSidebarContent ? (
@@ -4229,6 +4264,8 @@ function ExpandedView({
                     status="error"
                     deviceLabel={failedRemoteDeviceLabel}
                     partial
+                    identityUntrusted={untrustedBootstrapFailures.length > 0}
+                    onOpenSettings={() => navigate('/settings?tab=remote-control')}
                   />
                 )}
                 {/*

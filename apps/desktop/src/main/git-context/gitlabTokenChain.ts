@@ -29,7 +29,7 @@ export function createGitlabTokenChain(deps: {
     lastSource.set(host, source);
   };
   return {
-    async readTokenDetailed(rawHost: string): Promise<GlabTokenResult> {
+    async readTokenDetailed(rawHost: string, pluginToken = deps.pluginToken): Promise<GlabTokenResult> {
       const host = rawHost.toLowerCase();
       if (!isPrHost(host)) return deps.glab.readTokenDetailed(host);
       const scope = readScope?.();
@@ -38,7 +38,7 @@ export function createGitlabTokenChain(deps: {
         pluginRejectedUntil.delete(host);
         let token: string | null = null;
         try {
-          token = deps.pluginToken(host)?.trim() || null;
+          token = pluginToken(host)?.trim() || null;
         } catch {
           token = null;
         }

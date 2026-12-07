@@ -3806,6 +3806,18 @@ assertRouteCurrent();
         throw new OneShotError('network', 'Codex oneShot dispatch guard rejected');
       }
 
+      // The awaited guard above leaves a gap before each write; the caller's synchronous admission is
+      // checked again by the host in the same step as the write (app-server/host.ts request).
+      const admitted = opts?.dispatchAdmitted;
+      // Without one the requests are made exactly as before (no third argument).
+      const admission: [{ beforeDispatch: () => void }] | [] = admitted
+        ? [{
+          beforeDispatch: () => {
+            if (!admitted()) throw new OneShotError('network', 'Codex oneShot dispatch admission ended before the write');
+          },
+        }]
+        : [];
+
       // 创建临时 thread (跟主 session 共享 server 但 thread state 隔离)
       const startResp = await host.request<ThreadStartResponse>(Method.ThreadStart, {
         cwd: os.tmpdir(),
@@ -3815,7 +3827,7 @@ assertRouteCurrent();
         // Auxiliary title/summary calls must not start a native Goal loop either.
         config: { 'features.goals': false },
         ...(developerInstructions ? { developerInstructions } : {}),
-      } as ThreadStartParams);
+      } as ThreadStartParams, ...admission);
       const threadId = startResp.thread.id;
       const dispatchModel = typeof startResp.model === 'string' && startResp.model
         ? startResp.model
@@ -3895,7 +3907,7 @@ assertRouteCurrent();
       await host.request(Method.TurnStart, {
         threadId,
         input: [{ type: 'text', text: prompt }],
-      } as TurnStartParams);
+      } as TurnStartParams, ...admission);
 
       // 自家超时 sentinel (kind 'timeout'), 走外部 signal 也走同一通道
       const timeoutP = new Promise<OneShotResult>((res) => {

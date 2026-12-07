@@ -18,6 +18,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '../logger.js';
+import { SharedRead } from './sharedRead.js';
 import type { GhCliTokenReadResult } from './ghCliTokenSource.js';
 import {
   prStatusQuery,
@@ -156,14 +157,15 @@ export interface PrStatusServiceDeps {
   /** 查单条 PR。404 等错误直接抛(带 status 的错误对象)。 */
   invalidateGithubTokenCache?: () => void;
   readGitlabToken?: (host: string) => Promise<GlabTokenResult>;
-  fetchGitlab?: (token: string, q: PrStatusQuery) => Promise<PrRemoteState>;
+  fetchGitlab?: (token: string, q: PrStatusQuery, signal: AbortSignal) => Promise<PrRemoteState>;
   rejectGitlabToken?: (host: string) => void;
   invalidateGitlabTokenFailures?: () => void;
-  fetchPr: (token: string, q: PrStatusQuery) => Promise<PrRemoteState>;
+  fetchPr: (token: string, q: PrStatusQuery, signal: AbortSignal) => Promise<PrRemoteState>;
   /** Optional batched GitHub fetcher used when >= 2 GitHub PRs miss cache in one call. */
   fetchPrBatch?: (
     token: string,
     queries: readonly PrStatusQuery[],
+    signal: AbortSignal,
   ) => Promise<ReadonlyArray<{ ok: true; remote: PrRemoteState } | { ok: false; error: unknown }>>;
   /** 缓存 TTL,默认 60s。测试可注小值。 */
   cacheTtlMs?: number;
@@ -232,7 +234,7 @@ export class PrStatusService {
     string,
     { until: number; reason: 'fetch-failed' | 'gh-sso-required' }
   >();
-  private readonly inFlight = new Map<string, Promise<PrStatusResult>>();
+  private readonly inFlight = new Map<string, { shared: SharedRead; task: Promise<PrStatusResult> }>();
   private hasGithubAuthFailure = false;
   private generation = 0;
   private scope = '';
@@ -340,9 +342,10 @@ export class PrStatusService {
    */
   async getStatuses(
     queries: PrStatusQuery[],
-    opts: { remote?: boolean; waitForFresh?: boolean; refresh?: boolean } = {},
+    opts: { remote?: boolean; waitForFresh?: boolean; refresh?: boolean; signal?: AbortSignal } = {},
   ): Promise<PrStatusResult[]> {
     const scope = (await this.deps.scope?.()) ?? '';
+    opts.signal?.throwIfAborted();
     if (scope !== this.scope) {
       this.invalidate();
       this.scope = scope;
@@ -388,7 +391,7 @@ export class PrStatusService {
         planned.push({ kind: 'stale', key, q, result: cached.result });
         if (
           q.provider !== 'gitlab' &&
-          !this.inFlight.has(key) &&
+          !this.pending(key) &&
           !githubStaleRevalidates.has(key)
         ) {
           githubStaleRevalidates.set(key, q);
@@ -396,7 +399,7 @@ export class PrStatusService {
         continue;
       }
       planned.push({ kind: 'fetch', key, q });
-      if (q.provider !== 'gitlab' && !this.inFlight.has(key) && !githubSyncMisses.has(key)) {
+      if (q.provider !== 'gitlab' && !this.pending(key) && !githubSyncMisses.has(key)) {
         githubSyncMisses.set(key, q);
       }
     }
@@ -410,7 +413,7 @@ export class PrStatusService {
       }
       if (githubStaleRevalidates.size >= 2) {
         const bgBatch = Array.from(githubStaleRevalidates.entries())
-          .filter(([key]) => !this.inFlight.has(key))
+          .filter(([key]) => !this.pending(key))
           .map(([key, q]) => ({ key, q }));
         if (bgBatch.length >= 2) {
           this.revalidateGithubBatch(bgBatch);
@@ -425,7 +428,7 @@ export class PrStatusService {
           void this.revalidate(item.key, item.q).catch(() => undefined);
           return Promise.resolve(item.result);
         }
-        return this.revalidate(item.key, item.q);
+        return this.revalidate(item.key, item.q, opts.signal);
       }),
     );
     if (generation !== this.generation || scope !== ((await this.deps.scope?.()) ?? ''))
@@ -471,7 +474,7 @@ export class PrStatusService {
           status: mask(previous ?? { ok: false, ...prStatusQuery(q), reason: backoffReason }),
         };
       }
-      if (q.provider !== 'gitlab' && !this.inFlight.has(key) && !githubColdOrStale.has(key)) {
+      if (q.provider !== 'gitlab' && !this.pending(key) && !githubColdOrStale.has(key)) {
         githubColdOrStale.set(key, q);
       }
       return { kind: 'warm' as const, q, key, previous };
@@ -642,6 +645,8 @@ export class PrStatusService {
 
     const generation = this.generation;
     const expectedScope = this.scope;
+    const shared = new SharedRead();
+    const signal = shared.signal;
     const resolvers = new Map<string, (result: PrStatusResult) => void>();
     const promises = new Map<string, Promise<PrStatusResult>>();
 
@@ -652,7 +657,7 @@ export class PrStatusService {
       });
       resolvers.set(key, resolve);
       promises.set(key, promise);
-      this.inFlight.set(key, promise);
+      this.inFlight.set(key, { shared, task: promise });
     }
 
     let settled = false;
@@ -661,7 +666,7 @@ export class PrStatusService {
       settled = true;
       for (let i = 0; i < items.length; i += 1) {
         const { key } = items[i]!;
-        if (this.inFlight.get(key) === promises.get(key)) {
+        if (this.inFlight.get(key)?.task === promises.get(key)) {
           this.inFlight.delete(key);
         }
         resolvers.get(key)?.(results[i]!);
@@ -679,6 +684,7 @@ export class PrStatusService {
           );
           return;
         }
+        signal.throwIfAborted();
         if (!read.ok) {
           if (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in') {
             this.hasGithubAuthFailure = true;
@@ -696,7 +702,9 @@ export class PrStatusService {
           const batchResults = await fetchPrBatch(
             read.token,
             items.map((item) => item.q),
+            signal,
           );
+          signal.throwIfAborted();
           mapped = items.map(({ q }, idx) => {
             const item = batchResults[idx];
             if (!item)
@@ -706,6 +714,7 @@ export class PrStatusService {
               : this.mapFetchError(q, item.error, read.source);
           });
         } catch (err) {
+          signal.throwIfAborted();
           mapped = items.map(({ q }) => this.mapFetchError(q, err, read.source));
         }
 
@@ -713,7 +722,7 @@ export class PrStatusService {
           ({ result, forbiddenBackoff }) =>
             result.ok || result.reason === 'not-found' || forbiddenBackoff,
         );
-        if (generation === this.generation && hasCacheable) {
+        if (!signal.aborted && generation === this.generation && hasCacheable) {
           if (this.deps.scope) {
             let currentScope: string | null = null;
             try {
@@ -729,6 +738,7 @@ export class PrStatusService {
               return;
             }
           }
+          signal.throwIfAborted();
           const fetchedAt = this.now();
           for (let i = 0; i < items.length; i += 1) {
             const { result, forbiddenBackoff } = mapped[i]!;
@@ -746,19 +756,28 @@ export class PrStatusService {
         }
         resolveAll(mapped.map((m) => m.result));
       } catch (err) {
-        resolveAll(items.map(({ q }) => this.mapFetchError(q, err).result));
+        resolveAll(items.map(({ q }) => signal.aborted
+          ? { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' }
+          : this.mapFetchError(q, err).result));
       }
     })();
   }
 
   /** One GitHub read per key at a time; both the stale and the cold path join it. */
-  private revalidate(key: string, q: PrStatusQuery): Promise<PrStatusResult> {
-    const inflight = this.inFlight.get(key);
-    if (inflight) return inflight;
+  private pending(key: string) {
+    const entry = this.inFlight.get(key);
+    return entry?.shared.signal.aborted ? undefined : entry;
+  }
+
+  private revalidate(key: string, q: PrStatusQuery, callerSignal?: AbortSignal): Promise<PrStatusResult> {
+    const inflight = this.pending(key);
+    if (inflight) return inflight.shared.wait(inflight.task, callerSignal);
 
     const generation = this.generation;
     const expectedScope = this.scope;
-    const p = this.fetchOne(q)
+    const shared = new SharedRead();
+    const signal = shared.signal;
+    const task = this.fetchOne(q, signal)
       .then(async ({ result, forbiddenBackoff }) => {
         // 只缓存确定性结果(ok / not-found)。其余失败都不写主缓存:
         //  - gh-missing / gh-not-logged-in / no-token:用户装完 gh 或登录后,
@@ -767,7 +786,7 @@ export class PrStatusService {
         //  - 403 / 限流:记短退避窗(默认 30s,不覆盖有效 stale,切号/改凭证/refresh 立即清),
         //    避免无效或受限凭证触发无节制 403 请求风暴。
         if (
-          generation === this.generation &&
+          !signal.aborted && generation === this.generation &&
           (result.ok || result.reason === 'not-found' || forbiddenBackoff)
         ) {
           if (this.deps.scope) {
@@ -786,6 +805,7 @@ export class PrStatusService {
               } satisfies PrStatusResult;
             }
           }
+          signal.throwIfAborted();
           if (forbiddenBackoff) {
             this.recordForbiddenBackoff(
               key,
@@ -800,14 +820,15 @@ export class PrStatusService {
         return result;
       })
       .finally(() => {
-        if (this.inFlight.get(key) === p) this.inFlight.delete(key);
+        if (this.inFlight.get(key)?.task === task) this.inFlight.delete(key);
       });
-    this.inFlight.set(key, p);
-    return p;
+    this.inFlight.set(key, { shared, task });
+    return shared.wait(task, callerSignal);
   }
 
   private async fetchOne(
     q: PrStatusQuery,
+    signal: AbortSignal,
   ): Promise<{ result: PrStatusResult; forbiddenBackoff?: boolean }> {
     const base = prStatusQuery(q);
     const gitlab = q.provider === 'gitlab';
@@ -821,6 +842,7 @@ export class PrStatusService {
     } catch {
       return { result: { ok: false, ...base, reason: 'no-token' } };
     }
+    signal.throwIfAborted();
     if (!read.ok) {
       if (!gitlab && (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in')) {
         this.hasGithubAuthFailure = true;
@@ -844,9 +866,11 @@ export class PrStatusService {
     try {
       const fetchPr = gitlab ? this.deps.fetchGitlab : this.deps.fetchPr;
       if (!fetchPr) return { result: { ok: false, ...base, reason: 'unsupported' } };
-      const remote = await fetchPr(token, q);
+      const remote = await fetchPr(token, q, signal);
+      signal.throwIfAborted();
       return { result: this.buildOkResult(q, remote) };
     } catch (err) {
+      signal.throwIfAborted();
       return this.mapFetchError(q, err, credentialSource);
     }
   }

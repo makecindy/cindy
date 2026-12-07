@@ -330,11 +330,28 @@ installMobileAgentNetMedia({
     guard(); return result;
   },
 });
+const attestationLogAt = new Map<string, number>();
 export function verifyMobileAgentNetTransportProof(peer: string, requestId: string, proof: unknown): boolean {
   const socket = live();
   if (!socket?.knowsPeer(peer)) return true;
   const certificate = socket.certificateFor(peer);
-  return !!certificate && verifyMobileAgentNetModeProof(certificate, socket.deviceId, requestId, proof);
+  if (certificate && verifyMobileAgentNetModeProof(certificate, socket.deviceId, requestId, proof)) {
+    attestationLogAt.delete(peer);
+    return true;
+  }
+  const reason = !certificate ? 'no-certificate' : proof == null ? 'missing-proof' : 'invalid-proof';
+  const now = Date.now();
+  const last = attestationLogAt.get(peer) ?? 0;
+  if (now - last >= 30_000) {
+    attestationLogAt.set(peer, now);
+    mobileDebugLog('warn', 'device-link', 'agent-net transport attestation rejected', {
+      peer: peer.slice(0, 8),
+      reason,
+      hasCert: Boolean(certificate),
+      hasProof: proof != null,
+    });
+  }
+  return false;
 }
 export function stopMobileAgentNetRuntime(): void {
   openAttempt++;
@@ -346,6 +363,7 @@ export function stopMobileAgentNetRuntime(): void {
   previous?.socket.close();
   notifyMediaWaiters();
   peerConnectedAt.clear();
+  attestationLogAt.clear();
   rememberedDirect.clear();
   lastKnownLocalIp = null;
   deviceListReader = null;

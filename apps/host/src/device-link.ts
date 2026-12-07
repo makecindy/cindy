@@ -2504,9 +2504,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           assertCurrent,
           warn: (message, error) => log.warn(`${message}: ${error instanceof Error ? error.message : String(error)}`),
         });
-        return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome,
-          ...(agentNetOutcome === 'failed'
-            ? { hint: 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.' } : {}) } };
+        const hint = agentNetOutcome === 'requires-approval'
+          ? 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.'
+          : agentNetOutcome === 'failed'
+            ? 'Rejoined on Device Link. Agent-Net could not be restored yet; run cindy-host remote rejoin again later.'
+            : undefined;
+        return { ...this.state(), rejoin: { result: 'rejoined' as const, agentNet: agentNetOutcome, ...(hint ? { hint } : {}) } };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         // An older Cindy service has no rejoin endpoint: signing in again is the way back there, as before.

@@ -79,7 +79,6 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
-import { createHostWindowTerminal } from './ipc-bindings/terminal.js';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
@@ -243,6 +242,7 @@ import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
+import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext } from './assembly/context.js';
@@ -250,6 +250,7 @@ import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
+import { hostClaudeOAuthPorts } from './ipc-bindings/maker-provider-auth.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
@@ -267,7 +268,9 @@ import { createHostUsageRecording } from './agent/usage-recording.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
-import { getActiveCatalog, getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { getActiveCatalog, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { cindyAiAccountName } from '../../desktop/src/shared/cindyAiPresentation.js';
+import { createHostAuxiliaryModels, hostOneshotCredentials } from './agent/auxiliary-models.js';
 import {
   setClaudeBackgroundActivityBroadcaster,
   setClaudeBackgroundCommandWorkBroadcaster,
@@ -327,7 +330,6 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
-import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
@@ -1945,6 +1947,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       readAuthRealm: () => account.realm,
       sharedGlobalSkills,
       expandRouteRef: hostModelGroups.expandAuxiliaryRouteRef,
+      auxiliary: hostAuxiliaryModels,
       subagentRouteMembers: hostModelGroups.subagentRouteMembers,
       mcpProviders: mcpProviders,
       userDataDir: dataDir,
@@ -2167,14 +2170,13 @@ onAutomationNotificationSettingsChanged((settings) => {
     value: { enabled: settings.completionNotificationsEnabled },
   });
 });
-const windowTerminal = createHostWindowTerminal({
-  currentOwner: () => getActiveDataOwnerPushStamp().dataOwnerId,
-  currentRevision: () => String(getActiveDataOwnerPushStamp().ownerGeneration),
-  held: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop(),
-  holdGeneration: () => inputQueue.profileHoldGeneration(),
-  defaultCwd: () => profileDir,
+const windowTerminalAssembly = assembleWindowTerminal({
+  profileDir,
+  readOwnerStamp: getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+  isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   environmentForCwd: getMultiboxEnvForWorkingDir,
-  prefsFile: path.join(profileDir, 'terminal-prefs.json'),
   publish: event => eventHub.publish(event),
 });
 const taskTags = createTaskTagService({
@@ -2347,6 +2349,7 @@ const hostModelGroups = createHostModelGroups({
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
+  isProfileHeld: () => inputQueue.isHeldForDesktop(),
 });
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;
@@ -2704,7 +2707,7 @@ let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
 
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
-  windowTerminal.service.disposeScoped();
+  windowTerminalAssembly.windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   stopCompanionRuntime();
@@ -2890,6 +2893,30 @@ const hostGoal = createHostGoalRuntime({
   }),
   logger: createLogger('goal-host'),
 });
+
+// The auxiliary-model settings, connection test and health: one per Host process, as one per desktop
+// app; every agent graph's one-shot requests report to it (agent/auxiliary-models.ts).
+const hostAuxiliaryModels = createHostAuxiliaryModels({
+  userDataDir: profileDir,
+  expandRouteRef: routeId => hostModelGroups.expandAuxiliaryRouteRef(routeId),
+  refreshModelGroups: () => hostModelGroups.refresh(),
+  getCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
+  readModelDisableOverrides: () => readModelDisableOverrides(),
+  readProviderOrder: () => readProviderOrder(),
+  credentials: hostOneshotCredentials({
+    profileDir, providerConfig: () => providerConfig, hasCindyAiGateway: () => currentGateway() !== null,
+    isHeld: () => inputQueue.isHeldForDesktop(),
+  }),
+
+  isCindyAiPaymentRequired: (model, agentKind) => isXdGatewayPaymentRequiredRoute(model, agentKind as Parameters<typeof isXdGatewayPaymentRequiredRoute>[1]),
+  cindyAiProviderName: () => cindyAiAccountName(account.authenticated ? accountUser : null, groupI18n.t),
+  owner: { scopeKey: activeOwnerScopeKey, pushStamp: getActiveDataOwnerPushStamp, boundaryPending: isAppSessionBoundaryPending },
+  hold: { reason: () => inputQueue.profileHoldReason(), generation: () => inputQueue.profileHoldGeneration() },
+  agent: () => agentGraph ? { oneShot: agentGraph.autoReview.oneShot, maker: agentGraph.maker } : null,
+  publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
+  log: createLogger('auxiliary-models'),
+});
+
 const ipcLog = createLogger('host-ipc');
 /** `pluginApiBaseUrl` of the current endpoint manifest; empty when the manifest has none. */
 const pluginMarketBaseUrl = () => {
@@ -3067,22 +3094,19 @@ const hostProviderSettings = {
   },
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
-const imBindingReads = createHostImBindingReads({
-  readOwner: readSessionOwnerStamp,
-  readDisplayName: () => projectAuthState().user?.name ?? null,
-});
-
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
   canPublishSkillhub,
-  imBindings: { getImBindingReads: () => imBindingReads },
+  imBindings: { readOwner: readSessionOwnerStamp, readDisplayName: () => projectAuthState().user?.name ?? null },
   remoteSsh: { getSshRuntime: () => hostSsh },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
-    realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
+    realm: () => account.realm, deviceId: () => currentDeviceId ?? 'local',
+    captureGitlabCredentialReader: () => plugins?.captureGitlabCredentialReader() ?? null,
+    serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
   providerCustom: {
     ...hostProviderSettings,
@@ -3102,6 +3126,11 @@ const hostAssemblyContext = createHostAssemblyContext({
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   },
+  auxiliaryModels: hostAuxiliaryModels.ipc,
+  claudeOAuth: hostClaudeOAuthPorts({
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
+  }),
 });
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
@@ -3522,7 +3551,7 @@ const serverDeps = {
     getDb: () => getDbClient().drizzle,
     changed: sessionId => { eventHub.publish({ type: 'right_sidebar_tabs_changed', sessionId }); },
   }),
-  windowTerminal,
+  ...windowTerminalAssembly,
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
   isCleanlySignedOutIdle: () =>
@@ -4217,7 +4246,7 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
-  windowTerminal.service.disposeScoped();
+  windowTerminalAssembly.windowTerminal.service.disposeScoped();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();

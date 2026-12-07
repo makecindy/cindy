@@ -7290,7 +7290,8 @@
         "allowInboundAria": "切換是否許 {{name}} 控此機",
         "peerControlOff": "對方未許遠端操控",
         "masterOffHint": "須先開上方總開關",
-        "controllingThisMac": "已連 Cindy"
+        "controllingThisMac": "已連 Cindy",
+        "identityUntrustedHint": "此器未驗於 Agent-Net，連線已為安全所阻。請於該器「遠端連線」中重入 Agent-Net；若仍見拒，可先於本頁除籍後再重入。"
       },
       "toast": {
         "revoked": "已撤此裝置之存取權",
@@ -7661,7 +7662,8 @@
           "offline": "離線"
         },
         "attention": {
-          "unresponsive": "連線無應，方重試"
+          "unresponsive": "連線無應，方重試",
+          "identityUntrusted": "Agent-Net 身分未驗"
         },
         "relay": {
           "official": "Cindy 中轉"
@@ -7972,7 +7974,12 @@
           "agentNet": "支援端對端加密（E2EE）與區域網路/P2P 直連最佳化，延遲更低，並可檢視即時連線拓撲、延遲與最近活動。",
           "deviceLink": "一律經中轉伺服器轉發（中轉鏈路不提供端對端加密），適用於特殊網路排查或相容舊版裝置；切換後不顯示連線拓撲。",
           "interopNote": "僅影響這台電腦；當兩台裝置協定不一致時，會自動協商使用雙方共同支援的協定。"
-        }
+        },
+        "refused": "本器之 Agent-Net 身分見拒，今暫退 Device Link，餘啟 Agent-Net 者皆不得連。",
+        "refusedNeedsApproval": "本器之 Agent-Net 身分與雲籍不符，今暫退 Device Link，餘啟 Agent-Net 者皆不得連。可試下方重入；若須先除籍，請於他器「我的裝置」中除之，再歸此重入。",
+        "refusedRejoin": "重入 Agent-Net",
+        "refusedRejoining": "方重入…",
+        "refusedRejoinRequiresRemoval": "雲端尚存本器舊籍。請先於他器「我的裝置」中移除本器，再歸此點「重入 Agent-Net」。"
       },
       "sshAccess": {
         "title": "許吾之他裝置經 SSH 連此機",
@@ -19512,7 +19519,9 @@
         "version-mismatch": "與服務端協議版本不合，請升級應用後再試",
         "unstable": "此機連線屢斷屢連，遠端操作或屢逾時；請察網路，或重啟 Cindy 後再試",
         "agent-net-relay-down": "此機不能達 Agent-Net 中轉，方復連；彼機非直連者，遠端操作將敗"
-      }
+      },
+      "identityUntrusted": "此器未驗於 Agent-Net，暫止同步；請於該器重入 Agent-Net",
+      "openRemoteSettings": "往設定治之"
     },
     "common": {
       "openFolderFailed": "啟卷匣未成",
@@ -19702,7 +19711,8 @@
         "deselect": "去勾",
         "menuTrigger": "差事範圍",
         "selectedCount_one": "{{count}} 機",
-        "selectedCount_other": "{{count}} 機"
+        "selectedCount_other": "{{count}} 機",
+        "tasksIdentityUntrusted": "{{device}} 未驗於 Agent-Net，已拒其連；請於該器之「遠端連線」重入 Agent-Net"
       },
       "pinned": "置首",
       "pinnedToggleExpand": "展置頂",

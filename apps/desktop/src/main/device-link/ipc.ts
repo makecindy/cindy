@@ -105,6 +105,8 @@ import {
   getDeviceIdentityConflict,
   replaceDeviceIdentityAndRestart,
   getUnresponsiveDeviceIds,
+  getUntrustedTransportDeviceIds,
+  clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
@@ -329,6 +331,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
         revokedControllers: s.revokedControllers,
         disabledControlDeviceIds: s.disabledControlDeviceIds,
         unresponsiveDeviceIds: getUnresponsiveDeviceIds(),
+        untrustedTransportDeviceIds: getUntrustedTransportDeviceIds(),
       };
     },
     getPeerLinks: () => getDeviceLinkPeerLinks(true),
@@ -348,6 +351,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       }).catch(() => undefined);
     },
     onDeviceDeleted: (deviceId) => {
+      clearPeerUntrustedTransport(deviceId);
       desktopWolService.forgetDevice(deviceId);
       void setWolTrustedProxyDevice(deviceId, false).catch(() => undefined);
     },
@@ -472,6 +476,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     revokedControllers: [],
     disabledControlDeviceIds: [],
     unresponsiveDeviceIds: [],
+    untrustedTransportDeviceIds: [],
   };
 }
 

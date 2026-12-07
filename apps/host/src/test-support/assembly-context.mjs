@@ -37,6 +37,8 @@ export function testAssemblyContext(sources = {}) {
       profileHoldGeneration: () => 0,
       held: () => true,
       realm: () => 'global',
+      deviceId: () => 'fixture-device',
+      readGitlabToken: () => null,
       serverApi() { throw new Error('No GitHub server configured for this test'); },
       onHold() {},
       onOwnerStop() {},
