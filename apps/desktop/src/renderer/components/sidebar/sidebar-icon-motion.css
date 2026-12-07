@@ -16,12 +16,7 @@
  *     disabled controls (:disabled / aria-disabled="true").
  */
 
-/* ── 1. Resting hidden layers & genuine two-state geometry (kept under reduced motion) ── */
-.lucide-database .db-inner-rim,
-.lucide-folder-open-motion :is(.folder-front, .folder-mask-cut) {
-  opacity: 0;
-}
-
+/* ── 1. Genuine two-state geometry (kept under reduced motion) ── */
 [data-sidebar-icon-motion] button[aria-expanded='true'] .lucide-panel-left path { transform: translateX(1.5px); }
 [data-sidebar-icon-motion] button[aria-expanded='false'] .lucide-panel-left path { transform: translateX(-0.5px); }
 
@@ -50,18 +45,6 @@
     & line:nth-child(2) { transition-delay: 0ms; }
     & line:nth-child(1) { transition-delay: calc(var(--motion-instant) * 0.75); }
     & line:nth-child(3) { transition-delay: calc(var(--motion-instant) * 1.5); }
-  }
-
-  [data-sidebar-icon-motion] :is(
-    .lucide-search :is(circle, path),
-    .lucide-globe path:nth-child(2),
-    .lucide-sliders-horizontal line,
-    .lucide-folder-open-motion :is(.folder-back, .folder-front, .folder-mask-cut),
-    .lucide-puzzle path,
-    .lucide-message-circle path,
-    .lucide-plug path:nth-child(1)
-  ) {
-    vector-effect: non-scaling-stroke;
   }
 
   [data-sidebar-icon-motion] .lucide-sliders-horizontal {

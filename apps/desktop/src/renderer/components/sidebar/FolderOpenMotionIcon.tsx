@@ -65,6 +65,7 @@ export const FolderOpenMotionIcon: LucideIcon = forwardRef<SVGSVGElement, Lucide
               fill="black"
               stroke="black"
               strokeWidth={1.3}
+              opacity={0}
             />
           </mask>
         </defs>
@@ -81,6 +82,7 @@ export const FolderOpenMotionIcon: LucideIcon = forwardRef<SVGSVGElement, Lucide
         <path
           className="folder-front"
           d="M4.6 20H18a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2H4.6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2Z"
+          opacity={0}
         />
       </svg>
     );

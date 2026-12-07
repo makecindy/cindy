@@ -108,7 +108,7 @@ export const DatabaseStackIcon: LucideIcon = forwardRef<SVGSVGElement, LucidePro
         {/* 下层完整圆柱（y=14.5..19.5） */}
         <g mask={`url(#${maskTier3Id})`}>
           <g className="db-tier db-tier-3">
-            <ellipse className="db-inner-rim" cx={12} cy={14.5} rx={8.5} ry={2.2} />
+            <ellipse className="db-inner-rim" cx={12} cy={14.5} rx={8.5} ry={2.2} opacity={0} />
             <path d="M3.5 14.5V19.5A8.5 2.2 0 0 0 20.5 19.5V14.5" />
           </g>
         </g>
@@ -116,7 +116,7 @@ export const DatabaseStackIcon: LucideIcon = forwardRef<SVGSVGElement, LucidePro
         {/* 中层完整圆柱（y=9.5..14.5） */}
         <g mask={`url(#${maskTier2Id})`}>
           <g className="db-tier db-tier-2">
-            <ellipse className="db-inner-rim" cx={12} cy={9.5} rx={8.5} ry={2.2} />
+            <ellipse className="db-inner-rim" cx={12} cy={9.5} rx={8.5} ry={2.2} opacity={0} />
             <path d="M3.5 9.5V14.5A8.5 2.2 0 0 0 20.5 14.5V9.5" />
           </g>
         </g>
