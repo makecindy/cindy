@@ -1,5 +1,6 @@
 import { deviceDisplayName } from '@/device-link/deviceName';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import type { MobileHomePresentation } from './mobileHome';
 
 export interface HomeProjectMachineIdentity {
@@ -9,10 +10,17 @@ export interface HomeProjectMachineIdentity {
   hideLabel: boolean;
 }
 
-type HomeProjectConnection = Pick<DeviceLinkContextValue, 'getPresenceAvailability'> & {
-  unresponsiveDevices: ReadonlySet<string>;
+type HomeProjectConnection = Pick<DeviceLinkContextValue, 'getPresenceAvailability' | 'status'> & {
+  network: LocalNetworkStatus;
   revokedDevices: ReadonlySet<string>;
 };
+
+export function isHomeDeviceDisconnected(deviceId: string, connection: HomeProjectConnection): boolean {
+  // Cached presence is not authoritative while the phone cannot reach the relay.
+  return connection.revokedDevices.has(deviceId)
+    || (connection.network !== 'unavailable' && connection.status === 'online'
+      && connection.getPresenceAvailability(deviceId) === false);
+}
 
 /** Mirrors Desktop remoteProjectIdentity: only visible, distinct devices disambiguate names. */
 export function buildHomeProjectMachineIdentities(
@@ -32,14 +40,7 @@ export function buildHomeProjectMachineIdentities(
     identities.set(project.key, {
       deviceId: project.deviceId,
       displayLabel: deviceDisplayName(project.deviceId, name, devices),
-      // A remounted list paints cached projects before its device roster arrives.
-      // Missing/stale roster rows and failed list reads are not connection evidence.
-      // Neither is the phone's own relay connection: while it reconnects (every
-      // return to the app) the computer is unknown, not disconnected. The
-      // connection banner reports the phone's side.
-      disconnected: connection.getPresenceAvailability(project.deviceId) === false
-        || connection.unresponsiveDevices.has(project.deviceId)
-        || connection.revokedDevices.has(project.deviceId),
+      disconnected: isHomeDeviceDisconnected(project.deviceId, connection),
       // As on Desktop, an explicit device heading makes the inline label redundant.
       hideLabel: groupedByDevice || home.selectedDeviceId === project.deviceId,
     });
