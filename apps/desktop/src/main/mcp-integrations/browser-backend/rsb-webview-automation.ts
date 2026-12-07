@@ -334,6 +334,7 @@ async function releaseObject(
 async function inspectPage(
   send: DebuggerTransport['sendCommand'],
   includeResources: boolean,
+  requireInspection = false,
 ): Promise<PageInspection> {
   const evaluated = (await send('Runtime.evaluate', {
     expression: `(() => {
@@ -415,6 +416,10 @@ async function inspectPage(
     throw new Error(evaluated.exceptionDetails.text ?? 'page inspection failed');
   }
   const value = evaluated.result?.value;
+  if (requireInspection && (!value || typeof value !== 'object' ||
+      !Array.isArray((value as { resources?: unknown }).resources))) {
+    throw new Error('page inspection returned no result');
+  }
   if (!value || typeof value !== 'object') return { resources: [] };
   const raw = value as {
     resources?: unknown;
@@ -1677,10 +1682,24 @@ export class RsbWebviewAutomation {
     }
   }
 
-  forgetTab(tabId: string): void {
+  forgetPageResources(tabId: string): void {
     this.refsByTab.delete(tabId);
     this.resourcesByTab.delete(tabId);
+  }
+
+  forgetTab(tabId: string): void {
+    this.forgetPageResources(tabId);
     this.barriersByTab.delete(tabId);
+  }
+
+  async refreshKnownVerificationBarrier(tabId: string, wc: WebContents): Promise<void> {
+    if (!this.barriersByTab.has(tabId)) return;
+    // Keep the previous barrier if the new page cannot be inspected.
+    await this.withDebugger(wc, async (send) => {
+      const { barrier } = await inspectPage(send, false, true);
+      if (barrier) this.barriersByTab.set(tabId, barrier);
+      else this.barriersByTab.delete(tabId);
+    });
   }
 
   getHumanVerificationBarrier(tabId: string): HumanVerificationBarrier | undefined {

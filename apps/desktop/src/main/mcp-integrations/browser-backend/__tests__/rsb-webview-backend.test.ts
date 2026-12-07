@@ -23,7 +23,7 @@ import type {
   RsbBrowserBridgeTabOpResult,
 } from '../../../../shared/rsbBrowserBridge.js';
 import * as rendererBridge from '../../../rsb-browser-bridge/renderer-bridge.js';
-import { RsbWebviewBackend } from '../rsb-webview-backend.js';
+import { BrowserTabAccountChangedError, RsbWebviewBackend } from '../rsb-webview-backend.js';
 
 // Build a minimal fake TabRegistry — we only call a handful of methods.
 // pinHistory captures the pin/unpin call order so tests can assert that a
@@ -308,6 +308,74 @@ describe('RsbWebviewBackend — diagnostic actions', () => {
 });
 
 describe('RsbWebviewBackend — tabs', () => {
+  it('lists live tabs when storage is unavailable, but never across an account change', async () => {
+    const listStoredTabs = vi.fn()
+      .mockRejectedValueOnce(new Error('worker unavailable'))
+      .mockRejectedValueOnce(new BrowserTabAccountChangedError());
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry(
+        [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
+        new Map([['t1', fakeWc()]]),
+      ),
+      getActiveSessionId: () => 's1',
+      listStoredTabs,
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      logger: logger(),
+    });
+    expect(await backend.call({ action: 'tabs' })).toMatchObject({
+      ok: true, data: { tabs: [{ tabId: 't1' }] },
+    });
+    expect(await backend.call({ action: 'tabs' })).toMatchObject({ ok: false });
+  });
+
+  it('lists and reopens a stored tab whose guest was recycled in the embedded host', async () => {
+    const rows = [
+      { sessionId: 'agent-task', tabId: 'live', webContentsId: 101 },
+      { sessionId: 'focused-task', tabId: 'foreign', webContentsId: 102 },
+    ];
+    const live = fakeWc({ url: 'https://example.com/current', title: 'Live title' });
+    const wcMap = new Map<string, WebContents>([['live', live], ['foreign', fakeWc()]]);
+    const listStoredTabs = vi.fn(async () => [
+      { tabId: 'recycled', url: 'https://example.com/saved', title: 'Saved page' },
+      { tabId: 'live', url: 'https://example.com/stale', title: 'Old title' },
+    ]);
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry(rows, wcMap),
+      getActiveSessionId: () => 'focused-task',
+      listStoredTabs,
+      bridge: { getHostWebContents: () => null, ensureHost: async () => {}, logger: logger() },
+      logger: logger(),
+    });
+    const result = await backend.call({ action: 'tabs', __mcpSessionId: 'agent-task' } as never);
+    expect(listStoredTabs).toHaveBeenCalledExactlyOnceWith('agent-task');
+    expect(result.data).toMatchObject({ tabs: [
+      { targetId: 'recycled', url: 'https://example.com/saved', title: 'Saved page' },
+      { targetId: 'live', url: 'https://example.com/current', title: 'Live title' },
+    ] });
+    const foreign = await backend.call({
+      action: 'navigate', __mcpSessionId: 'agent-task', targetId: 'foreign', url: 'https://example.com/next',
+    } as never);
+    expect(foreign.ok).toBe(false);
+    expect(dispatchTabOpSpy).not.toHaveBeenCalled();
+
+    const recovered = fakeWc();
+    dispatchTabOpSpy.mockImplementationOnce(async () => {
+      rows.push({ sessionId: 'agent-task', tabId: 'recycled', webContentsId: 103 });
+      wcMap.set('recycled', recovered);
+      return { reqId: 'test', ok: true, tabId: 'recycled' };
+    });
+    const navigation = await backend.call({
+      action: 'navigate', __mcpSessionId: 'agent-task', targetId: 'recycled', url: 'https://example.com/next',
+    } as never);
+    expect(navigation.ok).toBe(true);
+    expect(dispatchTabOpSpy).toHaveBeenCalledExactlyOnceWith(
+      { op: 'ensure', sessionId: 'agent-task', tabId: 'recycled' },
+      expect.any(Object),
+      expect.any(Function),
+    );
+    expect(recovered.loadURLMock).toHaveBeenCalledWith('https://example.com/next');
+  });
+
   it('lists tabs for the active session with url / title from WebContents', async () => {
     const wc = fakeWc({ url: 'https://anthropic.com', title: 'Anthropic' });
     const registry = fakeRegistry(
@@ -1449,6 +1517,7 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
     humanVerification?: boolean;
     onDialogHandled?: () => void;
     pageEnableError?: Error;
+    recoverable?: boolean;
   }) {
     let attached = false;
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -1550,10 +1619,8 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         },
       },
     });
-    const registry = fakeRegistry(
-      [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
-      new Map([['t1', wc]]),
-    );
+    const guests = new Map([['t1', wc]]);
+    const registry = fakeRegistry([{ sessionId: 's1', tabId: 't1', webContentsId: 101 }], guests);
     const backendLogger = logger();
     const backend = new RsbWebviewBackend({
       registry,
@@ -1563,7 +1630,14 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       resolveUploadRoots: options?.uploadRoot
         ? async () => [options.uploadRoot!]
         : undefined,
-      bridge: { getHostWebContents: () => null, logger: logger() },
+      listStoredTabs: options?.recoverable
+        ? async () => [{ tabId: 't1', url: 'https://example.com', title: '' }]
+        : undefined,
+      bridge: {
+        getHostWebContents: () => null,
+        ensureHost: options?.recoverable ? async () => {} : undefined,
+        logger: logger(),
+      },
       logger: backendLogger,
     });
     const emit = (method: string, params: Record<string, unknown>) => {
@@ -1571,7 +1645,7 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         listener({}, method, params);
       }
     };
-    return { backend, emit, sendCommand, downloadURL, wc, backendLogger, registry };
+    return { backend, emit, sendCommand, downloadURL, wc, backendLogger, registry, guests };
   }
 
   it('validates upload paths before assigning files to the page input', async () => {
@@ -1721,6 +1795,26 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       expect.anything(),
     );
     await env.backend.dispose();
+  });
+
+  it('checks the rebuilt guest before retiring a previous page verification barrier', async () => {
+    const old = buildPageEnv({ humanVerification: true, recoverable: true });
+    const fresh = buildPageEnv({ resourceUrl: 'https://example.com/resource' });
+    expect((await old.backend.call({ action: 'snapshot', targetId: 't1' })).data)
+      .toMatchObject({ barrier: { kind: 'human-verification' } });
+    old.guests.delete('t1');
+    dispatchTabOpSpy.mockImplementationOnce(async () => {
+      old.guests.set('t1', fresh.wc);
+      return { reqId: 'test', ok: true, tabId: 't1' };
+    });
+    const action = await old.backend.call({
+      action: 'act', targetId: 't1', request: { kind: 'evaluate', fn: '1' },
+    });
+    expect(action.data).not.toHaveProperty('barrier');
+    expect(fresh.sendCommand).toHaveBeenCalledWith('Runtime.evaluate', expect.objectContaining({
+      expression: expect.stringContaining('verificationBlocked'),
+    }));
+    await old.backend.dispose();
   });
 
   it('continues a page action when dialog observation is unavailable', async () => {
