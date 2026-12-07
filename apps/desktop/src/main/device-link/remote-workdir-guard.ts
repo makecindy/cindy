@@ -21,7 +21,7 @@
  * worktree:create / 远程 `/cmd` 仍只接受本地目录。空 / 非法 / 不存在 / 非目录路径仍拒绝。
  */
 
-import os from 'node:os';
+import * as os from 'node:os';
 import path from 'node:path';
 
 import { isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
