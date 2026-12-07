@@ -22,7 +22,7 @@ type VisibilityOverride = (agent: AgentKind, providerId: string, modelId: string
 
 /** Apply picker preferences to discovery without narrowing the catalog used to resume tasks. */
 export function visibleDiscoveryProviders(views: ProviderView[], override: VisibilityOverride): ProviderView[] {
-  return views.map(provider => ({
+  return views.filter(provider => provider.hidden !== true).map(provider => ({
     ...provider,
     models: Object.fromEntries(provider.agents.map(agent => [
       agent,
@@ -126,8 +126,9 @@ export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): 
   providers: Array<{ id: string; name: string; access?: OrcaWorkerProviderSnapshot['access']; modelDetails?: ReturnType<typeof modelDetails> }>;
   defaultProviderId: string | null;
 }> {
-  const providers = connectedProvidersForAgent(views, agent);
-  return deviceRoutableModels(views, agent).map((model) => ({
+  const visibleViews = views.filter(provider => provider.hidden !== true);
+  const providers = connectedProvidersForAgent(visibleViews, agent);
+  return deviceRoutableModels(visibleViews, agent).map((model) => ({
     id: model.id,
     label: model.name || model.id,
     providers: providers
@@ -136,7 +137,7 @@ export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): 
         access: provider.access,
         modelDetails: modelDetails(routableModels(provider, agent).find((entry) => entry.id === model.id)!),
       })),
-    defaultProviderId: effectiveSourceIdForModel(views, null, model.id, agent),
+    defaultProviderId: effectiveSourceIdForModel(visibleViews, null, model.id, agent),
   }));
 }
 

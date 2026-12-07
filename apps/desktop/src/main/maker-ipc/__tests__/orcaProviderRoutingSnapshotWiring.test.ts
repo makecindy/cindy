@@ -221,10 +221,11 @@ describe('localAvailableModels (#6970)', () => {
     const models = ['hidden', 'shared', 'default-off', 'explicit-on'].map(id => ({
       ...seed, id, defaultEnabled: id === 'shared' || id === 'hidden',
     }));
-    const catalog = { ...BUNDLED_CATALOG, providers: ['anthropic', 'alternate', 'disconnected'].map(id => ({
+    const catalog = { ...BUNDLED_CATALOG, providers: ['whole-hidden', 'anthropic', 'alternate', 'disconnected'].map(id => ({
       ...base, id, models: { [agent]: models },
     })) };
-    const views = buildRegistry(catalog, { anthropic: true, alternate: true, disconnected: false });
+    const views = buildRegistry(catalog, { 'whole-hidden': true, anthropic: true, alternate: true, disconnected: false })
+      .map(provider => ({ ...provider, hidden: provider.id === 'whole-hidden' }));
     const override = (_agent: string, provider: string, id: string) => {
       if (id === 'hidden' || (provider === 'anthropic' && id === 'shared')) return false;
       if (id === 'explicit-on') return true;
@@ -245,6 +246,8 @@ describe('localAvailableModels (#6970)', () => {
       expect(shared.providers.map(p => p.id)).toEqual(['alternate']);
       expect(shared.defaultProviderId).toBe('alternate');
     }
+    expect(deviceAvailableModels(views, agent).flatMap(m => m.providers.map(p => p.id))).not.toContain('whole-hidden');
+    expect(full.availability[agent].find(p => p.id === 'whole-hidden')?.models).toContain('explicit-on');
     expect(full.availability[agent].find(p => p.id === 'anthropic')?.models).toContain('hidden');
   });
 
