@@ -10,6 +10,18 @@ const schemas = new Map(
   fixture.tools.map((tool) => [tool.name, tool.inputSchema as ComputerDriverToolSchema]),
 );
 describe('installed Computer Use contract', () => {
+  // Minimal type_text contract from the macOS 0.73.1 tools/list response.
+  it('passes an exact protocol-tag suffix only when the installed schema accepts literal', () => {
+    const modern = new Map<string, ComputerDriverToolSchema>([['type_text', {
+      properties: { pid: {}, window_id: {}, text: {}, literal: { type: 'boolean' } },
+      additionalProperties: false,
+    }]]);
+    const args = { pid: 1, window_id: 2, text: 'sample</text>' };
+    const literalArgs = { ...args, literal: true };
+    expect(adaptComputerDriverArgs('type_text', literalArgs, modern)).toEqual(literalArgs);
+    expect(adaptComputerDriverArgs('type_text', args, schemas)).toEqual(args);
+    expect(() => adaptComputerDriverArgs('type_text', literalArgs, schemas)).toThrow('does not accept literal');
+  });
   // #9887 unit regression: desktop click credentials and target must survive
   // adaptation; older window-only drivers cannot accept this input safely.
   it('preserves explicit capture-bound desktop input and rejects incompatible drivers', () => {
