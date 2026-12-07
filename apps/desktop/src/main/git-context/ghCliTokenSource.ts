@@ -100,8 +100,11 @@ export interface GhCliTokenSource {
   readTokenForLogin(login: string): Promise<string | null>;
 }
 
-/** GitHub 登录名;`gh auth status --json` 的输出只按这个形状采信。 */
-const LOGIN_RE = /^[a-zA-Z0-9-]{1,39}$/;
+/**
+ * GitHub 登录名;`gh auth status --json` 的输出只按这个形状采信。
+ * 企业托管用户（EMU）是 `name_enterprise` 形式，下划线属于合法字符（审查 P2）。
+ */
+const LOGIN_RE = /^[a-zA-Z0-9_-]{1,39}$/;
 
 /** 账号列表;complete=false 表示其中某个账号没读准(不能据此得出「没有账号能读」)。 */
 export interface GhCliLoginList {
@@ -138,11 +141,15 @@ function parseLogins(stdout: string): GhCliLoginList | null {
         complete = false;
         continue;
       }
-      if (typeof login === 'string' && LOGIN_RE.test(login)) {
-        logins.push(login);
-        // `active` 只在当前外壳账号段出现;老版本 gh 不给这个字段,此时不填。
-        if (active === true) activeLogin = login;
+      if (typeof login !== 'string' || !LOGIN_RE.test(login)) {
+        // 状态说 success 却读不出一个能用的登录名：这个账号没读准，列表不能算完整——
+        // 否则备用账号被静默丢掉后，活跃账号 404 会让调用方记下「没有账号能读」。
+        complete = false;
+        continue;
       }
+      logins.push(login);
+      // `active` 只在当前外壳账号段出现;老版本 gh 不给这个字段,此时不填。
+      if (active === true) activeLogin = login;
     }
     return activeLogin === undefined ? { logins, complete } : { logins, complete, activeLogin };
   } catch {

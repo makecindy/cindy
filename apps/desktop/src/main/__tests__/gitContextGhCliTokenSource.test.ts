@@ -170,6 +170,54 @@ describe('createGhCliTokenSource', () => {
     expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
   });
 
+  // 审查 P2：企业托管用户（EMU）的登录名是 `alice_acme`，带下划线；按旧形状采信会把
+  // 一个 state=success 的账号静默丢掉，还标 complete=true，活跃账号 404 时就会把一条
+  // 读得到的私有 PR 钉成 not-found（10 分钟失败记忆）。
+  it('采信企业托管用户的下划线登录名', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'alice_acme', state: 'success', active: true },
+                { login: 'bob', state: 'success' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins())
+      .toEqual({ logins: ['alice_acme', 'bob'], complete: true, activeLogin: 'alice_acme' });
+  });
+
+  // 状态说 success 但登录名读不出来时，不能把列表当完整：备用账号被静默丢掉会让调用方
+  // 写下「没有账号能读」的失败记忆。
+  it('读不出登录名的成功账号会让列表不完整', async () => {
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
+        cb(
+          null,
+          JSON.stringify({
+            hosts: {
+              'github.com': [
+                { login: 'me', state: 'success', active: true },
+                { login: 'not a login', state: 'success' },
+              ],
+            },
+          }),
+          '',
+        ),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
+  });
+
   it('gh auth status 非零退出时返回 null,不当成空列表', async () => {
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
