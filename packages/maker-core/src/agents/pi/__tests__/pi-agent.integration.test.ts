@@ -2057,7 +2057,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       try {
         writeFileSync(path.join(workingDir, 'proof.txt'), 'GROK47_TOOL_OK');
         const imagePath = path.join(workingDir, 'pixel.png');
-        writeFileSync(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=', 'base64'));
+        // 32 × 16 meets Grok 4.7's 512-pixel minimum for vision input.
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
+        writeFileSync(imagePath, Buffer.from(png, 'base64'));
         handle = await agent.startSession({ sessionId: 'grok47-native', workingDir,
           model: row.id, providerId: 'xai', effort: 'high', permissionMode: 'bypassPermissions' });
         const send = async (image = false) => {
@@ -2077,7 +2079,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const first = seenRequests.slice(before).map(request => JSON.parse(request.body));
         expect(first).toHaveLength(2);
         expect(first[0]).toMatchObject({ model: row.id, reasoning: { effort: 'high' } });
-        expect(JSON.stringify(first[0].input)).toContain('data:image/png;base64,');
+        expect(JSON.stringify(first[0].input)).toContain('data:image/png;base64,' + png);
         expect(first[1].input).toEqual(expect.arrayContaining([expect.objectContaining(reasoning),
           expect.objectContaining({ type: 'function_call_output', call_id: tool.call_id, output: expect.stringContaining('GROK47_TOOL_OK') })]));
         const resumeSessionId = handle.id;
