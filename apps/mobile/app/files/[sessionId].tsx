@@ -78,6 +78,7 @@ import { mergePathIntoComposerDraft, shareMimeForFileName } from '@/session/file
 import { exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { FileTransferBusyNotice } from '@/session/FileTransferBusyNotice';
 import {
+  type FileNameIndex,
   getCachedListingSync,
   loadAllFilesIndex,
   readCachedListing,
@@ -198,7 +199,7 @@ function RemoteFileBrowserContent() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMode, setSearchMode] = useState<'name' | 'content'>('name');
   const [query, setQuery] = useState('');
-  const [allFiles, setAllFiles] = useState<string[] | null>(null);
+  const [fileIndex, setFileIndex] = useState<FileNameIndex | null>(null);
   const [nameSearchFailed, setNameSearchFailed] = useState(false);
   const [contentSearch, setContentSearch] = useState<{
     key: string;
@@ -710,7 +711,7 @@ function RemoteFileBrowserContent() {
   // 组件 state 只是过滤用的工作副本,不做长期缓存:新鲜度完全交给模块层
   // (60s TTL + storeCachedListing 时失效),否则首次装载后 fs-watch 刷新
   // 对文件名搜索永远无效——agent 刚建的文件搜不到、已删的还在结果里。
-  const hasFileIndex = allFiles !== null;
+  const hasFileIndex = fileIndex !== null;
 
   // 打开搜索:无索引时带 loading 拉取;已有索引改静默复核(TTL 命中零网络
   // 开销,规则 7:界面不闪 loading,结果原位更新)。目录刷新(lastSyncedAt
@@ -726,8 +727,8 @@ function RemoteFileBrowserContent() {
       if (cancelled) return null;
       await openLink(deviceId);
       return cancelled ? null : loadAllFilesIndex(maker, workdir, SEARCH_FILES_CAP);
-    }).then((files) => {
-      if (!cancelled && files) setAllFiles(files);
+    }).then((index) => {
+      if (!cancelled && index) setFileIndex(index);
     }).catch((err) => {
       if (cancelled || silent) return;
       setNameSearchFailed(true);
@@ -737,8 +738,8 @@ function RemoteFileBrowserContent() {
   }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, workdir]));
 
   const searchMatches = useMemo(
-    () => (searchOpen && searchMode === 'name' && allFiles ? filterFileNameMatches(allFiles, query) : []),
-    [allFiles, query, searchMode, searchOpen],
+    () => (searchOpen && searchMode === 'name' && fileIndex ? filterFileNameMatches(fileIndex.files, query) : []),
+    [fileIndex, query, searchMode, searchOpen],
   );
 
   useFocusEffect(useCallback(() => {
@@ -975,9 +976,13 @@ function RemoteFileBrowserContent() {
           data={searchMatches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match) => match.relPath}
+          ListHeaderComponent={searchMatches.length > 0 && fileIndex?.truncated ? (
+            <Text style={styles.searchHint}>{t('files.browser.nameSearchLimited', { n: fileIndex.files.length })}</Text>
+          ) : undefined}
           ListEmptyComponent={searchReady || hasFileIndex || !searchQuery ? (
             <Text style={styles.searchHint} testID="files.searchHint">
               {!searchQuery ? t('files.browser.nameSearchPrompt')
+                : fileIndex?.truncated ? t('files.browser.noNameMatchInIndex', { n: fileIndex.files.length })
                 : hasFileIndex ? t('files.browser.noNameMatch')
                 : nameSearchFailed ? t('devices.resources.loadFailed')
                 : t('files.browser.indexing')}

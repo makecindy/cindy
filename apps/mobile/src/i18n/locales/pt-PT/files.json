@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · Truncado no limite",
     "indexing": "A criar índice de ficheiros…",
     "noNameMatch": "Nenhum nome de ficheiro correspondente.",
+    "nameSearchLimited": "A pesquisa abrangeu apenas os primeiros {{n}} ficheiros.",
+    "noNameMatchInIndex": "Nenhum nome corresponde nos primeiros {{n}} ficheiros. Os restantes ficheiros não foram pesquisados.",
     "nameSearchPrompt": "Introduza uma palavra-chave para pesquisar por nome de ficheiro.",
     "nameResultSummary": "{{n}} resultados · correspondência por nome",
     "viewGrid": "Vista em grelha",

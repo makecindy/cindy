@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · 已达上限而截",
     "indexing": "方建卷之索引…",
     "noNameMatch": "无相符之卷名。",
+    "nameSearchLimited": "仅检前 {{n}} 文。",
+    "noNameMatchInIndex": "前 {{n}} 文无合名者，余未检。",
     "nameSearchPrompt": "书关键字，依卷名寻之。",
     "nameResultSummary": "得 {{n}} 项 · 依名相符",
     "viewGrid": "格览",

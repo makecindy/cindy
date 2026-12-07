@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · Dipotong karena mencapai batas",
     "indexing": "Membangun indeks berkas…",
     "noNameMatch": "Tidak ada nama berkas yang cocok.",
+    "nameSearchLimited": "Pencarian hanya mencakup {{n}} file pertama.",
+    "noNameMatchInIndex": "Tidak ada nama yang cocok dalam {{n}} file pertama. File lainnya belum diperiksa.",
     "nameSearchPrompt": "Masukkan kata kunci untuk mencari menurut nama berkas.",
     "nameResultSummary": "{{n}} hasil · cocok menurut nama",
     "viewGrid": "Tampilan kisi",

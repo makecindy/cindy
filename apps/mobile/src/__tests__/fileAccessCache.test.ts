@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sharedTaskHostPeer } from "@cindy/device-link";
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
@@ -55,7 +58,7 @@ describe("file cache identity", () => {
     const make = (scope: string) => ({
       fileBrowser: {
         cacheScope: scope,
-        listAllFiles: vi.fn(async () => ({ files: [scope] })),
+        listAllFiles: vi.fn(async () => ({ files: [scope], truncated: scope === "a" })),
       },
     });
     const a = make("a"),
@@ -69,8 +72,47 @@ describe("file cache identity", () => {
         ),
       ),
     );
-    expect(results).toEqual([["a"], ["b"]]);
+    expect(results).toEqual([
+      { files: ["a"], truncated: true },
+      { files: ["b"], truncated: false },
+    ]);
     expect(a.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 10);
     expect(b.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 10);
+  });
+  it("retains host coverage on cold, concurrent and cached searches, including an exact cap", async () => {
+    // Exercise the Node host at test runtime without importing its timer/OS types into React Native.
+    const { listAllFilesWalk } = await vi.importActual<{
+      listAllFilesWalk(args: { workdir: string; cap: number }): ReturnType<MobileMakerTransport["fileBrowser"]["listAllFiles"]>;
+    }>("../../../../packages/file-browser-core/src/listAllFiles");
+    const workdir = await mkdtemp(join(tmpdir(), "mobile-file-index-"));
+    const listAllFiles = vi.fn((dir: string, cap: number) => listAllFilesWalk({ workdir: dir, cap }));
+    const maker = { fileBrowser: { cacheScope: "device", listAllFiles } } as unknown as MobileMakerTransport;
+    try {
+      await Promise.all(["one.txt", "two.txt"].map(name => writeFile(join(workdir, name), "")));
+      const cold = loadAllFilesIndex(maker, workdir, 1);
+      const concurrent = loadAllFilesIndex(maker, workdir, 1);
+      const partial = await cold;
+      expect(partial.truncated).toBe(true);
+      expect(partial.files).toHaveLength(1);
+      expect(await concurrent).toEqual(partial);
+      expect(await loadAllFilesIndex(maker, workdir, 1)).toEqual(partial);
+      expect(listAllFiles).toHaveBeenCalledTimes(1);
+      const full = await loadAllFilesIndex(maker, workdir, 2);
+      expect(full.truncated).toBe(false);
+      expect(full.files.sort()).toEqual(["one.txt", "two.txt"]);
+    } finally {
+      await rm(workdir, { recursive: true, force: true });
+    }
+  });
+  it("retries after both a transport rejection and a host scan error", async () => {
+    const listAllFiles = vi.fn()
+      .mockRejectedValueOnce(new Error("disconnected"))
+      .mockResolvedValueOnce({ files: [], truncated: false, elapsedMs: 0, error: "scan failed" })
+      .mockResolvedValueOnce({ files: [], truncated: false, elapsedMs: 1 });
+    const maker = { fileBrowser: { cacheScope: "retry", listAllFiles } } as unknown as MobileMakerTransport;
+    const load = () => loadAllFilesIndex(maker, "/retry", 1);
+    await expect(load()).rejects.toThrow("disconnected");
+    await expect(load()).rejects.toThrow("scan failed");
+    await expect(load()).resolves.toEqual({ files: [], truncated: false });
   });
 });

@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · Am Limit abgeschnitten",
     "indexing": "Dateiindex wird erstellt…",
     "noNameMatch": "Keine passenden Dateinamen.",
+    "nameSearchLimited": "Nur die ersten {{n}} Dateien wurden durchsucht.",
+    "noNameMatchInIndex": "Kein passender Name unter den ersten {{n}} Dateien. Weitere Dateien wurden nicht durchsucht.",
     "nameSearchPrompt": "Gib einen Suchbegriff ein, um nach Dateinamen zu suchen.",
     "nameResultSummary": "{{n}} Ergebnisse · nach Name gefunden",
     "viewGrid": "Rasteransicht",

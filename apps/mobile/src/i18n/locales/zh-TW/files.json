@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · 已達上限截斷",
     "indexing": "正在建立檔案索引…",
     "noNameMatch": "沒有匹配的檔名。",
+    "nameSearchLimited": "僅搜尋了前 {{n}} 個檔案。",
+    "noNameMatchInIndex": "前 {{n}} 個檔案中沒有相符的檔名，其餘檔案尚未搜尋。",
     "nameSearchPrompt": "輸入關鍵字按檔名搜尋。",
     "nameResultSummary": "{{n}} 個結果 · 按名稱匹配",
     "viewGrid": "網格檢視",

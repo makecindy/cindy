@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · Tronqué à la limite",
     "indexing": "Création de l'index des fichiers…",
     "noNameMatch": "Aucun nom de fichier correspondant.",
+    "nameSearchLimited": "La recherche porte uniquement sur les {{n}} premiers fichiers.",
+    "noNameMatchInIndex": "Aucun nom correspondant parmi les {{n}} premiers fichiers. Les autres fichiers restent à parcourir.",
     "nameSearchPrompt": "Saisissez un mot-clé pour rechercher par nom de fichier.",
     "nameResultSummary": "{{n}} résultats · correspondance par nom",
     "viewGrid": "Vue en grille",

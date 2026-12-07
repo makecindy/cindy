@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · 上限に達したため省略",
     "indexing": "ファイルのインデックスを作成中…",
     "noNameMatch": "一致するファイル名がありません。",
+    "nameSearchLimited": "先頭の {{n}} 件のファイルのみ検索しました。",
+    "noNameMatchInIndex": "先頭の {{n}} 件に一致するファイル名はありません。残りのファイルは検索していません。",
     "nameSearchPrompt": "キーワードを入力してファイル名で検索します。",
     "nameResultSummary": "{{n}} 件の結果 · 名前で一致",
     "viewGrid": "グリッド表示",

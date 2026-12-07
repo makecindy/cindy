@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · Truncado en el límite",
     "indexing": "Construyendo índice de archivos…",
     "noNameMatch": "No hay nombres de archivos coincidentes.",
+    "nameSearchLimited": "Solo se buscaron nombres en los primeros {{n}} archivos.",
+    "noNameMatchInIndex": "Ningún nombre coincide en los primeros {{n}} archivos. No se buscó en los demás.",
     "nameSearchPrompt": "Ingresa una palabra clave para buscar por nombre de archivo.",
     "nameResultSummary": "{{n}} resultados · coincidencia por nombre",
     "viewGrid": "Vista de cuadrícula",

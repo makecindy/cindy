@@ -29,6 +29,8 @@
     "contentSummaryTruncated": " · 상한에 도달하여 잘림",
     "indexing": "파일 색인을 만드는 중…",
     "noNameMatch": "일치하는 파일 이름이 없습니다.",
+    "nameSearchLimited": "처음 {{n}}개 파일만 검색했습니다.",
+    "noNameMatchInIndex": "처음 {{n}}개 파일에서 일치하는 이름을 찾지 못했습니다. 나머지 파일은 검색하지 않았습니다.",
     "nameSearchPrompt": "키워드를 입력해 파일 이름으로 검색하세요.",
     "nameResultSummary": "결과 {{n}}개 · 이름으로 일치",
     "viewGrid": "그리드 보기",
