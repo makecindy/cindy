@@ -244,3 +244,67 @@ test('SSH directory: an unreadable preference snapshot is preserved on a refused
   assert.equal(fs.readFileSync(f.files.preferences, 'utf8'), '{bad');
   assert.deepEqual(fs.readdirSync(f.profileDir), ['ssh-host-prefs.json']);
 });
+
+test('SSH directory: a linked preference file locks its physical destination', { skip: process.platform === 'win32' }, async t => {
+  const f = fixture(t);
+  const actual = sshDirectoryPaths(f.other, f.homeDir).preferences;
+  const bytes = '{"first":{"displayName":"Existing","autoConnect":true}}\n';
+  fs.writeFileSync(actual, bytes);
+  fs.symlinkSync(path.relative(f.profileDir, actual), f.files.preferences);
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    const read = readSshHostPrefsSnapshot(f.profileDir, logger);
+    assert.equal(read.prefs.first.displayName, 'Existing');
+    let pending;
+    const sync = fs.fsyncSync;
+    const checkLocation = t.mock.method(fs, 'fsyncSync', fd => {
+      assert.ok(fs.existsSync(actual + '.lock'), 'staging must hold the actual target lock');
+      assert.ok(!fs.existsSync(f.files.preferences + '.lock'));
+      sync(fd);
+    });
+    try {
+      await withSecurityBoundaryLock(actual + '.lock', { label: 'fixture physical prefs' }, async status => {
+        assert.ok(status.held);
+        pending = lease.commitPreferences(patch('linked', { displayName: 'Link write' }), logger);
+        // Settle the write after the current holder commits a different key.
+        updateSshHostPrefsSync(f.other, patch('interleaved', { autoConnect: true }), logger);
+      });
+      await pending;
+    } finally {
+      checkLocation.mock.restore();
+    }
+  });
+  const read = readSshHostPrefsSnapshot(f.other, logger).prefs;
+  assert.equal(read.first.displayName, 'Existing');
+  assert.equal(read.interleaved.autoConnect, true);
+  assert.equal(read.linked.displayName, 'Link write');
+  assert.equal(fs.lstatSync(f.files.preferences).isSymbolicLink(), true);
+});
+
+test('SSH directory: link retargeted during staging cannot publish to either preference file',
+  { skip: process.platform === 'win32' }, async t => {
+    const f = fixture(t);
+    const actual = path.join(f.other, 'first.json');
+    const other = path.join(f.other, 'second.json');
+    const bytes = '{"fixture":{"autoConnect":true}}\n';
+    fs.writeFileSync(actual, bytes);
+    fs.writeFileSync(other, bytes);
+    fs.symlinkSync(actual, f.files.preferences);
+    const sync = fs.fsyncSync;
+    const retarget = t.mock.method(fs, 'fsyncSync', fd => {
+      sync(fd);
+      fs.unlinkSync(f.files.preferences);
+      fs.symlinkSync(other, f.files.preferences);
+    });
+    try {
+      await withSshDirectoryWriteLease(f.options, async lease => {
+        await assert.rejects(lease.commitPreferences(patch('fixture', { autoConnect: false }), logger),
+          { name: 'SshHostPrefsConflictError' });
+      });
+    } finally {
+      retarget.mock.restore();
+    }
+    assert.equal(fs.readlinkSync(f.files.preferences), other);
+    assert.equal(fs.readFileSync(actual, 'utf8'), bytes);
+    assert.equal(fs.readFileSync(other, 'utf8'), bytes);
+    assert.deepEqual(fs.readdirSync(f.other).sort(), ['first.json', 'second.json']);
+  });

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
-import { stageExclusiveFileSync, renameSyncWithRetry } from '../utils/atomicWriteFile.js';
+import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import {
   LEGACY_AGENT_PROXY_REMOTE_PORT,
   normalizeAgentProxyUrl,
@@ -111,19 +111,28 @@ function normalize(raw: RawPrefs, log: PrefsLog): SshHostPrefs {
   return out;
 }
 
-function readRaw(file: string): { revision: string | null; mode: number } {
+function readRaw(file: string | null, followLink = false): {
+  revision: string | null; mode: number; identity: string | null;
+} {
+  const missing = { revision: null, mode: 0o600, identity: null };
+  if (file === null) return missing;
   try {
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | fs.constants.O_NONBLOCK);
+    const noFollow = followLink ? 0 : (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | noFollow | fs.constants.O_NONBLOCK);
     try {
-      const stat = fs.fstatSync(fd);
+      const stat = fs.fstatSync(fd, { bigint: true });
       if (!stat.isFile()) throw new Error('SSH host preferences are not a regular file');
-      return { revision: fs.readFileSync(fd, 'utf8'), mode: stat.mode & 0o777 };
+      return {
+        revision: fs.readFileSync(fd, 'utf8'),
+        mode: Number(stat.mode & 0o777n),
+        identity: `${stat.dev}:${stat.ino}:${stat.ctimeNs}`,
+      };
     } finally {
       fs.closeSync(fd);
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return { revision: null, mode: 0o600 };
+    return missing;
   }
 }
 
@@ -138,7 +147,7 @@ export function readSshHostPrefsSnapshot(profileDir: string, log: PrefsLog): {
   revision: string | null;
   prefs: SshHostPrefs;
 } {
-  const { revision } = readRaw(sshHostPrefsPath(profileDir));
+  const { revision } = readRaw(sshHostPrefsPath(profileDir), true);
   return { revision, prefs: normalize(parse(revision), log) };
 }
 
@@ -191,13 +200,51 @@ interface CommitOptions {
   expectedRevision?: string | null;
 }
 
-/** The embedded Desktop retains its synchronous write entry until the handoff. */
-export function updateSshHostPrefsSync(profileDir: string, change: SshHostPrefsChange, log: PrefsLog,
-  options: CommitOptions = {},
+interface PrefsTarget {
+  destination: string;
+  source: string | null;
+  linkIdentity?: string;
+}
+
+function resolvePrefsTarget(profileDir: string, strict: boolean): PrefsTarget {
+  const destination = path.join(fs.realpathSync.native(profileDir), path.basename(sshHostPrefsPath(profileDir)));
+  const entry = fs.lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+  if (!entry?.isSymbolicLink()) return { destination, source: destination };
+
+  const linkIdentity = `${entry.dev}:${entry.ino}:${entry.ctimeNs}`;
+  let source: string | null = null;
+  try {
+    source = fs.realpathSync.native(destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  if (source !== null) {
+    const owner = process.geteuid?.();
+    const file = fs.lstatSync(source, { bigint: true });
+    const parent = fs.statSync(path.dirname(source), { bigint: true });
+    if (owner !== undefined && file.isFile() && file.uid === BigInt(owner) && parent.uid === BigInt(owner)) {
+      return { destination: source, source, linkIdentity };
+    }
+  }
+  if (strict) throw new Error('Cannot verify ownership of the linked SSH preferences target');
+  // The old Desktop merged the bytes read through the link and replaced the
+  // profile entry. Keep that behavior when we cannot own the external target.
+  return { destination, source, linkIdentity };
+}
+
+function writePrefs(profileDir: string, change: SshHostPrefsChange, log: PrefsLog,
+  options: CommitOptions, strict: boolean, target: PrefsTarget,
 ): SshHostPrefs {
-  const file = sshHostPrefsPath(profileDir);
+  const { destination, source, linkIdentity } = target;
+  const assertTarget = () => {
+    const current = resolvePrefsTarget(profileDir, strict);
+    if (current.destination !== destination || current.source !== source || current.linkIdentity !== linkIdentity) {
+      throw new SshHostPrefsConflictError();
+    }
+  };
   options.assertWritable?.();
-  const { revision, mode } = readRaw(file);
+  assertTarget();
+  const { revision, mode, identity } = readRaw(source);
   if (options.expectedRevision !== undefined && options.expectedRevision !== revision) {
     throw new SshHostPrefsConflictError();
   }
@@ -207,29 +254,46 @@ export function updateSshHostPrefsSync(profileDir: string, change: SshHostPrefsC
   const prefs = normalize(current, log);
   if (JSON.stringify(current) === previous) return prefs;
 
-  const stage = stageExclusiveFileSync(file, JSON.stringify(current, null, 2), mode);
+  const parent = path.dirname(destination);
+  const directory = fs.statSync(parent, { bigint: true });
+  const stage = stageExclusiveFileSync(destination, JSON.stringify(current, null, 2), mode);
   try {
     // A non-participating external editor may have changed the file during
     // staging. Run this check and the admission fence next to publication.
     fs.chmodSync(stage, mode);
-    const latest = readRaw(file);
-    if (latest.revision !== revision || latest.mode !== mode) throw new SshHostPrefsConflictError();
+    assertTarget();
+    const dir = fs.statSync(parent, { bigint: true });
+    const latest = readRaw(source);
+    if (dir.dev !== directory.dev || dir.ino !== directory.ino ||
+        latest.revision !== revision || latest.mode !== mode || latest.identity !== identity) {
+      throw new SshHostPrefsConflictError();
+    }
     options.assertWritable?.();
-    renameSyncWithRetry(stage, file, true);
+    // A retry with this staged snapshot could overwrite an intervening edit.
+    fs.renameSync(stage, destination);
   } finally {
     try { fs.rmSync(stage, { force: true }); } catch { /* Temp cleanup is best effort. */ }
   }
   return prefs;
 }
 
-export function commitSshHostPrefs(profileDir: string, change: SshHostPrefsChange, log: PrefsLog,
+/** The embedded Desktop retains its synchronous write entry until the handoff. */
+export function updateSshHostPrefsSync(profileDir: string, change: SshHostPrefsChange, log: PrefsLog,
+  options: CommitOptions = {},
+): SshHostPrefs {
+  return writePrefs(profileDir, change, log, options, false, resolvePrefsTarget(profileDir, false));
+}
+
+export async function commitSshHostPrefs(profileDir: string, change: SshHostPrefsChange, log: PrefsLog,
   options: CommitOptions & { assertWritable: () => void },
 ): Promise<SshHostPrefs> {
-  return withSecurityBoundaryLock(`${sshHostPrefsPath(profileDir)}.lock`, {
+  options.assertWritable();
+  const target = resolvePrefsTarget(profileDir, true);
+  return withSecurityBoundaryLock(`${target.destination}.lock`, {
     label: 'ssh-host-prefs',
     beforeAttempt: options.assertWritable,
   }, async status => {
     if (!status.held) throw new Error('SSH host preferences lock unavailable');
-    return updateSshHostPrefsSync(profileDir, change, log, options);
+    return writePrefs(profileDir, change, log, options, true, target);
   });
 }

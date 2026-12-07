@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hostKeyFingerprint, RemoteHost } from '@cindy/maker-remote-ssh';
@@ -153,6 +153,49 @@ describe('resolveAgentProxyUrl', () => {
 });
 
 describe('SSH host display name preference', () => {
+  it.skipIf(process.platform === 'win32')('reads and updates a linked preference file in place', async () => {
+    const directory = path.join(prefsDir, 'dotfiles');
+    const linked = path.join(directory, 'ssh.json');
+    await fs.mkdir(directory);
+    const bytes = JSON.stringify({ 'test-host': { displayName: 'Previous Desktop', autoConnect: true, agentProxy: TUNNEL_PREF } });
+    await fs.writeFile(linked, bytes);
+    await fs.symlink(path.relative(prefsDir, linked), prefsFile());
+    expect(getSshHostDisplayName('test-host')).toBe('Previous Desktop');
+    expect(getSshHostAutoConnect('test-host')).toBe(true);
+    expect(getSshHostAgentProxy('test-host')).toEqual(TUNNEL_PREF);
+    expect(await fs.readFile(linked, 'utf8')).toBe(bytes);
+    setSshHostDisplayName('test-host', 'Current Desktop');
+    expect((await fs.lstat(prefsFile())).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(await fs.readFile(linked, 'utf8'))['test-host']).toMatchObject({
+      displayName: 'Current Desktop', autoConnect: true, agentProxy: TUNNEL_PREF,
+    });
+    expect(await fs.readdir(directory)).toEqual(['ssh.json']);
+  });
+
+  it('reports a busy replace once and retains the concurrent Desktop edit', async () => {
+    const original = { 'test-host': { displayName: 'Previous Desktop', autoConnect: true } };
+    await fs.writeFile(prefsFile(), JSON.stringify(original));
+    const target = fsSync.realpathSync(prefsFile());
+    const concurrent = { ...original, other: { displayName: 'Other Desktop edit', autoConnect: true } };
+    const rename = fsSync.renameSync;
+    let attempts = 0;
+    const injected = vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
+      if (to === target && ++attempts === 1) {
+        fsSync.writeFileSync(target, JSON.stringify(concurrent));
+        throw Object.assign(new Error('fixture busy'), { code: 'EBUSY' });
+      }
+      rename(from, to);
+    });
+    try {
+      expect(() => setSshHostDisplayName('test-host', 'Discarded edit')).toThrow(expect.objectContaining({ code: 'EBUSY' }));
+      expect(attempts).toBe(1);
+      expect(JSON.parse(await fs.readFile(target, 'utf8'))).toEqual(concurrent);
+      expect(await fs.readdir(prefsDir)).toEqual(['ssh-host-prefs.json']);
+    } finally {
+      injected.mockRestore();
+    }
+  });
+
   it('round-trips independently from connection fields and falls back to alias', async () => {
     expect(getSshHostDisplayName('test-host')).toBe('test-host');
     setSshHostDisplayName('test-host', 'Build box');
