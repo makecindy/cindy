@@ -16,6 +16,7 @@ import {
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
   workspaceMoveStatus,
+  withWorkspaceMoveDeletion,
 } from '../service.js';
 import { copyTree, directoryIdentity, inspectTree } from '../tree.js';
 import {
@@ -71,6 +72,79 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 }
 
 describe('offline workspace relocation', () => {
+  // #16497: only a never-started move with independent owner and disk evidence is disposable.
+  it.each(['orphan', 'live-profile', 'unknown-profile', 'target', 'unmounted', 'replaced-parent',
+    'copying', 'prepared', 'switching', 'linked', 'backup', 'target-identity', 'previous-target'])(
+    'checks legacy pending recovery evidence: %s', async scenario => {
+      await requestWorkspaceMove(owner, bot, target, current);
+      const intermediate = ['copying', 'prepared', 'switching', 'linked'].includes(scenario);
+      await previousProcess({
+        ...(intermediate && { phase: scenario }),
+        ...(scenario === 'target-identity' && { targetIdentity: 'recorded' }),
+        ...(scenario === 'previous-target' && { previousTarget: path.join(temporary, 'previous') }),
+        ...(scenario === 'backup' && { backupRemaining: true }),
+      });
+      await fs.rm(path.dirname(source), { recursive: true });
+      if (scenario === 'target') await fs.writeFile(target, 'belongs to someone else');
+      if (['unmounted', 'replaced-parent'].includes(scenario)) {
+        await fs.rename(path.dirname(target), path.join(temporary, 'old-disk'));
+        if (scenario === 'replaced-parent') await fs.mkdir(path.dirname(target));
+      }
+      const before = await receipt();
+      const checkProfile = scenario === 'unknown-profile' ? undefined : (id: string) =>
+        id === bot && scenario !== 'live-profile';
+      if (scenario === 'orphan') {
+        await recoverWorkspaceMovesAtStartup(owner, false, checkProfile);
+        expect((await receipt()).value.phase).toBe('pending');
+        await recoverWorkspaceMovesAtStartup(owner, true, checkProfile);
+        await recoverWorkspaceMovesAtStartup(owner, true, checkProfile);
+        expect((await receipt()).value).toEqual({ ...before.value, phase: 'cancelled' });
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        await expect(recoverWorkspaceMovesAtStartup(owner, true, checkProfile)).rejects.toThrow();
+        expect((await receipt()).value).toEqual(before.value);
+        if (scenario === 'target') expect(await fs.readFile(target, 'utf8')).toBe('belongs to someone else');
+      }
+    });
+
+  it.each(['staging', 'backup', 'return', 'replaced-source', 'copying'])(
+    'preserves the profile and recovery evidence during deletion: %s', async scenario => {
+      await requestWorkspaceMove(owner, bot, target, current);
+      const { value } = await receipt();
+      if (scenario === 'staging') await fs.mkdir(target);
+      if (scenario === 'backup' || scenario === 'return') {
+        const prefix = scenario === 'backup' ? 'before-move' : 'return';
+        await fs.mkdir(path.join(path.dirname(source), `.workspace-${prefix}-${value.id}`));
+      }
+      if (scenario === 'replaced-source') {
+        await fs.rename(source, path.join(temporary, 'original'));
+        await fs.mkdir(source);
+      }
+      if (scenario === 'copying') await previousProcess({ phase: 'copying' });
+      const remove = vi.fn();
+      await expect(withWorkspaceMoveDeletion(owner, bot, current, remove)).rejects.toThrow('WORKSPACE_MOVE_RECOVERY_REQUIRED');
+      expect(remove).not.toHaveBeenCalled();
+      expect((await receipt()).value.phase).toBe(scenario === 'copying' ? 'copying' : 'pending');
+    });
+
+  it('checks admission again after a concurrent deletion even if Home cleanup was deferred', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let exists = true;
+    const deleting = withWorkspaceMoveDeletion(owner, bot, current, async () => {
+      entered.resolve();
+      await release.promise;
+      exists = false;
+    });
+    await entered.promise;
+    const request = requestWorkspaceMove(owner, bot, target, current, undefined, async () => {
+      if (!exists) throw new Error('BUDDY_NOT_FOUND');
+    });
+    release.resolve();
+    await deleting;
+    await expect(request).rejects.toThrow('BUDDY_NOT_FOUND');
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('none');
+  });
   // #10568 P2: kill(pid, 0) alone cannot distinguish a new Cindy/other process
   // that reused the requester's PID. Unit: public request/startup/status APIs;
   // the prior dead-PID tests never exercised a live replacement or failed probe.

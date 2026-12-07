@@ -17,6 +17,7 @@ import {
   botProfiles,
   botSessionLinks,
 } from '../localDb/schema.js';
+import { withWorkspaceMoveDeletion } from '../workspace-migration/service.js';
 import { removeBotProfileFolder } from './botProfileFolder.js';
 import { withBotProfileLocks } from './botProfileLock.js';
 import { broadcastCompanionWallpapers } from '../appearance-settings-ipc.js';
@@ -336,42 +337,44 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
     assertOwnerUnchanged();
     await deps.onBeforeDelete?.(request.botId);
     assertOwnerUnchanged();
-    await deleteProfileAndDetachSessions(
-      request.botId,
-      sessionIds,
-      request.keepTaskHistory === true,
-      projectSessionIds,
-    );
-    try {
-      assertOwnerUnchanged();
-      await deps.onDeleted?.(request.botId, assertOwnerUnchanged);
-    } catch {
-      // The DB is already committed. Keep the deletion result truthful; the
-      // owner-scoped cleanup journal retries credential removal after restart.
-      preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');
-      log.warn('Imported companion environment cleanup remains pending', { botId: request.botId });
-    }
-
-    /*
-      伙伴的家一起走 —— `<userData>/bots/<botId>/` 里躺着 SOUL.md、用户画像、
-      技能正文,全是用户内容。数据库行删了却把它留在盘上,就是一份没人管得着、
-      也没人看得见的残留。
-
-      删失败不改变「已删除」这个结论(数据库那边已经是终态了),但要记一笔:
-      沉默地留下用户内容是隐私问题,不是小事。
-    */
-    try {
-      await removeBotProfileFolder(
-        ownerRootAtEntry,
+    await withWorkspaceMoveDeletion(ownerRootAtEntry, request.botId, assertOwnerUnchanged, async () => {
+      await deleteProfileAndDetachSessions(
         request.botId,
-        app.getPath('userData'),
+        sessionIds,
+        request.keepTaskHistory === true,
+        projectSessionIds,
       );
-    } catch (cause) {
-      log.warn('remove bot profile folder failed', {
-        botId: request.botId,
-        error: String(cause),
-      });
-    }
+      try {
+        assertOwnerUnchanged();
+        await deps.onDeleted?.(request.botId, assertOwnerUnchanged);
+      } catch {
+        // The DB is already committed. Keep the deletion result truthful; the
+        // owner-scoped cleanup journal retries credential removal after restart.
+        preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');
+        log.warn('Imported companion environment cleanup remains pending', { botId: request.botId });
+      }
+
+      /*
+        伙伴的家一起走 —— `<userData>/bots/<botId>/` 里躺着 SOUL.md、用户画像、
+        技能正文,全是用户内容。数据库行删了却把它留在盘上,就是一份没人管得着、
+        也没人看得见的残留。
+
+        删失败不改变「已删除」这个结论(数据库那边已经是终态了),但要记一笔:
+        沉默地留下用户内容是隐私问题,不是小事。
+      */
+      try {
+        await removeBotProfileFolder(
+          ownerRootAtEntry,
+          request.botId,
+          app.getPath('userData'),
+        );
+      } catch (cause) {
+        log.warn('remove bot profile folder failed', {
+          botId: request.botId,
+          error: String(cause),
+        });
+      }
+    });
 
     try {
       if ((await removeRecentWorkdir(projectDir)).deleted) {

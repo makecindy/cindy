@@ -213,11 +213,11 @@ export function createWorkspaceMigrationIpcHandlers(deps: WorkspaceMigrationIpcD
       ) {
         throwIpcError('PRECONDITION_FAILED', 'Folder selection expired; choose a folder again');
       }
-      await deps.assertLocalBuddy(botId);
       assertOwnerCurrent(owner);
       grants.delete(input.grantId);
-      await requestWorkspaceMove(owner.ownerRoot, botId, grant.target, () =>
-        assertOwnerCurrent(owner),
+      await requestWorkspaceMove(
+        owner.ownerRoot, botId, grant.target, () => assertOwnerCurrent(owner),
+        undefined, () => deps.assertLocalBuddy(botId),
       );
       const status = await toPublicStatus(owner, botId);
       const relaunching = input.restartNow && status.phase === 'pending';

@@ -31,8 +31,7 @@ import { userDataPath } from '../userDataPath.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { isCindyPersonalRuntime } from '../cindy-make/versionRuntimeIdentity.js';
 import fs from 'node:fs';
-import { ownerScopedPath } from '../dataOwnerPath.js';
-import { recoverWorkspaceMovesAtStartup } from '../workspace-migration/service.js';
+import { recoverOwnerWorkspaceMoves } from './workspaceMoveRecovery.js';
 
 import { createBetterSqliteDatabase } from './betterSqliteFactory';
 import { isSqliteCorruption } from './client/sqliteCorruption.js';
@@ -243,7 +242,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   try {
     // No sessions, project-memory stores or scheduler for this owner may start
     // before its offline workspace cutover has completed (or restored the source).
-    await recoverWorkspaceMovesAtStartup(ownerScopedPath(userDataPath(), userId), startupLease.kind === 'writer');
+    await recoverOwnerWorkspaceMoves(userDataPath(), userId, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
     const reason = error instanceof Error ? error.message : 'WORKSPACE_MOVE_RECOVERY_REQUIRED';

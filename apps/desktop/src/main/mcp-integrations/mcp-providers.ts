@@ -2213,9 +2213,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             }
           };
           assertCurrent();
-          const [profile] = await db.drizzle.select({ status: botProfiles.status }).from(botProfiles)
-            .where(eq(botProfiles.id, request.teammateId)).limit(1);
-          if (!profile || profile.status === 'deleting') throw new Error('BUDDY_NOT_FOUND');
+          const assertBuddyExists = async () => {
+            const [profile] = await db.drizzle.select({ status: botProfiles.status }).from(botProfiles)
+              .where(eq(botProfiles.id, request.teammateId)).limit(1);
+            if (!profile || profile.status === 'deleting') throw new Error('BUDDY_NOT_FOUND');
+          };
+          await assertBuddyExists();
           const [callerLink] = await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
             .from(botSessionLinks).where(eq(botSessionLinks.sessionId, request.callerSessionId)).limit(1);
           if (callerLink?.role === 'group') {
@@ -2229,7 +2232,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           await assertAccess();
           assertCurrent();
           if (request.action === 'request' || request.action === 'cancel') await assertTaskActionCurrent();
-          if (request.action === 'request') return requestWorkspaceMove(root, request.teammateId, request.target!, assertCurrent, signal);
+          if (request.action === 'request') return requestWorkspaceMove(root, request.teammateId, request.target!, assertCurrent, signal, assertBuddyExists);
           if (request.action === 'cancel') return cancelWorkspaceMove(root, request.teammateId, assertCurrent);
           const result = request.action === 'preview'
             ? await previewWorkspaceMove(root, request.teammateId, request.target!, signal)

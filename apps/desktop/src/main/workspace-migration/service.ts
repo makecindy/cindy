@@ -139,6 +139,7 @@ async function save(
 async function locked<T>(ownerRoot: string, run: () => Promise<T>): Promise<T> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  if (!(await entry(directory))?.isDirectory()) throw new Error('MIGRATION_RECEIPT_UNREADABLE');
   return withCrossProcessLock(
     path.join(directory, '.mutation.lock'),
     { label: 'workspace-migration' },
@@ -352,12 +353,17 @@ export async function requestWorkspaceMove(
   target: string,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  assertBuddyExists?: () => Promise<void>,
 ) {
   const assertLive = () => {
     signal?.throwIfAborted();
     assertCurrent();
   };
-  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal));
+  return locked(ownerRoot, async () => {
+    await assertBuddyExists?.();
+    assertLive();
+    return requestMove(ownerRoot, botId, target, assertLive, signal);
+  });
 }
 
 async function requestMove(
@@ -711,13 +717,60 @@ async function execute(
   }
 }
 
-/**
- * Caller holds the owner's exclusive startup lease and has not exposed DB/services.
- * Same-process account switches and live requesters are deferred, never "paused" here.
- */
+/** A pending intent can predate publication of a staging identity after a crash. */
+async function isUntouchedIntent(ownerRoot: string, receipt: Receipt): Promise<boolean> {
+  if (receipt.phase !== 'pending' || receipt.previousTarget !== undefined ||
+      receipt.targetIdentity !== undefined || receipt.digest !== undefined ||
+      receipt.backupRemaining !== undefined) return false;
+  const { target } = receipt;
+  const parent = path.dirname(target);
+  if (!(await sameDirectory(parent, receipt.parentIdentity)) ||
+      (await fs.realpath(parent)) !== parent ||
+      inside(await fs.realpath(ownerRoot), target)) return false;
+  return !(await entry(target));
+}
+
+/** Serialize permanent removal with registration and cold cutover. Never remove recovery copies. */
+export async function withWorkspaceMoveDeletion<T>(
+  ownerRoot: string, botId: string, assertCurrent: () => void, remove: () => Promise<T>,
+): Promise<T> {
+  return locked(ownerRoot, async () => {
+    assertCurrent();
+    const receipt = await read(ownerRoot, botId);
+    const { source } = locations(ownerRoot, botId);
+    const home = path.dirname(source);
+    const bots = path.dirname(home);
+    const botsEntry = await entry(bots);
+    if (botsEntry && !botsEntry.isDirectory()) throw new Error('BOT_HOME_IS_REDIRECTED');
+    if (await entry(home)) {
+      await assertBotHome(ownerRoot, botId);
+      if ((await fs.readdir(home)).some(name => /^\.workspace-(before-move|return|link-probe)-/.test(name)))
+        throw new Error('WORKSPACE_MOVE_RECOVERY_REQUIRED');
+    }
+    if (receipt?.phase === 'pending') {
+      if (!(await isUntouchedIntent(ownerRoot, receipt)) ||
+          !(await sameDirectory(source, receipt.sourceIdentity))) throw new Error('WORKSPACE_MOVE_RECOVERY_REQUIRED');
+      await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
+    } else if (receipt) {
+      if (receipt.backupRemaining || !['cancelled', 'failed', 'completed'].includes(receipt.phase))
+        throw new Error('WORKSPACE_MOVE_RECOVERY_REQUIRED');
+      if (await entry(source)) {
+        const redirect = activeRedirect(source, receipt);
+        const identity = receipt.phase === 'completed' ? receipt.targetIdentity : receipt.sourceIdentity;
+        const matches = redirect ? await linkedTo(source, redirect) : await sameDirectory(source, identity);
+        if (!matches) throw new Error('SOURCE_PATH_CHANGED');
+      }
+    }
+    assertCurrent();
+    return remove();
+  });
+}
+
+/** The owner startup lease is held and DB/services have not yet been exposed. */
 export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
+  isProfileAbsent?: (botId: string) => boolean,
 ): Promise<void> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
   const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -760,6 +813,18 @@ export async function recoverWorkspaceMovesAtStartup(
           if (await requesterIsActive(receipt)) {
             if (receipt.phase !== 'pending') throw new Error('WORKSPACE_MOVE_IN_PROGRESS');
             continue;
+          }
+          if (isProfileAbsent && receipt.phase === 'pending') {
+            const home = path.dirname(locations(ownerRoot, receipt.botId).source);
+            // A missing Home alone also describes a live buddy with an offline mount.
+            // An absent Home under the real bots directory rules out all local recovery copies.
+            if (!(await entry(home)) &&
+                (await entry(path.dirname(home)))?.isDirectory() &&
+                !(await entry(ownerRoot))?.isSymbolicLink() &&
+                isProfileAbsent(receipt.botId) && await isUntouchedIntent(ownerRoot, receipt)) {
+              if (exclusiveStartup) await save(ownerRoot, { ...receipt, phase: 'cancelled' });
+              continue;
+            }
           }
           if (!exclusiveStartup) {
             if (!(await canStartWithPreviousLocation(ownerRoot, receipt)))

@@ -1,5 +1,7 @@
 import Database from 'better-sqlite3';
 import path from 'node:path';
+import os from 'node:os';
+import { promises as fs } from 'node:fs';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
@@ -35,6 +37,8 @@ vi.mock('../botProfileFolder.js', async (importOriginal) => ({
 }));
 
 import { createBotLifecycleService } from '../botLifecycleService.js';
+import * as workspaceMoves from '../../workspace-migration/service.js';
+import * as botFolders from '../botProfileFolder.js';
 import * as botProjectMemory from '../botProjectMemory.js';
 import { teammateWorkspaceDir } from '../botProjectMemory.js';
 import * as appSessionState from '../../appSessionState.js';
@@ -164,6 +168,36 @@ describe('Bot lifecycle coordinator', () => {
       ...hooks,
     });
   }
+
+  it('withdraws a registered move when the buddy is permanently deleted', async () => {
+    const sample = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-delete-pending-'));
+    try {
+      const owner = path.join(sample, 'owner');
+      const source = teammateWorkspaceDir(owner, 'bot-1');
+      const target = path.join(sample, 'move-here');
+      vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
+      const actual = await vi.importActual<typeof botFolders>('../botProfileFolder.js');
+      vi.mocked(botFolders.removeBotProfileFolder).mockImplementationOnce((root, id) =>
+        actual.removeBotProfileFolder(root, id));
+      await fs.mkdir(source, { recursive: true });
+      await workspaceMoves.requestWorkspaceMove(owner, 'bot-1', target, () => {});
+      const deletion = async (botId: string, sessionIds: string[], keepTaskHistory: boolean, projectSessionIds?: string[]) => {
+        runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: {
+          botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10,
+        } });
+      };
+      await service({ deleteProfileAndDetachSessions: deletion }).run({
+        action: 'delete', botId: 'bot-1', confirmName: 'Helper',
+      });
+      expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+      expect((await workspaceMoves.workspaceMoveStatus(owner, 'bot-1')).phase).toBe('cancelled');
+      await workspaceMoves.recoverWorkspaceMovesAtStartup(owner, true);
+      await expect(fs.lstat(path.dirname(source))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(sample, { recursive: true, force: true });
+    }
+  });
 
   it('restarts only the canonical runtime and preserves ownership, history and delegated work', async () => {
     const restartRuntime = vi.fn(async (_id: string, assertCurrent: () => void) => assertCurrent());
@@ -467,6 +501,11 @@ describe('Bot lifecycle coordinator', () => {
   ])('$name project deletion', ({ platform, owner }) => {
     it.each([true, false])('keeps only matching tasks in the deletion transaction (history=%s)', async (keepTaskHistory) => {
       const pathApi = platform === 'win32' ? path.win32 : path.posix;
+      // These foreign path spellings are SQL fixtures, never filesystem paths on this host.
+      vi.spyOn(workspaceMoves, 'withWorkspaceMoveDeletion').mockImplementation(async (_root, _id, guard, remove) => {
+        guard();
+        return remove();
+      });
       const project = pathApi.join(owner, 'bots', 'bot-1', 'workspace');
       // Exercise a target platform explicitly: never combine a platform stub with host path.join.
       vi.stubGlobal('process', { ...process, platform });

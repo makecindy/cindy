@@ -11,8 +11,7 @@
 
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
-import { ownerScopedPath } from '../dataOwnerPath.js';
-import { recoverWorkspaceMovesAtStartup } from '../workspace-migration/service.js';
+import { recoverOwnerWorkspaceMoves } from './workspaceMoveRecovery.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -99,7 +98,7 @@ export async function openOwnerDatabase(
   let writerLease: SchemaMigrationLease | null = lease.kind === 'writer' ? lease.lease : null;
   let db: Database.Database | null = null;
   try {
-    await recoverWorkspaceMovesAtStartup(ownerScopedPath(userDataDir, ownerId), lease.kind === 'writer');
+    await recoverOwnerWorkspaceMoves(userDataDir, ownerId, lease.kind === 'writer');
     if (writerLease) prepareModelDefaultsProfile(dbPath);
     db = createBetterSqliteDatabase(dbPath);
     applyPragmas(db);

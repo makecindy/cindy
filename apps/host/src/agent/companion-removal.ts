@@ -1,5 +1,3 @@
-import path from 'node:path';
-import { lstat } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { readBotDeletionSessions } from '../../../desktop/src/main/localDb/botDeletionSessions.js';
 import { commitBotProfileDeletion } from '../../../desktop/src/main/localDb/botProfileDeletionStore.js';
@@ -9,7 +7,8 @@ import { removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recen
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { withSessionRouteLocks } from '../../../desktop/src/main/localDb/sessionRouteLock.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
-import { botProfileDir, removeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { withWorkspaceMoveDeletion } from '../../../desktop/src/main/workspace-migration/service.js';
+import { removeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import type { ProjectAutomationLoader } from '../../../desktop/src/main/scheduler-host/project-automation-loader.js';
@@ -61,16 +60,10 @@ export function createHostCompanionRemoval(ports: {
             }
             assertCurrent();
             await removeRecentWorkdir(projectDir);
-            // Removing a workspace symlink unlinks it. Refuse a redirected parent before entering
-            // the managed teammate tree, since rm would otherwise traverse that parent.
-            const parent = await lstat(path.dirname(botProfileDir(owner.userDataDir, botId))).catch(error => {
-              if (error.code !== 'ENOENT') throw error;
-              return null;
+            const result = await withWorkspaceMoveDeletion(owner.userDataDir, botId, assertCurrent, async () => {
+              await removeBotProfileFolder(owner.userDataDir, botId);
+              return commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
             });
-            if (parent && !parent.isDirectory()) throw new Error('INVALID_TEAMMATE_HOME');
-            assertCurrent();
-            await removeBotProfileFolder(owner.userDataDir, botId);
-            const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
             owner.assertCurrent();
             // Each task commits its own terminal state (blank tasks and hidden
             // lanes are soft-deleted as source='bot', interacted tasks become
