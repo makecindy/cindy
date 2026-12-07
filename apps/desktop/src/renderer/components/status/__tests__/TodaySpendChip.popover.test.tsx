@@ -812,6 +812,20 @@ it('悬停收起按钮不开额度读取，经触发器悬停仍刷新', () => {
   fireEvent.mouseEnter(screen.getByTestId('task-usage-collapse'));
   expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
   fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(2);
+});
+
+it('从收起按钮移入触发器时刷新额度，收起按钮入口仍不触发', () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const collapseButton = screen.getByTestId('task-usage-collapse');
+  const trigger = screen.getByTestId('task-usage-trigger');
+  mocks.refreshCodexRateLimits.mockClear();
+  fireEvent.mouseOver(collapseButton, { relatedTarget: document.body });
+  expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+  fireEvent.mouseOut(collapseButton, { relatedTarget: trigger });
+  fireEvent.mouseOver(trigger, { relatedTarget: collapseButton });
   expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
 });
 

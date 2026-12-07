@@ -1332,7 +1332,8 @@ export function TodaySpendChip({
   const handleQuotaPopoverTriggerMouseEnter = React.useCallback(() => {
     quotaPopoverPointerInsideRef.current = true;
     scheduleQuotaPopoverOpen();
-  }, [scheduleQuotaPopoverOpen]);
+    refreshCodexRateLimits();
+  }, [scheduleQuotaPopoverOpen, refreshCodexRateLimits]);
 
   React.useEffect(() => {
     const handle = registerStatusBarCard('quota', () => {

@@ -109,6 +109,49 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(invoke.mock.calls).toEqual(Array(2).fill(['computer-a', 'maker:get-plugin-engine-usage', ['agy:agy', { sessionId: 'project-task' }]]));
   });
 
+  it('瞬时额度消失清空收起焦点归属，恢复后同步收起不再抢焦点', async () => {
+    const i18n = await makeI18n();
+    vi.useFakeTimers();
+    setDataOwnerGeneration('focus-ownership-reset');
+    const snapshot = { updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 73 }] };
+    let online = true;
+    const invoke = vi.fn(async () => (online ? snapshot : null));
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+
+    render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="agy:focus-ownership" deviceId="computer-b" sessionId="project-task" running={false} />
+    </I18nextProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS + 1); });
+    const collapseButton = screen.getByTestId('task-usage-collapse');
+    collapseButton.focus();
+    expect(document.activeElement).toBe(collapseButton);
+
+    online = false;
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS + 1);
+    });
+    expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+
+    online = true;
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+      await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS + 1);
+    });
+    expect(screen.getByTestId('task-usage-collapse')).toBeTruthy();
+
+    const collapseRev = `${Date.now() + 10}-peer0003-1`;
+    await act(async () => {
+      localStorage.setItem('usageChip.collapsed', 'true');
+      localStorage.setItem('usageChip.collapsed.rev', collapseRev);
+      fireEvent(window, new StorageEvent('storage', { key: 'usageChip.collapsed.rev', newValue: collapseRev }));
+    });
+    expect(document.activeElement).toBe(document.body);
+    const { __resetUsageChipCollapsedForTests } = await import('@/hooks/useUsageChipCollapsed');
+    __resetUsageChipCollapsedForTests();
+  });
+
   it('filters multi-group usage to the active model, orders 5h before weekly with compact countdown, and colors only the alert percentage', async () => {
     vi.useFakeTimers();
     const now = new Date('2026-11-27T00:00:00.000Z').getTime();

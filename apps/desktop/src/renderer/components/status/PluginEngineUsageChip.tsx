@@ -472,6 +472,15 @@ export function PluginEngineUsageChip({
     restoringFocusRef.current = false;
     focusTakenRef.current = false;
   }, [collapsed]);
+  const prevUsagePresentRef = useRef(Boolean(usage));
+  useEffect(() => {
+    const present = usage !== null;
+    if (prevUsagePresentRef.current && !present) {
+      collapseControlOwnedFocusRef.current = false;
+      focusTakenRef.current = false;
+    }
+    prevUsagePresentRef.current = present;
+  }, [usage]);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
   const celebrationProvider = JSON.stringify([deviceId ?? 'local', engineKey]);
   const [confettiBurst, setConfettiBurst] = useState<{ nonce: number; anchor: HTMLElement } | null>(
