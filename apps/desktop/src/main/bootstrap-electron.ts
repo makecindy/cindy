@@ -1521,6 +1521,7 @@ import {
   getScheduleStorageIfInitialized,
   getProjectAutomationLoader,
   shutdownResidentExecutors,
+  noteResidentScriptTerminated,
 } from './scheduler-host/index.desktop.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
@@ -3353,6 +3354,7 @@ registerProcessMonitorIpc({
   allowsSampling: (sender) => resourceUsageWindowController.allowsProcessMonitorSampling(sender),
   resolveSessionLabel: async (sessionId) =>
     (await getSessionRowSnapshot(sessionId))?.title ?? null,
+  onScriptProcessTerminated: (pid) => noteResidentScriptTerminated(pid),
 });
 
 registerLayoutIpc();

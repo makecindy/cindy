@@ -607,6 +607,7 @@ describe('terminate ownership validation', () => {
   it('terminates a resident script registered by the control plane', () => {
     const rows = [osRow({ pid: 975, ppid: SELF_PID, cmdLineLower: 'sh -c python resident.py' })];
     const signal = vi.fn();
+    const onScriptProcessTerminated = vi.fn();
     let scanCount = 0;
     register({
       scanOsProcessesSync: vi.fn(() => {
@@ -622,6 +623,7 @@ describe('terminate ownership validation', () => {
         label: '夜间巡检',
         instanceId: `gen:${pid}`,
       }),
+      onScriptProcessTerminated,
       signalProcess: signal,
     });
     const result = handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
@@ -630,6 +632,37 @@ describe('terminate ownership validation', () => {
     );
     expect(result).toEqual({ pid: 975, kind: 'script' });
     expect(signal).toHaveBeenCalledWith(975, 'SIGSTOP');
+    expect(onScriptProcessTerminated).toHaveBeenCalledWith(975);
+  });
+
+  it('does not fire the script termination hook for other agent kinds', () => {
+    const rows = [osRow({ pid: 976, ppid: SELF_PID, cmdLineLower: 'codex-marker service' })];
+    const kill = vi.fn().mockReturnValue(true);
+    const onScriptProcessTerminated = vi.fn();
+    register({
+      scanOsProcessesSync: vi.fn().mockReturnValue({
+        rows,
+        childrenByParent: buildChildrenByParent(rows),
+      }),
+      classify: () => 'codex',
+      resolveAgentProcessRegistration: () => ({
+        kind: 'codex',
+        role: 'task-host',
+        sessionId: null,
+        instanceId: 'start:976',
+      }),
+      onScriptProcessTerminated,
+      platform: 'win32',
+      killProcessTree: kill,
+    });
+    expect(
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+        { sender: fakeSender() },
+        terminateRequest(976),
+      ),
+    ).toEqual({ pid: 976, kind: 'codex' });
+    expect(kill).toHaveBeenCalled();
+    expect(onScriptProcessTerminated).not.toHaveBeenCalled();
   });
 
   it.each([

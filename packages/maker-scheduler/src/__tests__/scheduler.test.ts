@@ -9688,6 +9688,23 @@ describe('resident lifecycle (持续运行)', () => {
     expect(sawHeartbeatMs).toBe(20_000);
   });
 
+  it('改绑目标会话时放掉旧执行体，让新绑定在下次事件前生效', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { order.push('ensure'); },
+      releaseResidentExecutor: async () => { order.push('release'); },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...residentInput, targetSessionId: 'sess-a' });
+    order.length = 0;
+    const updated = await h.scheduler.update(s.id, { targetSessionId: 'sess-b' });
+    expect(updated.targetSessionId).toBe('sess-b');
+    expect(order).toEqual(['release', 'ensure']);
+  });
+
   it('改回一次性后放掉执行体且不再触碰', async () => {
     const clock = new FakeClock();
     const order: string[] = [];

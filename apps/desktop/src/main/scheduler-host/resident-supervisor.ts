@@ -83,6 +83,7 @@ interface Instance {
   startTimedOut: boolean;
   desired: boolean;
   stopping: boolean;
+  panelStopped: boolean;
   executor: ResidentScriptExecutor | null;
   pid: number | null;
   startedAt: number | null;
@@ -148,6 +149,7 @@ export class ResidentSupervisor {
     const inst = this.instanceFor(input.schedule, input.config);
     if (input.signal.aborted) throw abortError();
     if (!inst.executor || inst.executor.hasExited) inst.stopping = false;
+    inst.panelStopped = false;
     inst.desired = true;
     await this.ensureReady(inst, input.signal, inst.config.eventHardCapMs, true);
   }
@@ -158,7 +160,29 @@ export class ResidentSupervisor {
     inst.schedule = input.schedule;
     inst.desired = false;
     inst.stopping = true;
+    inst.panelStopped = false;
     await this.stopInstance(inst, input.signal, inst.config.stopGraceMs);
+  }
+
+  noteExternalTermination(pid: number): boolean {
+    for (const inst of this.instances.values()) {
+      const currentPid = inst.pid ?? inst.executor?.pid ?? null;
+      if (currentPid !== pid) continue;
+      inst.panelStopped = true;
+      inst.desired = false;
+      inst.stopping = true;
+      this.clearBackoff(inst);
+      if (!inst.executor || inst.executor.hasExited) {
+        inst.pid = null;
+        inst.state = 'stopped';
+        this.settleReady(inst);
+        const waiters = inst.releaseWaiters.splice(0);
+        for (const waiter of waiters) waiter();
+        void this.flushLease(inst, { state: 'stopped', pid: null, startedAt: null });
+      }
+      return true;
+    }
+    return false;
   }
 
   async deliver(schedule: Schedule, ctx: FireContext): Promise<FireResult> {
@@ -166,6 +190,11 @@ export class ResidentSupervisor {
     const config = resolveResidentConfig(schedule.residentConfig);
     const inst = this.instanceFor(schedule, config);
     if (ctx.signal.aborted) throw abortError();
+    if (inst.panelStopped && (!inst.executor || inst.executor.hasExited)) {
+      inst.panelStopped = false;
+      inst.stopping = false;
+      inst.desired = true;
+    }
     await this.ensureReady(inst, ctx.signal, config.eventHardCapMs, false);
     if (ctx.signal.aborted) throw abortError();
     const executor = inst.executor;
@@ -406,6 +435,7 @@ export class ResidentSupervisor {
       startTimedOut: false,
       desired: false,
       stopping: false,
+      panelStopped: false,
       executor: null,
       pid: null,
       startedAt: null,

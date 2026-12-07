@@ -56,6 +56,7 @@ export interface ProcessMonitorIpcOptions {
   classify?: (cmdLineLower: string) => MonitoredAgentKind | null;
   isAcpHarnessCommandLine?: (cmdLineLower: string) => boolean;
   resolveAgentProcessRegistration?: (pid: number) => AgentProcessRegistration | null;
+  onScriptProcessTerminated?: (pid: number) => void;
   killProcessTree?: (pid: number, childrenByParent: Map<number, number[]>) => boolean;
   signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
   platform?: NodeJS.Platform;
@@ -297,6 +298,15 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       }
     }
     log.info('agent process tree terminated from resource usage panel', { pid, kind });
+    if (kind === 'script') {
+      try {
+        opts.onScriptProcessTerminated?.(pid);
+      } catch (err) {
+        log.warn('script process termination hook failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     const result: TerminateAgentProcessResult = { pid, kind };
     return result;
   });

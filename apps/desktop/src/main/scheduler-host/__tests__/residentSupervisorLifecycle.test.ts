@@ -508,6 +508,65 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(fakes).toHaveLength(1);
   });
 
+  it('treats a resource panel termination as an intentional stop instead of a crash restart', async () => {
+    const { supervisor, leaseStore, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+    const pid = fakes[0]!.executor.pid!;
+
+    expect(supervisor.noteExternalTermination(pid)).toBe(true);
+    fakes[0]!.executor.kill();
+
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+    expect(leaseStore.rows.get(input.id)?.state).toBe('stopped');
+    expect(leaseStore.rows.get(input.id)?.restartCount).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fakes).toHaveLength(1);
+  });
+
+  it('starts a fresh executor after a panel termination when the next event arrives', async () => {
+    const { supervisor, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    supervisor.noteExternalTermination(fakes[0]!.executor.pid!);
+    fakes[0]!.executor.kill();
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+
+    await expect(
+      supervisor.deliver(input, {
+        runId: 'run-after-panel-kill',
+        firedAt: Date.now(),
+        timed: true,
+        signal: signal(),
+      }),
+    ).resolves.toMatchObject({ resultText: 'ok' });
+    expect(fakes).toHaveLength(2);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
+  it('ignores a panel termination for a pid no instance owns', () => {
+    const { supervisor } = harness({ fake: { ready: true } });
+    expect(supervisor.noteExternalTermination(999_999)).toBe(false);
+  });
+
+  it('cancels a pending restart when the panel termination lands after the exit', async () => {
+    const { supervisor, leaseStore, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const pid = fakes[0]!.executor.pid!;
+
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(supervisor.statusFor(input.id).state).toBe('backoff');
+
+    expect(supervisor.noteExternalTermination(pid)).toBe(true);
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+    expect(leaseStore.rows.get(input.id)?.state).toBe('stopped');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fakes).toHaveLength(1);
+  });
+
   it('stops itself when a newer generation took over the lease', async () => {
     const { supervisor, leaseStore, fakes } = harness({ fake: { ready: true } });
     const input = schedule();

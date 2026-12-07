@@ -2710,6 +2710,7 @@ export class Scheduler extends EventEmitter {
         (nextSchedule.scriptConfig?.command ?? '') !== (existing.scriptConfig?.command ?? '') ||
         !scriptCapabilitiesEquals(nextSchedule.scriptConfig?.capabilities, existing.scriptConfig?.capabilities) ||
         (nextSchedule.workingDir ?? '') !== (existing.workingDir ?? '') ||
+        (nextSchedule.targetSessionId ?? '') !== (existing.targetSessionId ?? '') ||
         !residentConfigEquals(
           resolveResidentConfig(nextSchedule.residentConfig),
           resolveResidentConfig(existing.residentConfig),

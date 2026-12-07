@@ -272,3 +272,7 @@ export const resetScheduler = desktop.resetScheduler;
 export async function shutdownResidentExecutors(budgetMs = QUIT_RESWEEP_BUDGET_MS): Promise<void> {
   await residentSupervisor?.shutdown(budgetMs);
 }
+
+export function noteResidentScriptTerminated(pid: number): void {
+  residentSupervisor?.noteExternalTermination(pid);
+}
