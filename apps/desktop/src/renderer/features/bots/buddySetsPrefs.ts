@@ -23,8 +23,14 @@ export function buddySetsStorageKey(ownerId: string): string {
   return sidebarOwnerStorageKey(BUDDY_SETS_KEY, ownerId);
 }
 
+function buddySetsStorageOwner(ownerId: string | null): string | null {
+  const hostWeb = typeof window !== 'undefined'
+    && (window as Window & { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ === true;
+  return hostWeb ? null : ownerId;
+}
+
 export function readBuddySetsResult(ownerId: string | null): BuddySetsReadResult {
-  const result = readScopedSidebarOwnerStorage(BUDDY_SETS_KEY, ownerId);
+  const result = readScopedSidebarOwnerStorage(BUDDY_SETS_KEY, buddySetsStorageOwner(ownerId));
   return {
     status: result.status,
     state: result.status === 'ready' ? parseBuddySets(result.value) : emptyBuddySets(),
@@ -36,9 +42,11 @@ export function readBuddySets(ownerId: string | null): BuddySetsState {
 }
 
 export function writeBuddySets(ownerId: string | null, state: BuddySetsState): boolean {
+  const storageOwner = buddySetsStorageOwner(ownerId);
+  if (!storageOwner) return false;
   return writeSidebarOwnerStorage(
     BUDDY_SETS_KEY,
-    ownerId,
+    storageOwner,
     serializeBuddySets(normalizeBuddySets(state)),
   );
 }

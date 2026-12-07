@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBuddySet, emptyBuddySets, assignBuddyToSet, serializeBuddySets } from '@cindy/maker-shared/buddy-sets';
 import { __testing } from '@/lib/sidebarOwnerStorage';
 import { buddySetsStorageKey, readBuddySets, readBuddySetsResult, writeBuddySets } from '../buddySetsPrefs';
 
 beforeEach(() => localStorage.clear());
-afterEach(() => __testing.setOwnerAuthorityReader(null));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  __testing.setOwnerAuthorityReader(null);
+});
 
 const KEY = 'sidebar.buddySets.v1';
 
@@ -21,6 +24,21 @@ describe('buddy set display preference', () => {
     writeBuddySets(null, createBuddySet(emptyBuddySets(), 'set-1', 'A'));
     expect(readBuddySets(null)).toEqual(emptyBuddySets());
     expect(localStorage.length).toBe(0);
+  });
+
+  it('leaves scoped storage untouched in the Host browser', () => {
+    const original = createBuddySet(emptyBuddySets(), 'set-existing', 'Existing');
+    const key = buddySetsStorageKey('owner-a');
+    localStorage.setItem(key, serializeBuddySets(original));
+    const claimLegacyRendererOwner = vi.fn(() => ({ claimed: false }));
+    vi.stubGlobal('__CINDY_HOST_WEB__', true);
+    vi.stubGlobal('electronAPI', { sidebarSettings: { claimLegacyRendererOwner } });
+
+    expect(readBuddySetsResult('owner-a')).toEqual({ status: 'unavailable', state: emptyBuddySets() });
+    expect(writeBuddySets('owner-a', emptyBuddySets())).toBe(false);
+    expect(claimLegacyRendererOwner).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).toBe(serializeBuddySets(original));
+    expect(localStorage.getItem(__testing.OWNER_CLAIM_KEY)).toBeNull();
   });
 
   it('reads a corrupt record back as the default and only stores overrides', () => {

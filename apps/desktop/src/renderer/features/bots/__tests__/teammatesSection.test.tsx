@@ -1421,6 +1421,16 @@ it.each(['list', 'icons', 'collapsed'] as const)('shows the pending roster until
 });
 
 describe('buddy-set persistence feedback', () => {
+  it('hides buddy-set controls when buddy sets are unavailable', async () => {
+    mocks.buddySetsStatus = 'unavailable';
+    await renderSidebar();
+    expect(screen.queryByTestId('buddy-sets-read-error')).toBeNull();
+    expect(screen.queryByTestId('buddy-sets-save-error')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    expect(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /bots\.buddySets\.new/ })).toBeNull();
+  });
+
   it('offers an explicit retry when the local record could not be read', async () => {
     mocks.buddySetsStatus = 'error';
     await renderSidebar();

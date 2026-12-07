@@ -85,13 +85,14 @@ export function useBuddySets(): BuddySetsHookResult {
 
   const attemptSave = useCallback((ownerId: string | null, change: BuddySetsChange, replay = false): BuddySetsState | null => {
     if (!ownerId) return null;
+    const stored = readBuddySetsResult(ownerId);
+    if (stored.status === 'unavailable') return null;
     const prior = pendingSave.current?.ownerId === ownerId ? pendingSave.current : null;
     const pending = replay
       ? prior ?? { ownerId, intents: [{ change, requestId: change.requestId }] }
       : mergePending(prior, ownerId, change);
     const composite = composePending(pending.intents);
-    const stored = readBuddySetsResult(ownerId);
-    if (stored.status !== 'ready') {
+    if (stored.status === 'error') {
       pendingSave.current = pending;
       setSnapshot({ state: emptyBuddySets(), status: stored.status, saveFailed: true });
       return null;
@@ -111,18 +112,18 @@ export function useBuddySets(): BuddySetsHookResult {
   const refresh = useCallback((preservePending = true) => {
     if (!preservePending) pendingSave.current = null;
     const next = readSnapshot(dataOwnerId);
-    const pending = preservePending && dataOwnerId && pendingSave.current?.ownerId === dataOwnerId
+    const pending = next.status !== 'unavailable' && preservePending && dataOwnerId && pendingSave.current?.ownerId === dataOwnerId
       ? pendingSave.current
       : null;
     setSnapshot({ ...next, saveFailed: pending !== null });
     if (next.status === 'ready' && pending) {
       attemptSave(pending.ownerId, composePending(pending.intents), true);
     }
+    return next.status;
   }, [attemptSave, dataOwnerId]);
 
   useEffect(() => {
-    refresh(false);
-    if (!dataOwnerId || typeof window === 'undefined') return;
+    if (refresh(false) === 'unavailable' || !dataOwnerId || typeof window === 'undefined') return;
     const key = buddySetsStorageKey(dataOwnerId);
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && event.key !== key) return;
@@ -135,7 +136,7 @@ export function useBuddySets(): BuddySetsHookResult {
   const update = useCallback<BuddySetsUpdate>((change) =>
     attemptSave(dataOwnerId, change), [attemptSave, dataOwnerId]);
 
-  const retry = useCallback(() => refresh(true), [refresh]);
+  const retry = useCallback(() => { refresh(true); }, [refresh]);
 
   const retrySave = useCallback(() => {
     const pending = pendingSave.current;

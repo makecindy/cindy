@@ -189,6 +189,7 @@ export function TeammatesSection() {
   };
   const [showAllChats, setShowAllChats] = useState(false);
   const [buddySets, updateBuddySets, buddySetsStatus, retryBuddySets, buddySetsSaveFailed, retrySaveBuddySets, cancelBuddySetChange] = useBuddySets();
+  const buddySetsAvailable = buddySetsStatus !== 'unavailable';
   const buddySetText = buddySetCopy(t);
   const buddySetNameFailure = buddySetsStatus === 'error'
     ? { message: buddySetText.loadFailed, retryLabel: buddySetText.retry }
@@ -558,7 +559,7 @@ export function TeammatesSection() {
   const attentionChats = visibleChats.filter(entry =>
     (keepSelectedChat && entry === selectedChat) || needsAttention(entry));
   const displayedChats = collapsed ? attentionChats : showAllChats ? visibleChats : previewChats;
-  const buddySetsActive = !collapsed && buddySets.sets.length > 0;
+  const buddySetsActive = buddySetsAvailable && !collapsed && buddySets.sets.length > 0;
   const buddyRoster = useMemo(() => displayedChats.map(toBuddySetRosterItem), [displayedChats]);
   const buddyCandidates = useMemo(() => labelBuddySetCandidates(
     visibleChats.map(toBuddySetRosterItem),
@@ -1267,10 +1268,12 @@ export function TeammatesSection() {
                   {viewMode === mode && <Check size={15} className="ml-auto" />}
                 </DropdownMenuItem>
               ))}
-              <DropdownMenuItem onSelect={() => openBuddySetNameDialog(newBuddySetRequest(), viewStyleTriggerRef.current)}
-                disabled={buddySets.sets.length >= BUDDY_SET_LIMIT}>
-                {buddySetText.new}
-              </DropdownMenuItem>
+              {buddySetsAvailable ? (
+                <DropdownMenuItem onSelect={() => openBuddySetNameDialog(newBuddySetRequest(), viewStyleTriggerRef.current)}
+                  disabled={buddySets.sets.length >= BUDDY_SET_LIMIT}>
+                  {buddySetText.new}
+                </DropdownMenuItem>
+              ) : null}
               {viewMode === 'list' ? (
                 <>
                   <DropdownMenuSeparator />
@@ -1431,7 +1434,7 @@ export function TeammatesSection() {
           />
         </div>
       ) : null}
-      {buddySetsSaveFailed ? (
+      {buddySetsAvailable && buddySetsSaveFailed ? (
         <div className="pt-1 pr-0 pl-3">
           <ErrorNotice
             role="alert"

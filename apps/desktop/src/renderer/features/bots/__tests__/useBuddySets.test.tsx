@@ -31,11 +31,32 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   __testing.setOwnerAuthorityReader(null);
   localStorage.clear();
 });
 
 describe('desktop buddy-set hook', () => {
+  it('does not subscribe or queue retries for the Host browser', () => {
+    vi.stubGlobal('__CINDY_HOST_WEB__', true);
+    vi.stubGlobal('electronAPI', { sidebarSettings: { claimLegacyRendererOwner: () => ({ claimed: false }) } });
+    const subscribe = vi.spyOn(window, 'addEventListener');
+    try {
+      const view = renderHook(() => useBuddySets());
+      const change = vi.fn((current: BuddySetsState) => createBuddySet(current, 'set-new', 'New'));
+      act(() => tuple(view.result)[1](change));
+      act(() => tuple(view.result)[5]());
+
+      expect(tuple(view.result)[2]).toBe('unavailable');
+      expect(tuple(view.result)[4]).toBe(false);
+      expect(change).not.toHaveBeenCalled();
+      expect(subscribe.mock.calls.some(([event]) => event === 'storage')).toBe(false);
+      expect(localStorage.getItem(buddySetsStorageKey('owner-a'))).toBeNull();
+    } finally {
+      subscribe.mockRestore();
+    }
+  });
+
   it('gates writes on a confirmed read and replays the submitted change after recovery', () => {
     const original = createBuddySet(emptyBuddySets(), 'set-existing', 'Existing');
     const key = buddySetsStorageKey('owner-a');
