@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { addAbortListener } from 'node:events';
 import { GithubClient } from '@cindy/github-client';
 import { isPrHost, parseGithubReadArgs, type GithubReadMethod } from '@cindy/maker-shared';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -32,7 +31,7 @@ export interface PullRequestScope {
   holdGeneration: number;
   readToken(): Promise<GithubTokenReadResult>;
   fetchGithub: typeof fetch;
-  fetchGitlab(origin: string, isCurrent?: () => boolean): typeof fetch;
+  fetchGitlab(origin: string, signal: AbortSignal, isCurrent?: () => boolean): typeof fetch;
 }
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -107,27 +106,21 @@ export function createHostPullRequestReader(deps: {
     scope.checkGithub();
     const cacheKey = digest([scope.key, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
-    const aborted = Promise.withResolvers<never>();
-    const listener = addAbortListener(ctx.signal, () => aborted.reject(ctx.signal.reason));
-    try {
-      const result = await Promise.race([aborted.promise,
-        requests.run({ scope, github: token, gitlab: new Map(gitlab), gitlabChecks, cacheKey, refresh }, work)]);
-      ctx.signal.throwIfAborted();
-      scope.checkGithub();
-      if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
-      return result;
-    } finally {
-      listener[Symbol.dispose]();
-    }
+    const result = await requests.run({ scope, github: token, gitlab: new Map(gitlab), gitlabChecks, cacheKey, refresh }, work);
+    ctx.signal.throwIfAborted();
+    scope.checkGithub();
+    if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
+    return result;
   }
 
-  function client(token: string, q: PrStatusQuery) {
+  function client(token: string, q: PrStatusQuery, signal: AbortSignal) {
     return new GithubClient({ token, owner: q.owner, repo: q.repo, fetchImpl: async (input, init) => {
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
       if (url.origin !== 'https://api.github.com') throw new Error('INVALID_GITHUB_ORIGIN');
       const payload = await transport.read(transportScope(token), token, url.pathname + url.search, {
         ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
         refresh: active().refresh,
+        signal,
       });
       return Response.json(payload);
     } });
@@ -145,16 +138,16 @@ export function createHostPullRequestReader(deps: {
       readToken: async () => active().github,
       readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
       rejectGitlabToken: host => { active(); gitlabTokens.rejectToken(host); },
-      fetchGitlab: (token, q) => {
+      fetchGitlab: (token, q, signal) => {
         const { scope, gitlabChecks } = active();
-        return fetchGitlabMrStatus(token, q, scope.fetchGitlab(`https://${q.host}`, gitlabChecks.get(q.host!)));
+        return fetchGitlabMrStatus(token, q, scope.fetchGitlab(`https://${q.host}`, signal, gitlabChecks.get(q.host!)));
       },
-      fetchPr: (token, q) => fetchPrRemoteWithFallback(client(token, q), q, { shouldPreferRest: () => preferRest(token) }),
-      fetchPrBatch: (token, queries) => fetchPrRemoteBatchWithFallback(queries, {
+      fetchPr: (token, q, signal) => fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
+      fetchPrBatch: (token, queries, signal) => fetchPrRemoteBatchWithFallback(queries, {
         executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
-          body: { query, variables }, refresh: active().refresh,
+          body: { query, variables }, refresh: active().refresh, signal,
         }),
-        fetchRest: q => fetchPrRemoteRest(client(token, q), q),
+        fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
         shouldPreferRest: () => preferRest(token),
       }),
       staleTtlMs: 0,
@@ -184,15 +177,16 @@ export function createHostPullRequestReader(deps: {
     return {
       scope: db ? createHash('sha256').update(`${account!.userId}:${token}`).digest('hex')
         : digest([transportKey, scope.holdGeneration]),
+      observationScope: digest([transportKey, scope.holdGeneration]),
       sourceDevice: deps.deviceId(),
       assertCurrent: async () => check(),
-      status: async (pr, refresh) => (await statusService().getStatuses([pr], { refresh, waitForFresh: true }))[0]!,
-      async prepareObservation(pr, head, refresh) {
-        prepared = await readGithubFirstPages(transport, transportKey, token, pr, head, refresh);
+      status: async (pr, refresh, signal) => (await statusService().getStatuses([pr], { refresh, waitForFresh: true, signal }))[0]!,
+      async prepareObservation(pr, head, refresh, signal) {
+        prepared = await readGithubFirstPages(transport, transportKey, token, pr, head, refresh, signal);
         check();
       },
-      details: (pr, kind, head, base, refresh, view) => readGithubDetails({
-        transport, scope: transportKey, token, pr, kind, head, base, refresh, view,
+      details: (pr, kind, head, base, refresh, view, signal) => readGithubDetails({
+        transport, scope: transportKey, token, pr, kind, head, base, refresh, view, signal,
         seed: prepared?.pages[kind], seedObservedAt: prepared?.observedAt,
       }),
       async readJournal(key) {
@@ -230,7 +224,7 @@ export function createHostPullRequestReader(deps: {
       const refresh = (options as { refresh?: unknown } | null)?.refresh === true;
       const hosts = [...new Set(queries.flatMap(q => q.provider === 'gitlab' && q.host ? [q.host] : []))].sort();
       return run(ctx, queries.some(q => q.provider !== 'gitlab'), hosts, refresh, async () =>
-        (await statusService().getStatuses(queries, { refresh, waitForFresh: true })).map(withoutPrMetadata));
+        (await statusService().getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal })).map(withoutPrMetadata));
     },
     read(ctx: Context, method: GithubReadMethod, value: unknown) {
       let args: ReturnType<typeof parseGithubReadArgs>;
@@ -243,7 +237,7 @@ export function createHostPullRequestReader(deps: {
       return run(ctx, true, [], args.freshness === 'refresh', () => {
         const { github } = active();
         if (!github.ok) return Promise.resolve({ ok: false, errorCode: github.reason, source_device: deps.deviceId() });
-        return read.read(method, args);
+        return read.read(method, args, ctx.signal);
       });
     },
     resolve(ctx: Context, repository: string, number: number) {
@@ -255,7 +249,7 @@ export function createHostPullRequestReader(deps: {
         if (!github.ok) return { ok: false, reason: 'not-connected' };
         try {
           const data = await transport.read(transportScope(github.token), github.token,
-            `/repos/${repository.toLowerCase()}/issues/${number}`) as {
+            `/repos/${repository.toLowerCase()}/issues/${number}`, { signal: ctx.signal }) as {
               title?: unknown; state?: unknown; pull_request?: unknown;
             };
           return { ok: true, kind: data.pull_request ? 'pr' : 'issue',

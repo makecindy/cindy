@@ -6,6 +6,8 @@ import { createServer, type RequestListener } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import {
   HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
@@ -17,6 +19,8 @@ import { createOutboundTransport } from '../../../desktop/src/main/maker-host/ou
 import { toolInstallRecordPath } from '../../../desktop/src/main/managed-tools/installed.js';
 import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
 import { configureUserDataDir, configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
@@ -916,6 +920,111 @@ test('aborting one IPC waiter does not cancel the shared GitHub read', deadline,
     assert.equal(response.result.title, 'Fixture item');
     assert.equal(requests, 1);
   }
+});
+
+test('closing the only MR waiter aborts the request before a same-origin redirect', deadline, async t => {
+  const dispatched = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<number>();
+  const paths: string[] = [];
+  t.after(() => release.resolve());
+  const host = await fixture(t, {
+    async beforeReply(response) { reply.resolve(response.status); },
+    github: {
+      readGitlabToken: () => 'fixture-gitlab-token',
+      outbound: { ...emptyInstallations, async outboundFetch(input, init, gate) {
+        gate?.();
+        const pathname = new URL(String(input)).pathname;
+        paths.push(pathname);
+        if (pathname === '/api/graphql') return Response.json({ data: {} });
+        if (pathname.includes('group%2Fproject')) {
+          const signal = init!.signal!;
+          dispatched.resolve(signal);
+          await release.promise;
+          return new Response(null, { status: 301, headers: { Location: '/api/v4/projects/42/merge_requests/2' } });
+        }
+        return Response.json({ iid: 2, title: 'Fixture MR', state: 'opened', source_branch: 'topic' });
+      } },
+    },
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group', repo: 'project', prNumber: 2 };
+  const abort = new AbortController();
+  const closed = assert.rejects(host.invoke('git-context:mr-status', [[query]], ownerA, abort.signal), { name: 'AbortError' });
+  const signal = await dispatched.promise;
+  abort.abort();
+  try {
+    await closed;
+    assert.equal(await reply.promise, 499);
+    assert.equal(signal.aborted, true);
+  } finally {
+    release.resolve();
+  }
+  const retry = await host.invoke('git-context:mr-status', [[query]]);
+  assert.equal(retry.result[0].title, 'Fixture MR');
+  assert.equal(paths.filter(pathname => pathname === '/api/v4/projects/42/merge_requests/2').length, 1);
+});
+
+test('closing the only PR observer leaves no journal row even if upstream replies late', deadline, async t => {
+  const dispatched = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<number>();
+  const headers = Promise.withResolvers<void>();
+  let requests = 0;
+  t.after(() => release.resolve());
+  const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+  const host = await fixture(t, {
+    async beforeReply(response) { reply.resolve(response.status); },
+    github: {
+      readGhToken: async () => ({ ok: true, token: 'fixture-gh' }),
+      outbound: { ...emptyInstallations, async outboundFetch(_url, init, gate) {
+        gate?.();
+        requests++;
+        if (init?.method === 'GET') return Response.json({ title: 'Fixture item', state: 'open' });
+        const { query } = JSON.parse(String(init?.body));
+        if (!query.includes('threads:reviewThreads')) {
+          return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: 'Fixture', headRefName: 'topic', headRefOid: 'fixture-head',
+          } } } });
+        }
+        const signal = init!.signal!;
+        if (requests === 2) {
+          dispatched.resolve(signal);
+          await release.promise;
+          headers.resolve();
+        }
+        return Response.json({ data: { repository: {
+          pullRequest: { threads: empty, comments: empty, reviews: empty },
+          object: { statusCheckRollup: { contexts: empty } },
+        } } });
+      } },
+    },
+  });
+  const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE github_observations (key TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, ownerA.dataOwnerId);
+  t.after(() => { clearCurrentDbClient(db); sqlite.close(); });
+  const count = sqlite.prepare('SELECT count(*) FROM github_observations').pluck();
+  const args = [{ method: 'get_pr_changes', args: { pr: { repo: 'fixture/demo', number: 1 } } }];
+  const abort = new AbortController();
+  const closed = assert.rejects(host.invoke('git-context:github-read', args, ownerA, abort.signal), { name: 'AbortError' });
+  const signal = await dispatched.promise;
+  abort.abort();
+  try {
+    await closed;
+    assert.equal(await reply.promise, 499);
+    assert.equal(signal.aborted, true);
+  } finally {
+    release.resolve();
+    await headers.promise;
+  }
+  const unshared = await host.invoke('git-context:github-item:resolve', ['fixture/demo', 2]);
+  assert.equal(unshared.status, 200);
+  assert.equal(count.get(), 0);
+  assert.equal(requests, 3);
+  const retry = await host.invoke('git-context:github-read', args);
+  assert.equal(retry.result.baseline, true);
+  assert.equal(count.get(), 1);
 });
 
 test('rotating GitHub App authorization does not discard a GitLab-only reply', deadline, async t => {

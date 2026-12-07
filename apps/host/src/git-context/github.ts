@@ -304,11 +304,13 @@ export function createHostGithubService(deps: GithubHostDeps) {
     }
 
     const scopedFetch = (origin: string, maxBytes: number, checkAdmission: () => void,
-      options: { redirect?: 'manual' | 'error'; shared?: boolean } = {}): typeof fetch => async (input, init) => {
+      options: { redirect?: 'manual' | 'error'; shared?: boolean; workSignal?: AbortSignal } = {}): typeof fetch => async (input, init) => {
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, origin);
       if (url.origin !== origin || url.username || url.password) throw new Error('INVALID_GIT_ORIGIN');
       const signal = AbortSignal.any([AbortSignal.timeout(requestTimeout),
-        ...(options.shared ? [] : [ctx.signal]), ...(init?.signal ? [init.signal] : [])]);
+        ...(options.workSignal ? [options.workSignal] : options.shared ? [] : [ctx.signal]),
+        ...(init?.signal ? [init.signal] : [])]);
+      signal.throwIfAborted();
       const response = await outbound.outboundFetch(url, { ...init, signal, redirect: options.redirect ?? 'error' }, () => {
         signal.throwIfAborted();
         checkAdmission();
@@ -385,10 +387,10 @@ export function createHostGithubService(deps: GithubHostDeps) {
         },
         fetchGithub: op.scopedFetch(api, maxPullResponseBytes, checkGithub, { shared: true }),
         // The shared GitLab helper follows same-origin redirects one hop at a time.
-        fetchGitlab: (origin, isCurrent) => op.scopedFetch(origin, maxPullResponseBytes, () => {
+        fetchGitlab: (origin, workSignal, isCurrent) => op.scopedFetch(origin, maxPullResponseBytes, () => {
           op.checkOwner();
           if (isCurrent && !isCurrent()) throw new HostIpcOwnerScopeChangedError();
-        }, { redirect: 'manual', shared: true }),
+        }, { redirect: 'manual', workSignal }),
       };
     },
   });
