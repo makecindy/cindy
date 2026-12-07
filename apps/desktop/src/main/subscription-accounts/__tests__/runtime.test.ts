@@ -892,6 +892,22 @@ describe('native account assignment on the executing computer', () => {
     expect(quota?.codex.primary?.usedPercent).toBe(15);
     expect(quota?.special.primary?.usedPercent).toBe(5);
   });
+  it('reads readiness only for unpaused accounts', async () => {
+    h.pools.anthropic = { strategy: 'least', accounts: [
+      account('default'),
+      { ...account('paused'), paused: true },
+      account('active'),
+    ] };
+    h.read.mockImplementation(async (_provider: string, directory: string) => ({
+      authenticated: true,
+      identity: directory,
+    }));
+    const view = await runSubscriptionAccountCommand({ action: 'read-assignable', providerId: 'anthropic' });
+    expect(view.accounts.map((entry) => entry.id)).toEqual(['default', 'active']);
+    expect(h.read.mock.calls.map(([, directory]) => directory)).not.toContain('anthropic/paused');
+    expect(h.usage.mock.calls.map(([, directory]) => directory)).not.toContain('anthropic/paused');
+  });
+
   // Regression: settings showed one weekly bar per account. Each account must carry every
   // window of its own snapshot, and sharing must list only accounts that can serve tasks.
   it('reports every usage window per account and lists only assignable accounts for sharing', async () => {

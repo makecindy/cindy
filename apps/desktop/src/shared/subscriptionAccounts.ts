@@ -68,6 +68,8 @@ export type SubscriptionAccountCommandResult<C extends SubscriptionAccountComman
   C extends { action: 'read-config' } ? SubscriptionPoolConfigView : SubscriptionPoolView;
 export type SubscriptionAccountCommand =
   | { action: 'read'; providerId: SubscriptionProvider }
+  /** Pool readiness for selection; paused accounts are not probed. */
+  | { action: 'read-assignable'; providerId: SubscriptionProvider }
   | { action: 'read-config'; providerId: SubscriptionProvider }
   /** Advisory login presentation only; never binds detected system credentials. */
   | { action: 'preview'; providerId: SubscriptionProvider }

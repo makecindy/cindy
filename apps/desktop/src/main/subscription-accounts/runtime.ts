@@ -438,11 +438,13 @@ function accountUsage(usage: Usage | undefined): { usage?: SubscriptionAccountUs
 export async function readSubscriptionPool(
   provider: SubscriptionProvider,
   previewDefault = false,
+  includePaused = true,
 ): Promise<SubscriptionPoolView> {
   const state = currentRuntime();
   const pool = readPool(provider) ?? defaultPool();
+  const accountsToRead = includePaused ? pool.accounts : pool.accounts.filter((account) => !account.paused);
   const accounts = await Promise.all(
-    pool.accounts.map(async (account) => {
+    accountsToRead.map(async (account) => {
       // The add-provider wizard may present an unbound CLI login, but detection
       // must never populate the authorized dispatch cache or fetch its quota.
       const preview = previewDefault && account.id === 'default';
@@ -671,6 +673,7 @@ export async function runSubscriptionAccountCommand(
   const provider = command.providerId;
   if (command.action === 'read-config') return readSubscriptionPoolConfig(provider);
   if (command.action === 'read') return readSubscriptionPool(provider);
+  if (command.action === 'read-assignable') return readSubscriptionPool(provider, false, false);
   if (command.action === 'preview') return readSubscriptionPool(provider, true);
   if (command.action === 'cancel') {
     state.logins.get(`${provider}:${command.loginKey}`)?.abort.abort();

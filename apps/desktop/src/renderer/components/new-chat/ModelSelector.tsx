@@ -1459,10 +1459,17 @@ function ModelSelectorContentView({
   // while this machine has Anthropic configured, but its pool cannot describe that
   // remote device's runtime account selection.
   const localProviderGroups = useLocalProviderGroups();
+  const localAnthropicProvider = localProviders.providers.find((provider) => provider.id === 'anthropic');
+  const hasVisibleLocalAnthropicModel = !!localAnthropicProvider && localAnthropicProvider.agents.some((agent) => {
+    if (unifiedAgents && !unifiedAgents.includes(agent)) return false;
+    return (localAnthropicProvider.models[agent] ?? []).some((model) =>
+      isModelEnabled(agent, localAnthropicProvider.id, model),
+    );
+  });
   const poolAttributionEnabled = shouldReadLocalAnthropicPool({
-    hasConnectedLocalAnthropic: localProviders.providers.some(
-      (provider) => provider.id === 'anthropic' && provider.connected && !provider.suspended,
-    ),
+    hasConnectedLocalAnthropic:
+      !!localAnthropicProvider && localAnthropicProvider.connected && !localAnthropicProvider.suspended,
+    hasVisibleLocalAnthropicModel,
     localAnthropicGroupPresent: localProviderGroups.anthropic !== undefined,
     deviceId,
     taskStarted,
@@ -1526,7 +1533,7 @@ function ModelSelectorContentView({
           setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'paused' });
           return;
         }
-        const pool = await api.command({ action: 'read', providerId: 'anthropic' });
+        const pool = await api.command({ action: 'read-assignable', providerId: 'anthropic' });
         if (!active || current !== epoch) return;
         const activeAccounts = pool.accounts.filter(
           (account) => !account.paused && account.status === 'ready',

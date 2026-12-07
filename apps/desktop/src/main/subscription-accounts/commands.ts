@@ -16,7 +16,12 @@ export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccou
   const loginKey = value.loginKey;
   const accountId = value.accountId;
   const validLoginKey = typeof loginKey === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(loginKey);
-  if (value.action === 'read' || value.action === 'read-config' || value.action === 'preview')
+  if (
+    value.action === 'read' ||
+    value.action === 'read-assignable' ||
+    value.action === 'read-config' ||
+    value.action === 'preview'
+  )
     return { action: value.action, providerId };
   if (
     value.action === 'connect' &&
