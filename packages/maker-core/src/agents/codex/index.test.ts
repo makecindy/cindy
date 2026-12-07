@@ -36742,11 +36742,6 @@ describe('CodexAgent custom provider context window override', () => {
     await handle.close();
   });
 
-  // #12517 unit: the native compaction threshold (thread config / the spawn-time
-  // custom-context catalog) is baked when the handle is created and is not part of
-  // the catalog identity, so the global-percentage refresh skipped live sessions:
-  // 90→60 kept compacting at 90 while the UI already reported 60. Same-window pct
-  // drift must report a rebuild; unchanged pct must stay hot.
   it('rebuilds when the resolved compaction percentage drifts from the thread build', async () => {
     let compactionPct: number | null = 90;
     const agent = new CodexAgent(createDeps({}, {

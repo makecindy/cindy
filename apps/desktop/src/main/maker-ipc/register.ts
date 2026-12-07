@@ -9075,9 +9075,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return readModelCompactionPolicy(identity);
     },
     readGlobalModelCompaction: () => readGlobalModelCompactionPolicy(),
-    // 全局值影响所有无逐模型 override 的模型：刷新不按目标收敛，走全量活跃会话收敛
-    //（refreshContextSettings 无参 = refreshActiveModelContextSettings 全量），失败由
-    // store 侧回滚落盘后再全量重刷一次（refreshAfterRollback），与逐模型写同一事务形状。
     writeGlobalModelCompaction: (pct) => writeGlobalModelCompactionWithRefresh(
       pct, () => refreshContextSettings(), () => refreshContextSettings(),
     ),

@@ -138,13 +138,6 @@ export interface PiRuntimeConfigHost {
   remoteEndpoint(): string;
 }
 
-/**
- * 全局自动压缩比例(#12517)。模型级覆盖由引擎侧的 resolveModelCompactionPct
- * (engineModelResolvers / codexSpawnConfigCore,链:模型 > 全局 > 内置 90)解析;
- * 这里只供 runtimeConfig 里没有模型上下文的读取 —— Pi settings.json 的顶层
- * reserveTokens 与 Claude 的 runtimeConfig 兜底。getter 每次判断时现读,
- * 改设置不需要重启;切小窗口的换模型预检仍固定走 90,不跟日常压缩比例。
- */
 function globalCompactionPct(): number {
   return readGlobalModelCompactionPct() ?? DEFAULT_MODEL_COMPACTION_PCT;
 }

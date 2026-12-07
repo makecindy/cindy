@@ -5659,9 +5659,6 @@ describe('model context limit IPC', () => {
     expect(writeModelCompaction).toHaveBeenCalledTimes(3);
   });
 
-  // Unit: the global compaction channels (#12517) went through no prior IPC coverage; a stale
-  // owner, an out-of-range value, or a missing dep wiring must never reach the store writer.
-  // The global ceiling is 90 (also the built-in default), lower than the per-model 95.
   it('reads and saves the global compaction pct with owner, range and wiring validation', async () => {
     const harness = new IpcHarness();
     const writeGlobalModelCompaction = vi.fn(async () => {});
@@ -5682,7 +5679,6 @@ describe('model context limit IPC', () => {
       .resolves.toEqual({ pct: 80, source: 'global' });
     expect(writeGlobalModelCompaction).toHaveBeenCalledExactlyOnceWith(80);
     expect(broadcastChanged).toHaveBeenCalledExactlyOnceWith();
-    // null resets to the built-in default; 90 stays legal (= the default itself).
     await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, null, stamp);
     await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 90, stamp);
     expect(writeGlobalModelCompaction).toHaveBeenNthCalledWith(2, null);
@@ -5694,7 +5690,6 @@ describe('model context limit IPC', () => {
     await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
     await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, null)).rejects.toThrow();
     expect(writeGlobalModelCompaction).toHaveBeenCalledTimes(3);
-    // Missing deps report INTERNAL instead of silently succeeding.
     const bare = new IpcHarness();
     registerProviderHandlers(bare, makeDeps({}));
     await expect(bare.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET)).rejects.toThrow('INTERNAL');

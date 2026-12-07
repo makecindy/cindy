@@ -128,8 +128,6 @@ mountPage({
         sessionBudget = budget;
       },
       getModelContextLimit: async () => {
-        // payload 只带有效 pct 与是否模型自定义；「继承全局」由 renderer 拿下面的
-        // global:get 推导（#12517），model view 不再有 source 字段。
         const pct = ctx.data.compactionSource === 'global' ? 70 : 90;
         return {
           limit: null,

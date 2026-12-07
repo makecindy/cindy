@@ -23,7 +23,6 @@ const MAX_ENTRIES = 4096;
 export interface ModelContextLimitPrefs {
   limits: Record<string, number>;
   compactionPcts?: Record<string, number>;
-  /** Marks explicit model 90% entries; unmarked legacy 90% meant inherit. */
   explicitDefaultCompaction?: Record<string, true>;
   globalCompactionPct?: number;
 }
@@ -103,7 +102,6 @@ function markExplicitDefaultCompaction(compactionPcts: Record<string, number>): 
   );
 }
 
-/** Persist explicit 90 markers with their values in the same atomic patch. */
 function compactionPatch(compactionPcts: Record<string, number>) {
   return { compactionPcts, explicitDefaultCompaction: markExplicitDefaultCompaction(compactionPcts) };
 }
@@ -141,9 +139,7 @@ export function readModelContextLimits(): Record<string, number> {
 }
 
 export function readModelCompactionPct(providerId: string, modelId: string): number | null {
-export function readModelCompactionPct(providerId: string, modelId: string): number | null {
-  const pct = readPrefs().compactionPcts?.[JSON.stringify([providerId, modelId])] ?? null;
-  return pct === DEFAULT_MODEL_COMPACTION_PCT ? null : pct;
+  return readPrefs().compactionPcts?.[JSON.stringify([providerId, modelId])] ?? null;
 }
 
 export function readGlobalModelCompactionPct(): number | null {
@@ -237,7 +233,6 @@ export async function writeGlobalModelCompactionWithRefresh(
       try {
         await refreshAfterRollback();
       } catch {
-        /* The saved policy is restored; surface the original failure. */
       }
     }
     throw error;

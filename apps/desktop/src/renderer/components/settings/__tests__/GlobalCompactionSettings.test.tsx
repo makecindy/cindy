@@ -118,7 +118,6 @@ describe('global compaction settings', () => {
     stored = 75;
     await act(async () => { second.resolve(); await second.promise; });
     expect(slider().value).toBe('75');
-    // A late response from the older request must not replace the latest edit.
     await act(async () => { first.resolve(); await first.promise; });
     expect(slider().value).toBe('75');
   });

@@ -111,7 +111,6 @@ const MODEL_COMPACTION_FIELDS = {
   pct: 'required',
 } as const satisfies ResultFields<NonNullable<ModelContextLimitView['compaction']>>;
 
-/** #12517: the global compaction view answers { pct, source } with source ∈ global | default. */
 const GLOBAL_COMPACTION_FIELDS = {
   pct: 'required',
   source: 'required',
@@ -133,9 +132,6 @@ const MODEL_CONTEXT_VIEW_TABLES = {
   'result.compaction': MODEL_COMPACTION_FIELDS,
 } as const;
 
-// Channel map, not a table: the per-channel check happens where the channel is listed
-// (MAKER_CONTEXT_WINDOW_RESULT_FIELDS satisfies HostIpcResultFields). `satisfies` here
-// would compare the table one level too deep and fail the type.
 const GLOBAL_COMPACTION_VIEW_TABLES = {
   result: GLOBAL_COMPACTION_FIELDS,
 } as const;
@@ -313,8 +309,6 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
 
     'maker:model-compaction:global:set': async ([pctInput, ownerInput], ctx) => {
       assertContextOwner(ownerInput, ctx, deps.isOwnerBoundaryPending);
-      // The global tier shares the per-model floor of 50; its ceiling of 90 is also the
-      // built-in default (#12517: sliding to the top means following the default).
       if (
         pctInput !== null &&
         (typeof pctInput !== 'number' ||
@@ -332,8 +326,6 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
         try {
           await writeGlobalModelCompactionWithRefresh(
             pctInput as number | null,
-            // The global value affects every model without a per-model override, so the
-            // refresh must converge all active sessions, not only matching targets.
             () => deps.refreshContextSettings(),
             () => deps.refreshContextSettings(),
           );

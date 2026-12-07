@@ -504,8 +504,6 @@ test('context-window mutations report an owner change during refresh, roll back 
   h.syncProxyOwner();
   assert.equal((await h.invoke('maker:model-context-limit:get', target)).compaction.isCustomized, false);
 
-  // Integration: a global write must also roll back to the original owner on a refresh
-  // failure during an account switch, without broadcasting to the new owner.
   const ownerA3 = h.ownerStamp();
   switchDuringRefresh = true;
   await assert.rejects(h.invoke('maker:model-compaction:global:set', 65, ownerA3), { code: 'OWNER_CHANGED' });

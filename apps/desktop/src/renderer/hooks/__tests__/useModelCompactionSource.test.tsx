@@ -1,18 +1,4 @@
 // @vitest-environment jsdom
-/*
- * 测试价值
- * - 生产入口与可观察结果：#12517 的来源推导 hook（useModelCompactionSource）——
- *   model view 的 payload 只带有效 pct 与 isCustomized，「继承全局」必须经本机
- *   `maker:model-compaction:global:get` 推导。断言落在 hook 的返回值（设置页徽标与
- *   圆环面板共用）以及 global:get 的调用与否上。
- * - 规则依据：issue #12517 解析序「模型自定义 > 继承全局 > 内置默认」；全局通道
- *   不进 device-link allowlist，远程（云实例设置页）不能误用本机设置；旧 preload
- *   没有这条通道。写入侧由 main 广播 providersChanged，账号切换走 owner 代次。
- * - 最小失败输入：全局 source='global' 时非自定义仍显示「默认」（漏推导）；模型
- *   自定义被全局盖成「继承全局」（优先级倒挂）；旧账号迟到的 global:get 回答覆盖
- *   新账号（owner 泄漏）；远程页调用了本机 global:get（越权读取）。
- * - tier：unit（jsdom + renderHook 驱动真实 hook，deferred IPC，无真实等待）。
- */
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelSettingsSourceContext, type ModelSettingsSource } from '@/components/settings/modelSettingsSource';
@@ -66,7 +52,6 @@ describe('useModelCompactionSource', () => {
     await waitFor(() => expect(hook.result.current).toBe('global'));
     hook.unmount();
 
-    // The model's own override wins over an inherited global value.
     const overriding = renderHook(() => useModelCompactionSource(customized));
     await waitFor(() => expect(overriding.result.current).toBe('custom'));
     overriding.unmount();
@@ -107,7 +92,6 @@ describe('useModelCompactionSource', () => {
     const hook = renderHook(() => useModelCompactionSource(inherited));
     await act(async () => {});
 
-    // Two broadcasts in flight: the newer answer (default) must beat the older one (global).
     const stale = deferred<{ pct: number; source: 'global' | 'default' }>();
     const fresh = deferred<{ pct: number; source: 'global' | 'default' }>();
     mocks.get.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
@@ -136,7 +120,6 @@ describe('useModelCompactionSource', () => {
     await act(async () => { setDataOwnerGeneration('owner-b', 2); });
     expect(hook.result.current).toBeNull();
 
-    // The pre-switch read lands late with the old account's inherited answer: dropped.
     await act(async () => { oldOwnerRead.resolve({ pct: 70, source: 'global' }); });
     expect(hook.result.current).toBeNull();
     await act(async () => { newOwnerRead.resolve({ pct: 90, source: 'default' }); });

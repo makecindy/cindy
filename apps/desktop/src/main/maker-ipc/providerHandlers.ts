@@ -278,12 +278,6 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   writeModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number | null): void | Promise<void>;
   readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean };
   writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
-  /**
-   * 全局自动压缩比例（#12517）。read 返回 `{ pct, source }`：source='global' 表示用户设过
-   * 全局值，'default' 表示跟随内置 90%。write 传 null = 恢复默认；写入方负责刷新全部
-   * 活跃会话（全局值影响所有无逐模型 override 的模型，不能只按目标模型收敛）。
-   * 可选 —— 未注入（单测最小桩）时对应 handler 报 INTERNAL 而不是静默成功。
-   */
   readGlobalModelCompaction?(): { pct: number; source: 'global' | 'default' };
   writeGlobalModelCompaction?(pct: number | null): Promise<void>;
 }
@@ -1674,7 +1668,6 @@ export function registerProviderHandlers(
   });
   const modelSettingsSetGlobalCompaction = async (pctInput: unknown, ownerInput: unknown) => {
     assertContextOwner(ownerInput);
-    // 全局档与模型层同下限 50；上限 90 同时也是内置默认（#12517：滑到顶 = 跟随默认）。
     if (
       pctInput !== null &&
       (typeof pctInput !== 'number' ||
@@ -1689,8 +1682,6 @@ export function registerProviderHandlers(
     }
     if (!deps.writeGlobalModelCompaction) throwIpcError('INTERNAL', 'global model compaction settings unavailable');
     const ownerAtIngress = captureProviderOwnerSession();
-    // 与逐模型 override 共用同一把价格/上下文写入队列：两者写同一份
-    // model-context-limit-prefs.json，串行落盘避免交错覆盖。
     return enqueuePriceMutation(async () => {
       assertProviderMutationOwner(ownerAtIngress, 'active account changed before setting global compaction');
       await deps.writeGlobalModelCompaction!(pctInput as number | null);
