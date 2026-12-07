@@ -32,9 +32,12 @@ import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
+import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
+import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
@@ -219,6 +222,8 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'bot-profiles': BOT_PROFILES_IPC,
+  'builtin-api-key': BUILTIN_API_KEY_IPC,
+  'cindy-media': CINDY_MEDIA_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
@@ -246,6 +251,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-subscription-pool': MAKER_SUBSCRIPTION_POOL_IPC,
   'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
   'maker-usage': MAKER_USAGE_IPC,
+  'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
   'provider-catalog': PROVIDER_CATALOG_IPC,

@@ -108,6 +108,7 @@ export function PluginEngineUsageChip({
   sessionId,
   taskSessionId,
   hosted = false,
+  hostedForDeviceId,
   modelId,
   modelName,
   mixedBalance = null,
@@ -130,6 +131,8 @@ export function PluginEngineUsageChip({
   /** Local task session id used to read session consumption & switch attribution for the hover card. */
   taskSessionId?: string;
   hosted?: boolean;
+  /** When this computer runs another computer's task, its binding is scoped to that computer. */
+  hostedForDeviceId?: string;
   /** Active (or next-message) model id, used to pick the matching quota window group. */
   modelId?: string | null;
   /** Display name of `modelId`, used when the plugin did not attach `models[]` to windows. */
@@ -150,6 +153,7 @@ export function PluginEngineUsageChip({
     const owner = getDataOwnerGeneration();
     let active = true;
     let pending = false;
+    let retriedMissingUsage = false;
     let nextRead = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
@@ -161,13 +165,25 @@ export function PluginEngineUsageChip({
         return;
       }
       pending = true;
-      const read = readPluginEngineUsage(owner, deviceId, engineKey, sessionId, hosted);
+      const task = sessionId ? {
+        sessionId,
+        ...(hosted ? { hosted: true as const, ...(!deviceId && hostedForDeviceId ? { hostedForDeviceId } : {}) } : {}),
+      } : undefined;
+      const read = readPluginEngineUsage(owner, deviceId, engineKey, task);
       const snapshot = await read.result;
       nextRead = read.freshUntil;
       pending = false;
       if (!active || !isDataOwnerGenerationCurrent(owner)) return;
       setNow(Date.now());
       setUsage(snapshot);
+      // A cold remote read can time out while the task computer is fetching its quota.
+      // Give that read one more chance without requiring a focus change or another turn.
+      if (deviceId && !snapshot && !retriedMissingUsage) {
+        retriedMissingUsage = true;
+        timer = setTimeout(check, Math.max(0, nextRead - Date.now()) + 1);
+        return;
+      }
+      if (snapshot) retriedMissingUsage = false;
       // One read after the nearest reset. An already elapsed window waits for a new user event.
       const resets =
         snapshot?.windows?.flatMap((row) =>
@@ -191,7 +207,7 @@ export function PluginEngineUsageChip({
       window.removeEventListener('focus', check);
       document.removeEventListener('visibilitychange', check);
     };
-  }, [engineKey, deviceId, sessionId, hosted]);
+  }, [engineKey, deviceId, sessionId, hosted, hostedForDeviceId]);
 
   const wasRunning = useRef(running);
   useEffect(() => {

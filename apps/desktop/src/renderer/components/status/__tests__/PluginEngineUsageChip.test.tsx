@@ -17,6 +17,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { capacityGroupPoolKey, capacityShortPoolKey } from '@cindy/maker-shared/subscription-capacity';
+import { PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../../shared/pluginEngines';
@@ -92,6 +93,26 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
 }
 
 describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
+  it('recovers the remote task quota after its first read fails while the conversation stays open', async () => {
+    const i18n = await makeI18n();
+    vi.useFakeTimers();
+    setDataOwnerGeneration('remote-quota-recovery');
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('connection interrupted')).mockResolvedValue({
+      updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 73 }],
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+
+    render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="agy:agy" deviceId="computer-a" sessionId="project-task" running={false} />
+    </I18nextProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.queryByRole('button')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS + 1); });
+    expect(screen.getByRole('button').textContent).toContain('73%');
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS * 2); });
+    expect(invoke.mock.calls).toEqual(Array(2).fill(['computer-a', 'maker:get-plugin-engine-usage', ['agy:agy', { sessionId: 'project-task' }]]));
+  });
+
   it('filters multi-group usage to the active model, orders 5h before weekly with compact countdown, and colors only the alert percentage', async () => {
     vi.useFakeTimers();
     const now = new Date('2026-11-27T00:00:00.000Z').getTime();

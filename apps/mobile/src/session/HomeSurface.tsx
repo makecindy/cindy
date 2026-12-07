@@ -139,7 +139,7 @@ import { sessionPaneLayout } from './sessionPaneLayout';
 import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
-import { HomeProjectMachineLabel } from '@/session/HomeProjectMachineLabel';
+import { HomeProjectMachineLabel, isHomeProjectMachineLabelVisible } from '@/session/HomeProjectMachineLabel';
 import { buildHomeProjectMachineIdentities, type HomeProjectMachineIdentity } from '@/session/homeProjectMachineIdentity';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
 import {
@@ -4627,7 +4627,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             </View>
             <View style={[styles.sessionListContent, index === sharedRows.length - 1 && styles.sessionListContentNoDivider]}>
               <View style={styles.sessionTitleRow}>
-                <Text style={styles.sessionTitle} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
+                <Text style={[styles.sessionTitle, styles.sessionTitleFill]} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
               </View>
             </View>
           </Pressable>; })}</DisclosureItem>}
@@ -6068,6 +6068,7 @@ function ProjectRow({
       });
     return configureReorderDragPan(pan);
   }, [displayTitle, kind, onDragEnd, onDragMove, onDragStart, project.key, project.sessionCount]);
+  const hasProjectTrailingDecor = projectMuted || isHomeProjectMachineLabelVisible(machineIdentity);
   const header = (
     <Pressable
       accessibilityHint={reorderable ? t('devices.list.menu.projectOrderManualTip') : undefined}
@@ -6133,7 +6134,12 @@ function ProjectRow({
         )}
       </SessionStatusPulse>
       <View style={styles.projectLabel}>
-        <Text style={[styles.projectTitle, styles.projectFolderTitle]} numberOfLines={1}>{project.title}</Text>
+        <Text
+          style={[styles.projectTitle, hasProjectTrailingDecor && styles.projectFolderTitle]}
+          numberOfLines={1}
+        >
+          {project.title}
+        </Text>
         {projectMuted ? (
           <BellOff
             color={colors.textTertiary}
@@ -6876,7 +6882,7 @@ function HomeSessionRowInner({
           <View style={[styles.sessionTitleRow, groupChevronVisible && styles.sessionTitleRowGroupHit]}>
             <View style={[styles.sessionTitleCluster, groupChevronVisible && styles.sessionTitleClusterGroupHit]}>
               <Text
-                style={styles.sessionTitle}
+                style={[styles.sessionTitle, !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
                 ellipsizeMode="tail"
                 numberOfLines={1}
                 testID={titleTestIDPrefix === 'deviceDetail.sessionRowTitle'

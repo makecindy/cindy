@@ -138,6 +138,25 @@ test('cloud computer requests remain Host work pending owner authorization forwa
   }
 });
 
+test('local window and device settings keep their real owner', () => {
+  for (const channel of ['analytics:settings-get', 'app-shortcuts:set-override', 'app-shortcuts:clear-override',
+    'app-shortcuts:reset-all', 'maker:secondary-window:presentation-ready', 'maker:secondary-window:renderer-ready',
+    'maker:secondary-window:claim-right-sidebar', 'maker:secondary-window:handoff-right-sidebar', 'get-device-id']) {
+    assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'B', channel);
+  }
+  assert.equal(owner({ channel: 'process-monitor:unsubscribe', file: main('process-monitor/ipc.ts') }), 'C:window');
+  assert.equal(owner({ channel: 'maker:settings:navigate', file: main('settingsNavigationIpc.ts') }), 'C:two-phase');
+  assert.equal(owner({ channel: 'local-agent:connections', file: main('bootstrap-electron.ts') }), 'A');
+  assert.equal(owner({ channel: 'check-environment', file: main('bootstrap-electron.ts') }), 'A');
+});
+
+test('analytics settings with account reporting effects remain Host work', () => {
+  for (const action of ['settings-set-enabled', 'settings-reset-enabled', 'consent-accept', 'legal-terms-accept']) {
+    const channel = `analytics:${action}`;
+    assert.equal(owner({ channel, file: main('analyticsSettingsService.ts') }), 'A', channel);
+  }
+});
+
 test('sync channels form their own class: local settings or Host data behind a window mirror', () => {
   const sync = (channel, file) => owner({ channel, kind: 'event', file: main(file), sync: true, gui: [] });
   assert.equal(sync('layout:get', 'layout/ipc.ts'), 'S:local');

@@ -16,7 +16,6 @@
  * 除这三个名字外不接受任何目录参数——绝不给"删 cc-agent 任意子目录"留口。
  */
 
-import { app } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 
@@ -31,8 +30,8 @@ export type DeadDirName = (typeof DEAD_DIR_NAMES)[number];
 /** 全目录文件都要老于此才可清退(设计 §4 第三条)。 */
 export const DEAD_DIR_MIN_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 
-function legacyRoot(): string {
-  return path.join(app.getPath('userData'), 'cc-agent');
+export function legacyMediaRoot(profileDir: string): string {
+  return path.join(profileDir, 'cc-agent');
 }
 
 export interface DeadDirStatus {
@@ -52,6 +51,7 @@ async function walkDir(
 ): Promise<void> {
   let entries;
   try {
+    if (!(await fs.lstat(dir)).isDirectory()) return;
     entries = await fs.readdir(dir, { withFileTypes: true });
   } catch {
     return;
@@ -62,7 +62,8 @@ async function walkDir(
       await walkDir(abs, acc);
     } else if (entry.isFile()) {
       try {
-        const st = await fs.stat(abs);
+        const st = await fs.lstat(abs);
+        if (!st.isFile()) continue;
         acc.bytes += st.size;
         acc.fileCount++;
         if (st.mtimeMs > acc.newestMtimeMs) acc.newestMtimeMs = st.mtimeMs;
@@ -75,10 +76,10 @@ async function walkDir(
 
 async function scanOne(rootDir: string, name: DeadDirName, now: number): Promise<DeadDirStatus> {
   const dir = path.join(rootDir, name);
-  const exists = await fs.access(dir).then(
-    () => true,
-    () => false,
-  );
+  const parent = path.dirname(dir);
+  const exists = await fs.lstat(rootDir).then(stat => stat.isDirectory(), () => false)
+    && (parent === rootDir || await fs.lstat(parent).then(stat => stat.isDirectory(), () => false))
+    && await fs.lstat(dir).then(stat => stat.isDirectory(), () => false);
   if (!exists) {
     return { name, exists: false, bytes: 0, fileCount: 0, newestMtimeMs: 0, eligible: false };
   }
@@ -89,8 +90,8 @@ async function scanOne(rootDir: string, name: DeadDirName, now: number): Promise
   return { name, exists: true, ...acc, eligible: stale };
 }
 
-/** 报数:三个死目录的占用与清退资格。rootDir 可注入(测试);生产走 userData/cc-agent。 */
-export async function scanDeadDirs(rootDir: string = legacyRoot()): Promise<DeadDirStatus[]> {
+/** 报数:三个死目录的占用与清退资格。由调用方传入 userData/cc-agent。 */
+export async function scanDeadDirs(rootDir: string): Promise<DeadDirStatus[]> {
   const now = Date.now();
   return Promise.all(DEAD_DIR_NAMES.map((name) => scanOne(rootDir, name, now)));
 }
@@ -108,7 +109,7 @@ export interface DeadDirCleanResult {
  */
 export async function cleanDeadDirs(
   names: string[],
-  rootDir: string = legacyRoot(),
+  rootDir: string,
 ): Promise<DeadDirCleanResult> {
   const result: DeadDirCleanResult = { removed: [], skipped: [], freedBytes: 0 };
   const now = Date.now();
@@ -141,7 +142,7 @@ export async function cleanDeadDirs(
 
 /** 历史 cc-agent 目录总占用(存储卡片"老版本数据(只读)"一行展示用)。 */
 export async function getLegacyRootUsage(
-  rootDir: string = legacyRoot(),
+  rootDir: string,
 ): Promise<{ bytes: number; fileCount: number }> {
   const acc = { bytes: 0, fileCount: 0, newestMtimeMs: 0 };
   await walkDir(rootDir, acc);

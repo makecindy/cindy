@@ -12,6 +12,7 @@ import type { ProviderShareInsights } from '../../shared/providerShareInsights';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 
 // Account generations are driven explicitly below; no full auth host is needed.
@@ -97,6 +98,31 @@ afterEach(() => {
 });
 
 describe('provider weekly quota identity and windows', () => {
+  it('does not attribute Copilot quota to a provider rail with a proxy route', async () => {
+    reads.codex.mockReturnValue({ snapshot: null });
+    const copilot = provider('copilot-mixed-rail', { source: 'user', access: { kind: 'api' },
+      auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        codex: { upstream: 'https://proxy.example.invalid', authStrategy: 'oauth-token' } } });
+    const fetchProviderAccountUsage = vi.fn().mockResolvedValue({ status: 'ready', stale: false, snapshot: {
+      kind: 'copilot-quota', plan: 'business', state: 'personal', unit: 'credits', hasQuota: true,
+      used: 30, remaining: 70, percentRemaining: 70, resetsAt: null, fetchedAt: Date.now(),
+    } });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(<UnifiedModelRail items={[{ kind: 'provider', providerId: copilot.id }]} active={{ kind: 'all' }}
+        providers={[copilot]} providerLabel={() => 'Copilot'} onSelect={() => {}} providerUsage={{ deviceId: 'self-a' }} />);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalled();
+      expect(view.container.querySelector('[data-weekly-remaining="70"]')).toBeNull();
+      const official = { ...copilot, routing: { pi: copilot.routing.pi } };
+      view.rerender(<UnifiedModelRail items={[{ kind: 'provider', providerId: official.id }]} active={{ kind: 'all' }}
+        providers={[official]} providerLabel={() => 'Copilot'} onSelect={() => {}} providerUsage={{ deviceId: 'self-a' }} />);
+      await act(async () => {});
+      expect(view.container.querySelector('[data-weekly-remaining="70"]')).not.toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('shows the limiting monthly Coding Plan window in the model rail', async () => {
     const now = Date.now();
     reads.codex.mockReturnValue({ snapshot: null });

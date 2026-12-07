@@ -94,7 +94,7 @@ import {
   type CodexModelBackfillCoordinator,
 } from './codex-model-backfill.js';
 import { createOrcaWorkerBridgeMcpProvider, type OrcaBridgeMcpDeps } from '@cindy/orca-workflow';
-import { LspServerPool } from '@cindy/mcps';
+import { createWorkerBatchStore, LspServerPool } from '@cindy/mcps';
 import { listCustomMcpRuntimeGenerations } from './custom-mcp-store.desktop.js';
 
 import { createMessage } from '../localDb/ipc/messages.js';
@@ -1117,6 +1117,7 @@ export function getMaker(): Maker {
     });
 
     const makerMemoryProviderDeps = {
+      getWorkerBatchStore: createWorkerBatchStore(() => isAppSessionBoundaryPending() ? null : getCurrentDbClientSnapshot()),
       beginProjectImportWait: (id: string) => _maker?.getSession(id)?.beginProjectImportWait(),
       runtimeCapabilities: async (context: import('@cindy/mcps').LiziMcpSessionContext, query: AgentCapabilityQuery) => {
         const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;

@@ -278,7 +278,7 @@ vi.mock('node:fs/promises', () => ({
     h.savedModelFiles.delete(source);
   },
   rm: async (file: string) => { h.savedModelFiles.delete(file); },
-  default: { mkdir: vi.fn(), writeFile: vi.fn(), rename: vi.fn(), rm: vi.fn(), readdir: h.directoryEntries,
+  default: { mkdir: vi.fn(async () => undefined), rmdir: vi.fn(async () => undefined), writeFile: vi.fn(), rename: vi.fn(), rm: vi.fn(), readdir: h.directoryEntries,
     readFile: h.modelCacheRead, stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); } },
 }));
 // The host production dispatcher runs in memory; no listener or personal files.

@@ -1,3 +1,4 @@
+import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
@@ -636,6 +637,36 @@ function formatPlanPeriodEndAt(
 }
 
 /** 小米 MiMo Token Plan 套餐配额卡：展示整周期余量、剩余 credits 与恢复/到期时间。 */
+export function buildCopilotUsageCard(snapshot: CopilotUsageSnapshot | null, t: TFunction, now: number, locale?: string): UsageCardAccount {
+  const active = currentCopilotUsage(snapshot, now);
+  const details: string[] = [];
+  if (active?.unit && (active.used !== null || active.remaining !== null)) {
+    const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
+    const unit = t(`providerAccountUsage.copilot.${active.unit}`);
+    if (active.used !== null) details.push(t('providerAccountUsage.copilot.used', { value: number.format(active.used), unit }));
+    if (active.remaining !== null) details.push(t('providerAccountUsage.copilot.remaining', { value: number.format(active.remaining), unit }));
+  } else if (active?.state === 'shared') {
+    details.push(t(active.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared'));
+  } else if (active?.state === 'unlimited') {
+    details.push(t('providerAccountUsage.copilot.unlimited'));
+  }
+  const reset = formatQuotaResetAt(active?.resetsAt == null ? null : active.resetsAt / 1000, now, locale);
+  if (reset) details.push(t('providerAccountUsage.mimo.resetsAt', { at: reset }));
+  return {
+    title: 'GitHub Copilot',
+    planLabel: snapshot?.plan.replace(/[_-]/g, ' '),
+    updatedAt: snapshot?.fetchedAt,
+    details,
+    windows: active?.percentRemaining == null ? [] : [{
+      key: 'copilot-period',
+      title: t('providerAccountUsage.mimo.period'),
+      showRemaining: true,
+      window: { utilization: 100 - active.percentRemaining, resetsAt: active.resetsAt === null ? null : active.resetsAt / 1000 },
+    }],
+    emptyText: details.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
 export function buildMimoTokenPlanUsageCard(
   snapshot: MimoTokenPlanUsageSnapshot | null,
   t: TFunction,

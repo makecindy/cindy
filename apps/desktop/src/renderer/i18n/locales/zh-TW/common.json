@@ -53,6 +53,18 @@
       "disconnect": "中斷千帆用量連線",
       "tokensLine": "剩餘 {{remaining}} / {{total}} Token"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "進階請求",
+      "chatRequests": "對話請求",
+      "completions": "程式碼補全",
+      "used": "已用 {{value}} {{unit}}",
+      "remaining": "剩餘 {{value}} {{unit}}",
+      "shared": "組織共享配額",
+      "sharedExhausted": "組織共享配額無法使用",
+      "unlimited": "無限額度"
+    },
     "bailianCodingConfirm": "確認連結帳號",
     "bailianCodingNote": "請確認剛登入的百鍊帳號下的 Coding Plan 就是這個連線使用的方案。餘量來自你在本次應用程式工作階段連結的帳號。",
     "stepFunPlan": {
@@ -19295,7 +19307,7 @@
       "unknown": "尚無資料",
       "continueHint": "可以繼續對話，暫時無需調整。",
       "unknownHint": "收到模型的用量資料後，這裡會顯示目前占用。",
-      "tokens": "{{used}} / {{total}} tokens",
+      "tokens": "{{used}} / {{total}} tokens · 剩餘 {{remaining}}",
       "compact": "壓縮上下文",
       "compactHelp": "概括較早內容，騰出空間。部分細節可能省略。",
       "adjust": "調整視窗",
@@ -22536,6 +22548,7 @@
       "notFound": "這個 Skill 已不存在，請返回列表重新整理",
       "managementApiUnavailable": "Hub 管理 API 暫未就緒，請稍後再試",
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
+      "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
       "default": "操作失敗，請稍後重試"
     },
     "installPicker": {
@@ -26140,7 +26153,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。自訂路由把幾個指定的模型放在一起，由路由挑一個用；合併的供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
+    "routesDescription": "把幾個來源合成一個選項。智慧模型把幾個指定的模型放在一起，由路由挑一個用；智慧供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {
@@ -26190,7 +26203,7 @@
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
       "detached": "已解除智慧路由託管，保留目前模型",
-      "autoTab": "自動",
+      "autoTab": "智慧模型",
       "routeDefault": "路由預設",
       "taskEffortHint": "僅目前任務",
       "draftEffortHint": "僅此次任務",
@@ -26254,8 +26267,8 @@
       "noteHint": "寫明這條路由適合做什麼，AI 選擇模型時會參考。",
       "notePlaceholder": "例如：複雜架構設計、疑難排錯，或日常輕量改動",
       "routeType": "路由類型",
-      "routeTypeModel": "自訂路由",
-      "routeTypeProvider": "合併的供應商",
+      "routeTypeModel": "智慧模型",
+      "routeTypeProvider": "智慧供應商",
       "switchTypeConfirmTitle": "切換路由類型？",
       "switchTypeConfirmDescription": "已經加入的來源會被移除。名稱、選法與例外會保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向這條路由的時段例外也會移除。",
@@ -26280,8 +26293,8 @@
       "chooseModel": "選一個模型",
       "editSource": "編輯來源",
       "duplicateSource": "這條路由已包含該來源、模型和引擎。",
-      "mergedUnavailable": "合併的供應商暫時無法使用",
-      "coveredByMerged": "已包含在合併的 {{name}} 裡，只算一次",
+      "mergedUnavailable": "智慧供應商暫時無法使用",
+      "coveredByMerged": "已包含在智慧供應商 {{name}} 裡，只算一次",
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
@@ -26398,8 +26411,8 @@
       "sameModelsCount_other": "只用它的 {{count}} 個同名模型"
     },
     "kinds": {
-      "byModel": "自訂路由",
-      "byProvider": "合併的供應商"
+      "byModel": "智慧模型",
+      "byProvider": "智慧供應商"
     },
     "buddies": {
       "title": "夥伴的模型",

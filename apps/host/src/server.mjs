@@ -20,7 +20,7 @@ import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, hostIpcPath, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -395,7 +395,10 @@ export function createHostServer(input) {
             request.off('aborted', onAborted);
             response.off('close', onClose);
           }
-          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
+          if (!response.writableEnded && !response.destroyed) {
+            const result = routed.finalizeReply?.() ?? routed;
+            send(response, result.status, result.body);
+          }
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
@@ -440,7 +443,8 @@ export function createHostServer(input) {
             !matchesCurrent || !matchesSubscription
           );
           const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
-            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'))
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
+              || event.channel === SKILLHUB_PUBLISH_PROGRESS))
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;
