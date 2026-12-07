@@ -78,20 +78,15 @@ describe('mobileReleaseNotes pure helpers', () => {
 
   it('selects versions in (lastSeen, current] including skipped-latest jumps', () => {
     const index = ['0.1.162', '0.1.159', '0.1.157', '0.1.156', '0.1.155', '0.1.154', '0.1.153'];
-    // Jumped 0.1.158 -> 0.1.160 where 0.1.160 was skipped (desktop-only): still catches 0.1.159
     expect(selectVersionsInRange(index, '0.1.158', '0.1.160')).toEqual(['0.1.159']);
-    // Desktop-only bump 0.1.159 -> 0.1.160: empty range
     expect(selectVersionsInRange(index, '0.1.159', '0.1.160')).toEqual([]);
-    // Caps multi-version jump to maxCount newest-first
     expect(selectVersionsInRange(index, '0.1.152', '0.1.162', 3)).toEqual(['0.1.162', '0.1.159', '0.1.157']);
-    // No downgrade or same version
     expect(selectVersionsInRange(index, '0.1.160', '0.1.160')).toEqual([]);
     expect(selectVersionsInRange(index, '0.1.161', '0.1.160')).toEqual([]);
   });
 
   it('only accepts strictly newer notice versions for pre-update preview', () => {
     expect(findNewerNoticeVersion(['0.1.160', '0.1.159'], '0.1.159')).toBe('0.1.160');
-    // Stale notice equal to or older than installed version must not be misattributed as new
     expect(findNewerNoticeVersion(['0.1.160', '0.1.159'], '0.1.160')).toBeNull();
     expect(findNewerNoticeVersion(['0.1.159'], '0.1.160')).toBeNull();
     expect(findNewerNoticeVersion([], '0.1.159')).toBeNull();
@@ -106,7 +101,6 @@ describe('mobileReleaseNotes pure helpers', () => {
     expect(normalizeMobileReleaseNotes(SAMPLE_NOTICE, 'ja-JP')?.intro).toBe('モバイル体験を改善しました。');
     expect(normalizeMobileReleaseNotes(SAMPLE_NOTICE, 'ko')?.intro).toBe('모바일 경험을 개선했습니다.');
     expect(normalizeMobileReleaseNotes(SAMPLE_NOTICE, 'en')?.intro).toBe('This release improves the mobile experience.');
-    // Unlisted non-Chinese locale falls back to en before zh-CN
     expect(normalizeMobileReleaseNotes(SAMPLE_NOTICE, 'fr')?.intro).toBe('This release improves the mobile experience.');
     expect(normalizeMobileReleaseNotes(SAMPLE_NOTICE, 'pt-BR')?.intro).toBe('This release improves the mobile experience.');
   });
@@ -152,7 +146,6 @@ describe('createMobileReleaseNotesClient', () => {
     expect(r1.status === 'ok' && r1.data.intro).toBe('本次更新优化了移动端体验。');
     expect(r2.status === 'ok' && r2.data.intro).toBe('This release improves the mobile experience.');
 
-    // Subsequent locale switch hits raw cache with zero network requests
     const r3 = await client.fetchVersionNotice('https://cdn.example', '0.1.160', 'ja', { fetchImpl: fetchMock });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(r3.status === 'ok' && r3.data.intro).toBe('モバイル体験を改善しました。');
@@ -172,14 +165,12 @@ describe('createMobileReleaseNotesClient', () => {
       return new Response('missing', { status: 404 });
     });
 
-    // Current is 0.1.160 -> latest in index is 0.1.160 (not newer) -> returns null instead of showing stale notice
     await expect(client.fetchPreviewNoticeForUpdate('https://cdn.example', {
       currentDesktopVersion: '0.1.160',
       locale: 'zh-CN',
       fetchImpl: fetchMock,
     })).resolves.toBeNull();
 
-    // Current is 0.1.159 -> 0.1.160 is newer -> returns structured notice
     const newer = await client.fetchPreviewNoticeForUpdate('https://cdn.example', {
       currentDesktopVersion: '0.1.159',
       locale: 'zh-CN',
@@ -187,7 +178,6 @@ describe('createMobileReleaseNotesClient', () => {
     });
     expect(newer?.version).toBe('0.1.160');
 
-    // Explicit preferredNoticeVersion skips index lookup and reads that exact notice
     client.clearCache();
     fetchMock.mockClear();
     const pinned = await client.fetchPreviewNoticeForUpdate('https://cdn.example', {

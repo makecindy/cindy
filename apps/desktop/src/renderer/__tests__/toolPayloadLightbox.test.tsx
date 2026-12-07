@@ -105,8 +105,6 @@ describe('ToolPayloadLightbox editable text mode', () => {
         const closeButtons = screen.getAllByLabelText('chat.lightbox.close');
         fireEvent.click(closeButtons[closeButtons.length - 1]);
       } else {
-        // The shared non-modal window closes on a click on its bare panel
-        // background; there is no full-window scrim any more.
         const panel = document.querySelector('[data-preview-window-panel]');
         expect(panel).toBeInstanceOf(HTMLElement);
         expect(document.querySelector('[data-preview-scrim]')).toBeNull();
@@ -119,8 +117,6 @@ describe('ToolPayloadLightbox editable text mode', () => {
     },
   );
 
-  // Regression (review P1): a non-modal preview must not pull focus back from
-  // the conversation when the user selects text in the message bar.
   it('leaves Ctrl/Cmd+A to a focused background input', () => {
     vi.useFakeTimers();
     render(
@@ -137,15 +133,12 @@ describe('ToolPayloadLightbox editable text mode', () => {
     expect(fireEvent.keyDown(document, { key: 'a', metaKey: true })).toBe(true);
     expect(document.activeElement).toBe(composer);
 
-    // Focus inside the preview still selects its own text.
     const previewText = screen.getByRole('textbox', { name: 'Pasted Text' });
     previewText.focus();
     expect(fireEvent.keyDown(document, { key: 'a', metaKey: true })).toBe(false);
     expect(document.activeElement).toBe(previewText);
   });
 
-  // Regression (review P1): two non-modal previews can be open; one Escape must
-  // close only the foreground one, never an older one with unsaved edits.
   it('closes only the foreground preview on one Escape', () => {
     vi.useFakeTimers();
     const older = vi.fn();

@@ -1,22 +1,5 @@
 import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
-/**
- * MermaidLightbox
- * ---------------------------------------------------------------------------
- * Floating mermaid SVG viewer with pan + zoom, in the shared `PreviewWindow`.
- *
- * Keeps ImageLightbox's conventions that still apply (Esc closes, 200ms fade,
- * a click on the bare panel closes) and adds:
- *   - no scrim, no background scroll lock and no Tab trap: the conversation
- *     behind stays readable and usable (DESIGN.md §14.2)
- *   - trackpad/mouse wheel pan, with ctrl/cmd+wheel zoom at cursor
- *   - drag to pan (when zoomed in)
- *   - double-click to reset
- *   - bottom toolbar: zoom out / level / zoom in / annotate (host-provided) /
- *     copy (PNG + source) / close
- *
- * SVG (vector) stays sharp at any zoom level — no rasterization step.
- */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -47,13 +30,7 @@ import {
 
 interface MermaidLightboxProps {
   svg: string;
-  /** mermaid 原始源码(可选):随「复制图片」附带 text/plain 表示。 */
   source?: string;
-  /**
-   * 「标注」入口(可选):由宿主提供——先关本 lightbox 再打开 ImageLightbox
-   * 标注层(两层全屏叠加会打架:Esc/关闭链、滚轮手势都会互抢)。不传则不
-   * 显示按钮(文件浏览器等无聊天会话的宿主没有标注出口)。
-   */
   onAnnotate?: () => void;
   onClose: () => void;
 }
@@ -76,10 +53,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   const cardRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<LightboxViewport>({ scale: 1, tx: 0, ty: 0 });
 
-  // 复制为图片:光栅化用 props 的 SVG 字符串(固有尺寸,与当前缩放无关),
-  // 实底色取 SVG 所在卡片的主题底色(overlay 是半透明遮罩,不可取);plainText
-  // 附带 mermaid 源码(有传才带)。
-  // 标注入口不在此处——聊天块工具栏已提供,双层 lightbox 会打架(Esc/关闭链)。
   const { copiedImage, copyAsImage } = useCopyAsImage(async () => ({
     blob: await svgToPngBlob(svg, {
       background: resolveExportBackground(cardRef.current),
@@ -93,9 +66,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Single writer for scale/translate: keeps the synchronous `viewportRef`
-  // (read by the once-bound native wheel listener + drag handlers) in lockstep
-  // with React state, so gesture handlers never observe a stale closure.
   const applyViewport = useCallback((next: LightboxViewport) => {
     viewportRef.current = next;
     setScale(next.scale);
@@ -128,7 +98,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
     setTimeout(() => onClose(), 200);
   }, [onClose]);
 
-  // Esc closes
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing) return;
@@ -139,8 +108,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
 
-  // Native wheel listener (passive: false) is required so the preview viewer
-  // can own trackpad pinch/scroll gestures without browser-page scrolling.
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
@@ -148,15 +115,11 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
       e.preventDefault();
       const current = viewportRef.current;
 
-      // macOS/Chromium deliver a trackpad pinch as a wheel event with ctrlKey
-      // set (metaKey also covers ⌘+wheel); a plain two-finger scroll has
-      // neither. So pinch / ctrl / ⌘ + wheel = zoom, everything else = pan.
       const isZoomGesture = e.ctrlKey || e.metaKey;
       if (isZoomGesture) {
         markWheeling();
         const rect = stage.getBoundingClientRect();
         const point = {
-          // Cursor position relative to stage center (the transform origin).
           cx: e.clientX - rect.left - rect.width / 2,
           cy: e.clientY - rect.top - rect.height / 2,
         };
@@ -171,8 +134,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
         return;
       }
 
-      // Pan only when zoomed in — at fit scale the diagram already fills the
-      // stage and there is nothing to pan to (also ignore no-op deltas).
       if (current.scale <= 1 || (e.deltaX === 0 && e.deltaY === 0)) return;
       markWheeling();
       applyViewport({
@@ -186,7 +147,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   }, [applyViewport, markWheeling]);
 
   function handleMouseDown(e: React.MouseEvent) {
-    // Only left button initiates drag.
     if (e.button !== 0) return;
     e.preventDefault();
     setIsDragging(true);
@@ -199,8 +159,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
     };
   }
 
-  // Mouse move + up bound to window so dragging continues even if cursor leaves
-  // the SVG. Only attached while isDragging — keeps idle listener count at zero.
   useEffect(() => {
     if (!isDragging) return;
     const onMove = (e: globalThis.MouseEvent) => {
@@ -239,8 +197,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
     applyViewport({ ...current, scale: nextScale });
   }
 
-  // Overlay click closes — but only on the bare overlay, not on the SVG/toolbar.
-  // Drag-end on the overlay would otherwise close after a long pan gesture.
   function handleOverlayClick(e: React.MouseEvent) {
     if (e.target === e.currentTarget) handleClose();
   }
@@ -272,7 +228,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
           alignItems: 'center',
           justifyContent: 'center',
           cursor: isDragging ? 'grabbing' : 'grab',
-          // Wheel handled via native listener above.
         }}
         onMouseDown={handleMouseDown}
         onDoubleClick={reset}
@@ -283,18 +238,12 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
             'rounded-xl border border-[var(--msg-code-block-border)]',
             'bg-[var(--msg-code-block-bg)]',
             'p-6',
-            // Force the inner mermaid <svg> (which comes with intrinsic
-            // width/height) to fill this card; preserveAspectRatio keeps it
-            // from distorting.
             '[&>svg]:!w-full [&>svg]:!h-full [&>svg]:!max-w-none [&>svg]:!max-h-none',
           )}
           style={{
             transform: `translate(${translate.x}px, ${translate.y}px) scale(${scale})`,
             transformOrigin: 'center center',
             transition: isDragging || isWheeling ? 'none' : 'transform 80ms ease-out',
-            // Fixed stage box so scale=1 means "SVG fits the viewport". Without
-            // this the SVG renders at its mermaid-emitted intrinsic size and
-            // looks tiny on a 2K screen.
             width: 'calc(var(--preview-width) - 80px)',
             height: 'calc(var(--preview-height) - 140px)',
             userSelect: 'none',
@@ -347,8 +296,6 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
           <Plus className="h-4 w-4" />
         </ToolbarButton>
         <div className="mx-1 h-5 w-px bg-[var(--lightbox-toolbar-border)]" />
-        {/* 复位缩放不占按钮位:双击空白处即可复位(handleMouseDown 链上的
-            onDoubleClick={reset}),位置让给更高频的「标注」。 */}
         {onAnnotate ? (
           <ToolbarButton onClick={onAnnotate} label={t('chat.mermaid.annotate')}>
             <Pen className="h-4 w-4" />

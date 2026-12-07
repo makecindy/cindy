@@ -1,5 +1,3 @@
-// Normal archive/deletion coverage moved to managedWorktreeRecycle.test.ts:
-// non-mutating content snapshots replace the former stash/reapply contract.
 const readWorktreeRuntimePathsMock = vi.hoisted(() => vi.fn(async () => new Set<string>()));
 const reclaimOrphanedRuntimeLeasesMock = vi.hoisted(() => vi.fn(async () => 0));
 vi.mock('../worktree/runtimeLeases', () => ({
@@ -13,13 +11,6 @@ vi.mock('../worktree/runtimeLeases', () => ({
   releaseWorktreeRuntimeLease: async () => {},
   reclaimOrphanedWorktreeRuntimeLeases: reclaimOrphanedRuntimeLeasesMock,
 }));
-/**
- * removeWorktreeForSession / discardPrecreatedWorktree 删除守卫回归:
- *   - live-ref 守卫:其它 live 会话仍引用路径 → 保留;终态引用需确认 runtime 已关闭
- *   - 排除自身:owning session 自己的路径不算引用
- *   - dirty → stash 失败保留 / 成功后继续删
- *   - clean 无引用 → git remove + store.del
- */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import path from 'node:path';
 import fsSync from 'node:fs';
@@ -151,7 +142,6 @@ describe('removeWorktreeForSession', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    // These Git fixtures consume no simulated time; assert the shared budget exactly.
     vi.spyOn(performance, 'now').mockReturnValue(0);
     readWorktreeRuntimePathsMock.mockReset().mockResolvedValue(new Set());
     reclaimOrphanedRuntimeLeasesMock.mockReset().mockResolvedValue(0);
@@ -374,7 +364,6 @@ describe('removeWorktreeForSession', () => {
   });
 
   it.each(['discard', 'cancel'])('%s waits for an in-flight create before deciding the record is absent', async (operation) => {
-    // The race starts inside repository discovery, which requires an existing cwd.
     const fixture = fsSync.mkdtempSync(path.join(os.tmpdir(), 'cindy-create-race-'));
     onTestFinished(() => fsSync.rmSync(fixture, { recursive: true, force: true }));
     const baseRepo = fsSync.realpathSync(fixture);
@@ -570,7 +559,6 @@ describe('removeWorktreeForSession', () => {
       expect(ignoredFilesMock).toHaveBeenNthCalledWith(2, base, quarantinePath);
       expect(gitExecMock).not.toHaveBeenCalledWith(['worktree', 'remove', quarantinePath], base);
       expect(storeMap.get('s1')).toEqual(meta);
-      // Quarantining and restoring must leave the session's DB binding untouched.
       expect(storeSetMock).toHaveBeenCalledTimes(2);
       expect(storeSetMock).toHaveBeenNthCalledWith(
         1,
@@ -638,14 +626,12 @@ describe('removeWorktreeForSession', () => {
         branchDeleted: false,
       });
 
-      // 本轮 preserveDirty 现场生成的 .xdt-removing-* 路径
       const moveCalls = gitExecMock.mock.calls.filter(
         ([args]) => Array.isArray(args) && args[0] === 'worktree' && args[1] === 'move',
       );
       expect(moveCalls).toHaveLength(1);
       const quarantinePath = moveCalls[0][0][3] as string;
 
-      // 原路径与本轮生成路径都要从全局 safe.directory 精确清理(#2627)
       expect(gitExecMock).toHaveBeenCalledWith([
         'config',
         '--global',
@@ -677,7 +663,6 @@ describe('removeWorktreeForSession', () => {
 
     await manager.removeWorktreeForSession('s1', { preserveDirty: true });
 
-    // 目录已删、store.del 已执行; 拿不到锁时不得做无锁 --unset-all, 而是落盘待下次启动补清
     expect(
       gitExecMock.mock.calls.some(([args]) => Array.isArray(args) && args.includes('--unset-all')),
     ).toBe(false);
@@ -706,7 +691,6 @@ describe('removeWorktreeForSession', () => {
   });
 
   it('reconcile skips and drops pending paths re-created by a live worktree', async () => {
-    // 旧删除留下的待办 + 同名新 worktree 已在 store 里占用该路径
     const reusedPath = path.join(BASE_REPO, '.xdt-worktrees', 'reused');
     const orphanPath = path.join(BASE_REPO, '.xdt-worktrees', 'orphan');
     pendingSafeDirectoryCleanups.push(reusedPath, orphanPath);
@@ -718,11 +702,9 @@ describe('removeWorktreeForSession', () => {
 
     await manager.reconcilePendingSafeDirectoryCleanups();
 
-    // 复用路径: 不 --unset-all(条目归新 worktree), 只从待办移除
     expect(
       gitExecMock.mock.calls.some(([args]) => Array.isArray(args) && args.includes(reusedPath)),
     ).toBe(false);
-    // 孤儿路径: 正常清理并出队
     expect(gitExecMock).toHaveBeenCalledWith([
       'config',
       '--global',
@@ -796,8 +778,6 @@ describe('removeWorktreeForSession', () => {
       ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123'],
       BASE_REPO,
     );
-    // config 是 safe.directory 清理的副作用, 其次数随平台拼写数(POSIX 1 次 / Windows
-    // 正反斜杠 2 次)变化, 不参与这里的顺序断言。
     expect(gitOperations.filter((op) => op !== 'config')).toEqual([
       'symbolic-ref',
       'worktree',
@@ -880,17 +860,6 @@ describe('removeWorktreeForSession', () => {
     expect(gitExecMock).not.toHaveBeenCalledWith(expect.arrayContaining(['rev-list']), BASE_REPO);
   });
 
-  /*
-   * Test value (engineering-conventions §3.2)
-   * - Production entry: WorktreeManager.discardPrecreatedWorktreeByRecoveryKey / discardPrecreatedWorktree / createWorktree.
-   * - Bug/rule basis: remote precreated worktree recovery permanently deadlocked with PRECONDITION_FAILED or 60s timeout
-   *   when orphaned runtime leases persisted, directories were already deleted on disk, Multibox repos triggered ignored-file
-   *   scans, or a stuck createWorktree blocked the per-session operation queue.
-   * - Existing coverage gap: prior discard tests did not cover default orphan-lease reclamation on recovery-key discard,
-   *   stale-metadata pruning on ENOENT, Multibox ignored-file bypass, in-flight create abort, or bounded queue timeout.
-   * - Minimal failing inputs: (1) dead-owner lease held during recovery-key discard; (2) ENOENT directory with stale store
-   *   entry; (3) repo with .multibox.toml and ignored files; (4) stuck git worktree add + matching discard; (5) queue stall > 40s.
-   */
   it('discard by recovery key reclaims orphaned runtime leases by default before checking live references', async () => {
     const meta = { ...makeMeta('orphan-discard'), recoveryKey: 'recovery-key-orphan-discard' };
     storeMap.set(meta.sessionId, meta);
@@ -1094,17 +1063,6 @@ describe('removeWorktreeForSession', () => {
     await expect(createPromise).resolves.toMatchObject({ ok: false });
   });
 
-  /*
-   * Test value (engineering-conventions §3.2)
-   * - Production entry: WorktreeManager.cancelPrecreatedWorktree / createWorktree / rollbackPartialCreate.
-   * - Bug/rule basis: (1) path-based cancel with a mismatched path must never abort or seal an in-flight create
-   *   before path verification; (2) background full checkout must receive the create AbortSignal so cancelling
-   *   before metadata publication lets rollback finish without keeping the repository create queue wedged.
-   * - Existing coverage gap: prior abort tests only checked matching recoveryKey aborts during worktree add,
-   *   not wrong-path cancel safety or background full checkout cancellation during rollback.
-   * - Minimal failing inputs: (1) in-flight create + cancel with unrelated path; (2) stuck background full checkout
-   *   aborted during post-stage setup followed by a second create on the same baseRepo.
-   */
   it('cancel with a mismatched path never aborts or seals an in-flight createWorktree', async () => {
     const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-wrong-path-'));
     try {
@@ -1229,7 +1187,6 @@ describe('removeWorktreeForSession', () => {
       await expect(firstCreate).resolves.toMatchObject({ ok: false });
       await expect(cancelPromise).resolves.toEqual({ status: 'absent' });
 
-      // Subsequent create on the same baseRepo must proceed instead of hanging behind rollbackPartialCreate.
       gitExecMock.mockImplementation(async (args: string[]) => {
         if (args[0] === '--version') return { stdout: 'git version 2.50.0\n', stderr: '' };
         if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') {
@@ -1254,10 +1211,6 @@ describe('removeWorktreeForSession', () => {
     }
   });
 
-  // Incomplete staged checkouts (--no-checkout whose background checkout was aborted or failed)
-  // look dirty to plain `git status`. After verifying before and after quarantine that only
-  // missing-from-checkout tracked files exist, precreated discard may force-remove the quarantined
-  // directory; if a user edit appears before quarantine move, it must restore and preserve.
   it('discard pre-created: removes a verified incomplete-checkout worktree after quarantine and preserves if edits appear before move', async () => {
     const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-incomplete-'));
     try {
@@ -1273,7 +1226,6 @@ describe('removeWorktreeForSession', () => {
       storeMap.set('s1', meta);
       isWorktreeDirtyMock.mockResolvedValue(true);
 
-      // 1) User edit appears between initial check and quarantine move -> restore & preserve.
       isIncompleteCheckoutDirtyMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
       await expect(manager.discardPrecreatedWorktree('s1', worktreePath)).resolves.toEqual({
         status: 'preserved',
@@ -1285,7 +1237,6 @@ describe('removeWorktreeForSession', () => {
       );
       expect(storeMap.get('s1')).toEqual(meta);
 
-      // 2) Clean incomplete checkout both before and after quarantine -> force-remove quarantined path.
       gitExecMock.mockClear();
       isIncompleteCheckoutDirtyMock.mockReset().mockResolvedValue(false);
       const baseGit = gitExecMock.getMockImplementation()!;
@@ -1316,9 +1267,6 @@ describe('removeWorktreeForSession', () => {
   });
 });
 
-// Protects getRemovalPreview fast-path classification, concurrent-op recheck, and bounded timeout:
-// orphan REBASE_HEAD must not false-warn dirty, real active ops short-circuit without spawning git,
-// and budget exhaustion returns timed-out without canDiscardChanges.
 describe('getRemovalPreview classification and budget', () => {
   let getRemovalPreview: typeof import('../worktree/WorktreeManager').getRemovalPreview;
 
@@ -1433,7 +1381,6 @@ describe('getRemovalPreview classification and budget', () => {
     }
   });
 
-  // Protects path-existence probe inside OperationBudget (disconnected SMB/NFS mount stall vs ENOENT vs EACCES).
   it('bounds the initial fs.access probe inside the removal budget and distinguishes ENOENT from access errors', async () => {
     const { tmpRoot } = createTempLinkedWorktree();
     const accessSpy = vi.spyOn(fsPromises, 'access');

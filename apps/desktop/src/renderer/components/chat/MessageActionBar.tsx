@@ -1,32 +1,3 @@
-/**
- * MessageActionBar
- * ---------------------------------------------------------------------------
- * Action bar for chat messages (V1.2 spec).
- *
- * Layout:
- *   - Bar gap 2px, align-items: center
- *   - Order is `align`-driven:
- *       align="left"  → [CopyBtn][ForkBtn][EditBtn][MoreMenu][TimeText][CostText]
- *       align="right" → [TimeText][CopyBtn][ForkBtn][EditBtn][MoreMenu] (user)
- *   - Action buttons are 24×24; More uses a pill trigger and a 12px menu
- *     containing message deep-link copy and single-message deletion.
- *   - Icon lucide 14×14, color #737373 (Light) / #a3a3a3 (Dark)
- *     hover color #262626 (Light) / #ffffff (Dark)
- *   - Time text 12px Inter normal, color INVERTED from icon (#a3a3a3 / #737373)
- *
- * Visibility (controlled by parent hover container unless the Bot-only
- * simplified mode keeps the bar visible):
- *   - visible=true  → opacity 1 (mounted, no fade-in per spec)
- *   - visible=false → opacity 0 + pointer-events-none, parent owns 200ms
- *     debounce + 150ms fade-out lifecycle
- *
- * Copy click:
- *   - Writes copyText to clipboard, swaps icon to Check.
- *   - Bar does NOT auto-fade — appearance/disappearance is driven entirely by
- *     hover. Check icon resets to Copy when hover leaves (next hover-in shows
- *     the default Copy icon again).
- */
-
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Check,
@@ -84,83 +55,37 @@ interface MessageActionBarProps {
   sessionId?: string;
   clientId?: string;
   createdAt?: string;
-  /** Plaintext that will hit the clipboard on copy click. */
   copyText: string;
-  /** Message deep link (`cindy://session/<id>?message=<clientId>`) copied by
-   *  the More menu's "copy current conversation link" item. */
   copyLinkText?: string;
-  /** Visual alignment + order only; callbacks determine available actions. */
   align: 'left' | 'right';
-  /** Plugin message role for surfaces whose message layout differs from the chat default. */
   messageRole?: 'user' | 'assistant';
-  /** Whether the parent message is currently hovered. Drives the entire
-   *  fade lifecycle internally so quick re-enters don't replay from 0. */
   hovered: boolean;
-  /** 伙伴对话专属精简态：操作栏常显，隐藏费用和 Fork，并把引用入口外显为“回复”。 */
   simplifiedBotConversation?: boolean;
-  /** Only completed companion replies opt in; ordinary task/user messages do not. */
   readAloudMessage?: { sessionId: string; messageId: string; text: string };
-  /**
-   * 贴在气泡旁的紧凑栏（群聊）：外露引用回复、话题、表情和更多；复制、分享为图片与准确
-   * 时间收进更多菜单，让整栏窄到能放在气泡外侧。话题保持外露：关闭话题面板后焦点要回到
-   * 打开它的按钮上，菜单项做不到。
-   */
   compact?: boolean;
-  /** Private companion messages: persistent footer; topic actions stay in More. */
   companionFooter?: boolean;
-  /** When provided, render a Fork button (user messages fork *before* the
-   *  question; assistant messages fork *through* the reply's turn — the
-   *  parent decides whether to wire it). Returning a promise keeps the
-   *  loading state alive until resolve/reject. The bar dims to opacity 0.6 +
-   *  pointer-events:none for the duration; the Fork icon is replaced with a
-   *  spinning Loader2. */
   onFork?: (options?: ForkAtMessageRunOptions) => Promise<void>;
-  /** Insert this message's anchored conversation link into the active composer. */
   onAddToChat?: () => void;
-  /** 进入「分享为图片」选择模式并预选本条。放在复制按钮右边(产品指定位置)。 */
   onShareAsImage?: () => void;
-  /** Thread replies use the same toolbar geometry as private-chat replies. */
   replyAction?: { onClick: () => void; label: string; count?: number };
-  /** Quote this message into the current timeline's composer (group 引用回复); never opens a Thread. */
   quoteAction?: { onClick: () => void; label: string };
-  /** Extra More-menu items owned by the caller, listed before link copy. */
   menuActions?: Array<{ key: string; label: string; icon: ReactNode; onSelect: () => void; disabled?: boolean }>;
-  /** The caller owns reaction persistence; the toolbar owns its trigger and placement. */
   reactionAction?: { label: string; open: boolean; onOpenChange: (open: boolean) => void; onCloseAutoFocus?: (event: Event) => void; disabled?: boolean; content: ReactNode };
-  /** When provided, the More menu exposes single-message deletion. The
-   *  parent owns confirmation + persistence; the promise keeps the action
-   *  bar disabled until the flow resolves. */
   onDelete?: () => Promise<void>;
-  /** When provided, render an Edit (Pencil) button (last user message only).
-   *  Click is fire-and-forget — the parent owns the inline edit lifecycle. */
   onEdit?: () => void;
   editDisabledReason?: string;
-  /** Move Edit from the bar into the More menu (the task is running: editing
-   *  does not stop it, and the visible button returns once it stops). */
   editInMenu?: boolean;
-  /** When provided, render a Rewind (Undo2) button (user messages only).
-   *  Click is fire-and-forget — the parent owns the dialog lifecycle and
-   *  signals the loading state via `rewindInFlight`. */
   onRewind?: () => void;
-  /** External "rewind in flight" signal — controls icon swap (Undo2 → Loader2)
-   *  and bar dim. Owned by the parent because the in-flight period spans the
-   *  Preview Dialog's open lifetime + commit, which the bar doesn't manage. */
   rewindInFlight?: boolean;
-  /** Per-turn 费用 (USD) — 仅该轮最后一条 assistant 有值, 时间旁显示。 */
   turnMoney?: RegionalMoney;
   turnCostUsd?: number;
   turnCostIsEstimate?: boolean;
-  /** User-visible cumulative cost for the surrounding user round. */
   userTurnMoney?: RegionalMoney;
   userTurnCostUsd?: number;
   userTurnCostIsEstimate?: boolean;
-  /** Per-turn token/cache 明细。旧消息没有时 tooltip 保持旧文案。 */
   turnUsageDetails?: TurnUsageDetails;
 }
 
-// Total time the bar lingers after hover-leave before opacity drops to 0.
-// Acts as a debounce — quick re-enters within this window cancel the fade
-// without resetting opacity, so the bar stays steady at full visibility.
 const LEAVE_DEBOUNCE_MS = 250;
 
 const actionButtonClass = cn(
@@ -216,23 +141,12 @@ export function MessageActionBar({
   const pluginMenuEntries = messageRole === 'user' ? pluginUi.userMenu : pluginUi.assistantMenu;
   const [copied, setCopied] = useState(false);
   const [forking, setForking] = useState(false);
-  // 创建期间保留操作栏；提示在点击后收起，避免遮住确认或恢复选项。
   const [forkTipHovered, setForkTipHovered] = useState(false);
   const [menuActionPending, setMenuActionPending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Radix restores focus to the trigger when a menu closes. Programmatic
-  // focus restoration is treated as `:focus-visible` by Chromium even when
-  // the user opened/closed the menu with a pointer, leaving an unwanted blue
-  // ring behind. Track the latest menu interaction modality so pointer flows
-  // can skip restoration while keyboard flows keep their focus indicator.
   const menuInteractionFromPointerRef = useRef(false);
-  // Fork has its own visible button. Menu-owned actions still dim and block
-  // the whole bar; Fork keeps the More trigger available while it runs.
   const inFlight = forking || menuActionPending || rewindInFlight;
   const moreInFlight = menuActionPending || rewindInFlight;
-  // `visible` is the actual opacity driver. It tracks `hovered` with a
-  // trailing debounce so the bar fades out smoothly (CSS handles the
-  // opacity interpolation from current value, not from 1).
   const [visible, setVisible] = useState(hovered);
   const [focusWithin, setFocusWithin] = useState(false);
   const barVisible = simplifiedBotConversation || visible || menuOpen || forking || reactionAction?.open;
@@ -240,9 +154,6 @@ export function MessageActionBar({
 
   useEffect(() => {
     if (hovered) {
-      // Hover enter — kill any pending fade-out and snap to visible.
-      // CSS transition naturally interpolates from whatever opacity the
-      // element currently sits at (mid-fade values are fine).
       if (leaveTimerRef.current) {
         clearTimeout(leaveTimerRef.current);
         leaveTimerRef.current = null;
@@ -250,7 +161,6 @@ export function MessageActionBar({
       setVisible(true);
       return;
     }
-    // Hover leave — schedule fade after debounce, but don't change opacity yet.
     if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
     leaveTimerRef.current = setTimeout(() => {
       setVisible(false);
@@ -264,11 +174,6 @@ export function MessageActionBar({
     };
   }, [hovered]);
 
-  // Reset the copy icon on the *next* hover-enter, not on hover-leave.
-  // Resetting at leave-time would visually swap ✓ → Copy mid-fade-out
-  // (looks like the icon "snapped back"). By tying the reset to the rising
-  // edge of `hovered`, the bar fades out still showing ✓, then the next
-  // hover starts cleanly with the default Copy icon.
   const prevHoveredRef = useRef(hovered);
   useEffect(() => {
     if (hovered && !prevHoveredRef.current && copied) {
@@ -284,8 +189,6 @@ export function MessageActionBar({
         await navigator.clipboard.writeText(copyText);
         setCopied(true);
       } catch {
-        // Clipboard may be unavailable; fail silently — UX falls back to
-        // the user noticing nothing happened.
       }
     },
     [copyText],
@@ -299,10 +202,7 @@ export function MessageActionBar({
       try {
         await onFork();
       } catch {
-        // useForkAtMessage already maps the error to a user-facing toast.
       } finally {
-        // Reset regardless of outcome — caller toasts on failure, and on
-        // success we usually navigate away anyway so unmount handles it.
         setForking(false);
         setForkTipHovered(false);
       }
@@ -328,7 +228,6 @@ export function MessageActionBar({
       await navigator.clipboard.writeText(copyText);
       toast.success(t('chat.messageActionBar.copied'));
     } catch {
-      // Same silent fallback as the visible copy button.
     }
   }, [copyText, t]);
 
@@ -338,7 +237,6 @@ export function MessageActionBar({
     try {
       await onDelete();
     } catch {
-      // useDeleteMessage already maps persistence failures to a user-facing toast.
     } finally {
       setMenuActionPending(false);
     }
@@ -380,8 +278,6 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  // 分享为图片 — 紧贴复制右侧。点击进入选择模式并预选本条,后续勾选与出口都在
-  // 底部操作条上完成(ShareSelectionBar),所以这里是纯 fire-and-forget。
   const shareBtn = onShareAsImage && (
     <Tooltip.Root key="share">
       <Tooltip.Trigger asChild>
@@ -395,8 +291,6 @@ export function MessageActionBar({
           className={actionButtonClass}
           aria-label={t('chat.shareImage.entry')}
         >
-          {/* iOS 同款分享形状(托盘 + 上箭头,对应 SF Symbols 的
-              square.and.arrow.up);lucide 的 Share2 是三点连线的通用款,不用。 */}
           <Share
             size={14}
             strokeWidth={2}
@@ -459,7 +353,6 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  // 伙伴私聊开了话题按钮时，原来的「回复」（把这条消息引用进输入框）挪到引用位，两者并存。
   const botReplyBtn = !quoteAction && inlineReplyAction && simplifiedBotConversation && onAddToChat && (
     <Tooltip.Root key="bot-reply">
       <Tooltip.Trigger asChild>
@@ -536,13 +429,7 @@ export function MessageActionBar({
           dateTime={createdAt}
           className={cn(
             'inline-flex h-6 items-center text-12 font-normal whitespace-nowrap',
-            // Optical adjustment: nudge time text down 0.5px so its visual
-            // mid-line aligns with the lucide Copy icon glyph center.
             'relative top-[0.5px]',
-            // 视觉分组:user 侧(right)时间在最左、后面跟 4 个操作图标
-            // ([copy][fork][edit][more],彼此 gap-0.5=2px 是一组)。时间与图标组
-            // 之间额外 +6px(共 8px),让"元信息 | 操作组"两段读起来是独立分组
-            // —— 与 assistant 侧 costText 的 ml-1.5 同一间距语言。
             align === 'right' && 'mr-1.5',
             'text-[var(--settings-section-desc)] cursor-default',
           )}
@@ -558,11 +445,8 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  // These modes omit usage entirely. Do not format discarded cost/token tooltips;
-  // compute fresh data again when a render switches back to a regular assistant.
   const [costText, tokensText] = (() => {
     if (companionFooter || compact || align !== 'left' || simplifiedBotConversation) return [null, null];
-    // 用户轮累计优先；没有新字段的历史消息继续显示原始 SDK 分段成本。
     const effectiveTurnMoney =
       turnMoney ??
       (typeof turnCostUsd === 'number' && turnCostUsd > 0
@@ -589,8 +473,6 @@ export function MessageActionBar({
       ...parts.additional.map(formatTurnCostMoney),
     ].join(' + ') : '';
 
-    // 费用 — 样式与 timeText 完全一致(12px + 同色 + 0.5px 光学修正)。
-    // 仅 assistant(align='left')会拿到值;估算值(Codex 折算)表达为 token 价值。
     const turnCostTooltipNode =
       displayedMoney && displayedMoney.amount > 0 && turnUsageDetails ? (
         <span className="whitespace-pre-line">
@@ -611,9 +493,6 @@ export function MessageActionBar({
         )
       );
 
-    // 时间戳之后那一格的排版口径:与 timeText 同为 12px 次要文本 + 0.5px 光学修正;
-    // bar 的 gap-0.5(2px)对两段相邻文本太挤,额外 6px 左距(共 8px)让「时间 | 用量」
-    // 读成两个独立信息组。金额与 token 回退共用同一套 —— 换的是内容,不是位置。
     const metaTextClassName = cn(
       'inline-flex h-6 items-center text-12 font-normal whitespace-nowrap',
       'relative top-[0.5px]',
@@ -621,7 +500,6 @@ export function MessageActionBar({
       'text-[var(--settings-section-desc)] cursor-default',
     );
 
-    // 本轮的速度与推理图：有金额时在费用明细顶部，没有金额时由 token 回退入口打开同一张图。
     const turnTrace = turnUsageDetails?.trace && traceHasChart(turnUsageDetails.trace)
       ? <TurnGenerationTrace trace={turnUsageDetails.trace} /> : undefined;
 
@@ -631,12 +509,6 @@ export function MessageActionBar({
         header={turnTrace} />
     );
 
-    // 金额缺席时的回退:显示本轮 token 总量。成因可能是网关目录整体不下发价格、
-    // 模型不在价表、或订阅估值也 miss —— 对用户都一样,这一格不该因此空着。
-    // 钱算不出来不代表用量算不出来:明细由 main 在 turn 结束时落库,与金额同源。
-    // 看本轮推理量不该取决于价格是否可用（免费模型、价表缺失、估值未命中都会走到这里）：有图时
-    // 这一格与金额一样悬停预览、点击固定，浮窗里是同一张图加 token 明细；不带 sessionId，
-    // 不读取也不显示费用明细。没有图时保持原来的文字提示。
     const tokensText = !(displayedMoney && displayedMoney.amount > 0) &&
       turnUsageDetails &&
       turnUsageDetails.totalTokens > 0 && (() => {
@@ -662,9 +534,6 @@ export function MessageActionBar({
     return [costText, tokensText];
   })();
 
-  // Edit (Pencil) button — last user message only. Enters the inline edit
-  // state owned by UserMessage; keep it disabled while any message action is
-  // in flight so editing cannot race with Fork's history read or a menu action.
   const editBtn = (onEdit || editDisabledReason) && !editInMenu && (
     <Tooltip.Root key="edit">
       <Tooltip.Trigger asChild>
@@ -692,9 +561,6 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  // Rewind、链接复制与单条删除收进 More 菜单；普通任务仍在菜单里提供
-  // “添加到对话”，伙伴对话则将同一动作外显成“回复”。
-  // 面板/行几何遵守 12px container + 8px inner-control 两档圆角。
   const canRewind = Boolean(onRewind);
   const onEditInMenu = editInMenu ? onEdit : undefined;
   const addToChatInMenu = simplifiedBotConversation ? undefined : onAddToChat;
@@ -746,8 +612,6 @@ export function MessageActionBar({
           if (pendingTopicRef.current) {
             pendingTopicRef.current = false;
             event.preventDefault();
-            // The topic panel remembers its opener. Restore the persistent trigger before opening,
-            // rather than leaving it pointing at a menu item that is about to unmount.
             moreTriggerRef.current?.focus();
             replyAction?.onClick();
           } else if (menuInteractionFromPointerRef.current) event.preventDefault();
@@ -922,11 +786,6 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  // 普通任务:
-  // align='left'  → [copy][share][fork][edit][more][time][cost]
-  // align='right' → [time][copy][share][fork][edit][more]   (user)
-  // 伙伴对话:[copy][share][reply][more][time] / [time][copy][share][reply][edit][more]
-  // 贴在气泡旁（compact，群聊）:[引用回复][话题][朗读][表情][编辑][more]，复制、分享与时间收进 more
   const items = companionFooter
     ? [copyBtn, quoteBtn || replyBtn, readAloudBtn, editBtn, moreMenu]
     : compact
@@ -949,7 +808,6 @@ export function MessageActionBar({
 
   return (
     <div
-      // 操作栏是纯交互件:分享图片的光栅化会按这个标记整条剔除,不进产物。
       {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       data-chat-copy-exclude
       onFocus={(event) => {
@@ -963,15 +821,10 @@ export function MessageActionBar({
         companionFooter && 'gap-1 [&>button]:h-8 [&>button]:w-8',
         align === 'right' ? 'justify-end' : 'justify-start',
         companionFooter && (align === 'right' ? 'mr-1.5' : 'ml-1.5'),
-        // 250ms is long enough to perceive the fade without dragging.
-        // Hover re-enters mid-fade interpolate from the current opacity
-        // (browser CSS transition behavior — no replay from 0).
         'transition-opacity duration-[var(--motion-enter)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
         barVisible
           ? 'opacity-100'
           : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto',
-        // Menu-owned actions dim the entire bar and block clicks. Fork only
-        // disables its own button so More remains available.
         moreInFlight && 'opacity-60 pointer-events-none',
       )}
     >
@@ -980,19 +833,10 @@ export function MessageActionBar({
   );
 }
 
-/**
- * The frame that hangs a compact toolbar beside its message bubble (群聊): on the bubble's
- * outer `side`, level with its top, inside the message row so moving the pointer across the gap keeps
- * the row hovered. It shows while the message (`group/message`) is hovered, while keyboard focus is
- * inside, and on touch screens. The reaction picker takes its place while open. The bubble must be `relative`.
- * Private topics keep the toolbar below content; bare group topics place it on the trailing edge.
- */
 export function BubbleHoverToolbar({ side, placement = 'side', open = false, marker, children }: {
   side: 'left' | 'right';
-  /** `side` hangs outside a message bubble; `overlay` floats at top-right of a bare thread row. */
   placement?: 'side' | 'overlay';
   open?: boolean;
-  /** A data attribute that names this toolbar for its caller's tests and checks. */
   marker?: `data-${string}`;
   children: ReactNode;
 }) {

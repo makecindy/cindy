@@ -1,21 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：通过真实 loopback HTTP + createHostIpcProxy + createHostIpcRoute +
- *   createHostIpcBindings 全链路验证阶段 4 Batch 4A 新增的 4 族共 18 条通用 IPC 通道
- *   （maker-browser、maker-mcp、maker-pi-packages、maker-plugins）的真实读写持久化、参数校验、
- *   owner-stamp 隔离、profileHold 写拒绝（含只读列表不升级 legacy 明文 header、锁内阻断）、
- *   Codex/Pi MCP 环境刷新、Pi 包运行时失效与返回形状一致性（零 result_mismatch）。
- * - Bug／规则依据：docs/host/headless-runtime-plan.md 第 4 批 Batch 4A；
- *   所有写通道受 profileHold 守卫且不得在持有期间触发 SQLite/磁盘回写，所有变更广播带 owner stamp，
- *   保留内置 MCP 名与 essential 插件必须拒绝篡改。
- * - 现有覆盖缺口：ipc-route.test.mjs 仅测通用准入与桩表，未端到端覆盖这 18 条通道的真实 SQLite、
- *   文件系统持久化、bot 上下文预览、duplicate 锁内持有中断、Pi 包失效与 inline setup 投递。
- * - 最小失败输入：profileHold 期间调用 open-for-login / custom:create / duplicates:choose /
- *   pi-packages:mutate / plugins:set-enabled / plugin-setup:submit-inline；held 期间 list 含旧明文
- *   header 行不改库；reserved builtin MCP id；essential 插件写开关；非法 duplicate id /
- *   mutationTarget / botSessionId；非挂起 setup requestId。
- * - tier：进程内联调（真实 loopback HTTP + 真实临时目录 + 内存 SQLite，无外部进程、无 setTimeout）。
- */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -32,6 +14,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostMcpHarnessRefresher } from './maker-mcp.ts';
 import { makerPluginsIpcBindings } from './maker-plugins.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
@@ -220,7 +203,7 @@ async function createBatch4aHarness(t, overrides = {}) {
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable,
     log: event => events.push(event),
-    bindings: createHostIpcBindings(baseDeps),
+    bindings: createHostIpcBindings(baseDeps, testAssemblyContext({ profileDir, assertWritable })),
   });
 
   const server = createHostServer({
@@ -303,7 +286,6 @@ test('maker-browser: status probe, open-for-login typed error, and profileHold w
     () => h.invoke('maker:browser:open-for-login'),
     err => err.code === 'PRECONDITION_FAILED',
   );
-  // Read-only status still succeeds while held.
   assert.equal((await h.invoke('maker:browser:status')).detected, true);
   h.assertNoResultMismatch();
 });
@@ -317,7 +299,6 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
     },
   });
 
-  // Insert a legacy plaintext-header row directly and verify held read does NOT write back to SQLite.
   await h.dbClient.drizzle.insert(customMcpServers).values({
     id: 'legacy_srv',
     name: 'Legacy',
@@ -348,7 +329,6 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
   );
 
   h.setHeld(false);
-  // Reserved builtin server id rejected.
   await assert.rejects(
     () => h.invoke('maker:mcp:custom:create', {
       id: 'cindy', name: 'Reserved', transport: 'http', url: 'https://example.com/mcp', headers: {},
@@ -356,7 +336,6 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
     err => err.code === 'INVALID_PARAMS',
   );
 
-  // Create succeeds even when best-effort harness invalidation throws.
   assert.deepEqual(
     await h.invoke('maker:mcp:custom:create', {
       id: 'srv1',
@@ -371,7 +350,6 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
   assert.equal(h.mcpBroadcasts.length, 1);
   assert.deepEqual(h.mcpBroadcasts[0], getActiveDataOwnerPushStamp());
 
-  // Duplicate create rejected with ALREADY_EXISTS.
   await assert.rejects(
     () => h.invoke('maker:mcp:custom:create', {
       id: 'srv1', name: 'Dup', transport: 'http', url: 'https://example.com/mcp', headers: {},
@@ -379,7 +357,6 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
     err => err.code === 'ALREADY_EXISTS',
   );
 
-  // Update missing id rejected with NOT_FOUND; existing id succeeds.
   await assert.rejects(
     () => h.invoke('maker:mcp:custom:update', {
       id: 'missing', name: 'Missing', transport: 'http', url: 'https://example.com/mcp', headers: {},
@@ -393,7 +370,6 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
     { ok: true },
   );
 
-  // Bot context preview: missing bot -> NOT_FOUND, valid bot -> agentKind + available projection.
   providers = [{ name: 'srv1', isEnabled: () => true }];
   await assert.rejects(
     () => h.invoke('maker:mcp:custom:list', { agentKind: 'claude-code', botSessionId: 'missing-bot' }),
@@ -445,16 +421,13 @@ test('maker-mcp: custom CRUD, reserved names, bot context preview, and zero SQLi
     botSessionId: 'bot-sess-1',
   });
   assert.equal(codexPreview.agentKind, 'codex');
-  // SSE transport is unavailable on Codex.
   assert.equal(codexPreview.servers.find(s => s.id === 'srv1')?.available, false);
 
-  // Refresh & delete.
   assert.deepEqual(await h.invoke('maker:mcp:custom:refresh'), { ok: true });
   assert.deepEqual(await h.invoke('maker:mcp:custom:delete', 'srv1'), { ok: true });
   const afterDelete = await h.invoke('maker:mcp:custom:list');
   assert.equal(afterDelete.servers.some(s => s.id === 'srv1'), false);
 
-  // Duplicates: invalid id -> INVALID_PARAMS; unknown valid hex id -> NOT_FOUND.
   await assert.rejects(
     () => h.invoke('maker:mcp:duplicates:choose', { id: 'not-a-sha256', choice: 'cindy' }),
     err => err.code === 'INVALID_PARAMS',
@@ -517,7 +490,6 @@ test('maker-pi-packages: list, mutate validation, partial runtime convergence, a
   assert.equal(listed.available, true);
   assert.equal(listed.packages.length, 1);
 
-  // Invalid mutationTarget rejected before calling store.
   await assert.rejects(
     () => h.invoke('maker:pi-packages:mutate', {
       action: 'set-enabled',
@@ -529,7 +501,6 @@ test('maker-pi-packages: list, mutate validation, partial runtime convergence, a
   );
   assert.equal(mutateCalls, 0);
 
-  // Valid remove triggers runtime invalidation and surfaces runtimeConvergence: 'partial' when close fails.
   const mutated = await h.invoke('maker:pi-packages:mutate', {
     action: 'remove',
     source: 'npm:pi-demo@1.0.0',
@@ -563,7 +534,6 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-batch4a-proj-'));
   t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
 
-  // Verify null positional args (JSON serialization of undefined) and botContext projection.
   const allWithBot = await h.invoke('maker:plugins:list', null, true, {
     botId: 'bot-1',
     agentKind: 'claude-code',
@@ -574,11 +544,9 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
   assert.ok(feishuItem);
   assert.equal(feishuItem.available, true);
 
-  // Collab get-state echoes collabWorkspaceKind.
   const collabState = await h.invoke('maker:plugins:get-state', 'collab', projectDir, 'project');
   assert.equal(collabState.collabWorkspaceKind, 'project');
 
-  // Essential plugin modification rejected with PERMISSION_DENIED.
   await assert.rejects(
     () => h.invoke('maker:plugins:set-enabled', 'memory', false),
     err => err.code === 'PERMISSION_DENIED',
@@ -588,7 +556,6 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
     err => err.code === 'PERMISSION_DENIED',
   );
 
-  // Ordinary plugin set/clear persists without triggering shared Codex/Pi MCP refresh.
   assert.deepEqual(await h.invoke('maker:plugins:set-enabled', 'feishu_bot', false), { codexMcpRefreshed: true });
   assert.equal(h.counts().piInvalidatedCount, 0);
   assert.equal(codexRefreshReasons.length, 0);
@@ -596,7 +563,6 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
   assert.deepEqual(await h.invoke('maker:plugins:clear-enabled', 'feishu_bot'), { codexMcpRefreshed: true });
   assert.equal((await h.invoke('maker:plugins:get-state', 'feishu_bot')).userOverride, null);
 
-  // Global/browser plugin triggers Pi invalidation + Codex MCP refresh (and surfaces busy deferred state).
   codexBusy = true;
   assert.deepEqual(await h.invoke('maker:plugins:set-enabled', 'browser', false), { codexMcpRefreshed: false });
   assert.equal(h.counts().piInvalidatedCount, 1);
@@ -605,7 +571,6 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
   assert.deepEqual(await h.invoke('maker:plugins:clear-enabled', 'browser'), { codexMcpRefreshed: true });
   assert.equal(h.counts().piInvalidatedCount, 2);
 
-  // Project-level override round-trip.
   assert.equal(await h.invoke('maker:plugins:set-project-enabled', projectDir, 'feishu_bot', false), undefined);
   assert.deepEqual(
     (await h.invoke('maker:plugins:get-state', 'feishu_bot', projectDir)).projectOverride,
@@ -620,7 +585,6 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
   assert.equal(h.counts().piInvalidatedCount, 4);
   assert.equal(codexRefreshReasons.length, 4);
 
-  // Inline setup submit routes to GhostSetupInteractionBridge.
   const receivedSubmits = [];
   h.setupBridge.open(
     'sess-setup-1',
@@ -655,7 +619,6 @@ test('maker-plugins: list, get-state, global/project policy persistence, Codex M
     err => err.code === 'INVALID_PARAMS',
   );
 
-  // profileHold rejects writes.
   h.setHeld(true);
   await assert.rejects(
     () => h.invoke('maker:plugins:set-enabled', 'feishu_bot', false),
@@ -703,11 +666,9 @@ test('createHostDeferredCodexRestart.refreshMcpEnvironment refreshes when idle a
   });
   t.after(() => deferred.service.clear());
 
-  // Idle path refreshes bridge once and finalizes cleanly.
   assert.deepEqual(await deferred.refreshMcpEnvironment('mcp updated'), { codexMcpRefreshed: true });
   assert.deepEqual([retired, shutdowns, prepares, finalized], [1, 1, 1, 1]);
 
-  // Busy path defers without tearing down the active bridge.
   busy = true;
   assert.deepEqual(await deferred.refreshMcpEnvironment('mcp updated while busy'), { codexMcpRefreshed: false });
   assert.equal(shutdowns, 1);
@@ -754,7 +715,6 @@ test('mid-flight profileHold aborts inside duplicate lock without disk write and
     }),
   });
 
-  // Create overlapping custom MCP server so duplicate detection finds a real pair.
   await h.invoke('maker:mcp:custom:create', {
     id: 'shared_srv',
     name: 'Shared Server',
@@ -767,9 +727,6 @@ test('mid-flight profileHold aborts inside duplicate lock without disk write and
   assert.equal(dupReport.connections.length, 1);
   const dupId = dupReport.connections[0].id;
 
-  // Test mid-flight profileHold inside createHostMcpDuplicateChoices.saveMcpDuplicateChoice:
-  // flip held right as listRegistrableCustomMcpServers resolves (after ingress check, before updateAtomic).
-  // Use a fresh non-existent owner dir to verify NEITHER parent dir NOR .lock file is created while held.
   const untouchedOwnerDir = path.join(h.profileDir, 'owners', 'owner-batch4a-untouched');
   configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch4a-untouched' });
   const dupPreferences = createHostMcpDuplicateChoices(
@@ -810,7 +767,6 @@ test('mid-flight profileHold aborts inside duplicate lock without disk write and
   );
   configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch4a' });
 
-  // Also verify withCrossProcessLock beforeAttempt stops before touching or reclaiming a pre-existing lock.
   const heldLockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-batch4a-lock-'));
   t.after(() => fs.rmSync(heldLockDir, { recursive: true, force: true }));
   const heldLockPath = path.join(heldLockDir, 'prefs.json.lock');
@@ -833,12 +789,10 @@ test('mid-flight profileHold aborts inside duplicate lock without disk write and
   assert.equal(lockStatAfter.ino, lockStatBefore.ino);
   assert.equal(fs.readFileSync(heldLockPath, 'utf8'), JSON.stringify({ pid: 999999, nonce: 'stale-owner' }));
 
-  // When not held, duplicates:choose via real HTTP persists and broadcasts MCP_CHANGED.
   assert.deepEqual(await h.invoke('maker:mcp:duplicates:choose', { id: dupId, choice: 'cindy' }), { ok: true });
   const afterChoose = await h.invoke('maker:mcp:duplicates:list');
   assert.equal(afterChoose.connections[0].choice, 'cindy');
 
-  // Verify runPiPackageMutationIpcBoundary preserves PRECONDITION_FAILED instead of flattening to PI_PACKAGE_MUTATION_FAILED.
   throwHoldInsideMutate = true;
   await assert.rejects(
     () => h.invoke('maker:pi-packages:mutate', {
@@ -920,13 +874,11 @@ if (args[0] === 'update' && fs.existsSync(${JSON.stringify(gatePortFile)})) {
     getPiPackages: () => piPackages,
   });
 
-  // 1) Cold cache + missing pi-package-home while held: returns unavailable, ZERO mkdir, ZERO spawn.
   const heldList = await h.invoke('maker:pi-packages:list');
   assert.deepEqual(heldList, { available: false, packages: [] });
   assert.equal(fs.existsSync(path.join(userDataDir, 'pi-package-home')), false);
   assert.equal(fs.existsSync(spawnLogPath), false);
 
-  // 2) Mutate enters lock unheld, resolves opaque target via list, then held flips before native update spawn.
   held = false;
   flipHoldAfterList = true;
   const opaqueTarget = `cindy-pi-package:${crypto.createHash('sha256').update('npm:pi-demo@1.0.0').digest('hex')}`;
@@ -944,7 +896,6 @@ if (args[0] === 'update' && fs.existsSync(${JSON.stringify(gatePortFile)})) {
   assert.equal(fs.existsSync(path.join(userDataDir, 'pi-package-home', 'cindy-package-state.json')), false);
   assert.equal(piPackages.store.hasActiveMutation(), false);
 
-  // 3) Admitted native mutation exposes hasActiveMutation() and whenMutationsIdle() for hold handoff.
   held = false;
   flipHoldAfterList = false;
   let releaseChild;
@@ -1144,7 +1095,6 @@ test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switc
     createdAt: 1,
   });
 
-  // 1) Preferred chain is codex (SSE unavailable), while accepted runtime fallback is claude-code (SSE available).
   acceptSessionRuntimeMutation({
     sessionId: 'bot-preview-1',
     source: 'fallback',
@@ -1164,7 +1114,6 @@ test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switc
   assert.equal(fallbackPreview.agentKind, 'claude-code');
   assert.equal(fallbackPreview.servers.find(s => s.id === 'sse_only')?.available, true);
 
-  // 2) Staged pending switch intent overrides current runtime for preview.
   pendingIntent = {
     targetAgentKind: 'pi',
     model: 'glm',
@@ -1180,7 +1129,6 @@ test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switc
   pendingIntent = undefined;
   clearSessionRuntimeControlState('bot-preview-1');
 
-  // 3) Model-group primary route uses dryRun pick without committing.
   activeSelection = {
     chain: [{ harness: 'codex', model: 'gpt-5', providerId: 'xd', effort: 'high', fastMode: false, modelGroup: 'grp-1' }],
     followsCindyDefault: false,
@@ -1194,7 +1142,6 @@ test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switc
   assert.equal(groupPreview.servers.find(s => s.id === 'sse_only')?.available, true);
   assert.equal(groupCommitCalls, 0);
 
-  // 4) Empty effective chain returns NOT_FOUND (matching Desktop), never falling back to sessions.agentKind.
   activeSelection = { chain: [], followsCindyDefault: true };
   await assert.rejects(
     () => h.invoke('maker:mcp:custom:list', {
@@ -1237,7 +1184,6 @@ test('P2-6: Account A MCP harness refresh never invalidates Account B Pi runtime
   const pendingRefresh = h.invoke('maker:mcp:custom:refresh');
   await codexStartedPromise;
 
-  // Switch active owner from A to B and replace global mcpRuntime while A's Codex refresh is awaiting.
   configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch4a-b' });
   activeMcpRuntime = runtimeB;
 
@@ -1267,7 +1213,6 @@ test('P2-7: legacy valid custom MCP config with >64 headers and long URL edits c
   assert.ok(existing);
   assert.equal(Object.keys(existing.headers).length, 65);
 
-  // Rename only and re-save over real Host HTTP IPC.
   assert.deepEqual(
     await h.invoke('maker:mcp:custom:update', {
       ...existing,
@@ -1305,7 +1250,6 @@ process.exit(0);
     piBinaryPath: fakePiPath,
   });
 
-  // Peer holds the cross-process Pi mutation lock.
   const lockPath = path.join(userDataDir, 'pi-package-home.mutation.lock');
   let peerEntered;
   const peerEnteredPromise = new Promise(resolve => { peerEntered = resolve; });
@@ -1322,7 +1266,6 @@ process.exit(0);
   );
   await peerEnteredPromise;
 
-  // Start A's mutation while peer holds the lock; verify active tracking begins immediately before lock acquisition.
   const updateReq = { action: 'update', source: 'npm:pi-demo@1.0.0' };
   const pendingMutation = piPackages.store.mutatePiPackage(
     updateReq,
@@ -1330,13 +1273,11 @@ process.exit(0);
   );
   assert.equal(piPackages.store.hasActiveMutation(), true);
 
-  // Close A's Pi package store while peer STILL holds the lock: A must cancel its lock wait and drain cleanly.
   const closePromise = piPackages.close();
   await assert.rejects(() => pendingMutation, err => err.code === 'OWNER_CHANGED');
   await closePromise;
   assert.equal(piPackages.store.hasActiveMutation(), false);
 
-  // Now peer releases the lock; verify the cancelled mutation never touched Pi and new mutations are refused.
   releasePeer();
   await peerLock;
   assert.equal(fs.existsSync(spawnLogPath), false, 'cancelled Pi waiter must never spawn after peer releases lock');
@@ -1356,11 +1297,6 @@ test('Round-2 P1-2: withCrossProcessLock rechecks guard inside quarantineAdvisor
   fs.utimesSync(lockPath, staleDate, staleDate);
   const statBefore = fs.statSync(lockPath, { bigint: true });
 
-  // Trigger held dynamically once our reclaim gate file is published and we
-  // reach the post-second-inspection guard right before fsp.rename(lockPath, quarantinePath):
-  //   1st check with gate: inside acquireAdvisoryReclaimGate after findActiveReclaimGate
-  //   2nd check with gate: inside quarantineAdvisoryLock before second inspectStaleAdvisoryLock
-  //   3rd check with gate: inside quarantineAdvisoryLock after second inspectStaleAdvisoryLock, before rename
   const gateDir = `${lockPath}.reclaim.d`;
   let checksWithOwnGate = 0;
   await assert.rejects(
@@ -1458,7 +1394,6 @@ test('Round-2 P1-4: real ExternalChromeBackend blocks native start when profileH
     }),
   });
 
-  // Case 1: profileHold flips during ExternalChromeBackend's second (inner) status probe.
   const openHeld = h.invoke('maker:browser:open-for-login');
   await innerStatusStartedPromise;
   h.setHeld(true);
@@ -1468,7 +1403,6 @@ test('Round-2 P1-4: real ExternalChromeBackend blocks native start when profileH
   assert.equal(nativeStartCalls, 0, 'native start must not run after held flips during inner status');
   assert.equal(createRuntimeCalls, 0, 'createRuntime must not run after held flips during inner status');
 
-  // Case 2: owner switches during inner status probe -> OWNER_CHANGED and zero native start.
   h.setHeld(false);
   innerStatusStartedPromise = resetInnerWait();
   const openOwnerSwitch = h.invoke('maker:browser:open-for-login');
@@ -1532,7 +1466,6 @@ test('Round-2 P1-5: existing Bot MCP preview reader refreshes bot-route-applied.
     createdAt: 1,
   });
 
-  // 1) First preview with missing bot-route-applied.v1.json -> picks preferred codex (SSE unavailable).
   const firstPreview = await h.invoke('maker:mcp:custom:list', {
     agentKind: 'codex',
     botSessionId: 'bot-applied-1',
@@ -1540,7 +1473,6 @@ test('Round-2 P1-5: existing Bot MCP preview reader refreshes bot-route-applied.
   assert.equal(firstPreview.agentKind, 'codex');
   assert.equal(firstPreview.servers.find(s => s.id === 'sse_applied')?.available, false);
 
-  // 2) An independent writer (e.g. Desktop / another reconciler instance) runs acceptTaskChoice and writes bot-route-applied.v1.json.
   const independentAppliedStore = createBotRouteAppliedStore(() => ownerScopedUserDataPath());
   const independentReconciler = createBotModelRouteReconciler({
     ownerEpoch: () => 'writer-epoch',
@@ -1561,7 +1493,6 @@ test('Round-2 P1-5: existing Bot MCP preview reader refreshes bot-route-applied.
   });
   await independentReconciler.acceptTaskChoice('bot-applied-1');
 
-  // 3) Query the SAME existing Host preview reader again: must invalidate the initial-ENOENT cache and see Claude!
   const secondPreview = await h.invoke('maker:mcp:custom:list', {
     agentKind: 'codex',
     botSessionId: 'bot-applied-1',
@@ -1569,7 +1500,6 @@ test('Round-2 P1-5: existing Bot MCP preview reader refreshes bot-route-applied.
   assert.equal(secondPreview.agentKind, 'claude-code');
   assert.equal(secondPreview.servers.find(s => s.id === 'sse_applied')?.available, true);
 
-  // 4) Independent writer replaces the file with a stale key -> SAME reader refreshes again and returns codex.
   await independentAppliedStore.set('bot-applied-1', '["different-config"]');
   const thirdPreview = await h.invoke('maker:mcp:custom:list', {
     agentKind: 'codex',

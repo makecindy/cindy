@@ -1,7 +1,3 @@
-/** Real Chromium + production Desktop viewer, with a loopback synthetic host.
- * Usage: node apps/desktop/scripts/remote-desktop-viewer-smoke.mjs <Vite origin> <Chrome path> [win32|darwin]
- * No account, OS capture, credential, or remote input. Artifacts live in a unique OS temp dir.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -311,8 +307,6 @@ try {
     ),
     'menu keyboard navigation never reaches the remote computer',
   );
-  // Fixed short choices use the shared segmented control; reselecting the current
-  // option keeps the fixture's negotiated settings unchanged.
   const checkSegmented = async (name, option, screenshot) => {
     const group = settings.getByRole('radiogroup', { name, exact: true });
     const choice = group.getByRole('radio', { name: option, exact: true });
@@ -355,8 +349,6 @@ try {
   const shortcutStart = await host.evaluate(() => window.inputs.length);
   await viewer.keyboard.press(modifier + '+c');
   await viewer.keyboard.press(modifier + '+v');
-  // Shortcuts act on the remote clipboard as complete key combos; only panel
-  // actions transfer content between computers.
   const shortcutKeys = () =>
     host.evaluate(
       ({ start, codes }) =>

@@ -2,7 +2,6 @@ import { parseSessionDeepLinkUrl } from './sessionLinks';
 
 export interface MobileBotStartedTask {
   sessionId: string;
-  /** Title from the receipt; the live title wins when known. */
   title: string | null;
   created: boolean;
 }
@@ -38,7 +37,6 @@ function readReceiptObject(value: unknown): Record<string, unknown> | null {
           const found = readReceiptObject(JSON.parse(candidate));
           if (found) return found;
         } catch {
-          // ignore non-JSON lines
         }
       }
       return null;
@@ -61,7 +59,6 @@ function readReceiptObject(value: unknown): Record<string, unknown> | null {
 }
 
 export function startedTaskFromTool(toolName: string, input: unknown, content: string): MobileBotStartedTask | null {
-  // A truncated wrapper loses the inner tool name; require the send receipt's wake kind.
   const projected = toolName.endsWith('call_tool') && input == null;
   if (!projected && !isSendToSessionTool(toolName, input)) return null;
   const receipt = readReceiptObject(content);

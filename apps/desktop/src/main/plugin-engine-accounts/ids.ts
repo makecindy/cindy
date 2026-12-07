@@ -1,9 +1,3 @@
-/**
- * Provider ids of plugin engines: `acp-plugin:<plugin instance>:<engine id>` is the engine's own
- * provider; `…~<8 lowercase letters or digits>` is a separate provider the user took one of its
- * accounts out into (subscription-account-pools.md 插件引擎的账号). Engine ids never contain `~`, so
- * an older Cindy reads a taken-out provider as an engine it does not know and refuses it.
- */
 import { randomBytes } from 'node:crypto';
 
 import { ACP_PLUGIN_PROVIDER_PREFIX } from '@cindy/maker-core';
@@ -12,13 +6,10 @@ import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE } from './store.js';
 
 export interface PluginEngineProviderRef {
   providerId: string;
-  /** `<plugin instance>:<engine id>`, the registry key. */
   engineKey: string;
   ghostId: string;
   harnessId: string;
-  /** Null for the engine's own provider. */
   suffix: string | null;
-  /** Non-null when this task pairs the harness with a Cindy host model provider (`…@<hostProviderId>`). */
   hostProviderId?: string;
 }
 

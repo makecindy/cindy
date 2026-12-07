@@ -1,10 +1,3 @@
-/**
- * Companion-launched collaboration context handoff:
- * When the user starts an independent collaboration task from a companion's chat,
- * both the Lead companion and the first Worker need the recent conversation from
- * the origin chat so neither side starts blind.
- */
-
 export interface CompanionContextHistoryItem {
   role: string;
   content: unknown;
@@ -16,16 +9,16 @@ const MAX_TURN_CHARS = 700;
 const MAX_TOTAL_EXCERPT_CHARS = 4500;
 const MAX_SOURCE_LINK_ENTRIES = 200;
 
-const collabLeadSourceSessions = new Map<string, string>();
+const collabLeadSourceSessions = new Map<string, { sessionId: string; untilMs: number }>();
 
-export function rememberCollabLeadSourceSession(leadSessionId: string, sourceSessionId: string): void {
+export function rememberCollabLeadSourceSession(leadSessionId: string, sourceSessionId: string, untilMs: number): void {
   const lead = leadSessionId.trim();
   const source = sourceSessionId.trim();
   if (!lead || !source || lead === source) return;
   if (collabLeadSourceSessions.has(lead)) {
     collabLeadSourceSessions.delete(lead);
   }
-  collabLeadSourceSessions.set(lead, source);
+  collabLeadSourceSessions.set(lead, { sessionId: source, untilMs });
   while (collabLeadSourceSessions.size > MAX_SOURCE_LINK_ENTRIES) {
     const oldest = collabLeadSourceSessions.keys().next().value;
     if (!oldest) break;
@@ -33,8 +26,16 @@ export function rememberCollabLeadSourceSession(leadSessionId: string, sourceSes
   }
 }
 
-export function getCollabLeadSourceSession(leadSessionId: string): string | undefined {
-  return collabLeadSourceSessions.get(leadSessionId);
+export async function readCollabLeadSourceExcerpt<T>(
+  leadSessionId: string,
+  limit: number | undefined,
+  order: 'asc' | 'desc' | undefined,
+  readNewestFirst: (query: { sessionId: string; toMs: number; limit: number }) => Promise<T[]>,
+): Promise<T[] | undefined> {
+  const source = collabLeadSourceSessions.get(leadSessionId);
+  if (!source) return undefined;
+  const items = await readNewestFirst({ sessionId: source.sessionId, toMs: source.untilMs, limit: Math.min(limit ?? 8, 12) });
+  return order === 'asc' ? [...items].reverse() : items;
 }
 
 export function forgetCollabLeadSourceSession(leadSessionId: string): void {
@@ -78,10 +79,6 @@ function normalizeMessageText(raw: unknown): string {
   return `${collapsed.slice(0, MAX_TURN_CHARS - 1).trimEnd()}…`;
 }
 
-/**
- * Formats recent `user` / `assistant` messages (either chronological or newest-first)
- * into a bounded chronological transcript excerpt for handoff.
- */
 export function formatCompanionSourceExcerpt(
   items: readonly CompanionContextHistoryItem[],
   companionName: string,
@@ -102,7 +99,6 @@ export function formatCompanionSourceExcerpt(
   const recentLines = lines.slice(-MAX_RECENT_TURNS);
   if (recentLines.length === 0) return null;
 
-  // Keep the most recent turns if total length exceeds the budget
   const kept: string[] = [];
   let total = 0;
   for (let i = recentLines.length - 1; i >= 0; i -= 1) {
@@ -155,11 +151,6 @@ export function buildCompanionWorkerSourceContext(params: {
   ].join('\n');
 }
 
-/**
- * Formats the clickable entry message posted into a participating companion's canonical chat
- * when it starts (Lead) or is invited to (Worker) a collaboration task.
- * Uses Cindy's native `[title](cindy://session/<id>)` deep-link chip syntax.
- */
 export function formatCompanionCollabEntryMessage(params: {
   role: 'lead' | 'worker';
   title?: string | null;

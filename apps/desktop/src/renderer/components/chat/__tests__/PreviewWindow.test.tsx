@@ -1,22 +1,4 @@
 // @vitest-environment jsdom
-/**
- * PreviewWindow.test.tsx — shared non-modal preview window.
- *
- * Production entry: the real `PreviewWindow` shell (used by every converted
- * attachment viewer) plus the pure geometry module behind its drag/resize.
- * Observable results: the conversation behind stays focusable/editable, Tab is
- * not trapped, focus enters on open and returns to the opener on close, the
- * window can be dragged and resized inside the viewport, and clicking the
- * conversation does not close it.
- *
- * Bug / rule basis: 2026-11-25 regression — a Markdown attachment covered the
- * conversation with a modal scrim and a trapped FocusScope; DESIGN.md §14.2
- * (ordinary Tab traversal) and docs/design-rules/attachment-preview.md.
- * Gap: TextLightboxInteraction.test.tsx covers one real viewer (.md) but not
- * the shared geometry, drag/resize, focus return or close paths.
- * Minimum failing input: one mounted preview with a background composer.
- * Tier: unit (jsdom, no I/O, no real timers beyond a 0ms focus-restore tick).
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
@@ -44,7 +26,6 @@ import { PreviewWindow } from '../PreviewWindow';
 
 const VIEWPORT = { width: 1280, height: 800 };
 
-// jsdom has no PointerEvent; the shell keys gestures by pointerId.
 if (!('PointerEvent' in window)) {
   class PointerEventStub extends MouseEvent {
     pointerId: number;
@@ -122,9 +103,6 @@ describe('preview window geometry', () => {
     }
   });
 
-  // Regression: shrinking the main window used to leave the footer and resize
-  // handle below the bottom edge, because height was capped to the full
-  // viewport while top was still pinned to the 40px title-bar strip.
   it('keeps the whole window on screen after the viewport shrinks', () => {
     const opened = initialPreviewWindowRect({ width: 1280, height: 800 });
     for (const viewport of [
@@ -146,7 +124,6 @@ describe('preview window geometry', () => {
       left: start.left - 40,
       top: start.top + 20,
     });
-    // The right dock has no room to grow to the right until it is moved left.
     const moved = movePreviewWindowRect(start, -120, 0, VIEWPORT);
     const bigger = resizePreviewWindowRect(moved, 60, 30, VIEWPORT);
     expect(bigger.width).toBeGreaterThan(moved.width);
@@ -172,7 +149,6 @@ describe('PreviewWindow shell', () => {
     expect(panel.style.pointerEvents).toBe('auto');
     expect(panel.style.position).toBe('absolute');
     expect((document.querySelector('[data-scroll-container]') as HTMLElement).style.overflowY).toBe('');
-    // An untrapped FocusScope leaves Tab alone.
     expect(fireEvent.keyDown(panel, { key: 'Tab' })).toBe(true);
 
     const composer = screen.getByLabelText('composer') as HTMLInputElement;
@@ -215,8 +191,6 @@ describe('PreviewWindow shell', () => {
     const shrunk = Number.parseFloat(panel.style.width);
     expect(shrunk).toBeLessThan(before.width);
     expect(Number.parseFloat(panel.style.height)).toBeLessThan(before.height);
-    // The default right dock already reaches the right edge; growing back is
-    // bounded by the viewport, but must never shrink further.
     fireEvent.pointerMove(window, { pointerId: 8, clientX: 240, clientY: 230 });
     expect(Number.parseFloat(panel.style.width)).toBeGreaterThan(shrunk);
     expect(Number.parseFloat(panel.style.width)).toBeLessThanOrEqual(window.innerWidth);
@@ -259,7 +233,6 @@ describe('preview keyboard ownership', () => {
     composer.focus();
     expect(previewOwnsKeyboardFocus(panel)).toBe(false);
     expect(previewWindowOwnsShortcut(key({ key: 'f', ctrlKey: true }), panel)).toBe(false);
-    // The foreground preview still owns Escape while focus is in the composer.
     expect(previewWindowOwnsEscape(key(), panel)).toBe(true);
   });
 

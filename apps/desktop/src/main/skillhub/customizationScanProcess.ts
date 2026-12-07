@@ -10,8 +10,6 @@ interface ParentPort {
   once(event: 'message', listener: (event: { data: CustomizationScanRequest }) => void): void;
 }
 
-// A fixed, one-shot utility entry. It has no renderer bridge, credentials,
-// managed-plugin resolver or write commands; discovery semantics stay in core.
 const parentPort = (process as unknown as { parentPort?: ParentPort }).parentPort;
 parentPort?.once('message', async ({ data: request }) => {
   if (!request || typeof request.id !== 'string') return;

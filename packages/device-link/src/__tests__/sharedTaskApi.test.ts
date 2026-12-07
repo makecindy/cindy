@@ -23,8 +23,6 @@ it('reads extended host device IDs in the shared task list', async () => {
   await expect(api.list()).resolves.toEqual([expect.objectContaining({ hostDeviceId: ' 主机~1 ' })]);
 });
 describe('sharedTask management client', () => {
-  // Multi-relay lists: unavailable IDs reach the Host without becoming task rows.
-  // Previous coverage only exercised one complete list. Unit, no real waits.
   it('preserves unavailable authority IDs for reconciliation and validates them', async () => {
     const { api, request } = setup();
     request.mockResolvedValue({ sharedTasks: [], unavailableSharedTaskIds: ['private-task'], authorityIncomplete: true });
@@ -152,8 +150,6 @@ describe('sharedTask management client', () => {
     request.mockResolvedValue({ sharedTasks: [snapshot(), snapshot()] });
     await expect(api.list()).rejects.toThrow('Duplicate');
   });
-  // Unit, protocol-compatibility.md: forward-compatible optional sessionSource
-  // survives create/list/get and falls back once if an older strict relay rejects it.
   it('propagates optional sessionSource and falls back cleanly on older strict relays', async () => {
     const { api, request } = setup();
     request.mockResolvedValueOnce({ sharedTaskId: 'sharedTask', revision: 1 });

@@ -10,7 +10,6 @@ export interface OrcaWorkerBroadcastWindow {
   };
 }
 
-/** 向所有存活窗口广播 Orca worker 变更，单个窗口失败不影响其它窗口刷新。 */
 export function broadcastOrcaWorkerChangedToWindows(
   windows: Iterable<OrcaWorkerBroadcastWindow>,
   leadSessionId: string,
@@ -20,7 +19,6 @@ export function broadcastOrcaWorkerChangedToWindows(
     try {
       win.webContents.send(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
     } catch {
-      // Best-effort UI refresh only.
     }
   }
 }

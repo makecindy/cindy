@@ -9,7 +9,6 @@ import { useSharedTaskApi } from './useSharedTaskApi';
 import { revokedDevicesStore } from './revokedDevicesStore';
 import { watchSharedTaskAccess } from './sharedTaskAccessWatch';
 
-/** Only the foreground guest task reconciles membership; other peers are untouched. */
 export function useSharedTaskAccess(deviceId: string | undefined, sessionId: string, appActive: boolean) {
   const api = useSharedTaskApi();
   const { accountGeneration } = useAuth();

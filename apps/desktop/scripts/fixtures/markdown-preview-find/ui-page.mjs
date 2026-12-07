@@ -125,8 +125,6 @@ export default {
       await ui.capture('json-search');
       return;
     }
-    // Keep a search open behind the preview to exercise retargeting and the
-    // editor capture listener that used to consume the same shortcut first.
     const editor = ['background-editor', 'loading-editor', 'source-background-editor'].includes(ui.case);
     const projectSearch = ui.case === 'background-project-search';
     const projectInput = page.locator('input[data-workdir-search-input]');
@@ -177,8 +175,6 @@ export default {
       try {
         await page.evaluate(() => window.dispatchEvent(new Event('fixture-preview-ready')));
         await card.getByText('1/2', { exact: true }).waitFor({ timeout: 3000 });
-        // The first result is below the fold: loading must reveal it without
-        // another keystroke that would otherwise skip to the second result.
         await page.waitForFunction(() => {
           const root = document.querySelector('[data-text-lightbox-search-root]');
           const match = [...(CSS.highlights.get('cindy-find-in-page-active') || [])][0];
@@ -196,9 +192,6 @@ export default {
       }
     }
     await card.getByRole('heading', { name: 'Markdown 查找验证', exact: true }).waitFor();
-    // UI regression: source mode used to lose the preview ownership marker,
-    // allowing global/background editor capture handlers to steal Find/Escape.
-    // Use both real search implementations and the real source editor.
     if (['source-find', 'source-background-editor'].includes(ui.case)) {
       await card.getByRole('button', { name: await ui.t('attachmentPreview.find'), exact: true }).click();
       const sourceInput = card.locator('[data-doc-search-bar] input');
@@ -235,7 +228,7 @@ export default {
     await ui.capture('preview-find-opened');
     await body.waitFor();
     const input = card.getByRole('searchbox');
-    await input.click(); // Actual hit-testing catches the original z-index defect.
+    await input.click();
     await input.fill('苹果');
     await card.getByText('1/2', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => {
@@ -246,7 +239,6 @@ export default {
     if (ui.case === 'fullscreen-video') {
       const video = card.locator('video');
       await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2);
-      // Find must not focus a hidden sibling of the fullscreen video.
       await page.keyboard.press('Escape');
       await input.waitFor({ state: 'detached' });
       await video.evaluate(async player => {
@@ -258,8 +250,6 @@ export default {
       await page.keyboard.press(findKey);
       assert.equal(await input.count(), 0);
       assert.equal(await video.evaluate(player => document.activeElement === player), true);
-      // Regression #8481: with find closed, the native fullscreen exit may
-      // precede delivery of that same Escape. Keep the actual preview mounted.
       await video.evaluate(async player => {
         const changed = new Promise(resolve => document.addEventListener('fullscreenchange', resolve, { once: true }));
         await document.exitFullscreen();
@@ -286,8 +276,6 @@ export default {
         if (order === 'key-first') {
           await page.keyboard.press('Escape');
         } else {
-          // Actual Fullscreen API plus Chromium events exercises the alternate
-          // OS ordering; this is not a second native-keyboard claim.
           await video.evaluate(async player => {
             const changed = new Promise(resolve => document.addEventListener('fullscreenchange', resolve, { once: true }));
             await document.exitFullscreen();
@@ -352,7 +340,6 @@ export default {
       await ui.capture('tooltip-keeps-search');
     }
     if (ui.case === 'ime-escape') {
-      // Chromium composition/key event sequence, not a native IME candidate UI.
       await input.dispatchEvent('compositionstart');
       await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true });
       await input.dispatchEvent('compositionend');
@@ -395,9 +382,6 @@ export default {
     await page.keyboard.press('Shift+Enter');
     await card.getByText('1/2', { exact: true }).waitFor();
     if (ui.case === 'outside-focus') {
-      // The shared PreviewWindow is non-modal: Tab can leave the preview and
-      // come back, and focusing a control in the conversation stays there.
-      // Keep the "close find first, then close document" Escape order below.
       const backgroundTrigger = page.getByTestId('open-preview');
       for (const key of ['Tab', 'Shift+Tab']) {
         await input.focus();
@@ -412,7 +396,7 @@ export default {
         assert.equal(left, true, `${key} can leave the preview instead of looping inside it`);
         await backgroundTrigger.focus();
         assert.equal(await backgroundTrigger.evaluate(el => document.activeElement === el), true);
-        assert.equal(await card.count(), 1); // the preview stays open
+        assert.equal(await card.count(), 1);
         let returned = false;
         for (let tab = 0; tab < 20; tab += 1) {
           await page.keyboard.press('Tab');
@@ -423,8 +407,6 @@ export default {
         }
         assert.equal(returned, true, 'Tab can return from the conversation');
         await input.focus();
-        // The backdrop is intentionally aria-hidden and not focusable. Move into
-        // the readable document instead of requiring an inaccessible Tab stop.
         await body.click({ position: { x: 20, y: 120 } });
         await page.locator('[role="tooltip"]').waitFor({ state: 'detached' });
         assert.equal(await input.evaluate(el => document.activeElement === el), false);
@@ -444,7 +426,7 @@ export default {
     await body.click({ position: { x: 20, y: 120 } });
     await page.keyboard.down('Escape');
     await input.waitFor({ state: 'detached' });
-    await page.keyboard.down('Escape'); // Repeated keydown from the same physical press.
+    await page.keyboard.down('Escape');
     await page.keyboard.up('Escape');
     await page.locator('[data-text-lightbox-overlay]').evaluate(async el => {
       await Promise.all(el.getAnimations().map(animation => animation.finished.catch(() => {})));
@@ -466,11 +448,8 @@ export default {
     }
     if (ui.case === 'focus-restore') {
       assert.equal(await opener.evaluate(el => document.activeElement === el), true);
-      // A toolbar tooltip owns its own Escape before the document. Reopen it
-      // deterministically because the held-key check may already have dismissed it.
       await body.click({ position: { x: 20, y: 120 } });
       await opener.focus();
-      // Pointer focus intentionally suppresses Tip; reopen through real keyboard focus.
       await page.keyboard.press('Shift+Tab');
       await page.keyboard.press('Tab');
       const tooltip = page.getByRole('tooltip', { name: await ui.t('chat.textLightbox.copyAll'), exact: true });
@@ -479,7 +458,6 @@ export default {
       await tooltip.waitFor({ state: 'detached' });
       assert.equal(await card.isVisible(), true);
     }
-    // Settle hover/focus tooltips before checking the document's own Escape.
     await body.click({ position: { x: 20, y: 120 } });
     await page.locator('[role="tooltip"]').waitFor({ state: 'detached' });
     await page.keyboard.press('Escape');

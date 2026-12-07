@@ -1,9 +1,3 @@
-/**
- * Host IPC bindings for the `maker-runtime-routes` registry family:
- * - `maker:api-key:present`
- * - `maker:claude-session-route:get`
- */
-
 import { readClaudeSessionRoute } from '../../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import type { HostUsageService } from '../agent/usage-service.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';

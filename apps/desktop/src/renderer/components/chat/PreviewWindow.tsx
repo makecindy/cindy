@@ -30,46 +30,23 @@ import {
   type PreviewWindowRect,
 } from './previewWindowGeometry';
 
-/**
- * Shared non-modal shell for Desktop attachment previews.
- *
- * The portal layer spans the viewport but is `pointer-events: none`, so the
- * conversation behind it stays readable, scrollable, selectable and editable.
- * Only the floating panel takes pointer events. There is no scrim, no scroll
- * lock and no Tab trap: focus still enters the window on open and returns to
- * the opener on close, but ordinary Tab traversal reaches the message bar
- * (DESIGN.md §14.2). The header's blank area and its grip drag the window; the
- * bottom-right corner resizes it. Closing stays with each viewer's own button,
- * Escape, or an optional click on the panel's bare background — clicking the
- * conversation never closes the preview.
- */
 export type PreviewWindowAttrs = HTMLAttributes<HTMLDivElement> & {
   [key: `data-${string}`]: unknown;
 };
 
 export interface PreviewWindowProps {
   children: ReactNode;
-  /** Accessible name of the non-modal dialog. */
   ariaLabel: string;
-  /** Centered 480×360 surface for files that cannot be rendered. */
   compact?: boolean;
-  /** Extra height for compact windows with a collection footer. */
   extraHeight?: number;
-  /** Focus this element on open instead of the window itself. */
   initialFocusRef?: RefObject<HTMLElement | null>;
-  /** Let FocusScope focus the first toolbar control (document previews). */
   focusFirstOnOpen?: boolean;
-  /** Callers that gate keyboard shortcuts on the foreground layer. */
   panelRef?: Ref<HTMLDivElement>;
-  /** Click on the panel's bare background closes; children keep their clicks. */
   onBackgroundClick?: () => void;
-  /** Let a loading fallback close on Escape before its viewer has mounted. */
   onEscape?: () => void;
   className?: string;
   style?: CSSProperties;
-  /** Attributes on the full-viewport portal layer (existing data-* consumers). */
   layerAttrs?: PreviewWindowAttrs;
-  /** Attributes on the floating panel (existing data-* consumers, handlers). */
   panelAttrs?: PreviewWindowAttrs;
 }
 
@@ -128,8 +105,6 @@ export function PreviewWindow({
     };
   }, []);
 
-  // A Suspense fallback has no viewer mounted yet, but Escape still belongs to
-  // the foreground preview (and must not reach global voice input).
   useEffect(() => {
     if (!onEscape) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -139,8 +114,6 @@ export function PreviewWindow({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [onEscape]);
 
-  // FileLightbox learns whether a file is renderable only after its content is
-  // read; switching to the compact surface must re-initialize the geometry.
   useEffect(() => {
     const key = `${compact}:${extraHeight}`;
     if (geometryKey.current === key) return;
@@ -250,7 +223,6 @@ export function PreviewWindow({
           onClick={handleClick}
         >
           {children}
-          {/* Muted grip: no new copy, and no drag of the OS window. */}
           <div
             data-preview-window-drag-handle
             aria-hidden="true"

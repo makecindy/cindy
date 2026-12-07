@@ -1,34 +1,3 @@
-/**
- * PdfPreview — 在 FileBodyView 里用 pdf.js 渲染 .pdf 文件。
- *
- * 资源:
- *   - worker 通过 ?url import,Vite 在 dev / build 都会发出可访问 URL。
- *   - cmaps / standard_fonts 在 vite.renderer.config.ts 的 pdfjsAssetsPlugin
- *     里挂在 /pdfjs/ 下(同源 `self`,CSP connect-src 已覆盖)。CJK PDF 没
- *     cmaps 会显示成方块。
- *   - PDF 字节:经 `readFileBytes` IPC 以 Uint8Array 读入(可结构化克隆,
- *     无 base64 中转),喂给 pdf.js `getDocument({ data })`。**不走**
- *     `getDocument({ url })` 直接 fetch xdt-file://——那会要求把 xdt-file:
- *     放进 CSP connect-src。xdt-file:// 本身受扩展名白名单 + 敏感目录黑名单
- *     约束(见 localFileProtocol.ts),并非任意文件;但放进 connect-src 会让
- *     整个渲染进程脚本可 fetch 这些白名单媒体的字节(超出 PDF 预览所需)。
- *     改走 IPC 后:不进 renderer 的 fetch 面、按发送方可信校验 + 与用户附件
- *     同一套 main 侧路径策略、硬上限 30MB;失败以 IpcError 抛出 → 占位卡。
- *
- * 视觉:
- *   - 容器灰底跟仓库其它预览容器对齐 (#f5f5f5 / #2c2c2a)。
- *   - 每页画在独立 <canvas> 里,白底 (无论 light/dark theme),模拟实体纸。
- *     **不要**在容器上加 filter: invert — 会把页面里的图片也反色。
- *   - 加载失败 / 不是合法 PDF → 退回 UnrenderablePlaceholder。
- *
- * 性能:
- *   - 只给滚动容器当前可见(加一小段预取窗口)的页面创建并渲染 canvas。
- *   - 页面离开窗口时取消仍在运行的 RenderTask,并清空已完成的 canvas,避免
- *     长 PDF 把所有页面的位图一直留在 renderer 内存中。
- *   - canvas 的 backing-store DPR 有上限且受单页像素预算约束;CSS 纸张尺寸
- *     不变,因此高 DPI 与超大页面都不会把内存放大到不可控。
- */
-
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -54,24 +23,15 @@ import { getPdfScale, type PdfDimensions, type PdfZoom } from './pdfZoom';
 
 const log = createLogger('PdfPreview');
 
-// worker 只需要配一次。pdfjs.GlobalWorkerOptions 是模块级单例,多次赋值无害。
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-/** 高 DPI 屏幕最多保留 2x backing store,避免无界放大位图。 */
 export const PDF_PREVIEW_MAX_DPR = 2;
-/**
- * 单页 canvas 的最大像素数(宽×高)。4M 像素约 16MB RGBA,而 rootMargin
- * 只会让少量邻近页面同时 rasterize;超大页面会按同一预算自动降采样。
- */
 export const PDF_PREVIEW_MAX_CANVAS_PIXELS = 4_000_000;
-/** 没有得到页面尺寸前的 A4-ish 占位,让滚动条先有稳定的可用高度。 */
 const PDF_PAGE_PLACEHOLDER_SIZE = { width: 612, height: 792 };
-/** 离视口 400px 预取,滚动到下一页时不需要等到完全进入才开始绘制。 */
 const PDF_PAGE_ROOT_MARGIN = '400px 0px 400px 0px';
 
 export interface PdfPreviewProps {
   workdir: string;
-  /** workdir-relative POSIX path */
   relPath: string;
   size: number;
   mtimeMs: number;
@@ -84,19 +44,11 @@ type RenderState =
 
 type PageRenderState = 'idle' | 'rendering' | 'rendered';
 
-/** RenderTask 的最小结构,避免把 pdf.js 的构建类型泄漏到组件状态。 */
 type ActiveRenderTask = {
   cancel: () => void;
   promise: Promise<unknown>;
 };
 
-/**
- * 计算 canvas backing-store 的像素倍率。
- *
- * CSS viewport 使用当前缩放比例;只有真实像素倍率会因 DPR / budget
- * 降低。允许结果小于 1 是有意的:超大纸张必须硬守像素预算,不能以一次渲染
- * 分配数十或数百 MB 的 RGBA buffer。
- */
 export function getPdfRenderPixelRatio(
   cssWidth: number,
   cssHeight: number,
@@ -106,13 +58,9 @@ export function getPdfRenderPixelRatio(
   const dpr = Math.min(safeDpr, PDF_PREVIEW_MAX_DPR);
   const width = Math.max(1, cssWidth);
   const height = Math.max(1, cssHeight);
-  // Divide separately to avoid overflowing the area of very large viewports.
   const budgetRatio =
     Math.sqrt(PDF_PREVIEW_MAX_CANVAS_PIXELS) / Math.sqrt(width) / Math.sqrt(height);
-  // The canvas allocation rounds each side up to at least one pixel. For a
-  // very thin page, area alone would then allow its long side to exceed 4M.
   const minSideBudgetRatio = PDF_PREVIEW_MAX_CANVAS_PIXELS / Math.max(width, height);
-  // Extremely large finite viewports may need ratios below Number.EPSILON.
   return Math.min(dpr, budgetRatio, minSideBudgetRatio);
 }
 
@@ -121,14 +69,11 @@ function cancelRenderTask(task: ActiveRenderTask | null) {
   try {
     task.cancel();
   } catch {
-    // pdf.js cancellation is best-effort and can race document destruction.
   }
 }
 
 function clearCanvas(canvas: HTMLCanvasElement | null) {
   if (!canvas) return;
-  // Resizing to 0 releases the backing store immediately in Chromium. The
-  // element itself stays mounted so a subsequent intersection can reuse it.
   canvas.width = 0;
   canvas.height = 0;
   canvas.style.width = '0px';
@@ -167,9 +112,6 @@ function PdfPage({
   useEffect(() => {
     if (isVisible) return;
 
-    // A completed page is also cleared when it leaves the prefetch window.
-    // Keeping only nearby pages makes long documents bounded by the viewport
-    // rather than by total page count.
     cancelRenderTask(renderTaskRef.current);
     renderTaskRef.current = null;
     clearCanvas(canvasRef.current);
@@ -180,13 +122,11 @@ function PdfPage({
   useEffect(() => {
     if (!isVisible) return;
     let cancelled = false;
-    // Metadata is loaded only for nearby pages, independently of raster scale.
     void pdf
       .getPage(pageNumber)
       .then((loaded) => {
         if (cancelled) return;
         const natural = loaded.getViewport({ scale: 1 });
-        // The parent captures the old layout before committing paper dimensions.
         onSize(pageNumber, { width: natural.width, height: natural.height });
         setPage(loaded);
       })
@@ -244,9 +184,6 @@ function PdfPage({
           await textTask.render();
         }
       } catch (error) {
-        // Leaving the viewport intentionally rejects RenderTask.promise with
-        // RenderingCancelledException. It is not a failed PDF and must not
-        // replace the whole preview with an error placeholder.
         if (
           cancelled ||
           (error &&
@@ -278,7 +215,6 @@ function PdfPage({
       data-pdf-page={pageNumber}
       data-pdf-page-placeholder={renderState !== 'rendered' ? 'true' : undefined}
       aria-busy={renderState !== 'rendered'}
-      // PDF 纸张自身的小圆角，属内容几何（DESIGN.md §5 插画登记，阴影见 §6）
       className="relative mb-2 shrink-0 overflow-hidden rounded-sm bg-white shadow-sm last:mb-0"
       style={{
         width: `${Math.floor(pageSize.width)}px`,
@@ -329,7 +265,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
   const [pageInput, setPageInput] = useState<string | null>(null);
   const anchor = useRef<{ page: number; fraction: number; left: number } | null>(null);
   const captureAnchor = useCallback(() => {
-    // Several metadata results can be batched into the same layout commit.
     if (anchor.current) return;
     const root = scrollContainerRef.current;
     if (!root) return;
@@ -352,8 +287,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
   );
   const zoomBy = useCallback(
     (factor: number) => {
-      // Fit modes may lie outside the manual range. Clamp in the requested
-      // direction only, so zooming out can never enlarge a very large sheet.
       const next =
         factor < 1
           ? Math.min(scale, Math.max(0.1, scale * factor))
@@ -367,8 +300,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       const previous = pageSizesRef.current[page];
       if (previous?.width === size.width && previous?.height === size.height) return;
       captureAnchor();
-      // Commit dimensions and restore the anchor together. An unrelated render
-      // must not consume a snapshot while a resize update is still pending.
       flushSync(() => setPageSizes((sizes) => ({ ...sizes, [page]: size })));
     },
     [captureAnchor],
@@ -506,11 +437,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
 
     (async () => {
       try {
-        // 读字节走 main 侧受策略约束的 IPC(可信发送方校验、拒敏感路径、
-        // 硬上限 30MB),以 Uint8Array 直接交给 pdf.js —— 不用 getDocument({
-        // url }) 让渲染进程 fetch xdt-file://(那需要放开 CSP connect-src)。
-        // 越权 / 超上限 / 读失败时 IPC 以 IpcError reject,由下方 catch 落
-        // 占位卡。详见文件头注释。
         const { bytes } = await window.electronAPI.readFileBytes({ filePath: absPath });
         if (cancelled) return;
         loadingTask = pdfjs.getDocument({
@@ -551,15 +477,9 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       cancelled = true;
       searchGeneration.current++;
       passwordReply.current = null;
-      // destroy 两者:loadingTask 中止未完成的加载;pdfDoc 释放已解析文档的
-      // worker / 渲染资源(promise resolve 后仅 destroy loadingTask 不够,
-      // 中途导航离开会泄漏文档)。destroy 幂等,两者都调是安全的。
       void loadingTask?.destroy();
       void loadedPdf?.destroy();
     };
-    // size/mtimeMs 进依赖:同一路径的文件被就地改写(agent 重生成 PDF 等)时
-    // relPath 不变但 mtimeMs/size 变,需要重新读字节 + 重渲染,否则预览会停在
-    // 旧内容直到用户切走再切回。FileBodyView 正是为此把 size/mtimeMs 传进来。
   }, [workdir, relPath, size, mtimeMs, retry]);
 
   useEffect(() => {
@@ -569,10 +489,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       return;
     }
 
-    // Electron supports IntersectionObserver, but keep the preview usable in
-    // test shells and older embedded runtimes that do not provide it. With no
-    // observer there is no reliable scroll signal, so render the first page
-    // only instead of eagerly rasterizing an entire long document.
     if (typeof IntersectionObserver === 'undefined') {
       setVisiblePages(new Set([1]));
       return;
@@ -581,9 +497,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
     let disposed = false;
     const observer = new IntersectionObserver(
       (entries) => {
-        // disconnect() cannot retract a callback that the browser already
-        // queued. Ignore it after cleanup so an old document cannot mark a
-        // same-numbered page in the replacement document visible.
         if (disposed) return;
         setVisiblePages((current) => {
           const next = new Set(current);
@@ -606,9 +519,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       {
         root: scrollContainerRef.current,
         rootMargin: PDF_PAGE_ROOT_MARGIN,
-        // A huge page may never expose 1% of its area, even while filling the
-        // viewport. Observe any intersection, including after its placeholder
-        // expands to the real page size, so it cannot remain blank on screen.
         threshold: 0,
       },
     );
@@ -622,11 +532,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
   useEffect(() => {
     if (state.kind !== 'error' || !pdfDoc) return;
 
-    // The error branch unmounts PdfPage first, cancelling sibling RenderTasks.
-    // Release the parsed document as well instead of retaining its worker-side
-    // resources for as long as the fallback card remains open. The loading
-    // effect may destroy the same proxy again on prop change/unmount; pdf.js
-    // destroy is idempotent.
     setPdfDoc(null);
     setPageCount(0);
     setVisiblePages(new Set());
@@ -657,8 +562,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         onScroll={() => {
           const root = scrollContainerRef.current;
           if (!root) return;
-          // A short final page cannot align with the viewport's top. At the
-          // bottom, keep the last page selected instead of reporting its neighbor.
           if (root.scrollTop > 0 && root.scrollHeight - root.clientHeight - root.scrollTop <= 1) {
             setCurrentPage(pageCount);
             return;
@@ -672,8 +575,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
         className="relative min-h-0 w-full flex-1 overflow-auto bg-[var(--surface)]"
         style={{ scrollbarGutter: 'stable', overflowAnchor: 'none' }}
       >
-        {/* Align pages to a shared left edge: a wide page must not push narrower
-          placeholders outside the observer's horizontal viewport. */}
         <div ref={pagesHostRef} className="mx-auto flex w-fit flex-col items-start gap-2 px-4 py-6">
           {pdfDoc &&
             Array.from({ length: pageCount }, (_, index) => (

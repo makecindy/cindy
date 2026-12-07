@@ -1,26 +1,4 @@
 import { AttachmentCollectionPreview, useOpeningCollection } from './AttachmentCollection';
-/**
- * VideoLightbox
- * ---------------------------------------------------------------------------
- * Floating video player rendered via the shared `PreviewWindow`. Mirrors
- * ImageLightbox but adapted for <video>:
- *
- *   - Shell: non-modal floating window, 200ms fade, no scrim and no background
- *     scroll lock; the conversation behind stays usable.
- *   - Focus: the window moves focus to <video> on open and restores the opener
- *     on close, without trapping Tab (DESIGN.md §14.2).
- *   - Esc key closes (same gesture suppression as ImageLightbox for menu close)
- *   - A click on the panel's bare background or its backdrop button closes;
- *     clicks ON <video controls> do not close (seek / pause stay usable), and
- *     clicking the conversation behind never closes.
- *   - Right-click (xdt-video:// only): 复制视频 / 打开视频所在目录。复制走
- *     OS 原生文件剪贴板(Win/Mac),粘贴出来是文件本体而不是字节流。
- *   - <video controls autoPlay loop preload="auto"> — autoplay is fine because
- *     the user explicitly clicked the cover to open the lightbox. Audio
- *     previews do not loop, and leaving always pauses and releases the element:
- *     a paused element can keep its decoder and audio pipeline alive, so the
- *     source is detached before the player goes away.
- */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, FolderOpen } from 'lucide-react';
@@ -63,22 +41,11 @@ export function VideoLightbox(props: VideoLightboxProps) {
   );
 }
 
-/**
- * Drop the element's source instead of only pausing it.
- *
- * Pausing stops the clock but keeps the media resource attached, so Chromium may
- * keep decoding audio after the element leaves the DOM — the reported symptom on
- * Windows is sound that only the system mixer can stop. Detaching the source and
- * running the load algorithm releases the pipeline (the spec also resets
- * currentTime there, so callers that need the position must read it first).
- */
 function releaseMediaElement(el: HTMLMediaElement | null): void {
-  // The close handler or playback bus may already have released the source.
   if (!el || (!el.hasAttribute('src') && !el.srcObject)) return;
   try {
     el.pause();
   } catch {
-    /* 元素已 detach — 静默 */
   }
   if (el.srcObject) el.srcObject = null;
   el.removeAttribute('src');
@@ -104,7 +71,6 @@ function VideoLightboxContent({
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    // load() 会把 currentTime 归零,续播位置必须先取。
     const time = videoRef.current?.currentTime;
     releaseMediaElement(videoRef.current);
     setIsVisible(false);
@@ -114,8 +80,6 @@ function VideoLightboxContent({
   useEffect(() => {
     const el = videoRef.current;
     if (!el || isClosingRef.current) return;
-    // Chromium can autoplay a detached element. Attach the source only after
-    // React commits the preview, so a discarded render cannot start playback.
     const unregister = registerMedia(el);
     el.setAttribute('src', src);
     return () => {
@@ -133,7 +97,6 @@ function VideoLightboxContent({
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || document.fullscreenElement) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
-      // Multiple non-modal previews can be open; only the foreground one closes.
       if (!claimPreviewWindowEscape(e, panelRef.current)) return;
       handleClose();
     };
@@ -226,7 +189,6 @@ function VideoLightboxContent({
             ) : undefined
           }
         />
-        {/* biome-ignore lint/a11y/useMediaCaption: user-provided local videos do not include caption tracks. */}
       <Media
           ref={videoRef}
         controls
@@ -237,8 +199,6 @@ function VideoLightboxContent({
           onLoadedMetadata={() => {
             if (videoRef.current) videoRef.current.currentTime = initialTime;
           }}
-          // controls 视频在 Chromium 本就在 Tab 序里;显式写出是为了 jsdom 单测
-        // (jsdom 只认带 tabindex 的元素可聚焦,焦点进入 lightbox 的断言依赖它)。
         tabIndex={0}
         style={{
             width: kind === 'audio' ? 'min(640px, calc(var(--preview-width) - 80px))' : 'calc(var(--preview-width) - 80px)',
@@ -249,8 +209,6 @@ function VideoLightboxContent({
           position: 'relative',
           zIndex: 1,
         }}
-        // 关键：视频层位于 backdrop button 之上，controls 的拖拽/点击
-        // 只应该作用在 video 自身，不能触发任何父层关闭逻辑。
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
         onContextMenu={(e) => {
@@ -260,8 +218,6 @@ function VideoLightboxContent({
           setMenuPos({ x: e.clientX, y: e.clientY });
         }}
         onError={() => {
-          // Playback errors also include blocked sources, offline devices and
-          // unsupported codecs; they do not prove that a file was deleted.
             setFailed(true);
         }}
       />

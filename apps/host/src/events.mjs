@@ -1,22 +1,10 @@
-/**
- * Runtime event hub for the browser client.
- *
- * The renderer consumes one event stream (`maker.onEvent`) for everything that
- * happens in a task: the input queue dispatches turns, the agent streams, the
- * queue emits its projection. The host keeps the subscribers and fans out.
- *
- * Events are stamped with a strictly monotonic sequence ID (`seq`), and a bounded
- * history buffer is maintained so clients reconnecting via `/events` (with
- * `Last-Event-ID` or `?since=<seq>`) can replay missed events in order.
- */
-
 import { randomUUID } from 'node:crypto';
 
-/** In-process delivery metadata. The SSE JSON event keeps its existing fields. */
 export const MESSAGE_METADATA_REFRESH = Symbol('message metadata refresh');
 
 export function createEventHub() {
   const subscribers = new Set();
+  const nativeProgress = new Set();
   const runtime = randomUUID();
   const MAX_HISTORY = 1000;
   let currentSeq = 0;
@@ -27,6 +15,15 @@ export function createEventHub() {
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
+    },
+    subscribeNativeProgress(listener) {
+      nativeProgress.add(listener);
+      return () => nativeProgress.delete(listener);
+    },
+    publishNativeProgress(event) {
+      for (const listener of nativeProgress) {
+        try { listener(event); } catch { }
+      }
     },
     publish(rawEvent) {
       if (!rawEvent || typeof rawEvent !== 'object') return null;
@@ -40,7 +37,6 @@ export function createEventHub() {
         try {
           listener(event);
         } catch {
-          // A broken browser tab must not break the runtime.
         }
       }
       return event;

@@ -1,4 +1,3 @@
-// These suites exercise real archive I/O in Node; Electron worker isolation is covered separately.
 vi.mock('../worktree/recoveryArchiveWorkerClient', async () => {
   const { executeRecoveryArchiveTask } = await import('../worktree/recoveryArchiveTask');
   return { runRecoveryArchiveTask: executeRecoveryArchiveTask };
@@ -39,7 +38,6 @@ vi.mock('../worktree/worktreeStore', () => ({
 vi.mock('../localDb/client/current', () => ({ getDbClient: () => ({ readLocalWorktreeReferences: async () => state.refs }) }));
 vi.mock('../worktree/runtimeLeases', async (original) => ({
   ...await original<typeof import('../worktree/runtimeLeases')>(),
-  // Model an old owner profile that cannot see the borrower's shared leases.
   readWorktreeRuntimePaths: async () => state.runtimePaths,
 }));
 vi.mock('../worktree/gitExec', async (original) => {
@@ -49,8 +47,6 @@ vi.mock('../worktree/gitExec', async (original) => {
       GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' } };
     if (!args.includes('multibox')) return actual.gitExec(args, cwd, isolated);
     if (args.includes('--version')) return { stdout: 'Multibox fixture', stderr: '' };
-    // The optional CLI is not installed in CI: model its verified external contract with
-    // real Git metadata/checkouts plus the two carried fixture files, not a fake restore.
     const native = args.map((arg) => arg === 'multibox' ? 'worktree' : arg)
       .filter((arg) => arg !== '--json' && arg !== '--wait');
     const result = await actual.gitExec(native, cwd, isolated);
@@ -114,8 +110,6 @@ describe('worktree recovery with real Git', () => {
     return meta;
   };
 
-  // #6625: existing recovery cases do not bridge a durable runner record to the
-  // audit and storage status. Real Git and an offline RPC peer require git-integration.
   it.each(['direct', 'registration', 'database'] as const)('explains worktree retention from Pi records via %s', async (source) => {
     const name = `pi-recycle-${source}`;
     const meta = await createFixture(name);
@@ -173,7 +167,7 @@ process.stdin.on('end', () => process.exit(0));
     const runner = exec(process.execPath, [runnerFile, configFile], {
       cwd, env: { PATH: process.env.PATH }, timeout: 10_000,
     });
-    void runner.catch(() => {}); // Surfaced by the await below; allow time for the readiness probe.
+    void runner.catch(() => {});
     const recycle = () => recycleManagedWorktree(meta, { canRemove: async () => true });
     let retained: Awaited<ReturnType<typeof readRecycleRecord>>;
     const checkRetention = async () => {
@@ -183,8 +177,6 @@ process.stdin.on('end', () => process.exit(0));
     };
 
     const checkDiagnostic = async (reason: string, referenced: true | null | 'active') => {
-      // #12640: the Host reads must preserve the reason without synchronously
-      // resolving the same real worktree in either the list or the audit.
       const syncRealpath = vi.spyOn(syncFs, 'realpathSync');
       const asyncRealpath = vi.spyOn(fs, 'realpath');
       try {
@@ -199,7 +191,6 @@ process.stdin.on('end', () => process.exit(0));
         await auditRegisteredWorktrees();
         expect.soft(syncRealpath.mock.calls.filter(([value]) => value === meta.path)).toHaveLength(0);
         if (referenced === true) {
-          // One for the reference/metadata view, plus the existing journal lookup.
           expect(asyncRealpath.mock.calls.filter(([value]) => value === meta.path)).toHaveLength(2);
         }
       } finally {
@@ -209,7 +200,6 @@ process.stdin.on('end', () => process.exit(0));
       const audit = JSON.parse(await fs.readFile(path.join(state.root, 'worktree-audit.json'), 'utf8'));
       const entry = audit.entries.find((item: { path: string }) => item.path === meta.path);
       expect(entry).toMatchObject({ directory: 'present' });
-      // The live runner can update its durable directory during a scan.
       if (referenced === 'active') expect([true, null]).toContain(entry.referenced);
       else expect(entry.referenced).toBe(referenced);
       expect.soft(entry.retentionReason).toBe(reason === 'pi-subagent-reference' ? reason : undefined);
@@ -231,8 +221,6 @@ process.stdin.on('end', () => process.exit(0));
       await checkRetention();
       await checkDiagnostic('pi-subagent-reference', true);
       if (source === 'direct') {
-        // A reference found at either of the final checks records a different
-        // wait reason. Read each journal reason against the same real worktree.
         for (const reason of ['referenced-before-removal', 'referenced-before-fallback']) {
           retained = { ...retained!, reason };
           await writeRecycleRecord(retained);
@@ -246,8 +234,6 @@ process.stdin.on('end', () => process.exit(0));
         state.refs.pop();
       }
       if (source === 'direct' && process.platform !== 'win32') {
-        // A fresh scan must observe a previously absent alias, then an unreadable
-        // alias. The other reference reaches the worktree via its resolved target.
         const alias = path.join(state.root, 'pi-quarantine-alias');
         const target = await fs.mkdtemp(path.join(state.root, 'pi-quarantine-'));
         meta.quarantinePath = alias;
@@ -274,8 +260,6 @@ process.stdin.on('end', () => process.exit(0));
     }
   });
 
-  // A discard choice covers only the confirmed checkout contents. Existing recovery
-  // tests exercise automatic snapshots, not the discard journal flag or later edits.
   it.each(['unchanged', 'later-edits', 'archive-again'] as const)(
     'recycles a worktree after archive-and-discard: %s',
     async (scenario) => {
@@ -303,10 +287,6 @@ process.stdin.on('end', () => process.exit(0));
     },
   );
 
-  // PR #10836: normal recycle records bypassed the legacy Multibox restore helper.
-  // Restore through the real journal entry, preserving all three Git states and a local
-  // config that differs from the source. Existing native tests cannot observe carried
-  // engine caches. Small real-Git matrix belongs in git-integration, not default unit.
   it('restores a Multibox recycle record with caches and the saved staged, unstaged and untracked bytes', async () => {
     const meta = await createFixture('multibox-recorded');
     await fs.writeFile(path.join(repo, '.multibox.toml'), '[carry]\nextra = ["ignored/"]\n');
@@ -332,9 +312,6 @@ process.stdin.on('end', () => process.exit(0));
     }
   }, 30_000);
 
-  // The new durable Multibox stage must resume metadata-only work after a crash, while
-  // preserving later file, index or HEAD edits instead of mistaking them for clone output.
-  // Those are distinct user-data boundaries absent from the native mkdir-resume case.
   it.each(['resume', 'files', 'index', 'head'] as const)('handles interrupted Multibox metadata restoration: %s', async (change) => {
     const meta = await createFixture(`multibox-resume-${change}`);
     const config = path.join(repo, '.multibox.toml');
@@ -380,9 +357,6 @@ process.stdin.on('end', () => process.exit(0));
     }
   }, 30_000);
 
-  // PR #10836 review: a manual switch can happen after the detached-HEAD probe. A
-  // dereferencing reset would move that unrelated branch. Inject exactly before the
-  // HEAD write and assert the real user ref is unchanged; real Git/integration tier.
   it('preserves a concurrent-user-branch switch during Multibox HEAD restoration', async () => {
     const meta = await createFixture('multibox-head-race');
     const config = path.join(repo, '.multibox.toml');
@@ -408,8 +382,6 @@ process.stdin.on('end', () => process.exit(0));
       expect(restored).toBe(false);
       const record = (await readRecycleRecord(meta.path))!;
       expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(record.snapshot!.commit);
-      // The injected user switch itself removes snapshot-only tracked paths. Recovery
-      // must retain their authoritative snapshot, not undo that deliberate checkout.
       expect(await git(repo, 'show', `${record.snapshot!.commit}:draft.txt`)).toBe('multibox-head-race contents');
     } finally {
       vi.mocked(gitExec).mockImplementation(execute);
@@ -424,7 +396,6 @@ process.stdin.on('end', () => process.exit(0));
     try {
       await git(meta.path, 'clean', '-fdx');
       await expect(fs.stat(path.join(meta.path, 'draft.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-      // Old pool reuse and deletion must both stop before changing source.
       await expect(checkpointWorktreeForReuse(meta)).rejects.toThrow('worktree is locked');
       expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(false);
       await expect(git(repo, 'worktree', 'remove', '--force', meta.path)).rejects.toThrow();
@@ -466,7 +437,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await git(worktree, 'show', ':tracked.txt')).toBe('staged');
     expect(await fs.readFile(path.join(worktree, 'tracked.txt'), 'utf8')).toBe('unstaged\n');
     expect(await fs.readFile(path.join(worktree, 'untracked.txt'), 'utf8')).toBe('untracked content\n');
-    // Ignored files are regenerable (dependencies, build output) and are not kept.
     await expect(fs.stat(path.join(worktree, '.env'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fs.stat(path.join(worktree, 'ignored'))).rejects.toMatchObject({ code: 'ENOENT' });
     const status = await git(worktree, 'status', '--porcelain');
@@ -494,9 +464,7 @@ process.stdin.on('end', () => process.exit(0));
     await fs.writeFile(path.join(cloned, 'lib.txt'), 'nested\n');
     await git(cloned, 'add', 'lib.txt');
     await git(cloned, '-c', 'user.name=Nested', '-c', 'user.email=nested@localhost', 'commit', '-m', 'nested');
-    // A plain file beside the nested repository is ordinary new content and must be saved.
     await fs.writeFile(path.join(meta.path, 'vendor', 'notes.txt'), 'beside the clone\n');
-    // A repository without a commit makes a plain `git add --all` fail outright.
     const scaffold = path.join(meta.path, 'scaffold');
     await fs.mkdir(scaffold);
     await git(scaffold, 'init');
@@ -512,7 +480,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('nested contents\n');
     expect(await fs.readFile(path.join(meta.path, 'vendor', 'notes.txt'), 'utf8')).toBe('beside the clone\n');
     await expect(fs.stat(cloned)).rejects.toMatchObject({ code: 'ENOENT' });
-    // A restored snapshot is consumed: its ref no longer keeps the objects alive.
     expect(await git(repo, 'for-each-ref', record.snapshot!.ref)).toBe('');
   }, 30_000);
 
@@ -534,8 +501,6 @@ process.stdin.on('end', () => process.exit(0));
     const meta = await createFixture('resumed');
     const record = await newRecycleRecord(meta);
     record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/resumed`, { includeUntracked: true });
-    // Removal began after every existing file was written, then Windows stopped at a locked
-    // file: draft.txt is gone while .git survives.
     record.phase = 'removing';
     record.removingSince = Date.now();
     record.removalDiscardable = [];
@@ -553,7 +518,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(late, 'utf8')).toBe('written after removal began\n');
     await fs.rm(late);
 
-    // Moved or copied in with its old timestamps: only the path shows it was never saved.
     const moved = path.join(meta.path, 'moved-in.txt');
     await fs.writeFile(moved, 'kept its original timestamps\n');
     waiting.removingSince = Date.now() + 60_000;
@@ -584,7 +548,6 @@ process.stdin.on('end', () => process.exit(0));
     const owner = (status: string) => async () => [
       { id: meta.sessionId, status, source: 'desktop', currentDatabase: true, workingDir: meta.path, worktreePath: meta.path },
     ];
-    // An archived task can still be unarchived; only a deleted one gives up its snapshot.
     await releaseObsoleteRecoverySnapshots(owner('archived'));
     expect(await git(repo, 'for-each-ref', removed.snapshot!.ref)).not.toBe('');
     await releaseObsoleteRecoverySnapshots(owner('deleted'));
@@ -729,7 +692,6 @@ process.stdin.on('end', () => process.exit(0));
     const legacyArchive = await createRecoveryArchive(meta.path, worktreeResourceId(await physicalWorktreeKey(meta.path)));
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
     const record = (await readRecycleRecord(meta.path))!;
-    // Model the record shape older clients wrote: snapshot without untracked files, plus an archive.
     delete record.snapshot!.untracked;
     record.archive = legacyArchive;
     await writeRecycleRecord(record);
@@ -742,8 +704,6 @@ process.stdin.on('end', () => process.exit(0));
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
   }, 30_000);
 
-  // Real Git integration: only the stat fingerprint is synthetic so every OS exercises
-  // the old Windows recording. Recovery must preserve the snapshot if identity or content differs.
   it.each(['same', 'inode', 'birthtime', 'content'] as const)('recovers a present checkout with a rounded legacy identity: %s', async (change) => {
     const meta = await createFixture(`legacy-identity-${change}`);
     const record = await newRecycleRecord(meta);
@@ -783,7 +743,6 @@ process.stdin.on('end', () => process.exit(0));
     record.phase = 'removing';
     record.removingSince = Date.now();
     await writeRecycleRecord(record);
-    // Git deleted the metadata and one file, then stopped before the directory's own .git file.
     await fs.rm(await git(meta.path, 'rev-parse', '--absolute-git-dir'), { recursive: true, force: true });
     await fs.rm(path.join(meta.path, 'draft.txt'));
     state.registry.delete(meta.sessionId);
@@ -811,9 +770,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await git(repo, 'for-each-ref', 'refs/cindy/worktree-recovery/moving/')).toBe('');
   }, 30_000);
 
-  // PR #6898 r4357569426: previous capture-abort coverage stops before capture returns.
-  // Exercise checkpointWorktreeForReuse with an edit just after ref creation: rejecting reuse
-  // must leave the edit intact and no orphan ref. Real refs require the git-integration tier.
   it('drops the pool checkpoint ref when the checkout changes before reuse', async () => {
     const meta = await createFixture('pool-checkpoint');
     const refsBefore = await git(repo, 'for-each-ref', 'refs/cindy/worktree-recovery/');
@@ -841,7 +797,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await worktreeContentMatches(meta.path, snapshot)).toBe(true);
     const mocked = vi.mocked(gitExec);
     const real = mocked.getMockImplementation()!;
-    // Staging folds into the same full tree, so only a second staged check can see it.
     mocked.mockImplementation(async (args, cwd, options) => {
       if (args[0] === 'add' && args.includes('--all')) await git(meta.path, 'add', 'draft.txt');
       return real(args, cwd, options);
@@ -867,7 +822,6 @@ process.stdin.on('end', () => process.exit(0));
     await fs.writeFile(archive, bytes);
 
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(false);
-    // Decryption fails, so the request keeps waiting and the surviving bytes stay on disk.
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removing');
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\n');
   }, 30_000);
@@ -977,9 +931,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(paused.attempts).toBe(1);
   }, 30_000);
 
-  // Real Git regression: a repo declaring a submodule leaves an empty uninitialized placeholder
-  // directory in newly created worktrees (no gitdir/modules, no child commits/files). Recycling
-  // must snapshot, remove, and losslessly restore both tracked edits and the 160000 gitlink.
   it('recycles and restores a worktree with an uninitialized submodule placeholder', async () => {
     const childOrigin = path.join(state.root, 'uninit-child-origin');
     await fs.mkdir(childOrigin);
@@ -1034,9 +985,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readdir(path.join(wtPath, 'vendor', 'sub'))).toEqual([]);
   }, 30_000);
 
-  // Real Git regression: sparse-checkout repositories fail `git add --all` without `--sparse`
-  // when an untracked file exists outside the sparse definition. Recycling must snapshot that
-  // file via `--sparse`, remove cleanly, and restore it without dropping sparse tracked entries.
   it('recycles and restores a sparse-checkout worktree with untracked files outside the sparse rules', async () => {
     const sparseRepo = path.join(state.root, 'sparse-repo');
     await fs.mkdir(path.join(sparseRepo, 'included'), { recursive: true });
@@ -1076,7 +1024,6 @@ process.stdin.on('end', () => process.exit(0));
     await expect(fs.stat(wtPath)).rejects.toMatchObject({ code: 'ENOENT' });
     const removed = (await readRecycleRecord(wtPath))!;
     expect(removed.phase).toBe('removed');
-    // Excluded tracked files must remain in the snapshot tree, not be recorded as deleted.
     const treeEntries = (await git(sparseRepo, 'ls-tree', '-r', '--name-only', removed.snapshot!.tree)).split(/\r?\n/);
     expect(treeEntries).toContain('excluded/b.txt');
     expect(treeEntries).toContain('tmp/pr-info.json');
@@ -1086,12 +1033,8 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(path.join(wtPath, 'included', 'a.txt'), 'utf8')).toBe('included\n');
   }, 30_000);
 
-  // Real Git regression: copying `.git/index` to a throwaway path with a fresh mtime disables
-  // Git's racy-git check for same-second, same-size edits made before the index aged.
   it('captures racily clean same-second same-size edits when snapshotting with a temporary index', async () => {
     const meta = await createFixture('racy-same-size');
-    // Keep ctime from revealing the edit: this case must exercise Git's index-mtime
-    // racy check, so removing copyLiveIndex's timestamp preservation fails the test.
     await git(meta.path, 'config', 'core.trustctime', 'false');
     await fs.rm(path.join(meta.path, 'draft.txt'));
     const tracked = path.join(meta.path, 'tracked.txt');
@@ -1100,7 +1043,6 @@ process.stdin.on('end', () => process.exit(0));
     await fs.utimes(tracked, pastSec, pastSec);
     await git(meta.path, 'update-index', '--refresh');
     await fs.utimes(indexPath, pastSec, pastSec);
-    // Replace 'base\n' with same-length 'edit\n' at the exact same mtime as the index.
     await fs.writeFile(tracked, 'edit\n');
     await fs.utimes(tracked, pastSec, pastSec);
 
@@ -1137,7 +1079,6 @@ process.stdin.on('end', () => process.exit(0));
     await expect(git(meta.path, 'merge', '--autostash', 'conflict-other')).rejects.toThrow();
     const mergeStash = await git(meta.path, 'rev-parse', 'MERGE_AUTOSTASH');
 
-    // Preview classifies conflicted worktrees as an active Git operation (not mere file edits).
     expect(await getRemovalPreview(meta.sessionId)).toEqual({
       hasWorktree: true, dirty: true, state: 'git-operation', canDiscardChanges: true,
     });
@@ -1148,7 +1089,6 @@ process.stdin.on('end', () => process.exit(0));
     const originalMergeMsg = await fs.readFile(path.join(origGitDir, 'MERGE_MSG'), 'utf8');
     expect(originalMarkers).toContain('<<<<<<<');
 
-    // Auto-recycle snapshots conflict state and removes the directory without pausing.
     await requestWorktreeRecycle(meta.sessionId);
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -1157,11 +1097,9 @@ process.stdin.on('end', () => process.exit(0));
     expect(removed.snapshot?.conflictTree).toMatch(/^[a-f0-9]{40,64}$/);
     expect(state.registry.has(meta.sessionId)).toBe(false);
 
-    // Delete the merged branch and run aggressive GC: conflictCommit must keep MERGE_HEAD & stage blobs alive.
     await git(repo, 'branch', '-D', 'conflict-other');
     await git(repo, 'gc', '--prune=now');
 
-    // Restoring rebuilds working tree, stage 1/2/3 entries, MERGE_HEAD, MERGE_MSG, and 0-byte MERGE_MODE.
     expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
     expect(await git(meta.path, 'rev-parse', 'MERGE_AUTOSTASH')).toBe(mergeStash);
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe(originalMarkers);
@@ -1172,7 +1110,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(path.join(restoredGitDir, 'MERGE_MSG'), 'utf8')).toBe(originalMergeMsg);
     expect((await fs.stat(path.join(restoredGitDir, 'MERGE_MODE'))).size).toBe(0);
 
-    // Resolving conflicts and committing yields a real 2-parent merge commit.
     await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'resolved\n');
     await fs.writeFile(path.join(meta.path, '中文 空格.txt'), 'resolved unicode\n');
     await git(meta.path, 'add', 'tracked.txt', '中文 空格.txt');
@@ -1189,7 +1126,6 @@ process.stdin.on('end', () => process.exit(0));
     await git(rebaseOther, 'commit', '-am', 'rebase upstream');
     await git(repo, 'worktree', 'remove', '--force', rebaseOther);
     try {
-      // 1. Mid-rebase conflict (detached HEAD + rebase-merge/) survives recycle + GC and finishes `rebase --continue`.
       const rebaseMeta = await createFixture('rebase-conflict');
       await fs.rm(path.join(rebaseMeta.path, 'draft.txt'));
       await fs.writeFile(path.join(rebaseMeta.path, 'tracked.txt'), 'rebase local\n');
@@ -1223,7 +1159,6 @@ process.stdin.on('end', () => process.exit(0));
       expect(await fs.readFile(path.join(rebaseMeta.path, 'tracked.txt'), 'utf8')).toBe('rebase resolved\n');
       expect(await fs.readFile(stashPath, 'utf8')).toBe('uncommitted before rebase\n');
 
-      // 2. Mid-cherry-pick conflict + mutation detection + abort after restore.
       const cpMeta = await createFixture('cherry-pick-conflict');
       await fs.rm(path.join(cpMeta.path, 'draft.txt'));
       await fs.writeFile(path.join(cpMeta.path, 'tracked.txt'), 'cp local\n');
@@ -1260,7 +1195,6 @@ process.stdin.on('end', () => process.exit(0));
     await git(mergeOther, 'commit', '-am', 'merge upstream');
     await git(repo, 'worktree', 'remove', '--force', mergeOther);
     try {
-      // 1. Clean-tree in-progress merge (`merge --no-commit` with no tree diff) reports dirty and supports explicit discard.
       const noCommitMeta = await createFixture('merge-no-commit');
       await fs.rm(path.join(noCommitMeta.path, 'draft.txt'));
       await fs.writeFile(path.join(noCommitMeta.path, 'tracked.txt'), 'merge upstream\n');
@@ -1277,7 +1211,6 @@ process.stdin.on('end', () => process.exit(0));
       expect(discarded.snapshot).toBeUndefined();
       expect(discarded.discardedSnapshot).toBeDefined();
 
-      // 2. Multibox conflict recycle + restore (branch reattach must happen before applying unmerged stages).
       const multiboxConfig = path.join(repo, '.multibox.toml');
       await fs.writeFile(multiboxConfig, '[carry]\nextra = ["ignored/"]\n');
       try {
@@ -1300,7 +1233,6 @@ process.stdin.on('end', () => process.exit(0));
         await fs.rm(multiboxConfig, { force: true });
       }
 
-      // 3. Safety valve: corrupted non-file MERGE_HEAD pauses as unmerged-conflict without mutating directory.
       const corruptMeta = await createFixture('corrupt-merge-head');
       const corruptGitDir = await git(corruptMeta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
       await fs.mkdir(path.join(corruptGitDir, 'MERGE_HEAD'));
@@ -1321,7 +1253,6 @@ process.stdin.on('end', () => process.exit(0));
 
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
-    // The branch is removed, while an independent HEAD pin keeps unarchive safe after GC.
     await expect(git(repo, 'show-ref', '--verify', '--quiet', `refs/heads/${meta.branch}`)).rejects.toThrow();
     const record = (await readRecycleRecord(meta.path))!;
     expect(record.phase).toBe('removed');
@@ -1331,20 +1262,17 @@ process.stdin.on('end', () => process.exit(0));
     expect(record.discardedSnapshot?.ref).toMatch(/^refs\/cindy\/worktree-recovery\//);
     await expect(git(repo, 'show-ref', '--verify', '--quiet', record.discardedSnapshot!.ref)).rejects.toThrow();
 
-    // Recreate a crash between persisting removal and releasing the superseded ref.
     await git(repo, 'update-ref', record.discardedSnapshot!.ref, record.discardedSnapshot!.commit);
     await releaseObsoleteRecoverySnapshots(async () => []);
     expect(await git(repo, 'for-each-ref', record.discardedSnapshot!.ref)).toBe('');
     expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(head);
 
-    // Unarchiving still recreates the managed branch and restores cleanly.
     expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
     expect(await git(meta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${meta.branch}`);
     expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\n');
     const restored = (await readRecycleRecord(meta.path, meta.sessionId))!;
     expect(restored.phase).toBe('restored');
-    // A crash after registry persistence leaves the previous restoring journal on disk.
     await writeRecycleRecord({ ...restored, phase: 'restoring', discardedSnapshot: record.discardedSnapshot });
     expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
     await requestWorktreeRecycle(meta.sessionId, [meta.path]);
@@ -1373,8 +1301,6 @@ process.stdin.on('end', () => process.exit(0));
     expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(uniqueHead);
   }, 30_000);
 
-  // Regressions for archive preflight false dirty on completed rebase (orphan REBASE_HEAD),
-  // clean-tree paused interactive rebase protection, and bounded timeout process-tree cleanup.
   it('treats completed rebase orphan REBASE_HEAD as clean in preview while preserving it across recycle, GC, and restore', async () => {
     const baseBranch = 'orphan-rebase-base';
     const otherWt = path.join(state.root, 'orphan-rebase-other');
@@ -1390,8 +1316,6 @@ process.stdin.on('end', () => process.exit(0));
       await git(meta.path, 'commit', '-am', 'local v2');
       const preRebaseHead = await git(meta.path, 'rev-parse', 'HEAD');
 
-      // Hit a real conflict, resolve, and finish `rebase --continue`. Git removes `rebase-merge/`
-      // while leaving `<gitdir>/REBASE_HEAD` pointing at the pre-rebase commit.
       await expect(git(meta.path, 'rebase', baseBranch)).rejects.toThrow();
       await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'resolved-v2\n');
       await git(meta.path, 'add', 'tracked.txt');
@@ -1399,7 +1323,6 @@ process.stdin.on('end', () => process.exit(0));
 
       const gitDir = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
       const rebaseHeadPath = path.join(gitDir, 'REBASE_HEAD');
-      // Ensure the orphan REBASE_HEAD fixture exists (Git 2.54 leaves it naturally; write if an older Git deleted it).
       const rebaseHeadBefore = await fs.readFile(rebaseHeadPath, 'utf8').catch(async () => {
         await fs.writeFile(rebaseHeadPath, `${preRebaseHead}\n`);
         return `${preRebaseHead}\n`;
@@ -1408,7 +1331,6 @@ process.stdin.on('end', () => process.exit(0));
       await expect(fs.lstat(path.join(gitDir, 'rebase-merge'))).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await git(meta.path, 'status', '--porcelain')).toBe('');
 
-      // Preview MUST report clean (no false dirty warning) and MUST NOT delete REBASE_HEAD.
       expect(await getRemovalPreview(meta.sessionId)).toEqual({
         hasWorktree: true,
         dirty: false,
@@ -1417,7 +1339,6 @@ process.stdin.on('end', () => process.exit(0));
       });
       expect(await fs.readFile(rebaseHeadPath, 'utf8')).toBe(rebaseHeadBefore);
 
-      // Recycling MUST preserve REBASE_HEAD and pin its commit OID against aggressive GC.
       expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
       await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
       const removed = (await readRecycleRecord(meta.path))!;
@@ -1427,7 +1348,6 @@ process.stdin.on('end', () => process.exit(0));
       await git(repo, 'gc', '--prune=now');
       expect(await git(repo, 'cat-file', '-t', preRebaseHead)).toBe('commit');
 
-      // Restoring brings back the exact REBASE_HEAD marker and working tree.
       expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
       const restoredGitDir = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-dir');
       expect(await fs.readFile(path.join(restoredGitDir, 'REBASE_HEAD'), 'utf8')).toBe(rebaseHeadBefore);
@@ -1443,7 +1363,6 @@ process.stdin.on('end', () => process.exit(0));
     await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'editable commit\n');
     await git(meta.path, 'commit', '-am', 'editable commit');
 
-    // 1. Paused interactive rebase (`edit`) with completely clean working tree must report git-operation.
     const seqScript = path.join(state.root, 'seq-edit.mjs');
     await fs.writeFile(
       seqScript,
@@ -1462,8 +1381,6 @@ process.stdin.on('end', () => process.exit(0));
     });
     await git(meta.path, 'rebase', '--continue');
 
-    // 2. Stalling git status (simulated via worktree-local core.fsmonitor) must time out inside
-    // budget, return timed-out without canDiscardChanges, and terminate the spawned helper process.
     const pidFile = path.join(state.root, 'stalled-fsmonitor.pid');
     const stallScript = path.join(state.root, 'stall-fsmonitor.mjs');
     await fs.writeFile(
@@ -1481,7 +1398,6 @@ process.stdin.on('end', () => process.exit(0));
         dirty: true,
         state: 'timed-out',
       });
-      // Must settle promptly (budget + bounded cleanup), never waiting the 30s helper lifetime.
       expect(elapsedMs).toBeLessThan(10_000);
       expect(syncFs.existsSync(pidFile)).toBe(true);
       const helperPid = Number(syncFs.readFileSync(pidFile, 'utf8').trim());

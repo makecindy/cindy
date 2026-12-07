@@ -166,9 +166,6 @@ describe('task labels transactions', () => {
       expect(run({ action: 'list', toolCaller: { sessionId } }).tags.length).toBeGreaterThan(0);
     }
   });
-  // Task-tag tool scope / db tier: the transaction formerly treated a plugin
-  // without a caller task like the UI. One tagged, linked companion is enough
-  // to expose it. Cover filtering, an atomic write denial and the UI projection.
   it('limits plugin and Agent label operations to ordinary tasks', () => {
     db.exec("INSERT INTO sessions(id,source) VALUES('companion','bot'); INSERT INTO bot_session_links VALUES('b')");
     const tagId = 'default:red';

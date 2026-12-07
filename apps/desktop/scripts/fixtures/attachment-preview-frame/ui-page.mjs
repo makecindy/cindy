@@ -37,7 +37,6 @@ export default {
         );
       },
     );
-    // 入场淡入结束后再截图。
     await page.waitForTimeout(300);
   },
   async check(page, ui) {
@@ -66,7 +65,6 @@ export default {
     assert.equal(panel.radius, '12px');
 
     if (ui.case === 'image') {
-      // 图片查看器仍沿用原模态外壳；它的非模态改造在另一张 PR。
       assert.equal(await page.locator('[data-preview-scrim]').count(), 1);
       assert.equal(panel.top, MARGIN);
       assert.equal(panel.left, MARGIN);
@@ -75,7 +73,6 @@ export default {
       return;
     }
 
-    // 其它查看器：没有整屏遮罩、没有 aria-modal、背景层不吃点击。
     assert.equal(await page.locator('[data-preview-scrim]').count(), 0);
     assert.equal(await page.locator('[aria-modal="true"]').count(), 0);
     const layerPointerEvents = await page
@@ -98,12 +95,10 @@ export default {
     assert(background.text.includes('信用卡发票整理'));
 
     if (ui.case === 'stale') {
-      // 远端不可达:手上只有历史副本,头部标出来,别让人以为是最新版。
       const stale = page.getByText(await ui.t('chat.remoteFile.staleBadge'));
       assert.equal(await stale.count(), 1);
     }
     if (ui.case === 'changed') {
-      // 预览期间文件被改动:右上角给出「文件已变更」,点一下才刷新内容。
       const badge = page.getByRole('button', { name: await ui.t('chat.filePreview.changed') });
       assert.equal(await badge.count(), 1);
       assert.equal(await page.locator('header').filter({ has: badge }).count(), 1);
@@ -111,13 +106,11 @@ export default {
     }
 
     if (ui.case === 'default' || ui.case === 'stale') {
-      // 打不开的文件用同外观的居中小窗,仍可拖动。
       assert.equal(panel.right - panel.left, 480);
       assert.equal(panel.bottom - panel.top, 360);
       assert(Math.abs(panel.left - (viewport.width - panel.right)) <= 1);
       assert(Math.abs(panel.top - (viewport.height - panel.bottom)) <= 1);
     } else {
-      // 默认贴右,左侧对话仍露出;标题栏把手可以移动浮窗。
       assert(panel.left > viewport.width / 2);
       assert(panel.right <= viewport.width);
       const grip = await page.locator('[data-preview-window-drag-handle]').boundingBox();
@@ -131,8 +124,6 @@ export default {
     }
 
     if (ui.case === 'default') {
-      // The compact panel shows the original name, the size and one primary
-      // action; the cached copy's internal name never leaks into the UI.
       const dialog = page.locator('[data-preview-window-panel]');
       assert.equal(await dialog.getByText(/cache-473d6dd49fb70e80510e/).count(), 0);
       assert.equal(
@@ -149,7 +140,6 @@ export default {
       await page.getByText(revealError, { exact: true }).waitFor({ state: 'visible', timeout: 3000 });
     }
 
-    // 关闭只走标题栏按钮；非模态预览没有遮罩,点背景对话不再关闭预览。
     await page.getByRole('button', { name: closeLabel }).click();
     await page.waitForFunction(
       () =>

@@ -6,26 +6,6 @@ import {
 } from './previewWindowKeyOwnership';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
-/**
- * ToolPayloadLightbox
- * ---------------------------------------------------------------------------
- * F11 / F12 (cc-agent-compact-blocks v2) — full-screen overlay for showing
- * tool payloads:
- *   - mode: 'diff' → renders file diffs (Claude Edit/Write or Codex file_change)
- *   - mode: 'json' → renders Input JSON + tool_result side-by-side blocks
- *   - mode: 'text' → renders a single plain-text block (in-memory content,
- *     e.g. ChatInput 长文本粘贴 chip 的预览 — 无文件路径可给 TextLightbox)
- *
- * Pattern intentionally mirrors TextLightbox: shared non-modal PreviewWindow,
- * Esc / bare-panel close, no background scroll lock or Tab trap. Kept as a
- * SEPARATE component (rather than overloading TextLightbox) because:
- *   - TextLightbox loads file content via IPC + Web Worker syntax-highlight,
- *     none of which is needed here.
- *   - textLightbox.test.ts contains tight source-scan invariants; adding a
- *     mode dispatch there would risk breaking unrelated assertions.
- *   - Separation keeps each lightbox's concerns minimal and easy to reason
- *     about.
- */
 
 import {
   CHAT_LIGHTBOX_ICON_BUTTON_CLASS,
@@ -57,7 +37,6 @@ export type ToolDiffSegment =
       oldString: string;
       newString: string;
       label?: string;
-      /** Pair-level analysis shared with the compact row when available. */
       analysis?: DiffDetails;
     }
   | {
@@ -70,7 +49,6 @@ export interface ToolDiffFile {
   key: string;
   filePath: string;
   diffs: ToolDiffSegment[];
-  /** Full source segments used by Copy; rendering may be bounded separately. */
   copyDiffs?: ToolDiffSegment[];
   omittedDiffCount?: number;
 }
@@ -78,23 +56,17 @@ export interface ToolDiffFile {
 export type ToolPayloadMode =
   | {
       kind: 'diff';
-      /** Claude Edit/Write and Codex file_change share this file-oriented model. */
       files: ToolDiffFile[];
     }
   | {
       kind: 'json';
-      /** Display title — usually the tool name + a short subtitle. */
       title: string;
-      /** Raw input object — JSON.stringify'd for display. */
       toolInput: unknown;
-      /** Optional tool_result text. Empty / missing → only Input shown. */
       toolResult?: string;
     }
   | {
       kind: 'text';
-      /** Display title(调用方已本地化)。 */
       title: string;
-      /** 原样展示的纯文本内容。 */
       text: string;
     };
 
@@ -106,9 +78,7 @@ export interface ToolPayloadTextEditConfig {
 
 interface ToolPayloadLightboxProps {
   payload: ToolPayloadMode;
-  /** Focus return target — usually the chip / chevron that opened us. */
   triggerRef?: React.RefObject<HTMLElement | null>;
-  /** Opt-in editor for text payloads. Diff / JSON and ordinary text stay read-only. */
   textEdit?: ToolPayloadTextEditConfig;
   onClose: () => void;
 }
@@ -120,7 +90,6 @@ export function ToolPayloadLightbox({
   onClose,
 }: ToolPayloadLightboxProps) {
   const { t } = useTranslation();
-  // 会话文件来源:remote 时 diff 的"定位文件"改为下载缓存副本后定位。
   const fileCtx = useChatSessionFile();
   const [isVisible, setIsVisible] = useState(false);
   const [draftText, setDraftText] = useState(() => (payload.kind === 'text' ? payload.text : ''));
@@ -142,7 +111,6 @@ export function ToolPayloadLightbox({
         try {
           trigger.focus({ preventScroll: true });
         } catch {
-          /* noop */
         }
       }
       onClose();
@@ -154,8 +122,6 @@ export function ToolPayloadLightbox({
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Text payloads own focus while open so the native Edit > Select All command
-  // stays scoped to the pasted text instead of selecting the conversation behind it.
   useEffect(() => {
     if (payload.kind !== 'text') return;
     const textarea = textareaRef.current;
@@ -173,7 +139,6 @@ export function ToolPayloadLightbox({
       const primaryModifier = isMac ? event.metaKey : event.ctrlKey;
       const secondaryModifier = isMac ? event.ctrlKey : event.metaKey;
       if (!primaryModifier || secondaryModifier || event.isComposing) return;
-      // A non-modal preview must not pull focus back from the conversation.
       if (!previewWindowOwnsShortcut(event, panelRef.current)) return;
       const textarea = textareaRef.current;
       if (!textarea) return;
@@ -192,8 +157,6 @@ export function ToolPayloadLightbox({
     handleClose();
   }, [draftText, handleClose, payload.kind, textEdit]);
 
-  // Esc key — only the foreground preview may consume it, and it marks the
-  // event so an older preview with unsaved edits stays open.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -204,7 +167,6 @@ export function ToolPayloadLightbox({
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
 
-  // ── Toolbar bits ────────────────────────────────────────────────────────
   const displayName =
     payload.kind === 'diff'
       ? singleDiffFile
@@ -266,11 +228,7 @@ export function ToolPayloadLightbox({
 
   async function showInFolder() {
     if (payload.kind !== 'diff' || payload.files.length !== 1) return;
-    // 模型可能给相对路径(Claude file_path / Codex change path)—— 先按会话
-    // workingDir 补成绝对路径,show-item-in-folder 只接受绝对路径。
     const filePath = resolveToolFilePath(payload.files[0].filePath, fileCtx.workingDir);
-    // remote 会话:远端路径本机不存在(或更糟,存在同路径本机文件)——
-    // 下载到本地后定位下载的文件。
     if (isRemoteFileOrigin(fileCtx.origin)) {
       await downloadRemoteChatEntry(fileCtx.origin, fileCtx.workingDir, filePath);
       return;
@@ -313,7 +271,6 @@ export function ToolPayloadLightbox({
           }
         />
 
-        {/* Body */}
         <div
           className={cn(
             'flex-1 px-5 py-4 select-text',

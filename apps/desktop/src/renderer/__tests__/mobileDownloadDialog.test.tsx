@@ -145,8 +145,6 @@ describe('resolveMobileDownloadUrl', () => {
   });
 
   it('maps the shipped endpoint hosts onto the canonical download pages', () => {
-    // 打包配置的真实取值:CN 是 config/endpoint.json 的 cindy.com.cn(官网 302 到
-    // cindy.cn),Global 是 cindy.app。二维码直接给最终地址,手机上少一跳。
     const shipped = (configPath: string) =>
       JSON.parse(readFileSync(resolve(__dirname, configPath), 'utf8')).websiteUrl as string;
 
@@ -159,8 +157,6 @@ describe('resolveMobileDownloadUrl', () => {
   });
 
   it('accepts the loopback http endpoint used by the dev manifest', () => {
-    // config/endpoint.dev.json.example 的 websiteUrl 是 http://localhost:3000,
-    // 开发机不该看到一个禁用的二维码。
     expect(resolveMobileDownloadUrl('http://localhost:3000')).toBe(
       'http://localhost:3000/download/',
     );
@@ -349,8 +345,6 @@ describe('MobileDownloadDialog', () => {
   });
 
   it('retries QR generation when the dialog is reopened after a failure', async () => {
-    // 用独立站点绕开模块级二维码缓存(缓存按 URL 命中,复用 cindy.cn 会直接拿到
-    // 前面用例生成好的结果,失败路径根本走不到)。
     window.electronAPI.clientEndpoints.websiteUrl = 'https://qr-retry.example.com';
     toDataURL.mockRejectedValueOnce(new Error('canvas busy'));
     const props = {
@@ -370,8 +364,6 @@ describe('MobileDownloadDialog', () => {
     expect(await screen.findByAltText('sidebar.mobileDownload.qrAlt')).toBeTruthy();
   });
 
-  // 依据:登录码只是附加能力,图片生成失败时弹窗仍要给出可用的下载码,不能一直转圈;
-  // 也不再为这张显示不了的码轮询,到期后不能用「已过期」盖掉下载码(server-channel-review)。
   it('falls back to the download QR when the login code image cannot be generated', async () => {
     vi.useFakeTimers({
       shouldAdvanceTime: true,
@@ -444,8 +436,6 @@ describe('MobileDownloadDialog', () => {
   });
 
   it('re-reads the remote state every time the dialog reopens', async () => {
-    // 设置页改权限、重命名/删除设备都不经过 presence/status/connection-issue 推送,
-    // 重新打开必须自己重读一次。
     const props = {
       onOpenChange: vi.fn(),
       remoteAvailable: true,
@@ -489,7 +479,6 @@ describe('MobileDownloadDialog', () => {
     expect(onOpenRemoteSettings).toHaveBeenCalledTimes(1);
   });
 
-  // 依据：2026-12-01 产品要求——已经连过设备也要能继续扫码登录新设备，界面要说清楚扫这张码能直接登录。
   it('keeps offering scan-to-login with the login code when a phone is already linked', async () => {
     Object.assign(window.electronAPI, {
       authQrHandoffCreate: vi.fn(async () => ({
@@ -501,7 +490,6 @@ describe('MobileDownloadDialog', () => {
       authQrHandoffState: vi.fn(async () => ({ success: true as const, status: 'pending' as const })),
       authQrHandoffDecide: vi.fn(async () => ({ success: true as const })),
     });
-    // 登录码图片故意晚一点生成（模拟慢机器），确保断言不依赖渲染时序。
     toDataURL.mockImplementation(async (...args: unknown[]) => {
       if (!String(args[0]).includes('cindy_login=')) return 'data:image/png;base64,mobile-download';
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -518,12 +506,10 @@ describe('MobileDownloadDialog', () => {
       />,
     );
 
-    // 出码、生成二维码与读设备列表都是异步的，负载高时会超过默认 1 秒。
     expect(await screen.findByText('sidebar.mobileDownload.scanAnotherToLogin', {}, { timeout: 5_000 })).toBeTruthy();
     expect(screen.getByText('sidebar.mobileDownload.scanToLogin')).toBeTruthy();
     expect(screen.queryByText('sidebar.mobileDownload.scanAnother')).toBeNull();
     expect(screen.getByTestId('mobile-download-qr-card').dataset.compact).toBe('true');
-    // 标题先于二维码图片出现（图片异步生成），等图片换成登录码再断言。
     await waitFor(
       () => expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe('data:image/png;base64,login-code'),
       { timeout: 5_000 },
@@ -653,7 +639,6 @@ describe('MobileDownloadDialog', () => {
     });
 
     expect(await screen.findByText('sidebar.mobileDownload.remoteAction.unavailable')).toBeTruthy();
-    // 陈旧的 enabled 快照不能和「暂不可用」文案同时出现。
     expect(readyDot()).toBeNull();
   });
 
@@ -723,21 +708,16 @@ describe('MobileDownloadDialog', () => {
   });
 
   it('keeps the QR card flat with no brand edge', () => {
-    // 二维码卡回到 DESIGN.md 的中性处理:没有品牌描边、没有阴影、没有指针 3D 倾斜,
-    // 也没有常驻动画(§14.4 红线);唯一动效是 linked ↔ onboarding 的尺寸补间。
     expect(source).not.toMatch(/perspective\(|scale3d\(|onPointerMove|requestAnimationFrame/);
     expect(source).not.toMatch(/mobile-download-qr-shadow/);
     expect(globalStyles).not.toMatch(/--mobile-download-qr-shadow/);
     expect(themeColors).not.toMatch(/mobile-download-qr-shadow/);
-    // 不自写品牌渐变/色值。
     expect(source).not.toMatch(/linear-gradient|conic-gradient|#[0-9a-fA-F]{3,8}\b/);
 
-    // 折射边整层撤除:组件、keyframes、周期 token 都不该再留残骸。
     expect(source).not.toMatch(/mobile-download-qr-edge/);
     expect(globalStyles).not.toMatch(
       /mobile-download-qr-edge|mobile-download-edge-turn|--mobile-download-edge-cycle/,
     );
-    // 官方 icon 只剩弹窗头部这一处(import + 一次使用)。
     expect(source.match(/cindyIconUrl/g)).toHaveLength(2);
 
     const cardStart = globalStyles.indexOf('.mobile-download-qr-card {');

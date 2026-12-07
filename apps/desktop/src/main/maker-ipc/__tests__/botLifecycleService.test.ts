@@ -20,7 +20,6 @@ vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: h.db, tx: h.tx }),
 }));
 
-// The coordinator's deletion port is injected below; avoid loading the unrelated IPC graph.
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   deleteBotProfileAndDetachSessionsInDb: vi.fn(),
 }));
@@ -50,6 +49,7 @@ function createDatabase(): Database.Database {
       source TEXT NOT NULL,
       status TEXT NOT NULL,
       updated_at INTEGER NOT NULL,
+      user_send_at INTEGER,
       working_dir TEXT,
       project_dir TEXT
     );
@@ -419,11 +419,7 @@ describe('Bot lifecycle coordinator', () => {
     expect(result).toMatchObject({ action: 'delete', status: 'deleted' });
   });
 
-  // Tier: behavior. Deleting a teammate left its project in the project list and the tasks in it
-  // (automation runs, tasks it opened there) in the task list (2026-11-10).
   it('takes the teammate project and the tasks in it along when deleting', async () => {
-    // PR #10188 CI: the mocked callback hid a missing table in this in-memory
-    // fixture. Exercise the real transaction before checking persisted statuses.
     deleteProfileAndDetachSessions.mockImplementation(async (botId, sessionIds, keepTaskHistory, projectSessionIds) => {
       await runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: {
         botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10,
@@ -436,7 +432,6 @@ describe('Bot lifecycle coordinator', () => {
       .run('opened-task', 'desktop', 'active', `${project}/notes`, project);
     sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
       .run('neighbour', 'desktop', 'active', `${project}-other`, `${project}-other`);
-    // Stored the way the project list stores them (forward slashes on Windows too).
     const listed = [project, `${project}-other`].map(dir => normalizeRecentWorkdirPath(dir)!);
     sqlite.prepare('INSERT INTO recent_workdirs (path) VALUES (?), (?)').run(...listed);
 
@@ -453,10 +448,6 @@ describe('Bot lifecycle coordinator', () => {
     expect(result).toMatchObject({ status: 'deleted', affected: { sessions: 4 } });
   });
 
-  // #10098: run the coordinator's SQL selection and the real deletion transaction together.
-  // Existing coverage stored native paths and only inspected a mocked deletion callback.
-  // Minimum regression: a native Windows root with one slash-normalized project_dir.
-  // Tier: unit (in-memory SQLite; file cleanup is stubbed, no user data or real filesystem writes).
   describe.each([
     { name: 'Windows drive', platform: 'win32', owner: String.raw`C:\Users\Fixture_é%！!\owners\owner` },
     { name: 'Windows UNC', platform: 'win32', owner: String.raw`\\server\share\Fixture\owners\owner` },
@@ -467,11 +458,9 @@ describe('Bot lifecycle coordinator', () => {
     it.each([true, false])('keeps only matching tasks in the deletion transaction (history=%s)', async (keepTaskHistory) => {
       const pathApi = platform === 'win32' ? path.win32 : path.posix;
       const project = pathApi.join(owner, 'bots', 'bot-1', 'workspace');
-      // Exercise a target platform explicitly: never combine a platform stub with host path.join.
       vi.stubGlobal('process', { ...process, platform });
       vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
       vi.spyOn(botProjectMemory, 'teammateWorkspaceDir').mockReturnValue(project);
-      // This is the DB storage spelling, deliberately independent of the production normalizer.
       const stored = platform === 'win32'
         ? project.replace(/^\\\\\?\\UNC\\/, '//').replace(/^\\\\\?\\/, '').replace(/\\/g, '/')
         : project;
@@ -490,8 +479,6 @@ describe('Bot lifecycle coordinator', () => {
         insert.run('backslash-is-not-separator', 'desktop', 'active', `${stored}\\notes`, null);
         insert.run('different-literal', 'desktop', 'active', stored.replace('\\literal', '/literal'), null);
       }
-      // The real deletion transaction also clears saved MCP app state only for
-      // deleted tasks. Keep real rows so this checks cleanup, not just table presence.
       for (const sessionId of ['canonical', 'project-only', 'neighbour']) {
         sqlite.prepare('INSERT INTO messages (id, session_id, content) VALUES (?, ?, ?)')
           .run(`message-${sessionId}`, sessionId, '{}');

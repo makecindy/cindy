@@ -1,19 +1,6 @@
 import type { CSSProperties } from 'react';
 
-/** Matches `PreviewChrome.PREVIEW_PANEL_MARGIN`: that strip is OS window chrome. */
 const TOP_MARGIN = 40;
-
-/**
- * Geometry for the Desktop attachment preview window. This module is pure: no
- * DOM, no persistence and no timers. Every viewer that uses `PreviewWindow`
- * shares these numbers, so dragging and resizing behave the same for documents,
- * media, diagrams and payloads (DESIGN.md §4 / §14).
- *
- * A normal window docks to the right at ~44% of the viewport: the conversation
- * column stays visible, scrollable and selectable behind it. `TOP_MARGIN`
- * keeps the top strip (native traffic lights / OS window drag) clear. Compact
- * windows are the existing 480×360 centered surface for files we cannot render.
- */
 
 export const PREVIEW_WINDOW_MIN_WIDTH = 288;
 export const PREVIEW_WINDOW_MIN_HEIGHT = 240;
@@ -50,7 +37,6 @@ function gutter(viewportWidth: number): number {
   return Math.min(16, Math.max(4, Math.floor(viewportWidth / 40)));
 }
 
-/** Keep the window wholly inside the viewport, shrinking it first if needed. */
 export function clampPreviewWindowRect(
   rect: PreviewWindowRect,
   viewport: PreviewWindowViewport,
@@ -62,15 +48,11 @@ export function clampPreviewWindowRect(
   const minWidth = Math.min(PREVIEW_WINDOW_MIN_WIDTH, vw);
   const minHeight = Math.min(PREVIEW_WINDOW_MIN_HEIGHT, vh);
 
-  // Clamp the position first, still leaving room for the minimum window.
   const maxLeft = Math.max(side, vw - minWidth - side);
   const maxTop = Math.max(topMargin, vh - minHeight - side);
   const left = Math.round(clamp(rect.left, side, maxLeft));
   const top = Math.round(clamp(rect.top, topMargin, maxTop));
 
-  // Deduct the top strip and the far-side gutter before sizing. Limiting height
-  // to the full viewport while pinning top >= 40 pushed the footer and resize
-  // handle off the bottom edge after the main window shrank.
   const maxWidth = Math.max(1, vw - left - side);
   const maxHeight = Math.max(1, vh - top - side);
   return {
@@ -108,8 +90,6 @@ export function initialPreviewWindowRect(
     maxWidth,
     Math.max(Math.min(PREVIEW_WINDOW_MIN_WIDTH, maxWidth), Math.round(vw * PREVIEW_WINDOW_SIDE_RATIO)),
   );
-  // Leave room below the window so it can also be dragged vertically; a window
-  // exactly as tall as the available area would be pinned to the title bar.
   const height = Math.max(
     Math.min(PREVIEW_WINDOW_MIN_HEIGHT, maxHeight),
     Math.min(maxHeight, Math.round(vh * 0.82)),
@@ -131,7 +111,6 @@ export function movePreviewWindowRect(
   return clampPreviewWindowRect({ ...rect, left: rect.left + dx, top: rect.top + dy }, viewport);
 }
 
-/** Resize from the bottom-right handle; the top-left corner stays put. */
 export function resizePreviewWindowRect(
   rect: PreviewWindowRect,
   dw: number,
@@ -154,7 +133,6 @@ export function resizePreviewWindowRect(
   return clampPreviewWindowRect({ ...rect, width, height }, viewport);
 }
 
-/** Box of the floating panel inside the portal layer (which spans the viewport). */
 export function previewWindowStyle(rect: PreviewWindowRect): CSSProperties {
   return {
     position: 'absolute',
@@ -164,7 +142,6 @@ export function previewWindowStyle(rect: PreviewWindowRect): CSSProperties {
     height: rect.height,
     overflow: 'hidden',
     pointerEvents: 'auto',
-    // Consumers that size media by the preview surface read these two vars.
     '--preview-width': `${rect.width}px`,
     '--preview-height': `${rect.height}px`,
   } as CSSProperties;

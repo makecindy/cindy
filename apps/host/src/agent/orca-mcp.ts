@@ -1,10 +1,10 @@
 import type { AgentKind, Effort, Maker } from '@cindy/maker-core';
-import type { OrcaMcpDeps } from '@cindy/mcps';
+import { createWorkerBatchStore, type OrcaMcpDeps } from '@cindy/mcps';
 import type { ProviderView } from '@cindy/model-providers';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
-import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { getMessagesForHistory } from '../../../desktop/src/main/localDb/chatHistoryReader.js';
 import { visibleMessageTextForConversationSearch } from '../../../desktop/src/main/localDb/conversationSearch.pure.js';
 import { messages, orcaTeams } from '../../../desktop/src/main/localDb/schema.js';
@@ -87,6 +87,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     }
   }
   const deps: OrcaMcpDeps = {
+    getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),
     startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
     createWorker: params => fromLead(params.leadSessionId, async () => {
       orca.assertWorkerOptions(params);

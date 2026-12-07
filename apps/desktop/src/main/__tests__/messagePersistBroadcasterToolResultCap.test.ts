@@ -1,13 +1,3 @@
-/**
- * messagePersistBroadcasterToolResultCap.test.ts
- * ---------------------------------------------------------------------------
- * tool_result 落库 8KB 截断(chat-data perf):
- *   - DB 只落有界内容(create / eager / orphan / 增长 update / full 覆盖全部入口);
- *   - 返回给 renderer 的 resolvedContent 仍是全文(在途显示不受影响);
- *   - 截断前对原文扫媒体 URL 挂账(被截掉的尾部可能含首次出现的 blob URL);
- *   - 截断后内容不变的重复增长不再重复 UPDATE。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 
@@ -175,26 +165,19 @@ describe('tool_result persistence cap', () => {
     expect(persisted.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)).toBe(true);
   });
 
-  // Regression (P0-3.1): tool_result_full > 64KB must stay deduplicated without retaining
-  // unbounded multi-MB strings in toolResultContentByClientId across long turns.
   it('deduplicates repeated oversized >64KB tool_result_full via hash without redundant UPDATEs', async () => {
     onToolUseEvent(SESSION, { toolUseId: 't-big', toolName: 'Bash', input: { command: 'x'.repeat(100_000) } }, null);
     onToolResultEvent(SESSION, { summary: 'short', toolUseIds: ['t-big'] }, null);
     const huge = 'z'.repeat(90_000);
     const first = onToolResultFullEvent(SESSION, { toolUseId: 't-big', fullText: huge }, null);
     expect(first?.content).toBe(huge);
-    // Exact duplicate returns null (idempotent) even though raw >64KB string was not retained.
     expect(onToolResultFullEvent(SESSION, { toolUseId: 't-big', fullText: huge }, null)).toBeNull();
-    // Growth beyond the 8KB DB cap still skips redundant DB UPDATE.
     const grown = onToolResultFullEvent(SESSION, { toolUseId: 't-big', fullText: `${huge}!` }, null);
     expect(grown?.content).toBe(`${huge}!`);
     await flushWrites();
     expect(updateMessageContent).toHaveBeenCalledTimes(1);
   });
 
-  // Regression (PR #13388 review): normal `tool_use -> tool_result_full (>64KB) -> tool_result (summary)`
-  // ordering must NOT overwrite the renderer's full >64KB display with the 8KB capped cache entry.
-  // Production entries: onToolUseEvent + onToolResultFullEvent + onToolResultEvent (unit tier).
   it('returns null on a trailing summary after an oversized >64KB tool_result_full so full display is not overwritten', async () => {
     onToolUseEvent(SESSION, { toolUseId: 't-full-first', toolName: 'Bash', input: {} }, null);
     const huge = 'q'.repeat(90_000);
@@ -211,7 +194,6 @@ describe('tool_result persistence cap', () => {
     expect(updateMessageContent).not.toHaveBeenCalled();
   });
 
-  // Regression (P0-3.1): pruning non-media tool inputs must preserve mediaToolResultFallback reclaim.
   it('still reclaims orphan media tool results via mediaToolResultFallback while dropping non-media inputs', async () => {
     __resetMediaToolResultPoolForTesting();
     recordMediaToolResult({
@@ -229,13 +211,10 @@ describe('tool_result persistence cap', () => {
     __resetMediaToolResultPoolForTesting();
   });
 
-  // Regression (P0-3.1): backgroundTurnPersistStatesBySession must enforce per-session cap and TTL
-  // so unresolved collab:* tool calls cannot leak background snapshots across turns forever.
   it('caps and expires backgroundTurnPersistStatesBySession snapshots', async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-06-01T00:00:00.000Z'));
-      // Push 20 dangling collab turns; cap is 16, so the oldest 4 must be evicted.
       for (let i = 0; i < 20; i += 1) {
         onToolUseEvent(SESSION, { toolUseId: `collab-${i}`, toolName: 'collab:spawn', input: {} }, null);
         preserveTurnPersistStateForBackground(SESSION);
@@ -248,7 +227,6 @@ describe('tool_result persistence cap', () => {
         onToolResultEvent(SESSION, { summary: 'still-kept', toolUseIds: ['collab-19'] }, null, 'background'),
       ).not.toBeNull();
 
-      // Advance past the 30-minute TTL; remaining snapshots must expire.
       vi.advanceTimersByTime(31 * 60 * 1000);
       expect(
         onToolResultEvent(SESSION, { summary: 'expired', toolUseIds: ['collab-18'] }, null, 'background'),
@@ -258,7 +236,6 @@ describe('tool_result persistence cap', () => {
     }
   });
 
-  // Regression (P0-3.1): failedWrites must be bounded so prolonged SQLite failures do not leak RAM.
   it('caps failedWrites queue when persistence fails continuously', async () => {
     let shouldFail = true;
     let succeededCount = 0;
@@ -303,14 +280,6 @@ describe('tool_result persistence cap', () => {
     expect(succeededCount).toBe(512);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：onToolUseEvent + onToolResultFullEvent + persistableToolResultContent；
-  //   验证 Claude Code `<persisted-output>` 落盘改写（按精确 toolUseId）和 Codex 截断改写（按 MCP 工具名+入参）
-  //   均从 hostMcpPresentationStore 无损恢复带 xdt_card_id / xdt_card_turn_end / xdt_media_produced 的权威回执，
-  //   实时返回给渲染层并按 8KB 合法 JSON 落库；完整输出和错误输出不误覆盖且正常退役回执。
-  // - Bug／规则依据：外部引擎改写大 MCP 输出后，渲染层与 8KB 落库压缩因 JSON 解析失败同时丢失卡片和媒体令牌。
-  // - 现有覆盖缺口：此前仅测试完整 JSON 落库截断与 mediaToolResultFallback 缺 echo 兜底，未覆盖引擎截断恢复。
-  // - 最小失败输入与 tier：unit；带 xdt_card_id 的 20KB Host 回执 + Claude `<persisted-output>` / Codex 截断串。
   it('recovers Host presentation tokens in onToolResultFullEvent when Claude Code or Codex truncates MCP output', async () => {
     __resetHostMcpPresentationReceiptsForTesting();
     try {
@@ -323,7 +292,6 @@ describe('tool_result persistence cap', () => {
         result: { draftId: 'r-cc', bodyHtml: '<p>long mail</p>'.repeat(1200) },
       });
 
-      // 1. Claude Code `<persisted-output>` spillover (matched by exact toolUseId).
       recordHostMcpPresentationReceipt({
         sessionId: SESSION,
         toolUseId: 'toolu_cc_persisted',
@@ -363,7 +331,6 @@ describe('tool_result persistence cap', () => {
         content: authoritativeMail,
       });
 
-      // 2. Codex truncated MCP output (matched by mcp:cindy:ghost_call + input).
       const authoritativeCodex = JSON.stringify({
         ok: true,
         xdt_card_id: 'card-codex-trunc',
@@ -392,7 +359,6 @@ describe('tool_result persistence cap', () => {
       );
       expect(codexFull?.content).toBe(authoritativeCodex);
 
-      // 3. Engine-reported error is never overwritten by a succeeded Host receipt, and retires it.
       recordHostMcpPresentationReceipt({
         sessionId: SESSION,
         toolUseId: 'toolu_cc_err',
