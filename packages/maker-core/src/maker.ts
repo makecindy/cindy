@@ -1326,13 +1326,19 @@ export class Maker {
    * 保留早读代数（与旧正文绑定），否则旧值配新代数会漏过发布点栅栏
    * （makerSendTransaction / hook / IM 直发共用该语义）。
    */
-  readLatestStartupUserPrompt(
+  async readLatestStartupUserPrompt(
     read: () => string | undefined | Promise<string | undefined>,
-  ): Promise<{ userPrompt: string | undefined; generation: number }> {
+  ): Promise<
+    | { status: 'ok'; userPrompt: string | undefined; generation: number }
+    | { status: 'read-failed'; generation: number }
+  > {
     const generation = this.localUserPromptRuntimeGeneration;
-    return Promise.resolve(read())
-      .then((userPrompt) => ({ userPrompt, generation }))
-      .catch(() => ({ userPrompt: undefined, generation }));
+    try {
+      const userPrompt = await read();
+      return { status: 'ok', userPrompt, generation };
+    } catch {
+      return { status: 'read-failed', generation };
+    }
   }
 
   listActiveSessions(): Session[] {

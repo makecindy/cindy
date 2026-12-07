@@ -513,6 +513,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return {};
     }
     const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+    if (latest.status === 'read-failed') {
+      throw new Error(
+        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped preference read rejected; deferring fire',
+      );
+    }
     if (typeof latest.userPrompt !== 'string') {
       throw new Error(
         'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped read lost a prior non-empty prompt; deferring fire',

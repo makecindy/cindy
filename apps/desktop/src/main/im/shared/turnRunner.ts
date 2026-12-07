@@ -2631,15 +2631,16 @@ export function createTurnRunner(
         await whenColdCodexMarkerSweepSettled();
       }
       let rebuiltPromptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
-      try {
-        const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
-        if (typeof latestPrompt.userPrompt === 'string') {
-          rebuiltPromptPatch = {
-            userPrompt: latestPrompt.userPrompt,
-            startupUserPromptGeneration: latestPrompt.generation,
-          };
-        }
-      } catch { }
+      const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+      if (latestPrompt.status === 'read-failed') {
+        throw new Error('IM_REBUILD_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
+      }
+      if (typeof latestPrompt.userPrompt === 'string') {
+        rebuiltPromptPatch = {
+          userPrompt: latestPrompt.userPrompt,
+          startupUserPromptGeneration: latestPrompt.generation,
+        };
+      }
       current = await runtime.createSession({
         id: sessionId,
         agentKind,
@@ -2957,6 +2958,9 @@ export function createTurnRunner(
       await whenColdCodexMarkerSweepSettled();
       const applyStartupPromptPatch = async (): Promise<void> => {
         const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        if (latestPrompt.status === 'read-failed') {
+          throw new Error('IM_COLD_START_PROMPT_READ_FAILED: preference read rejected');
+        }
         if (typeof latestPrompt.userPrompt === 'string') {
           coldStartPatch = {
             userPrompt: latestPrompt.userPrompt,
@@ -2967,7 +2971,8 @@ export function createTurnRunner(
       };
       try {
         await applyStartupPromptPatch();
-      } catch {
+      } catch (err) {
+        if (!(err instanceof Error) || !err.message.startsWith('IM_COLD_START_PROMPT_READ_FAILED')) throw err;
         await new Promise((resolve) => setTimeout(resolve, 250));
         await applyStartupPromptPatch();
       }

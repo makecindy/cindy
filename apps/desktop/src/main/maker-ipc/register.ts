@@ -10255,6 +10255,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         maker.readLocalStartupUserPromptGeneration();
       try {
         const fresh = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        if (fresh.status === 'read-failed') {
+          throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
+        }
         const mutable = o as {
           userPrompt?: string;
           hostStartupPreferences: { userPrompt?: string };
@@ -10267,7 +10270,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           mutable.startupUserPromptGeneration = fresh.generation;
         }
-      } catch { }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('SEND_STARTUP_PROMPT_READ_FAILED')) throw err;
+      }
     }
     const bootstrapUserPromptBase = o.userPrompt;
     startTimer.lap('workdir');
@@ -10333,6 +10338,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && o.agentKind !== 'acp' && bootstrapUserPromptBase !== undefined) {
       try {
         const latest = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        if (latest.status === 'read-failed') {
+          throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
+        }
         const current = o.userPrompt ?? '';
         const suffix = current.startsWith(bootstrapUserPromptBase)
           ? current.slice(bootstrapUserPromptBase.length)
@@ -10347,7 +10355,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           mutable.hostStartupPreferences.userPrompt = mutable.userPrompt;
           mutable.startupUserPromptGeneration = latest.generation;
         }
-      } catch { }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('SEND_STARTUP_PROMPT_READ_FAILED')) throw err;
+      }
     }
     if (getInstanceConfig()) {
       const injectedSuffix = hostedPromptBase !== undefined && o.userPrompt?.startsWith(hostedPromptBase)
@@ -10359,10 +10369,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (injectedSuffix && typeof o.userPrompt === 'string') o.userPrompt += injectedSuffix;
           return o.userPrompt;
         });
+        if (hosted.status === 'read-failed') {
+          throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: hosted preference read rejected; failing send');
+        }
         if (typeof hosted.userPrompt === 'string') {
           (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration = hosted.generation;
         }
-      } catch { }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('SEND_STARTUP_PROMPT_READ_FAILED')) throw err;
+      }
     }
     if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
       try {

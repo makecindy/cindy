@@ -19,7 +19,10 @@ interface GoalSessionRestoreMaker {
   createSession(opts: MakerSessionCreateOpts): Promise<Session>;
   readLatestStartupUserPrompt?(
     read: () => string | undefined | Promise<string | undefined>,
-  ): Promise<{ userPrompt: string | undefined; generation: number }>;
+  ): Promise<
+    | { status: 'ok'; userPrompt: string | undefined; generation: number }
+    | { status: 'read-failed'; generation: number }
+  >;
 }
 
 interface GoalSessionRow {
@@ -34,7 +37,10 @@ export interface RestoreGoalSessionDeps {
   prepareOrcaStart?: (sessionId: string, opts: MakerSessionCreateOpts) => Promise<boolean>;
   markOrcaHydrated?: (sessionId: string, opts: MakerSessionCreateOpts) => void;
   wireSession?: (session: Session) => void;
-  readLatestStartupPrompt?: () => Promise<{ userPrompt: string | undefined; generation: number }>;
+  readLatestStartupPrompt?: () => Promise<
+    | { status: 'ok'; userPrompt: string | undefined; generation: number }
+    | { status: 'read-failed'; generation: number }
+  >;
 }
 
 export async function restoreSessionForGoal(
@@ -85,6 +91,11 @@ export async function restoreSessionForGoal(
           : undefined);
       if (!readLatestStartupPrompt) return;
       const fresh = await readLatestStartupPrompt();
+      if (fresh.status === 'read-failed') {
+        throw new Error(
+          `GOAL_STARTUP_PROMPT_READ_FAILED: preference read rejected; deferring restore`,
+        );
+      }
       if (typeof fresh.userPrompt !== 'string') return;
       const mutable = opts as {
         userPrompt?: string;

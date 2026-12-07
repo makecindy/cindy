@@ -273,7 +273,9 @@ describe('Goal restore fresh startup prompt', () => {
       getSession: vi.fn(),
       getSessionMeta: vi.fn().mockResolvedValue(META),
       createSession,
-      readLatestStartupUserPrompt: vi.fn().mockResolvedValue({ userPrompt: '新提示词', generation: 7 }),
+      readLatestStartupUserPrompt: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', userPrompt: '新提示词', generation: 7 }),
     };
     await restoreSessionForGoal('session-1', baseDeps({ maker }));
     expect(createSession).toHaveBeenCalledWith(
@@ -287,12 +289,31 @@ describe('Goal restore fresh startup prompt', () => {
       getSession: vi.fn(),
       getSessionMeta: vi.fn().mockResolvedValue(META),
       createSession,
-      readLatestStartupUserPrompt: vi.fn().mockResolvedValue({ userPrompt: undefined, generation: 7 }),
+      readLatestStartupUserPrompt: vi
+        .fn()
+        .mockResolvedValue({ status: 'ok', userPrompt: undefined, generation: 7 }),
     };
     await restoreSessionForGoal('session-1', baseDeps({ maker }));
     const call = createSession.mock.calls[0]?.[0];
     expect(call?.userPrompt).toBeUndefined();
     expect(call?.startupUserPromptGeneration).toBeUndefined();
+  });
+
+  it('fails closed without creating a session when the window preference read rejects', async () => {
+    const createSession = vi.fn().mockResolvedValue(fakeSession());
+    const warn = vi.fn();
+    const maker = {
+      getSession: vi.fn(),
+      getSessionMeta: vi.fn().mockResolvedValue(META),
+      createSession,
+      readLatestStartupUserPrompt: vi
+        .fn()
+        .mockResolvedValue({ status: 'read-failed', generation: 7 }),
+    };
+    await expect(restoreSessionForGoal('session-1', baseDeps({ maker, warn }))).resolves.toBeUndefined();
+    expect(createSession).not.toHaveBeenCalled();
+    const warnText = warn.mock.calls.map((call) => String(call[1]?.error ?? '')).join('\n');
+    expect(warnText).toContain('GOAL_STARTUP_PROMPT_READ_FAILED');
   });
 
   it('重建被栅栏软关的实例：重新终读后重建并接线', async () => {

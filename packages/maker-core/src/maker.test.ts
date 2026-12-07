@@ -868,6 +868,23 @@ describe('Maker user prompt generation fence', () => {
     expect(maker.listActiveSessions()).toEqual([]);
   });
 
+  it('reports read failures as a dedicated status with the live generation', async () => {
+    const handle = createHandle({ id: 'cx-readfail', agentKind: 'codex' });
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const latest = await maker.readLatestStartupUserPrompt(() => {
+      throw new Error('bridge unavailable');
+    });
+    expect(latest.status).toBe('read-failed');
+    if (latest.status === 'read-failed') {
+      expect(latest.generation).toBe(1);
+    }
+  });
+
   it('retires a startup whose snapshot predates a save made during preflight via startupUserPromptGeneration', async () => {
     const handle = createHandle({ id: 'cx-preflight', agentKind: 'codex' });
     handle.close = vi.fn(async () => undefined);
@@ -878,14 +895,14 @@ describe('Maker user prompt generation fence', () => {
     });
     const latest = await maker.readLatestStartupUserPrompt(() => 'stale preflight snapshot');
     maker.advanceLocalUserPromptRuntimeGeneration();
-    expect(latest.generation).toBe(0);
+    expect(latest.status === 'ok' && latest.generation).toBe(0);
     const session = await maker.createSession({
       id: 'local-cx-preflight',
       agentKind: 'codex',
       workingDir: '/repo',
       model: 'cx-model',
-      userPrompt: latest.userPrompt,
-      startupUserPromptGeneration: latest.generation,
+      userPrompt: latest.status === 'ok' ? latest.userPrompt : undefined,
+      startupUserPromptGeneration: latest.status === 'ok' ? latest.generation : undefined,
     });
     expect(session.id).toBe('local-cx-preflight');
     await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());

@@ -431,6 +431,11 @@ function makeFakeSession(
 
 const fakeMaker = {
   createSession: vi.fn(async (opts: { id?: string }) => makeFakeSession(opts.id ?? 'sess-x')),
+  readLatestStartupUserPrompt: vi.fn(async () => ({
+    status: 'ok' as const,
+    userPrompt: undefined,
+    generation: 0,
+  })),
   recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   getSessionMeta: vi.fn(async () => ({
     workDir: 'D:/repo',

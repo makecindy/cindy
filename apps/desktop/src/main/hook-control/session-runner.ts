@@ -1306,16 +1306,17 @@ export function createMakerHookSessionRunner(
             await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
           }
           await whenColdCodexMarkerSweepSettled();
-          try {
-            const resolved = await readImRuntimePorts()
-              .maker()
-              .readLatestStartupUserPrompt(readWindowUserPrompt);
-            if (typeof resolved.userPrompt === 'string') {
-              (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
-              (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
-                resolved.generation;
-            }
-          } catch { }
+          const resolved = await readImRuntimePorts()
+            .maker()
+            .readLatestStartupUserPrompt(readWindowUserPrompt);
+          if (resolved.status === 'read-failed') {
+            throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
+          }
+          if (typeof resolved.userPrompt === 'string') {
+            (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
+            (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+              resolved.generation;
+          }
         }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
@@ -1384,6 +1385,9 @@ export function createMakerHookSessionRunner(
           const refreshed = await readImRuntimePorts()
             .maker()
             .readLatestStartupUserPrompt(readWindowUserPrompt);
+          if (refreshed.status === 'read-failed') {
+            throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
+          }
           if (typeof refreshed.userPrompt === 'string') {
             (createOpts as { userPrompt?: string }).userPrompt = refreshed.userPrompt;
             (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
@@ -1392,7 +1396,9 @@ export function createMakerHookSessionRunner(
             delete (createOpts as { userPrompt?: string }).userPrompt;
             delete (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration;
           }
-        } catch { }
+        } catch (err) {
+          if (err instanceof Error && err.message.startsWith('HOOK_STARTUP_PROMPT_READ_FAILED')) throw err;
+        }
         try {
           session = req.isNew
             ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
