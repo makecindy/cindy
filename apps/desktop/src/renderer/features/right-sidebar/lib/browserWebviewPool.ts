@@ -14,6 +14,7 @@ interface PoolEntry {
   lastAccess: number;
   guestFailure: BrowserWebviewGuestFailure | null;
   retentionRevision: number;
+  visibleConsumers: number;
 }
 
 const POOL_CAPACITY = 5;
@@ -76,14 +77,30 @@ class BrowserWebviewPoolImpl {
   }
 
   canAcquire(): boolean {
-    return this.entries.size < POOL_CAPACITY || [...this.entries.keys()].some(
-      (id) => !this.pinned.has(id) && !this.retained.has(id) && id !== this.foreground,
-    );
+    return this.entries.size < POOL_CAPACITY || [...this.entries.values()].some((entry) => !this.isProtected(entry));
+  }
+
+  protectVisible(tabId: string): () => void {
+    const entry = this.entries.get(tabId);
+    if (!entry) return () => undefined;
+    entry.visibleConsumers += 1;
+    if (entry.visibleConsumers === 1) this.fireAdmissionChange();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.visibleConsumers -= 1;
+      if (entry.visibleConsumers === 0 && this.entries.get(tabId) === entry) this.fireAdmissionChange();
+    };
+  }
+
+  private isProtected(entry: PoolEntry): boolean {
+    return entry.visibleConsumers > 0 || this.pinned.has(entry.tabId) || this.retained.has(entry.tabId) || entry.tabId === this.foreground;
   }
 
   evictForResources(tabId: string, expectedWebContentsId: number): boolean {
     const entry = this.entries.get(tabId);
-    if (!entry || this.retained.has(tabId) || this.pinned.has(tabId) || this.foreground === tabId) return false;
+    if (!entry || this.isProtected(entry)) return false;
     try { if (entry.webview.getWebContentsId() !== expectedWebContentsId) return false; }
     catch { return false; }
     this.release(tabId, 'watchdog');
@@ -134,6 +151,7 @@ class BrowserWebviewPoolImpl {
       lastAccess: ++this.accessCounter,
       guestFailure: null,
       retentionRevision: 0,
+      visibleConsumers: 0,
     };
     this.observeGuestLifecycle(entry);
     container.appendChild(wrapper);
@@ -244,7 +262,7 @@ class BrowserWebviewPoolImpl {
   private evictLRU(): void {
     let victim: PoolEntry | null = null;
     for (const entry of this.entries.values()) {
-      if (this.pinned.has(entry.tabId) || this.retained.has(entry.tabId) || this.foreground === entry.tabId) continue;
+      if (this.isProtected(entry)) continue;
       if (!victim || entry.lastAccess < victim.lastAccess) victim = entry;
     }
     if (!victim) throw new BrowserCapacityProtectedError();

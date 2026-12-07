@@ -124,6 +124,7 @@ export function useBrowserWebview(
     catch { setCrash({ reason: 'capacity-protected' }); return; }
     if (crashRef.current?.reason === 'capacity-protected') setCrash(null);
     if (!entry) return;
+    const releaseVisibility = visible === true ? browserWebviewPool.protectVisible(tabId) : () => undefined;
     const observingNewWebview = webviewRef.current !== entry.webview;
     if (observingNewWebview) {
       navigationAttemptsRef.current = [];
@@ -298,6 +299,7 @@ export function useBrowserWebview(
       entry.webview.removeEventListener('unresponsive', onUnresponsive);
       entry.webview.removeEventListener('responsive', onResponsive);
       unsubResourceEvent();
+      releaseVisibility();
     };
   }, [enabled, tabId, sessionId, setObservedUrl, entryEpoch, visible]);
 

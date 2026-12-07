@@ -77,6 +77,7 @@ const bridgeMocks = vi.hoisted(() => ({
 vi.mock('../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
     canAcquire: () => true,
+    protectVisible: () => () => undefined,
     onAdmissionChange: () => () => undefined,
     acquire: vi.fn(() => {
       if (poolMocks.currentEntry) return poolMocks.currentEntry;

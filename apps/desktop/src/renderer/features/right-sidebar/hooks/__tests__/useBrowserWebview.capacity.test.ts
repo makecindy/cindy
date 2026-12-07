@@ -4,7 +4,33 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { browserWebviewPool } from '../../lib/browserWebviewPool';
 import { useBrowserWebview } from '../useBrowserWebview';
 
-afterEach(() => { cleanup(); browserWebviewPool.releaseAll(); });
+afterEach(() => { cleanup(); browserWebviewPool.releaseAll(); vi.restoreAllMocks(); });
+
+it.each(['hide', 'unmount', 'disable'] as const)('keeps visible previews from evicting each other and releases on %s', (transition) => {
+  const protectedEntries = Array.from({ length: 4 }, (_, i) => browserWebviewPool.acquire(`protected-${i}`));
+  for (const entry of protectedEntries) browserWebviewPool.setRetained(entry.tabId, true);
+  const acquire = browserWebviewPool.acquire.bind(browserWebviewPool);
+  let attempts = 0;
+  const acquireSpy = vi.spyOn(browserWebviewPool, 'acquire').mockImplementation((id) => {
+    if (++attempts > 12) throw new Error('test stops runaway guest recreation');
+    return acquire(id);
+  });
+  const first = renderHook(({ visible, enabled }) => useBrowserWebview('preview-a', undefined, visible, enabled), { initialProps: { visible: true, enabled: true } });
+  const original = browserWebviewPool.peek('preview-a');
+  const second = renderHook(() => useBrowserWebview('preview-b', undefined, true));
+  expect(acquireSpy).toHaveBeenCalledTimes(2);
+  expect(browserWebviewPool.peek('preview-a')).toBe(original);
+  expect(browserWebviewPool.peek('preview-b')).toBeNull();
+  expect(second.result.current.crash?.reason).toBe('capacity-protected');
+  expect(browserWebviewPool.canAcquire()).toBe(false);
+  if (transition === 'hide') first.rerender({ visible: false, enabled: true });
+  else if (transition === 'disable') first.rerender({ visible: true, enabled: false });
+  else first.unmount();
+  expect(second.result.current.crash).toBeNull();
+  expect(second.result.current.wrapper).toBe(browserWebviewPool.peek('preview-b')?.wrapper);
+  expect(browserWebviewPool.peek('preview-a')).toBeNull();
+  for (const entry of protectedEntries) expect(browserWebviewPool.peek(entry.tabId)).toBe(entry);
+});
 
 it.each([false, true])('preserves capacity failure across actions (previous guest: %s)', (hadGuest) => {
   const view = renderHook(({ visible }) => useBrowserWebview('waiting', 'source', visible), { initialProps: { visible: hadGuest } });

@@ -18,6 +18,33 @@ describe('browserWebviewPool', () => {
     expect(BROWSER_WEBVIEW_POOL_CAPACITY).toBe(5);
   });
 
+  it('keeps visible claims independent and scoped to the exact entry', () => {
+    const entry = browserWebviewPool.acquire('preview');
+    entry.webview.getWebContentsId = () => 101;
+    const releaseFirst = browserWebviewPool.protectVisible('preview');
+    const releaseSecond = browserWebviewPool.protectVisible('preview');
+    for (let i = 0; i < 4; i++) {
+      const other = browserWebviewPool.acquire(`other-${i}`);
+      browserWebviewPool.setRetained(other.tabId, true);
+    }
+    expect(browserWebviewPool.canAcquire()).toBe(false);
+    expect(browserWebviewPool.evictForResources('preview', 101)).toBe(false);
+    releaseFirst();
+    releaseFirst();
+    expect(browserWebviewPool.canAcquire()).toBe(false);
+    expect(() => browserWebviewPool.acquire('waiting')).toThrow('BROWSER_CAPACITY_PROTECTED');
+    browserWebviewPool.release('preview');
+    const replacement = browserWebviewPool.acquire('preview');
+    replacement.webview.getWebContentsId = () => 102;
+    const releaseReplacement = browserWebviewPool.protectVisible('preview');
+    releaseSecond();
+    expect(browserWebviewPool.canAcquire()).toBe(false);
+    expect(browserWebviewPool.evictForResources('preview', 102)).toBe(false);
+    releaseReplacement();
+    expect(browserWebviewPool.canAcquire()).toBe(true);
+    expect(browserWebviewPool.evictForResources('preview', 102)).toBe(true);
+  });
+
   it('acquire returns same entry on repeated tabId', () => {
     const a1 = browserWebviewPool.acquire('tab-a');
     const a2 = browserWebviewPool.acquire('tab-a');
