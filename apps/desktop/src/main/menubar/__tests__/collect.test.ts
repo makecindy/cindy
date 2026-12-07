@@ -459,13 +459,14 @@ describe('collectMenubarInputs', () => {
   });
 
   it.each([
-    { pluginName: 'Antigravity', declaredSuffix: 'ada@example.test', mismatchedLive: null },
-    { pluginName: 'Acme · Pro', declaredSuffix: 'ada@example.test', mismatchedLive: null },
-    { pluginName: 'Acme · Pro', declaredSuffix: 'Actual Person', mismatchedLive: 'Actual Person' },
+    { pluginName: 'Antigravity', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Pro', login: 'ada@example.test', declaredSuffix: 'Actual Person', mismatchedLive: 'Actual Person' },
+    { pluginName: '@acme/agent', login: 'ada@example.test', declaredSuffix: 'ada@example.test', mismatchedLive: null },
+    { pluginName: 'Acme · Team', login: 'Team', declaredSuffix: 'Team', mismatchedLive: null },
   ])('masks an email set as a taken-out plugin provider name ($pluginName, suffix=$declaredSuffix)', async ({
-    pluginName, declaredSuffix, mismatchedLive,
+    pluginName, login, declaredSuffix, mismatchedLive,
   }) => {
-    const login = 'ada@example.test';
     const chosen = 'work@example.test';
     const base = {
       key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
@@ -510,10 +511,11 @@ describe('collectMenubarInputs', () => {
     const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
     expect(collected.sources.map(source => source.kind === 'subscription' ? source.brand : null)).toEqual([pluginName]);
     expect(pluginEnginePoolSources(work, workPool, NOW).map(source => source.brand)).toEqual([pluginName]);
+    expect(pluginEnginePoolSources({ ...base, name: chosen, declaredName: pluginName }, { ...workPool, providerId: base.providerId }, NOW).map(source => source.brand)).toEqual([pluginName]);
     expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
     expect(view.sources[0]?.accessibilityLabel).toContain(pluginName);
     expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a task with w•••k@example.test');
-    expect(shown).not.toContain(login);
+    if (login.includes('@')) expect(shown).not.toContain(login);
     expect(shown).not.toContain(chosen);
     if (mismatchedLive) expect(shown).not.toContain(mismatchedLive);
   });

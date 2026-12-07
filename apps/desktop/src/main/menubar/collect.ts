@@ -267,6 +267,11 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     const family = familyActive.get(read.engine.accountProviderOf ?? read.engine.key) ?? 0;
     const engineKey = read.engine.accountProviderOf ?? read.engine.key;
     const named = pluginEngineQuotaView(read.engine, base, family);
+    const baseBrand = base
+      ? (base.declaredName ?? base.name).trim() || undefined
+      : !read.engine.accountProviderOf
+        ? (read.engine.declaredName ?? read.engine.name).trim() || undefined
+        : undefined;
     localPools.push({
       providerId: read.engine.providerId,
       accounts: pluginEnginePoolRoutingAccounts(named, read.pool, deps.nowMs),
@@ -274,6 +279,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     return pluginEnginePoolSources(
       named, read.pool, deps.nowMs, 'local',
       accountId => deps.readLocalPluginAccountQuotaModels?.(engineKey, accountId, deps.nowMs) ?? [],
+      baseBrand,
     );
   });
   for (const source of [...(await Promise.all(subscriptionReads)).flat(), ...pluginSources]) {
@@ -1321,7 +1327,7 @@ function pluginBrand(
   const raw = declared?.trim() ?? '';
   if (raw) {
     const base = pluginEngineContainerName({ name: raw }, identities);
-    if (base && !base.includes('@')) return base;
+    if (base && (base !== raw || !base.includes('@'))) return base;
   }
   return fallback.includes('@') ? '' : fallback;
 }
@@ -1334,11 +1340,7 @@ function signedInPluginAccounts(pool: SubscriptionPoolView): number {
 function pluginEngineQuotaView(
   engine: PluginEngineView, base: PluginEngineView | undefined, familyActive: number,
 ): PluginEngineView {
-  if (!base) return engine;
-  if (engine.declaredName) {
-    const baseBrand = (base.declaredName ?? base.name).trim();
-    return baseBrand ? { ...engine, declaredName: baseBrand } : engine;
-  }
+  if (!base || engine.declaredName) return engine;
   return {
     ...engine,
     name: base.name,
@@ -1371,6 +1373,7 @@ export function pluginEnginePoolRoutingAccounts(
 export function pluginEnginePoolSources(
   engine: PluginEngineView, pool: SubscriptionPoolView, nowMs: number, scopeKey = 'local',
   readLocalModels?: (accountId: string) => readonly string[],
+  baseBrand?: string,
 ): MenubarSubscriptionInput[] {
   if (pool.providerId !== engine.providerId) return [];
   const baseKey = engine.accountProviderOf ?? engine.key;
@@ -1378,6 +1381,7 @@ export function pluginEnginePoolSources(
   const active = pool.accounts.filter(account =>
     !account.paused && (account.status === 'ready' || account.status === 'limited'));
   const customEngineName = engine.declaredName ? engine.name.trim() : '';
+  const anchoredBrand = baseBrand?.trim() || (!engine.accountProviderOf ? engine.declaredName?.trim() : '') || '';
   const poolIdentities = pool.accounts.flatMap(account => [
     typeof account.signedInIdentity === 'string' ? account.signedInIdentity : null,
     typeof account.identity === 'string' ? account.identity : null,
@@ -1396,7 +1400,7 @@ export function pluginEnginePoolSources(
       ...poolIdentities,
     ];
     const brand = customEngineName.includes('@')
-      ? pluginBrand(engine.declaredName, source.brand, identities)
+      ? (anchoredBrand || pluginBrand(engine.declaredName, source.brand, identities))
       : source.brand;
     const focusModels = readLocalModels?.(account.id);
     return [{
