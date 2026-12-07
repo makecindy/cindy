@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import companion from '../companion-message-actions/ui-page.mjs';
 export default {
   name: 'pending-queue-gallery',
@@ -26,6 +27,7 @@ export default {
       stopping: '正在确认停止',
       error: '发送错误',
       'cleanup-failure': '本机 Codex 发送前失败，原消息保留在队首',
+      'codex-metadata-stale': '本机 Codex 版本与 Cindy 期望的不一致，队首显示启动失败而不是「排队中」',
       credential: '等待切换凭证',
       'own-credential': '本任务等待自己的凭证切换',
       'remote-edit': '另一端正在编辑',
@@ -58,7 +60,21 @@ export default {
       await page.getByText(await ui.t('chat.errorBanner.queuedSendRecovery'), { exact: true }).waitFor();
       await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).waitFor();
     }
-    if (ui.case === 'error' || ui.case === 'quota' || ui.case === 'cleanup-failure') {
+    if (ui.case === 'codex-metadata-stale') {
+      await page.getByText(await ui.t('chat.errorBanner.codexFallbackMetadataStale'), { exact: true }).waitFor();
+      await page.getByText(await ui.t('chat.errorBanner.codexFallbackMetadataStaleRecovery'), { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).waitFor();
+      assert.equal(
+        await page.getByText(await ui.t('chat.errorBanner.queuedSendRecovery'), { exact: true }).count(),
+        0,
+      );
+    }
+    if (
+      ui.case === 'error' ||
+      ui.case === 'quota' ||
+      ui.case === 'cleanup-failure' ||
+      ui.case === 'codex-metadata-stale'
+    ) {
       const details = page.getByRole('button', {
         name: await ui.t('chat.errorBanner.networkShowRaw'),
         exact: true,
