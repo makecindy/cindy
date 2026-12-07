@@ -449,13 +449,11 @@ describe('remote providers page', () => {
         <RemoteProvidersPage client={{ manage } as unknown as CloudSettingsClient} name="Cloud" online active deviceId={DEVICE} />
       </MemoryRouter>,
     );
-    // The sign-in list's own header, read over the instance's management tickets.
     expect(await screen.findByText('cloudSettings.authScope')).toBeTruthy();
     await waitFor(() => expect(manage).toHaveBeenCalled());
     await settle();
     expect(screen.queryByText('settings.providers.subtitle')).toBeNull();
     expect(screen.queryByTestId('provider-detail-scroll')).toBeNull();
-    // Nothing past the list it was told by: none of the page's reads.
     expect(requests).toEqual(['list']);
   });
 

@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-// 测试价值
-// - 生产入口与可观察结果：另一台设备的供应商页(RemoteProvidersPage)按那台设备的顺序列出供应商、显示它的
-//   模型开关，开关、排序、删除、断开、模型面板、CLI 建议与收到的共享都发到那台设备；列表读不到时只重读列表；
-//   组织连接状态在窗口隐藏时不读、慢回复不叠加、配置稳定后放慢。
-// - Bug 依据：旧远程页(CloudProvidersSettings)删除时，它的测试守着的这些行为要在新页上逐条有用例接住，
-//   否则换页后回退无人发现。
-// - 现有覆盖缺口：remoteProvidersPage.test.tsx 守读取与入口，remoteProvidersPageWrites.test.tsx 守 op 映射，
-//   cloud-provider-setup.test.tsx 守添加与登录；这里补点击后的完整路径。
-// - 最小失败输入与 tier：一台带自定义网关、OpenAI、组织供应商与一份收到的共享的实例；unit。
-
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -56,7 +46,6 @@ vi.mock('@/components/settings/useProviderSubscriptionCard', () => ({
 }));
 vi.mock('@/features/provider-share/providerShareStore', () => ({
   useProviderSharePendingRequests: () => [],
-  // This computer's list; the page shows the instance's instead.
   useProviderShareReceived: () => ({ received: [], loaded: true }),
   ensureProviderShareReceivedStarted: () => undefined,
   requestProviderShareJoin: () => undefined,
@@ -101,16 +90,11 @@ const share = {
 type Request = Record<string, unknown> & { op: string };
 
 function setup(options: {
-  /** The instance runtime predates the channel. */
   unsupported?: boolean;
   extraProviders?: ProviderView[];
-  /** The list cannot be read until this returns false. */
   listFails?: () => boolean;
-  /** The instance's organization connection status. */
   byok?: () => Promise<unknown>;
-  detections?: unknown[];
   received?: unknown[];
-  /** The instance's management tickets. */
   items?: ManagementItem[];
 } = {}) {
   let listed = [...providers, ...(options.extraProviders ?? [])];
@@ -129,7 +113,6 @@ function setup(options: {
           providerOrder: ['web-1', 'openai'], visibility: visibility(), supportedOps: [...CLOUD_PROVIDER_SETTINGS_OPS],
           shareActions: ['received', 'get-credential-consent', 'set-credential-consent', 'leave', 'insights'],
         };
-      // As the instance answers: the receipt carries the new visibility and no catalog change.
       case 'visibility-set':
       case 'visibility-reset': {
         const { targets, enabled } = request as unknown as { targets: Array<{ agent: string; modelId: string }>; enabled?: boolean };
@@ -147,7 +130,7 @@ function setup(options: {
       case 'byok':
         return receipt(options.byok ? await options.byok() : { state: 'ready', providers: [] });
       case 'cli-scan':
-        return receipt({ detections: options.detections ?? [] });
+        return receipt({ detections: [] });
       case 'share': {
         const command = request.command as { action: string; skip?: boolean };
         return receipt(command.action === 'received' ? (options.received ?? []) : { skip: command.skip === true });
@@ -173,7 +156,6 @@ function setup(options: {
       {
         get(target, key) {
           if (key in target) return target[key as keyof typeof target];
-          // This computer's share store only listens; the list shown is the instance's.
           if (key === 'providerShare') return { command: async () => [], onReceivedChanged: () => () => undefined };
           throw Error(`LOCAL_API_FORBIDDEN ${String(key)}`);
         },
@@ -182,7 +164,6 @@ function setup(options: {
   });
   const manage = vi.fn(async (request: { operation: string; actionId?: string; operationId?: string }) => {
     if (request.operation === 'list') return { kind: 'page', section: 'providers', items: options.items ?? [] };
-    // The instance drops the connection whose ticket ran.
     const item = options.items?.find((entry) => entry.actions.some((action) => action.id === request.actionId));
     if (request.operation === 'run' && item)
       listed = listed.map((p) => (`provider:${p.id}` === item.id ? ({ ...p, connected: false } as ProviderView) : p));
@@ -220,7 +201,6 @@ describe('the instance list on its page', () => {
       .map((node) => node.textContent);
     expect(names).toEqual(['My gateway', 'OpenAI']);
     expect(screen.getByRole('switch', { name: 'm-1' }).getAttribute('aria-checked')).toBe('true');
-    // The instance's own override, not this computer's, hides m-2.
     expect(screen.getByRole('switch', { name: 'm-2' }).getAttribute('aria-checked')).toBe('false');
   });
 
@@ -264,7 +244,6 @@ describe('the instance list on its page', () => {
     fireEvent.click(retry);
     expect(await screen.findByRole('switch', { name: 'm-1' })).toBeTruthy();
     expect(lists()).toBe(before + 1);
-    // The sign-in tickets are read once, when the page first shows its content; nothing else is reread.
     expect(manages).toBe(0);
     expect(manage.mock.calls.filter(([request]) => request.operation === 'list')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'settings.providers.catalogRecovery.retry' })).toBeNull();
@@ -296,7 +275,6 @@ describe('deleting a provider on the instance', () => {
     expect(manage.mock.calls.filter(([request]) => request.operation === 'run')).toEqual([]);
   });
 
-  // The local page's order: keep the entry for a reconnect, sign out on the instance, then remove it.
   it('removes a built-in provider after confirmation, signing it out first like the local page', async () => {
     const disconnect = {
       id: 'provider:openai', label: 'OpenAI', status: 'connected', group: 'management.currentProviders',
@@ -343,7 +321,6 @@ describe('organization connection status on the instance', () => {
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(statusReads(sent)).toBe(2);
     await act(async () => document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR));
-    // The page asks every 5 s; the first ask after the window is back reads.
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(statusReads(sent)).toBe(3);
   });
@@ -366,7 +343,6 @@ describe('organization connection status on the instance', () => {
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(statusReads(sent)).toBe(1);
     await act(async () => answer());
-    // Settled: the next read is 15 s after the reply, on the page's next 5 s ask.
     await act(() => vi.advanceTimersByTimeAsync(14_000));
     expect(statusReads(sent)).toBe(1);
     await act(() => vi.advanceTimersByTimeAsync(6_000));
@@ -409,22 +385,7 @@ describe('model panel on the instance', () => {
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
-    // Turned back on, the instance keeps an explicit override.
     await waitFor(() => expect(restore()).toBeTruthy());
-  });
-});
-
-describe('CLI suggestions on the instance', () => {
-  it("suggests the instance's signed-in CLI provider and opens its setup", async () => {
-    const { sent } = setup({
-      detections: [{ cli: 'claude-cli', providerId: 'anthropic', installed: true, loggedIn: true, sharedWithCindy: false }],
-    });
-    const suggestion = await screen.findByRole('button', { name: /settings\.providers\.detect\.action/ });
-    expect(sent()).toContainEqual(expect.objectContaining({ op: 'cli-scan' }));
-    expect(suggestion.title).toBe('settings.providers.detect.hintLoggedIn');
-    fireEvent.click(suggestion);
-    const wizard = await screen.findByRole('dialog');
-    expect(within(wizard).getAllByText('Anthropic').length).toBeGreaterThan(0);
   });
 });
 

@@ -169,7 +169,6 @@ function setup({
               'models-fetch',
               'setup-stage',
               'setup-result',
-              // The page offers renaming, removing and turning off only on an instance that runs them.
               'presentation',
               'custom-delete',
               'model-disable',
@@ -421,7 +420,6 @@ describe('cloud provider headers like the local page', () => {
     setup();
     expect(await screen.findByText('settings.providers.pill.configured')).toBeTruthy();
     await openMenu();
-    // Renaming sits under the local page's appearance entry.
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
       'settings.providers.menu.appearance',
       'settings.providers.custom.editAria',

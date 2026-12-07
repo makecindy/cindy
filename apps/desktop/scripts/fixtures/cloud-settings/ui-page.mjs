@@ -164,12 +164,10 @@ export default {
       await page.getByRole('tab', { name: await ui.t('settings.tabs.providers'), exact: true }).click();
       const list = page.getByRole('region', { name: await ui.t('settings.providers.title'), exact: true });
       await list.getByRole('heading', { name: await ui.t('settings.providers.title'), exact: true }).waitFor();
-      // The sign-in list's own description, bound to the instance.
       await list
         .getByText(await ui.t('cloudSettings.authScope', { name: 'Cloud example' }), { exact: true })
         .first()
         .waitFor();
-      // Nothing of the providers page: its list, its subtitle or a received share.
       for (const text of ['Cloud provider', 'Shared Claude', await ui.t('settings.providers.subtitle')])
         assert.equal(await page.getByText(text, { exact: true }).count(), 0, text);
       await ui.capture('providers-older');
