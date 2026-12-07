@@ -166,7 +166,7 @@ vi.mock('react-native', () => {
     has() { return true; },
     get(target, key: string | symbol) {
       if (key === 'then' || key === '__esModule') return undefined;
-      if (key in target) return target[key];
+      if (key in target) return (target as Record<string | symbol, unknown>)[key];
       return rnBase;
     },
   });
