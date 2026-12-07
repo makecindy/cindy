@@ -142,6 +142,12 @@ export class HistoryDiskStore {
     });
     return result;
   }
+  private runAfterPendingWrite<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    // Wait outside the disk queue: the pending write still needs that queue to commit,
+    // and reads of other keys must not wait for this snapshot's digest.
+    const pending = this.pendingWrites.get(key);
+    return pending ? pending.then(() => this.run(operation)) : this.run(operation);
+  }
   private async init(): Promise<void> {
     if (this.entries) return;
     let parsed: unknown;
@@ -177,7 +183,7 @@ export class HistoryDiskStore {
   /** Index-only membership check without reading or parsing the message body file. */
   has(key: string, current: () => boolean): Promise<boolean> {
     const guard = this.enterKey(key);
-    return this.run(async () => {
+    return this.runAfterPendingWrite(key, async () => {
       await this.init();
       if (!guard.isCurrent() || !current()) return false;
       const entry = this.entries![key];
@@ -201,7 +207,7 @@ export class HistoryDiskStore {
   }
   read(key: string, current: () => boolean): Promise<string | null> {
     const guard = this.enterKey(key);
-    return this.run(async () => {
+    return this.runAfterPendingWrite(key, async () => {
       await this.init();
       if (!guard.isCurrent() || !current()) return null;
       const entry = this.entries![key];
