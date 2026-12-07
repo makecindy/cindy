@@ -131,7 +131,10 @@ function stopWindowsClone(child: ChildProcess): Promise<boolean> {
       closed = true;
       if (treeStopped) finish(true);
     };
-    const deadline = setTimeout(() => finish(false), 5_000);
+    const deadline = setTimeout(() => {
+      child.kill();
+      finish(false);
+    }, 5_000);
     child.once('close', onClose);
     execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
       windowsHide: true, timeout: 5_000,

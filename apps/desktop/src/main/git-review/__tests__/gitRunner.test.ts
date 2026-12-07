@@ -211,6 +211,7 @@ describe('Windows clone termination', () => {
       }
       await vi.advanceTimersByTimeAsync(5000);
       expect(await outcome).toMatchObject({ timeoutMs: 100, cloneStalled: true, cloneCleanupSafe: false });
+      expect(child.kill).toHaveBeenCalledTimes(failure === 'exited' ? 0 : 1);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.restoreAllMocks();
