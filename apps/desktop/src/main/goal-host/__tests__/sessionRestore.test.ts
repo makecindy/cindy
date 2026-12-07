@@ -95,9 +95,6 @@ describe('Goal dormant session restore', () => {
     expect(deps.wireSession).toHaveBeenCalledWith(replacement);
   });
 
-  // ACP harness §5, unit: a promoted Lead can be dormant when Goal restores it,
-  // before bootstrap could deliver its briefing. Exercise the real Goal restore,
-  // common Orca preparation and ACP prompt boundary without replacing the native id.
   it('carries a pending ACP Lead briefing through Goal restore only once', async () => {
     const providerId = 'acp-plugin:fixture:engine';
     const handoff = createAcpLeadBriefingHandoff({
@@ -142,7 +139,6 @@ describe('Goal dormant session restore', () => {
         getSession: vi.fn(),
         getSessionMeta: vi.fn().mockResolvedValue({ ...META, agentKind: 'acp' }),
         createSession: async (opts) => {
-          // Like Maker's lifecycle hook, prepare the startup copy a second time.
           const start = { ...opts };
           await preparePersistedOrcaSessionStart(META.id, start, readRole, handoff);
           handle = await engine.startSession({ ...start, sessionId: META.id });
@@ -210,9 +206,6 @@ describe('Goal dormant session restore', () => {
     );
   });
 
-  // 2026-11-25 用户要求插件引擎在所有地方与内置引擎一样可用：此前休眠的插件引擎任务设目标时不恢复、目标直接失败。
-  // 现在按它自己的引擎恢复(任务行的 providerId 指出引擎，另一台电脑上的引擎留在那台)，绝不在内置引擎上恢复。
-  // 最小失败输入：persisted meta agentKind 'acp'。tier：unit。
   it('resumes a dormant plugin-engine task on its own engine', async () => {
     const deps = baseDeps({
       maker: {

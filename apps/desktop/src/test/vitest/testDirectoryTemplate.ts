@@ -2,11 +2,6 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/**
- * Builds an immutable temporary directory once and gives every test a private
- * copy. Real-Git suites use this to avoid repeating git init/config/seed commits
- * in every beforeEach while preserving isolated repository state per test.
- */
 export class TestDirectoryTemplate {
   private templatePromise: Promise<string> | null = null;
   private readonly prefix: string;

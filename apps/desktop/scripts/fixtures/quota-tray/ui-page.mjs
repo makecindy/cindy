@@ -41,7 +41,6 @@ export default {
     await currency.selectOption('USD');
     await page.getByLabel(await ui.t('menubar.ui.usageScope')).selectOption('local');
     if (await currency.inputValue() !== 'USD') throw new Error('Changing scope reset the selected usage currency');
-    // #11277 review: the last visible source cannot be hidden (Swift panel parity); its switch shakes.
     const sourceSwitches = page.locator('.manage-source input[type=checkbox]');
     const sourceCount = await sourceSwitches.count();
     for (let i = 0; i < sourceCount - 1; i++) await sourceSwitches.nth(i).uncheck();
@@ -56,8 +55,6 @@ export default {
     await ui.capture('detail');
     if (await page.locator('.detail h2[data-spare]').count() !== 0) throw new Error('A nearly empty account was invited to be used freely');
     await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
-    // Weekly quota that will outlast its reset: the detail sentence is the use-freely invitation,
-    // in its teal and led by the pie, the same as the Mac panel (owner decision, 2026-12-05).
     await page.locator('.source').nth(1).click();
     const invitation = page.locator('.detail h2[data-spare]');
     await invitation.waitFor();
@@ -81,7 +78,6 @@ export default {
     if (await page.locator('html').getAttribute('data-opened-session') !== 'usage-task') {
       throw new Error('Usage task did not open its session');
     }
-    // Reopening must already have a measured overview, with no loading flash.
     await page.evaluate(() => {
       delete document.documentElement.dataset.quotaPainted;
       window.dispatchEvent(new Event('fixture-tray-hide'));
@@ -90,8 +86,6 @@ export default {
     if (!await page.locator('.open-app').isVisible() || await page.locator('progress').count()) {
       throw new Error('Hidden tray did not prewarm its overview');
     }
-    // A window reloaded while hidden never paints, so image decoding never settles there; the
-    // card must still report itself ready, or hovering cannot open it.
     await page.evaluate(() => {
       window.__decode = HTMLImageElement.prototype.decode;
       HTMLImageElement.prototype.decode = () => new Promise(() => {});
@@ -111,7 +105,6 @@ export default {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     const liquid = page.locator('.tube i').first();
     const animation = () => liquid.evaluate(el => getComputedStyle(el).animationName);
-    // The surface is drawn per frame like the Swift panel's: flat while hidden, sloshing on opening.
     const surfaceIs = (flat, same, failure) => page.waitForFunction(
       ([flat, same]) => (document.querySelector('.tube path')?.getAttribute('d') === flat) === same,
       [flat, same], { timeout: 3000 }).catch(() => { throw new Error(failure); });
@@ -127,10 +120,8 @@ export default {
       if (await animation() !== 'quota-rise') throw new Error('Liquid entrance missing');
       await surfaceIs(flat, false, 'Liquid surface stayed flat while opening');
     }
-    // Pages slide like the Swift panel's: the one being left stays until it has moved out.
     await page.locator('.source').first().click();
     await page.locator('.page[data-leaving][data-kind=main]').waitFor().catch(() => { throw new Error('Overview did not slide out'); });
-    // A fifth of the way in, the page being left must already be mostly gone, or the two overlap.
     const lingering = await page.locator('.page[data-leaving]').evaluate(el => {
       const [slide] = el.getAnimations();
       slide.pause();
@@ -156,9 +147,6 @@ export default {
   },
 };
 
-// #14329 + token-first usage: verify primary token totals and preserve full localized currency
-// precision on paid spend and zero-token fee-only task rows across the 10,000 cutoff. (Fee-only
-// model rows went with the model list under the chart, owner feedback 2026-12-05.)
 async function checkUsageMoney(page, ui) {
   const amount = (value, currency = 'CNY') => new Intl.NumberFormat(ui.locale, { style: 'currency', currency }).format(value);
   await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
@@ -186,32 +174,14 @@ async function checkUsageMoney(page, ui) {
   await ui.capture('usage-task');
 }
 
-/**
- * Regression (Windows screenshot, 2026-11-22): with nine sources each column is about 34px, and
- * the 22px values wrapped ("100" over "%"), dropping that column's tube and labels, or ran into
- * the neighbour ("¥90.20" over "13%"); the fixed 40px tubes stuck out of their columns. Measures
- * the real panel in the browser, since jsdom has no layout.
- */
 async function checkCrowdedRow(page, ui) {
   await page.evaluate(() => document.fonts.ready);
-  // The fit follows font loading through a ResizeObserver, a frame after the card is painted.
-  // Polled as a function: the page's CSP has no 'unsafe-eval', which a string expression needs.
   await page.waitForFunction(crowdedRowIssues, true, { timeout: 2000 }).catch(() => {});
   const issues = await page.evaluate(crowdedRowIssues, false);
   if (issues.length) throw new Error('Crowded source row is uneven: ' + issues.join('; '));
   await ui.capture('crowded', { locator: page.locator('.sources') });
 }
 
-/**
- * Regression (Windows recording, 2026-11-26): the Antigravity and Grok detail pages jumped up and
- * down nonstop. The card asks the host for a window as tall as its content, and the host sizes
- * the window to that. A request even a fraction of a pixel short spills into a scrollbar; on
- * Windows and Linux the scrollbar takes width, the long legend and reset sentence wrap onto
- * another line, the card asks for more, the scrollbar goes away, the lines unwrap, and the card
- * asks for less again. macOS overlay scrollbars take no width, so the page is given a classic
- * one here. Replays the host's sizing over a range of widths, standing in for other fonts,
- * languages and texts: each must settle without a scrollbar.
- */
 async function checkDetailFit(page, ui) {
   await page.addStyleTag({ content: 'main { scrollbar-width: auto; scrollbar-color: auto; } main::-webkit-scrollbar { width: 10px; } main::-webkit-scrollbar-thumb { background: gray; }' });
   await page.evaluate(() => document.fonts.ready);
@@ -227,7 +197,6 @@ async function checkDetailFit(page, ui) {
     for (let round = 0; round < 6 && !settled; round++) {
       const height = await requested();
       heights.push(height);
-      // The host gives the window what the card asked for (windowsPanel.ts `position`).
       await page.setViewportSize({ width, height: Math.ceil(height) });
       await frames();
       settled = await requested() === height;
@@ -239,7 +208,6 @@ async function checkDetailFit(page, ui) {
   await ui.capture('detail-fit');
 }
 
-/** Runs in the page: what keeps the source row from lining up, or only whether nothing does. */
 function crowdedRowIssues(settled) {
   const issues = [];
   const columns = [...document.querySelectorAll('.source')];
@@ -249,7 +217,6 @@ function crowdedRowIssues(settled) {
   for (const column of columns) {
     const box = column.getBoundingClientRect();
     const name = column.querySelector('.source > span:not(.logo)').textContent;
-    // The value's drawn text, after any scaling, and the tube itself.
     const text = document.createRange();
     text.selectNodeContents(column.firstElementChild);
     const parts = { value: text.getBoundingClientRect(), tube: column.querySelector('.tube').getBoundingClientRect() };
@@ -260,11 +227,6 @@ function crowdedRowIssues(settled) {
   return settled ? issues.length === 0 : issues;
 }
 
-/**
- * Owner request 2026-12-05: the usage chart leads with models; engines are the second tab and
- * name each plugin engine (Antigravity, DSH) instead of one "plugin engine" bucket. The model
- * list under the chart is gone, since the Models tab already shows the models; today's tasks remain.
- */
 async function checkUsageLens(page, ui) {
   await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
   const usage = page.locator('.usage-page');
@@ -275,7 +237,6 @@ async function checkUsageLens(page, ui) {
   for (const name of ['Opus 5.5', 'GPT-6.2 Astra', await ui.t('menubar.ui.other')]) {
     await split.locator('.setting').filter({ hasText: name }).first().waitFor();
   }
-  // Every model row is in the chart's legend; none repeats in a list below it.
   await usage.locator('.list-title').filter({ hasText: await ui.t('menubar.ui.listTasks') }).waitFor();
   if (await usage.locator('.setting').count() !== await split.locator('.setting').count()) throw new Error('Model list still under the chart');
   const headline = usage.locator('.usage-total');
@@ -332,11 +293,6 @@ async function checkCapacityPlans(page, ui) {
   await ui.capture('detail-antigravity');
 }
 
-/**
- * Device button (2026-12-05): the remote-control strip left the overview for a header button that
- * opens every device of the account, as the Swift panel's device chip does. Online rows show,
- * offline ones wait behind their heading, and the settings row still reaches remote control.
- */
 async function checkDevices(page, ui) {
   const button = page.getByRole('button', { name: await ui.t('menubar.ui.devicesTitle'), exact: true });
   if ((await button.innerText()).trim() !== '3') throw new Error('Device button does not count the 3 other online devices');
@@ -357,8 +313,6 @@ async function checkDevices(page, ui) {
   await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
   await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
   if (!await button.isVisible()) throw new Error('Overview did not return from the devices page');
-  // #15685 review: the list emptying sends the open page back to the overview, and the list
-  // returning later must not reopen it on its own (Swift panel parity).
   await button.click();
   await page.locator('.devices').waitFor();
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-toggle-devices')));
@@ -384,13 +338,11 @@ async function checkRouting(page, ui) {
   }
   await ui.capture('routing-providers');
 
-  // Drill down into Anthropic and verify branch rail + breadcrumb.
   await page.locator('.source').filter({ hasText: 'Anthropic' }).click();
   await page.locator('.branch-rail').waitFor();
   await page.locator('.quota-breadcrumb').waitFor();
   await ui.capture('routing-drill');
 
-  // Return to Providers via breadcrumb and switch to All models tab.
   await page.locator('.quota-crumb-btn').first().click();
   await page.locator('.quota-scope-tabs button').last().click();
   await page.locator('.all-models').waitFor();

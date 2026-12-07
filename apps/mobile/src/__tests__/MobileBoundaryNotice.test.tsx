@@ -35,8 +35,6 @@ afterEach(() => {
 });
 
 describe('MobileBoundaryNotice', () => {
-  // Unit, 2026-11-18 decision. A rebuild with coverage but no detail still
-  // shows its notice inline, which the existing collapsible-detail tests miss.
   it.each([
     ['complete', '已完整带上对话记录'],
     ['condensed', '已压缩较早的对话，原记录仍保留'],

@@ -193,7 +193,6 @@ const actions: NativePullDownAction[] = [
     title: "More",
     subactions: [{ id: "more.rename", title: "Rename" }],
   },
-  // 排队菜单的图标在缺少 iOS 原生菜单的兼容包中也要显示(unit,最小一个图标动作)。
   { id: "delete", title: "Delete", destructive: true,
     icon: forwardRef(() => <i data-icon="delete" />) },
   { id: "locked", title: "Locked", disabled: true },
@@ -348,7 +347,6 @@ describe("Android anchored pull-down menu", () => {
     click('[data-testid="pullDownMenu.item.project.a"]');
     expect(onAction).toHaveBeenCalledTimes(1);
     draw(true);
-    // Popup stays mounted and open while parent is busy/disabled.
     expect(q("[data-modal]")).not.toBeNull();
     click('[data-testid="pullDownMenu.item.project.a"]');
     expect(onAction).toHaveBeenCalledTimes(1);

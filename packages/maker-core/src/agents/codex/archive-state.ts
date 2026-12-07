@@ -1,4 +1,3 @@
-/** Native archive owns both the rollout move and SQLite update. Never edit either here. */
 export async function syncCodexArchiveState(
   request: <T>(method: string, params: Record<string, unknown>) => Promise<T>,
   threadId: string,
@@ -9,7 +8,6 @@ export async function syncCodexArchiveState(
   const read = () => request<ThreadResult>('thread/read', { threadId, includeTurns: false });
   const isArchived = (result: ThreadResult): boolean => {
     if (result.thread.id !== threadId || !result.thread.path) throw new Error('Codex archive history is unavailable');
-    // Native SSH paths use the remote platform's separators.
     const bucket = result.thread.path.split(/[\\/]/).slice(0, -1).reverse()
       .find(part => part === 'sessions' || part === 'archived_sessions');
     if (!bucket) throw new Error('Codex archive history storage is unavailable');

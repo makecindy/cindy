@@ -19,8 +19,6 @@ function project(domain: ImSettingsDomain, snapshot: ReturnType<ReturnType<typeo
   const channel = channels[domain];
   const document = interpretHostImDefaults(snapshot.value), defaults = interpretHostImDefaults({});
   const effective = channel ? document.channels[channel] : document.global;
-  // This wire version only describes built-in routes executed on this Host. Do not turn
-  // a saved remote-Agent or plugin-engine route into a local built-in route by dropping its binding.
   if (effective.agentKind === 'acp' || effective.agents.acp || Object.values(effective.agents).some(route => route?.agentDeviceId)) {
     return { status: 'unavailable', revision: null };
   }
@@ -62,8 +60,6 @@ export function inspectImSettings(domain: ImSettingsDomain): State {
 }
 export async function commitImSettings(domain: ImSettingsDomain, change: { set: Values; clear: string[] }, options: OverrideSettingsCommitOptions): Promise<State & { status: 'ready' }> {
   const routeChannel = channels[domain];
-  // As on the settings page: before a channel's route default changes, older tasks still on the
-  // old default get their follow records; a failed backfill blocks the save.
   if (routeChannel && [...Object.keys(change.set), ...change.clear].some(key => key === 'agentKind' || key === 'modelGroup' || Object.hasOwn(agents, key))) {
     const { prepareImDefaultSettingsChange } = await import('../im/index.js');
     try { await prepareImDefaultSettingsChange(routeChannel); }
@@ -114,7 +110,6 @@ export async function commitImSettings(domain: ImSettingsDomain, change: { set: 
       if (Object.keys(scope).length) scopes[channel] = scope; else delete scopes[channel];
       if (Object.keys(scopes).length) raw.channels = scopes; else delete raw.channels;
     } else { if (Object.keys(scope).length) raw.global = scope; else delete raw.global; }
-    // Existing v2 root mirrors are derived from global, never independent settings.
     delete raw.agentKind; delete raw.agents;
     if (!Object.keys(record(raw.global)).length) delete raw.global;
     if (!Object.keys(record(raw.channels)).length) delete raw.channels;

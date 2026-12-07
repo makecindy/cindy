@@ -28,7 +28,6 @@ type ErrorType = typeof ERROR_TYPES[number];
 
 type HeaderEntries = Iterable<readonly [string, string]>;
 
-// Both the Node Fetch direct path and Undici 8.7.0 proxy path decode these.
 const SHARED_FETCH_CODINGS = new Set(['gzip', 'x-gzip', 'deflate', 'br']);
 const HOP_BY_HOP = [
   'connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization',
@@ -38,7 +37,6 @@ const REQUEST_ONLY_EXCLUSIONS = new Set([
   'authorization', 'x-api-key', 'cookie', 'host', 'content-length', 'forwarded', 'x-real-ip',
 ]);
 
-/** Keep end-to-end headers, including ones the engine or gateway adds in the future. */
 function relayHeaders(entries: HeaderEntries, direction: 'request' | 'response'): Record<string, string> {
   const headers = [...entries];
   const excluded = new Set(HOP_BY_HOP);
@@ -63,7 +61,6 @@ function hexPattern(hex: string): string {
 }
 
 function percentDecoded(value: string): string {
-  // An unrelated malformed escape must not stop inspection of valid escapes.
   return value.replace(/(?:%[0-9a-f]{2})+/gi, bytes =>
     Buffer.from(bytes.replaceAll('%', ''), 'hex').toString('utf8'));
 }
@@ -76,8 +73,6 @@ function upstreamCredentialRedactor(key: string) {
   const alternatives = new Set<string>();
   for (const secret of key ? ['Bearer ' + key, key] : []) {
     alternatives.add(escapePattern(secret));
-    // JSON may escape even ordinary ASCII and may spell solidus as \/.
-    // Match only encodings of the exact key, never other key-shaped strings.
     alternatives.add(Array.from(secret, char => {
       const native = escapePattern(JSON.stringify(char).slice(1, -1));
       const unicode = char.split('').map(unit =>
@@ -99,8 +94,6 @@ function upstreamCredentialRedactor(key: string) {
     if (redacted.includes(key)) return undefined;
     const json = jsonUnescaped(redacted);
     if (json.includes(key)) return undefined;
-    // These are detection views only. Never forward the decoded text, or
-    // attempt to rewrite an ambiguous span in the original.
     for (const source of [redacted, json]) {
       for (const input of [source, source.replaceAll('+', ' ')]) {
         const percent = percentDecoded(input);
@@ -111,9 +104,6 @@ function upstreamCredentialRedactor(key: string) {
   };
 }
 
-// Content-Type is a single media type, not a list. MIMEType alone
-// accepts some malformed parameters, including parts of a joined header.
-// RFC 9110 allows empty parameter segments, including a trailing semicolon.
 const SINGLE_MEDIA_TYPE = /^[!#$%&'*+.^_\x60|~0-9a-z-]+\/[!#$%&'*+.^_\x60|~0-9a-z-]+(?:[ \t]*;(?:[ \t]*[!#$%&'*+.^_\x60|~0-9a-z-]+=(?:[!#$%&'*+.^_\x60|~0-9a-z-]+|"(?:[^"\\\r\n]|\\[^\r\n])*"))?)*[ \t]*$/i;
 const MEDIA_TYPE_PARAMETER = /;[ \t]*([!#$%&'*+.^_\x60|~0-9a-z-]+)=(?:[!#$%&'*+.^_\x60|~0-9a-z-]+|"(?:[^"\\\r\n]|\\[^\r\n])*")/gi;
 
@@ -138,7 +128,6 @@ function parseRelayMediaType(contentType: string | null): { sse: boolean; inspec
 function inspectableBodyCoding(codings: string[]): 'identity' | 'decoded' | 'unsupported' {
   if (codings.length === 0) return 'identity';
   const [coding] = codings;
-  // A joined list, including empty items, is not proof Fetch decoded it.
   if (codings.length !== 1) return 'unsupported';
   if (coding === 'identity') return 'identity';
   return SHARED_FETCH_CODINGS.has(coding) ? 'decoded' : 'unsupported';
@@ -147,11 +136,10 @@ function inspectableBodyCoding(codings: string[]): 'identity' | 'decoded' | 'uns
 function inspectedErrorBody(body: Buffer, redact: (value: string) => string | undefined): Buffer | undefined {
   try {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body);
-    // Unlabelled UTF-16 without a BOM can look like valid UTF-8 with NULs.
     if (text.includes('\0')) return undefined;
     const checked = redact(text);
     if (checked !== undefined) return Buffer.from(checked, 'utf8');
-  } catch { /* The bytes are not inspectable UTF-8. */ }
+  } catch { }
   return undefined;
 }
 
@@ -206,7 +194,6 @@ function failedBeforeConnect(error: unknown): boolean {
   const value = object(error);
   const cause = object(value?.cause);
   const failure = cause ?? value;
-  // A generic reset/timeout may happen after the POST reached the gateway.
   return failure?.code === 'UND_ERR_CONNECT_TIMEOUT'
     || (failure?.code === 'ECONNREFUSED' && failure.syscall === 'connect');
 }
@@ -214,8 +201,6 @@ function failedBeforeConnect(error: unknown): boolean {
 function validRetryAfter(value: string | null): string | null {
   if (!value || /^\d+$/.test(value)) return value;
   const date = new Date(value);
-  // Accept the HTTP-date formats only; Date.parse also accepts many forms
-  // that are not legal headers or can contain untrusted text.
   if (!Number.isFinite(date.getTime())) return null;
   if (date.toUTCString() === value) return value;
   const [weekday, day, month, year, time] = date.toUTCString().split(' ');
@@ -229,8 +214,6 @@ function sseErrorFrame(type: ErrorType, message: string): string {
   return `event: error\ndata: ${JSON.stringify(errorBody(type, message))}\n\n`;
 }
 
-/** Observe only the top-level usage object, wherever it occurs in the JSON,
- * without retaining text/content or mistaking a nested usage for the receipt. */
 function observeJsonUsage() {
   const decoder = new TextDecoder();
   let depth = 0;
@@ -286,7 +269,7 @@ function observeJsonUsage() {
         depth++;
       } else if (char === '}' || char === ']') {
         if (--depth === 1 && capture !== null) {
-          try { usage = JSON.parse(capture); } catch { /* Ignore malformed usage. */ }
+          try { usage = JSON.parse(capture); } catch { }
           capture = null;
         }
         if (depth === 0 && char !== '}') invalid = true;
@@ -304,12 +287,9 @@ function observeJsonUsage() {
 
 interface ByokModelRelayPorts {
   metadata: HostModelProxyLimits & { modelId: string; protocol: 'anthropic-messages' };
-  /** Synchronous Main-owned stamps, checked at admission and again wherever dispatch can await. */
   current(): boolean;
-  /** Never put a real provider key on inbound request state or the wrapper-facing handle. */
   resolveUpstream(): { url: string; key: string } | null;
   outboundFetch(url: string, init: RequestInit, beforeDispatch: () => void): Promise<Response>;
-  /** Capture the accounting scope once, before dispatch, never at response time. */
   beginUsage(): (usage: Usage, at: number) => void;
   watchAuthority(recheck: () => void): () => void;
 }
@@ -379,8 +359,6 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
       }
       delete headers.authorization;
       delete headers['x-api-key'];
-      // The shared listener normally drops Connection; this route still needs
-      // its original value to remove the fields it names after local checks.
       if (connection !== undefined) headers.connection = connection;
       return null;
     },
@@ -397,7 +375,6 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
           fail(res, 529, 'overloaded_error', 'The enterprise BYOK model relay is busy.');
           return;
         }
-        // Pin the model to the authorized task route and remove duplicate keys.
         const payload = JSON.stringify({ ...request, model: ports.metadata.modelId });
         const queryStart = ctx.url.indexOf('?');
         const rawQuery = queryStart === -1 ? '' : ctx.url.slice(queryStart);
@@ -421,8 +398,6 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             try {
               response = await ports.outboundFetch(upstream.url + rawQuery, {
                 method: 'POST', signal, redirect: 'manual',
-                // Match the built-in Claude Code api-key-header route for
-                // standard Anthropic and Bearer-authenticated gateways.
                 headers: { ...requestHeaders, 'accept-encoding': 'identity',
                   'x-api-key': upstream.key, authorization: `Bearer ${upstream.key}` },
                 body: payload,
@@ -444,7 +419,6 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             const redact = upstreamCredentialRedactor(upstream.key);
             const responseHeaders = relayHeaders(response.headers, 'response');
             for (const [name, value] of Object.entries(responseHeaders)) {
-              // An upstream might reflect authorization even in a header.
               const checked = redact(value);
               if (redact(name) !== name || checked === undefined) delete responseHeaders[name];
               else responseHeaders[name] = checked;
@@ -456,9 +430,6 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             if (!response.ok) {
               const { status } = response;
               const readable = coding !== 'unsupported' && media?.inspectableCharset === true;
-              // Fetch may deliver headers before a failed body read (for
-              // example a bad gzip stream). Keep the status and safe headers;
-              // the authorization check below still takes precedence.
               const body = readable ? await readBoundedErrorBody(response.body).catch(() => undefined) : undefined;
               if (!readable) await response.body?.cancel();
               authorizeForward(signal);
@@ -498,14 +469,11 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
               return;
             }
             const { sse } = media;
-            // Preserve ordinary success framing. Only SSE needs the strict
-            // inspection guarantee shared with the HTTP error path.
             const decoded = sse ? coding === 'decoded' : codings.length > 0
               && codings.every(value => SHARED_FETCH_CODINGS.has(value) || value === 'zstd');
             if (decoded) delete responseHeaders['content-encoding'];
             if (sse || decoded) delete responseHeaders['content-length'];
             const reader = response.body.getReader();
-            // SSE ignores one BOM at the start only, even when it arrives in chunks.
             const decoder = new TextDecoder('utf8', { ignoreBOM: !sse, fatal: sse });
             const usage: Usage = {};
             let observation = '';
@@ -522,14 +490,12 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             const writeSse = async (text: string, final = false) => {
               const from = Math.max(0, observation.length - 4);
               observation += text;
-              // Accept LF, CRLF and CR line endings without splitting a CRLF.
               const boundaries = /\r\n(?:\r\n|\r(?!\n)|\n)|(?<!\r)\n(?:\r\n|\r(?!\n)|\n)|\r(?!\n)(?:\r\n|\r(?!\n))/g;
               boundaries.lastIndex = from;
               let frameStart = 0;
               let pendingStart = 0;
               for (let end = boundaries.exec(observation); end; end = boundaries.exec(observation)) {
                 const frameEnd = boundaries.lastIndex;
-                // A final CR may be the first half of a CRLF in the next chunk.
                 if (!final && frameEnd === observation.length && observation.endsWith('\r')) break;
                 if (frameEnd - frameStart > MAX_PARTIAL_SSE_CHARS) throw new Error('An upstream event exceeded the streaming limit');
                 const frame = observation.slice(frameStart, end.index);
@@ -538,7 +504,7 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
                 let parsed: Record<string, unknown> | undefined;
                 if (data) {
                   try { parsed = object(JSON.parse(data)); }
-                  catch { /* An upstream event need not contain JSON usage. */ }
+                  catch { }
                 }
                 if (parsed?.type === 'error' || /^event: ?error$/m.test(frame)) {
                   terminalEvent = true;
@@ -563,9 +529,6 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
                 signal.throwIfAborted();
                 if (!next.value.byteLength) continue;
                 if (sse) {
-                  // Only the unfinished frame stays buffered. This allows a valid
-                  // Anthropic error frame on a truncated stream without appending it
-                  // to half a JSON event or changing the bytes of completed frames.
                   await writeSse(decoder.decode(next.value, { stream: true }));
                 } else {
                   jsonUsage?.write(next.value);
@@ -587,7 +550,7 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
             } finally {
               await reader.cancel().catch(() => {});
               if (Object.keys(usage).length) {
-                try { recordUsage(usage, Date.now()); } catch { /* Do not interrupt Anthropic delivery for local accounting. */ }
+                try { recordUsage(usage, Date.now()); } catch { }
               }
             }
             return;
@@ -614,7 +577,6 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
   return {
     url: proxy.url + '/v1', token,
     ...ports.metadata,
-    // Process cleanup closes the listener; it does not revoke the underlying approval.
     byokRelay: { current: authorityCurrent, revoke: () => { void close().catch(() => {}); } },
     close,
     onRevoked(listener) {

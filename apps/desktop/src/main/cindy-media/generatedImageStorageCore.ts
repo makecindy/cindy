@@ -29,12 +29,6 @@ import {
   type LedgerDb,
 } from './ledger';
 
-/**
- * Generated-image storage for one process: the desktop binds its media store
- * (generatedImageStorage.desktop.ts), the Node Host binds its own (apps/host/src/media-store.ts).
- * The body is generatedImageStorage.ts as it was, inside the factory; the media store
- * functions it called are the ports below, under the same names.
- */
 export interface GeneratedImageStoragePorts {
   captureMediaRefCompensationScope(): MediaRefCompensationScope;
   parseBlobUrl(url: string): { hash: string; ext: string } | null;
@@ -44,7 +38,6 @@ export interface GeneratedImageStoragePorts {
   ingestMedia(params: IngestMediaParams, db?: LedgerDb): Promise<IngestedMedia>;
 }
 
-/** What captureGeneratedImageStorage returns: one owner's journal and media references. */
 export interface GeneratedImageStorageScope {
   journal: ReturnType<typeof createGeneratedImageJournal>;
   stage(
@@ -132,7 +125,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
           return bytes;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-          // A planned address may precede the atomic blob write. Only retry an owned source.
           if (!record.image.path || record.image.pathOrigin || record.remoteHostId) throw error;
         }
       }
@@ -195,8 +187,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
         if (!ext) throw new Error('INVALID_IMAGE');
         const hash = createHash('sha256').update(bytes.buffer).digest('hex');
         const url = blobUrl(hash, ext);
-        // Record the deterministic address before ingestion. If ledger writes fail after
-        // writeBlob, recovery can still find the same bytes without generating again.
         record = await journal.update(scope, id, (current) => {
           if (!current || current.state === 'released') throw new Error('IMAGE_DELIVERY_RELEASED');
           if (current.blobUrl && current.blobUrl !== url) throw new Error('IMAGE_DELIVERY_CONFLICT');
@@ -236,7 +226,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
     async function release(scope: string, id: string) {
       const current = await journal.read(scope, id);
       if (!current) return;
-      // A tombstone stops a delayed/replayed event resurrecting deleted task output.
       await journal.update(scope, id, (record) => ({
         ...record!,
         state: 'released',
@@ -246,7 +235,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
           threadId: record!.image.threadId,
           turnId: record!.image.turnId,
         },
-        // Retain the managed address so restart can finish attachment compensation.
         blobUrl: record!.blobUrl,
         sourceUrl: undefined,
         errorCode: undefined,
@@ -279,7 +267,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
     };
   }
 
-  /** Read the task Host's logical clear boundary; source-device clocks are irrelevant. */
   async function readGeneratedImageEpoch(sessionId: string): Promise<number> {
     const storage = captureGeneratedImageStorage();
     const row = await storage.snapshot.client.queryOne<{ cleared_at: number | null }>(
@@ -290,7 +277,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
     return row?.cleared_at ?? 0;
   }
 
-  /** A relay owns its copy before it acknowledges the member's copy. Failed ACKs survive restart. */
   async function releaseGeneratedImageUpstream(
     storage: GeneratedImageStorageScope,
     record: GeneratedImageRecord,
@@ -319,7 +305,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
       if (!response.ok) throw new Error('REMOTE_SOURCE_REQUIRED');
       return response.result as Record<string, unknown> | undefined;
     };
-    // An older image-recovery Host would silently discard relay and release the wrong namespace.
     if ((await call({ op: 'caps' }))?.imageRecoveryRelay !== true)
       throw new Error('REMOTE_SOURCE_REQUIRED');
     if (
@@ -333,7 +318,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
     }));
   }
 
-  /** Receipted controllers get durable source ownership; legacy controllers get transport bytes only. */
   async function prepareGeneratedImageTransport(
     scope: string,
     event: AgentEvent,
@@ -351,8 +335,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
       const { upstream, invoke } = options;
       let bytes: { buffer: Buffer; mimeType: string };
       if (!options.retainForRecovery) {
-        // Legacy controllers cannot ACK durable recovery ownership. Still deliver bytes,
-        // but do not create an indefinitely pinned source artifact for them.
         bytes =
           generatedImageBytes(image) ??
           (await storage.read(initialGeneratedImageRecord(scope, image)));
@@ -376,21 +358,17 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
       }
       const { buffer, mimeType } = bytes;
       storage.assertCurrent();
-      // url keeps new-source/old-controller normal delivery compatible. Do not send
-      // a path alongside it: old controllers prefer the path and lose the bytes.
       const { data: _data, path: _path, url: _url, ...metadata } = image;
       return {
         ...event,
         data: { ...metadata, url: `data:${mimeType};base64,${buffer.toString('base64')}` },
       };
     } catch (error) {
-      // Storage failure must not discard valid native bytes or let an old controller prefer a foreign path.
       const { path: _path, data: _data, url: _url, ...metadata } = image;
       let bytes: ReturnType<typeof generatedImageBytes> = null;
       try {
         bytes = generatedImageBytes(image);
       } catch {
-        /* Report invalid/oversized output without copying it into transport. */
       }
       return {
         ...event,
@@ -408,7 +386,6 @@ export function createGeneratedImageStorage(ports: GeneratedImageStoragePorts) {
     }
   }
 
-  /** Called only after remote-agent has authenticated the peer and derived its Host task id. */
   async function handleGeneratedImageArtifacts(
     hostSessionId: string,
     request: Extract<RemoteAgentRequest, { op: 'images' }>,

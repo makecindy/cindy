@@ -79,7 +79,6 @@ beforeEach(() => {
   state.gate.mockImplementation(() => Object.assign(vi.fn(), { commit: vi.fn() }));
 });
 describe('BYOK Main runtime', () => {
-  // Unit, organization boundary: a directory entry or old credential is not a current ready route.
   it('exposes ready organization authority only with a matching installed credential', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
@@ -92,8 +91,6 @@ describe('BYOK Main runtime', () => {
     expect(readyOrganization()).toBeNull();
   });
 
-  // Unit: a display-only update for an existing enterprise connection is visible
-  // to the provider registry without forcing a route generation change.
   it('publishes artwork while pending and ready, then clears it on removal', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
@@ -429,7 +426,6 @@ describe('BYOK Main runtime', () => {
       if (change === 'add-claude') expect(published.models['claude-code']).toHaveLength(1);
       if (change === 'add-image') expect(published.imageModels).toHaveLength(1);
 
-      // The same unchanged Codex snapshot must still expire when the shared key rotates.
       state.gate.mockClear();
       const rotated = structuredClone(credentials);
       rotated.credentials[0].apiKey = 'invalid-rotated-test-key';

@@ -58,8 +58,6 @@ function entry(kind: 'gateway' | 'chat-only' = 'gateway') {
 }
 
 describe('model harness choices', () => {
-  // #4477 unit: the remote model row previously skipped native metadata entirely.
-  // The target's 100K preview must win over the local preferences and static catalog.
   it.each([true, false])('shows remote native metadata without a controller/catalog fallback (available=%s)', async available => {
     setDataOwnerGeneration('test-owner');
     onTestFinished(() => {
@@ -121,7 +119,6 @@ describe('model harness choices', () => {
     expect(
       container.querySelector('[data-engine-capsule]')?.getAttribute('data-engine-capsule'),
     ).toBe('pi');
-    // Cindy AI serves Messages, Responses and Gemini itself: no engine is compatibility mode.
     expect(screen.getByRole('button', { name: 'Pi · Google Gemini · 推荐' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Codex · Responses' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Claude Code · Messages' })).toBeTruthy();
@@ -233,8 +230,6 @@ describe('model harness choices', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  // Unit: use the model picker's routing entry with an engine speaking both
-  // protocols so a wrong provider match cannot be hidden by protocol filtering.
   it('offers the byok provider category only on eligible enterprise model rows', () => {
     const engine = {
       key: 'droid:droid',
@@ -262,8 +257,6 @@ describe('model harness choices', () => {
     expect(match()).toEqual([byokId, 'personal-messages', 'byok', 'xai~acct']);
   });
 
-  // 测试价值(2026-12-04)：宿主路由插件 Harness 出现在统一模型选择器的引擎列表里，
-  // 点击时触发插件引擎选择且不会误触发内置引擎 onChange。tier: unit (jsdom)。
   it('renders and selects compatible host-routed plugin harnesses alongside built-in engines', () => {
     const onChange = vi.fn();
     const onSelectPlugin = vi.fn();
@@ -296,7 +289,6 @@ describe('model harness choices', () => {
     expect(onSelectPlugin).toHaveBeenCalledTimes(1);
     expect(onChange).not.toHaveBeenCalled();
 
-    // Selecting the host-routed providerId resolves back to an active draft preserving @<hostProviderId> and concrete model.
     const active = resolveActivePluginEngine([grokEngine], {
       providerId: 'acp-plugin:_root__grok-acp:grok@xai',
       modelId: 'grok-4.6',
@@ -315,8 +307,6 @@ describe('model harness choices', () => {
       modelId: 'default',
     })).toBeNull();
 
-    // Only providers supported by the host model proxy (xAI subscriptions and user BYOM providers)
-    // match host-routed plugin harnesses; unsupported built-in providers (openai, xd, anthropic) do not.
     const responsesCaps = { codex: { outboundApi: 'openai-responses', nativeApi: 'openai-responses' } };
     expect(
       matchingHostRoutedPluginHarnesses(
@@ -351,8 +341,6 @@ describe('model harness choices', () => {
       ),
     ).toEqual([grokEngine]);
 
-    // Taken-out separate account provider views (`~suffix` / `accountProviderOf`) must never appear
-    // as host-routed harness candidates; only the underlying harness does.
     const takenOutAccountView = {
       ...grokEngine,
       key: '_root__grok-acp:grok~abcd1234',
@@ -368,7 +356,6 @@ describe('model harness choices', () => {
       ),
     ).toEqual([grokEngine]);
 
-    // Matching uses the provider's actual `outboundApi`, never the model vendor's `nativeApi`.
     const anthropicHarness = {
       ...grokEngine,
       key: '_root__claude-acp:claude',
@@ -395,8 +382,6 @@ describe('model harness choices', () => {
       ),
     ).toEqual([chatHarness]);
 
-    // A BYOK row must not offer a plugin that only requested approval or
-    // only declared a protocol. This is the picker row's matching entry.
     const approvedMessages = { ...anthropicHarness, byokModelRelay: true as const };
     expect(matchingHostRoutedPluginHarnesses(
       [anthropicHarness, { ...approvedMessages, hostModelRouting: undefined },
@@ -412,7 +397,6 @@ describe('model harness choices', () => {
       null, { source: 'organization' },
     )).toEqual([approvedMessages]);
 
-    // Host-routed harnesses are local-only (not offered on remote device rows or remote engines).
     expect(
       matchingHostRoutedPluginHarnesses(
         [grokEngine],
@@ -430,7 +414,6 @@ describe('model harness choices', () => {
       ),
     ).toEqual([]);
 
-    // Provider allowlist matches exact id or xAI subscription accounts, never arbitrary `xai-*` custom providers.
     const xaiOnlyHarness = {
       ...grokEngine,
       hostModelRouting: { protocols: ['openai-responses' as const], providers: ['xai'] },
@@ -452,7 +435,6 @@ describe('model harness choices', () => {
       ),
     ).toEqual([xaiOnlyHarness]);
 
-    // Standalone ChatGPT/Codex subscription accounts (`source: 'user'` + `auth.native: 'codex'`) are excluded.
     expect(
       matchingHostRoutedPluginHarnesses(
         [grokEngine],
@@ -462,8 +444,6 @@ describe('model harness choices', () => {
       ),
     ).toEqual([]);
 
-    // When a model row maps different runtimes to different wire IDs and protocols,
-    // pick the wire model id from a capability compatible with the chosen plugin harness.
     const multiRuntimeEntry = {
       modelId: 'gpt-x',
       capabilities: {

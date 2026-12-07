@@ -8,8 +8,6 @@ import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
 import { configurePreRunNodeScriptSpawner } from './pre-run-hook.js';
 import { PRE_RUN_HOOK_UTILITY_SERVICE_NAME } from './pre-run-hook-protocol.js';
 
-/** Reuse the shipped utilityProcess bootstrap in raw child mode: no plugin APIs or broker
- * authorization are exposed. RunAsNode stays disabled. stdin remains a normal byte stream. */
 configurePreRunNodeScriptSpawner((script, cwd) => {
   const child = utilityProcess.fork(path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js'),
     [script, GHOST_NODE_CHILD_MODE_FLAG], { cwd, env: pluginNodeEnvironment('schedule-hook'),
@@ -58,13 +56,10 @@ configurePreRunNodeScriptSpawner((script, cwd) => {
   worker.once('spawn', () => { ready = true; for (const fn of waiting.splice(0)) fn(); });
   worker.on('error', error => { stdin.destroy(error); events.emit('error', error); });
   worker.on('exit', (code, signal) => {
-    // A short-lived hook can exit before its stdin-ready message arrives.
     exitCode = spawned || ready ? code : null;
     signalCode = signal;
     exited = true;
     events.emit('exit', exitCode, signal);
-    // Windows may omit EOF on an unused pipe. Give pending output a bounded
-    // opportunity to arrive after the native exit notification.
     if (streams === 0) close();
     else drainTimer = setTimeout(close, 100);
   });

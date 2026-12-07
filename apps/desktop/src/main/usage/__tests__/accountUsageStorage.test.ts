@@ -1,7 +1,3 @@
-/** Unit: production storage boundary with in-memory DbClients. The old paths only persisted
- * CLI-default Claude / provider-scoped Codex. Cover account/owner isolation, legacy fallback,
- * and write-clear races through observable stored/read values, plus one real SQLite roundtrip.
- * No native login or user database is used. */
 import { beforeEach, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -46,8 +42,6 @@ beforeEach(() => {
   h.owner = 'a'; h.epoch++; h.boundary = false; h.rows.clear(); h.beforeWrite = undefined; h.sql = undefined;
 });
 
-// Unit: the map-backed cases cannot prove valid SQL or durable bytes. Use the production writer
-// against an isolated SQLite file, close/reopen it, and inspect the actual persisted account rows.
 it('writes every account to SQLite and reads the same tiers after reopening the database', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'cindy-account-quota-test-'));
   const filename = join(directory, 'quota.db');
@@ -83,8 +77,6 @@ it('isolates both providers, accounts and Cindy owners', async () => {
   expect(await read('openai', 'one')).toEqual({ used: 30, planType: 'plus' });
 });
 
-// Unit: old broadcaster and pool shared a key but the old writer erased the pool identity.
-// The real queue must preserve both sources in either order, including their distinct clears.
 it.each(['anthropic', 'openai'] as const)('keeps verified and legacy %s observations independent in one account row', async provider => {
   const verified = { accountFingerprint: 'account-a', used: 12, planType: 'plus' };
   await Promise.all([write(provider, 'one', verified), writeLegacy(provider, 'one', { used: 42 })]);
@@ -101,7 +93,7 @@ it.each(['anthropic', 'openai'] as const)('keeps verified and legacy %s observat
   await write(provider, 'one', null);
   expect(await readLegacy(provider, 'one')).toBeNull();
   await writeLegacy(provider, 'one', verified);
-  expect(await read(provider, 'one')).toBeNull(); // legacy cannot promote its old digest to proof
+  expect(await read(provider, 'one')).toBeNull();
   expect(await readLegacy(provider, 'one')).toEqual(verified);
 });
 

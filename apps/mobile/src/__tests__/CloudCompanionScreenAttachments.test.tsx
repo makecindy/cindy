@@ -129,7 +129,6 @@ it.each(['light', 'dark'] as const)('protects the offline cloud identity in its 
   }
 });
 
-// Both reply renderers share the column's fill; without artwork it has no background.
 it.each(['dark', 'light'] as const)('protects offline cloud replies over fully visible wallpaper in %s mode', async mode => {
   h.platform = 'android';
   h.mode = mode;
@@ -153,8 +152,6 @@ it.each(['dark', 'light'] as const)('protects offline cloud replies over fully v
   }
 });
 
-// Unit regression #8085: cloud rich answers had no open-payload callback after
-// inline playback moved into the shared viewer. Tapping must open that viewer.
 it('opens a cloud rich video in the existing media viewer and closes it', async () => {
   const text = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: 'https://media.test/cloud.mp4' } }) + '\n```';
   h.room.messages = [message(2, id(1), [{ type: 'text', text }])];
@@ -165,8 +162,6 @@ it('opens a cloud rich video in the existing media viewer and closes it', async 
   expect(container.querySelector('video')).toBeNull();
 });
 
-// Tier: behavior. The offline cloud conversation drew only message.text, so an owner's file or a
-// companion's deliverable (media blocks of the room message) never appeared; an attachment-only message vanished.
 it('shows the owner\'s and the companion\'s attachments under their messages, including messages without text', async () => {
   h.room.messages = [
     message(2, id(9), [{ type: 'text', text: 'please summarise' }, { type: 'media', mediaId: id(20), caption: 'notes.pdf' }]),
@@ -182,18 +177,13 @@ it('shows the owner\'s and the companion\'s attachments under their messages, in
     { messageId: id(4), align: 'left', names: ['extra.zip'] },
     { messageId: id(5), align: 'right', names: ['photo.jpg'] },
   ]);
-  // Each strip fetches its addresses from the room hook.
   expect(h.strips.every(strip => strip.resolve === h.room.media)).toBe(true);
-  // cloud-companions.md §3.1: signed private URLs are acquired only on an explicit tap.
   expect(h.strips.every(strip => strip.previewServerImages === false)).toBe(true);
   expect(container.querySelectorAll('[data-testid="cloudCompanion.message.user"]')).toHaveLength(2);
   expect(container.querySelectorAll('[data-testid="cloudCompanion.message.companion"]')).toHaveLength(3);
-  // Captions are the attachments' names, not text repeated beside them; an attachment-only message has no empty bubble.
   expect([...container.querySelectorAll('p')].map(node => node.textContent)).toEqual(['please summarise', 'done', 'plain']);
 });
 
-// Tier: behavior. The owner's bubble sat in a content-sized column capped at 86%; the bubble itself had no cap,
-// so long text was laid out wider than the cap and clipped. The cap must live on the bubble, inside a full-width column.
 it('caps the owner\'s bubble at 86% of a full-width column so long text wraps', async () => {
   h.room.messages = [message(2, id(9), [{ type: 'text', text: 'a long message '.repeat(20) }])];
   await render();
@@ -205,8 +195,6 @@ it('caps the owner\'s bubble at 86% of a full-width column so long text wraps', 
   expect(style(column).alignItems).toBe('flex-end');
 });
 
-// Tier: behavior. The cloud view never looked at the main computer again: after it came back online
-// (or allowed control), the companion stayed "offline" until the app restarted (2026-11-10).
 it('hands back to the live chat once the main computer answers, unless opened from that chat', async () => {
   h.room.messages = [];
   const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
@@ -228,9 +216,6 @@ it('hands back to the live chat once the main computer answers, unless opened fr
 });
 
 
-// PR #14561: unit test the real timeline handlers at the native ScrollView boundary.
-// Attachment tests do not deliver scroll events. End-only gestures and native
-// controls must keep history in place after resize and still allow older pages.
 it.each(['drag end', 'momentum end', 'native scroll'] as const)(
   'keeps reading history after %s without mistaking a layout change for input', async (source) => {
     h.room.messages = [message(2, id(1), [{ type: 'text', text: 'latest' }])];

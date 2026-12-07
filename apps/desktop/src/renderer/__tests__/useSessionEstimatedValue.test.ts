@@ -79,10 +79,6 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
     expect(result?.storeClientIds).toHaveLength(0);
   });
 
-  // Regression: a long task's "本对话" total jumped between the full history
-  // value and only the loaded page whenever the chat window trimmed or reseeded
-  // its oldest rows. Rows leaving the top of the window still exist in the DB;
-  // only rows removed from inside the window (delete / rewind / edit) are gone.
   it.each([
     {
       name: 'keeps history costs for rows that only scrolled out of the loaded window',
@@ -124,7 +120,6 @@ describe('syncEstimatedValueCostsFromStoreSnapshot', () => {
 });
 
 describe('resolveEstimatedValueTurnCostEntry', () => {
-  // Unit: persisted model evidence and the live segment must produce the same two values on replay.
   it('preserves the other native estimate without counting the primary model twice', () => {
     const dollars = usdEstimate(2);
     const yuan = { ...usdEstimate(7), currency: 'CNY' as const };

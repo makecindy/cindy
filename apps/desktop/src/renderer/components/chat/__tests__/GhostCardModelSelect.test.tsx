@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：真实渲染 GhostCardModelSelect + ModelGroupsPickerSection，验证用户点击智能路由（模型组）
- *   后能把解析出的具体候选连同 modelGroup 一并交回 onSelect 再收起；组不可用时保留弹窗并提示失败；解析期间取消不会迟到派发。
- * - Bug／规则依据：2026-12-01 PR 设置弹窗内选模型组无反应（ModelGroupsPickerSection 同步 onPicked 先于 previewModelGroup 触发 close）；model-groups.md §6。
- * - 现有覆盖缺口：RemoteCardPrompt.test.tsx 与 MailCardEditor.test.tsx 均把 GhostCardModelSelect mock 为占位组件，未覆盖真实组件选模型组时序。
- * - 最小失败输入：带初始模型的 GhostCardModelSelect + 异步 resolve 的 previewModelGroup + 点击一条模型组行。
- * - tier：unit（纯 jsdom 渲染与进程内 mock，无真实 I/O）。
- * - 单独运行耗时：2.08s（2026-12-01）。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import type { ComponentProps } from 'react';
@@ -291,8 +281,6 @@ it('ignores a late preview resolution if the popover was dismissed while resolvi
   expect(mocks.toastError).not.toHaveBeenCalled();
 });
 
-// 回归依据：卡片内点合并供应商路由（src:...）此前走 onAttach 跳过实时选路，把虚拟行档位硬拼到代表候选；
-// 远程卡片此前未传 deviceId，导致宿主机本地模型被过滤成空列表、模型路由读错电脑。tier: unit。
 it('resolves merged provider routes with effort/fastMode context via previewModelGroup before closing', async () => {
   mocks.previewModelGroup.mockResolvedValueOnce({
     outcome: 'routed',

@@ -69,10 +69,6 @@ export type SessionStopResult =
     }
   | Failure<'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'>;
 
-/**
- * A route change waiting for its boundary. `user` marks a picker choice staged for the next
- * send; Agent tools see it so they do not revise a selection they cannot see.
- */
 export type SessionRuntimePendingProjection =
   | PendingSessionRuntimeMutation
   | { generation: number; source: 'user'; profile: SessionRuntimeProfile };
@@ -110,7 +106,6 @@ export type SessionRuntimeSetResult<Kind extends EngineKind = AgentKind> =
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
       modelGroup?: string;
-      /** model_group=null：是否真的解除了智能路由托管（false = 本来就没有托管）。 */
       detached?: boolean;
     }
   | Failure<'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INTERNAL'>;
@@ -134,7 +129,6 @@ export interface SessionControlLiveSession {
   getTurnGeneration(): number;
   requestGracefulStop(): Promise<SessionGracefulStopResult>;
   getTurnControlSnapshot(): SessionTurnControlSnapshot;
-  /** 运行期用量快照；只读其中的工作窗口（get_session_context_window 以实际生效的值为准）。 */
   getUsageSnapshot?(): { contextWindow: number };
 }
 
@@ -144,13 +138,11 @@ export interface SessionSteerTurnIdentity {
   beforeMutation?: () => Promise<void>;
 }
 
-/** Host-authenticated remote plugin caller (from maker:session:handoff, never MCP args). */
 export interface SessionControlRemotePluginCaller {
   source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>;
   assertCurrent(): void;
 }
 
-/** Host-authenticated remote steer sender (from maker:session:handoff, never MCP args). */
 export type SessionControlRemoteSteerSender =
   | {
       kind: 'session';
@@ -166,7 +158,6 @@ export type SessionControlRemoteSteerSender =
     };
 
 export interface SessionControlServiceDeps {
-  /** The gateway supplies the real plugin identity; tool arguments cannot grant this access. */
   getPluginCaller?(): { source: NonNullable<AgentInputQueuedMessage['sourcePlugin']>; assertCurrent(): void } | undefined;
   runSessionAction?(params: {
     targetSessionId: string;
@@ -176,10 +167,6 @@ export interface SessionControlServiceDeps {
     beforeDelivery?: () => Promise<void>;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
-  /**
-   * The task runs on a plugin-provided engine (ACP), whose runtime is not controlled here.
-   * Required so both launchers (Desktop and Node Host) wire it.
-   */
   isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
@@ -189,7 +176,6 @@ export interface SessionControlServiceDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
-    /** Host-only: keep/replace model-group binding when switching via a model group. */
     preserveModelGroupBinding?: boolean;
     builtinSourceOnly?: true;
     patch: {
@@ -203,17 +189,8 @@ export interface SessionControlServiceDeps {
       permissionMode?: PermissionMode;
     };
   }): Promise<SessionRuntimeSetResult<EngineKind>>;
-  /**
-   * 退出任务的智能路由托管（与任务里「退出智能路由」同一条：取消待生效的路由选择并解除绑定，
-   * 保留当前模型与来源）。返回是否真的解除了什么。Desktop 与 Node Host 都必须接入。
-   */
   detachSessionModelGroup(sessionId: string, beforeMutation: () => Promise<void>): Promise<boolean>;
-  /**
-   * 任务窗口档位的事实（与上下文圆环浮层同一份权威边界）；null = 解不出路由（工具报不支持）。
-   * Desktop 与 Node Host 都必须接入。
-   */
   readSessionContextWindow(sessionId: string): Promise<SessionContextWindowSource | null>;
-  /** 与浮层同一条写入链路（review 锁 + 落库 + 运行时应用）。 */
   commitSessionContextWindowBudget(params: {
     sessionId: string;
     budget: number | null;
@@ -228,10 +205,6 @@ export interface SessionControlServiceDeps {
     remoteSender?: SessionControlRemoteSteerSender;
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
   }): Promise<AgentInputQueuedMessage>;
-  /**
-   * The editing task's current request decides whether an edited hand-off still speaks for
-   * the owner. Omitted keeps the item's provenance without owner authority.
-   */
   captureRequest?(callerSessionId: string, message: string, target: { sessionId: string }): Promise<CapturedAgentRequest>;
   steerQueuedMessage(
     sessionId: string,
@@ -265,8 +238,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
   });
 
   async function ensureTarget(sessionId: string): Promise<Failure<'NOT_FOUND'> | null> {
-    // A live Session is authoritative even when its persisted metadata is temporarily
-    // unavailable. Only a successful metadata lookup may classify the target as absent.
     if (deps.getLiveSession(sessionId)) return null;
     return (await deps.sessionExists(sessionId))
       ? null
@@ -325,7 +296,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       action: 'pause' | 'resume' | 'retry' | 'compact';
       instructions?: string;
-      /** Host-only authorization check after async reads, immediately before mutation. */
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<{ ok: true; result: unknown } | Failure<string>> {
@@ -363,7 +333,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       callerSessionId?: string;
       targetSessionId: string;
       queuedMessageId: string;
-      /** Host-only authorization check after async reads, immediately before mutation. */
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
       remoteCapturedRequest?: AgentRequestReceipt;
@@ -429,7 +398,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       callerSessionId?: string;
       targetSessionId: string;
       queuedMessageId: string;
-      /** Host-only authorization check after async reads, immediately before mutation. */
       beforeMutation?: () => Promise<void>;
       remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueuedMessageControlResult> {
@@ -484,7 +452,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       });
     },
 
-    /** 把队列停点移到这条消息上；权限口径与插话/排序一致。 */
     async holdQueuedMessage(params: {
       callerSessionId?: string;
       targetSessionId: string;
@@ -494,7 +461,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     }): Promise<SessionQueuedMessageControlResult | Failure<'NOT_FOUND'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
-      // 插件调用没有自己的队列，与插话/排序一致：停点放到目标队列，由宿主复核插件身份。
       const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
       return queueControl.hold({
         sessionId: params.targetSessionId,
@@ -505,7 +471,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       });
     },
 
-    /** 解掉目标队列的停点；session 调用只解自己的队列，插件调用与设置停点同权限。 */
     async releaseQueueHold(params: {
       callerSessionId?: string;
       targetSessionId: string;
@@ -514,7 +479,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
-      // 插件没有自己的队列：与 hold/插话/排序 一致，由宿主复核插件身份。
       const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
       if (!plugin && params.callerSessionId !== params.targetSessionId) {
         return {
@@ -537,7 +501,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       callerSessionId?: string;
       targetSessionId: string;
       message: string;
-      /** Host-owned stable ID; the input coordinator owns acceptance deduplication. */
       queuedMessageId?: string;
       remoteSender?: SessionControlRemoteSteerSender;
       taskActionDeliveryGuard?: TaskActionDeliveryGuard;
@@ -646,8 +609,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         deps.getSessionRuntimeDetails(params.targetSessionId),
       ]);
       const control = deps.getLiveSession(params.targetSessionId)?.getTurnControlSnapshot();
-      // Durable turn markers can still describe the previous turn when the
-      // island has no snapshot for this session. Prefer current execution.
       const runningWithoutSnapshot = control?.active && control.pendingInteractionCount === 0
         && (activity.source === 'persisted' || activity.source === 'fallback');
       return {
@@ -682,7 +643,6 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
-        /** null = 退出智能路由托管（只能单独提交）。 */
         modelGroup?: string | null;
         providerId?: string | null;
         effort?: Effort | null;
@@ -717,15 +677,12 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         return { ok: true, status: 'applied', generation: after.runtimeGeneration,
           effectiveProfile: after.effectiveProfile, pendingMutation: after.pendingMutation, detached };
       }
-      // Plugin-engine tasks have no catalog runtime profile for in-place model/axis/permission changes (#14179),
-      // but switching off the plugin engine onto an explicit built-in harness or custom route (model_group) is supported.
       const switchesOffPluginEngine = !params.builtinSourceOnly && params.patch.permissionMode === undefined
         && (params.patch.harness !== undefined || (typeof params.patch.modelGroup === 'string' && params.patch.modelGroup.trim().length > 0));
       if (!switchesOffPluginEngine && await deps.isPluginEngineTask(params.targetSessionId)) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
       }
-      // model_group=null 已在上面单独处理；其余路径只会带具体路由 id。
       const runtimeParams = { ...params, patch: params.patch as Omit<typeof params.patch, 'modelGroup'> & { modelGroup?: string } };
       if (runtimeParams.patch.permissionMode !== undefined) {
         if (hasTaskActionAuthorization(params.targetSessionId)) {
@@ -787,10 +744,6 @@ export function authorizeSessionQueueItem(
     : { ok: false, message: 'queued message was not sent by the current session' };
 }
 
-/**
- * 插话 / 排序不改正文：除了自己投递的消息，任务还可以处理自己队列里由其它任务或协同
- * 成员发来的机器消息。用户手打、伙伴委派、插件与定时任务的条目有各自的接受簿记，不开放。
- */
 export function authorizeSessionQueueReorder(
   item: AgentInputQueuedMessage,
   callerSessionId: string | undefined,
@@ -814,13 +767,9 @@ export function authorizeSessionQueueReorder(
 export function rebuildSessionQueueItem(
   item: AgentInputQueuedMessage,
   message: string,
-  /** The editor's freshly captured receipt; edited text is a new hand-off, not the old one. */
   captured?: AgentRequestReceipt,
 ): AgentInputQueuedMessage {
   const request = typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined;
-  // Older envelopes keep their quoted user words when edited. Any other item (a plain hand-off or
-  // an ordinary message without authority) speaks for the user only if the editor's own request
-  // re-checked exactly the new text; otherwise it keeps its provenance without authority.
   const legacyEnvelope = request?.plainBody !== true && typeof request?.userText === 'string';
   const plainRequest = legacyEnvelope ? undefined
     : captured?.request?.delegatedText === message ? captured.request
@@ -834,12 +783,6 @@ export function rebuildSessionQueueItem(
       kind: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.kind : 'agent-request',
       request: nextRequest ?? { userText: null },
     };
-    // send_to_session owns raw user text, not a renderer composer envelope.
-    // A valid JSON object/array is still literal message content, so editing it
-    // must replace the persisted history row wholesale instead of merging a
-    // synthetic `text` property into the old JSON value. Attachment items are
-    // the exception: their persisted row is the host-built `{text, images, files}`
-    // envelope, which updateQueuedMessageText already rewrote in place.
     if (!item.files?.length) updated.persistedContent = item.botTaskCoordination ? updated.text : message;
     updated.origin = { ...updated.origin, displayText: message };
   }
@@ -848,15 +791,11 @@ export function rebuildSessionQueueItem(
 
 export function sessionQueueOriginForDispatcher(params: {
   dispatcherSessionId?: string;
-  /** 来源会话当前标题快照；缺失时接收方 renderer 回退实时查询或通用文案。 */
   dispatcherSessionTitle?: string | null;
-  /** 来源会话发出这条消息所在对话的锚点消息 clientId（仅用于点击定位）。 */
   dispatcherMessageClientId?: string | null;
-  /** 来源会话所属伙伴；有则接收方标签显示「由伙伴「X」发送」。 */
   dispatcherBot?: { id: string; name: string } | null;
   message: string;
   explicitOrigin?: AgentInputQueuedMessage['origin'];
-  /** Host-stamped: a plugin follows this word back (plugin task follow-up); only with a dispatcher task. */
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
 }): AgentInputQueuedMessage['origin'] | undefined {
   if (params.explicitOrigin) return params.explicitOrigin;

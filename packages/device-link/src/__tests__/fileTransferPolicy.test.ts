@@ -27,8 +27,6 @@ it("keeps a progressing 806 MB download until completion regardless of route", (
   let time = 0;
   const size = 805_998_643;
   const watch = createFileTransferWatchdog(() => time);
-  // Reported transfer: 2 MiB received in 15 seconds, with progress every second.
-  // Replay the whole download using a fake clock, including the old 15s cutoff.
   let written = 0;
   while (written < size) {
     time += 1000;

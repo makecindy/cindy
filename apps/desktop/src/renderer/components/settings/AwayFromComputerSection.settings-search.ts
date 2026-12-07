@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by AwayFromComputerSection (docs/product-rules/privacy-screen.md). */
 export const awayFromComputerSettings = defineSettings({
   devicesKeepAwake: {
     id: 'settings.devices.keepAwake',

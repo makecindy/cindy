@@ -17,8 +17,6 @@ import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
-// Execute the production IPC handler while injecting only its host services.
-// Shared by queue tests and the real scheduler-runner continuation regression.
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
 const enqueueStart = source.lastIndexOf('  ipcMain.handle(', enqueueChannel);
@@ -28,7 +26,6 @@ const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 
-// Run the production terminal-error wiring, not a copy of its scheduler branch.
 const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken');
 const quotaHandlerEnd = source.indexOf('    onResumableTurnErrorDiscarded:', quotaHandlerStart);
 if (quotaHandlerStart < 0 || quotaHandlerEnd < quotaHandlerStart) throw new Error('Quota terminal handler not found');
@@ -46,8 +43,6 @@ const compiledGroupFallback = transpileModule(
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
   const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
-  // These fixtures exercise the ordinary scheduler/group quota route, not the
-  // account-pool-specific replay fence. Leave the host port replaceable.
   const ports = {
     mixedProviderCanRetryTurn: () => true,
     workerInputs: new WeakSet<object>(),
@@ -68,8 +63,8 @@ const compiledStop = transpileModule(source.slice(stopStart, stopEnd), {
 }).outputText;
 
 const quotaStart = source.indexOf('async function restoreSavedUsageLimitWait(');
-const quotaEnd = source.indexOf('/** Run after account/DB readiness', quotaStart);
-if (quotaStart < 0 || quotaEnd < quotaStart) throw new Error('Quota restore entry not found');
+const quotaEnd = source.indexOf('export async function restoreUsageLimitWaits(', quotaStart);
+if (quotaStart < 0 || quotaEnd <= quotaStart) throw new Error('Quota restore entry not found');
 const compiledQuotaRestore = transpileModule(`${source.slice(quotaStart, quotaEnd)}\nreturn restoreSavedUsageLimitWait;`, {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;

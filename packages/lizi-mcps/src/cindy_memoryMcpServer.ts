@@ -1,25 +1,3 @@
-/**
- * cindy_memoryMcpServer.ts
- * ---------------------------------------------------------------------------
- * In-process MCP server exposing Maker Memory (cross-agent shared workdir-scoped
- * memory) to cc / codex agents. Mirrors cindy_schedulerMcpServer.ts:
- *
- *  - 只暴露两个 entry tool: list_tools / call_tool (常驻 prompt ~200 token)
- *  - 7 个细粒度工具 (memory_read/list/write/delete/consolidate/review/search)
- *    在 memory/*.ts 内注册到 MemoryToolRegistry, 按需通过 list_tools(category)
- *    + call_tool({name, args}) 发现/调用
- *
- * workdir 绑定:
- *  Claude SDK 每个 Query 实例化一次,session 启动时 workdir 已知,通过工厂参数关
- *  到 closure。Codex HTTP bridge 每个 streamable session 实例化一次,但 factory
- *  阶段只有全局空 ctx；tool-call 阶段通过 AsyncLocalStorage 解析当前 thread ctx,
- *  由 memory/_shared.ts 的 withStore 取真实 workingDir。
- *
- * 不依赖 maker-core agent 代码 — 通过 deps.getManager() 拿 MakerMemoryManager,
- * 跟 scheduler 'getScheduler' 同模式 (避免持长生命周期引用, 用户 logout/切账号
- * 后 manager 被 host 替换时仍工作)。
- */
-
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
@@ -38,8 +16,6 @@ import {
   registerSessionSearchTool,
 } from './memory/index.js';
 import type { MemoryMcpDeps } from './types.js';
-
-// ── Entry-tool descriptions (内嵌, 跟 scheduler 同模式) ─────────────────────
 
 const D_LIST_TOOLS =
   '探索 cindy_memory 可用工具 (渐进式发现入口)。不传 category → 返回所有类目+每个类目工具数量。' +
@@ -117,8 +93,6 @@ function registerCallToolEntry(server: McpServer, registry: MemoryToolRegistry, 
   );
 }
 
-// ── Factory ────────────────────────────────────────────────────────────────
-
 export function createCindyMemoryMcpServer(deps: MemoryMcpDeps): McpServer {
   const server = new McpServer({
     name: 'cindy_memory',
@@ -127,11 +101,9 @@ export function createCindyMemoryMcpServer(deps: MemoryMcpDeps): McpServer {
 
   const registry = new MemoryToolRegistry(new InvalidArgsFeedback(deps.getSessionContext));
 
-  // 注册顺序 = list_tools 里的位次。读类优先, 写类次之, 维护类放最后。
   registerMemoryListTool(registry, deps);
   registerMemoryReadTool(registry, deps);
   registerMemorySearchTool(registry, deps);
-  // session_search 仅在 host 提供 searchSessions 时注册 (跟 art video registry 同模式)。
   registerSessionSearchTool(registry, deps);
   registerMemoryWriteTool(registry, deps);
   registerMemoryDeleteTool(registry, deps);

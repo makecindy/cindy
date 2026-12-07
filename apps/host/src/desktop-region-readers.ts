@@ -1,21 +1,3 @@
-/**
- * Desktop and package modules the Host loads that read the build region, and how each behaves on the
- * Host. The region is fixed per release (scripts/build.mjs --region bakes it into shared/brandRegion.ts;
- * from source loaders/raw-hook.mjs follows CINDY_HOST_REGION), so a reader here follows the Host's
- * edition, not the account's realm.
- *
- * Read by the guard in apps/desktop/src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts
- * (pnpm test:guard). It collects, in the Host's static import graph, every file that imports
- * CURRENT_CINDY_REGION or CURRENT_APP_ID from shared/brandRegion or reads VITE_CINDY_AUTH_REGION /
- * CINDY_AUTH_REGION directly, and fails until each reader is listed here, and each entry still reads.
- * A desktop module that starts reading the region, or comes into the graph (release table 甲 20, the
- * desktop inventory's files outside it today), is judged here before it ships on the Host.
- * It also collects the Host's own region fallbacks, a ternary that maps a realm to cn or global
- * (`x === 'cn' ? 'cn' : 'global'`): unlike `account.realm ?? resolveHostRegion()` it falls to a fixed
- * region, not the release's, so each one says why it cannot be reached and is rechecked when its code moves.
- *
- * Key: `<file>#<what it reads>`, or `<file>#<enclosing function>:realm-fallback`; one sorted entry per line.
- */
 export const DESKTOP_REGION_READERS: Readonly<Record<string, { host: string }>> = {
   'apps/desktop/src/main/maker-host/active-catalog.ts#CURRENT_CINDY_REGION': { host: 'Before /models first succeeds, cn hides the unverified XD image, embedding and non-Seedance video models (provider-access-policy.ts); every catalog reader follows, including the engines\' model lists (3c)' },
   'apps/desktop/src/main/maker-host/codexLocalSessionsCore.ts#CURRENT_CINDY_REGION': { host: 'cn also looks for old Codex threads in the legacy xdt-maker codex-home when resuming; the fallback codex-home is unreachable (codex-thread-storage.ts binds assertCurrent)' },

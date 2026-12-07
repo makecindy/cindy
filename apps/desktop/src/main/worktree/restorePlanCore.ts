@@ -9,13 +9,9 @@ import type { WorktreeRecycleRecord } from './recycleJournal.js';
 import type { WorktreeMeta } from './types.js';
 
 export type WorktreeRestoreStatus =
-  /** worktree 目录还在，无需恢复。 */
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
-  /** 会话从没有托管 worktree（或路径无法安全解析），无恢复语义。 */
   | { state: 'no-worktree' }
-  /** 目录没了但本地或 origin tracking 分支还在，可重建；hasSnapshot = 是否留了脏内容快照。 */
-  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
-  /** 本地与 origin tracking 分支都没了（或 baseRepo 不存在），产品内无法恢复。 */
+  | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean; autoRestoreFailed?: boolean }
   | { state: 'gone'; worktreePath: string };
 
 export interface ParsedManagedPath {
@@ -27,11 +23,9 @@ interface WorktreeRestorePlan {
   status: WorktreeRestoreStatus;
   parsed?: ParsedManagedPath;
   branch?: string;
-  /** The recycle journal exists but is unreadable: never run recorded recovery from it. */
   recordUnreadable?: true;
 }
 
-/** Observation ports for the restore decision. Each caller chooses how it reads its evidence. */
 export interface WorktreeRestorePlanReads {
   getRegisteredWorktree(sessionId: string): WorktreeMeta | null;
   readSessionBinding(sessionId: string): Promise<{ worktreePath: string | null } | null>;
@@ -46,7 +40,6 @@ export interface WorktreeRestorePlanReads {
   warn(...args: unknown[]): void;
 }
 
-/** 只认 Cindy 当前或历史托管 worktree 形态；解析失败返回 null。 */
 export function parseManagedWorktreePath(worktreePath: string): ParsedManagedPath | null {
   try {
     const resolved = path.resolve(worktreePath);
@@ -82,10 +75,6 @@ type RestorableBranchResolution =
   | { state: 'missing' }
   | { state: 'ambiguous'; branches: string[] };
 
-/**
- * 目录已经回收时只允许恢复到确定的分支：Store 里的精确分支优先；否则新旧
- * 托管前缀只能唯一命中。两个候选同时存在时 fail closed，避免把快照套到错误基底。
- */
 async function resolveRestorableBranch(
   refExists: WorktreeRestorePlanReads['refExists'],
   baseRepo: string,
@@ -124,7 +113,6 @@ export async function findPendingSnapshot(
   return null;
 }
 
-/** Recycle phases in which the registered directory has not started being deleted. */
 const LIVE_CHECKOUT_PHASES: ReadonlySet<string> = new Set(['pending', 'snapshotted', 'restored']);
 
 export async function getWorktreeRestorePlan(sessionId: string, reads: WorktreeRestorePlanReads): Promise<WorktreeRestorePlan> {
@@ -156,10 +144,6 @@ export async function getWorktreeRestorePlan(sessionId: string, reads: WorktreeR
     recovery = await reads.readRecycleRecord(worktreePath, sessionId);
   } catch (error) {
     if (!(error instanceof InvalidRecycleRecordError)) throw error;
-    // Recycling only deletes files after journaling `removing`, and every destructive step
-    // re-reads the journal, so an unreadable one also stops further deletion. Before that
-    // phase (or once restored) the registered directory is the task's live checkout. Any
-    // other state stays untouched: the journal and snapshot are kept and nothing is rebuilt.
     const registeredHere = registeredForPath !== null
       && error.phase !== undefined && LIVE_CHECKOUT_PHASES.has(error.phase)
       && await reads.pathIsDirectory(worktreePath);
@@ -167,8 +151,6 @@ export async function getWorktreeRestorePlan(sessionId: string, reads: WorktreeR
     if (!registeredHere) {
       return { status: { state: 'gone', worktreePath }, parsed, recordUnreadable: true };
     }
-    // Legacy snapshots can exist independently of the journal. Only a successful
-    // probe that finds none allows sending from the registered checkout.
     let hasSnapshot: boolean | undefined;
     try {
       hasSnapshot = (await findPendingSnapshot(

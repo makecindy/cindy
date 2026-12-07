@@ -1,8 +1,3 @@
-// Production entry / gap: the authenticated Messages proxy must bind requests to the task's
-// exact model, retry only before delivering a response, preserve SSE usage and cancel just
-// the affected request. The generic host-model proxy does not cover these BYOK relay rules.
-// Basis: plugin-security-and-authoring §4 and the enterprise BYOK model relay author contract.
-// Tier: integration, real loopback socket and controllable upstream transport.
 import { EventEmitter, once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
@@ -48,7 +43,6 @@ function request(proxy: Handle, { selected = model, useToken = true, signal, pat
   });
 }
 
-// Node HTTP can set arbitrary fixture headers without fetch normalizing them first.
 type FixtureHeaders = Record<string, string | string[]>;
 
 function rawRequest(proxy: Handle, headers: FixtureHeaders, body = JSON.stringify({ model, messages: [] })) {
@@ -70,8 +64,6 @@ function rawRequest(proxy: Handle, headers: FixtureHeaders, body = JSON.stringif
   });
 }
 
-// The fake gateway sends real HTTP bytes. The pinned Undici Fetch is
-// intentional: malformed Content-Encoding handling happens in this transport.
 async function withGateway(
   reply: (res: ServerResponse) => void | Promise<void>,
   check: (proxy: Handle, recordUsage: ReturnType<typeof fixture>['recordUsage']) => Promise<void>,
@@ -111,9 +103,6 @@ const genericUpstreamError = { type: 'error', error: {
 } };
 
 describe('BYOK Messages relay over loopback', () => {
-  // Production loopback on both sides: Node HTTP lets the fixture set Connection
-  // nominations that fetch itself forbids. The minimal request has one extra head
-  // in each category; gzip verifies the returned headers describe the decoded bytes.
   it('preserves end-to-end HTTP headers and replaces only the admitted request credentials', async () => {
     let seen: { headers: IncomingHttpHeaders; body: string } | undefined;
     const paths: Array<string | undefined> = [];
@@ -177,8 +166,6 @@ describe('BYOK Messages relay over loopback', () => {
       for (const header of ['set-cookie', 'x-upstream-hop', 'proxy-connection', 'content-encoding', 'content-length']) {
         expect(response.headers[header], header).toBeUndefined();
       }
-      // Manual redirect returns the upstream response, without sending the real
-      // credential to the URL in Location (even back on the same server).
       const redirect = await request(proxy, { pathname: '/messages?redirect=true' });
       expect(redirect.status).toBe(302);
       expect(redirect.headers.get('location')).toBe('/never-follow');
@@ -190,8 +177,6 @@ describe('BYOK Messages relay over loopback', () => {
     }
   });
 
-  // Production loopback + Fetch: only inspectable error bytes may retain the
-  // upstream content. These cases distinguish character encoding from compression.
   it('uses a generic HTTP error for a UTF-16 gateway error', async () => {
     await withGateway(res => {
       res.writeHead(404, { 'content-type': 'application/json; charset="UTF-16LE"' });
@@ -224,8 +209,6 @@ describe('BYOK Messages relay over loopback', () => {
     }, split ? chunk => { observed = chunk; firstChunk.resolve(); } : undefined);
   });
 
-  // The unreserved bytes are deliberately also escaped, unlike the output
-  // of either URL serializer used by the exact-replacement pass.
   const escapedByte = (byte: number) => '%' + byte.toString(16).padStart(2, '0');
   const allPercent = Array.from(Buffer.from(upstreamKey), (byte, i) =>
     i % 2 ? escapedByte(byte).toUpperCase() : escapedByte(byte)).join('');
@@ -264,8 +247,6 @@ describe('BYOK Messages relay over loopback', () => {
     });
   });
 
-  // Production Fetch can receive valid headers, then fail while decoding
-  // the error body. The wrapper still needs the status and rate-limit hint.
   it.each([
     { status: 429, encoding: 'gzip', retryAfter: '30' },
     { status: 404, encoding: 'br', retryAfter: undefined },
@@ -365,7 +346,6 @@ describe('BYOK Messages relay over loopback', () => {
     });
   });
 
-  // Quoted commas belong to a single media type, unlike a joined header list.
   it.each(['identity', 'br'])('redacts an SSE error for one explicit media type (%s)', async encoding => {
     const event = (message: string) => ': keep\n\nevent: error\ndata: '
       + JSON.stringify({ type: 'error', error: { message } }) + '\n\n';
@@ -436,7 +416,6 @@ describe('BYOK Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
-  // Real listener must reject ambiguity before dispatch, even if one token is valid.
   it('refuses duplicate or conflicting BYOK credentials before any upstream call', async () => {
     const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => new Response('{}'));
     const proxy = await fixture(send).open();
@@ -563,8 +542,6 @@ describe('BYOK Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
-  // A wrapper must stop retrying only a confirmed lost grant. Exercise all three
-  // boundaries via the real HTTP listener, without an actual upstream request.
   it.each(['admission', 'missing upstream', 'failed dispatch'] as const)(
     'returns a stable revocation code on %s',
     async (boundary) => {
@@ -644,8 +621,6 @@ describe('BYOK Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
-  // Reviewer A/B/C: before a 200 body arrives the POST may already be billed. Error strings
-  // are not part of the trusted relay protocol; large success bodies still carry usage.
   it('does not replay a POST after receiving 200 headers with no body bytes', async () => {
     const interrupted = new ReadableStream({
       start(controller) { controller.error(Object.assign(new Error('fixture reset'), { code: 'ECONNRESET' })); },
@@ -688,8 +663,6 @@ describe('BYOK Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
-  // Upstream error frames keep their framing and diagnostics; scan only the
-  // complete error event, not normal output (even if it happens to match the key).
   it('preserves upstream SSE error frames except for the key, and does not scan normal frames', async () => {
     const first = `: normal fixture output ${upstreamKey}\r\n\r\n`;
     const frame = (secret: string) => 'event: error\r\ndata: ' + JSON.stringify({
@@ -817,10 +790,6 @@ describe('BYOK Messages relay over loopback', () => {
   });
 });
 
-// Production path: real ACP host + task handle + loopback relay, fake wrapper stdio and upstream.
-// Gap/minimal input: one approved task loses authority around an open stream or between turns.
-// Check the task terminal and all local retry decisions, not merely that the wrapper stopped.
-// Tier: integration (real loopback); synchronization is by stream/exit, not elapsed time.
 it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process crash'] as const)(
   'classifies the task termination after %s without leaving the old token active',
   async (scenario) => {
@@ -866,7 +835,6 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
         return true;
       } },
       sendControl() {
-        // The wrapper can lose its HTTP stream and reply before its process exit arrives.
         if (promptId !== undefined) reply({ id: promptId, error: { code: -32603, message: 'HTTP connection closed' } });
         child.emit('exit', 0, null);
       },
@@ -895,7 +863,6 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
       } else if (expired) {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
         restoreClock = () => clock.mockRestore();
-        // Force the request-boundary expiry check without waiting a day or faking socket I/O.
         await request(proxy).then(response => expect(response.status).toBe(403), () => {});
       } else {
         state.current = false;

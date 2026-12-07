@@ -45,7 +45,6 @@ export function supportsHostGroupExecution(me: ChatMe, id: string): boolean {
     && me.capabilities?.workAvailabilityVersion === 1 && me.capabilities.workNotificationsVersion === 1;
 }
 
-/** Bind the same reader and planner to both Host control and the owner-account executor. */
 export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, ports: HostGroupExecutionBindings & {
   me: ChatMe;
   assistant: string | null;

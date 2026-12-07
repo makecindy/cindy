@@ -7,10 +7,6 @@ const artifacts = new URL('../../../plugin-protocol/author/v3.1.0/', import.meta
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
-// Value: the downloadable schema and Forge's protocol parser must agree on
-// new manifests, including forward-compatible declarations. The existing parser suite
-// does not validate the downloadable bytes. Minimum failure: a current v3 fixture is
-// rejected, or an invalid v3 capability is accepted by the public schema. Tier: unit.
 it('validates the author example and structural invalid variants in both readers', () => {
   const schema = readJson(artifacts, 'ghost.schema.json');
   const validate = new AjvJsonSchemaValidator().getValidator(schema);
@@ -19,8 +15,6 @@ it('validates the author example and structural invalid variants in both readers
     connections: [{ key: 'service', label: 'Service', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
   } };
   const setup = { requires: [{ anyOf: ['connection:service', { kv: 'endpoint', label: 'Endpoint' }] }] };
-  // Both authoring and installation must reject extra keys inside the grant,
-  // while accepting the same harness when the grant only specifies its protocol.
   const harness = {
     id: 'fixture-engine', name: 'Fixture engine', protocol: 'acp', entry: 'engine.js',
     byokModelRelay: { protocol: 'anthropic-messages' },

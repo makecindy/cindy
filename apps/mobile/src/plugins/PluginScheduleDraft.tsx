@@ -67,7 +67,6 @@ const SCHEDULE_REFUSAL_KEYS = {
   'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
 } as const satisfies Record<ScheduleUnsupportedReason, string>;
 
-/** Opening this draft never writes a schedule. Only the native Save gesture may create one. */
 export function PluginScheduleDraft({
   intent,
   deviceId,
@@ -87,7 +86,6 @@ export function PluginScheduleDraft({
   const link = useDeviceLink(),
     maker = useMobileMakerTransport(deviceId),
     providers = useDeviceProviders(deviceId);
-  // 旧版电脑会静默丢掉运行位置，只有它声明支持定时任务的位置选择才列出远程模型。
   const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>();
   const remoteSupported = capabilities?.supportsScheduleAgentDeviceSelection === true;
   const owner = useRef(getMobileAuthOwner()).current,
@@ -215,8 +213,6 @@ export function PluginScheduleDraft({
         "maker:schedule:create",
         [{ ...buildMobileScheduleInput({
           ...draft,
-          // The draft has no notification switch. Only apply its desktop
-          // default if the execution device has not opted out.
           notifyDesktop: draft.notifyDesktop && capabilities?.supportsScheduleDesktopNotification !== false,
         }),
           ...(checkEnabled && intent.preRunPlugin ? { preRunPlugin: intent.preRunPlugin } : {}),
@@ -229,8 +225,6 @@ export function PluginScheduleDraft({
       onClose();
     } catch (error) {
       if (alive.current) {
-        // DeviceLinkContext unwraps the peer's IPC message. INVALID_PARAMS is
-        // a pre-write validation receipt, so the draft stays editable.
         const invalidParamsPrefix = '[INVALID_PARAMS]';
         const suffix = isCurrent() && error instanceof Error && error.message.startsWith(invalidParamsPrefix)
           ? error.message.slice(invalidParamsPrefix.length)
@@ -543,7 +537,6 @@ export function PluginScheduleDraft({
         keyboardAvoidingBehavior={Platform.OS === "ios" ? "padding" : "height"}
         emptyHint={t("plugins.modelsUnavailable")}
         unified={{
-          // 旧版电脑不认运行位置，不能把远程模型列出来再悄悄在本机运行。
           remote: remoteSupported
             ? {
                 catalogs: remoteCatalogs,

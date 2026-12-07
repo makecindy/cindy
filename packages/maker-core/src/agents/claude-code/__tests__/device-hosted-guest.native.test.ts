@@ -1,10 +1,3 @@
-/**
- * 真 Claude Code：受邀者(另一个账号)的托管会话只把白名单里的自带工具发给模型。
- * 用假的模型服务抓 Claude Code 实际发出的请求，核对 tools；不带白名单时同一请求里有名单外的
- * 工具(证明这个检查能发现问题)。Claude Code 升级后白名单不再生效时，这里会失败。
- *
- * 显式开启：CINDY_CLAUDE_TEST_BINARY=<claude 可执行文件> vitest run <本文件>。
- */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { realpathSync } from 'node:fs';
@@ -22,7 +15,6 @@ function sse(events: Array<Record<string, unknown>>): string {
   return events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join('');
 }
 
-/** 假的模型服务：记录每个带 tools 的请求里的工具名，一律回一句文本结束本轮。 */
 async function startFakeModel(): Promise<{ server: Server; url: string; toolNames: string[][] }> {
   const toolNames: string[][] = [];
   const server = createServer((req, res) => {
@@ -36,7 +28,7 @@ async function startFakeModel(): Promise<{ server: Server; url: string; toolName
       let parsed: { stream?: boolean; tools?: Array<{ name?: string }> } = {};
       try {
         parsed = JSON.parse(body) as typeof parsed;
-      } catch { /* 非 JSON 请求按无工具处理 */ }
+      } catch { }
       if (Array.isArray(parsed.tools)) toolNames.push(parsed.tools.map((tool) => String(tool.name)));
       const message = {
         id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5-20250929',
@@ -64,7 +56,6 @@ async function startFakeModel(): Promise<{ server: Server; url: string; toolName
   return { server, url: `http://127.0.0.1:${address.port}`, toolNames };
 }
 
-/** 跑一轮，返回发给模型的工具名(合并所有带 tools 的请求)。 */
 async function modelToolNames(tools: string[] | undefined): Promise<string[]> {
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'cindy-claude-guest-native-')));
   const fake = await startFakeModel();
@@ -106,7 +97,6 @@ describe.skipIf(!binaryPath)('Claude Code device-hosted guest with a real binary
     const names = await modelToolNames([...DEVICE_HOSTED_GUEST_CLAUDE_TOOLS]);
     expect(names.length).toBeGreaterThan(0);
     const allowed = new Set<string>(DEVICE_HOSTED_GUEST_CLAUDE_TOOLS);
-    // 'Task' 是 Agent 的旧名，部分版本在请求里用它。
     allowed.add('Task');
     expect(names.filter((name) => !allowed.has(name) && !name.startsWith('mcp__'))).toEqual([]);
   }, 120_000);

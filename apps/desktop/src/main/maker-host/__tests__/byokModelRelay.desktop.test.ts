@@ -1,7 +1,3 @@
-// Desktop relay admission + real BYOK synchronizer, with fake catalog publication,
-// proxy and ledger sinks. Review D/E: a live grant survives unrelated changes,
-// not key rotation; accounting distinguishes the executor from the billed source.
-// The loopback tests exercise transport, not these Desktop ports. Tier: unit.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvider, Provider } from '@cindy/model-providers';
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
@@ -174,18 +170,12 @@ describe('Desktop BYOK relay authority and accounting', () => {
     const { relay, sync } = await setup();
     const before = state.generations.get(providerId);
     await sync(next);
-    expect(state.generations.get(providerId)).not.toBe(before); // the existing Codex stamp still changes
+    expect(state.generations.get(providerId)).not.toBe(before);
     expect(relay.current()).toBe(true);
     await sync(next, 'invalid-rotated-fixture-key');
     expect(relay.current()).toBe(false);
   });
 
-  // L, integration: use a real routed ACP input, Desktop grant reader, BYOK
-  // runtime, relay startup and the queue/send transaction. Revoke one live
-  // credential generation after the listener opens; ordinary coordinator
-  // fixtures inject the resulting error and cannot see the next preflight.
-  // Also exercise a disabled install whose approved receipt is still present
-  // but no longer appears in the runtime list. Do not open a second listener.
   it.each([
     { scenario: 'credentials remain revoked', disabled: false, withdrawn: false },
     { scenario: 'the approved plugin is disabled', disabled: true, withdrawn: false },
@@ -258,7 +248,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
             await registry.spawn(key, { hostModelProxy: relay }).finally(() => relay?.close());
           }
         } catch (error) {
-          // Same startup receipt as the production ACP connect transport.
           throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
         }
         return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
@@ -319,7 +308,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
       const second = retained();
       expect(second).not.toBe(first);
       expect(send).not.toHaveBeenCalled();
-      expect(state.opened).toHaveBeenCalledOnce(); // persistent revocation never opens a listener
+      expect(state.opened).toHaveBeenCalledOnce();
 
       if (disabled) state.pluginEnabled = true;
       else if (withdrawn) state.runtimeMessages = true;
@@ -331,7 +320,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
       await flush();
       expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: item.text }), expect.anything());
       expect(coordinator.getProjection(sid).unsentInputs ?? []).toEqual([]);
-      expect(state.send).not.toHaveBeenCalled(); // no provider request in this test
+      expect(state.send).not.toHaveBeenCalled();
       expect(spawn).not.toHaveBeenCalled();
     } finally {
       await relay?.close();
@@ -339,9 +328,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     }
   });
 
-  // Unit: after pure routed harnesses left Model Providers settings, a stale
-  // suspended pref must not strand them. Exercise the Desktop opener and its
-  // live authority check, keeping the BYOK model and receipt otherwise valid.
   it('ignores a stale suspended pref only while the BYOK harness is pure host-routed', async () => {
     state.suspended = true;
     const { relay } = await setup();
@@ -352,7 +338,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     state.disabledModels = undefined;
     expect(relay.current()).toBe(true);
 
-    // A harness with its own accounts still has a provider settings entry.
     state.accounts = { methods: [{ id: 'login', label: 'Sign in', kind: 'browser' }] };
     expect(relay.current()).toBe(false);
     await expect(openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'))
@@ -378,10 +363,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     expect(admitted.current()).toBe(false);
   });
 
-  // Loopback integration: real manifest/publication projection, picker, task
-  // admission and Desktop relay. Omitting a runtime route must not revoke the
-  // static route; an explicit incompatible publication must notify the running
-  // task synchronously without waiting for another model request.
   it('uses one effective BYOK route from selection through live revocation', async () => {
     await setupAuthority();
     const { createPluginHarnessRegistry } = await vi.importActual<typeof import('../../cindy-brain/pluginHarnesses.js')>(
@@ -439,7 +420,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
         const revoked = vi.fn();
         relay.onRevoked?.(revoked);
         publish({ hostModelRouting: { protocols: ['anthropic-messages'] } });
-        expect(pick('personal-messages', 'user')).toEqual([harnessKey]); // replaces the entire static list
+        expect(pick('personal-messages', 'user')).toEqual([harnessKey]);
         publish({});
         expect(pick('personal-messages', 'user')).toEqual([]);
         expect(relay.byokRelay?.current()).toBe(true);
@@ -459,8 +440,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     expect(state.send).not.toHaveBeenCalled();
   });
 
-  // Unit: a previously approved receipt alone never permits a restart after
-  // the current organization source stops authorizing the engine.
   it('reports startup revocation for an approved receipt whose organization is no longer current', async () => {
     await setupAuthority();
     state.organization = null;
@@ -492,9 +471,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     expect(state.opened).not.toHaveBeenCalled();
   });
 
-  // Review G: the existing host authorization remains authoritative when the action
-  // arrives from a phone or a shared-task guest. These real async contexts previously
-  // prevented the relay from opening, despite the same task and local credentials.
   it.each([
     { caller: 'same-account phone', channel: MAKER_INVOKE.INPUT_ENQUEUE, guest: false },
     { caller: 'shared-task guest', channel: MAKER_INVOKE.INPUT_ENQUEUE, guest: true },
@@ -516,9 +492,6 @@ describe('Desktop BYOK relay authority and accounting', () => {
     expect(relay.current()).toBe(true);
   });
 
-  // H3, loopback integration: real Desktop assembly plus the real relay. The existing
-  // company reporting suite owns server policy / revision invalidation; this boundary
-  // must capture just the actual BYOK request and deliver its usage to that service.
   it.each([true, false])('reports upstream usage once only for a direct company route (%s)', async direct => {
     const report = vi.fn();
     installCompanyUsageCapture(() => report);

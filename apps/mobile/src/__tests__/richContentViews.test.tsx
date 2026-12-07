@@ -82,8 +82,6 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
 
-// Unit: login was blocked by the actual video component's navigation callback.
-// Existing diagram tests do not exercise site navigation or native cookie policy.
 it('keeps video login and return navigation inside the persistent native WebView', () => {
   act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
   expect(state.live).toBe(0);
@@ -148,7 +146,6 @@ it.each([false, true])('isolates formula heights by width and ignores old docume
   tick();
   message(narrow, { kind: 'math-height', stage: 'katex', height: 200 });
   expect(state.height).toBe(60);
-  // The previous width's final height must not suppress the new document's source height.
   message(state.props, { kind: 'math-height', stage: 'source', height: 90 });
   expect(state.height).toBe(90);
   message(state.props, { kind: 'math-height', stage: 'katex', height: 80 });

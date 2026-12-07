@@ -11,14 +11,6 @@ export type StartupGateState = Omit<
   'elapsedMs' | 'waitingMs' | 'documentVisible'
 >;
 
-/**
- * 启动门挡住主界面超过阈值时,向 main 上报一次各启动门的状态。
- *
- * 用户反馈「卡在开屏」时,主进程日志可能一切正常(已登录、数据库就绪),却说不出是哪个门
- * 没放行。只认「等待中」:登录面板已显示说明是在等用户登录,不算卡住。阈值从这一段等待
- * 开始时算起——在登录页停留很久后再登录,数据库准备的那一小段不能立刻算超时。每次 renderer
- * 加载最多报一次,快照取上报那一刻的最新值。
- */
 export function useStartupGateStallReport(waiting: boolean, state: StartupGateState): void {
   const loadedAtRef = useRef(Date.now());
   const stateRef = useRef(state);

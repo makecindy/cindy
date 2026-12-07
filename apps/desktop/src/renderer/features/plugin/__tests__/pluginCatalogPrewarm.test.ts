@@ -73,8 +73,6 @@ it('reuses signed icons without replacing recommendation metadata', async () => 
   expect(lookup).not.toHaveBeenCalled();
 });
 
-// Unit / 工程约定 §7: run the startup entry with a current owner and an idle
-// slot. A navigation test cannot detect work that starts without any navigation.
 it('keeps the existing catalog prewarm without loading the plugin page or reading recent usage', async () => {
   setDataOwnerGeneration('warm-owner', 31);
   const requestIdle = vi.fn((_run: IdleRequestCallback, _options?: IdleRequestOptions) => 1);
@@ -131,9 +129,6 @@ it('does not fetch or publish data after the owner changes before idle execution
   expect(snapshot).not.toHaveBeenCalled();
 });
 
-// Unit / Codex C1: Main reports source failures alongside successful custom
-// results. Prewarm-only empty snapshots missed the warm-cache rejection and
-// loss of partial data. The read entry must retain only failed source items.
 it('accepts successful custom sources while retaining unavailable source projections', async () => {
   const memory = pluginCatalogMemory('partial-sources', 'local');
   type Item = NonNullable<typeof memory.snapshot>['items'][number];
@@ -164,9 +159,6 @@ it('accepts successful custom sources while retaining unavailable source project
   expect(recovered.items[0].version).toBe('3.0.0');
 });
 
-// Unit / C1 convergence: locale sync can read immediately after a forced
-// request settles but before the page publishes it. A fresh timestamp must
-// never make that second reader receive the previous snapshot.
 it('publishes a completed snapshot with its freshness before a warm reader can reuse it', async () => {
   const memory = pluginCatalogMemory('atomic-snapshot', 'local');
   memory.snapshot = { items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] };

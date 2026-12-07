@@ -1,34 +1,3 @@
-/**
- * hostMcpPresentationStore.ts
- * ---------------------------------------------------------------------------
- * Cross-harness Host MCP presentation receipt store (zero Electron deps,
- * shared by Desktop and Node Host `apps/host`).
- *
- * Background:
- * External agent engines (Antigravity ACP, Claude Code `<persisted-output>`,
- * Codex token truncation, Pi, or future harnesses) treat model-facing
- * `tool_result` text as a lossy channel and may truncate, middle-elide, or
- * spill large MCP responses to disk. When a Host-executed MCP call produced
- * presentation tokens (`xdt_card_id`, `xdt_anchor_card_id`, `xdt_card_turn_end`,
- * `xdt_*_url*`, `xdt_media_produced`, `_xdt_*`), mangling that JSON breaks both
- * live card rendering and 8KB DB compaction.
- *
- * Design:
- * - Recording happens inside the Host at MCP execution time:
- *   1. `codexHttpBridge.ts` (HTTP MCP bridge: Codex, Pi, Remote Claude Code)
- *   2. `ghost.ts` via `onGhostToolResult` (in-process Claude Code `ghost_call`,
- *      keyed by exact `_meta["claudecode/toolUseId"]`)
- *   (ACP sessions continue to use their dedicated full-receipt bucket in
- *   `packages/maker-core/src/agents/acp/mcp-tool-result.ts` so empty AND
- *   truncated ACP outputs recover before leaving the ACP translator/backfiller.)
- * - Only responses carrying Host presentation tokens are stored (ordinary
- *   non-card / non-media calls pay only a fast regex check and zero allocations).
- * - Recovery runs in `messagePersistBroadcaster.onToolResultFullEvent` (shared
- *   by Desktop and Node Host), before media-ref commit, 8KB DB capping, and
- *   renderer / device-link broadcast. Matched receipts are always retired so a
- *   later identical call can never consume a stale receipt.
- */
-
 import {
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   clipMcpToolResultText,
@@ -91,7 +60,6 @@ function pruneToolUseMap(map: Map<string, ToolUseReceipt>, now: number): void {
 function getOrCreateSessionStore(sessionId: string): SessionPresentationStore {
   const existing = storesBySession.get(sessionId);
   if (existing) {
-    // Refresh insertion order for bounded session LRU.
     storesBySession.delete(sessionId);
     storesBySession.set(sessionId, existing);
     return existing;
@@ -122,11 +90,6 @@ function cleanupEmptyStore(sessionId: string, store: SessionPresentationStore): 
   }
 }
 
-/**
- * Records an authoritative Host MCP response when it carries Cindy presentation
- * tokens (`xdt_card_id`, `xdt_card_turn_end`, `xdt_media_produced`, etc.).
- * Fast no-op for non-presentation calls or error responses. Never throws.
- */
 export function recordHostMcpPresentationReceipt(
   entry: RecordHostMcpPresentationInput,
 ): void {
@@ -151,19 +114,9 @@ export function recordHostMcpPresentationReceipt(
       isError: false,
     });
   } catch {
-    // Recording is best-effort; never disrupt tool execution.
   }
 }
 
-/**
- * Checks whether an incoming engine `tool_result_full` lost Host presentation
- * tokens (e.g. engine truncation or `<persisted-output>` spillover) and, if so,
- * returns the authoritative Host receipt text.
- *
- * Always retires the matching receipt even when `content` is intact or `isError`
- * is true, so a subsequent identical call cannot consume a stale receipt.
- * Returns `null` when no replacement is needed.
- */
 export function recoverHostMcpPresentationResult(
   query: RecoverHostMcpPresentationInput,
 ): string | null {
@@ -208,7 +161,6 @@ export function recoverHostMcpPresentationResult(
   }
 }
 
-/** Releases all retained Host MCP presentation receipts for a closed/cleared session. */
 export function clearHostMcpPresentationReceipts(sessionId: string): void {
   const store = storesBySession.get(sessionId);
   if (!store) return;
@@ -217,7 +169,6 @@ export function clearHostMcpPresentationReceipts(sessionId: string): void {
   storesBySession.delete(sessionId);
 }
 
-/** Test-only reset for cross-test isolation. */
 export function __resetHostMcpPresentationReceiptsForTesting(): void {
   for (const store of storesBySession.values()) {
     store.byToolUseId.clear();

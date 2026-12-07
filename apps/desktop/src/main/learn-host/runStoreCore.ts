@@ -1,6 +1,5 @@
 import type { LearnRunPublic } from '../../shared/learnTypes';
 
-/** 保留的历史 run 上限 —— 超出按 createdAt 淘汰最旧的终态 run。 */
 const MAX_STORED_RUNS = 50;
 
 interface RunsFileShape {
@@ -23,12 +22,7 @@ export class LearnRunStore {
   constructor(private readonly file: EmbeddedRunFile | HostRunFile) {}
 
   private runs = new Map<string, LearnRunPublic>();
-  /** 加载单飞:所有调用共享同一个 promise,await 返回时文件必已读完。
-   *  (review 修正:此前先置 loaded 再异步读,首个 load 未完成时第二个调用
-   *  立即返回空内存,随后 put() 落盘会丢掉尚未载入的历史 run。) */
   private loadPromise: Promise<void> | null = null;
-  /** 写串行化:并发 put()(如多个 revision watcher)排队落盘,避免共用
-   *  tmp 文件互相 rename 覆盖(review 修正)。 */
   private writeChain: Promise<void> = Promise.resolve();
 
   load(): Promise<void> {
@@ -53,7 +47,6 @@ export class LearnRunStore {
     file.assertReadable();
   }
 
-  /** Embedded startup keeps its historical treatment of absent and unreadable files. */
   private async loadEmbedded(file: EmbeddedRunFile): Promise<void> {
     try {
       const raw = await file.read();
@@ -84,7 +77,6 @@ export class LearnRunStore {
     return 'update' in file && run ? structuredClone(run) : run;
   }
 
-  /** upsert + 落盘(原子写)。淘汰超量的最旧终态 run。 */
   async put(run: LearnRunPublic): Promise<void> {
     const file = this.file;
     if ('update' in file) {

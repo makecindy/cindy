@@ -28,10 +28,6 @@ export interface GroupMaskMention {
   reply?: { companion: GroupMaskIdentity; text: string };
 }
 
-/** Presentation contract only. No local setting can authorize sending as a member.
- * A host adapter must own persistence, identity, cancellation and execution before
- * enabling this surface in real rooms. GroupMaskProvider supplies the server adapter.
- */
 export interface GroupMaskPresentation {
   groupId: string;
   self: GroupMaskIdentity;
@@ -48,9 +44,7 @@ export interface GroupMaskPresentation {
   resume: () => void;
   stopManual: () => void;
   manualRunning: boolean;
-  /** Author attribution is immutable per message, independent of today's binding. */
   attributions: Readonly<Record<string, { self: GroupMaskIdentity; companion: GroupMaskIdentity }>>;
-  /** Human unread state is separate from companion processing/reply progress. */
   unreadMentions: readonly GroupMaskMention[];
   markMentionsRead: (messageIds?: readonly string[]) => void;
   requestDigest?: () => void;
@@ -77,7 +71,6 @@ export function useGroupMaskControls(groupId?: string) {
 
 export const GROUP_MASK_SETTINGS_PARAM = 'groupMask';
 
-/** A human navigation acknowledges only the original that actually becomes visible. */
 export function useReadLocatedMention(groupId: string) {
   const mask = useGroupMentionHistory(groupId);
   const maskRef = useRef(mask); maskRef.current = mask;

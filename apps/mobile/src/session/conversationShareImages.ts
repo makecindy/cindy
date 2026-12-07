@@ -24,13 +24,10 @@ export interface ConversationShareImageContext {
   ) => ConversationShareMessage["richValues"];
 }
 
-// Compressed bytes do not bound native bitmap memory. Charge every rendered
-// occurrence before either HTML or SVG can mount it (RGBA: 16 / 32 MB).
 const MAX_IMAGE_PIXELS = 4_000_000;
 const MAX_EXPORT_IMAGE_PIXELS = 8_000_000;
 const IMAGE_PREPARATION_CONCURRENCY = 3;
 
-/** Prepare selected, visible content only; source URLs never enter the export document. */
 export async function prepareConversationShareImages(
   messages: readonly ConversationShareMessage[],
   load: (url: string, kind?: "video") => Promise<ConversationShareImage | null>,
@@ -38,8 +35,6 @@ export async function prepareConversationShareImages(
   isActive: () => boolean = () => true,
 ): Promise<ConversationShareMessage[]> {
   const result: ConversationShareMessage[] = [];
-  // Group references before starting IO so a stalled source cannot prevent
-  // independent sources in later messages from reaching a free worker.
   const requests = new Map<
     string,
     Array<{
@@ -77,8 +72,6 @@ export async function prepareConversationShareImages(
     for (const text of texts) {
       const videos = conversationShareVideoSources(message, text);
       for (const source of videos) {
-        // These URLs are pages handled by VideoSitePreview in the live view.
-        // Keep the export's play-mark placeholder without native decoding.
         if (youtubeVideo(source)) continue;
         const url = isDirectPreviewableMediaUrl(source) || /^xdt-video:\/\//i.test(source)
           ? source
@@ -91,7 +84,6 @@ export async function prepareConversationShareImages(
       for (const image of collectMobileMarkdownImages(
         conversationShareReadableBody(message, text),
       )) {
-        // Rich videos are collected from their visible nodes, not image syntax.
         if (videos.includes(image.url)) continue;
         const url = mobileMarkdownImageUrlForWorkdir(
           image.url,
@@ -138,9 +130,6 @@ export async function prepareConversationShareImages(
         image.height > 0 &&
         pixels <= MAX_IMAGE_PIXELS
       ) {
-        // Admission is synchronous: completed sources share one budget owner.
-        // No unbounded completed-image buffer; rejected candidates are released.
-        // Readiness decides admission, while render order stays in the messages.
         for (const { source, occurrences, images } of references) {
           if (
             pixels * occurrences <= remainingPixels &&

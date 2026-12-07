@@ -64,9 +64,7 @@ export function recordSessionAcpTurnUsage(
   tokenAttribution?: (model: string) => UsageAttribution,
   pluginEngine?: { providerId: string; engineName?: string },
 ): void {
-  // The controller owns the task ledger even when another device hosts its engine.
   if (session.agentKind !== 'acp' || session.remoteHostId || event.runtimeRecovery) return;
-  // BYOK relay has already recorded each authorized upstream request.
   if (acpHostProviderIdFromProviderId(pluginEngine?.providerId ?? getSessionProvider(session.id))?.startsWith('byok-')) return;
   const data = event.data as {
     type?: string;
@@ -84,8 +82,6 @@ export function recordSessionAcpTurnUsage(
   const total = usageDelta(data);
   if (!total) return;
   let deltas = [total];
-  // Verification or multi-prompt continuations can change the model or quote.
-  // The per-prompt receipts must collectively cover the reported total.
   if (Array.isArray(data.usageParts) && data.usageParts.length >= 2) {
     const parsed = data.usageParts.map(usageDelta);
     if (
@@ -105,7 +101,6 @@ export function recordSessionAcpTurnUsage(
   }
 
   const scope = captureDataOwnerBroadcastScope();
-  // ACP has already separated cache tokens from input in the prompt response.
   if (!mayRecordTurnUsage()) return;
   const recordedAt = Date.now();
   const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;

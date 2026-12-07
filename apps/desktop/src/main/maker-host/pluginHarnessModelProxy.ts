@@ -1,19 +1,3 @@
-/**
- * Single-session loopback model proxy for host-routed plugin harnesses.
- *
- * When a plugin harness declares `hostModelRouting` (e.g. Grok CLI) and a task
- * pairs it with one of Cindy's own model providers / account pools
- * (`acp-plugin:<ghostId>:<harnessId>@<hostProviderId>`), Cindy opens a dedicated
- * loopback listener on `127.0.0.1:0` with a random ephemeral Bearer secret:
- *
- * - Real OAuth tokens and API keys stay in the Cindy main process and are injected
- *   per request right before forwarding upstream.
- * - Requests are strictly pinned to the single authorized `(hostProviderId, model)`
- *   of this session and only whitelisted inference/model paths are served.
- * - Switching Cindy accounts or closing/aborting the session immediately revokes
- *   the token and closes the listener.
- */
-
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
@@ -39,7 +23,6 @@ import {
 const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_XAI_OAUTH_UPSTREAM_BASE = 'https://cli-chat-proxy.grok.com/v1';
 
-/** Headers that are safe to forward from a local CLI harness to the upstream model API. */
 const FORWARDABLE_REQUEST_HEADERS = new Set([
   'accept',
   'content-type',
@@ -86,42 +69,22 @@ export function hostModelProxyLimits(model?: CatalogModel): HostModelProxyLimits
 export interface PluginHarnessModelProxyRoute extends HostModelProxyLimits {
   providerId: string;
   protocol: GhostHarnessModelProtocol;
-  /** Upstream base URL (e.g. `https://cli-chat-proxy.grok.com/v1` or custom provider baseUrl). */
   upstreamBaseUrl: string;
-  /** Wire model id sent to the upstream API (prefixes like `xai/` stripped when appropriate). */
   upstreamModelId: string;
-  /** Optional custom relative request path (e.g. custom provider `requestPath`). */
   requestPath?: string;
-  /** Per-request live upstream auth & custom headers. */
   resolveUpstreamHeaders: () => Promise<Record<string, string>>;
-  /**
-   * Optional per-request upstream base URL resolver (e.g. GitHub Copilot OAuth tokens
-   * specifying a Business/Enterprise `proxy-ep` host for the default Individual URL).
-   */
   resolveUpstreamBaseUrl?: (upstreamHeaders: Record<string, string>) => string;
-  /**
-   * Optional owner/provider-coherence guard checked before and after reading credentials.
-   * Throwing `ProxyAuthorizationError` with `revokeProxy: true` revokes and closes the proxy.
-   */
   assertAuthorized?: () => void | Promise<void>;
-  /** Optional upstream 401/403 error observer (e.g. xAI OAuth invalidation). */
   onUpstreamError?: (info: { status: number; body: string; requestHeaders: Record<string, string> }) => Promise<void> | void;
 }
 
 export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
-  /** Loopback base URL with `/v1` prefix (e.g. `http://127.0.0.1:54321/v1`). */
   url: string;
-  /** Ephemeral random Bearer token required on every request. */
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
   byokRelay?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['byokRelay'];
-  /** Immediately revokes the session token and closes the loopback server. */
   close: () => Promise<void>;
-  /**
-   * Fires once if the proxy revokes itself due to an authorization or provider-config change,
-   * so the host can close and evict the bound ACP session for clean recovery on the next turn.
-   */
   onRevoked?: (listener: () => void) => () => void;
 }
 
@@ -207,7 +170,6 @@ function resolveUpstreamEndpointUrl(
   const parsedBase = new URL(baseUrl);
   const normalizedBasePath = parsedBase.pathname.replace(/\/+$/, '');
   const suffix = incomingPath.startsWith('/v1/') ? incomingPath.slice('/v1'.length) : incomingPath;
-  // If baseUrl pathname already ends with /v<n>, append `/responses` (not `/v1/responses`).
   const targetPath = /\/v\d+$/i.test(normalizedBasePath)
     ? suffix
     : route.protocol === 'anthropic-messages'
@@ -227,9 +189,6 @@ function sendJson(res: ServerResponse, status: number, body: unknown, closeConne
   res.end(payload);
 }
 
-/**
- * Starts a dedicated loopback HTTP proxy scoped strictly to one session and one model route.
- */
 export async function openPluginHarnessModelProxy(
   route: PluginHarnessModelProxyRoute,
   ports: PluginHarnessModelProxyPorts,
@@ -263,7 +222,6 @@ export async function openPluginHarnessModelProxy(
       try {
         listener();
       } catch {
-        // Keep proxy teardown resilient if a listener throws.
       }
     }
   };
@@ -315,7 +273,6 @@ export async function openPluginHarnessModelProxy(
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
 
-    // Local CLI startup probes — never leave localhost and never expose other models.
     if (method === 'GET' && (pathname === '/v1/api-key' || pathname === '/api-key')) {
       sendJson(res, 200, { ok: true });
       return;
@@ -370,7 +327,6 @@ export async function openPluginHarnessModelProxy(
           sendJson(res, 400, { error: { message: 'Request body must be a JSON object' } });
           return;
         }
-        // Strictly pin the upstream model to the single authorized model of this session.
         parsed.model = route.upstreamModelId;
         forwardedBody = JSON.stringify(parsed);
       } catch {
@@ -463,7 +419,6 @@ export async function openPluginHarnessModelProxy(
 
       const readable = Readable.fromWeb(upstreamRes.body as unknown as import('node:stream/web').ReadableStream);
       readable.on('error', () => {
-        // Destroy (never `res.end()`) so a mid-stream upstream reset is not disguised as clean EOF.
         if (!res.writableEnded && !res.destroyed) res.destroy();
       });
       const abortReadable = () => {
@@ -540,8 +495,6 @@ export async function openPluginHarnessModelProxy(
   };
 }
 
-/* ── Route resolution from Cindy's host providers & account pools ─────────── */
-
 export interface HostModelRouteResolverDeps {
   isXaiSubscriptionProviderId(providerId?: string | null): boolean;
   hasGrokOAuthLogin(providerId?: string): boolean;
@@ -577,8 +530,6 @@ function resolveCustomRuntimeTarget(
   if (!descriptor || descriptor.disabled) return null;
   const baseUrl = descriptor.upstream?.trim();
   if (!baseUrl) return null;
-  // `buildUserProvider` omits `wireProtocol` when it equals the runtime's implicit default
-  // (codex=openai-responses, claude-code=anthropic-messages); Pi has no implicit default.
   const rawWire = descriptor.wireProtocol ?? (
     agent === 'codex'
       ? 'openai-responses'
@@ -612,10 +563,6 @@ function stripCustomProviderModelPrefix(modelId: string, providerId: string, sto
   return trimmed;
 }
 
-/**
- * Resolves a Cindy host provider + model into a single-session loopback proxy route
- * compatible with the plugin harness's declared `supportedProtocols`.
- */
 export async function resolveHostModelProxyRoute(
   input: {
     hostProviderId: string;
@@ -630,7 +577,6 @@ export async function resolveHostModelProxyRoute(
     throw new Error('A model id is required to start a host-routed plugin harness task');
   }
 
-  // 1. Cindy's xAI / SuperGrok OAuth subscription account pool (`xai` and standalone xAI accounts).
   if (deps.isXaiSubscriptionProviderId(hostProviderId)) {
     if (isProviderRouteMutationInProgress(hostProviderId)) {
       throw new Error(`xAI provider ${hostProviderId} configuration is being updated; please retry`);
@@ -688,7 +634,6 @@ export async function resolveHostModelProxyRoute(
     };
   }
 
-  // 2. User-configured / BYOM providers (`custom_providers` — API key, generic OAuth, or keyless).
   const storedId = storedCustomProviderId(hostProviderId);
   if (isProviderRouteMutationInProgress(hostProviderId) || isProviderRouteMutationInProgress(storedId)) {
     throw new Error(`Provider ${hostProviderId} configuration is being updated; please retry`);
@@ -708,9 +653,6 @@ export async function resolveHostModelProxyRoute(
   let matched: (ResolvedCustomRuntimeTarget & { upstreamModelId: string }) | null = null;
   let modelListedOnAnyRuntime = false;
 
-  // Prefer the runtime that explicitly configures the selected model, resolving its effective
-  // route through Cindy's shared providerRoutingForModel() SSoT (clearing inherited requestPath
-  // when a per-model route or Pi api switches protocol/endpoint).
   for (const agent of RUNTIME_PREFERENCE) {
     const runtime = custom.runtimes[agent];
     if (!runtime) continue;
@@ -723,7 +665,6 @@ export async function resolveHostModelProxyRoute(
     break;
   }
 
-  // Only fall back to runtime defaults when the model id is not explicitly listed on any runtime (freeform id).
   if (!matched && !modelListedOnAnyRuntime) {
     for (const agent of RUNTIME_PREFERENCE) {
       if (!custom.runtimes[agent]) continue;
@@ -742,10 +683,6 @@ export async function resolveHostModelProxyRoute(
   const authMethod = custom.auth?.method ?? 'apiKey';
   const runtimeHeaders = custom.runtimes[agent]?.headers;
 
-  // Guard every request against credential/endpoint drift: if the provider is being mutated,
-  // its credential revision advanced, it was removed, or its resolved endpoint/protocol/auth
-  // changed, fail closed and revoke this session proxy so newly saved credentials are never
-  // sent to a stale cached endpoint.
   const assertCustomCoherent = async (): Promise<void> => {
     deps.assertOwnerBoundary?.();
     if (isProviderRouteMutationInProgress(hostProviderId) || isProviderRouteMutationInProgress(storedId)) {
@@ -851,10 +788,6 @@ export interface PluginHarnessModelProxyOpenerPorts {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
-/**
- * Shared opener factory used by both Desktop main and Node Host so harness validation,
- * owner-boundary guards, route resolution, and loopback proxy creation stay identical.
- */
 export function createPluginHarnessModelProxyOpener(
   ports: PluginHarnessModelProxyOpenerPorts,
 ): (harnessKey: string, route: { providerId: string; model?: string }) => Promise<PluginHarnessModelProxyHandle> {

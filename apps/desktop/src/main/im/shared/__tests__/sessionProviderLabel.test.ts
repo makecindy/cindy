@@ -1,7 +1,3 @@
-/**
- * 额度说明里的「哪个供应商」必须是任务此刻实际走的那一家 —— 运行中会话口径
- * (actualSourceIdForModel), 停用 / 退役拷贝不让说明改名或退化成「当前供应商」。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
 import type { ProviderView } from '@cindy/model-providers';
@@ -78,7 +74,6 @@ beforeEach(() => {
 });
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -88,7 +83,6 @@ describe('resolveSessionErrorContext', () => {
   });
 
   it('keeps naming the implicit default when its copy was disabled while the task runs', async () => {
-    // 新路由口径会剔除停用拷贝、落到 Cindy AI —— 说明会把 OpenAI 的花费上限归给别家。
     mocks.providers = [codexProvider('openai', 'OpenAI', true), codexProvider('xd', 'Cindy AI')];
     await expect(resolveSessionErrorContext('s1')).resolves.toMatchObject({ providerLabel: 'OpenAI' });
   });

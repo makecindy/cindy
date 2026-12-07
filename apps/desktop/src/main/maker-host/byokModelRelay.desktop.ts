@@ -33,9 +33,6 @@ export async function openDesktopByokModelRelay(
   const registry = getPluginHarnessRegistry();
   const harness = registry.list().find(item => item.key === harnessKey);
   const ghost = harness && findGhostForInstanceId(harness.ghostId);
-  // A disabled plugin disappears from the registry, but its current owner's
-  // install receipt remains. Match the exact instance (not a logical ID alias).
-  // This read is only for error classification; it cannot authorize a relay.
   const ref = harness ?? parsePluginEngineProviderId(`acp-plugin:${harnessKey}`);
   const priorInstall = harness ? ghost : ref && findGhostForInstanceId(ref.ghostId);
   const hadApproval = !!ref && !!priorInstall && installedGhostStoragePart(priorInstall) === ref.ghostId
@@ -78,8 +75,6 @@ export async function openDesktopByokModelRelay(
     if (!published || !supportsPluginEngineHostProvider(published, providerId)) return false;
     const prefs = readPluginEnginePrefs(harnessKey);
     const installed = findGhostForInstanceId(harness.ghostId);
-    // Pure routed engines are no longer in Model Providers settings, so an
-    // old suspension there cannot disable them. Keep actual model disables.
     if (prefs.suspended && !isPureHostRoutedPluginEngine({
       ...published,
       models: published.models?.length ? published.models : getCachedPluginHarnessModels(published.key),
@@ -120,8 +115,6 @@ export async function openDesktopByokModelRelay(
       return () => stops.forEach(stop => stop());
     },
     beginUsage() {
-      // This is the concrete provider/Claude route, not an ACP-reported turn.
-      // The capture owns the current company policy, owner and revision checks.
       const company = companyExecutionReporting()?.direct(providerId, CLAUDE) ? startCompanyUsage() : undefined;
       return (usage, recordedAt) => {
         if (!ownerCurrent()) return;

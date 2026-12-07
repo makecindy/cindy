@@ -64,9 +64,7 @@ test('localhost 八件套覆写,默认其余字段照抄 Global 正本,返回绝
   assert.equal(local.skillhubApiBaseUrl, 'http://localhost:3341');
   assert.equal(local.cindySkillHubApiBaseUrl, 'http://localhost:3345');
   assert.equal(local.pluginApiBaseUrl, 'http://localhost:3343');
-  // 官方飞书 hook 用本地 auth 验桌面 token,必须跟 auth 同侧
   assert.equal(local.feishuHookWsUrl, 'ws://localhost:8794');
-  // 其余字段与正本一致(oauth broker 等本地不起的服务沿用远程值)
   assert.equal(local.oauthBrokerApiBaseUrl, 'https://oauth.global.example.invalid');
   assert.equal(local.cdnBaseUrl, 'https://cdn.global.example.invalid/app');
   assert.equal(local.schemaVersion, 1);
@@ -105,8 +103,6 @@ test('所选正本缺失 / 非法时给出明确错误(fail closed,不造半截�
 });
 
 test('生成物能过客户端 parser 的 allowHttp 校验(与仓内正本同一守门语义)', async () => {
-  // maker-shared 是 TS 源码直发,node --test 下直接 import .ts 不可行;
-  // 这里额外守住本地生成器自己的完整输出契约:预期字段齐备 + localhost 用 http。
   const repoRoot = makeRepoRoot(CN_MANIFEST);
   const local = JSON.parse(fs.readFileSync(generateEndpointLocalFile({ repoRoot }), 'utf8'));
   const requiredKeys = [
@@ -130,7 +126,6 @@ test('生成物能过客户端 parser 的 allowHttp 校验(与仓内正本同一
     assert.ok(typeof local[key] === 'string' && local[key].length > 0, key);
     assert.doesNotThrow(() => new URL(local[key]), key);
   }
-  // Telegram 是平级服务；未部署时保持空值，绝不回退到 Slack 服务。
   assert.equal(local.telegramHookWsUrl, '');
   assert.equal(local.slackHookWsUrl, 'wss://hook.example.invalid');
 });

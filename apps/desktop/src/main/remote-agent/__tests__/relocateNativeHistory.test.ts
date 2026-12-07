@@ -64,9 +64,6 @@ it('rejects a late capability result from a previous account', async () => {
   expect(h.transfer).not.toHaveBeenCalled();
 });
 
-// Unit, production relocator. The older tests cover live endpoint negotiation only.
-// One source link failure must select the task-host copy, while a target failure
-// must retain the existing transaction's fallback without importing a second copy.
 it.each(['source', 'target'] as const)('only uses the backup if the %s link failed at transfer time', async failure => {
   const offline = Object.assign(new Error('DEVICE_OFFLINE'), { code: 'DEVICE_OFFLINE' });
   h.caps.mockResolvedValue({ nativeHistoryTransfer: true });
