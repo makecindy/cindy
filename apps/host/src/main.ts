@@ -232,12 +232,12 @@ import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubI
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
-import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
-import { withSkillhubWriteReplyScope } from './ipc-bindings/skillhub-reply-scope.js';
-import { captureAssembledGithubReplyScope, isGithubConnectedEvent } from './assembly/git-github.js';
+import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
+import { isGithubConnectedEvent } from './assembly/git-github.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
+import { createHostReplyScopes } from './assembly/manifest.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -318,7 +318,7 @@ import {
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
-import { isImBindingReadChannel, isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
+import { isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
@@ -3017,8 +3017,10 @@ const imBindingReads = createHostImBindingReads({
 });
 
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  canPublishSkillhub,
   imBindings: { getImBindingReads: () => imBindingReads },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
@@ -3026,15 +3028,11 @@ const hostAssemblyContext = createHostAssemblyContext({
     realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
 });
-const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-  captureReplyScope: withSkillhubWriteReplyScope(canPublishSkillhub, channel => isImBindingReadChannel(channel)
-    ? imBindingReads.captureReplyScope()
-    : captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
-      ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel)),
+  captureReplyScope: createHostReplyScopes(hostAssemblyContext),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
     builtinApiKeyWrites: {

@@ -380,7 +380,6 @@ export function GhostPluginDetailView({
           author={detail.author}
           version={detail.version}
           marketItem={marketItem}
-          showAuthorUsage={!remote}
           origin={presentationOrigin}
           publisherKind={publisherKind}
           installationPending={installationPending}

@@ -10727,27 +10727,7 @@
         "downloadExplanation": "累计下载请求次数：每成功取得安装包下载地址，计一次，含更新、重新安装及重取地址之重试；非成功安装之数。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享范围内各版本累计之工具调用次数。",
-        "author": {
-          "title": "活跃装置",
-          "average": "近 7 日均数",
-          "caption": "以 UTC 计日。一装置可见于数项，总数每日仅计每装置一次。",
-          "kind": "分项",
-          "below_minimum": "少于 5",
-          "suppressed": "已隐",
-          "unavailable": "尚无资料",
-          "kinds": {
-            "total": "总数",
-            "tool": "工具调用",
-            "execution": "执行",
-            "main-view": "法器页",
-            "panel": "侧栏面板",
-            "task-view": "任务页",
-            "card-action": "卡片操作",
-            "control-point": "控制点",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "今共享范围内各版本累计之工具调用次数。"
       },
       "contribution": {
         "unreadReview": "有新处置之果",
@@ -12913,7 +12893,32 @@
       "back": "归",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "尚无进度详情"
+      "noProgress": "尚无进度详情",
+      "serviceRunning": "常役 · 方行",
+      "exitCode": "终码 {{code}}",
+      "duration": "历时 {{duration}}",
+      "startedAt": "始于",
+      "endedAt": "终于",
+      "lastOutput": "近出",
+      "ago": "{{time}} 前",
+      "outputSize": "所出之量",
+      "runsOn": "行于 {{name}}",
+      "serviceUrlHint": "自所出中所识之本机址",
+      "openInSidebar": "于侧栏启之",
+      "command": "令",
+      "output": "所出",
+      "outputUpdated": "{{time}} 前更",
+      "finalOutput": "终果",
+      "wrap": "自折行",
+      "revealOutput": "于卷夹中示全出",
+      "truncated": "唯示末 {{limit}} · 全出 {{size}}",
+      "jumpToLatest": "归于最新",
+      "locateInChat": "于言谈中定之",
+      "viewInChat": "于言谈中观之",
+      "hintWork": "毕则 {{appName}} 自续此差事",
+      "hintService": "常役长行，不自止",
+      "hintEnded": "{{appName}} 已得此果",
+      "outputUnavailableTitle": "暂不可见所出"
     },
     "resourceUsage": {
       "sections": {
@@ -18157,6 +18162,35 @@
       "remoteStopUnsupported": "远方之机所装 {{appName}} 版本过旧，暂不能于此止后台差事，请升级后再试",
       "remoteStopUnreachable": "远方之机暂无回应，后台差事未止，请稍后再试"
     },
+    "backgroundCommands": {
+      "title": "后台指令",
+      "viewTooltip": "观后台指令",
+      "workingCount_one": "{{count}} 道方作",
+      "workingCount_other": "{{count}} 道方作",
+      "serviceCount_one": "常役 {{count}} 件",
+      "serviceCount_other": "常役 {{count}} 件",
+      "openInPanel": "于栏中观之",
+      "groupWork": "方作",
+      "groupService": "常役",
+      "service": "常役",
+      "outputAgo": "{{time}} 前有所出",
+      "stalled": "{{time}} 无新出",
+      "expand": "展其详",
+      "collapse": "敛其详",
+      "stop": "止此令",
+      "copyCommand": "录其令",
+      "copyOutput": "录其所出",
+      "copied": "已录",
+      "openService": "于侧栏览器启 {{url}}",
+      "serviceOnOtherComputer": "此址在行令之机上，此处不可启",
+      "footerWork": "令毕，{{appName}} 自续此差事",
+      "footerMixed": "作令毕则 {{appName}} 自续；常役长行，不用可止之",
+      "footerService": "差事已毕，常役犹行。不用则止之，以释其端口与资",
+      "outputUnavailable": "今未能读此令之所出",
+      "outputUnavailableRemote": "彼机之所出暂不可见，彼处 {{appName}} 或旧，更之则可见",
+      "outputUnavailableEnded": "令已毕，此番所出已不可读",
+      "outputCleaned": "所出之卷已除"
+    },
     "interruptedBanner": {
       "text": "差事行至半途，应用退出，已被中断。",
       "continueAction": "续差事",
@@ -18742,13 +18776,6 @@
       "openInCurrentWindow": "于此窗口开",
       "locateProject": "定位其案",
       "shiftClick": "Shift+点"
-    },
-    "pluginRecommendation": {
-      "title": "荐用法器",
-      "install": "置 {{name}}",
-      "mute": "勿复荐",
-      "muteNamed": "勿复荐 {{name}}",
-      "installed": "已置"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",

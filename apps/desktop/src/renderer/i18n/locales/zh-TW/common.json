@@ -10741,27 +10741,7 @@
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
         "downloadsValue": "{{value}} 次下載",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。",
-        "author": {
-          "title": "活躍裝置",
-          "average": "近 7 天日平均",
-          "caption": "按 UTC 日曆日統計。同一裝置可出現在多個分項。總數每日只計每台裝置一次。",
-          "kind": "分項",
-          "below_minimum": "少於 5",
-          "suppressed": "已隱藏",
-          "unavailable": "暫無資料",
-          "kinds": {
-            "total": "總數",
-            "tool": "工具呼叫",
-            "execution": "執行",
-            "main-view": "插件頁面",
-            "panel": "側欄面板",
-            "task-view": "任務頁面",
-            "card-action": "卡片操作",
-            "control-point": "控制點",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "目前共享範圍內各版本累計的工具呼叫次數。"
       },
       "contribution": {
         "unreadReview": "有新的處理結果",
@@ -12913,7 +12893,32 @@
       "back": "返回",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "暫無進度詳情"
+      "noProgress": "暫無進度詳情",
+      "serviceRunning": "常駐服務 · 執行中",
+      "exitCode": "結束代碼 {{code}}",
+      "duration": "耗時 {{duration}}",
+      "startedAt": "開始於",
+      "endedAt": "結束於",
+      "lastOutput": "最近輸出",
+      "ago": "{{time}} 前",
+      "outputSize": "輸出大小",
+      "runsOn": "在 {{name}} 上執行",
+      "serviceUrlHint": "從輸出中辨識到的本機位址",
+      "openInSidebar": "在側欄開啟",
+      "command": "命令",
+      "output": "輸出",
+      "outputUpdated": "{{time}} 前更新",
+      "finalOutput": "最終結果",
+      "wrap": "自動換行",
+      "revealOutput": "在資料夾中顯示完整輸出",
+      "truncated": "僅顯示最後 {{limit}} · 完整輸出 {{size}}",
+      "jumpToLatest": "回到最新",
+      "locateInChat": "在對話中定位",
+      "viewInChat": "在對話中檢視",
+      "hintWork": "執行完後 {{appName}} 會自動接著完成任務",
+      "hintService": "服務會持續執行，不會自動結束",
+      "hintEnded": "{{appName}} 已收到這個結果",
+      "outputUnavailableTitle": "暫時看不到輸出"
     },
     "resourceUsage": {
       "sections": {
@@ -18165,6 +18170,35 @@
       "remoteStopUnsupported": "遠端電腦上的 {{appName}} 版本過舊，暫不支援在這裡停止背景任務，請更新後重試",
       "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
     },
+    "backgroundCommands": {
+      "title": "背景命令",
+      "viewTooltip": "檢視背景命令",
+      "workingCount_one": "{{count}} 個正在工作",
+      "workingCount_other": "{{count}} 個正在工作",
+      "serviceCount_one": "{{count}} 個服務",
+      "serviceCount_other": "{{count}} 個服務",
+      "openInPanel": "在面板中檢視",
+      "groupWork": "正在工作",
+      "groupService": "常駐服務",
+      "service": "常駐服務",
+      "outputAgo": "{{time}} 前有輸出",
+      "stalled": "{{time}} 無新輸出",
+      "expand": "展開詳情",
+      "collapse": "收合詳情",
+      "stop": "停止這個命令",
+      "copyCommand": "複製命令",
+      "copyOutput": "複製輸出",
+      "copied": "已複製",
+      "openService": "在側欄瀏覽器中開啟 {{url}}",
+      "serviceOnOtherComputer": "這個位址在執行命令的那台電腦上，在這台電腦上無法開啟",
+      "footerWork": "命令執行完後，{{appName}} 會自動接著完成這個任務",
+      "footerMixed": "工作類命令執行完後 {{appName}} 會自動繼續；服務會持續執行，不用時可以停止",
+      "footerService": "任務已經完成，服務仍在執行。不用時可以停止，釋放連接埠和資源",
+      "outputUnavailable": "暫時讀不到這個命令的輸出",
+      "outputUnavailableRemote": "暫時看不到另一台電腦上的輸出，對方的 {{appName}} 版本可能較舊，更新後即可檢視",
+      "outputUnavailableEnded": "命令已經結束，這次的輸出已無法讀取",
+      "outputCleaned": "輸出檔案已被清除"
+    },
     "interruptedBanner": {
       "text": "任務執行到一半時應用程式結束，已被中斷。",
       "continueAction": "繼續任務",
@@ -18750,13 +18784,6 @@
       "openInCurrentWindow": "在目前視窗開啟",
       "locateProject": "定位到專案",
       "shiftClick": "Shift+點擊"
-    },
-    "pluginRecommendation": {
-      "title": "推薦插件",
-      "install": "安裝 {{name}}",
-      "mute": "不再推薦",
-      "muteNamed": "不再推薦 {{name}}",
-      "installed": "已安裝"
     },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",

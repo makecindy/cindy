@@ -1,17 +1,10 @@
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import type { HostReplyScopeClaim } from '../assembly/context.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 
-const skillhubWriteChannels = new Set([
-  'skillhub:delete-published',
-  'skillhub:set-published-visibility',
-]);
-
-export function withSkillhubWriteReplyScope(
-  canPublish: () => boolean,
-  captureOtherScope: (channel: string) => (() => boolean) | undefined,
-) {
-  return (channel: string): (() => boolean) | undefined => {
-    if (!skillhubWriteChannels.has(channel)) return captureOtherScope(channel);
-    const owner = activeOwnerScopeKey();
-    return () => owner === activeOwnerScopeKey() && canPublish();
-  };
-}
+export const SKILLHUB_WRITE_REPLY_SCOPE = {
+  family: 'skillhub',
+  replyChannels: ['skillhub:delete-published', 'skillhub:set-published-visibility'],
+  replyScope: ctx => ctx.canPublishSkillhub()
+    ? captureReplyIdentity(activeOwnerScopeKey, ctx.canPublishSkillhub) : () => false,
+} satisfies HostReplyScopeClaim;

@@ -10741,27 +10741,7 @@
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
         "downloadsValue": "{{value}} 次下载",
         "usesValue": "{{value}} 次使用",
-        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。",
-        "author": {
-          "title": "活跃设备",
-          "average": "近 7 天日均",
-          "caption": "按 UTC 自然日统计。同一设备可出现在多个分项。总数按设备去重。",
-          "kind": "分项",
-          "below_minimum": "少于 5",
-          "suppressed": "已隐藏",
-          "unavailable": "暂无数据",
-          "kinds": {
-            "total": "总数",
-            "tool": "工具调用",
-            "execution": "执行",
-            "main-view": "插件页面",
-            "panel": "侧栏面板",
-            "task-view": "任务页",
-            "card-action": "卡片操作",
-            "control-point": "控制点",
-            "engine-turn": "引擎轮次"
-          }
-        }
+        "usesExplanation": "当前共享范围内各版本累计的工具调用次数。"
       },
       "contribution": {
         "unreadReview": "有新的处理结果",
@@ -12913,7 +12893,32 @@
       "back": "返回",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "暂无进度详情"
+      "noProgress": "暂无进度详情",
+      "serviceRunning": "长驻服务 · 运行中",
+      "exitCode": "退出码 {{code}}",
+      "duration": "用时 {{duration}}",
+      "startedAt": "开始于",
+      "endedAt": "结束于",
+      "lastOutput": "最近输出",
+      "ago": "{{time}} 前",
+      "outputSize": "输出大小",
+      "runsOn": "在 {{name}} 上运行",
+      "serviceUrlHint": "从输出中识别到的本地地址",
+      "openInSidebar": "在侧栏打开",
+      "command": "命令",
+      "output": "输出",
+      "outputUpdated": "{{time}} 前更新",
+      "finalOutput": "最终结果",
+      "wrap": "自动换行",
+      "revealOutput": "在文件夹中显示完整输出",
+      "truncated": "只显示最后 {{limit}} · 完整输出 {{size}}",
+      "jumpToLatest": "回到最新",
+      "locateInChat": "在对话中定位",
+      "viewInChat": "在对话中查看",
+      "hintWork": "跑完后 {{appName}} 会自动接着完成任务",
+      "hintService": "服务会一直运行，不会自动结束",
+      "hintEnded": "{{appName}} 已收到这个结果",
+      "outputUnavailableTitle": "暂时看不到输出"
     },
     "resourceUsage": {
       "sections": {
@@ -18166,6 +18171,35 @@
       "remoteStopUnsupported": "远程电脑上的 {{appName}} 版本过旧，暂不支持在这里停止后台任务，请升级后重试",
       "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试"
     },
+    "backgroundCommands": {
+      "title": "后台命令",
+      "viewTooltip": "查看后台命令",
+      "workingCount_one": "{{count}} 个正在工作",
+      "workingCount_other": "{{count}} 个正在工作",
+      "serviceCount_one": "{{count}} 个服务",
+      "serviceCount_other": "{{count}} 个服务",
+      "openInPanel": "在面板中查看",
+      "groupWork": "正在工作",
+      "groupService": "长驻服务",
+      "service": "长驻服务",
+      "outputAgo": "{{time}} 前有输出",
+      "stalled": "{{time}} 无新输出",
+      "expand": "展开详情",
+      "collapse": "收起详情",
+      "stop": "停止这个命令",
+      "copyCommand": "复制命令",
+      "copyOutput": "复制输出",
+      "copied": "已复制",
+      "openService": "在侧栏浏览器中打开 {{url}}",
+      "serviceOnOtherComputer": "这个地址在运行命令的那台电脑上，在这台电脑上打不开",
+      "footerWork": "命令跑完后，{{appName}} 会自动接着完成这个任务",
+      "footerMixed": "工作类命令跑完后 {{appName}} 会自动继续；服务会一直运行，不用时可以停掉",
+      "footerService": "任务已经做完，服务仍在运行。不用时可以停掉，释放端口和资源",
+      "outputUnavailable": "暂时读不到这个命令的输出",
+      "outputUnavailableRemote": "暂时看不到另一台电脑上的输出，对方的 {{appName}} 版本可能较旧，升级后即可查看",
+      "outputUnavailableEnded": "命令已经结束，这次的输出已无法读取",
+      "outputCleaned": "输出文件已被清理"
+    },
     "interruptedBanner": {
       "text": "任务执行到一半时应用退出，已被中断。",
       "continueAction": "继续任务",
@@ -18751,13 +18785,6 @@
       "openInCurrentWindow": "在当前窗口打开",
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
-    },
-    "pluginRecommendation": {
-      "title": "推荐插件",
-      "install": "安装 {{name}}",
-      "mute": "不再推荐",
-      "muteNamed": "不再推荐 {{name}}",
-      "installed": "已安装"
     },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",

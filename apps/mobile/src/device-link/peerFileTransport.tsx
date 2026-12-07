@@ -22,7 +22,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPeerFileCache } from './peerFileCache';
 import { createPeerFileResumeStore } from './peerFileResume';
 import { observeTransportAppState } from "./transportAppState";
-import { AppState, View } from "react-native";
+import { getEffectiveAppState } from "@/platform/appForegroundState";
+import { View } from "react-native";
 import { WebView } from "react-native-webview";
 import { Directory, File, Paths } from "expo-file-system";
 import { randomUUID } from "expo-crypto";
@@ -132,7 +133,7 @@ export function PeerFileTransport() {
   const view = useRef<WebView>(null);
   const peerClosed = useRef<((id: string) => void) | null>(null);
   const [foreground, setForeground] = useState(
-    AppState.currentState === "active",
+    getEffectiveAppState() === "active",
   );
   const available = useRef(foreground);
   const [lifecycle, setLifecycle] = useState(0);
@@ -1130,7 +1131,7 @@ export function PeerFileTransport() {
       crashes,
     });
     setReady(null);
-    if (AppState.currentState !== "active") {
+    if (getEffectiveAppState() !== "active") {
       available.current = false;
       setForeground(false);
       setLifecycle(n => n + 1);

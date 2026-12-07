@@ -591,6 +591,24 @@ export class RsbWindowController {
     return main && !main.isDestroyed() ? main.webContents : null;
   }
 
+  /**
+   * Read-only host resolver for non-mutating tab queries (e.g. `op: 'list'`
+   * with `ensureHost: false`). When detached, prefer the keep-alive detached
+   * sidebar renderer once `rendererReady` even while hidden so memory-only
+   * session buckets remain readable without showing or focusing the window.
+   */
+  getReadOnlyHostWebContents(): WebContents | null {
+    if (
+      this.deps.settings.read().detached &&
+      this.rendererReady &&
+      this.winRef &&
+      !this.winRef.isDestroyed()
+    ) {
+      return this.winRef.webContents;
+    }
+    return this.getHostWebContents();
+  }
+
   /** IPC 层校验 sender 用。 */
   getSidebarWebContents(): WebContents | null {
     return this.winRef && !this.winRef.isDestroyed()

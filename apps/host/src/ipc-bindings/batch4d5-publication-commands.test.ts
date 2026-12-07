@@ -14,7 +14,7 @@ import test, { type TestContext } from 'node:test';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { SKILLHUB_IPC } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
-import { IM_BINDING_LIST, isImBindingReadChannel } from '../../../desktop/src/shared/imClientControl.ts';
+import { IM_BINDING_LIST } from '../../../desktop/src/shared/imClientControl.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
@@ -29,7 +29,9 @@ import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { holdError } from '../agent/profile-hold.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
-import { withSkillhubWriteReplyScope } from './skillhub-reply-scope.ts';
+import { createHostImBindingReads } from './im-bindings.ts';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const name = 'fixture';
 const authorId = 'fixture-author';
@@ -160,7 +162,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   const token = 'fixture-loopback-token';
   const route = createSkillhubHostIpcRoute({
     instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
-    captureReplyScope: withSkillhubWriteReplyScope(() => canPublish, () => undefined),
+    captureReplyScope: createHostReplyScopes(testAssemblyContext({ canPublishSkillhub: () => canPublish })),
     entries: SKILLHUB_IPC, bindings, assertWritable,
   });
   const baseUrl = await listen(t, createHostServer({
@@ -478,9 +480,16 @@ test('a committed visibility reply is withheld if the publishing authorization i
 test('IM read and SkillHub write replies keep their own scope checks', async t => {
   const f = await fixture(t);
   let publishAllowed = true;
-  let imBindingCurrent = true;
-  const captureScope = withSkillhubWriteReplyScope(() => publishAllowed,
-    channel => isImBindingReadChannel(channel) ? () => imBindingCurrent : undefined);
+  let imOwnerGeneration = f.owner.ownerGeneration;
+  const imBindingReads = createHostImBindingReads({
+    readOwner: () => ({ ...f.owner, ownerGeneration: imOwnerGeneration }),
+    readDb: () => null,
+    readDisplayName: () => null,
+  });
+  const captureScope = createHostReplyScopes(testAssemblyContext({
+    canPublishSkillhub: () => publishAllowed,
+    imBindings: { getImBindingReads: () => imBindingReads },
+  }));
   const im = captureScope(IM_BINDING_LIST);
   const skillhub = captureScope(visibilityChannel);
   assert.ok(im && skillhub);
@@ -488,7 +497,7 @@ test('IM read and SkillHub write replies keep their own scope checks', async t =
   assert.equal(im(), true);
   assert.equal(skillhub(), false);
   publishAllowed = true;
-  imBindingCurrent = false;
+  imOwnerGeneration++;
   assert.equal(im(), false);
   assert.equal(skillhub(), true);
   f.switchOwner();

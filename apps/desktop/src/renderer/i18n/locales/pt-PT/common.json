@@ -10906,27 +10906,7 @@
         "downloadExplanation": "Pedidos acumulados de URL de transferência. Cada URL de pacote emitido com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitem um novo URL. Não é uma contagem de instalações concluídas.",
         "downloadsValue": "{{value}} transferências",
         "usesValue": "{{value}} utilizações",
-        "usesExplanation": "Chamadas de ferramentas partilhadas acumuladas em todas as versões para o público autorizado.",
-        "author": {
-          "title": "Dispositivos ativos",
-          "average": "Média diária dos últimos 7 dias",
-          "caption": "As datas seguem o fuso UTC. Um dispositivo pode aparecer em várias categorias. O total conta cada dispositivo uma vez por dia.",
-          "kind": "Categoria",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sem dados",
-          "kinds": {
-            "total": "Total",
-            "tool": "Chamadas a ferramentas",
-            "execution": "Execuções",
-            "main-view": "Páginas do plug-in",
-            "panel": "Painéis laterais",
-            "task-view": "Páginas de tarefas",
-            "card-action": "Ações em cartões",
-            "control-point": "Pontos de controlo",
-            "engine-turn": "Turnos do motor"
-          }
-        }
+        "usesExplanation": "Chamadas de ferramentas partilhadas acumuladas em todas as versões para o público autorizado."
       },
       "contribution": {
         "unreadReview": "Novo resultado do plugin",
@@ -13095,7 +13075,32 @@
       "back": "Voltar",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "Ainda sem detalhes de progresso"
+      "noProgress": "Ainda sem detalhes de progresso",
+      "serviceRunning": "Serviço · em execução",
+      "exitCode": "Código de saída {{code}}",
+      "duration": "Duração {{duration}}",
+      "startedAt": "Início",
+      "endedAt": "Fim",
+      "lastOutput": "Última saída",
+      "ago": "há {{time}}",
+      "outputSize": "Tamanho da saída",
+      "runsOn": "Em execução em {{name}}",
+      "serviceUrlHint": "Endereço local encontrado na saída",
+      "openInSidebar": "Abrir na barra lateral",
+      "command": "Comando",
+      "output": "Saída",
+      "outputUpdated": "atualizada há {{time}}",
+      "finalOutput": "resultado final",
+      "wrap": "Quebrar linhas",
+      "revealOutput": "Mostrar a saída completa na pasta",
+      "truncated": "Apenas os últimos {{limit}} · saída completa {{size}}",
+      "jumpToLatest": "Ir para o mais recente",
+      "locateInChat": "Mostrar na conversa",
+      "viewInChat": "Ver na conversa",
+      "hintWork": "Quando terminar, o {{appName}} continua a tarefa automaticamente",
+      "hintService": "Os serviços continuam em execução e não terminam sozinhos",
+      "hintEnded": "O {{appName}} recebeu este resultado",
+      "outputUnavailableTitle": "Saída indisponível"
     },
     "resourceUsage": {
       "sections": {
@@ -18401,6 +18406,37 @@
       "bashWorkStatus_many": "A trabalhar em segundo plano ({{count}} comandos)…",
       "bashServiceStatus_many": "{{count}} serviços em segundo plano em execução"
     },
+    "backgroundCommands": {
+      "title": "Comandos em segundo plano",
+      "viewTooltip": "Ver comandos em segundo plano",
+      "workingCount_one": "{{count}} em curso",
+      "workingCount_other": "{{count}} em curso",
+      "workingCount_many": "{{count}} em curso",
+      "serviceCount_one": "{{count}} serviço",
+      "serviceCount_other": "{{count}} serviços",
+      "serviceCount_many": "{{count}} serviços",
+      "openInPanel": "Ver no painel",
+      "groupWork": "Em curso",
+      "groupService": "Serviços",
+      "service": "Serviço",
+      "outputAgo": "Saída há {{time}}",
+      "stalled": "Sem saída nova há {{time}}",
+      "expand": "Mostrar detalhes",
+      "collapse": "Ocultar detalhes",
+      "stop": "Parar este comando",
+      "copyCommand": "Copiar comando",
+      "copyOutput": "Copiar saída",
+      "copied": "Copiado",
+      "openService": "Abrir {{url}} no navegador lateral",
+      "serviceOnOtherComputer": "Este endereço está no computador que executa o comando e não pode ser aberto aqui",
+      "footerWork": "Quando o comando terminar, o {{appName}} retoma esta tarefa automaticamente",
+      "footerMixed": "O {{appName}} continua automaticamente quando os comandos de trabalho terminam; os serviços continuam em execução até os parar",
+      "footerService": "A tarefa terminou, mas o serviço continua em execução. Pare-o quando já não precisar dele para libertar a porta e os recursos",
+      "outputUnavailable": "Não é possível ler a saída deste comando agora",
+      "outputUnavailableRemote": "A saída do outro computador não está disponível. O {{appName}} desse computador pode estar desatualizado; atualize-o para a ver aqui",
+      "outputUnavailableEnded": "O comando terminou e a saída já não pode ser lida",
+      "outputCleaned": "O ficheiro de saída já foi removido"
+    },
     "interruptedBanner": {
       "text": "Esta tarefa foi interrompida porque a aplicação foi encerrada durante a execução.",
       "continueAction": "Continuar tarefa",
@@ -18998,13 +19034,6 @@
       "openInCurrentWindow": "Abrir na janela atual",
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
-    },
-    "pluginRecommendation": {
-      "title": "Plugins recomendados",
-      "install": "Instalar {{name}}",
-      "mute": "Não voltar a recomendar",
-      "muteNamed": "Não voltar a recomendar {{name}}",
-      "installed": "Instalado"
     },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",

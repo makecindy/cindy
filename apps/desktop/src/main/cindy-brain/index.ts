@@ -10481,9 +10481,6 @@ export function registerGhostIpc(
       snapshot: legacy => requireRemotePluginManagementServices().market.snapshot(legacy),
       query: input => requireRemotePluginManagementServices().market.query!(input),
       recommendations: publishers => requireRemotePluginManagementServices().market.recommendations!(publishers),
-      taskRecommendations: taskId => requireRemotePluginManagementServices().market.taskRecommendations?.(taskId) ?? null,
-      muteTaskRecommendation: async (taskId, pluginId, assertCurrent) =>
-        requireRemotePluginManagementServices().market.muteTaskRecommendation?.(taskId, pluginId, assertCurrent),
       detail: id => requireRemotePluginManagementServices().market.detail(id),
       install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
         requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope, remoteOperation),
