@@ -206,20 +206,29 @@ test('binding invalidations preserve public cursors and are fenced to the native
     owner: ownerA, isCurrent: () => f.currentOwner() === ownerA, publish: f.events.publish,
   });
   listener!();
+  listener!();
   const first = { type: 'plugin_push', channel: IM_BINDING_CHANGED, ownerStamp: ownerA, seq: 1 };
   assert.deepEqual(await native(frame => frame.seq === 1), [first]);
   assert.deepEqual(await web(frame => frame.seq === 1), [{ type: 'host_event_hidden', seq: 1 }]);
+  listener!();
+  assert.deepEqual(await native(frame => frame.seq === 2), [{ ...first, seq: 2 }]);
+  listener!();
   f.setOwner(ownerB);
+  await Promise.resolve();
+  f.setOwner(ownerA);
   listener!();
   publisher.close();
   assert.equal(listener, undefined);
+  await Promise.resolve();
+  f.setOwner(ownerB);
   const unstamped = f.events.publish({ type: 'plugin_push', channel: IM_BINDING_CHANGED });
   const second = f.events.publish({ type: 'plugin_push', channel: IM_BINDING_CHANGED, ownerStamp: ownerB });
-  assert.equal(unstamped.seq, 2);
-  assert.deepEqual(await native(() => false), [{ type: 'host_event_hidden', seq: 2 }]);
+  assert.equal(unstamped.seq, 3);
+  assert.deepEqual(await native(() => false), [{ type: 'host_event_hidden', seq: 3 }]);
   const current = await subscribe(ownerB, true);
   assert.deepEqual((await current(ready)).filter(frame => frame.type !== 'host_stream'), [
-    { type: 'host_event_hidden', seq: 1 }, { type: 'host_event_hidden', seq: 2 }, second,
+    { type: 'host_event_hidden', seq: 1 }, { type: 'host_event_hidden', seq: 2 },
+    { type: 'host_event_hidden', seq: 3 }, second,
   ]);
 });
 

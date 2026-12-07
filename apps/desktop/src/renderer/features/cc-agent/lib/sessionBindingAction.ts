@@ -1,6 +1,5 @@
 export interface BindingActionTarget {
   deviceLinkDeviceId?: string | null;
-  remoteHostId?: string | null;
 }
 
 /** An unavailable Host projection cannot authorize a local task mutation. */
@@ -15,7 +14,7 @@ export async function readBindingActionState(
   } catch {
     // A missing contract and a failed read both leave the local state unknown.
   }
-  return window.electronAPI?.hostClientMode && !session?.deviceLinkDeviceId && !session?.remoteHostId
+  return window.electronAPI?.hostClientMode && !session?.deviceLinkDeviceId
     ? 'unavailable'
     : 'unbound';
 }

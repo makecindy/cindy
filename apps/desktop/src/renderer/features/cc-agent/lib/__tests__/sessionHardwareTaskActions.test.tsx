@@ -28,13 +28,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it.each(['unsupported', 'read-error', 'unbound'] as const)('hardware archive handles a %s binding result before preflight', async mode => {
+it.each(['unsupported', 'read-error', 'unbound', 'ssh-read-error'] as const)('hardware archive handles a %s binding result before preflight', async mode => {
   const read = vi.fn();
   if (mode === 'unbound') read.mockResolvedValue({ attached: false });
   else read.mockRejectedValue(Object.assign(new Error(mode), { code: mode === 'unsupported' ? 'UNSUPPORTED_CAPABILITY' : 'INTERNAL' }));
   vi.stubGlobal('electronAPI', { hostClientMode: true, binding: { resolveSession: read } });
   const { result } = renderHook(() => useSessionHardwareTaskActions({
-    session: { id: 'local-task' } as Session,
+    session: { id: 'local-task', remoteHostId: mode === 'ssh-read-error' ? 'ssh-host' : undefined } as Session,
     remoteWritesBlocked: false,
     onRemoteWriteBlocked: vi.fn(),
   }));

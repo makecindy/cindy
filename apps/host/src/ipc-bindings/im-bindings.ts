@@ -63,10 +63,20 @@ export function subscribeHostImBindingChanges(ports: {
   isCurrent(): boolean;
   publish(event: Record<string, unknown>): void;
 }) {
+  let pending = false;
+  let closed = false;
   const refresh = () => {
-    if (ports.isCurrent()) ports.publish({ type: 'plugin_push', channel: IM_BINDING_CHANGED, ownerStamp: ports.owner });
+    if (closed || pending || !ports.isCurrent()) return;
+    pending = true;
+    queueMicrotask(() => {
+      pending = false;
+      if (!closed && ports.isCurrent()) {
+        ports.publish({ type: 'plugin_push', channel: IM_BINDING_CHANGED, ownerStamp: ports.owner });
+      }
+    });
   };
-  return { refresh, close: ports.store.onChange(refresh) };
+  const unsubscribe = ports.store.onChange(refresh);
+  return { refresh, close() { closed = true; unsubscribe(); } };
 }
 
 export interface ImBindingsDeps {

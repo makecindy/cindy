@@ -125,6 +125,7 @@ export function useSessionGroupArchive({
       const owner = getDataOwnerGeneration();
       const deviceId = scope.kind === 'project' ? scope.project.deviceLinkDeviceId : null;
       const project = scope.kind === 'project' ? scope.project : null;
+      const checkProjectBinding = project && !deviceId && window.electronAPI?.hostClientMode;
       const invokeProject = async (operation: ProjectArchiveOperation) => {
         if (!project) throw new Error('Missing archive project');
         const request = {
@@ -257,18 +258,16 @@ export function useSessionGroupArchive({
 
       let skippedAttached = projectMembers.filter((member) => member.blocked === 'attached').length;
       let skippedUnavailable = false;
-      const checked = await Promise.all(
-        selection.candidates.map(async (session) => {
+      const preflightCandidates = project ? projectEligible : selection.candidates;
+      const candidates = project && !checkProjectBinding ? preflightCandidates : (await Promise.all(
+        preflightCandidates.map(async (session) => {
           const reason = await archiveBlockReason(session);
           if (reason === 'attached') skippedAttached++;
           if (reason === 'running') skippedRunning++;
           if (reason === 'unavailable') skippedUnavailable = true;
           return reason ? null : session;
         }),
-      );
-      const candidates = project
-        ? projectEligible
-        : checked.filter((session): session is Session => session !== null);
+      )).filter((session) => session !== null);
 
       const skipNotesFor = (running: number, pinned: number, attached: number): string[] => {
         const notes: string[] = [];
@@ -386,6 +385,17 @@ export function useSessionGroupArchive({
       for (const s of candidates) {
         try {
           if (!isDataOwnerGenerationCurrent(owner)) return;
+          const statusWriteTarget = project ? undefined : await sessionService.resolveStatusWriteTarget(s.id);
+          if (!project || checkProjectBinding) {
+            const reason = await archiveBlockReason(s);
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            if (reason) {
+              if (reason === 'attached') newlyAttached++;
+              else if (reason === 'unavailable') failed.push(s.id);
+              else newlyRunning++;
+              continue;
+            }
+          }
           if (project) {
             const receipt = await applyProject(s.id);
             if (receipt === 'updated') succeededIds.add(s.id);
@@ -393,15 +403,6 @@ export function useSessionGroupArchive({
             else if (receipt === 'pinned') newlyPinned++;
             else if (receipt === 'running') newlyRunning++;
             else failed.push(s.id);
-            continue;
-          }
-          const statusWriteTarget = await sessionService.resolveStatusWriteTarget(s.id);
-          // Confirmation, earlier writes and target resolution can outlive preflight.
-          const reason = await archiveBlockReason(s);
-          if (reason) {
-            if (reason === 'attached') newlyAttached++;
-            else if (reason === 'unavailable') failed.push(s.id);
-            else newlyRunning++;
             continue;
           }
           const current = await sessionService.get(s.id);
