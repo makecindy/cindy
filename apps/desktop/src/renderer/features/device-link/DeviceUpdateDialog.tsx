@@ -38,7 +38,6 @@ export interface DeviceUpdateDialogTarget {
   appVersion?: string | null;
   platform?: string | null;
   isHost?: boolean;
-  /** Set when the device is this account's cloud Host: the service can update it. */
   cloudComputerId?: string | null;
 }
 
@@ -236,7 +235,6 @@ export function DeviceUpdateDialog({
   const cloudView = cloudComputerId
     ? describeCloudHostUpdate(cloudHost.status, currentVersion, cloudHost.startedHere)
     : null;
-  // An older service, or the feature switched off, keeps the usual Host dialog.
   const showCloudHost = cloudView !== null && cloudView.kind !== 'unsupported';
   const cloudReady = cloudView?.kind === 'ready' ? cloudView : null;
   const canUpdateCloudHost = cloudReady !== null && !cloudReady.upToDate;
@@ -733,7 +731,6 @@ function cloudHostNote(
             })
           : t('settings.devices.updateDialog.cloudHost.availableNoteNoCurrent', { target: view.latestVersion });
       }
-      // The outcome line already says it updated.
       return view.outcome
         ? null
         : t('settings.devices.updateDialog.upToDateNote', { version: currentVersion ?? view.latestVersion });

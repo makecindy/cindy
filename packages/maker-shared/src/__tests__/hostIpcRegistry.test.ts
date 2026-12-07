@@ -30,7 +30,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'database-size-warning:set-settings': '243ee38faa168f76',
   'device-link:cloud-computer-entry': 'f3e8139ca00d2841',
   'device-link:cloud-computer-host-update': '9bff55748363419b',
-  'device-link:cloud-computer-host-update-status': 'fb40c31317901dab',
+  'device-link:cloud-computer-host-update-status': 'dbae9a983ff2c074',
   'device-link:cloud-computer-list': 'be604065cd19ee93',
   'device-link:cloud-computer-power': 'd5d8355bd2498ef2',
   'device-link:cloud-computer-reconnect': 'f84d762562fdcf2d',

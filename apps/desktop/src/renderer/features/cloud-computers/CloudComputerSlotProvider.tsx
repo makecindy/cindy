@@ -746,7 +746,6 @@ export function CloudComputerSlotProvider({
       },
       hostUpdateComputerId: (deviceId) => {
         const machine = byDeviceId.get(deviceId);
-        // The same id power and reconnect use: a record without computerId is identified by its id.
         return machine?.runtime === 'host' ? (machine.computerId ?? machine.id) : null;
       },
       titleBadge: (deviceId) =>

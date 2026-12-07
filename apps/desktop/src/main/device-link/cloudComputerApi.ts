@@ -132,10 +132,6 @@ export function createCloudComputerApi(fetchApi: CloudComputerFetch, baseUrl: ()
     return `/api/model-access/personal/cloud-computer/computers/${encodeURIComponent(computerId)}/host-update`;
   }
 
-  /**
-   * A server without Host update answers 404 (and one that will not let this account manage it, 403):
-   * that reads as not supported, so the dialog stays as it was, not as a failure.
-   */
   async function hostUpdateStatus(rawComputerId: unknown): Promise<CloudHostUpdateStatusResult> {
     if (!isCloudComputerUuid(rawComputerId)) {
       throwIpcError('INVALID_PARAMS', 'Valid computerId UUID required');

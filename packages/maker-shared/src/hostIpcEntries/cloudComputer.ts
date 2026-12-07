@@ -78,7 +78,7 @@ export const CLOUD_COMPUTER_IPC: readonly HostIpcEntry[] = [
         supported: boolean, available: boolean,
         reason: {
           ...nullableText,
-          enum: ['disabled', 'not_host', 'not_running', 'unsupported_provider', 'release_unavailable', 'not_delivered'],
+          enum: ['disabled', 'not_host', 'not_running', 'unsupported_provider', 'release_unavailable', 'not_delivered', 'expired'],
         },
         latest: { type: 'object', nullable: true, properties: { version: text } },
         operation: {

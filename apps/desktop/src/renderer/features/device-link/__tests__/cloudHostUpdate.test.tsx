@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：DeviceUpdateDialog 打开云主机 Host 时，向服务端读取 / 请求 Host 更新
- *   （describeCloudHostUpdate、useCloudHostUpdate），以及弹窗上的版本、按钮、结果与强制更新。
- * - Bug/规则依据：2026-12-07 云主机 Host 由服务端代为更新：旧服务端 404 / 功能关闭时保持原 Host 弹窗不报错；
- *   可更新时给「立即更新到 x.y.z」，进行中每 5 秒重读，busy 结果提供「仍然更新」（force=true）。
- * - 最小失败输入：supported=false 仍显示原 Host 说明；available=true 点更新后 POST 带新 operationId 与 force=false；
- *   busy 结果点「仍然更新」后 force=true；queued 时 5 秒后再读一次。
- * - 读取失败与窗口隐藏：进行中的更新遇到一次读取失败仍保留并继续重读；窗口隐藏时停止轮询，重新显示后立即读取。
- * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络）。
- */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CloudHostUpdateStatusResult } from '../../../../shared/cloudComputer';
@@ -70,7 +59,6 @@ function installApi(api: {
 }) {
   const statusSpy = vi.fn(api.status);
   const updateSpy = vi.fn(api.update ?? (async () => ({ id: 'op-new', status: 'queued' })));
-  // The peer probe of a Host answers like a Host: runtime host, no in-app update.
   const command = vi.fn(async () => ({
     peerUpdate: {
       ok: true,
@@ -149,7 +137,6 @@ describe('describeCloudHostUpdate', () => {
   it('keeps a finished update visible when started here or recent, and counts a fresh update as current', () => {
     const now = Date.parse('2026-12-07T01:10:00.000Z');
     const updated = statusResult({ operation: operation('updated') });
-    // Finished 8 minutes ago: still shown, and the Host counts as up to date even before it reports 0.1.160.
     expect(describeCloudHostUpdate(updated, '0.1.146', new Set(), now)).toEqual({
       kind: 'ready',
       latestVersion: '0.1.160',
@@ -219,7 +206,6 @@ describe('useCloudHostUpdate', () => {
       await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);
     });
     expect(statusSpy).toHaveBeenCalledTimes(2);
-    // The failed read leaves the update on screen instead of an error, and the next read follows.
     expect(result.current.status).toMatchObject({ operation: { status: 'queued' } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(CLOUD_HOST_UPDATE_POLL_MS);

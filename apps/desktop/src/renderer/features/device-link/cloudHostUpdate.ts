@@ -10,30 +10,21 @@ import {
 import { extractIpcError } from '@/utils/ipcError';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 
-/** How often the dialog asks again while the service is updating the Host. */
 export const CLOUD_HOST_UPDATE_POLL_MS = 5_000;
-/** A finished update stays on screen this long after it ended, then the dialog shows the plain state. */
 export const CLOUD_HOST_UPDATE_RESULT_TTL_MS = 30 * 60_000;
 
-/** Finished outcomes the dialog names; queued / running show as in progress. */
 export type CloudHostUpdateOutcome = Exclude<CloudHostUpdateStatus, 'queued' | 'running'>;
 
 export type CloudHostUpdateView =
-  /** Still reading the service. */
   | { kind: 'loading' }
-  /** The service has no Host update (older server, feature off): keep the usual Host dialog. */
   | { kind: 'unsupported' }
-  /** The service could not be read. */
   | { kind: 'error' }
-  /** The service cannot update this Host now. */
   | { kind: 'unavailable'; reason: CloudHostUpdateReason | null }
   | { kind: 'in-progress'; targetVersion: string | null }
   | {
       kind: 'ready';
       latestVersion: string;
-      /** The Host already runs the latest version: no update button. */
       upToDate: boolean;
-      /** The last update and how it ended, while it is recent. */
       outcome: { status: CloudHostUpdateOutcome; targetVersion: string | null } | null;
     };
 
@@ -42,7 +33,6 @@ function versionParts(version: string | null | undefined): number[] | null {
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
-/** Whether `current` is at least `latest`; unknown versions are never treated as current. */
 export function isAtLeastVersion(current: string | null | undefined, latest: string): boolean {
   const a = versionParts(current);
   const b = versionParts(latest);
@@ -65,11 +55,6 @@ function recentOutcome(
   return { status: operation.status as CloudHostUpdateOutcome, targetVersion: operation.toVersion };
 }
 
-/**
- * What the dialog shows for a cloud Host, from the service's answer and the version the
- * device reports. A finished update stays visible when it was started from this dialog or
- * ended within the last half hour.
- */
 export function describeCloudHostUpdate(
   status: CloudHostUpdateStatusResult | 'loading' | 'error',
   currentVersion: string | null | undefined,
@@ -86,7 +71,6 @@ export function describeCloudHostUpdate(
   if (!status.available || !status.latest) {
     return { kind: 'unavailable', reason: status.reason };
   }
-  // A Host that just updated may still report its old version for a moment.
   const outcome = recentOutcome(operation, startedHere, nowMs);
   const justUpdated = outcome?.status === 'updated' && outcome.targetVersion === status.latest.version;
   return {
@@ -107,17 +91,11 @@ function createOperationId(): string {
   return `${hex()}${hex()}-${hex()}-4${hex().slice(1)}-a${hex().slice(1)}-${hex()}${hex()}${hex()}`;
 }
 
-/**
- * Reads and starts the service-run update of a cloud Host while the dialog is open. Polls
- * every few seconds while an update is in progress and the window is shown; a read that fails
- * meanwhile keeps the update on screen and is retried. Stops when the dialog closes.
- */
 export function useCloudHostUpdate(options: { open: boolean; computerId: string | null | undefined }) {
   const { open, computerId } = options;
   const [status, setStatus] = useState<CloudHostUpdateStatusResult | 'loading' | 'error'>('loading');
   const [submitting, setSubmitting] = useState(false);
   const [startedHere, setStartedHere] = useState<ReadonlySet<string>>(() => new Set());
-  // Counts finished reads, so the next poll is scheduled even when a read leaves the status as it was.
   const [reads, setReads] = useState(0);
   const generation = useRef(0);
   const shown = useWindowShown();
@@ -135,10 +113,8 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
       if (generation.current === current) setStatus(next);
     } catch (error) {
       if (generation.current !== current) return;
-      // A Host window whose Host has no such channel yet behaves like an older server.
       const code = extractIpcError(error)?.code;
       if (code === 'UNSUPPORTED_CAPABILITY' || code === 'NOT_FOUND') setStatus(CLOUD_HOST_UPDATE_UNSUPPORTED);
-      // A brief network failure does not drop an update being followed: it stays on screen and is read again.
       else setStatus((prev) => (isTracking(prev) ? prev : 'error'));
     } finally {
       if (generation.current === current) setReads((count) => count + 1);
@@ -159,7 +135,6 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
     const timer = setTimeout(() => void read(), CLOUD_HOST_UPDATE_POLL_MS);
     return () => clearTimeout(timer);
   }, [open, inProgress, shown, read, reads]);
-  // Hidden or minimized, the window stops asking; shown again, it reads at once.
   const wasShown = useRef(shown);
   useEffect(() => {
     const back = shown && !wasShown.current;
@@ -173,7 +148,6 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
       if (!computerId || !api || submitting) return { ok: false, code: 'FAILED' };
       setSubmitting(true);
       const operationId = createOperationId();
-      // Remember the id up front so the result still shows if the receipt is lost.
       setStartedHere((prev) => new Set(prev).add(operationId));
       try {
         const accepted = await api({ computerId, operationId, force });
@@ -212,7 +186,6 @@ export function useCloudHostUpdate(options: { open: boolean; computerId: string 
   return { status, startedHere, submitting, request, refresh: read };
 }
 
-/** Whether the status shows an update the service is still running. */
 function isTracking(status: CloudHostUpdateStatusResult | 'loading' | 'error'): boolean {
   return status !== 'loading' && status !== 'error' && isCloudHostUpdateInProgress(status.operation?.status);
 }
