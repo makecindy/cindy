@@ -7,6 +7,7 @@
  * The file and scheduler side is injected (host.ts) so the rules here stay testable.
  */
 import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
+import { isUntouchedBundledMemoryReview } from '../maker-ipc/botMemoryTidyMigration.js';
 import { errorCode, type CompanionAutomationRestoreIssue, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_PROJECT_RULES_KEY, canonicalJson, type CompanionPreferenceValue,
@@ -30,6 +31,8 @@ export interface ProjectAutomationValue extends ProjectAutomationEntry {
 }
 
 export interface CompanionProjectIo {
+  /** True if the legacy check script is missing or still the bundled version. */
+  hasRetiredReviewCheck: (workingDir: string) => Promise<boolean>;
   /** The teammate's project folder when it is a V2 teammate here; null otherwise. */
   projectDir: (botId: string) => Promise<string | null>;
   /** Make the teammate a project here (the V2 upgrade, idempotent) and return its folder. */
@@ -144,7 +147,7 @@ function localRoute(config: ProjectAutomationValue['config'], selfDeviceId: stri
 /**
  * The project's automations from the cloud, by config id: added or updated, paused or resumed to
  * match, removed for a tombstone. Automations only this computer has stay. Idempotent: what is
- * already the same is not written again (the teammate-memory-review the upgrade adds included).
+ * already the same is not written again.
  * One unreadable definition is skipped, never keeps the teammate from arriving.
  */
 export async function applyProjectAutomations(input: {
@@ -176,6 +179,19 @@ export async function applyProjectAutomations(input: {
       await keepUnrestored(id, here, 'configuration');
       input.log?.warn('Buddy automation skipped: unreadable definition');
       continue;
+    }
+    // Compare before normalizing device routing: an explicit route is a customization.
+    if (isUntouchedBundledMemoryReview(arrived.config, null, { botId: input.botId })) {
+      // A stale default must not overwrite a same-id local customization.
+      const localCustom = here && !isUntouchedBundledMemoryReview(here.config, null, { botId: input.botId });
+      const retired = localCustom || await io.hasRetiredReviewCheck(workingDir);
+      input.assertCurrent();
+      if (retired) {
+        if (here && !localCustom && !here.paused) await io.setAutomationPaused(workingDir, id, true);
+        // Keep the source record: its script on the other computer may be customized.
+        unrestored.set(id, 'configuration');
+        continue;
+      }
     }
     const config = localRoute(arrived.config, input.selfDeviceId);
     // A check command saved on another computer may not exist here: it arrives paused.

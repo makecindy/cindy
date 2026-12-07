@@ -78,20 +78,23 @@ const BUNDLED_REVIEW_INSTRUCTIONS = `. Keep only durable, useful knowledge in th
 const EARLIEST_REVIEW_SUFFIX = `'s conversations from the last day (teammate id `;
 const EARLIEST_REVIEW_TAIL = `) and keep what is worth remembering in this project's memory and skills. If nothing new is worth keeping, finish quietly.`;
 
-function extractBundledMemoryReviewPromptName(prompt: string | undefined): string | null {
+function extractBundledMemoryReviewPromptName(prompt: string | undefined, botId?: string): string | null {
   if (typeof prompt !== 'string') return null;
   const trimmed = prompt.trim();
   if (trimmed.startsWith('Review ') && trimmed.endsWith(BUNDLED_REVIEW_INSTRUCTIONS)) {
     const sinceMarker = `'s conversations since the last completed review (teammate id `;
     const sinceIdx = trimmed.indexOf(sinceMarker);
-    if (sinceIdx > 'Review '.length) return trimmed.slice('Review '.length, sinceIdx);
+    if (sinceIdx > 'Review '.length && (botId === undefined
+      || trimmed.slice(sinceIdx) === sinceMarker + botId + ')' + BUNDLED_REVIEW_INSTRUCTIONS)) return trimmed.slice('Review '.length, sinceIdx);
     const lastDayMarker = `'s conversations from the last day (teammate id `;
     const lastDayIdx = trimmed.indexOf(lastDayMarker);
-    if (lastDayIdx > 'Review '.length) return trimmed.slice('Review '.length, lastDayIdx);
+    if (lastDayIdx > 'Review '.length && (botId === undefined
+      || trimmed.slice(lastDayIdx) === lastDayMarker + botId + ')' + BUNDLED_REVIEW_INSTRUCTIONS)) return trimmed.slice('Review '.length, lastDayIdx);
   }
   if (trimmed.startsWith('Look back at ') && trimmed.endsWith(EARLIEST_REVIEW_TAIL)) {
     const idx = trimmed.indexOf(EARLIEST_REVIEW_SUFFIX);
-    if (idx > 'Look back at '.length) return trimmed.slice('Look back at '.length, idx);
+    if (idx > 'Look back at '.length && (botId === undefined
+      || trimmed.slice(idx) === EARLIEST_REVIEW_SUFFIX + botId + EARLIEST_REVIEW_TAIL)) return trimmed.slice('Look back at '.length, idx);
   }
   return null;
 }
@@ -107,6 +110,8 @@ function isBundledMemoryReviewTitle(
 }
 
 export interface UntouchedBundledReviewOptions {
+  /** When known, require the entire generated prompt for this teammate. */
+  botId?: string;
   /** Machine local IANA timezone used when bundled schedules were created (defaults to host timezone). */
   localTimezone?: string;
   /** Optional explicit expected localized title(s) in addition to the 12 bundled locale templates. */
@@ -136,7 +141,7 @@ export function isUntouchedBundledMemoryReview(
   }
 
   // Prompt and title must match Cindy's bundled template (using the same teammate name).
-  const promptName = extractBundledMemoryReviewPromptName(config.prompt);
+  const promptName = extractBundledMemoryReviewPromptName(config.prompt, options?.botId);
   if (!promptName) return false;
   if (!isBundledMemoryReviewTitle(config.name, promptName, options?.expectedNames)) return false;
 
