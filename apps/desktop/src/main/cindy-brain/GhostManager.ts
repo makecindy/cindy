@@ -24,6 +24,7 @@ import {
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
+  installedGhostPhysicalRelId,
   installedGhostStoragePart,
   isPluginInstanceKey,
   isValidPluginInstallRelId,
@@ -87,11 +88,13 @@ import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { buildCompactIconDataUrl, compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
 import {
+  adoptContentInstall,
   createPluginInstanceRegistryStore,
   findBlockingInstance,
   findInstanceByContentRelId,
   findReusableInstance,
   pluginInstanceRegistryPath,
+  reconcileInstanceReceipt,
   type InstanceConfirmationEvidence,
   type PluginInstanceCensus,
   type PluginInstanceReceiptFact,
@@ -3182,6 +3185,40 @@ export class GhostManager {
    */
   listReadOnly(locale?: string): InstalledGhost[] {
     return this.scanInstalled(true, locale).ghosts;
+  }
+
+  /** Check the live facts of an approved target previously selected by listReadOnly. */
+  isReadOnlyRosterTargetCurrent(target: InstalledGhost): boolean {
+    return this.withResolvedReadRootsSync(() => {
+      const relId = installedGhostPhysicalRelId(target);
+      const identity = parsePluginInstallRelId(relId);
+      if (!identity || identity.ghostId !== target.manifest.id || target.approval.state !== 'approved') return false;
+      const dir = this.contentPath(relId);
+      if (dir !== target.dir || classifyGhostDirEntrySync(dir) !== 'directory' || this.hasPendingMutationJournal(relId)) return false;
+      const approval = this.readApproval(relId);
+      if (approval.state !== 'approved' || approval.receipt.revision !== target.approval.revision
+        || !this.effectiveEnabled(dir, approval.receipt.enabled) || findFeatureRetirement(approval.receipt.manifest)) return false;
+
+      // The read-only roster can derive an identity for a missing registry,
+      // or use the physical fallback for a corrupt registry. Recompute that
+      // same projection from the target receipt and the live registry only.
+      const read = this.instanceRegistryStore().read();
+      let record: PluginInstanceRecord | null = null;
+      if (read.kind === 'ok' || read.kind === 'missing') {
+        const registry = read.kind === 'ok' ? read.registry : undefined;
+        const existing = registry && findInstanceByContentRelId(registry, relId);
+        const receipt = this.receiptFact(relId, approval) ?? null;
+        record = existing
+          ? reconcileInstanceReceipt(existing, { directoryPresent: true, receipt })
+          : adoptContentInstall({ relId, ghostId: identity.ghostId, receipt,
+            pendingMigration: registry?.census ? registry.census.pendingRelIds.includes(relId) : relId === identity.ghostId });
+      }
+      if (record && record.ghostId !== identity.ghostId) return false;
+      const namespace = record?.namespaceState === 'confirmed' || record?.namespaceState === 'unconfirmed'
+        ? record.namespace : undefined;
+      return (record?.instanceKey ?? pluginInstallStoragePart(relId)) === installedGhostStoragePart(target)
+        && record?.namespaceState === target.namespaceState && namespace === target.namespace;
+    });
   }
 
   /**

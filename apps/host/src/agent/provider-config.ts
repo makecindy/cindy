@@ -19,7 +19,7 @@ import { loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig
 import { createGenericOAuthService, type GenericOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
 import { holdGrokLoginWrites } from './xai-held-login.js';
-import { holdCredentialFetch, holdRecipeSecrets } from './held-credentials.js';
+import { holdClaudeStatusProbe, holdCredentialFetch, holdRecipeSecrets } from './held-credentials.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/claude-native-cli.js';
 import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-login-status';
@@ -146,7 +146,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const claudeNative = createClaudeNativeCli({
     binaryPath: () => { check(); return options.getClaudeBinary?.() ?? null; },
     resolveOutboundProxy: resolveHostOutboundProxy,
-    readStatus: readClaudeCliLoginStatusBySpawn,
+    readStatus: holdClaudeStatusProbe(readClaudeCliLoginStatusBySpawn, () => options.isProfileHeld?.() === true),
   });
   const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed });
   const profileHeld = () => options.isProfileHeld?.() === true;
@@ -334,8 +334,11 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       await list();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean } = {}) {
-      await list({ migrate: viewOptions.readOnly !== true });
-      const hasGrokLogin = viewOptions.readOnly === true ? grok.hasGrokOAuthLoginReadOnly : grok.hasGrokOAuthLogin;
+      // A full view reads as the read-only one while a desktop holds the profile, decided at each read:
+      // a hold can begin while the view is being built (a model-group refresh started before it).
+      const readOnly = () => viewOptions.readOnly === true || profileHeld();
+      await list({ migrate: !readOnly() });
+      const hasGrokLogin = (id?: string) => (readOnly() ? grok.hasGrokOAuthLoginReadOnly(id) : grok.hasGrokOAuthLogin(id));
       const safeRead = <T>(label: string, read: () => T, fallback: T): T => {
         try { return read(); }
         catch (error) {
@@ -357,10 +360,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         getModelAccess: readModelDisableOverrides,
         connection: {
           xd: () => gatewayConnected,
-          anthropic: () => safeRead('anthropic', viewOptions.readOnly === true ? hasClaudeNativeLoginReadOnly : hasClaudeNativeLogin, false),
+          anthropic: () => safeRead('anthropic', () => (readOnly() ? hasClaudeNativeLoginReadOnly() : hasClaudeNativeLogin()), false),
           openai: () => safeReadAsync('openai', async () => {
             const state = await readCodexLocalAuthState(path.join(options.profileDir, 'codex-home'));
-            const bound = isNativeProviderAuthBound('openai', { repair: viewOptions.readOnly !== true });
+            const bound = isNativeProviderAuthBound('openai', { repair: !readOnly() });
             return bound && state.authenticated && state.authSource === 'oauth';
           }, false),
           xai: () => safeRead('xai', hasGrokLogin, false),

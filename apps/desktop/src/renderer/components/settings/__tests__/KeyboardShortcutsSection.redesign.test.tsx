@@ -204,6 +204,26 @@ describe('KeyboardShortcutsSection redesign', () => {
     expect(document.getElementById('settings-shortcut-rename-task')).toBeTruthy();
   });
 
+  // #16501: a search matching the range label alone used to expand an empty grid.
+  it('shows all quick switch slots for a range search and narrows a slot search', () => {
+    render(<KeyboardShortcutsSection />);
+
+    const search = screen.getByLabelText('settings.shortcuts.searchPlaceholder');
+    const slots = () => document.querySelectorAll('[id^="settings-shortcut-switch-session-"]');
+    fireEvent.change(search, { target: { value: 'quickSwitchRange' } });
+    expect(slots()).toHaveLength(0);
+    fireEvent.click(screen.getByText('settings.shortcuts.quickSwitchRange.label'));
+    expect(slots()).toHaveLength(9);
+
+    fireEvent.change(search, { target: { value: 'switch-session-3' } });
+    expect(slots()).toHaveLength(1);
+    expect(slots()[0]?.id).toBe('settings-shortcut-switch-session-3');
+
+    fireEvent.change(search, { target: { value: 'quickSwitchRange' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'settings.shortcuts.filter.unset' }));
+    expect(screen.queryByText('settings.shortcuts.quickSwitchRange.label')).toBeNull();
+  });
+
   // #15768, unit. Real recording rows must preserve two independent Buddy bindings
   // when the user cancels a collision with an existing visible-task shortcut.
   it('records two Windows Buddy shortcuts in their dedicated group and keeps both after cancelling a task-slot conflict', async () => {

@@ -241,6 +241,8 @@ let requests: string[];
 // Values the instance answers for reads beyond the defaults below.
 let instanceValues: Record<string, unknown>;
 let deviceLinkTargets: string[];
+// How the instance answers its list when not at once.
+let listAnswer: (() => Promise<unknown>) | null;
 
 function recordingApi(calls: string[], answers: Record<string, (...args: unknown[]) => unknown>): unknown {
   const inert: unknown = new Proxy(function inert() {}, {
@@ -287,6 +289,7 @@ function instance(providers: ProviderView[], supportedOps: string[], shareAction
     'deviceLink.invoke': (deviceId: unknown, channel: unknown, args: unknown) => {
       deviceLinkTargets.push(String(deviceId));
       if (channel !== CLOUD_PROVIDER_SETTINGS_CHANNEL) return new Promise(() => undefined);
+      if (listAnswer && (args as [{ op: string }])[0].op === 'list') return listAnswer();
       return Promise.resolve(answer((args as [never])[0]));
     },
   };
@@ -335,6 +338,7 @@ beforeEach(() => {
   requests = [];
   deviceLinkTargets = [];
   instanceValues = {};
+  listAnswer = null;
 });
 
 afterEach(() => {
@@ -459,6 +463,23 @@ describe('remote providers page', () => {
     expect(screen.getAllByRole('switch').length).toBeGreaterThan(0);
     expect(calledLocalReads()).toEqual([]);
     expect(localCalls().filter((call) => call !== 'openExternal')).toEqual([]);
+  });
+
+  it.each([
+    ['while it reads the list', () => new Promise<never>(() => undefined), false],
+    ['when the list cannot be read', () => Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] timeout')), true],
+  ] as const)('shows the page header %s, as the read page does', async (_name, list, failed) => {
+    listAnswer = list;
+    renderPage([xd], xd.id);
+    await settle();
+    const section = screen.getByRole('region', { name: 'settings.providers.title' });
+    expect(within(section).getByText('settings.providers.title')).toBeTruthy();
+    expect(within(section).getByText('settings.providers.subtitle')).toBeTruthy();
+    // The read page offers joining by link only for an instance that runs it; none is known yet.
+    expect(screen.queryByTestId('provider-share-paste-button')).toBeNull();
+    // A failed read leaves its notice under the header.
+    const retry = within(section).queryByRole('button', { name: 'settings.providers.catalogRecovery.retry' });
+    expect(retry !== null).toBe(failed);
   });
 
   it('changes nothing on the instance by opening its page, even with providers missing from its order', async () => {

@@ -1893,6 +1893,43 @@ describe('CodexAgent oneShot dispatch guard', () => {
     expect(subscribeThread).toHaveBeenCalledWith('thread-before-turn-guard', expect.any(Object));
     expect(release).toHaveBeenCalledOnce();
   });
+
+  // Review 4G-5c-2 P1-2: an awaited guard that answered true can be outdated by the time the
+  // app-server write goes out. The synchronous admission is checked by the host in the same step
+  // as each write (app-server/host.ts request, beforeDispatch), so the write is not sent.
+  for (const ends of ['after the first guard', 'after the guard before turn/start'] as const) {
+    it(`sends no further app-server write when the admission ends ${ends}`, async () => {
+      const agent = new CodexAgent(createDeps());
+      const writes: string[] = [];
+      // As AppServerHost.request: the caller's synchronous check runs right before the write.
+      const request = vi.fn(async (method: string, _params?: unknown, opts?: { beforeDispatch?: (process: object) => void }) => {
+        opts?.beforeDispatch?.({});
+        writes.push(method);
+        if (method === Method.ThreadStart) return { thread: { id: 'thread-admission' }, model: 'server-default-model' };
+        throw new Error(`unexpected request: ${method}`);
+      });
+      const release = vi.fn(async () => undefined);
+      const host = { ensureStarted: vi.fn(async () => undefined), request, subscribeThread: vi.fn(() => ({ release })) };
+      (agent as any).hosts.set('test-utility-host', host);
+      Object.defineProperty(agent, 'getUtilityHost', {
+        value: vi.fn(async () => ({ key: 'test-utility-host', host })),
+        configurable: true,
+      });
+      let admitted = true;
+      const beforeDispatch = vi.fn(async (route?: { model?: string }) => {
+        // The admission ends right after this guard has answered true.
+        if ((ends === 'after the first guard') === (route === undefined)) queueMicrotask(() => { admitted = false; });
+        return true;
+      });
+
+      await expect(agent.oneShot('name this task', { beforeDispatch, dispatchAdmitted: () => admitted }))
+        .rejects.toMatchObject({ name: 'OneShotError', reason: 'network' });
+
+      expect(admitted).toBe(false);
+      expect(writes).toEqual(ends === 'after the first guard' ? [] : [Method.ThreadStart]);
+      expect(release).toHaveBeenCalledTimes(ends === 'after the first guard' ? 0 : 1);
+    });
+  }
 });
 
 function deferred<T>() {

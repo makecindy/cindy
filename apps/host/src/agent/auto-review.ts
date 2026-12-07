@@ -11,6 +11,7 @@ import { createToolLoopReviewer } from '../../../desktop/src/main/maker-host/too
 import type { createAnthropicResponsesBridgeHost } from '../../../desktop/src/main/maker-host/anthropicResponsesBridgeHostCore.js';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostAuxiliaryModelChain } from './auxiliary-model-chain.js';
+import type { HostAuxiliaryModels } from './auxiliary-models.js';
 import type { createHostProviderConfig } from './provider-config.js';
 import type { HostGateway } from './runtime.js';
 
@@ -32,6 +33,8 @@ export const HOST_UTILITY_PROFILE_CHAIN_UNWIRED = 'The Host does not read the ut
  * - the dedicated Auto-review candidates, then the auxiliary chain the user customized
  *   (autoReviewModelRouterCore.ts);
  * - the tool-loop reviewer over the auxiliary chain.
+ * With `auxiliary` (the Host process's one instance, auxiliary-models.ts) the chain is its chain,
+ * every one-shot outcome reaches its health tracker, and each send checks its dispatch gate.
  * Not here, by design: the managed local model runtime (the Host has none, so that candidate
  * fails) and the legacy utility profile chain, which neither review path reads.
  */
@@ -43,6 +46,7 @@ export function createHostAutoReview(options: {
   providerConfig: ReturnType<typeof createHostProviderConfig>;
   bridge?: (() => SubscriptionBridge | null) | null;
   expandRouteRef?: (routeId: string) => string[];
+  auxiliary?: HostAuxiliaryModels;
   logger: AutoReviewLogger;
 }) {
   const config = options.providerConfig;
@@ -51,7 +55,8 @@ export function createHostAutoReview(options: {
     if (!value) throw new Error('The ChatGPT subscription bridge needs the Host Codex runtime');
     return value;
   };
-  const { settings, chain } = createHostAuxiliaryModelChain({
+  const auxiliary = options.auxiliary;
+  const { settings, chain } = auxiliary ?? createHostAuxiliaryModelChain({
     userDataDir: options.userDataDir,
     expandRouteRef: options.expandRouteRef,
   });
@@ -60,6 +65,12 @@ export function createHostAutoReview(options: {
     listRouteGuardProviders,
     verdictForModelRoute: (...args) => verdictForModelRouteWithProviders(listRouteGuardProviders, ...args),
   });
+  // A one-shot request checks the auxiliary-model gate when it starts, then again in the same synchronous
+  // step as each send: after its transport is chosen and on every redirect hop (outbound-fetch.ts
+  // admittedOutboundUndiciFetch). A hold or owner switch while the transport is chosen sends nothing.
+  const oneShotFetch = auxiliary
+    ? hostOutbound.admittedOutboundUndiciFetch(() => auxiliary.assertDispatchAllowed())
+    : hostOutbound.outboundUndiciFetch;
   const oneShot = createOneShotCandidates({
     createUsageRecorder: createAuxiliaryUsageRecorder,
     readClaudeApiKey: () => options.gateway?.credential || null,
@@ -70,13 +81,17 @@ export function createHostAutoReview(options: {
     readCachedGenericOAuthAccessToken: (...args) => config.oauth.readCachedGenericOAuthAccessToken(...args),
     readGenericOAuthAccessToken: (...args) => config.oauth.readGenericOAuthAccessToken(...args),
     getGenericOAuthLoginGeneration: (...args) => config.oauth.getGenericOAuthLoginGeneration(...args),
-    undiciFetch: (...args) => hostOutbound.outboundUndiciFetch(...args),
+    undiciFetch: (...args) => {
+      auxiliary?.assertDispatchAllowed();
+      return oneShotFetch(...args);
+    },
     claudeUpstreamEndpoint: () => options.gateway?.endpoint ?? '',
     reportCindyGatewayKeyRejected: key => { if (key) options.reportGatewayKeyRejected?.(key); },
     readCustomProviderKey: (providerId, agent) => config.readKey(providerId, agent),
     ensureManagedOllamaReadyForSession: async () => { throw new Error('The Host does not run the managed local model runtime'); },
     getUtilityModelChainProfiles: () => { throw new Error(HOST_UTILITY_PROFILE_CHAIN_UNWIRED); },
     getEffectiveAuxiliaryModelChain: () => chain.getEffectiveAuxiliaryModelChain(),
+    ...auxiliary?.oneShotHealth,
   });
   const requestAutoReviewText = createAutoReviewModelRouter({
     logger: options.logger,

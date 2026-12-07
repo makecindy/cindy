@@ -9,7 +9,7 @@
  */
 import { ServerApiError } from '../serverApiClient.js';
 
-export type AgentNetRejoinOutcome = 'rejoined' | 'skipped' | 'failed';
+export type AgentNetRejoinOutcome = 'rejoined' | 'skipped' | 'failed' | 'requires-approval';
 
 export interface DeviceRejoinPorts {
   /** 选了自建中转时不适用。 */
@@ -50,10 +50,14 @@ export async function rejoinRemovedDevice(ports: DeviceRejoinPorts): Promise<{ a
     ports.assertCurrent();
     // Device Link 已经回来了：不是「仅使用 Agent-Net」时照常走 Device Link，下次重新加入再试 Agent-Net。
     ports.warn('agent-net rejoin failed; this device keeps its Device Link registration', error);
-    agentNet = 'failed';
+    agentNet = (error as { code?: unknown } | null)?.code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
+      ? 'requires-approval'
+      : 'failed';
   }
   ports.assertCurrent();
   ports.restartConnection();
-  if (agentNet === 'failed' && ports.agentNetRequired()) throw new Error('AGENT_NET_REJOIN_FAILED');
+  if ((agentNet === 'failed' || agentNet === 'requires-approval') && ports.agentNetRequired()) {
+    throw new Error('AGENT_NET_REJOIN_FAILED');
+  }
   return { agentNet };
 }

@@ -29,7 +29,6 @@ import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { holdError } from '../agent/profile-hold.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
-import { createHostImBindingReads } from './im-bindings.ts';
 import { createHostReplyScopes } from '../assembly/manifest.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
@@ -565,14 +564,13 @@ test('IM read and SkillHub write replies keep their own scope checks', async t =
   const f = await fixture(t);
   let publishAllowed = true;
   let imOwnerGeneration = f.owner.ownerGeneration;
-  const imBindingReads = createHostImBindingReads({
-    readOwner: () => ({ ...f.owner, ownerGeneration: imOwnerGeneration }),
-    readDb: () => null,
-    readDisplayName: () => null,
-  });
   const captureScope = createHostReplyScopes(testAssemblyContext({
     canPublishSkillhub: () => publishAllowed,
-    imBindings: { getImBindingReads: () => imBindingReads },
+    imBindings: {
+      readOwner: () => ({ ...f.owner, ownerGeneration: imOwnerGeneration }),
+      readDb: () => null,
+      readDisplayName: () => null,
+    },
   }));
   const im = captureScope(IM_BINDING_LIST);
   const skillhub = captureScope(visibilityChannel);

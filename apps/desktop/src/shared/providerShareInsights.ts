@@ -19,6 +19,8 @@ export interface ProviderShareQuotaAccount {
     remainingPercent: number;
     resetsAt: number | null;
     windowMinutes: number | null;
+    /** Optional engine model IDs scoped to this window (append-only v1 field; absent = unscoped). */
+    models?: string[];
   }>;
   balance: {
     remaining: number;
@@ -83,6 +85,7 @@ const quotaAccount = z.object({
         remainingPercent: number.min(0).max(100),
         resetsAt: timestamp.nullable(),
         windowMinutes: number.nullable(),
+        models: z.array(z.string().min(1).max(256)).max(200).optional(),
       }),
     )
     .max(32),

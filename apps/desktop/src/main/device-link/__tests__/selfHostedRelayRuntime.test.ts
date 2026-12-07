@@ -56,7 +56,10 @@ const h = vi.hoisted(() => ({
   /** 官方服务是否说这台已被移除（officialAgentNetRemoved）、「重新加入」（rejoinThisDevice）与运行时的移除通知（onAgentNetRemoved）的替身。 */
   revoked: vi.fn(async () => false),
   removedListener: null as (() => void) | null,
-  rejoin: vi.fn(async (): Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' }> => ({ agentNet: 'rejoined' })),
+  identityRefused: false,
+  identityRefusalReason: null as string | null,
+  identityRefusedListener: null as (() => void) | null,
+  rejoin: vi.fn(async (): Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' | 'requires-approval' }> => ({ agentNet: 'rejoined' })),
 }));
 
 vi.mock('electron', () => ({
@@ -169,6 +172,9 @@ vi.mock('../agentNetRuntime.js', () => ({
   memberAgentNetSecrets: vi.fn(),
   officialAgentNetRemoved: h.revoked,
   onAgentNetRemoved: (listener: () => void) => { h.removedListener = listener; return () => {}; },
+  agentNetIdentityRefused: () => h.identityRefused,
+  agentNetIdentityRefusalReason: () => h.identityRefusalReason,
+  onAgentNetIdentityRefusedChange: (listener: () => void) => { h.identityRefusedListener = listener; return () => {}; },
 }));
 
 import {
@@ -218,6 +224,9 @@ beforeEach(async () => {
   h.agentNet.mockReset();
   h.agentNet.mockResolvedValue({});
   h.revoked.mockReset(); h.revoked.mockResolvedValue(false);
+  h.identityRefused = false;
+  h.identityRefusalReason = null;
+  h.identityRefusedListener = null;
   h.rejoin.mockReset(); h.rejoin.mockResolvedValue({ agentNet: 'rejoined' });
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -969,4 +978,27 @@ it('reports an offline owner computer within seconds, but keeps waiting once tha
   expect(getState().join).toMatchObject({ status: 'connecting', accountRelayId: relayId });
   await vi.advanceTimersByTimeAsync(32_000);
   expect(getState().join).toMatchObject({ status: 'failed', error: 'OWNER_UNAVAILABLE' });
+});
+
+it('exposes agentNetIdentityRefused and reason in getState() and reacts to refusal changes', () => {
+  h.agentNetEnabled = true;
+  expect(getState().agentNetIdentityRefused).toBeUndefined();
+  expect(getState().agentNetIdentityRefusedReason).toBeUndefined();
+
+  h.identityRefused = true;
+  h.identityRefusalReason = 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL';
+  h.identityRefusedListener?.();
+  expect(getState().agentNetIdentityRefused).toBe(true);
+  expect(getState().agentNetIdentityRefusedReason).toBe('reenrollment-approval');
+
+  h.identityRefusalReason = 'AGENT_NET_UPGRADE_403';
+  h.identityRefusedListener?.();
+  expect(getState().agentNetIdentityRefused).toBe(true);
+  expect(getState().agentNetIdentityRefusedReason).toBe('refused');
+
+  h.identityRefused = false;
+  h.identityRefusalReason = null;
+  h.identityRefusedListener?.();
+  expect(getState().agentNetIdentityRefused).toBeUndefined();
+  expect(getState().agentNetIdentityRefusedReason).toBeUndefined();
 });

@@ -99,11 +99,11 @@ export function createTransportModeProof(identity: Identity, to: string, request
   const plain = { v: 2 as const, deviceId: identity.deviceId, to, requestId, enabled, at: Date.now() };
   return { ...plain, signature: signature(identity.signingPrivateKey, transportModePayload(plain)) };
 }
-export function verifyTransportModeProof(certificate: DeviceCertificate, to: string, requestId: string, value: unknown): value is TransportModeProof {
+export function verifyTransportModeProof(certificate: DeviceCertificate, to: string, requestId: string, value: unknown, receivedAt = Date.now()): value is TransportModeProof {
   if (!value || typeof value !== 'object') return false;
   const p = value as TransportModeProof;
   return Object.keys(p).length === 7 && p.v === 2 && p.deviceId === certificate.deviceId && p.to === to && p.requestId === requestId
-    && typeof p.enabled === 'boolean' && Number.isSafeInteger(p.at) && Math.abs(p.at - Date.now()) <= 90_000
+    && typeof p.enabled === 'boolean' && Number.isSafeInteger(p.at) && Math.abs(p.at - receivedAt) <= 90_000
     && typeof p.signature === 'string' && verifySignature(certificate.signingKey, transportModePayload(p), p.signature);
 }
 function checkBase(base: string, transport: AgentNetClientTransport = {}): string {

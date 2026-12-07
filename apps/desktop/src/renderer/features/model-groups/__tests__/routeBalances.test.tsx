@@ -392,6 +392,21 @@ it.each([false, true])('keeps short-only shared plugin quota separate from other
   expect(shareAccountLeftPercent(account, now, { id: 'gemini-4-neon' })).toBe(80);
 });
 
+it('shareAccountLeftPercent matches explicit window.models before label heuristics', () => {
+  const now = Date.now();
+  const account = {
+    state: 'ready' as const,
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Weekly', remainingPercent: 92, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080, models: ['MODEL_PLACEHOLDER_M37'] },
+      { kind: 'week' as const, label: 'Weekly', remainingPercent: 0, resetsAt: now + 24 * HOUR * 1000, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+    ],
+  };
+  expect(shareAccountLeftPercent(account, now, { id: 'MODEL_PLACEHOLDER_M37', displayName: 'Gemini 3.1 Pro' })).toBe(92);
+  expect(shareAccountLeftPercent(account, now, { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' })).toBe(0);
+});
+
 it('useSelectionBalance scopes expanded merged routes strictly to that model and its serving members', () => {
   const anthropicA = account('acc-a', 20, 72 * HOUR, {
     identity: 'a@anthropic.test',

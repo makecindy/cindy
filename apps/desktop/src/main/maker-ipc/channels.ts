@@ -1160,6 +1160,7 @@ export const TERMINAL_INVOKE = {
   RESIZE: 'terminal:resize',
   DISPOSE: 'terminal:dispose',
   RESTART: 'terminal:restart',
+  READ: 'terminal:read',
   LIST_AVAILABLE_SHELLS: 'terminal:list-available-shells',
   GET_DEFAULT_SHELL_PREF: 'terminal:get-default-shell-pref',
   SET_DEFAULT_SHELL_PREF: 'terminal:set-default-shell-pref',
@@ -1171,4 +1172,5 @@ export const TERMINAL_PUSH = {
   DATA: 'terminal:data',
   /** payload: { id: string; exit: { code: number | null; signal: string | null } }。 */
   EXIT: 'terminal:exit',
+  RECOVER: 'terminal:recover',
 } as const;

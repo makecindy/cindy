@@ -6,6 +6,7 @@ import { createTrialCloudSettingsClient } from '../../../src/renderer/features/c
 import {
   CLOUD_SETTINGS_VISIBILITY,
 } from '../../../src/renderer/features/cloud-settings/cloudSettingsVisibility';
+import { REMOTE_PROVIDERS_PAGE_READS } from '../../../src/renderer/features/cloud-settings/remoteProvidersPageSource';
 import { CLOUD_PROVIDER_SETTINGS_CHANNEL } from '../../../src/shared/cloudProviderSettings';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 
@@ -33,20 +34,40 @@ const catalogProviders = [
     .filter((p) => p.id === 'openai' || p.id === 'anthropic')
     .map((p) => ({ ...p, connected: false })),
 ];
-const providerSettings = (request: { op: string; command?: { action: string } }) => {
+// A current instance answers every read of the new providers page; its list can wait for the
+// check to let it through, to show the page while it reads.
+const current = () => window.__uiPage?.ctx?.data?.currentInstance === true;
+let releaseList = () => {};
+const listHeld = new Promise<void>((resolve) => {
+  releaseList = resolve;
+});
+Object.assign(window, { __uiReleaseProviderList: () => releaseList() });
+const receipt = (value: unknown) => ({ ok: true, ownerGeneration: 1, catalogChanged: false, value });
+const providerSettings = async (request: { op: string; action?: string; command?: { action: string } }) => {
   // The instance does not answer the provider list.
   if (request.op === 'list' && window.__uiPage?.ctx?.data?.providersUnreadable)
     throw Error('[DEVICE_LINK_TIMEOUT] timeout');
-  if (request.op === 'list')
+  if (request.op === 'list') {
+    if (current()) await listHeld;
     return {
       version: 1,
       ownerGeneration: 1,
       providers: catalogProviders,
       providerOrder: [],
       visibility: { status: 'ready', revision: 'r1', overrides: {} },
-      supportedOps: ['list', 'share', 'cli-scan'],
+      // An older instance lists none of the new providers page's reads, so the settings page
+      // keeps the previous one for it.
+      supportedOps: current()
+        ? ['list', 'cli-scan', ...REMOTE_PROVIDERS_PAGE_READS]
+        : ['list', 'share', 'cli-scan'],
+      ...(current() ? { shareActions: ['received', 'get-credential-consent', 'insights'] } : {}),
       efforts: {},
     };
+  }
+  if (current() && request.op === 'xd' && request.action === 'status')
+    return receipt({ state: 'ok', source: 'server', endpoint: null, accountTier: null });
+  if (current() && request.op === 'byok' && request.action === 'status')
+    return receipt({ state: 'ok', providers: [] });
   if (request.op === 'share' && request.command?.action === 'received')
     return {
       ok: true,

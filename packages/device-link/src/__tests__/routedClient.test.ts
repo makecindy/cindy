@@ -1406,4 +1406,140 @@ describe('RoutedDeviceLinkClient', () => {
     expect(accounting.relayChallengeBytes).toBe(0);
     client.stop();
   });
+
+  // 依据：issue #16270 回归 —— 已知 Agent-Net 对端在旧版兼容连接上发送缺失/无效的 transportAttestation 时，
+  // link-open 仍须丢弃、link-accept 仍须以 CHANNEL_NOT_ALLOWED / Untrusted transport mode 拒绝（不削弱防降级），
+  // 同时须产出限频 warn 日志并通过 RoutedDeviceLinkClient.onTransportAttestationRejected 通知宿主展示明确原因。
+  it('logs rate-limited warnings and emits onTransportAttestationRejected across legacy connection without weakening refusal', async () => {
+    const sockets = new Map<string, FakeWs>();
+    const warnings: Array<{ message: string; data: unknown }> = [];
+    const rejections: Array<{ deviceId: string; kind: string; hasProof: boolean; proofEnabled: boolean | null }> = [];
+    let allowAttestation = false;
+
+    const logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (message: string, data?: unknown) => { warnings.push({ message, data }); },
+      error: () => {},
+    };
+    const makeOptions = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url,
+      getToken: async () => 'unit-token',
+      getHello: () => ({ deviceName: 'win', platform: 'win32', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => {
+        const socket = new FakeWs(address, headers);
+        sockets.set(address, socket);
+        return socket;
+      },
+      verifyTransportAttestation: () => allowAttestation,
+      logger,
+    });
+    const client = new RoutedDeviceLinkClient(
+      makeOptions('ws://agent-net-primary'),
+      undefined,
+      {
+        active: () => true,
+        useForPeer: (peer) => peer === 'mac-peer',
+        options: makeOptions('ws://device-link-legacy'),
+      },
+    );
+    client.onTransportAttestationRejected((event) => {
+      rejections.push({
+        deviceId: event.deviceId,
+        kind: event.kind,
+        hasProof: event.hasProof,
+        proofEnabled: event.proofEnabled,
+      });
+    });
+
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primaryWs = sockets.get('ws://agent-net-primary')!;
+    const legacyWs = sockets.get('ws://device-link-legacy')!;
+    primaryWs.ack();
+    legacyWs.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    // 1. Outbound openLink receives unattested link-accept on legacy connection -> rejected + logged + notified.
+    const opening = client.openLink('mac-peer', { controllerName: 'win', protocolVersion: 1, appVersion: '1' }, 5_000);
+    await vi.advanceTimersByTimeAsync(1);
+    const openFrame = legacyWs.sent.find((f) => f.kind === 'link-open' && f.dst === 'mac-peer')!;
+    expect(openFrame).toBeDefined();
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: openFrame.id,
+      src: 'mac-peer',
+      payload: { appVersion: '1', allowlistHash: 'unit' },
+    });
+    await expect(opening).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', message: 'Untrusted transport mode' });
+
+    // 1b. Unsolicited link-accept (no matching pending open) must be ignored without emitting a rejection event.
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id: 'unsolicited-accept-id',
+      src: 'mac-peer',
+      payload: { appVersion: '1', allowlistHash: 'unit' },
+    });
+    expect(rejections).toHaveLength(1);
+
+    // 2. Inbound unattested link-open on legacy connection -> silently dropped + logged + notified.
+    const frames: Envelope[] = [];
+    client.onFrame((env) => frames.push(env));
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-1',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    expect(frames.filter((f) => f.kind === 'link-open' && f.src === 'mac-peer')).toHaveLength(0);
+
+    // 3. Repeated link-open within 30s throttle window notifies handler but suppresses duplicate warn log.
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-2',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    expect(rejections).toEqual([
+      { deviceId: 'mac-peer', kind: 'link-accept', hasProof: false, proofEnabled: null },
+      { deviceId: 'mac-peer', kind: 'link-open', hasProof: false, proofEnabled: null },
+      { deviceId: 'mac-peer', kind: 'link-open', hasProof: false, proofEnabled: null },
+    ]);
+    const attestationWarns = warnings.filter((w) => w.message.startsWith('device-link transport attestation rejected '));
+    expect(attestationWarns).toHaveLength(2); // link-accept + first link-open
+    expect(attestationWarns[0]!.message).toContain('kind=link-accept');
+    expect(attestationWarns[0]!.message).toContain('hasProof=false');
+    expect(attestationWarns[0]!.message).toContain('proofEnabled=none');
+    expect(attestationWarns[1]!.message).toContain('kind=link-open');
+
+    // 4. After 30s window, next failure logs with suppressed=1.
+    await vi.advanceTimersByTimeAsync(31_000);
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-3',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    const afterWindowWarns = warnings.filter((w) => w.message.startsWith('device-link transport attestation rejected '));
+    expect(afterWindowWarns).toHaveLength(3);
+    expect(afterWindowWarns[2]!.message).toContain('kind=link-open');
+    expect(afterWindowWarns[2]!.message).toContain('suppressed=1');
+
+    // 5. Once peer recovers attestation, link-open is delivered normally.
+    allowAttestation = true;
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'mac-open-ok',
+      src: 'mac-peer',
+      payload: { controllerName: 'mac', protocolVersion: 1, appVersion: '1' },
+    });
+    expect(frames.filter((f) => f.kind === 'link-open' && f.src === 'mac-peer')).toHaveLength(1);
+    client.stop();
+  });
 });
