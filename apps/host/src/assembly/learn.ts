@@ -8,9 +8,12 @@ import type { ApplyProposalResult } from '../../../desktop/src/main/learn-host/a
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
+import { captureReplyIdentity } from './reply-scope.js';
 
 export const learnAssembly: HostFamilyAssembly = {
   family: 'learn',
+  replyChannels: ['learn:start', 'learn:list-runs', 'learn:get-proposal-diff', 'learn:apply', 'learn:discard', 'learn:cancel'],
+  replyScope: ctx => captureReplyIdentity(() => ctx.learn?.().readReplyDatabase()),
   resultFields: {
     'learn:start': { result: { runId: 'required' } },
     'learn:list-runs': {

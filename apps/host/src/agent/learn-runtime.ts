@@ -107,12 +107,6 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     return current;
   }
 
-  const captureReplyScope = (channel: string) => {
-    if (!channel.startsWith('learn:')) return undefined;
-    const db = deps.getDatabase();
-    return () => db === deps.getDatabase();
-  };
-
   function operations({ owner, signal, assertCallerAuthorized }: LearnCall) {
     return createLearnOperations({
       isEnabled: deps.isEnabled,
@@ -216,7 +210,7 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
   };
 
   return {
-    captureReplyScope, operations, retire,
+    readReplyDatabase: deps.getDatabase, operations, retire,
     tools: { authorizeSkillLearning, skillLearning },
     recover() {
       if (!deps.isReady() || deps.isOwnerBoundaryPending()) return;

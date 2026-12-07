@@ -21,7 +21,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
-import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { Maker } from '@cindy/maker-core';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
@@ -30,7 +30,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import type { LearnEventPayload, LearnRunPublic } from '../../../desktop/src/shared/learnTypes.js';
 import { createHostLearnRuntime } from '../agent/learn-runtime.js';
 import { holdError } from '../agent/profile-hold.js';
-import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import { invokeHostLearnFromDevice, isHostLearnEvent } from '../assembly/learn.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -111,7 +111,10 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
       pendingHandoff: { peek: async () => null, consume() {} },
       insertMessage: createHostMessageStore({ getOwner: () => database, publish() {}, commitMediaRefs: async () => null }),
       sessionCreated() {}, getAppLocale: () => 'zh-CN',
-      recoverInstalls: stamp => recoverSkillInstalls(stamp.dataOwnerId, gate, error => { throw error; }),
+      recoverInstalls: (stamp: HostIpcOwnerStamp) => {
+        assert.ok(stamp.dataOwnerId);
+        return recoverSkillInstalls(stamp.dataOwnerId, gate, error => { throw error; });
+      },
   };
   const learn = createHostLearnRuntime({
     ...storageDeps,
@@ -143,11 +146,12 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
   });
   void provider.promise.catch(() => {});
   t.after(async () => { acceptTurn.resolve(); await learn.retire(); });
-  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({ learn: () => learn })).learn;
+  const assembly = testAssemblyContext({ learn: () => learn });
+  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly).learn;
   let beforeReply: (() => Promise<void>) | undefined;
   const route = createHostIpcRoute({
     entries: HOST_IPC_FAMILIES.learn, bindings, instanceId, readOwnerStamp: () => owner, assertWritable: gate,
-    captureReplyScope: learn.captureReplyScope,
+    captureReplyScope: createHostReplyScopes(assembly),
   });
   const server = createHostServer({
     instanceId, token, probe: () => ({}), isOwnerReady: () => true, webAuth: createWebAuth(), events,
