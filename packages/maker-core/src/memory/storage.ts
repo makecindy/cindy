@@ -80,21 +80,23 @@ const BRIEF_LOCK_BACKOFF_MS = [10, 20, 40, 80, 160];
  * existing path) is renamed over it. A memory folder can sit inside a project its tasks edit
  * (a teammate's project), so a link planted in it must not redirect the host's writes.
  */
-async function writeFileNoFollow(target: string, content: string, beforeReplace?: () => void): Promise<void> {
+async function writeFileNoFollow(target: string, content: string, beforeReplace?: () => void, didReplace?: () => void): Promise<void> {
   const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   for (let attempt = 0; ; attempt += 1) {
     beforeReplace?.();
     writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
     try {
       renameSync(tmp, target);
-      return;
     } catch (error) {
       unlinkSync(tmp);
       const code = (error as NodeJS.ErrnoException)?.code;
       const delay = BRIEF_LOCK_BACKOFF_MS[attempt];
       if (delay === undefined || !code || !BRIEF_LOCK_CODES.has(code)) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
     }
+    didReplace?.();
+    return;
   }
 }
 
@@ -467,6 +469,7 @@ export class MemoryStorage {
     filename: string,
     expectedUpdatedAt: string,
     changes: Pick<WriteOptions, 'title' | 'description' | 'body'>,
+    didCommit?: () => void,
   ): Promise<MemoryRecord> {
     return this.mutate(async () => {
       const current = await this.checkVersion(filename, expectedUpdatedAt);
@@ -510,13 +513,13 @@ export class MemoryStorage {
           fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
         }
         this.beforeFileWrite?.();
-        await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
-        this.beforeFileWrite?.();
+        await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite, didCommit);
+        if (!didCommit) this.beforeFileWrite?.();
         return this.read(filename);
       }
       await this.writeFile({
         ...changes, type: current.frontmatter.type, name: current.slug, mode: 'update',
-      }, filename);
+      }, filename, didCommit);
       // Return the revision this edit wrote, never a subsequent tool write.
       return this.read(filename);
     });
@@ -564,7 +567,7 @@ export class MemoryStorage {
     return current;
   }
 
-  private async writeFile(opts: WriteOptions, filename: string): Promise<WriteResult> {
+  private async writeFile(opts: WriteOptions, filename: string, didCommit?: () => void): Promise<WriteResult> {
     this.validateOpts(opts);
     const fullPath = path.join(this.dir, filename);
 
@@ -623,16 +626,16 @@ export class MemoryStorage {
     // tryReadRaw 的 await 窗口后、真正写盘前复核 owner scope (review #2388
     // Codex 8th P1): 边界不得把 shard 写入旧 owner 根。
     this.beforeFileWrite?.();
-    await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+    await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite, this.deferIndexOnCommit(didCommit));
     // shard write 后、索引重建前复核 (review #2388 Codex 12th P1): writeFile
     // await 期间边界可能发生, 不得继续在旧 owner 下 rebuildIndex / 返回成功。
     // not-ready 时文件已落盘但 MEMORY.md 未更新 → 标记派生索引 dirty (Codex 23rd)。
-    if (!this.nativeFileEdits) {
+    if (!didCommit && !this.nativeFileEdits) {
       this.guardAfterMutation();
       await this.rebuildIndexLocked();
     }
     // rebuildIndex 自身多次 await 后、返回前复核 (review #2388 Codex 13th P1)。
-    this.beforeFileWrite?.();
+    if (!didCommit) this.beforeFileWrite?.();
 
     const result: WriteResult = { ok: true, filename };
     const detail = this.computeWarning(nextBody);
@@ -643,14 +646,14 @@ export class MemoryStorage {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string, didCommit?: () => void): Promise<void> {
     return this.mutate(async () => {
       if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
-      await this.deleteFile(filename);
+      await this.deleteFile(filename, didCommit);
     });
   }
 
-  private async deleteFile(filename: string): Promise<void> {
+  private async deleteFile(filename: string, didCommit?: () => void): Promise<void> {
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
     // 删除前复核 (review #2388 Codex 14th P1): 单次预检只保护 delete 开始瞬间,
@@ -661,6 +664,10 @@ export class MemoryStorage {
     } catch (e) {
       if (isENOENT(e)) throw new MemoryError('not-found', `${filename} 不存在`);
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);
+    }
+    if (didCommit) {
+      this.deferIndexOnCommit(didCommit)!();
+      return;
     }
     // unlink 后复核 — await 窗口后边界可能发生, 不得继续在旧 owner 下重建索引。
     // not-ready 时文件已删但 MEMORY.md 仍列出 → 标记派生索引 dirty (Codex 23rd)。
@@ -697,16 +704,29 @@ export class MemoryStorage {
     this.indexCache = null;
   }
 
+  private deferIndexOnCommit(didCommit?: () => void): (() => void) | undefined {
+    if (!didCommit) return undefined;
+    return () => {
+      if (!this.nativeFileEdits) this.markIndexDirty();
+      didCommit();
+    };
+  }
+
   /** 派生索引 (MEMORY.md) 是否因中止的写/删而失效 */
   isIndexDirty(): boolean {
     return this.derivedIndexDirty;
   }
 
   /** 惰性修复: 上次变更被边界中止 → 重建 MEMORY.md 恢复一致 (幂等) */
-  async repairIndexIfDirty(): Promise<void> {
-    if (!this.derivedIndexDirty) return;
-    await this.rebuildIndex();
-    this.derivedIndexDirty = false;
+  async repairIndexIfDirty(repairSearch?: () => Promise<void>): Promise<void> {
+    if (!this.derivedIndexDirty && !repairSearch) return;
+    await this.mutate(async () => {
+      if (this.derivedIndexDirty) {
+        await this.rebuildIndexLocked();
+        this.derivedIndexDirty = false;
+      }
+      await repairSearch?.();
+    });
   }
 
   /** 当前 MEMORY.md 内容 (索引文本, 给 system prompt 拼). 不存在返空串 */

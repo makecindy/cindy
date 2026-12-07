@@ -1,6 +1,6 @@
 /**
  * 伙伴记忆页服务:列表只含四类正式记忆、搜索走 store 检索、保存 / 删除前做并发比对,
- * 改正文时摘要按首句刷新,连续改动只合并请求一次运行时刷新。
+ * 改正文时摘要按首句刷新,保存返回前登记运行时刷新。
  *
  * 读写落在真实的 MemoryStorage(文件 + MEMORY.md 索引),只有 FTS 检索用替身。
  */
@@ -58,23 +58,14 @@ function setup(options: { bot?: { canonicalSessionId: string | null; scopeKey?: 
     delete: (...args: Parameters<MemoryStorage['delete']>) => storage.delete(...args),
     search: vi.fn(async () => hits),
   } as unknown as MakerMemoryStore;
-  const timers: Array<() => void> = [];
   const requestRefresh = vi.fn(async () => true);
   const getStore = vi.fn(async (_scopeKey: string) => store);
   const service = createBotMemoryService({
     getStore,
     readBot: async () => (options.bot === undefined ? { canonicalSessionId: 'session-1' } : options.bot),
     requestRefresh,
-    setTimer: (callback) => {
-      timers.push(callback);
-      return timers.length;
-    },
-    clearTimer: (handle) => {
-      timers[(handle as number) - 1] = () => {};
-    },
   });
-  const flushTimers = () => timers.splice(0).forEach((run) => run());
-  return { service, store, requestRefresh, flushTimers, getStore };
+  return { service, store, requestRefresh, getStore };
 }
 
 describe('bot memory service', () => {
@@ -120,7 +111,7 @@ describe('bot memory service', () => {
   });
 
   it('updates title and body, refreshing the summary from the new first sentence', async () => {
-    const { service, requestRefresh, flushTimers } = setup();
+    const { service, requestRefresh } = setup();
     const current = await service.read('bot-1', 'feedback_verify-before-claiming.md');
     const saved = await service.update({
       botId: 'bot-1',
@@ -133,8 +124,6 @@ describe('bot memory service', () => {
     const record = await storage.read(current.filename);
     expect(record.frontmatter.description).toBe('区分已实现、已验证与已合并。');
     expect(await storage.getIndex()).toContain('先核实再说');
-    expect(requestRefresh).not.toHaveBeenCalled();
-    flushTimers();
     expect(requestRefresh).toHaveBeenCalledWith('session-1');
   });
 
@@ -146,7 +135,7 @@ describe('bot memory service', () => {
   });
 
   it('refuses to overwrite or delete a memory the teammate changed meanwhile', async () => {
-    const { service, requestRefresh, flushTimers } = setup();
+    const { service, requestRefresh } = setup();
     const opened = await service.read('bot-1', 'feedback_verify-before-claiming.md');
     await new Promise((resolve) => setTimeout(resolve, 5));
     await storage.write({
@@ -165,7 +154,6 @@ describe('bot memory service', () => {
       service.delete({ botId: 'bot-1', filename: opened.filename, expectedUpdatedAt: opened.updatedAt }),
     ).rejects.toThrow(conflict);
     expect((await storage.read(opened.filename)).body).toBe('伙伴改过的正文');
-    flushTimers();
     expect(requestRefresh).not.toHaveBeenCalled();
   });
 
@@ -202,23 +190,22 @@ describe('bot memory service', () => {
     expect((await storage.read(current.filename)).body).toBe(current.body);
   });
 
-  it('deletes after the version check and coalesces the runtime refresh', async () => {
-    const { service, requestRefresh, flushTimers } = setup();
+  it('marks the canonical runtime before returning each committed edit or deletion', async () => {
+    const { service, requestRefresh } = setup();
     const current = await service.read('bot-1', 'feedback_verify-before-claiming.md');
     await service.update({ ...current, botId: 'bot-1', title: '改一次', expectedUpdatedAt: current.updatedAt });
+    expect(requestRefresh).toHaveBeenCalledExactlyOnceWith('session-1');
     const updated = await service.read('bot-1', current.filename);
     await service.delete({ botId: 'bot-1', filename: current.filename, expectedUpdatedAt: updated.updatedAt });
     await expect(storage.read(current.filename)).rejects.toThrow();
     expect(await service.list('bot-1')).toEqual([]);
-    flushTimers();
-    expect(requestRefresh).toHaveBeenCalledTimes(1);
+    expect(requestRefresh).toHaveBeenCalledTimes(2);
   });
 
   it('skips the runtime refresh for teammates without a main task', async () => {
-    const { service, requestRefresh, flushTimers } = setup({ bot: { canonicalSessionId: null } });
+    const { service, requestRefresh } = setup({ bot: { canonicalSessionId: null } });
     const current = await service.read('bot-1', 'feedback_verify-before-claiming.md');
     await service.delete({ botId: 'bot-1', filename: current.filename, expectedUpdatedAt: current.updatedAt });
-    flushTimers();
     expect(requestRefresh).not.toHaveBeenCalled();
   });
 });
@@ -318,7 +305,7 @@ it('retries legacy imported shards using their original trimmed-body semantics',
 
 describe('cloud companion restore', () => {
   it('restores a raw memory file exactly through the store and removes tombstones', async () => {
-    const { service, requestRefresh, flushTimers } = setup();
+    const { service, requestRefresh } = setup();
     const raw = await fs.readFile(path.join(dir, 'feedback_verify-before-claiming.md'), 'utf8');
     await service.restoreRaw('bot-1', 'user_tea.md', raw.replace('feedback', 'user'));
     const restored = await storage.read('user_tea.md');
@@ -331,7 +318,6 @@ describe('cloud companion restore', () => {
     await service.removeRaw('bot-1', 'user_tea.md');
     await service.removeRaw('bot-1', 'user_tea.md');
     await expect(storage.read('user_tea.md')).rejects.toMatchObject({ code: 'not-found' });
-    flushTimers();
     expect(requestRefresh).toHaveBeenCalledWith('session-1');
   });
 
@@ -339,7 +325,7 @@ describe('cloud companion restore', () => {
   // existing cloud tests cover curated files only. Minimal input: one digest filename.
   // Unit tier, real isolated MemoryStorage; FTS remains a test port.
   it('restores and tombstones internal digests without exposing curated editing', async () => {
-    const { service, requestRefresh, flushTimers } = setup();
+    const { service, requestRefresh } = setup();
     const filename = 'digest_pi-compaction-1.md';
     const raw = await fs.readFile(path.join(dir, filename), 'utf8');
     await storage.delete(filename);
@@ -355,8 +341,7 @@ describe('cloud companion restore', () => {
     await service.removeRaw('bot-1', filename);
     await service.removeRaw('bot-1', filename);
     await expect(storage.read(filename)).rejects.toMatchObject({ code: 'not-found' });
-    flushTimers();
-    expect(requestRefresh).toHaveBeenCalledTimes(1);
+    expect(requestRefresh.mock.calls).toEqual(Array.from({ length: 4 }, () => ['session-1']));
   });
 
   it('restores a legacy double-prefixed shard on an empty destination', async () => {
@@ -400,13 +385,10 @@ describe('cloud companion restore', () => {
         delete: (...args: Parameters<MemoryStorage['delete']>) => v2Storage.delete(...args),
       } as unknown as MakerMemoryStore;
       const requestRefresh = vi.fn(async () => true);
-      const timers: Array<() => void> = [];
       const service = createBotMemoryService({
         readBot: async () => ({ scopeKey: 'proj:v2-bot', canonicalSessionId: 'session-v2' }),
         getStore: async () => v2Store,
         requestRefresh,
-        setTimer: (callback) => { timers.push(callback); return timers.length; },
-        clearTimer: (handle) => { timers[(handle as number) - 1] = () => {}; },
       });
 
       const bigBody = `# Release Checklist\n\n${'Step details.\n'.repeat(800)}`;
@@ -423,8 +405,7 @@ describe('cloud companion restore', () => {
         body: `${bigBody}\nAdded step`,
         expectedUpdatedAt: topic.updatedAt,
       });
-      timers.splice(0).forEach((fn) => fn());
-      // Only restoreRaw('MEMORY.md') scheduled a refresh so far.
+      // Only restoreRaw('MEMORY.md') marked the runtime so far.
       expect(requestRefresh).toHaveBeenCalledTimes(1);
 
       // Editing MEMORY.md MUST preserve raw core text and schedule a runtime refresh.
@@ -436,7 +417,6 @@ describe('cloud companion restore', () => {
         body: '# Core\n- Always double check tags\n- Keep answers concise\n',
         expectedUpdatedAt: core.updatedAt,
       });
-      timers.splice(0).forEach((fn) => fn());
       expect(requestRefresh).toHaveBeenCalledTimes(2);
       expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toContain('Keep answers concise');
     } finally {

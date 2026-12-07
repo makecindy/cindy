@@ -13,9 +13,9 @@ export function bindHostProfileServices(queue: {
     tools(options: Omit<Parameters<typeof createHostToolService>[0], 'profileHold'>) {
       return createHostToolService({ ...options, profileHold: () => queue.profileHoldReason() });
     },
-    memory(options: Omit<Parameters<typeof createHostMemoryManager>[0], 'profileHold'>) {
+    memory(options: Omit<Parameters<typeof createHostMemoryManager>[0], 'profileHold' | 'profileHoldGeneration'>) {
       const profileHold = () => queue.profileHoldReason();
-      const manager = createHostMemoryManager({ ...options, profileHold });
+      const manager = createHostMemoryManager({ ...options, profileHold, profileHoldGeneration: () => queue.profileHoldGeneration() });
       return {
         manager, profileHold,
         providers(ports: Omit<Parameters<typeof createHostMemoryMcpProviders>[1], 'profileHold'>) {

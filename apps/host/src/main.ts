@@ -3064,7 +3064,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
     realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
-  botResources: { ...taskWriteAdmission, legacyHostCwd: process.cwd(), memory: () => makerMemory,
+  botResources: { ...taskWriteAdmission, legacyHostCwds: () => [process.cwd(), layout.installRoot], memory: () => makerMemory,
     refreshRuntime: inputQueue.refreshCompanionResources },
   providerCustom: {
     ...hostProviderSettings,

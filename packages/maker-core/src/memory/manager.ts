@@ -209,18 +209,25 @@ export class MakerMemoryManager {
 
   /** Keep the caller's write fence even when it uses an already pooled store. */
   withWriteAdmission<T>(assertWritable: () => void, operation: () => Promise<T>): Promise<T> {
-    return this.writeAdmission.run(assertWritable, operation);
+    const outer = this.writeAdmission.getStore();
+    return this.writeAdmission.run(outer ? () => { outer(); assertWritable(); } : assertWritable, operation);
+  }
+
+  async repairDeferredIndexes(assertWritable: () => void): Promise<void> {
+    await this.withWriteAdmission(assertWritable, async () => {
+      for (const { store } of this.stores.values()) await store.repairDeferredIndexes();
+    });
   }
 
   /** Use the same storage paths and parsing without opening or repairing a disk index. */
-  readStore(scope: string, projectDirs?: readonly string[], extraDir?: string): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
+  readStore(scope: string, projectDirs?: readonly string[], extraDirs: readonly string[] = []): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
     this.ensureOwnerScope();
     const root = this.resolvedBasePath!;
     const previous = path.join(root, MEMORY_SUBDIR, memoryScopeDirName(scope));
     const target = this.deps.resolveStorageDir?.(scope, root) || previous;
     const dirs = projectDirs ? [...projectDirs] : [target];
     if (!projectDirs && previous !== target && !fsSync.existsSync(path.join(target, STORAGE_MIGRATION_RECEIPT))) dirs.push(previous);
-    if (extraDir) dirs.push(extraDir);
+    dirs.push(...extraDirs);
     const native = this.getProjectMemoryDirectory(scope) !== undefined;
     const readers = [...new Set(dirs)].map(dir => new MemoryStorage(dir, undefined, undefined, native));
     const list = async () => {

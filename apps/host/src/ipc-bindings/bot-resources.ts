@@ -26,7 +26,7 @@ import type { HostIpcBinding, ResultFields } from './index.js';
 const base = 'local-db:bots:';
 export interface HostBotResourcePorts extends HostTaskWriteAdmissionDeps {
   profileDir: string;
-  legacyHostCwd: string;
+  legacyHostCwds(): readonly string[];
   memory(): MakerMemoryManager | null;
   refreshRuntime(sessionId: string): void;
 }
@@ -43,10 +43,24 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     const assertCurrent = () => { ctx.signal.throwIfAborted(); assertOwner(); };
     assertCurrent();
     if (!database) throwIpcError('PRECONDITION_FAILED', 'Companion database is not ready');
+    const holdGeneration = ports.profileHoldGeneration();
     const admission = write ? captureHostTaskWriteAdmission(ports, ctx) : null;
-    const assertWritable = () => { assertCurrent(); admission?.(); };
+    let holdRefusal: unknown;
+    const assertWritable = () => {
+      assertCurrent();
+      try { admission?.(); }
+      catch (error) {
+        if (holdGeneration !== ports.profileHoldGeneration()
+          && (error as { reason?: string })?.reason !== 'HOST_OWNER_WRITE_DRAINING') holdRefusal = error;
+        throw error;
+      }
+    };
+    const deferIndexWrites = (error: unknown) => {
+      assertCurrent();
+      return holdRefusal !== undefined && error === holdRefusal;
+    };
     if (write) assertWritable();
-    return { database, root: ownerScopedPath(ports.profileDir, database.userId), assertOwner, assertCurrent, assertWritable };
+    return { database, root: ownerScopedPath(ports.profileDir, database.userId), assertOwner, assertCurrent, assertWritable, deferIndexWrites };
   }
 
   async function readBot(scope: ReturnType<typeof capture>, botId: string) {
@@ -71,9 +85,9 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         assertBotSkillDirectory(scope.root, bot.home);
         if (bot.projectMode) assertBotSkillDirectory(scope.root, path.join(bot.home, 'workspace', '.agents', 'skills'));
       };
-      await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, scope.assertWritable);
+      await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, scope.assertWritable, bot.projectMode);
       await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check);
-      await recoverMisplacedBotMemory(ports.legacyHostCwd, scope.root, bot.botId, scope.assertWritable);
+      await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, scope.assertWritable);
       if (bot.projectMode) await migrateHostTeammateProjectMemory(scope.root, bot.botId, scope.assertWritable);
     });
   }
@@ -82,6 +96,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     const ctx = { owner: ports.readOwnerStamp(), signal: new AbortController().signal };
     if (!ctx.owner.dataOwnerId) return;
     const scope = capture(ctx, true);
+    await ports.memory()?.repairDeferredIndexes(scope.assertWritable);
     const rows = await scope.database.client.drizzle.select({ id: botProfiles.id, status: botProfiles.status }).from(botProfiles);
     const errors: unknown[] = [];
     for (const { id, status } of rows) {
@@ -106,7 +121,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       const scopeKey = bot.projectMode ? await resolveMemoryScopeKey(teammateWorkspaceDir(scope.root, bot.botId)) : undefined;
       scope.assertCurrent();
       // A committed edit can still queue its runtime refresh after the caller closes.
-      return { canonicalSessionId: bot.sessionId, scopeKey, assertCurrent: scope.assertOwner };
+      return { canonicalSessionId: bot.sessionId, scopeKey, assertCurrent: scope.assertOwner, deferIndexWrites: scope.deferIndexWrites };
     },
     async getStore(scopeKey) {
       const { scope, bot, manager } = call.getStore()!;
@@ -117,7 +132,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     async getReadStore(scopeKey) {
       const { scope, bot, manager } = call.getStore()!;
       const dirs = await teammateMemoryDirs(scope.root, bot.botId, bot.projectMode);
-      const previous = await misplacedBotMemory(ports.legacyHostCwd, scope.root, bot.botId);
+      const previous = await misplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId);
       scope.assertCurrent();
       for (const dir of dirs) assertBotSkillDirectory(scope.root, dir);
       return manager.readStore(scopeKey, bot.projectMode ? dirs : undefined, previous);

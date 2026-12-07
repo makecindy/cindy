@@ -177,7 +177,7 @@ export function getBotMemoryService(): ReturnType<typeof createBotMemoryService>
       owner.assertCurrent();
       return { canonicalSessionId: row.canonicalSessionId, assertCurrent: owner.assertCurrent, ...(scopeKey ? { scopeKey } : {}) };
     },
-    requestRefresh: (sessionId) => requestBotRuntimeEpochRefresh(sessionId, 'resource'),
+    requestRefresh: (sessionId) => requestBotRuntimeEpochRefresh(sessionId, 'resource', 'next-send'),
   });
   return botMemoryService;
 }

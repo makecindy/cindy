@@ -114,14 +114,14 @@ export function createBotCompactRuntimeRefreshCoordinator(
   const now = deps.now ?? Date.now;
   const pending = new Map<
     string,
-    { session: BotCompactRuntimeSession; boundary: BotCompactBoundary }
+    { session: BotCompactRuntimeSession; boundary: BotCompactBoundary; nextSendOnly: boolean }
   >();
   const inFlight = new Map<string, {
     entry: { session: BotCompactRuntimeSession; boundary: BotCompactBoundary };
     operation: Promise<BotRuntimeRefreshAttempt>;
   }>();
 
-  function noteBoundary(session: BotCompactRuntimeSession): BotCompactBoundary {
+  function noteBoundary(session: BotCompactRuntimeSession, when?: 'next-send'): BotCompactBoundary {
     const at = now();
     const existing = pending.get(session.id);
     const sameInstance = existing?.session === session
@@ -133,23 +133,26 @@ export function createBotCompactRuntimeRefreshCoordinator(
       lastObservedAt: at,
       boundaryCount: sameInstance ? existing.boundary.boundaryCount + 1 : 1,
     };
-    pending.set(session.id, { session, boundary });
+    const nextSendOnly = when === 'next-send' && (!sameInstance || existing.nextSendOnly);
+    pending.set(session.id, { session, boundary, nextSendOnly });
     return boundary;
   }
 
-  async function attemptForSend(
+  async function attemptRefresh(
     session: BotCompactRuntimeSession,
+    sending: boolean,
   ): Promise<BotRuntimeRefreshAttempt> {
     const entry = pending.get(session.id);
     if (!entry || entry.session !== session || entry.boundary.sessionInstanceId !== session.instanceId) {
       return 'not-bot';
     }
+    if (entry.nextSendOnly && !sending) return 'deferred';
     const existing = inFlight.get(session.id);
     if (existing) {
       if (existing.entry === entry) return existing.operation;
       // A newer boundary/instance must not consume the old refresh's receipt.
       await existing.operation;
-      return attemptForSend(session);
+      return attemptRefresh(session, sending);
     }
     if (
       session.isTurnRunning()
@@ -210,10 +213,10 @@ export function createBotCompactRuntimeRefreshCoordinator(
   return {
     noteBoundary,
     async attempt(session: BotCompactRuntimeSession): Promise<BotCompactRuntimeRefreshOutcome> {
-      const outcome = await attemptForSend(session);
+      const outcome = await attemptRefresh(session, false);
       return outcome === 'refresh-failed' ? 'deferred' : outcome;
     },
-    attemptForSend,
+    attemptForSend: (session: BotCompactRuntimeSession) => attemptRefresh(session, true),
     clearForClosedSession,
     isBlockedOnlyByBackgroundTasks,
     hasPending: (sessionId: string, session?: BotCompactRuntimeSession) => {

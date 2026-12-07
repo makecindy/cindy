@@ -80,6 +80,7 @@ export class MakerMemoryStore {
   private readonly fts: MemoryFts;
   private readonly logger: Logger;
   private initialized = false;
+  private readonly pendingIndexUpdates = new Set<string>();
   /** Per-file stat baseline for incremental FTS sync when nativeFileEdits is enabled. */
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
 
@@ -209,12 +210,15 @@ export class MakerMemoryStore {
     filename: string,
     expectedUpdatedAt: string,
     changes: Pick<WriteOptions, 'title' | 'description' | 'body'>,
+    deferIndexWrites?: (error: unknown) => boolean,
   ): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    const saved = await this.storage.update(filename, expectedUpdatedAt, changes);
-    if (filename !== 'MEMORY.md') {
+    const saved = await this.storage.update(filename, expectedUpdatedAt, changes,
+      deferIndexWrites ? () => { this.pendingIndexUpdates.add(filename); } : undefined);
+    if (deferIndexWrites) await this.settleCommittedIndexes(deferIndexWrites);
+    else if (filename !== 'MEMORY.md') {
       await this.syncWrite({ ok: true, filename });
     }
     return saved;
@@ -249,11 +253,16 @@ export class MakerMemoryStore {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string, deferIndexWrites?: (error: unknown) => boolean): Promise<void> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    await this.storage.delete(filename, expectedUpdatedAt);
+    await this.storage.delete(filename, expectedUpdatedAt,
+      deferIndexWrites ? () => { this.pendingIndexUpdates.add(filename); } : undefined);
+    if (deferIndexWrites) {
+      await this.settleCommittedIndexes(deferIndexWrites);
+      return;
+    }
     // storage await 后、FTS 同步前复核 (review #2388 Codex 15th P1)
     this.assertScopeOk();
     this.syncedFileStats = null;
@@ -266,6 +275,34 @@ export class MakerMemoryStore {
         error: String(e),
       });
     }
+  }
+
+  private async settleCommittedIndexes(deferIndexWrites: (error: unknown) => boolean): Promise<void> {
+    try {
+      await this.repairDeferredIndexes();
+    } catch (error) {
+      if (!deferIndexWrites(error)) throw error;
+    }
+  }
+
+  /** Repair from current files in the same directory queue that commits edits. */
+  async repairDeferredIndexes(): Promise<void> {
+    if (!this.pendingIndexUpdates.size) return;
+    await this.storage.repairIndexIfDirty(async () => {
+      for (const filename of this.pendingIndexUpdates) {
+        if (filename !== 'MEMORY.md') {
+          const record = await this.storage.read(filename).catch(error => {
+            if (error instanceof MemoryError && error.code === 'not-found') return null;
+            throw error;
+          });
+          this.assertScopeOk();
+          if (record) this.fts.upsert(record);
+          else this.fts.delete(filename);
+          this.syncedFileStats = null;
+        }
+        this.pendingIndexUpdates.delete(filename);
+      }
+    });
   }
 
   /** 仅清空一种 memory；给 agent 私有的系统记忆（如 Pi digest）使用。 */

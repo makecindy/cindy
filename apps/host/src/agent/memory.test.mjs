@@ -68,6 +68,8 @@ test('memory retained by an old task cannot reopen storage across an account bou
   }
 });
 
+const readHoldFrom = (profileHoldReason = () => null) => ({ profileHoldReason, profileHoldGeneration: () => 0 });
+
 /**
  * cindy_memory on the Host, called the way an Agent calls it: the provider main.ts registers
  * (createHostMemoryMcpProviders), over MCP, with the review agent attached as main.ts attaches the
@@ -75,7 +77,7 @@ test('memory retained by an old task cannot reopen storage across an account bou
  * model once no auxiliary chain is injected. The owner database is open and current, as in main.ts,
  * with the calling task 'task-memory' in it: every memory call checks its caller against it.
  */
-async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldReason: () => null }) {
+async function hostMemoryFixture(t, ownerId, makeReview, queue = readHoldFrom()) {
   // The database lives in the fixture's profile: close it before the profile is removed.
   t = lifoCleanup(t);
   // Real path: a teammate project is recognised from its absolute path, which macOS tmp links hide.
@@ -182,7 +184,7 @@ test('profile hold refuses memory store tools and preserves the existing files',
 // writes a digest straight through the manager, outside MCP.
 test('profile hold fences engine store initialization and Pi digest writes', async t => {
   let held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
-  const f = await hostMemoryFixture(t, 'memory-engine-hold-owner', undefined, { profileHoldReason: () => held });
+  const f = await hostMemoryFixture(t, 'memory-engine-hold-owner', undefined, readHoldFrom(() => held));
   const workdir = path.join(f.root, 'engine-task');
   const note = { ...NOTE, type: 'digest' };
   await assert.rejects(f.manager.getStore(workdir), { code: 'PRECONDITION_FAILED' });

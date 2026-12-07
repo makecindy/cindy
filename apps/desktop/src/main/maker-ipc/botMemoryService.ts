@@ -38,8 +38,6 @@ const PREVIEW_CHARS = 240;
 const DESCRIPTION_MAX = 200;
 /** FTS 单次命中上限与 maker-core 一致;界面上的搜索只需要最相关的这些。 */
 const SEARCH_LIMIT = 50;
-/** 连续编辑会产生多次保存,合并成一次运行时刷新。 */
-const REFRESH_COALESCE_MS = 3_000;
 const FILENAME_RE = /^(user|feedback|project|reference)_[a-z0-9_-]{1,64}\.md$/;
 
 /** Shared with import progress so counts use the storage service's exact boundaries. */
@@ -58,6 +56,7 @@ export function splitImportedMemoryText(text: string): string[] {
 interface BotMemoryOwner {
   canonicalSessionId: string | null;
   assertCurrent?: () => void;
+  deferIndexWrites?: (error: unknown) => boolean;
   /** A project-mode teammate keeps its memory in its project, like an ordinary task there. */
   scopeKey?: string;
 }
@@ -68,8 +67,6 @@ export interface BotMemoryServiceDeps {
   /** 当前账号下的伙伴;不存在或正在删除时返回 null。 */
   readBot(botId: string): Promise<BotMemoryOwner | null>;
   requestRefresh(sessionId: string): Promise<unknown>;
-  setTimer?: (callback: () => void, ms: number) => unknown;
-  clearTimer?: (handle: unknown) => void;
 }
 
 const isBotMemoryType = (value: string): value is BotMemoryType =>
@@ -170,10 +167,6 @@ function readExpected(value: unknown): string {
 
 export function createBotMemoryService(deps: BotMemoryServiceDeps) {
   const locks = new Map<string, Promise<unknown>>();
-  const pendingRefresh = new Map<string, unknown>();
-  const setTimer = deps.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
-  const clearTimer =
-    deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
 
   async function ownerOf(botId: string): Promise<BotMemoryOwner> {
     const owner = await deps.readBot(botId);
@@ -212,26 +205,16 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
     return store;
   }
 
-  function scheduleRefresh(owner: BotMemoryOwner, changedFilename?: string): void {
+  function markRefresh(owner: BotMemoryOwner, changedFilename?: string): void {
     // V2 project teammates only inject MEMORY.md at session start; editing ordinary topic notes
     // on disk does not need a session runtime epoch rebuild (keeps prompt cache warm).
     if (owner.scopeKey && changedFilename && changedFilename !== 'MEMORY.md') return;
     const sessionId = owner.canonicalSessionId;
     if (!sessionId) return;
-    const previous = pendingRefresh.get(sessionId);
-    if (previous !== undefined) clearTimer(previous);
-    pendingRefresh.set(
-      sessionId,
-      setTimer(() => {
-        pendingRefresh.delete(sessionId);
-        try {
-          owner.assertCurrent?.();
-          void deps.requestRefresh(sessionId).catch(() => {});
-        } catch {
-          // The initiating account has left; never refresh another account's runtime.
-        }
-      }, REFRESH_COALESCE_MS),
-    );
+    owner.assertCurrent?.();
+    // Both runtimes synchronously record the request. Rebuilding the runtime
+    // belongs to the next normal send, so a second save just updates the mark.
+    void deps.requestRefresh(sessionId).catch(() => {});
   }
 
   async function serialized<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -287,7 +270,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           throw error;
         }
       }
-      scheduleRefresh(owner);
+      markRefresh(owner);
     },
     async list(botId: string, rawQuery?: unknown): Promise<BotMemorySummary[]> {
       const store = await readStoreForOwner(botId, await ownerOf(botId));
@@ -348,9 +331,9 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
             ? current.frontmatter.description
             : botMemoryDescriptionFromBody(body) || title;
         const saved = toDetail(await store
-          .update(filename, expected, { title, description, body })
+          .update(filename, expected, { title, description, body }, owner.deferIndexWrites)
           .catch(translateStoreError));
-        scheduleRefresh(owner, filename);
+        markRefresh(owner, filename);
         return saved;
       });
     },
@@ -373,7 +356,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           await store.writeRaw(filename, raw).catch(translateStoreError);
           owner.assertCurrent?.();
         });
-        scheduleRefresh(owner, filename);
+        markRefresh(owner, filename);
         return;
       }
       if (!target.parsed) throwIpcError('INVALID_PARAMS', 'Invalid memory');
@@ -398,7 +381,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           mode: existing ? 'update' : 'create', preserveBody: exact }).catch(translateStoreError);
         owner.assertCurrent?.();
       });
-      scheduleRefresh(owner, filename);
+      markRefresh(owner, filename);
     },
 
     /** Remove a memory regardless of its version (cloud tombstone). Missing is fine. */
@@ -412,7 +395,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           translateStoreError(error);
         });
       });
-      scheduleRefresh(owner, filename);
+      markRefresh(owner, filename);
     },
 
     async delete(input: BotMemoryDeleteInput): Promise<void> {
@@ -422,9 +405,9 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       const { store } = await storeForOwner(input.botId, owner);
       await serialized(`${input.botId}/${filename}`, async () => {
         await readCurrent(store, filename, expected);
-        await store.delete(filename, expected).catch(translateStoreError);
+        await store.delete(filename, expected, owner.deferIndexWrites).catch(translateStoreError);
       });
-      scheduleRefresh(owner, filename);
+      markRefresh(owner, filename);
     },
   };
 }

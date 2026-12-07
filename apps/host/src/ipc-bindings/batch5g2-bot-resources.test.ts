@@ -27,11 +27,13 @@ import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../.
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { botProfileDir, botProfileMemoryDir, writeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
-import { saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
+import { iterateBotSkillRuntimeSummaries } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeSource.js';
+import { botSkillsDir, saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { BotMemoryDetail, BotMemorySummary } from '../../../desktop/src/shared/botMemory.js';
 import type { BotCoreSkill, BotSkillDetail, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createInputQueue } from '../agent/input-queue.mjs';
 import { createHostMemoryManager } from '../agent/memory.js';
 import { holdError } from '../agent/profile-hold.js';
 import { LOGGER } from '../agent/runtime.js';
@@ -43,6 +45,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { mergeHostIpcBindings } from './index.js';
 
 const ownerId = 'fixture-companion-a';
@@ -75,8 +78,12 @@ async function fixture(t: TestContext) {
   let generation = 0;
   const root = ownerScopedPath(profile, ownerId);
   const legacyHostCwd = path.join(profile, 'legacy-host-cwd');
+  let legacyHostCwds = [legacyHostCwd];
   const refreshes: string[] = [];
-  const manager = () => createHostMemoryManager({ userDataDir: profile, ownerId, profileHold: () => held ? 'Fixture hold' : null });
+  let onRefresh: ((id: string) => void) | undefined;
+  const manager = () => createHostMemoryManager({
+    userDataDir: profile, ownerId, profileHold: () => held ? 'Fixture hold' : null, profileHoldGeneration: () => generation,
+  });
   let memory = manager();
   cleanup.after(() => memory.dispose());
   const admission = {
@@ -95,7 +102,10 @@ async function fixture(t: TestContext) {
       serverApi() { throw new Error('This fixture serves only companion resources'); },
       onHold() {}, onOwnerStop() {},
     },
-    botResources: { ...admission, legacyHostCwd, memory: () => memory, refreshRuntime: id => refreshes.push(id) },
+    botResources: { ...admission, legacyHostCwds: () => legacyHostCwds, memory: () => memory, refreshRuntime(id) {
+      refreshes.push(id);
+      onRefresh?.(id);
+    } },
   } satisfies Omit<HostAssemblySources, 'providerCustom'>);
   const bindings = mergeHostIpcBindings(assembleHostFamilies(
     HOST_FAMILY_ASSEMBLY.filter(family => family.family === 'bot-resources'), assembly,
@@ -155,6 +165,8 @@ async function fixture(t: TestContext) {
   }
   return {
     root, profile, legacyHostCwd, refreshes, memory: () => memory, addBot, invoke, request, fingerprint,
+    launchFrom(cwd: string, installRoot?: string) { legacyHostCwds = installRoot ? [cwd, installRoot] : [cwd]; },
+    onRefresh(callback: (id: string) => void) { onRefresh = callback; },
     migrate: () => migrateAssembledBotResources(assembly),
     async reopen() {
       memory.dispose();
@@ -238,20 +250,25 @@ test('parent companion memory, home and project skills survive Host reopen and c
   assert.ok(h.refreshes.includes(bot + '-session'));
 });
 
-test('previous Host memory at the misplaced path is imported once and is writable in the owner Home', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
+async function writePreviousHostMemory(h: Awaited<ReturnType<typeof fixture>>, cwd: string) {
   await h.addBot(bot);
+  const directory = path.resolve(cwd, botProfileMemoryDir(bot, h.root));
   const old = new MakerMemoryManager({
     basePath: h.root,
     sqliteFactory: createBetterSqliteDatabase,
     agents: {},
     logger: LOGGER.child('legacy-companion-memory-fixture'),
-    resolveStorageDir: () => path.resolve(h.legacyHostCwd, botProfileMemoryDir(bot, h.root)),
+    resolveStorageDir: () => directory,
   });
-  let filename: string;
   try {
-    ({ filename } = await (await old.getStore(buildBotMemoryScopeKey(bot))).write(seedMemory));
+    const { filename } = await (await old.getStore(buildBotMemoryScopeKey(bot))).write(seedMemory);
+    return { directory, filename };
   } finally { old.dispose(); }
+}
+
+test('previous Host memory at the misplaced path is imported once and is writable in the owner Home', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  const { filename } = await writePreviousHostMemory(h, h.legacyHostCwd);
   h.hold(true);
   const before = h.fingerprint();
   const legacy = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
@@ -264,6 +281,173 @@ test('previous Host memory at the misplaced path is imported once and is writabl
   await h.reopen();
   await h.migrate();
   assert.deepEqual(await h.invoke('memory:list', bot), []);
+});
+
+test('a changed Host launch directory recovers memory from the known install root and preserves an unknown source', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  const oldCwd = h.legacyHostCwd;
+  const { directory, filename } = await writePreviousHostMemory(h, oldCwd);
+  const oldFile = path.join(directory, filename);
+  const original = await fsp.readFile(oldFile, 'utf8');
+  const nextCwd = path.join(h.profile, 'different-launch-directory');
+  await fsp.mkdir(nextCwd);
+  h.launchFrom(nextCwd);
+  await h.reopen();
+  await h.migrate();
+  assert.deepEqual(await h.invoke('memory:list', bot), []);
+  assert.equal(await fsp.readFile(oldFile, 'utf8'), original);
+
+  // A developer can switch shells while keeping the same checkout or installation.
+  // The candidate tries both bounded locations and checks each bot's scope marker.
+  const decoy = path.resolve(nextCwd, botProfileMemoryDir(bot, h.root));
+  await fsp.mkdir(decoy, { recursive: true });
+  await fsp.writeFile(path.join(decoy, 'meta.json'), JSON.stringify({ absPath: 'bot:other-partner' }));
+  await fsp.writeFile(path.join(decoy, filename), original.replace(seedMemory.body, 'Wrong scope'));
+  h.launchFrom(nextCwd, oldCwd);
+  await h.reopen();
+  assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, filename)).body, seedMemory.body);
+  await h.migrate();
+  assert.equal(await fsp.readFile(path.join(botProfileMemoryDir(h.root, bot), filename), 'utf8'), original);
+  assert.equal(await fsp.readFile(oldFile, 'utf8'), original);
+});
+
+for (const [action, boundary] of [['update', 'hold'], ['delete', 'hold'], ['update', 'owner']] as const) {
+  const expected = boundary === 'hold' ? 'returns its receipt during hold and repairs both indexes on release' : 'rejects the old receipt on owner change';
+  test(`committed memory ${action} ${expected}`, { timeout: 60_000 }, async t => {
+    const h = await fixture(t);
+    const filename = await seedLegacy(h);
+    await h.migrate();
+    const old = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+    const dir = botProfileMemoryDir(h.root, bot);
+    const shard = path.join(dir, filename);
+    const indexPath = path.join(dir, 'MEMORY.md');
+    const title = 'Updated during the request';
+    const marker = 'Changed at the publish boundary';
+    const settled = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const committed = () => action === 'update'
+      ? fs.existsSync(shard) && fs.readFileSync(shard, 'utf8').includes(marker)
+      : !fs.existsSync(shard);
+    const read = fsp.readdir.bind(fsp);
+    let blocked = false;
+    const hook = t.mock.method(fsp, 'readdir', async (...args: Parameters<typeof fsp.readdir>) => {
+      const result = await Reflect.apply(read, fsp, args);
+      if (!blocked && args[0] === dir && committed()) {
+        blocked = true;
+        settled.resolve();
+        await proceed.promise;
+      }
+      return result;
+    });
+    const previousIndex = fs.readFileSync(indexPath, 'utf8');
+    const response = h.request(`memory:${action}`, {
+      botId: bot, filename, expectedUpdatedAt: old.updatedAt,
+      ...(action === 'update' ? { title, body: marker } : {}),
+    });
+    let atHold: ReturnType<typeof h.fingerprint>;
+    try {
+      await Promise.race([settled.promise, response.then(() => assert.fail('Reply preceded index repair'))]);
+      if (boundary === 'hold') h.hold(true);
+      else h.switchOwner();
+      atHold = h.fingerprint();
+    } finally {
+      proceed.resolve();
+    }
+    const reply = await response;
+    hook.mock.restore();
+    assert.deepEqual(h.fingerprint(), atHold);
+    assert.equal(fs.readFileSync(indexPath, 'utf8'), previousIndex);
+    if (boundary === 'owner') {
+      assert.equal(reply.status, 409);
+      assert.equal((await reply.json()).error.code, 'owner_scope_changed');
+      assert.deepEqual(h.refreshes, []);
+      return;
+    }
+    assert.equal(reply.status, 200);
+    if (action === 'update') {
+      const { result } = await reply.json();
+      assert.equal(result.body, marker);
+      assert.notEqual(result.updatedAt, old.updatedAt);
+    }
+    assert.deepEqual(h.refreshes, [bot + '-session']);
+    h.hold(false);
+    await h.migrate();
+    const index = fs.readFileSync(indexPath, 'utf8');
+    const sqlite = createBetterSqliteDatabase(path.join(dir, 'fts.db'), { readonly: true, fileMustExist: true });
+    let indexedBody: unknown;
+    try { indexedBody = sqlite.prepare('SELECT body FROM memory_fts WHERE filename = ?').pluck().get(filename); }
+    finally { sqlite.close(); }
+    if (action === 'update') {
+      assert.ok(index.includes(title));
+      assert.equal(indexedBody, marker);
+    } else {
+      assert.ok(!index.includes(filename));
+      assert.equal(indexedBody, undefined);
+    }
+  });
+}
+
+test('legacy Home and shelves cannot reactivate an owner-disabled skill after two cold opens', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  await saveBotSkill(h.profile, bot, { ...seedSkill, body: 'Old active Home skill' });
+  const shelf = path.join(h.root, 'bot-skills', bot, 'skills', seedSkill.slug);
+  await fsp.mkdir(shelf, { recursive: true });
+  await fsp.copyFile(path.join(botProfileDir(h.profile, bot), 'skills', seedSkill.slug, 'SKILL.md'), path.join(shelf, 'SKILL.md'));
+  await saveBotSkill(h.root, bot, { ...seedSkill, body: 'Edited and disabled by the owner' });
+  await setBotSkillEnabled(h.root, bot, seedSkill.slug, false);
+  for (let reopen = 0; reopen < 2; reopen++) {
+    await h.reopen();
+    await h.migrate();
+    const skills = await h.invoke<BotSkillSummary[]>('skills:list', bot);
+    assert.deepEqual(skills.map(skill => [skill.slug, skill.enabled]), [[seedSkill.slug, false]]);
+    const detail = await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug);
+    assert.equal(detail.enabled, false);
+    assert.equal(detail.body, 'Edited and disabled by the owner');
+    assert.equal(fs.existsSync(path.join(botSkillsDir(h.root, bot), seedSkill.slug, 'SKILL.md')), false);
+    const mountable = await Array.fromAsync(iterateBotSkillRuntimeSummaries(h.root, bot));
+    assert.ok(mountable.every(skill => skill.slug !== seedSkill.slug));
+  }
+  assert.equal(fs.existsSync(path.join(shelf, 'SKILL.md')), true);
+});
+
+test('the next normal Host send reopens the runtime after a memory save acknowledgement', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  const filename = await seedLegacy(h);
+  await h.migrate();
+  const maker = createFakeMaker();
+  const persisted: Array<{ sessionId: string }> = [];
+  const queue = createInputQueue({
+    getMaker: () => maker, hub: { publish() {} }, statDirectory: async () => ({ isDirectory: () => true }),
+    readSession: async (id: string) => ({ id, status: 'active', agentKind: 'claude-code', model: 'stored-model',
+      workingDir: h.root, providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+    persistMessage: async (id: string, input: Record<string, unknown>) => { persisted.push({ sessionId: id, ...input }); },
+    readAuthorizationHistory: async (id: string) => persisted.filter(row => row.sessionId === id),
+    sent() {}, admitLocalRoute: async () => {},
+  });
+  t.after(() => queue.dispose());
+  const id = bot + '-session';
+  h.onRefresh(queue.refreshCompanionResources);
+  async function send(text: string) {
+    const delivered = Promise.withResolvers<void>();
+    const off = maker.onSent((sessionId: string) => {
+      if (sessionId === id && maker.getSession(id)?.sent.includes(text)) delivered.resolve();
+    });
+    try {
+      await queue.enqueue(id, { clientId: text, text });
+      await delivered.promise;
+    } finally { off(); }
+  }
+  await send('first');
+  const before = maker.getSession(id);
+  const old = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+  await h.invoke('memory:update', { botId: bot, filename, expectedUpdatedAt: old.updatedAt, title: 'Feedback', body: 'Saved before the next turn' });
+  assert.equal(maker.getSession(id), before);
+  before.emit({ type: 'done', data: {} });
+  await send('second');
+  assert.notEqual(maker.getSession(id), before);
+  assert.deepEqual(maker.getSession(id)?.sent, ['second']);
+  assert.deepEqual(h.refreshes, [id]);
 });
 
 test('the five companion resource writes are refused with zero side effects while held', { timeout: 60_000 }, async t => {
