@@ -11,10 +11,12 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { refreshRemoteDeviceSessions } from '../../../device-link/refreshRemoteSessions';
+import { remoteProjectsStore } from '../../../device-link/remoteProjectsStore';
 
 vi.mock('../../../device-link/refreshRemoteSessions', { spy: true });
 
 import {
+  formatScheduleReadSyncError,
   markAllScheduleRunsReadAndSync,
   markScheduleRunReadAndSync,
   markScheduleRunsReadAndSync,
@@ -34,6 +36,7 @@ function stubScheduleApi(overrides: {
 }
 
 afterEach(() => {
+  remoteProjectsStore.clear();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
@@ -158,9 +161,38 @@ it.each(['gave-up', 'revoked', 'superseded'] as const)(
       expect(outcome.processed).toEqual(runIds);
       expect(outcome.failed).toEqual([]);
       expect(outcome.firstError).toContain(result);
+      expect(outcome.refreshResult).toBe(result);
     }
   },
 );
+
+it('retries once when superseded while the remote device is already connected', async () => {
+  stubScheduleApi({});
+  remoteProjectsStore.setDeviceSessions('remote-device', 'Studio', []);
+  Object.assign(window.electronAPI, { deviceLink: { invoke: vi.fn().mockResolvedValue(undefined) } });
+  vi.mocked(refreshRemoteDeviceSessions)
+    .mockResolvedValueOnce('superseded')
+    .mockResolvedValueOnce('ok');
+
+  await expect(markScheduleRunsReadAndSync(['remote-run'], 'remote-device')).resolves.toEqual({
+    processed: ['remote-run'],
+    failed: [],
+  });
+});
+
+it('maps internal remote schedule refresh results to localized reasons', () => {
+  const t = (key: string) => key;
+  expect(formatScheduleReadSyncError(t, { failed: [], refreshResult: 'superseded' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.superseded',
+  );
+  expect(formatScheduleReadSyncError(t, { failed: [], firstError: 'Remote schedule refresh: gave-up' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.gaveUp',
+  );
+  expect(formatScheduleReadSyncError(t, { failed: [], firstError: '[DEVICE_LINK_ACCESS_REVOKED]' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.revoked',
+  );
+  expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: 'db locked' })).toBe('db locked');
+});
 
 it('reports a rejected refresh without losing a prior write error', async () => {
   stubScheduleApi({});

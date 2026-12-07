@@ -31,7 +31,7 @@ import {
   getOfflineInboxIntentsForDevice,
   removeOfflineInboxIntent,
 } from './offlineInboxIntentsStore';
-import { isTransientRemoteError, readRemoteScheduleIndex } from './refreshRemoteSessions';
+import { isTransientRemoteError, readAndSyncRemoteScheduleIndex } from './refreshRemoteSessions';
 import { remoteProjectsStore } from './remoteProjectsStore';
 import { getRemoteSessionActivity } from './remoteSessionActivityStore';
 
@@ -86,7 +86,10 @@ function isUnsupportedChannelError(err: unknown): boolean {
 function isTransientReplayError(err: unknown, connected: boolean): boolean {
   if (!connected) return true;
   const message = err instanceof Error ? err.message : String(err);
-  return isTransientRemoteError(message) || /LINK_NOT_OPEN|DEVICE_UNRESPONSIVE/i.test(message);
+  return (
+    isTransientRemoteError(message) ||
+    /LINK_NOT_OPEN|DEVICE_UNRESPONSIVE|Remote schedule refresh: (?:superseded|gave-up)/i.test(message)
+  );
 }
 
 function extractActiveScheduleTargetSessionIds(raw: unknown): Set<string> | null {
@@ -282,8 +285,12 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
     markAutomationTaskRead: async (deviceId, sessionId) => {
       clearSessionAttentionMany([sessionId], { intent: 'explicit' });
       try {
-        const index = await readRemoteScheduleIndex(deviceId);
-        const unreadRunIds = index.get(sessionId)?.unreadRunIds ?? [];
+        const synced = await readAndSyncRemoteScheduleIndex(deviceId);
+        if (synced.status !== 'ok') {
+          throw new Error(`Remote schedule refresh: ${synced.status}`);
+        }
+        const unreadRunIds = synced.index.get(sessionId)?.unreadRunIds ?? [];
+        if (unreadRunIds.length === 0) return true;
         const { failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
         if (firstError !== undefined) throw new Error(firstError);
         return failed.length === 0;

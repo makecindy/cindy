@@ -436,4 +436,52 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'running');
     expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
   });
+
+  // Production reconnect path: a no-op offline Done syncs the remote schedule index once,
+  // and a superseded refresh is treated as transient so the queued intent is preserved.
+  it('syncs a no-op offline Done in one schedule index read and preserves superseded refreshes for retry', async () => {
+    const pinnedSession = makeSession({
+      pinnedAt: '2026-11-26T09:00:00.000Z',
+      inboxHandledAt: null,
+      imAttached: false,
+    });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [pinnedSession], 'active');
+    await queueOfflineInboxComplete('dev-1', pinnedSession.id, pinnedSession);
+
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      switch (channel) {
+        case 'local-db:sessions:get':
+          return pinnedSession;
+        case 'maker:schedule:list-sidebar-index-runs':
+          return { runs: [] };
+        case 'local-db:sessions:patch-meta':
+          return { ...pinnedSession, inboxHandledAt: '2026-11-26T11:00:00.000Z' };
+        default:
+          return null;
+      }
+    });
+    (globalThis as { window?: unknown }).window = { electronAPI: { deviceLink: { invoke } } };
+
+    await replayOfflineInboxIntentsForDevice('dev-1');
+    expect(getOfflineInboxIntent('dev-1', pinnedSession.id)).toBeUndefined();
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === 'maker:schedule:list-sidebar-index-runs'),
+    ).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([, ch]) => ch === 'maker:schedule:list')).toHaveLength(0);
+
+    // When markAutomationTaskRead hits a superseded schedule refresh, keep the intent queued.
+    await queueOfflineInboxComplete('dev-1', pinnedSession.id, pinnedSession);
+    const notifyRejected = vi.fn();
+    await replayOfflineInboxIntentsForDevice(
+      'dev-1',
+      makeDeps({
+        markAutomationTaskRead: async () => {
+          throw new Error('Remote schedule refresh: superseded');
+        },
+        notifyRejected,
+      }),
+    );
+    expect(getOfflineInboxIntent('dev-1', pinnedSession.id)?.kind).toBe('complete');
+    expect(notifyRejected).not.toHaveBeenCalled();
+  });
 });

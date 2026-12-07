@@ -241,6 +241,8 @@ export interface RefreshOptions {
  */
 export type RefreshResult = 'ok' | 'revoked' | 'superseded' | 'gave-up';
 
+type RemoteScheduleIndex = ReturnType<typeof projectScheduleSidebarIndex>;
+
 interface RefreshTask {
   promise: Promise<RefreshResult>;
   lifecycleEpoch: number;
@@ -250,7 +252,27 @@ interface RefreshTask {
   opts: RefreshOptions;
 }
 
+type ScheduleRefreshOptions = Pick<RefreshOptions, 'sleep' | 'maxAttempts' | 'coalescingMode'> & {
+  tolerateIndexFailure?: boolean;
+  includeBindings?: boolean;
+};
+
+interface ScheduleRefreshOutcome {
+  result: RefreshResult;
+  index?: RemoteScheduleIndex;
+  error?: unknown;
+}
+
+interface ScheduleRefreshTask {
+  promise: Promise<ScheduleRefreshOutcome>;
+  lifecycleEpoch: number;
+  rerun: boolean;
+  rerunEpoch?: number;
+  opts: ScheduleRefreshOptions;
+}
+
 const refreshTasks = new Map<string, RefreshTask>();
+const scheduleRefreshTasks = new Map<string, ScheduleRefreshTask>();
 
 /** Every schedule index read takes the next sequence number when it starts. */
 let scheduleIndexReadSeq = 0;
@@ -316,6 +338,43 @@ export async function readRemoteScheduleIndex(deviceId: string) {
   return projectScheduleSidebarIndex(snapshot.runs);
 }
 
+export type ReadAndSyncRemoteScheduleIndexResult =
+  | { status: 'ok'; index: RemoteScheduleIndex }
+  | { status: 'superseded' };
+
+/**
+ * Read the owning device's authoritative schedule run index and commit it into
+ * the local mirror in one round-trip, sharing schedule single-flight & epoch
+ * fencing so no-op mark-read actions do not need a second full-index fetch.
+ */
+export async function readAndSyncRemoteScheduleIndex(
+  deviceId: string,
+): Promise<ReadAndSyncRemoteScheduleIndexResult> {
+  if (unresponsiveDevicesStore.has(deviceId)) {
+    throw new Error('DEVICE_UNRESPONSIVE');
+  }
+  const readOnce = () =>
+    refreshRemoteDeviceSchedule(deviceId, {
+      includeBindings: false,
+      maxAttempts: 1,
+      tolerateIndexFailure: false,
+    });
+  let outcome = await readOnce();
+  if (outcome.result === 'superseded' && remoteProjectsStore.getDeviceIds().includes(deviceId)) {
+    outcome = await readOnce();
+  }
+  if (outcome.result === 'ok' && outcome.index) {
+    return { status: 'ok', index: outcome.index };
+  }
+  if (outcome.result === 'superseded') {
+    return { status: 'superseded' };
+  }
+  if (outcome.error !== undefined) throw outcome.error;
+  throw new Error(
+    outcome.result === 'revoked' ? `[${ACCESS_REVOKED_MARKER}]` : 'DEVICE_UNRESPONSIVE',
+  );
+}
+
 export async function refreshRemoteDeviceSessions(
   deviceId: string,
   name?: string,
@@ -323,6 +382,43 @@ export async function refreshRemoteDeviceSessions(
 ): Promise<RefreshResult> {
   // The main-process probe owns recovery while the circuit is open. Preserve
   // the mirror and avoid starting another listing/retry chain in every window.
+  if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
+  if (opts.scope === 'schedule') {
+    return (await refreshRemoteDeviceSchedule(deviceId, opts)).result;
+  }
+  if (opts.scope !== 'both') {
+    return refreshRemoteDeviceSessionsOnly(deviceId, name, opts);
+  }
+  const status = opts.status ?? 'active';
+  const taskKey = refreshTaskKey(deviceId, status);
+  const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
+  const existing = refreshTasks.get(taskKey);
+  if (opts.coalescingMode === 'weak' && existing && existing.lifecycleEpoch === lifecycleEpoch) {
+    return existing.promise;
+  }
+  const sessionsResult = await refreshRemoteDeviceSessionsOnly(deviceId, name, opts);
+  if (sessionsResult !== 'ok') return sessionsResult;
+  if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== lifecycleEpoch) return 'superseded';
+  if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
+  const scheduleOutcome = await refreshRemoteDeviceSchedule(deviceId, {
+    sleep: opts.sleep,
+    maxAttempts: opts.maxAttempts,
+    coalescingMode: opts.coalescingMode,
+    tolerateIndexFailure: true,
+    includeBindings: true,
+  });
+  if (scheduleOutcome.result === 'revoked' || scheduleOutcome.result === 'superseded') {
+    return scheduleOutcome.result;
+  }
+  if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
+  return 'ok';
+}
+
+async function refreshRemoteDeviceSessionsOnly(
+  deviceId: string,
+  name?: string,
+  opts: RefreshOptions = {},
+): Promise<RefreshResult> {
   if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
   const status = opts.status ?? 'active';
   const taskKey = refreshTaskKey(deviceId, status);
@@ -335,7 +431,7 @@ export async function refreshRemoteDeviceSessions(
       await existing.promise;
       if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== lifecycleEpoch)
         return 'superseded';
-      return refreshRemoteDeviceSessions(deviceId, name, opts);
+      return refreshRemoteDeviceSessionsOnly(deviceId, name, opts);
     }
     const requestedSnapshotMode = opts.snapshotMode ?? 'merge';
     // periodic tick 是弱语义：已有任意 refresh 在途时直接复用，不能每个 interval tick
@@ -347,8 +443,7 @@ export async function refreshRemoteDeviceSessions(
     existing.opts = {
       ...existing.opts,
       ...opts,
-      scope:
-        (existing.opts.scope ?? 'sessions') === (opts.scope ?? 'sessions') ? opts.scope : 'both',
+      scope: 'sessions',
       // 显式 replace 是更强的 snapshot 覆盖要求，不能被后续 merge 降级；默认的事件型
       // refresh 则保持安全的有界 merge，并通过上面的强 coalescing 语义确保补跑。
       snapshotMode:
@@ -368,35 +463,111 @@ export async function refreshRemoteDeviceSessions(
     lifecycleEpoch,
     rerun: false,
     name,
-    opts,
+    opts: { ...opts, scope: 'sessions' },
   };
-  task.promise = drainRefreshTask(deviceId, task).finally(() => {
-    if (refreshTasks.get(taskKey) === task) refreshTasks.delete(taskKey);
-  });
   refreshTasks.set(taskKey, task);
+  task.promise = drainRefreshTask(deviceId, taskKey, task);
   return task.promise;
 }
 
-async function drainRefreshTask(deviceId: string, task: RefreshTask): Promise<RefreshResult> {
+async function drainRefreshTask(
+  deviceId: string,
+  taskKey: string,
+  task: RefreshTask,
+): Promise<RefreshResult> {
   let result: RefreshResult = 'gave-up';
-  do {
-    if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== task.lifecycleEpoch)
-      return 'superseded';
-    task.rerun = false;
-    result = await runRefreshRemoteDeviceSessions(deviceId, task.name, task.opts);
-    // revoked 是被控端明确拒绝,不再补跑排队请求。
-    if (result === 'revoked') return result;
-    // Disconnect/remove/clear must cancel queued work as well as the in-flight
-    // snapshot. A new reconnect refresh can explicitly queue a newer epoch.
-    if (
-      task.rerun &&
-      task.rerunEpoch !== undefined &&
-      !remoteProjectsStore.isLatestSnapshotEpoch(deviceId, task.rerunEpoch, task.opts.status ?? 'active')
-    ) {
-      return 'superseded';
+  try {
+    do {
+      if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== task.lifecycleEpoch)
+        return 'superseded';
+      task.rerun = false;
+      result = await runRefreshRemoteDeviceSessions(deviceId, task.name, task.opts);
+      // revoked 是被控端明确拒绝,不再补跑排队请求。
+      if (result === 'revoked') return result;
+      // Disconnect/remove/clear must cancel queued work as well as the in-flight
+      // snapshot. A new reconnect refresh can explicitly queue a newer epoch.
+      if (
+        task.rerun &&
+        task.rerunEpoch !== undefined &&
+        !remoteProjectsStore.isLatestSnapshotEpoch(deviceId, task.rerunEpoch, task.opts.status ?? 'active')
+      ) {
+        return 'superseded';
+      }
+    } while (task.rerun);
+    return result;
+  } finally {
+    if (refreshTasks.get(taskKey) === task) refreshTasks.delete(taskKey);
+  }
+}
+
+async function refreshRemoteDeviceSchedule(
+  deviceId: string,
+  opts: ScheduleRefreshOptions = {},
+): Promise<ScheduleRefreshOutcome> {
+  if (unresponsiveDevicesStore.has(deviceId)) return { result: 'gave-up' };
+  const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
+  const existing = scheduleRefreshTasks.get(deviceId);
+  if (existing) {
+    if (existing.lifecycleEpoch !== lifecycleEpoch) {
+      await existing.promise;
+      if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== lifecycleEpoch)
+        return { result: 'superseded' };
+      return refreshRemoteDeviceSchedule(deviceId, opts);
     }
-  } while (task.rerun);
-  return result;
+    if (opts.coalescingMode === 'weak') return existing.promise;
+
+    existing.rerun = true;
+    const prevAttempts = existing.opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    const nextAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    existing.opts = {
+      sleep: opts.sleep ?? existing.opts.sleep,
+      maxAttempts: Math.max(prevAttempts, nextAttempts),
+      coalescingMode: undefined,
+      // Strict callers must never have their index failure swallowed by a looser caller.
+      tolerateIndexFailure: Boolean(existing.opts.tolerateIndexFailure && opts.tolerateIndexFailure),
+      includeBindings: Boolean(
+        (existing.opts.includeBindings ?? true) || (opts.includeBindings ?? true),
+      ),
+    };
+    existing.rerunEpoch = remoteProjectsStore.nextScheduleSnapshotEpoch(deviceId);
+    return existing.promise;
+  }
+
+  const task: ScheduleRefreshTask = {
+    promise: Promise.resolve({ result: 'gave-up' }),
+    lifecycleEpoch,
+    rerun: false,
+    opts: { ...opts },
+  };
+  scheduleRefreshTasks.set(deviceId, task);
+  task.promise = drainScheduleRefreshTask(deviceId, task);
+  return task.promise;
+}
+
+async function drainScheduleRefreshTask(
+  deviceId: string,
+  task: ScheduleRefreshTask,
+): Promise<ScheduleRefreshOutcome> {
+  let outcome: ScheduleRefreshOutcome = { result: 'gave-up' };
+  try {
+    do {
+      if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== task.lifecycleEpoch)
+        return { result: 'superseded' };
+      task.rerun = false;
+      outcome = await runRefreshRemoteDeviceSchedule(deviceId, task.opts);
+      if (outcome.result === 'revoked') return outcome;
+      if (
+        task.rerun &&
+        task.rerunEpoch !== undefined &&
+        !remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, task.rerunEpoch)
+      ) {
+        return { result: 'superseded' };
+      }
+    } while (task.rerun);
+    return outcome;
+  } finally {
+    if (scheduleRefreshTasks.get(deviceId) === task) scheduleRefreshTasks.delete(deviceId);
+  }
 }
 
 async function probeMissingSessionStatuses(
@@ -536,64 +707,6 @@ async function runRefreshRemoteDeviceSessions(
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
       }
-      if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
-      if (opts.scope === 'schedule' || opts.scope === 'both') {
-        if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
-        const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
-        let scheduleIndexError: unknown;
-        if (isRemoteChannelBackedOff(deviceId, 'maker:schedule:list-sidebar-index-runs', lifecycleEpoch)) {
-          scheduleIndexError = new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] cached unsupported');
-        } else {
-          const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
-          try {
-            const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
-            const index = await readRemoteScheduleIndex(deviceId);
-            if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
-              return 'superseded';
-            if (!pendingIndex.commit(index)) return 'superseded';
-            if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
-              lastScheduleIndexRead.set(deviceId, indexRead);
-            }
-          } catch (error) {
-            // Older peers may not expose this existing channel. Keep the last mirror;
-            // failure of optional schedule metadata must not hide a valid session list.
-            if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
-            if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list-sidebar-index-runs') !== null) {
-              markRemoteChannelUnsupported(
-                deviceId,
-                'maker:schedule:list-sidebar-index-runs',
-                lifecycleEpoch,
-              );
-            }
-            scheduleIndexError = error;
-            log.debug('remote schedule index unavailable');
-          } finally {
-            pendingIndex.release();
-          }
-        }
-        // 与现有首拉、重连及 schedule push 共用刷新与代次保护，每设备一份列表。
-        // 不能从 run 索引猜绑定：尚未首次运行、绑定多个调度、解除绑定都需要当前列表。
-        if (!isRemoteChannelBackedOff(deviceId, 'maker:schedule:list', lifecycleEpoch)) {
-          try {
-            if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
-            if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
-            const raw = await window.electronAPI.deviceLink.invoke(
-              deviceId, 'maker:schedule:list', [null, { sessionBindings: true }],
-            );
-            if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
-            remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
-          } catch (error) {
-            if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
-            if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list') !== null) {
-              markRemoteChannelUnsupported(deviceId, 'maker:schedule:list', lifecycleEpoch);
-            }
-            // 辅助信息读取失败保留上次镜像；后续既有 push/重连重查，不影响任务列表。
-            log.debug('remote schedule bindings unavailable');
-          }
-        }
-        // 老端的 run 索引不可用也不阻止读取绑定；索引自身仍沿用原有失败处理。
-        if (scheduleIndexError && opts.scope === 'schedule') throw scheduleIndexError;
-      }
       return remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)
         ? 'ok'
         : 'superseded';
@@ -626,4 +739,110 @@ async function runRefreshRemoteDeviceSessions(
     }
   }
   return 'gave-up';
+}
+
+async function runRefreshRemoteDeviceSchedule(
+  deviceId: string,
+  opts: ScheduleRefreshOptions = {},
+): Promise<ScheduleRefreshOutcome> {
+  const sleep = opts.sleep ?? realSleep;
+  const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  const epoch = remoteProjectsStore.nextScheduleSnapshotEpoch(deviceId);
+  let timeoutAttempts = 0;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (unresponsiveDevicesStore.has(deviceId)) return { result: 'gave-up' };
+    if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
+      return { result: 'superseded' };
+    try {
+      const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
+      let scheduleIndexError: unknown;
+      let committedIndex: RemoteScheduleIndex | undefined;
+      if (isRemoteChannelBackedOff(deviceId, 'maker:schedule:list-sidebar-index-runs', lifecycleEpoch)) {
+        scheduleIndexError = new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] cached unsupported');
+      } else {
+        const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
+        try {
+          const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
+          const index = await readRemoteScheduleIndex(deviceId);
+          if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
+            return { result: 'superseded' };
+          if (!pendingIndex.commit(index)) return { result: 'superseded' };
+          committedIndex = index;
+          if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
+            lastScheduleIndexRead.set(deviceId, indexRead);
+          }
+        } catch (error) {
+          // Older peers may not expose this existing channel. Keep the last mirror;
+          // failure of optional schedule metadata must not hide a valid session list.
+          if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+          if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list-sidebar-index-runs') !== null) {
+            markRemoteChannelUnsupported(
+              deviceId,
+              'maker:schedule:list-sidebar-index-runs',
+              lifecycleEpoch,
+            );
+          }
+          scheduleIndexError = error;
+          log.debug('remote schedule index unavailable');
+        } finally {
+          pendingIndex.release();
+        }
+      }
+      // 与现有首拉、重连及 schedule push 共用刷新与代次保护，每设备一份列表。
+      // 不能从 run 索引猜绑定：尚未首次运行、绑定多个调度、解除绑定都需要当前列表。
+      if (
+        opts.includeBindings !== false &&
+        !isRemoteChannelBackedOff(deviceId, 'maker:schedule:list', lifecycleEpoch)
+      ) {
+        try {
+          if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
+            return { result: 'superseded' };
+          if (unresponsiveDevicesStore.has(deviceId)) return { result: 'gave-up' };
+          const raw = await window.electronAPI.deviceLink.invoke(
+            deviceId, 'maker:schedule:list', [null, { sessionBindings: true }],
+          );
+          if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
+            return { result: 'superseded' };
+          remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
+        } catch (error) {
+          if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+          if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list') !== null) {
+            markRemoteChannelUnsupported(deviceId, 'maker:schedule:list', lifecycleEpoch);
+          }
+          // 辅助信息读取失败保留上次镜像；后续既有 push/重连重查，不影响任务列表。
+          log.debug('remote schedule bindings unavailable');
+        }
+      }
+      // 老端的 run 索引不可用也不阻止读取绑定；索引自身仍沿用原有失败处理。
+      if (scheduleIndexError && !opts.tolerateIndexFailure) throw scheduleIndexError;
+      return remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch)
+        ? { result: 'ok', index: committedIndex }
+        : { result: 'superseded' };
+    } catch (err) {
+      if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch)) {
+        return { result: 'superseded' };
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes(ACCESS_REVOKED_MARKER)) {
+        log.debug(`refreshRemoteDeviceSchedule access revoked for ${deviceId.slice(0, 8)}`);
+        return { result: 'revoked', error: err };
+      }
+      if (message.includes(TIMEOUT_MARKER)) timeoutAttempts++;
+      const canRetry =
+        attempt < maxAttempts - 1 &&
+        timeoutAttempts < MAX_TIMEOUT_ATTEMPTS &&
+        isTransientRemoteError(message);
+      if (!canRetry) {
+        log.debug(`refreshRemoteDeviceSchedule gave up for ${deviceId.slice(0, 8)}`, err);
+        return { result: 'gave-up', error: err };
+      }
+      log.debug(
+        `refreshRemoteDeviceSchedule transient for ${deviceId.slice(0, 8)} (attempt ${attempt + 1}/${maxAttempts}), retrying`,
+        message,
+      );
+      await sleep(backoffMs(attempt));
+    }
+  }
+  return { result: 'gave-up' };
 }

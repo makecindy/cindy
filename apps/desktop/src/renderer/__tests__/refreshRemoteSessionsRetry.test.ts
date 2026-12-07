@@ -18,6 +18,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import {
+  readAndSyncRemoteScheduleIndex,
   refreshRemoteDeviceSessions,
   isTransientRemoteError,
 } from '@/features/device-link/refreshRemoteSessions';
@@ -1198,6 +1199,87 @@ describe('remote schedule mirror', () => {
     pending.resolve(snapshot(10));
     expect(await refresh).toBe('superseded');
     expect(remoteProjectsStore.getSessionScheduleInfo('schedule-session')).toBeUndefined();
+  });
+
+  // Regression (Remote schedule refresh: superseded): tag-catalog pushes bump session epochs,
+  // and concurrent sessions:list reads used to share single-flight state with schedule refreshes.
+  // Production entrypoint + real store; unit tier with explicit deferred gates.
+  it('keeps schedule refresh alive across applyTagCatalog and concurrent sessions:list without swallowing index errors', async () => {
+    const device = did();
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    const sessionsPending = deferred<Session[]>();
+    const schedulePending = deferred<unknown>();
+    invoke.mockImplementation((_peer: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return sessionsPending.promise;
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return schedulePending.promise;
+      if (channel === 'maker:schedule:list') return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+
+    const sessionsRefresh = refreshRemoteDeviceSessions(device, 'Remote', { scope: 'sessions', sleep: noSleep });
+    const scheduleRefresh = refreshRemoteDeviceSessions(device, undefined, { scope: 'schedule', sleep: noSleep });
+
+    // Tag catalog push invalidates the in-flight sessions snapshot, NOT the schedule refresh.
+    remoteProjectsStore.applyTagCatalog(device, []);
+    schedulePending.resolve(snapshot(10));
+    sessionsPending.resolve([session('schedule-session')]);
+
+    expect(await scheduleRefresh).toBe('ok');
+    expect(await sessionsRefresh).toBe('superseded');
+    expect(remoteProjectsStore.getSessionScheduleInfo('schedule-session')?.hasUnreadFailedRun).toBe(false);
+
+    // Concurrent sessions refresh must not widen scope:schedule into scope:both and swallow index errors.
+    const sessionsPending2 = deferred<Session[]>();
+    invoke.mockImplementation((_peer: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return sessionsPending2.promise;
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.reject(new Error('index boom'));
+      return Promise.resolve([]);
+    });
+    const sessions2 = refreshRemoteDeviceSessions(device, 'Remote', { scope: 'sessions', sleep: noSleep });
+    const schedule2 = refreshRemoteDeviceSessions(device, undefined, { scope: 'schedule', maxAttempts: 1, sleep: noSleep });
+    expect(await schedule2).toBe('gave-up');
+    sessionsPending2.resolve([session('schedule-session')]);
+    expect(await sessions2).toBe('ok');
+  });
+
+  it('commits remote schedule index in one round-trip and fails closed on disconnect', async () => {
+    const device = did();
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    invoke.mockResolvedValueOnce(snapshot(20));
+
+    const synced = await readAndSyncRemoteScheduleIndex(device);
+    expect(synced.status).toBe('ok');
+    if (synced.status === 'ok') {
+      expect(synced.index.get('schedule-session')?.hasUnreadFailedRun).toBe(false);
+    }
+    expect(remoteProjectsStore.getSessionScheduleInfo('schedule-session')?.hasUnreadFailedRun).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith(device, 'maker:schedule:list-sidebar-index-runs', []);
+
+    const pending = deferred<unknown>();
+    invoke.mockReturnValueOnce(pending.promise);
+    const midDisconnect = readAndSyncRemoteScheduleIndex(device);
+    remoteProjectsStore.markDeviceDisconnected(device);
+    pending.resolve(snapshot(30));
+    expect(await midDisconnect).toEqual({ status: 'superseded' });
+  });
+
+  it('does not drop a refresh started on the microtask right after a prior task settles', async () => {
+    const device = did();
+    const firstPending = deferred<Session[]>();
+    invoke
+      .mockReturnValueOnce(firstPending.promise)
+      .mockResolvedValueOnce([session('second-read')]);
+
+    const first = refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep });
+    firstPending.resolve([session('first-read')]);
+    // Immediately queue a follow-up in the settlement continuation before any extra .finally turn.
+    const second = first.then(() => refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep }));
+
+    expect(await first).toBe('ok');
+    expect(await second).toBe('ok');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(remoteProjectsStore.getDeviceSessions(device).map((row) => row.id)).toEqual(['second-read']);
   });
 });
 

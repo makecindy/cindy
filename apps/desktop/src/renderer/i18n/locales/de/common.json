@@ -19570,6 +19570,11 @@
       "markedAsRead_one": "{{count}} Ausführung als gelesen markiert",
       "markedAsRead_other": "{{count}} Ausführungen als gelesen markiert",
       "markAllReadFailed": "Ausführungen konnten nicht als gelesen markiert werden: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "Status der Fernverbindung hat sich geändert; erneut versuchen",
+        "gaveUp": "Remote-Computer ist vorübergehend nicht erreichbar; Verbindung prüfen und erneut versuchen",
+        "revoked": "Der Zugriff auf diesen Computer wurde widerrufen"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI erforderlich",
         "description": "Verbinde Cindy AI unter Modellanbieter, bevor du Nachrichten sendest — klicke unten, um die Einstellungen zu öffnen",
