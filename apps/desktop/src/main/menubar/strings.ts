@@ -47,6 +47,8 @@ export function buildMenubarUiStrings(
 ): MenubarStrings {
   const hasOne = new Intl.PluralRules(locale).resolvedOptions().pluralCategories.includes('one');
   const strings: MenubarStrings = {};
+  const auxiliaryLabel = raw('usageHistory.auxiliary.label');
+  if (auxiliaryLabel !== null) strings['harness.auxiliary'] = auxiliaryLabel;
   const families = new Set<string>();
   for (const key of keys) {
     const match = key.match(PLURAL_SUFFIX);

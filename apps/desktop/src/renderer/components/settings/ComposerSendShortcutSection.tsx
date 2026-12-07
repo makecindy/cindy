@@ -2,7 +2,6 @@ import { personalizationDetailsSettings } from './PersonalizationDetails.setting
 import { useTranslation } from 'react-i18next';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { Switch } from '@/components/ui/switch';
 import { useComposerFollowUpPreference } from '@/hooks/useComposerFollowUpPreference';
 import {
   getComposerModifierShortcutLabel,
@@ -47,29 +46,38 @@ export function ComposerSendShortcutSection() {
   const { t } = useTranslation();
   const { preference, setPreference } = useComposerSendShortcutPreference();
   const shortcut = getComposerModifierShortcutLabel(window.electronAPI?.platform);
+  const sendShortcutSetting = personalizationDetailsSettings.composerSendShortcutLabel;
+  const sendShortcutOptions = (sendShortcutSetting.options ?? []).map(({ value, labelKey }) => ({
+    value,
+    label: t(labelKey, { shortcut }),
+  }));
+  const hintKey =
+    preference === 'modifier-enter'
+      ? 'settings.composer.sendShortcut.hintModifierEnter'
+      : preference === 'smart'
+        ? 'settings.composer.sendShortcut.hintSmart'
+        : sendShortcutSetting.descriptionKey;
 
   return (
     <SettingsSection title={t('settings.composer.title')}>
       <SettingsCard>
         <SettingsRow
-          title={t(personalizationDetailsSettings.composerSendShortcutLabel.titleKey, { shortcut })}
-          hint={t(
-            preference === 'modifier-enter'
-              ? 'settings.composer.sendShortcut.hintModifierEnter'
-              : personalizationDetailsSettings.composerSendShortcutLabel.descriptionKey,
-            { shortcut },
-          )}
+          className="cindy-segmented-row"
+          title={t(sendShortcutSetting.titleKey, { shortcut })}
+          hint={t(hintKey, { shortcut })}
           trailing={
-            <div className="flex shrink-0 items-center gap-2">
-              <Switch data-setting-id={personalizationDetailsSettings.composerSendShortcutLabel.id}
-                checked={preference === 'modifier-enter'}
-                onCheckedChange={(enabled) => {
-                  const result = setPreference(enabled ? 'modifier-enter' : 'enter');
+            <div className="cindy-segmented-row-actions">
+              <SegmentedControl
+                data-setting-id={sendShortcutSetting.id}
+                aria-label={t('settings.composer.sendShortcut.ariaLabel', { shortcut })}
+                value={preference}
+                onValueChange={(next) => {
+                  const result = setPreference(next);
                   if (!result.ok && result.conflict === 'composer-voice-input') {
                     toast.error(t('settings.shortcuts.errors.composerVoiceConflict'));
                   }
                 }}
-                aria-label={t('settings.composer.sendShortcut.ariaLabel', { shortcut })}
+                options={sendShortcutOptions}
               />
             </div>
           }

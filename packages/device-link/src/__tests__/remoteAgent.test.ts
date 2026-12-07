@@ -223,7 +223,7 @@ describe('remote agent channel', () => {
       .toEqual({ t: 'closed', reason: 'ended' });
   });
 
-  // 转分享(provider-sharing.md §4.3)：组所在电脑把它分享的人报给分享来的组内电脑，由那台的主人逐人同意。
+  // 转分享(provider-sharing.md §4.3)：组所在电脑把它分享的人报给分享来的组内电脑，由那台电脑的拥有者逐人同意。
   it('parses the reshare op, its result and the consent capability', () => {
     const key = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
     const other = 'b1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -333,6 +333,10 @@ describe('remote agent channel', () => {
     const caps = { version: 1, agents: [{ kind: 'pi', available: true }, { kind: 'acp', available: true }], maxRuns: 4, uploadChunkBytes: 1024, maxPayloadBytes: 4096 };
     expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngines');
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: 'yes' })).not.toHaveProperty('pluginEngines');
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngineLocalApplication');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngineLocalApplication: 'yes' })).not.toHaveProperty('pluginEngineLocalApplication');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineLocalApplication: true }))
+      .toMatchObject({ pluginEngineLocalApplication: true });
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true })).toMatchObject({ pluginEngines: true, agents: [{ kind: 'pi', available: true }] });
   });
 

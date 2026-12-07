@@ -4,6 +4,7 @@ import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { getRemoteSessionActivity, subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { isReviewSessionSource } from '../../shared/sessionSource';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
 export type SessionEventNotificationKind = 'done' | 'error' | 'needs-reply';
 
@@ -47,7 +48,7 @@ export const BOT_GROUP_LANE_SESSION: unique symbol = Symbol('bot-group-lane-sess
  *   and notify again once the user shows them in the task list.
  */
 export async function isReviewSessionNotificationTarget(sessionId: string): Promise<boolean> {
-  const row = await window.electronAPI.localDb.sessions.get(sessionId).catch(() => null);
+  const row = await readLocalSessionInFlight(sessionId).catch(() => null);
   return (
     !!row
     && typeof row === 'object'
@@ -153,7 +154,7 @@ export function sendSessionEventNotification(
 async function sendUnhandledHandoffFeishuNotification(sessionId: string, title: string, requestId: string): Promise<void> {
   const owner = getDataOwnerGeneration();
   try {
-    const row = await window.electronAPI.localDb.sessions.get(sessionId);
+    const row = await readLocalSessionInFlight(sessionId);
     // Missing session data is not proof of a valid local notification target.
     if (!row || typeof row !== 'object' || Array.isArray(row)) return;
     if (!isDataOwnerGenerationCurrent(owner) || !getFeishuNotificationsEnabled()

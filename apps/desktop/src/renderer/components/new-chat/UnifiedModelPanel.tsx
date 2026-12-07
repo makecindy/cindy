@@ -9,10 +9,15 @@ import {
 } from '@/state/providerShareFavorites';
 import {
   isPluginEngineSelectable,
+  isPureHostRoutedPluginEngine,
   isSamePluginEngineChoice,
+  matchingHostRoutedPluginHarnesses,
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  resolveHostRoutedPluginHarnessModelId,
   visiblePluginEngineChoices,
+  type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
-import { isPluginEngineEffort } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, pluginEngineHostRoutedProviderId } from '../../../shared/pluginEngines';
 import {
   isPluginEngineFavoriteActive,
   matchesPluginEngineFavoriteQuery,
@@ -84,6 +89,7 @@ import type { ModelMemoryAccessors } from './ModelSelector';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import { ProviderRailMark, UnifiedFlyoutHost } from './UnifiedFlyoutHost';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
@@ -312,6 +318,17 @@ export interface UnifiedModelPanelProps {
     providerId: string,
     modelId: string,
   ) => { providerId: string; modelId: string } | null;
+  /** 已存插件引擎收藏的来源别名解析(真实成员并入 `sroute:` 合并插件引擎后映射到合并条目)。 */
+  resolveStoredPluginEngineAlias?: (
+    providerId: string,
+    modelId: string,
+    deviceId?: string | null,
+  ) => { providerId: string; modelId: string } | null;
+  /** 把合并插件引擎虚拟行(`sroute:`)映射回收藏落盘用的真实成员身份。 */
+  resolveStoredPluginEngineIdentity?: (
+    providerId: string,
+    modelId: string,
+  ) => { providerId: string; modelId: string; deviceId?: string } | null;
   /** 保留付费模型为锁定展示行，并把点击交给统一付费提示。 */
   includePaymentRequired?: boolean;
   paymentRequiredLabel?: string;
@@ -513,8 +530,8 @@ export interface UnifiedModelPanelProps {
    * 见 model-selector-unified §1.2 行规则。定宽测量仍按宽排法量。
    */
   narrowRows?: boolean;
-  /** Keep intrinsic sizing independent of responsive row layout in route fields. */
-  keepWidthSizer?: boolean;
+  /** Content-width settings pickers size from the full catalog's wide rows. */
+  sizeFromCatalog?: boolean;
   /** 窄排法的档位缩写(英文用 compactEnglishEffortLabel,如 Extra High → Extra;其它语言与全称相同)。 */
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   /**
@@ -604,6 +621,8 @@ function UnifiedModelPanelContent({
   routeUsageMember,
   resolveStoredProviderAlias,
   resolveStoredIdentity,
+  resolveStoredPluginEngineAlias,
+  resolveStoredPluginEngineIdentity,
   includePaymentRequired = false,
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
@@ -627,7 +646,7 @@ function UnifiedModelPanelContent({
   panelElement,
   overlayClassName,
   narrowRows = false,
-  keepWidthSizer = false,
+  sizeFromCatalog = false,
   compactEffortLabelOf,
   catalogNotice,
   emptyCatalogNotice,
@@ -679,8 +698,10 @@ function UnifiedModelPanelContent({
     [visiblePluginEngines],
   );
   const directPluginEngines = useMemo(
-    () => (visiblePluginEngines?.engines ?? []).filter((engine) => !isSourceRouteProviderId(engine.providerId)),
-    [visiblePluginEngines],
+    () => (visiblePluginEngines?.engines ?? []).filter((engine) =>
+      !isSourceRouteProviderId(engine.providerId)
+      && (!isPureHostRoutedPluginEngine(engine) || isSamePluginEngineChoice(pluginEngines?.active, engine))),
+    [visiblePluginEngines, pluginEngines?.active],
   );
   const pluginEngineTabs = useMemo<readonly PluginEngineRailTab[] | undefined>(() => {
     if (pluginEngineTabsProp) return pluginEngineTabsProp;
@@ -839,8 +860,13 @@ function UnifiedModelPanelContent({
   // 选中配置与 ChatInput 的展示快照一致:意图期的 model / effort / fast 已是目标值,
   // Harness 也取 pendingTarget。currentAgent 仍用于其它行的默认引擎,
   // runtimeAgent 仍用于切换确认;显示目标不代表运行时已经切换。
+  // 待用合并供应商路由(`sroute:`)指向跨引擎目标时，liveAgentKind 表达待用路由的引擎，优先于旧运行会话。
   // keepModel、isLiveRow 与选中行 forceEngine 共用这一口径。
-  const liveEngineAgent = sessionEngineFilter?.pendingTarget ?? sessionAgent ?? liveAgentKind;
+  const liveEngineAgent =
+    sessionEngineFilter?.pendingTarget
+    ?? (isSourceRouteProviderId(selected.providerId) && liveAgentKind ? liveAgentKind : null)
+    ?? sessionAgent
+    ?? liveAgentKind;
   /**
    * 选中行豁免(`keepModel`)只对**已建会话**开:
    *   - `scope:'session'` = 面板画的是一个正在跑的会话,它选中的模型即便被下架 / 停用也必须
@@ -1033,16 +1059,18 @@ function UnifiedModelPanelContent({
       : null),
     [routeSub, mergedPluginEngines],
   );
-  // 列表按哪一格算：停在某个合并后的供应商上时，就是那个供应商自己的列表(它的收藏、它的模型、已隐藏的)；
+  // 列表按哪一格算：停在某个合并后的供应商/插件引擎上时，就是那个路由自己的列表(它的收藏、它的模型、已隐藏的)；
   // 停在「全部」的「最近 / 收藏」页签上时，按对应子视图筛列表。
   const listRail = useMemo<UnifiedRailFilter>(
     () => (routeSub !== null && routeSub !== ROUTE_ALL && routeSub !== ROUTE_GROUPS && !selectedMergedPluginEngine
       ? { kind: 'provider', providerId: routeSub }
-      : allSub === ALL_SUB_RECENT
-        ? { kind: 'recent' }
-        : allSub === ALL_SUB_FAVORITES
-          ? { kind: 'favorites' }
-          : effectiveRail),
+      : selectedMergedPluginEngine
+        ? { kind: 'plugin-engine', providerId: selectedMergedPluginEngine.providerId }
+        : allSub === ALL_SUB_RECENT
+          ? { kind: 'recent' }
+          : allSub === ALL_SUB_FAVORITES
+            ? { kind: 'favorites' }
+            : effectiveRail),
     [routeSub, selectedMergedPluginEngine, allSub, effectiveRail],
   );
   // 二级菜单停在「全部」：只列合并后的供应商那几段(自己排的路由由 modelGroupsView 画在它们前面)。
@@ -1317,8 +1345,9 @@ function UnifiedModelPanelContent({
         homeDeviceId: favoritesHomeDeviceId,
         sharedFavoriteSources,
         running: pluginEngines.running,
+        ...(resolveStoredPluginEngineAlias ? { resolveAlias: resolveStoredPluginEngineAlias } : {}),
       });
-  }, [pluginEngines, selectionPolicy, favoritesHomeDeviceId, sharedFavoriteSources]);
+  }, [pluginEngines, selectionPolicy, favoritesHomeDeviceId, sharedFavoriteSources, resolveStoredPluginEngineAlias]);
   const defaultPluginModelLabel = t('newChat.pluginEngines.defaultModel');
   const matchesPluginFavorite = useCallback(
     (resolved: ResolvedPluginEngineFavorite, q: string) =>
@@ -1453,7 +1482,11 @@ function UnifiedModelPanelContent({
           key: providerId,
           label: short,
           ...(full && full !== short ? { tip: full } : {}),
-          icon: <PluginEngineIcon iconDataUrl={mergedEngine.iconDataUrl} size={15} />,
+          icon: (
+            <RouteSourceMark markSize={14}>
+              <PluginEngineIcon iconDataUrl={mergedEngine.iconDataUrl} size={14} />
+            </RouteSourceMark>
+          ),
         };
       }
       const full = providerHeading(providerId);
@@ -1462,7 +1495,11 @@ function UnifiedModelPanelContent({
         key: providerId,
         label: short,
         ...(full && full !== short ? { tip: full } : {}),
-        icon: <ProviderRailMark providerId={providerId} providers={providers} />,
+        icon: (
+          <RouteSourceMark markSize={14}>
+            <ProviderRailMark providerId={providerId} providers={providers} />
+          </RouteSourceMark>
+        ),
       };
     }),
   ]), [routeSub, hasUserRoutes, mergedRouteIds, mergedPluginEngines, pluginEngineChoiceLabel, providerHeading, routeTabLabel, providers, t]);
@@ -1640,15 +1677,48 @@ function UnifiedModelPanelContent({
       return applied;
     });
   };
+  const storedPluginFavoriteTarget = (
+    engine: PluginEngineChoice,
+    modelId?: string,
+  ): { providerId: string; modelId: string; deviceId?: string } | null => {
+    if (!isSourceRouteProviderId(engine.providerId)) {
+      return {
+        providerId: engine.providerId,
+        modelId: modelId ?? '',
+        ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+      };
+    }
+    if (!resolveStoredPluginEngineIdentity) return null;
+    if (modelId !== undefined) {
+      return resolveStoredPluginEngineIdentity(engine.providerId, modelId);
+    }
+    for (const model of engine.models) {
+      const target = resolveStoredPluginEngineIdentity(engine.providerId, model.id);
+      if (target && pluginEngineFavoriteProviderId(target, pluginFavoriteEncodeOptions) !== null) {
+        return target;
+      }
+    }
+    if (engine.defaultModelAllowed !== false) {
+      const target = resolveStoredPluginEngineIdentity(engine.providerId, PLUGIN_ENGINE_DEFAULT_MODEL);
+      if (target && pluginEngineFavoriteProviderId(target, pluginFavoriteEncodeOptions) !== null) {
+        return target;
+      }
+    }
+    return null;
+  };
   const pluginEngineFavoritesController: PluginEngineFavoritesController | undefined =
     pluginEngines && selectionPolicy === 'personalized'
       ? {
-          canFavorite: (engine) =>
-            pluginEngineFavoriteProviderId(engine, pluginFavoriteEncodeOptions) !== null,
+          canFavorite: (engine, modelId) => {
+            const target = storedPluginFavoriteTarget(engine, modelId);
+            return !!target && pluginEngineFavoriteProviderId(target, pluginFavoriteEncodeOptions) !== null;
+          },
           addFavorite: (engine, modelId, effort, flashKey) => {
+            const target = storedPluginFavoriteTarget(engine, modelId);
+            if (!target) return;
             const config = pluginEngineFavoriteConfig(
-              engine,
-              modelId,
+              target,
+              target.modelId,
               effort,
               pluginFavoriteEncodeOptions,
             );
@@ -1687,9 +1757,10 @@ function UnifiedModelPanelContent({
                 modelId: resolved.row.id,
                 ...(resolved.engine.deviceId ? { deviceId: resolved.engine.deviceId } : {}),
               };
+              const applyEffort = pluginEngines.onSelectEffort ?? pluginEngines.onSelect;
               if (live) {
                 try {
-                  const res = pluginEngines.onSelect({ ...selectionBase, effort: nextEffort });
+                  const res = applyEffort({ ...selectionBase, effort: nextEffort });
                   const applied = typeof res === 'object' ? await res : res;
                   if (applied === false) return false;
                 } catch {
@@ -1701,7 +1772,7 @@ function UnifiedModelPanelContent({
               } catch {
                 if (live && resolved.effort) {
                   try {
-                    await pluginEngines.onSelect({ ...selectionBase, effort: resolved.effort });
+                    await applyEffort({ ...selectionBase, effort: resolved.effort });
                   } catch {
                     // Best-effort rollback; error toast still informs the user.
                   }
@@ -2201,11 +2272,12 @@ function UnifiedModelPanelContent({
    *
    * Rank the full catalog with text metrics and give `w-max` one actual row
    * and group label. A windowed All view needs the probe as well because most
-   * of its rows have no DOM. Narrow rows also measure through the probe: the probe keeps the
-   * wide layout, so switching to narrow rows can never shrink the panel that triggered it.
+   * of its rows have no DOM. For content-width settings pickers, the probe stays mounted
+   * across the responsive threshold, and the visible list follows its width. Otherwise
+   * swapping the probe or changing a row's layout can move the panel back across the threshold.
    */
   const widthSizerActive =
-    !deferCatalog && (keepWidthSizer || narrowRows || windowed || listRail.kind !== 'all' || query.trim() !== '');
+    !deferCatalog && (sizeFromCatalog || narrowRows || windowed || listRail.kind !== 'all' || query.trim() !== '');
   const widthSizerSections = useMemo(
     () =>
       widthSizerActive
@@ -2652,6 +2724,9 @@ function UnifiedModelPanelContent({
             // 底部加宽到 12px:滚到底时最后一行不贴着面板底边/footer(Chris 2026-08-13:
             // 「最底部稍微放宽一点高度」)。
             'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2 pb-3 [scrollbar-gutter:stable]',
+            // Give the scroll area the width resolved from the probe, without feeding its
+            // filtered or responsive rows back into the panel's intrinsic measurement.
+            sizeFromCatalog && widthCandidates?.row && 'w-0 min-w-full',
             'overflow-x-hidden',
             // min-h-0 是能不能滚到底的关键:flex item 的默认 min-height:auto 会让它按内容
             // 撑开、拒绝收缩,于是超出面板的部分被外层裁掉且**滚不到**(2026-08-13 实测:
@@ -2719,16 +2794,19 @@ function UnifiedModelPanelContent({
                 ? (modelGroupsAutoView ?? modelGroupsView)
                 : modelGroupsView) ?? null
           ) : effectiveRail.kind === 'model-groups' && selectedMergedPluginEngine && visiblePluginEngines ? (
-            <PluginEnginesSection
-              picker={{ ...visiblePluginEngines, engines: [selectedMergedPluginEngine] }}
-              query=""
-              usageScope={pluginUsageScope}
-              showsSourceRow={false}
-              onPicked={() => onPluginEnginePicked?.()}
-              {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
-              panelElement={panelElement}
-              {...(overlayClassName !== undefined ? { overlayClassName } : {})}
-            />
+            <>
+              {favoritesSection ? renderSection(favoritesSection) : null}
+              <PluginEnginesSection
+                picker={{ ...visiblePluginEngines, engines: [selectedMergedPluginEngine] }}
+                query=""
+                usageScope={pluginUsageScope}
+                showsSourceRow={false}
+                onPicked={() => onPluginEnginePicked?.()}
+                {...(pluginEngineFavoritesController ? { favorites: pluginEngineFavoritesController } : {})}
+                panelElement={panelElement}
+                {...(overlayClassName !== undefined ? { overlayClassName } : {})}
+              />
+            </>
           ) : effectiveRail.kind === 'plugin-engine' ? (
             <>
               {favoritesSection ? renderSection(favoritesSection) : null}
@@ -2761,7 +2839,9 @@ function UnifiedModelPanelContent({
                 role="status"
                 className="flex items-center justify-center gap-1.5 px-3 py-6 text-13 text-[var(--text-tertiary)]"
               >
-                <Loader2 size={13} className="shrink-0 animate-spinner motion-reduce:animate-none" />
+                <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                  <Loader2 size={13} />
+                </span>
                 {t('newChat.modelSelector.unified.remoteLoading')}
               </div>
             )
@@ -2988,6 +3068,39 @@ function UnifiedModelPanelContent({
                 }
                 harnessOnly={harnessOnly}
                 engineLocked={!harnessOnly && effectiveRail.kind === 'engine'}
+                pluginHarnesses={pluginEngines ? matchingHostRoutedPluginHarnesses(
+                  pluginEngines.engines,
+                  target.entry,
+                  deviceId,
+                  providers.find((item) => item.id === target.entry.providerId),
+                ).map((engine) => {
+                  const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, target.entry.providerId);
+                  const routedModelId = resolveHostRoutedPluginHarnessModelId(
+                    engine,
+                    target.entry,
+                    config.agent,
+                    config.wireModelId ?? target.entry.modelId,
+                  );
+                  return {
+                    engine,
+                    active: pluginEngines.active?.providerId === routedProviderId
+                      && (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null),
+                    onSelect: () => {
+                      void runExternal(async () => {
+                        const result = pluginEngines.onSelect({
+                          providerId: routedProviderId,
+                          modelId: routedModelId,
+                          permissionMode: engine.defaultPermissionMode,
+                          ...(config.effort && isPluginEngineEffort(config.effort) ? { effort: config.effort } : {}),
+                          ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+                        });
+                        const applied = typeof result === 'object' ? await result : result;
+                        if (applied !== false) onPluginEnginePicked?.();
+                        return applied;
+                      });
+                    },
+                  };
+                }) : undefined}
                 onEngineChange={(engine) => {
                   if (harnessOnly) {
                     const next = resolveUnifiedRowConfig({ entry: target.entry, forceEngine: engine });

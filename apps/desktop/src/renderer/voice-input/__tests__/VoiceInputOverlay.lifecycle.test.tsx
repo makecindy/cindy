@@ -14,7 +14,6 @@ vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({ useCodexSessionExpiredPrompt: () => mocks.prompt, isCodexSessionExpiredError: () => false }));
 vi.mock('@/hooks/useCodexAuth', () => ({ useCodexAuth: () => ({ state: { kind: 'disconnected' } }), isChatGptConnectionConnected: () => false }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({ getVoiceInputSettings: () => mocks.settings, subscribeVoiceInputSettings: () => () => {}, adviseAndRecordVoiceInputDictionaryLearning: vi.fn() }));
-vi.mock('@/hooks/useVoiceInputHistory', () => ({ recordVoiceInputHistory: () => null, updateVoiceInputHistoryEntry: vi.fn() }));
 vi.mock('@/hooks/useVoiceInputUsageStats', () => ({ recordVoiceInputUsage: vi.fn(), recordVoiceInputRefinementUsage: vi.fn() }));
 vi.mock('../workletUrl', () => ({ getVoiceInputWorkletUrl: () => '' }));
 vi.mock('../audioContextPool', () => ({ prewarmVoiceInputAudio: vi.fn().mockResolvedValue(undefined) }));
@@ -65,6 +64,8 @@ function mount() {
     muteSystemAudio: vi.fn().mockResolvedValue({ ok: true }), restoreSystemAudio: vi.fn().mockResolvedValue({ ok: true }),
     appendAudio: vi.fn(), drainAudioQueue: vi.fn().mockResolvedValue({ ok: true }),
     pasteIntoFocusedTarget: vi.fn().mockResolvedValue({ ok: true }),
+    recordOverlayHistory: vi.fn().mockResolvedValue(null),
+    updateOverlayHistory: vi.fn().mockResolvedValue(undefined),
   };
   vi.stubGlobal('electronAPI', { platform: 'darwin', voiceInput: api });
   const view = render(<VoiceInputOverlay />);
@@ -75,6 +76,27 @@ beforeEach(() => { vi.useFakeTimers(); mocks.capture.mockReset(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', () => {
+  it('updates the history selected by Main even when refinement arrives before the record receipt', async () => {
+    const h = mount();
+    const record = deferred<{ id: string; ownerGeneration: number }>();
+    h.api.recordOverlayHistory.mockReturnValueOnce(record.promise);
+    await act(async () => h.command('start'));
+    const segment = { id: 'segment-1', source: 'mic' as const, updatedAt: 0 };
+    await act(async () => {
+      h.receive({ type: 'submitted', runId: 'run-1', text: 'raw', segment: { ...segment, status: 'submitted', text: 'raw' } });
+      h.receive({
+        type: 'refined', runId: 'run-1', text: 'refined',
+        segment: { ...segment, status: 'refined', text: 'refined', basedOnText: 'raw' },
+        range: { id: 'range-1', segmentIds: [segment.id], startOffset: 0, endOffset: 3, userTouched: false },
+      });
+    });
+    expect(h.api.recordOverlayHistory).toHaveBeenCalledExactlyOnceWith('raw');
+    expect(h.api.updateOverlayHistory).not.toHaveBeenCalled();
+    const receipt = { id: 'existing-row', ownerGeneration: 4 };
+    await act(async () => record.resolve(receipt));
+    expect(h.api.updateOverlayHistory).toHaveBeenCalledExactlyOnceWith(receipt, 'refined', 'raw');
+  });
+
   // Unit: the real overlay's native command/Escape/event entry points. Existing
   // source guards never render the cached window or delay provider replies.
   // Hardware capture/ASR are simulated; no Electron or OS audio claim is made.

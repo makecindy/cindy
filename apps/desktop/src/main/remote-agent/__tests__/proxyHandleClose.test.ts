@@ -2,7 +2,7 @@
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
-import { AgentNotAuthenticatedError, Session, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
 import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink } from '../controller/proxyHandle';
@@ -105,6 +105,37 @@ describe('remote stream close settles the product turn', () => {
       await vi.waitFor(() => expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done', generation: 1 }));
       expect(f.controller.isQuiet()).toBe(true);
       expect(f.seen.filter(e => e.type === 'error')).toEqual([]);
+      f.deliver({ t: 'closed', reason: 'ended' });
+      await f.finish();
+    } finally { await f.session.close(); }
+  });
+
+  // 2026-12-06 incident, unit: a shared host refused sends with a fixed reason,
+  // but the guest kept only "Provider rejected the Session send before
+  // dispatch", so neither the UI nor the log could say why. Released hosts send
+  // these exact strings; unknown text must stay generic.
+  it.each([
+    ['previous shared turn is still running', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
+    ['previous shared turn is still being admitted', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
+    ['shared turn was stopped before dispatch', 'shared-turn-stopped', '[SHARED_TURN_STOPPED] '],
+    ['unsupported turn options', undefined, 'Provider rejected the Session send before dispatch: '],
+  ] as const)('keeps the shared host refusal "%s" as a bounded cause', async (remoteMessage, diagnostic, prefix) => {
+    const f = fixture();
+    try {
+      f.invoke.mockImplementationOnce(async (args: unknown[]) => {
+        const request = args[0] as { callId: string };
+        f.deliver({ t: 'result', callId: request.callId, ok: false,
+          error: { code: 'TURN_DISPATCH_REJECTED', name: 'TurnDispatchRejectedError', message: remoteMessage } });
+        return {};
+      });
+      const refused = await f.session.send('refused');
+      expect(refused).toEqual({
+        accepted: false,
+        reason: 'provider-rejected-before-dispatch',
+        ...(diagnostic ? { diagnostic } : {}),
+      });
+      const outcome = toSessionDispatchOutcome(refused, 'SEND/session/send');
+      expect(outcome.dispatched === false && outcome.message.startsWith(prefix)).toBe(true);
       f.deliver({ t: 'closed', reason: 'ended' });
       await f.finish();
     } finally { await f.session.close(); }
@@ -761,5 +792,148 @@ describe('remote Plan execution state across proxyHandle and runHost', () => {
   ])('snapshotHandleState: $label', ({ handle, expected }) => {
     const snap = snapshotHandleState(handle as unknown as AgentSessionHandle);
     expect({ planMode: snap.planMode, executionPlanMode: snap.executionPlanMode }).toEqual(expected);
+  });
+});
+
+// 2026-12-02 回归（控制端本地 cindy_exec 后台任务可见性 + 重连一次性说明 + 不阻断远端名额让出）：
+// - 依据：远程 ACP 的 cindy_exec 后台命令跑在控制端本机，handle.listBackgroundTasks() 此前只看远端 state，
+//   导致更新重启/闲置释放守卫看不到活跃本机命令；同时远端 15m idleReclaim 重连后，引擎自带的
+//   "server restart" 提示误导模型重跑仍在本机存活的命令。
+// - 覆盖缺口：proxyHandle 测试此前未覆盖 listLocalBackgroundTasks / stopLocalBackgroundTask /
+//   takeReconnectLocalBackgroundJobsNote 与 isQuiet() 的解耦契约。
+// - 最小失败输入：ACP handle 只有本地 cindy_exec 作业、远端 methods 不含 stopBackgroundTask、重连后首条 send。
+// - tier：unit（内存 client，无子进程或真实等待）。
+describe('controller-local cindy_exec background tasks on proxyHandle', () => {
+  it('merges local tasks into listBackgroundTasks without blocking isQuiet(), stops local tasks directly, and attaches one-shot reconnect note only once', async () => {
+    const sentPayloads: Array<{ content: unknown }> = [];
+    let pendingNote: string | undefined = '[Note: local bash_11112222 (running)]';
+    let localTasks = [
+      { taskId: 'bash_11112222', taskType: 'local_bash', backgroundCommandKind: 'work' as const, title: 'pnpm test' },
+      { taskId: 'remote-dup', taskType: 'local_bash', backgroundCommandKind: 'work' as const, title: 'dup' },
+    ];
+    const stoppedLocal: string[] = [];
+
+    const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
+    const invoke = vi.fn(async (args: unknown[]) => {
+      const req = args[0] as { op: string; callId: string; method?: string; payload?: { json?: Array<{ content?: unknown }> } };
+      if (req.op === 'call') {
+        if (req.method === 'send' && req.payload?.json?.[0]) {
+          sentPayloads.push({ content: req.payload.json[0].content });
+        }
+        deliver({ t: 'result', callId: req.callId, ok: true });
+      }
+      if (req.op === 'close') deliver({ t: 'closed', reason: 'closed' });
+      return {};
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), {
+      invoke,
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent: (event) => controller.onEvent(event),
+      onState: (state) => controller.onState(state),
+      onClosed: (reason, error) => controller.onClosed(reason, error?.message, client.runId),
+      onRequest: async () => ({ type: 'callback' }),
+      onWs() {},
+    }, randomUUID);
+
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'acp-sdk',
+        agentKind: 'acp',
+        model: 'agy',
+        shadowDir: '',
+        methods: [],
+        state: { backgroundTasks: [{ taskId: 'remote-dup', taskType: 'local_agent' }] },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      dispose: async () => undefined,
+      listLocalBackgroundTasks: () => localTasks,
+      stopLocalBackgroundTask: (taskId) => {
+        const before = localTasks.length;
+        localTasks = localTasks.filter((t) => t.taskId !== taskId);
+        if (localTasks.length < before) {
+          stoppedLocal.push(taskId);
+          return true;
+        }
+        return false;
+      },
+      peekReconnectLocalBackgroundJobsNote: () => (pendingNote
+        ? {
+            note: pendingNote,
+            consume: () => {
+              pendingNote = undefined;
+            },
+          }
+        : undefined),
+    });
+
+    try {
+      // listBackgroundTasks 合并远端与本机（按 taskId 去重）。
+      expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['remote-dup', 'bash_11112222']);
+      // 远端后台任务清零后，即使本机仍有 cindy_exec 作业，isQuiet() 仍为 true（不阻断远端 agy 闲置回收）。
+      controller.onState({ backgroundTasks: [] });
+      expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['bash_11112222', 'remote-dup']);
+      expect(controller.isQuiet()).toBe(true);
+
+      // stopBackgroundTask 直接在控制端结束本机作业，不发远端 RPC；未知 taskId 在远端不支持时抛 NotSupportedError。
+      await controller.handle.stopBackgroundTask?.('bash_11112222');
+      expect(stoppedLocal).toEqual(['bash_11112222']);
+      expect(invoke).not.toHaveBeenCalled();
+      await expect(controller.handle.stopBackgroundTask?.('unknown-remote')).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+
+      // emitLocalEvent 将控制端本机后台任务生命周期推入事件流（不经远端路径反投影）。
+      const iterator = controller.handle.events()[Symbol.asyncIterator]();
+      controller.emitLocalEvent({
+        type: 'agent_task_update',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+      const nextEvent = await iterator.next();
+      expect(nextEvent.value).toEqual({
+        type: 'agent_task_update',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+
+      // 首条 send 被拒（TURN_DISPATCH_REJECTED）时不得消费重连说明；后续成功 send 仍附带，之后零额外开销。
+      invoke.mockImplementationOnce(async (args: unknown[]) => {
+        const req = args[0] as { callId: string };
+        deliver({
+          t: 'result',
+          callId: req.callId,
+          ok: false,
+          error: { code: 'TURN_DISPATCH_REJECTED', name: 'TurnDispatchRejectedError', message: 'busy' },
+        });
+        return {};
+      });
+      await expect(controller.handle.send({ type: 'user', content: 'rejected first' })).rejects.toThrow('busy');
+      expect(pendingNote).toBe('[Note: local bash_11112222 (running)]');
+
+      await controller.handle.send({ type: 'user', content: 'continue task' });
+      expect(pendingNote).toBeUndefined();
+      controller.onEvent({ type: 'done', source: 'acp', data: {} });
+      await controller.handle.send({ type: 'user', content: 'second turn' });
+
+      // 支持内容块数组格式。
+      pendingNote = '[Note: local bash_33334444 (completed, exit code 0)]';
+      controller.onEvent({ type: 'done', source: 'acp', data: {} });
+      await controller.handle.send({ type: 'user', content: [{ type: 'text', text: 'check output' }] });
+
+      expect(sentPayloads).toEqual([
+        { content: 'continue task\n\n[Note: local bash_11112222 (running)]' },
+        { content: 'second turn' },
+        {
+          content: [
+            { type: 'text', text: 'check output' },
+            { type: 'text', text: '[Note: local bash_33334444 (completed, exit code 0)]' },
+          ],
+        },
+      ]);
+    } finally {
+      await controller.handle.close();
+    }
   });
 });

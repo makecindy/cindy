@@ -13,6 +13,7 @@ import {
   type BuildAcpAgentCoreOpts,
   type InstallPluginEnginesCoreOpts,
 } from './acpHostCore.js';
+import { openDesktopPluginHarnessModelProxy } from './pluginHarnessModelProxy.desktop.js';
 
 export { createAcpProcessTransport } from './acp-transport.js';
 export {
@@ -38,6 +39,7 @@ export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
     ...opts,
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
+    openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });
 }
@@ -52,6 +54,7 @@ export function installPluginEngines(opts: InstallPluginEnginesOpts): () => void
     ...opts,
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
+    openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });
 }

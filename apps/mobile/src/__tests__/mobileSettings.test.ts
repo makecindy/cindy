@@ -4,6 +4,10 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { buildMobileDeviceName } from '@/device-link/mobileDeviceIdentity';
 import { buildMobileSettingsOverview, relayStatusTone } from '@/settings/mobileSettings';
+import {
+  resolveMobileDownloadPageUrl,
+  shouldShowIosBetaWebsiteHint,
+} from '@/settings/betaPreviewHint';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
 
 // 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
@@ -30,6 +34,34 @@ describe('mobile settings overview', () => {
     expect(logoutBody).toContain('await auth.logout();');
     expect(logoutBody).toContain("t('devices.list.alert.actionFailed')");
     expect(logoutBody).toContain('formatRemoteError(error)');
+  });
+
+  it('splits settings into a category list and a detail column on wide windows', () => {
+    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    // Same width rule as the resident task list, so both screens split and collapse together.
+    expect(source).toContain('const paneLayout = useSessionPaneLayout();');
+    expect(source).toContain('const split = paneLayout.persistent;');
+    const splitBranch = source.slice(source.indexOf('if (split) {'), source.indexOf('function CategoryPage'));
+    expect(splitBranch).toContain('<Stack.Screen options={{ headerShown: false }} />');
+    expect(splitBranch).toContain('width: paneLayout.sidebarWidth');
+    expect(splitBranch).toContain('<SettingsPaneProvider value>');
+    expect(splitBranch).toContain('<CategoryPage category={selectedCategory} key={selectedCategory} />');
+    // Only iOS scroll views avoid the bottom inset themselves; elsewhere the split keeps every edge.
+    expect(splitBranch).toContain('const sideEdges = simpleScrollScreenSafeAreaEdges();');
+    expect(splitBranch).toContain("edges={sideEdges ? ['top', ...sideEdges] : undefined}");
+    // A hinge is already the separator: leave its width empty instead of painting the hairline across it.
+    expect(splitBranch).toContain('paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider');
+    // The home shows no device name, so it must not fetch the device list; Connection owns that read.
+    expect(source).not.toContain('useSettingsDeviceDirectory');
+    // A category row selects the detail column on wide windows and pushes its page otherwise.
+    for (const category of ['notifications', 'appearance', 'voice', 'connection', 'about']) {
+      expect(source).toContain(`{...categoryRow('${category}')}`);
+    }
+    expect(source).toContain("if (split) setSelectedCategory(category);\n    else push(`/settings/${category}`);");
+    // Voice shares the subpage frame, so it can live in the detail column too.
+    const voice = readTextLf(resolve(process.cwd(), 'app/settings/voice.tsx'), 'utf8');
+    expect(voice).toContain('<SettingsSubpage');
+    expect(voice).not.toContain('<SafeAreaView');
   });
 
   it('renders language as one expandable picker instead of a fixed option list', () => {
@@ -207,7 +239,7 @@ describe('mobile settings overview', () => {
   });
 
   it('lets users rename this phone on a real stack page with an explicit save (back discards)', () => {
-    const settings = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const settings = readTextLf(resolve(process.cwd(), 'app/settings/connection.tsx'), 'utf8');
     const directory = readTextLf(resolve(process.cwd(), 'src/session/settingsDeviceDirectory.ts'), 'utf8');
     const editor = readTextLf(resolve(process.cwd(), 'app/settings/device-name.tsx'), 'utf8');
 
@@ -249,6 +281,7 @@ describe('mobile settings overview', () => {
 
   it('hydrates the voice dictionary page after the async desktop list arrives', () => {
     const settings = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const voiceHub = readTextLf(resolve(process.cwd(), 'app/settings/voice.tsx'), 'utf8');
     const source = readTextLf(resolve(process.cwd(), 'app/settings/voice-dictionary.tsx'), 'utf8');
     const dictionaryEffectIndex = source.indexOf(
       'if (desktopDevices.length === 0) return;',
@@ -258,7 +291,8 @@ describe('mobile settings overview', () => {
       dictionaryEffectIndex,
     );
 
-    expect(settings).toContain("push('/settings/voice-dictionary')");
+    expect(settings).toContain("push('/settings/voice')");
+    expect(voiceHub).toContain("router.push('/settings/voice-dictionary')");
     expect(settings).not.toContain('function VoiceDictionaryScreen');
     expect(source).toContain('testID="settings.voiceDictionary.screen"');
     expect(source).toContain('backTestID="settings.voiceDictionary.backButton"');
@@ -272,14 +306,14 @@ describe('mobile settings overview', () => {
   });
 
   it('always shows privacy policy + user agreement (regional links via legalLinks) above the cn-only App filing number', () => {
-    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const source = readTextLf(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
     const filingCardIndex = source.indexOf("title={t('settings.legal.sectionTitle')}");
     const analyticsRowIndex = source.indexOf('testID="settings.analyticsToggleRow"');
     const privacyRowIndex = source.indexOf('testID="settings.privacyPolicy"');
     const userAgreementRowIndex = source.indexOf('testID="settings.userAgreement"');
     const regionGuardIndex = source.indexOf("{AUTH_REGION === 'cn' ? (", userAgreementRowIndex);
     const filingNumberIndex = source.indexOf('testID="settings.appFilingNumber"');
-    const accountActionsIndex = source.indexOf('testID="settings.accountActions"');
+    const developerRowIndex = source.indexOf('testID="settings.developerRow"');
 
     // 链接不再本地写死:与登录页共用 legalLinks 区域分流单点(cindy.cn / cindy.app)
     expect(source).toContain("import { LEGAL_LINKS } from '@/config/legalLinks';");
@@ -303,11 +337,11 @@ describe('mobile settings overview', () => {
     // 使用统计留在同一分组(合规:关闭入口可被找到),放组末让 footer 说明紧接开关。
     expect(analyticsRowIndex).toBeGreaterThan(filingNumberIndex);
     expect(source).toContain("footer={t('settings.legal.analyticsHint')}");
-    expect(accountActionsIndex).toBeGreaterThan(analyticsRowIndex);
+    expect(developerRowIndex).toBeGreaterThan(analyticsRowIndex);
   });
 
   it('keeps one update action, scopes TestFlight checks to OTA, and shows both versions', () => {
-    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    const source = readTextLf(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
 
     expect(source.match(/testID="settings\.checkUpdateButton"/g)).toHaveLength(1);
     expect(source).not.toContain('settings.checkBundleUpdateButton');
@@ -345,12 +379,46 @@ describe('mobile settings overview', () => {
   });
 
   it('整包版本读原生真值 APP_BINARY_VERSION,不读会被 OTA 覆盖的 expoConfig.version', () => {
-    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    for (const file of ['app/settings.tsx', 'app/settings/about.tsx']) {
+      const source = readTextLf(resolve(process.cwd(), file), 'utf8');
+      // 整包版本必须取原生烧进的 CFBundleShortVersionString / versionName(APP_BINARY_VERSION),
+      // 热更后不漂移;绝不能读 Constants.expoConfig.version —— 它会被 OTA manifest 内嵌的
+      // expoClient.version(打热更时主仓 app.json 的旧值)覆盖,导致整包版本回退。
+      expect(source).toContain("const appVersion = APP_BINARY_VERSION || '0.0.0';");
+      expect(source).not.toContain("const appVersion = Constants.expoConfig?.version");
+    }
+  });
 
-    // 整包版本必须取原生烧进的 CFBundleShortVersionString / versionName(APP_BINARY_VERSION),
-    // 热更后不漂移;绝不能读 Constants.expoConfig.version —— 它会被 OTA manifest 内嵌的
-    // expoClient.version(打热更时主仓 app.json 的旧值)覆盖,导致整包版本回退。
-    expect(source).toContain("const appVersion = APP_BINARY_VERSION || '0.0.0';");
-    expect(source).not.toContain("const appVersion = Constants.expoConfig?.version");
+  it('shows a subtle website preview hint under Version only on non-review non-TestFlight iOS builds', () => {
+    expect(resolveMobileDownloadPageUrl('cn')).toBe('https://cindy.cn/download#ios');
+    expect(resolveMobileDownloadPageUrl('dev')).toBe('https://cindy.cn/download#ios');
+    expect(resolveMobileDownloadPageUrl('global')).toBe('https://cindy.app/download#ios');
+
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'ios',
+      isReviewMode: false,
+      isTestFlightBuild: false,
+    })).toBe(true);
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'ios',
+      isReviewMode: true,
+      isTestFlightBuild: false,
+    })).toBe(false);
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'ios',
+      isReviewMode: false,
+      isTestFlightBuild: true,
+    })).toBe(false);
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'android',
+      isReviewMode: false,
+      isTestFlightBuild: false,
+    })).toBe(false);
+
+    const source = readTextLf(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
+    expect(source).toContain("testID: 'settings.version.betaWebsiteHint'");
+    expect(source).toContain('Linking.openURL(resolveMobileDownloadPageUrl())');
+    expect(source).not.toContain('itms-beta');
+    expect(source).not.toContain('testflight.apple.com');
   });
 });

@@ -141,8 +141,31 @@ void mountPage({
         onRegistrationStatus: subscription('feishu-registration'),
       },
       wecomBot: {
-        getStatus: async () => ({ status: idle, botId: null, ownerUserId: null }),
+        getStatus: async () =>
+          ctx.data.wecomState ?? {
+            status: idle,
+            botId: null,
+            ownerUserId: null,
+            lifecycleAnnouncement: true,
+          },
         onStatusChange: subscription('wecom-status'),
+        setLifecycleAnnouncement: async () => ({ ok: true }),
+        reconnect: async () =>
+          ctx.data.wecomState ?? {
+            status: idle,
+            botId: null,
+            ownerUserId: null,
+            lifecycleAnnouncement: true,
+          },
+        registrationBegin: async () => ({
+          ok: true,
+          runId: 1,
+          verificationUrl: 'https://work.weixin.qq.com/ai/qc/c?s=fixture-demo-scode',
+          qrPageUrl: 'https://work.weixin.qq.com/ai/qc/gen?source=cindy&scode=fixture-demo-scode',
+          expiresIn: 300,
+        }),
+        registrationCancel: async () => undefined,
+        onRegistrationStatus: subscription('wecom-registration'),
       },
       wecomGroupNotification: { getState: async () => ({ configured: false, enabled: false }) },
       dingtalkBot: {

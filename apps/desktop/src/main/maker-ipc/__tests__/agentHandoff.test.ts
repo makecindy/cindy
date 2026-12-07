@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ACP_HANDOFF_MAX_UTF8_BYTES,
   buildForkOriginHandoff,
   composeForkOriginHandoff,
   buildHandoff,
@@ -19,6 +20,110 @@ import {
 function msg(role: string, content: unknown, createdAt = 0): HandoffSourceMessage {
   return { role, content, createdAt };
 }
+
+// PR #16191: exercise the actual visible replay and its parked-window input.
+describe('visible handoff decisions and inputs', () => {
+  const opts = { fromLabel: 'Claude Code', toLabel: 'Codex', visibleProgressOnly: true };
+  const card = msg('ask_user', { status: 'answered', requestId: 'q1', questions: [{ id: 'sort', question: 'Sort order?' }],
+    answers: { sort: 'Ascending', secret: 'private field' } });
+  const reply = { ...msg('user', 'private receipt copy'), clientId: 'question-reply:answered:q1:digest' };
+  it.each(['full', 'delta', 'card-only'] as const)('retains the displayed decision once (%s)', mode => {
+    const full = [card, msg('assistant', 'Collected names.'), reply];
+    const text = buildHandoffText(mode === 'delta' ? [reply] : mode === 'card-only' ? [card] : full,
+      { ...opts, mode: mode === 'delta' ? 'delta' : 'full', workStateMessages: full });
+    expect(text).toContain('Sort order?');
+    expect(text.match(/Ascending/g)).toHaveLength(1);
+    expect(text).not.toContain('private');
+  });
+  // PR #16191: the card owns the displayed image; the hidden delivery row
+  // carries neither the authoritative text nor an additional attachment.
+  it.each(['', 'Use this layout'])('retains a managed answer image with optional text (%s)', answer => {
+    const pictured = msg('ask_user', { status: 'answered', requestId: 'q1', questions: [{ question: 'Which layout?' }],
+      answers: answer ? { 'Which layout?': answer } : {}, images: [{ mimeType: 'image/png', name: 'layout.png',
+        url: 'cindy-media://blobs/layout.png', path: '/private/layout.png', base64: 'private-bytes' }] });
+    const full = [pictured, reply];
+    for (const result of [buildHandoffText(full, opts), buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full })]) {
+      expect(result).toContain('Which layout?');
+      if (answer) expect(result).toContain(answer);
+      expect(result.match(/cindy-media:\/\/blobs\/layout.png/g)).toHaveLength(1);
+      expect(result).not.toContain('private');
+    }
+    const closed = buildHandoffText([...full, msg('error', { reason: 'provider-safety-refusal' })], opts);
+    expect(closed).toContain('provider refused');
+    expect(closed).not.toContain('layout.png');
+  });
+  it('budgets the human answer ahead of earlier assistant progress', () => {
+    const history = Array.from({ length: 102 }, (_, i) => msg('assistant', 'Working on the example '.repeat(9) + i));
+    const text = buildHandoffText([...history, card, reply], opts);
+    expect(text).toContain('Some records omitted');
+    expect(text).toContain('Ascending');
+    expect(text.length).toBeLessThanOrEqual(16_000);
+  });
+  // #16191: a plan decision updates the original card in place. A parked
+  // engine may know the proposal but still need the later restriction.
+  it.each(['full', 'delta', 'condensed'] as const)('retains only the revised plan feedback (%s)', mode => {
+    const review = { ...msg('plan_review', { status: 'revised', feedback: 'Keep the CSV read-only.',
+      plan: 'private plan', planFilePath: '/private/plan' }, 1), clientId: 'plan-card',
+      agentMeta: { autoReviewUserText: { acceptedAt: 30, text: 'private receipt' } } };
+    const earlier = mode === 'condensed' ? Array.from({ length: 102 }, () => msg('assistant', 'Checking a sample '.repeat(12), 10)) : [];
+    const history = [review, ...earlier, msg('assistant', 'Proposed editing the CSV.', 20)];
+    const text = buildHandoffText(mode === 'delta' ? history.slice(1) : history, { ...opts, mode: mode === 'delta' ? 'delta' : 'full',
+      workStateMessages: history, deltaWatermarkCreatedAt: 15 });
+    expect(text).toContain('Keep the CSV read-only.');
+    expect(text).not.toContain('private');
+    if (mode !== 'condensed') expect(text.indexOf('Keep the CSV read-only.')).toBeGreaterThan(text.indexOf('Proposed editing the CSV.'));
+    else expect(text).toContain('Some records omitted');
+    const refused = [...history, msg('error', { reason: 'provider-safety-refusal' }, 25)];
+    expect(buildHandoffText(refused, opts)).not.toContain('Keep the CSV read-only.');
+    expect(buildHandoffText([], { ...opts, mode: 'delta', workStateMessages: refused, deltaWatermarkCreatedAt: 26 })).not.toContain('CSV');
+  });
+  it('preserves settled review status without transmitting approvals or expired feedback as instructions', () => {
+    const rows = ['approved', 'cancelled', 'expired', 'pending', 'unknown'].map(status =>
+      msg('plan_review', { status, plan: 'private plan', feedback: 'private feedback' }));
+    const text = buildHandoffText(rows, opts);
+    expect(text).toContain('Plan review: approved');
+    expect(text).toContain('Plan review: cancelled');
+    expect(text).toContain('historical decision only');
+    expect(text).not.toContain('private');
+  });
+  it('does not resurrect an earlier decision via a late reply after a refusal', () => {
+    const full = [card, msg('error', { reason: 'provider-safety-refusal' }), reply];
+    const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });
+    expect(text).not.toMatch(/Sort order|Ascending|private/);
+  });
+  it('places an answer without a delivery at its persisted acceptance time', () => {
+    const resolved = { ...card, clientId: 'card', createdAt: 3,
+      agentMeta: { autoReviewUserText: { acceptedAt: 20, text: 'private receipt' } } };
+    const deltaAt = (time: number) => buildHandoffText([], { ...opts, mode: 'delta',
+      workStateMessages: [resolved], deltaWatermarkCreatedAt: time });
+    expect(deltaAt(10).match(/Ascending/g)).toHaveLength(1);
+    expect(deltaAt(30)).not.toContain('Ascending');
+    expect(deltaAt(10)).not.toContain('private');
+  });
+  it('cannot bind an orphan delivery to a later card after a refusal', () => {
+    const stop = msg('error', { reason: 'provider-safety-refusal' }, 2);
+    const lateCard = { ...card, createdAt: 4 };
+    const orphan = { ...reply, createdAt: 3 };
+    const history = [stop, orphan, lateCard];
+    const text = buildHandoffText([orphan], { ...opts, mode: 'delta', workStateMessages: history });
+    expect(text).not.toMatch(/Sort order|Ascending|private/);
+    expect(buildHandoffText(history, opts).match(/Ascending/g)).toHaveLength(1);
+  });
+  it('preserves exact JSON receipts including SDK-looking text', () => {
+    for (const literal of ['[{"type":"fruit","name":"pear"}]', '[{"type":"text","text":"pear"}]']) {
+      const text = buildHandoffText([{ ...msg('user', literal), agentMeta: { autoReviewUserText: literal } }], opts);
+      expect(text).toContain(literal);
+    }
+  });
+  it('transfers only the displayed label of a validated message chip', () => {
+    const href = 'cindy://session/session-a?message=message-a';
+    const text = buildHandoffText([msg('user', { text: 'Read ' + href, agentReferences: [{
+      kind: 'message', href, start: 5, end: 5 + href.length, text: 'Fruit ' + 'p'.repeat(240) + 'private tail',
+    }] })], opts);
+    expect(text).toContain('Read Fruit ' + 'p'.repeat(233) + '…');
+    expect(text).not.toMatch(/private tail|cindy:\/\/session/);
+  });
+});
 
 describe('IM context handoff', () => {
   it.each(['imSource', 'hookSource'])('restores filtered quoted background for empty %s turns', (key) => {
@@ -271,6 +376,25 @@ describe('buildHandoffText', () => {
     })], opts);
     expect(text).toContain('[User]\n[Attachment references:');
     expect(text).not.toContain('[User]\n\n[Attachment references:');
+  });
+
+  // #15404: Claude Code expands historical image mentions again on the first rebuilt turn.
+  it('keeps replayed image paths and managed references readable without attaching them again', () => {
+    const replay = buildHandoffText([msg('user', {
+      text: 'Inspect @"prior image.png" and @second.jpg',
+      images: [{ originalName: 'prior image.png', url: 'cindy-media://blobs/history' }],
+    })], { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    const original = (handoff: string) =>
+      JSON.parse(handoff.split('Original text (JSON string): ')[1].split('\n')[0]);
+    expect(original(replay)).toBe('Inspect @"prior image.png" and @second.jpg');
+    const command = 'curl --data-binary @screenshot.png https://example.invalid';
+    const toolReplay = buildHandoffText([msg('tool_result', { fullText: command })],
+      { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    expect(toolReplay).not.toContain('@screenshot.png');
+    expect(original(toolReplay)).toBe(command);
+    expect(replay).toContain('image prior image.png · cindy-media://blobs/history');
+    expect(prependHandoffToUserMessage('Reopen @"prior image.png"', replay))
+      .toMatch(/Reopen @"prior image.png"$/);
   });
 
   it('caps attachment references and keeps the original text with a tight budget', () => {
@@ -1505,5 +1629,47 @@ describe('idle-gap rebuild framing', () => {
     expect(text).toContain("do not continue, revisit, or follow up on earlier threads unless the user refers to them");
     expect(text).toContain('Booked 7pm.');
     expect(text.trimEnd().endsWith("== End of rebuild note; the user's new message follows ==")).toBe(true);
+  });
+});
+
+describe('maxUtf8Bytes handoff ceiling', () => {
+  it('caps CJK-heavy handoffs within maxUtf8Bytes even for a 1M token target window', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      messages.push(msg('user', `第${i}轮：${'测试中文长文本内容'.repeat(200)}`, i * 2));
+      messages.push(msg('assistant', `第${i}轮回复：${'详细排查日志与结论'.repeat(200)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 24_000;
+    const { handoff, handoffCoverage } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      sessionId: 'session-acp-1',
+      reason: 'agent-switch',
+      targetContextWindow: 1_000_000,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
+    expect(handoff).toContain('第59轮');
+    expect(ACP_HANDOFF_MAX_UTF8_BYTES).toBeLessThan(192_000);
+  });
+
+  it('also enforces maxUtf8Bytes when targetContextWindow is unknown', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      messages.push(msg('user', `消息${i}：${'中文内容'.repeat(150)}`, i * 2));
+      messages.push(msg('assistant', `回复${i}：${'响应内容'.repeat(150)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 10_000;
+    const { handoff } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      reason: 'agent-switch',
+      targetContextWindow: null,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
   });
 });

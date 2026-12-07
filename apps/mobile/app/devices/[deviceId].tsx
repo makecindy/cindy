@@ -18,7 +18,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
-import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
@@ -94,7 +95,7 @@ import {
   invalidateRunningSessionScheduleEntries,
   loadSharedSessionScheduleIndex,
 } from '@/session/scheduleIndex';
-import { shouldSuppressRemoteListEmptyState } from '@/session/sessionEmptyState';
+import { shouldShowCachedHistoryNotice, shouldSuppressRemoteListEmptyState } from '@/session/sessionEmptyState';
 import type { RemoteSession } from '@/session/types';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { spacing } from '@/theme/tokens';
@@ -186,7 +187,8 @@ function DeviceDetailScreenContent() {
   // 前进导航统一走守卫 push,防止列表卡顿时连点把同一页压进栈 N 层(锁语义见 navigationLock.ts)。
   const guardedPush = useGuardedPush();
   const { width: screenWidth } = useWindowDimensions();
-  const { connectionIssue, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const { connectionIssue, getPresenceAvailability, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
@@ -203,10 +205,12 @@ function DeviceDetailScreenContent() {
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
   );
-  const hasLocalPluginTasks = sessions.some((session) => session.deviceLinkDeviceId === deviceId
+  const hasLocalPluginTasks = sessions.some((session) =>
+    (session.deviceLinkDeviceId === deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId))
     && session.status === 'active' && isPluginEngineSessionKind(session.agentKind) && !session.agentDeviceId);
   const remotePluginAgentIdsKey = [...new Set(sessions
-    .filter((session) => session.deviceLinkDeviceId === deviceId
+    .filter((session) =>
+      (session.deviceLinkDeviceId === deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId))
       && session.status === 'active'
       && isPluginEngineSessionKind(session.agentKind)
       && !!session.agentDeviceId
@@ -243,10 +247,12 @@ function DeviceDetailScreenContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useLayoutEffect(() => { setError(null); }, [listQueryScope]);
-  // 熔断 open(电脑端未响应):relay 可能仍 online,可见性与 banner 文案单独入参。
+  // 熔断 open(电脑端未响应)与手机弱网错误在展示层按乐观静默处理，不打断用户。
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
-  const effectiveError = resolveEffectiveConnectionError(error, deviceUnresponsive);
+  const effectiveError = resolveVisibleConnectionError(error, deviceUnresponsive);
+  const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
+    && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const searchOrigins = useMemo(() => (deviceId ? [{
     deviceId,
     deviceName,
@@ -306,6 +312,7 @@ function DeviceDetailScreenContent() {
   const {
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
+    allowMenuFork,
     closeRenameSession,
     confirmRenameSession,
     handleSessionSheetAction,
@@ -316,7 +323,13 @@ function DeviceDetailScreenContent() {
     setActionSheetSession,
     setRenameSessionDraft,
     swipeRegistry,
-  } = useSessionListActions({ animateListChange, preferredRpcDeviceId: deviceId });
+  } = useSessionListActions({
+    animateListChange, preferredRpcDeviceId: deviceId,
+    isDeviceOffline: () => deviceUnresponsive,
+    forkNavigation: screenFocused && deviceId ? { scope: deviceId, open: child => guardedPush({
+      pathname: '/sessions/[sessionId]', params: { sessionId: child.id, deviceId, deviceName },
+    }) } : undefined,
+  });
 
   useEffect(() => {
     if (!deviceId || !scheduleMirrorInvalidations.has(deviceId)) return;
@@ -577,6 +590,7 @@ function DeviceDetailScreenContent() {
       <SessionListActionOverlays
         snoozeSessionTarget={snoozeSessionTarget} confirmSnooze={confirmSnooze} closeSnooze={closeSnooze} handleSnoozeClosed={handleSnoozeClosed}
         actionSheetSession={actionSheetSession}
+        allowFork={allowMenuFork}
         closeRenameSession={closeRenameSession}
         confirmRenameSession={confirmRenameSession}
         handleSessionSheetAction={handleSessionSheetAction}
@@ -615,14 +629,15 @@ function DeviceDetailScreenContent() {
     return (
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader
-          syncing={!showConnectionBanner && (loading || status === 'connecting')}
+          syncing={localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting')}
           backTestID="deviceDetail.backButton"
           onBack={() => goBackGuarded(router)}
           title={automationScopeName ?? t('devices.detail.automationScope.title')}
           titleTestID="deviceDetail.title"
         />
-        {showConnectionBanner ? (
+        {showConnectionBanner || showCachedHistoryNotice ? (
           <ConnectionBanner
+            cachedOnly={showCachedHistoryNotice}
             deviceUnresponsive={deviceUnresponsive}
             error={error}
             issue={connectionIssue}
@@ -676,8 +691,9 @@ function DeviceDetailScreenContent() {
   // 项目作用域(从首页「查看全部 N 条对话」进入):干净布局 —— 头部 + 直接的会话列表(复用首页干净会话行)。
   if (projectWorkingDir) {
     const projectItems = sections.flatMap((section) => section.data);
-    const connectionBanner = showConnectionBanner ? (
+    const connectionBanner = showConnectionBanner || showCachedHistoryNotice ? (
       <ConnectionBanner
+        cachedOnly={showCachedHistoryNotice}
         deviceUnresponsive={deviceUnresponsive}
         error={error}
         issue={connectionIssue}
@@ -693,7 +709,7 @@ function DeviceDetailScreenContent() {
       <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
         <SimpleStackHeader
           scrollEdge
-          syncing={!showConnectionBanner && (loading || status === 'connecting')}
+          syncing={localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting')}
           action={{
             label: t('devices.common.create'),
             // 在这个项目里建新对话:预填 workingDir。
@@ -843,6 +859,7 @@ function DeviceDetailSessionRow({
       asBlock={asBlock}
       expandedAutomationGroups={expandedAutomationGroups}
       hideDivider={hideDivider}
+      hideRemoteIcon
       item={item}
       onOpenAutomationGroup={onOpenAutomationGroup}
       onOpenSession={onOpenSession}
@@ -870,6 +887,7 @@ function DeviceDetailSessionRow({
 }
 
 function SessionListActionOverlays({
+  allowFork,
   snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
   actionSheetSession,
   closeRenameSession,
@@ -881,6 +899,7 @@ function SessionListActionOverlays({
   setActionSheetSession,
   setRenameSessionDraft,
 }: {
+  allowFork: boolean;
   snoozeSessionTarget: RemoteSession | null;
   confirmSnooze(until: string): void;
   closeSnooze(): void;
@@ -900,6 +919,7 @@ function SessionListActionOverlays({
       <TaskSnoozeSheet visible={snoozeSessionTarget !== null} onClose={closeSnooze}
         onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />
       <SessionOptionsPresenter
+        allowFork={allowFork}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
         onClose={() => setActionSheetSession(null)}

@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   buildQueuePanelSummary,
   buildQueueRowPresentation,
+  EXECUTION_PAUSE_LOCK_ID,
+  hasBlockingQueueInteractionLock,
   isAutoSentQueueItem,
+  isExecutionPausedLocks,
   isHiddenPendingQueueClientId,
   isOrcaQueueItem,
+  isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
   queueItemVisibleText,
   queueMoveTargetIndex,
@@ -353,6 +357,76 @@ describe('shared queue presentation model', () => {
     expect(row.actions.edit.disabled).toBe(false);
     expect(row.actions.moveDown.disabled).toBe(false);
     expect(row.actions.remove.disabled).toBe(false);
+  });
+
+  // Unit: execution-pause holds dispatch/steer without locking edit/reorder/remove,
+  // while combining it with another lock (e.g. profile-coexistence) keeps the row locked.
+  it('treats execution-pause as paused without locking queue row removal/edit/reorder', () => {
+    expect(isExecutionPausedLocks([EXECUTION_PAUSE_LOCK_ID])).toBe(true);
+    expect(hasBlockingQueueInteractionLock([EXECUTION_PAUSE_LOCK_ID])).toBe(false);
+    expect(hasBlockingQueueInteractionLock([EXECUTION_PAUSE_LOCK_ID, 'profile-coexistence'])).toBe(true);
+    expect(isQueueEffectivelyPaused({ queuePaused: false, queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID] })).toBe(true);
+    expect(isQueueEffectivelyPaused({ queuePaused: false, queueInteractionLocks: ['session-rewind'] })).toBe(false);
+
+    expect(buildQueuePanelSummary({
+      error: null,
+      errorRetryText: null,
+      pendingQueue: [queued('q-1')],
+      queueAbortPending: false,
+      queueExpanded: false,
+      queuePaused: false,
+      queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID],
+    })).toMatchObject({
+      detail: '1 条消息等待恢复',
+      title: '队列已暂停',
+    });
+
+    const pausedNormal = buildQueueRowPresentation({
+      item: { ...queued('q-1'), text: '普通消息' },
+      originalIndex: 0,
+      queueLength: 2,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID],
+      },
+    });
+    expect(pausedNormal.interactionLocked).toBe(false);
+    expect(pausedNormal.actions.steer.disabled).toBe(true);
+    expect(pausedNormal.actions.edit.disabled).toBe(false);
+    expect(pausedNormal.actions.moveDown.disabled).toBe(false);
+    expect(pausedNormal.actions.remove.disabled).toBe(false);
+
+    const pausedSynthetic = buildQueueRowPresentation({
+      item: { ...queued('q-2'), text: CONTINUE_AFTER_ERROR_PROMPT },
+      originalIndex: 0,
+      queueLength: 1,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID],
+      },
+    });
+    expect(pausedSynthetic.interactionLocked).toBe(false);
+    expect(pausedSynthetic.actions.remove.disabled).toBe(false);
+    expect(pausedSynthetic.actions.edit.disabled).toBe(true);
+    expect(pausedSynthetic.actions.steer.disabled).toBe(true);
+
+    const coexistingLock = buildQueueRowPresentation({
+      item: { ...queued('q-3'), text: '普通消息' },
+      originalIndex: 0,
+      queueLength: 2,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID, 'profile-coexistence'],
+      },
+    });
+    expect(coexistingLock.interactionLocked).toBe(true);
+    expect(coexistingLock.actions.remove.disabled).toBe(true);
+    expect(coexistingLock.actions.edit.disabled).toBe(true);
+    expect(coexistingLock.actions.moveDown.disabled).toBe(true);
+    expect(coexistingLock.actions.steer.disabled).toBe(true);
   });
 });
 

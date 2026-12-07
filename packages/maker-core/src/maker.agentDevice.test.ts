@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Maker } from './maker.js';
 import { createAsyncQueue, type AsyncQueue } from './agents/shared/async-queue.js';
-import type { AgentSessionHandle, BaseAgent } from './agents/base-agent.js';
+import { AgentStartupStoppedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
 import { NotSupportedError, type Capabilities } from './types/capabilities.js';
 import type { SessionMeta, SessionStorage } from './interfaces/session-storage.js';
 import type { AgentEvent } from './types/events.js';
@@ -132,7 +132,7 @@ describe('Maker: agent on another computer', () => {
 
   // 测试价值：引擎在另一台电脑时 Maker 经 startDeviceAgentSession 转发的 userPrompt，执行端插件引擎会把它作为
   // ACP systemPrompt 发出。依据：#13564 审查 P1，隔离伙伴档案不过线，执行端无法排除，只能在这里决定。
-  // 缺口：此前只测执行端 AcpAgent。最小失败输入：acp + agentDeviceId + 隔离伙伴 + 冻结的主人个性化。unit tier。
+  // 缺口：此前只测执行端 AcpAgent。最小失败输入：acp + agentDeviceId + 隔离伙伴 + 冻结的用户个性化。unit tier。
   const isolated = { mode: 'allowlist' as const, configured: [], catalog: [] };
   it.each([
     { name: 'an ordinary task', extra: {}, expected: 'OWNER PERSONAL' },
@@ -263,6 +263,63 @@ describe('Maker: agent on another computer', () => {
     await partialMaker.shutdown();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：Maker 远端 ACP 会话的权限列表与更新事件以执行端上报为准，拒绝未上报的 auto；
+  //   ask 仍可调用执行端的 default，控制端的权限快照保留调用方提交的档位。
+  // - 规则依据：PR #15535 审查发现旧端可能留在 plan，以及伙伴/自动化要求快照和落盘值一致。
+  // - 现有覆盖缺口：其它远端能力用例未验证档位列表、别名调用或运行态快照。
+  // - 最小失败输入与 tier：unit，远端 ACP 只上报 [default, plan, bypassPermissions]，调用 auto / ask。
+  it('uses the remote ACP permission modes while preserving the requested mode in snapshots', async () => {
+    const setPermissionMode = vi.fn(async () => {});
+    const capListeners = new Set<(caps: Capabilities) => void>();
+    const legacyPeerCaps = {
+      permissionModes: [
+        { id: 'default', displayName: 'Default' },
+        { id: 'plan', displayName: 'Plan' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      setPermissionModeMidSession: { supported: true },
+    } as unknown as Capabilities;
+    const remoteAcp = {
+      ...handle('remote-acp-legacy'),
+      agentKind: 'acp' as const,
+      negotiatedCapabilities: legacyPeerCaps,
+      setPermissionMode,
+      onCapabilitiesChange: (listener: (caps: Capabilities) => void) => {
+        capListeners.add(listener);
+        return () => capListeners.delete(listener);
+      },
+    } as unknown as AgentSessionHandle;
+    const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => remoteAcp });
+    const session = await maker.createSession({
+      id: 'task-remote-acp-auto',
+      permissionMode: 'plan',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+      agentDeviceId: 'dev-b',
+    });
+
+    expect(session.capabilities.permissionModes.map((m) => m.id)).toEqual(['default', 'plan', 'bypassPermissions']);
+    const pushed: string[][] = [];
+    session.onCapabilitiesChange((caps) => pushed.push(caps.permissionModes.map((m) => m.id)));
+    for (const listener of capListeners) listener(legacyPeerCaps);
+    expect(pushed).toEqual([['default', 'plan', 'bypassPermissions']]);
+
+    await expect(session.setPermissionMode('auto')).rejects.toThrow(NotSupportedError);
+    expect(setPermissionMode).not.toHaveBeenCalled();
+    expect(session.stablePermissionModeState?.mode).toBe('plan');
+
+    await session.setPermissionMode('ask');
+    expect(session.stablePermissionModeState?.mode).toBe('ask');
+    const temporary = await session.setPermissionModeTracked('plan');
+    await expect(session.setPermissionModeIfUnchanged(temporary, 'ask')).resolves.toBe(true);
+    expect(session.stablePermissionModeState?.mode).toBe('ask');
+    expect(setPermissionMode.mock.calls).toEqual([['default'], ['plan'], ['default']]);
+    await maker.shutdown();
+  });
+
   it('keeps the agent capabilities untouched for local tasks', async () => {
     const agent = localAgent();
     const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
@@ -316,7 +373,8 @@ describe('Maker: agent on another computer', () => {
   it('only starts hosted sessions that carry the controller workspace', async () => {
     const agent = localAgent();
     const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
-    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toThrow(/deviceHosted/);
+    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+    expect(agent.startSession).not.toHaveBeenCalled();
     await maker.startHostedAgentSession('pi', {
       workingDir: '/shadow',
       model: 'm',

@@ -1,5 +1,10 @@
 import type { HostToolRuntime, LiziMcpProvider, LiziMcpSessionContext, XdtHelperMcpDeps } from '@cindy/mcps';
-import { declaredGhostHostToolGroups, GHOST_HOST_TOOL_GROUPS, type GhostHostToolGroup } from '@cindy/plugin-protocol';
+import {
+  declaredGhostHostToolGroups,
+  GHOST_HOST_TOOL_GROUPS,
+  type GhostHostCatalogServiceEntry,
+  type GhostHostToolGroup,
+} from '@cindy/plugin-protocol';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import type { PluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
@@ -76,6 +81,28 @@ export class HostServiceCatalog {
 
   available(group: string, context: LiziMcpSessionContext): boolean {
     return this.list(context).some(service => service.group === group && service.available);
+  }
+
+  /** Project catalog entries for Tier 0 `cindy.host.capabilities()` (Desktop & Node Host shared). */
+  projectForCapabilities(supportsPluginServer?: (server: string) => boolean): GhostHostCatalogServiceEntry[] {
+    return this.list(this.context).map((service) => {
+      if (supportsPluginServer?.(service.server) === false) {
+        return {
+          group: service.group,
+          server: service.server,
+          available: false,
+          reason: 'unsupported' as const,
+          tools: [],
+        };
+      }
+      return {
+        group: service.group,
+        server: service.server,
+        available: service.available,
+        ...(!service.available && 'reason' in service && service.reason ? { reason: service.reason } : {}),
+        tools: service.tools,
+      };
+    });
   }
 }
 

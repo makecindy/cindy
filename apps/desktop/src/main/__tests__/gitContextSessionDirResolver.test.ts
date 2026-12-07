@@ -347,6 +347,26 @@ describe('findLiveLinkedWorktree', () => {
     });
   });
 
+  it('refuses a canonical root that sits outside the authorized account', async () => {
+    const probed: string[] = [];
+    const res = await findLiveLinkedWorktree('s', {
+      recentToolUseContents: async () => [
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-outside' }),
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-a' }),
+      ],
+      authorizeDir: async (dir) => dir !== path.resolve('/Users/x/wt-outside'),
+      resolveLinkedWorktreeRoot: async (dir) => dir,
+      probeGitDir: async (dir) => {
+        probed.push(dir);
+        return branchHead('feat/a');
+      },
+    });
+    // Resolving can expand a nested candidate to a repository root; that root is what the caller
+    // would receive, so the account boundary is applied to it and to nothing else.
+    expect(res).toEqual({ workdir: path.resolve('/Users/x/wt-a'), branch: 'feat/a' });
+    expect(probed).toEqual([path.resolve('/Users/x/wt-a')]);
+  });
+
   it('looks past many recent checkout dirs to find an older live worktree', async () => {
     const recent = Array.from({ length: 21 }, (_, i) =>
       toolUse('exec', { command: 'git status', cwd: `/Users/x/main/pkg-${i}` }),
@@ -365,6 +385,30 @@ describe('findLiveLinkedWorktree', () => {
       workdir: path.resolve('/Users/x/wt-a'),
       branch: 'feat/a',
     });
+  });
+
+  it('stops walking candidates once the caller cancels', async () => {
+    const controller = new AbortController();
+    const visited: string[] = [];
+    await expect(findLiveLinkedWorktree('s', {
+      recentToolUseContents: async () => [
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-a' }),
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-b' }),
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-c' }),
+      ],
+      resolveLinkedWorktreeRoot: async (dir) => {
+        visited.push(dir);
+        controller.abort();
+        return null;
+      },
+      probeGitDir: async (dir) => {
+        visited.push(dir);
+        return null;
+      },
+      signal: controller.signal,
+    })).rejects.toThrow();
+    // The queued worktree:get-for-session RPC is cancelled mid-scan: no later candidate is probed.
+    expect(visited).toEqual([path.resolve('/Users/x/wt-a')]);
   });
 
   it('clears the candidate when every telemetry worktree is gone', async () => {

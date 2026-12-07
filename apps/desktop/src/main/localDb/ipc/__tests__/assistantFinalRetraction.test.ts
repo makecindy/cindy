@@ -2,11 +2,14 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 import { messages, sessions } from '../../schema';
 import { tx } from '../../worker/opHandlers/tx';
 import { createMessage, discardPersistedAssistantMessage, updateMessageContent } from '../messages';
 import * as prRefsStore from '../../../git-context/prRefsStore';
 import * as previewRows from '../../latestMessageText';
+import * as broadcastTap from '../../../device-link/broadcast-tap';
 import { commitMessageMediaRefs } from '../../../cindy-media/chatAttachments';
 import { onAssistantTextEvent, clearSessionPersistState, drainPersistQueue,
   flushAssistantBlock, noteSessionClearBoundary } from '../../../messagePersistBroadcaster.desktop';
@@ -25,7 +28,11 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.broadcast } }] },
+  BrowserWindow: { getAllWindows: () => {
+    const window = { isDestroyed: () => false, webContents: { send: h.broadcast } } as unknown as BrowserWindow;
+    markAppContentWindow(window);
+    return [window];
+  } },
 }));
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
@@ -48,6 +55,7 @@ vi.mock('../../../device-link/invoke-context', () => ({
 }));
 vi.mock('../../../device-link/broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: vi.fn(() => null),
+  isDataOwnerBroadcastScopeCurrent: vi.fn(() => true),
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: vi.fn(),
 }));
@@ -118,6 +126,57 @@ function setupDb(): void {
 
 beforeEach(() => { vi.clearAllMocks(); clearSessionPersistState('s1'); setupDb(); });
 afterEach(async () => { await drainPersistQueue(); clearSessionPersistState('s1'); h.sqlite?.close(); });
+
+it('does not deliver a committed message to the account that replaced its writer', async () => {
+  const oldOwner = { dataOwnerId: 'account-a', ownerGeneration: 1 };
+  const newOwner = { dataOwnerId: 'account-b', ownerGeneration: 2 };
+  let currentOwner = oldOwner;
+  const capture = vi.spyOn(broadcastTap, 'captureDataOwnerBroadcastScope')
+    .mockImplementation(() => ({ ownerStamp: currentOwner }));
+  const stamp = vi.spyOn(broadcastTap, 'getSafeDataOwnerPushStamp').mockImplementation(() => currentOwner);
+  const isCurrent = vi.spyOn(broadcastTap, 'isDataOwnerBroadcastScopeCurrent')
+    .mockImplementation((scope) => scope.ownerStamp === currentOwner);
+  const original = h.client!.tx;
+  h.client!.tx = async (name, args) => {
+    const result = await original(name, args);
+    currentOwner = newOwner;
+    return result;
+  };
+  try {
+    await createMessage('s1', { clientId: 'old-owner-row', role: 'assistant', content: 'Original reply' });
+    expect(h.sqlite!.prepare('SELECT client_id FROM messages').get()).toEqual({ client_id: 'old-owner-row' });
+    expect(h.broadcast).not.toHaveBeenCalled();
+    expect(broadcastTap.tapWindowBroadcast).not.toHaveBeenCalled();
+  } finally {
+    capture.mockRestore();
+    stamp.mockRestore();
+    isCurrent.mockRestore();
+  }
+});
+
+it('drops the initial assistant preview if clear advances during its read', async () => {
+  const latest = previewRows.latestVisiblePreviewRow;
+  const preview = vi.spyOn(previewRows, 'latestVisiblePreviewRow').mockImplementationOnce(async (sessionId, db) => {
+    const row = await latest(sessionId, db);
+    if (!row) throw new Error('Expected the just-persisted assistant row');
+    const boundary = row.createdAt + 1;
+    h.sqlite!.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(boundary, sessionId);
+    noteSessionClearBoundary(sessionId, boundary);
+    return row;
+  });
+  try {
+    onAssistantTextEvent('s1', { text: 'Reply just before clear', agentMessageId: 'initial-clear' }, null);
+    flushAssistantBlock('s1');
+    await drainPersistQueue();
+    expect(h.broadcast).toHaveBeenCalledWith('local-db:messages:created', expect.objectContaining({ sessionId: 's1' }));
+    expect(h.sqlite!.prepare('SELECT cleared_at FROM sessions').get())
+      .toEqual({ cleared_at: expect.any(Number) });
+    expect(h.broadcast.mock.calls.filter(([channel]) => channel === 'local-db:sessions:patched')).toHaveLength(0);
+    expect(await latest('s1')).toBeNull();
+  } finally {
+    preview.mockRestore();
+  }
+});
 
 it('removes a flushed draft from history and broadcasts deletion while preserving the newer item', async () => {
   const first = onAssistantTextEvent('s1', { text: 'Withdrawn draft', agentMessageId: 'a' }, null);

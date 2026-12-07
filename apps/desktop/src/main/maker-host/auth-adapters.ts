@@ -42,7 +42,7 @@ import type {
 import { getCachedBinaryStatus, isVettedAgentBinaryPath } from '../agent-binaries/index.js';
 import { codexSharedAuthLinkUnavailableReason } from '../../shared/codexAuthReason.js';
 import { createLogger } from '../logger.js';
-import { prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
+import { codexGlobalSkillsPaths, prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
 import { prepareCodexGlobalRulesCopy } from './codex-global-rules.js';
 import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
@@ -61,6 +61,7 @@ import {
   codexAuthPathsShareEntry,
 } from './codex-auth-link.js';
 import { getCodexCliAuthPath, getPreferredSharedCodexAuthPath, getReleaseCodexAuthPath } from './codex-shared-auth.js';
+import { haveSameStableFileIdentity } from './localCliCredentialShare.js';
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from './codex-auth-identity.js';
 
 export { resolveWindowsAclPrincipal } from './codex-auth-link.js';
@@ -256,42 +257,9 @@ function readCodexOneShotCredsFromDisk(providerId?: string): { accessToken: stri
   }
 }
 
-/**
- * Cindy 当前用的 Codex 凭证**是否确实就是本机 codex CLI 那一份**。
- *
- * 判据是 inode 同一性,不是「两边都有凭证」:reconcile 只在双方账号一致时才把 Cindy 的
- * auth.json 换成指向 `~/.codex/auth.json` 的硬链;账号不同时刻意各管各(见
- * runReconcileWithSystemCodex)。于是「本机登录着账号 A、Cindy 的 codex-home 显式登录了
- * 账号 B」时,两边都 installed+loggedIn、provider 也 connected —— 但 Cindy 用的根本不是
- * 本机那份凭证。用文件存在性推断继承会在这种情况下报错话(PR #1076 review)。
- *
- * 只返 boolean,不暴露路径与凭证内容(规则 23)。任何异常按 false ——「无法确证」不该说成
- * 「已继承」。绑定不属当前 owner、或用户已显式断开(durable marker)时同样是 false:那时
- * Cindy 压根不该在用这份凭证。
- */
-export function isCodexAuthInheritedFromSystemCli(): boolean {
-  if (!isNativeProviderAuthBound('openai')) return false;
-  try {
-    const codexHome = getCodexHome();
-    const localAuth = path.join(codexHome, 'auth.json');
-    if (shouldSuppressLocalCodexAuth(codexHome, localAuth)) return false;
-    const systemAuth = getCodexCliAuthPath();
-    if (!existsSync(localAuth) || !existsSync(systemAuth)) return false;
-    return pathsReferToSameFileSync(localAuth, systemAuth);
-  } catch {
-    return false;
-  }
-}
-
-export function haveSameStableFileIdentity(
-  left: { dev: bigint; ino: bigint },
-  right: { dev: bigint; ino: bigint },
-): boolean {
-  // Windows file IDs are 64-bit. Number-valued Stats can round distinct IDs to
-  // the same IEEE-754 value, while some filesystems report ino=0 when no stable
-  // identity is available. Neither case is proof that two paths are hard links.
-  return left.ino !== 0n && right.ino !== 0n && left.dev === right.dev && left.ino === right.ino;
-}
+// 设置页扫描的「已沿用本机登录」判定（isCodexAuthInheritedFromSystemCli）已移到
+// localCliCredentialShare.ts，Desktop 与 Host 共用一份纯读判定。
+export { haveSameStableFileIdentity };
 
 function pathsReferToSameFileSync(left: string, right: string): boolean {
   return haveSameStableFileIdentity(
@@ -794,6 +762,13 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private readonly pendingAssetsPrep = new PreparationCache(0);
 
   /**
+   * Palette listing (`maker:list-agent-skills`) only needs Codex's global skill links
+   * up to date. Every mutable input (owner/generation, root dir stats, and verified
+   * managed skill targets) is in the key; Codex launches still use `ensureGlobalCodexAssets`.
+   */
+  private readonly listingSkillsPrep = new PreparationCache(60_000);
+
+  /**
    * 进行中的 reconcileWithSystemCodex 调用 —— 多个调用点 (构造 / getState / getAuthEnv /
    * getAccessToken / getAccountId) 并发进入时复用同一次在途 reconcile, 避免它们同时去
    * 替换 auth.json 撞临时文件 / 反复 stat。reconcile 读的是实时文件状态, 合并并发调用
@@ -1284,9 +1259,61 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   async ensureGlobalCodexAssets(): Promise<void> {
     const scope = preparationScope();
     await this.pendingAssetsPrep.ensure(scope.key, async () => {
-      await this.runEnsureGlobalCodexSkills(scope.ownerId);
-      await this.runEnsureGlobalCodexPlugins();
+      // Skills/rules and plugins touch disjoint paths under codexHome; run them concurrently
+      // while preserving error priority (verified skill catalog failure before plugin gate).
+      const [skillsResult, pluginsResult] = await Promise.allSettled([
+        this.runEnsureGlobalCodexSkills(scope.ownerId),
+        this.runEnsureGlobalCodexPlugins(),
+      ]);
+      if (skillsResult.status === 'rejected') throw skillsResult.reason;
+      if (pluginsResult.status === 'rejected') throw pluginsResult.reason;
       return true;
+    });
+  }
+
+  /**
+   * Lightweight skill-only preparation for `maker:list-agent-skills` palette reads.
+   * Skips repeated Codex link/rules/plugin walks when global roots and verified managed
+   * skills are unchanged; actual Codex app-server launches still run `ensureGlobalCodexAssets`.
+   */
+  async ensureGlobalCodexSkillsForListing(): Promise<void> {
+    const scope = preparationScope();
+    await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+    const paths = codexGlobalSkillsPaths(this.codexHome);
+    const [managedSkills, dirStamps] = await Promise.all([
+      listCindyManagedSkills(),
+      Promise.all([
+        { dir: paths.skillsDir, followSymlink: false },
+        { dir: paths.legacyCodexSkillsDir, followSymlink: true },
+        { dir: paths.sharedAgentsSkillsDir, followSymlink: true },
+      ].map(async ({ dir, followSymlink }) => {
+        try {
+          const stat = followSymlink
+            ? await fsp.stat(dir, { bigint: true })
+            : await fsp.lstat(dir, { bigint: true });
+          return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+        } catch {
+          return null;
+        }
+      })),
+    ]);
+    const key = JSON.stringify([
+      scope.key,
+      paths.codexHome,
+      dirStamps,
+      managedSkills.map((skill) => [skill.claudeCommandName, skill.path ?? null]),
+    ]);
+    await this.listingSkillsPrep.ensure(key, async () => {
+      const outcome = await withSharedGlobalSkillProjectionMutation(scope.ownerId, async () =>
+        prepareCodexGlobalSkillsLinks(this.codexHome, {
+          managedRoots: await cindyManagedSkillRoots(),
+          managedSkills,
+        }),
+      );
+      for (const warning of outcome.warnings) {
+        assetPrepLog.warn('Codex global asset warning', { asset: 'skills', warning });
+      }
+      return outcome.warnings.length === 0 && scope.current();
     });
   }
 

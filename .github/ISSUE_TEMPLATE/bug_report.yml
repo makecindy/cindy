@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        请先确认这不是安全漏洞;安全问题请按 [SECURITY.md](../blob/main/SECURITY.md) 私下报告。
-        Please make sure this is not a security vulnerability — report those privately per SECURITY.md.
+        请先确认这不是尚未公开的高风险安全漏洞；此类漏洞请按 [SECURITY.md](../blob/main/SECURITY.md) 私下报告（普通缺陷、本机竞态与常规加固可直接公开提交）。
+        Please make sure this is not an unpublicized high-impact security vulnerability — report those privately per SECURITY.md (ordinary bugs, local races, and routine hardening can be posted publicly).
   - type: textarea
     id: description
     attributes:

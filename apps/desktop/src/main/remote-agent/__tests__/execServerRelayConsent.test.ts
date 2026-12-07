@@ -34,6 +34,12 @@ vi.mock('node:child_process', async (importOriginal) => ({
   },
 }));
 
+import { AppServerClient, AppServerRequestTimeoutError } from '../../../../../../packages/maker-core/src/agents/codex/app-server/client';
+import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
+import { RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentPoller } from '../controller/poller';
+import { parseRemoteAgentRequest } from '@cindy/device-link';
+import { TunnelLinkActivity } from '../host/linkActivity';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import type { ManagedSkillOverlay } from '../controller/managedSkillOverlay';
 import { RemoteExecutor } from '../executor/executor';
@@ -61,6 +67,7 @@ function setup(
   const approved = new Set<string>();
   const pending: Array<{ action: ExecutorAction; answer(allowed: boolean): void }> = [];
   const replies: Array<Record<string, unknown>> = [];
+  const warnings = vi.fn();
   const isSecret = (action: ExecutorAction) => action.kind !== 'fetch' && action.kind !== 'exec' && action.path.endsWith('.env');
   const relay = new ExecServerRelay({
     codexPath: 'codex',
@@ -84,12 +91,13 @@ function setup(
       for (const frame of frames) if (frame.kind === 'message' && frame.data) replies.push(JSON.parse(frame.data));
     },
     ...(managed ? { managedSkillOverlays: () => managed.overlays } : {}),
+    log: { warn: warnings },
   });
   relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
   const send = (message: Record<string, unknown>) =>
     relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data: JSON.stringify(message) });
   const sentIds = () => spawned.lines.map((line) => (JSON.parse(line) as { id?: unknown }).id);
-  return { relay, workspace, pending, replies, send, sentIds };
+  return { relay, workspace, pending, replies, send, sentIds, warnings };
 }
 
 // 测试价值：异步 realpath 后，真实 stdout 入口必须保序、背压，关闭/重连不能收到旧回复，退出不丢尾部。
@@ -206,6 +214,93 @@ describe('exec-server asynchronous output projection', () => {
 });
 
 describe('exec-server relay with confirmation on this computer', () => {
+  // Refs #15392. Unit: an out-of-workspace walk must stay gated while the hosted
+  // request receives evidence of the actual prompt. A busy child alone supplies none.
+  it.each(['short', 'allow', 'deny', 'cancel', 'long-approval', 'disconnect', 'old-controller', 'silent-child'] as const)('reports only a live local walk approval (%s)', async outcome => {
+    vi.useFakeTimers();
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const gate = new ExecutorGate(workspace, 'normal');
+    const activity = new TunnelLinkActivity();
+    let answer!: (allow: boolean) => void;
+    const executor = new RemoteExecutor({ workspace, gate, rgPath: 'unused',
+      confirm: () => new Promise(resolve => { answer = resolve; }) });
+    const replies: unknown[] = [];
+    const relay = new ExecServerRelay({ codexPath: 'codex', cwd: root, workspace,
+      authorize: action => executor.check(action),
+      confirm: (...args) => executor.confirm(...args),
+      push: async frames => { for (const frame of frames) if (frame.data) replies.push(JSON.parse(frame.data)); },
+    });
+    const runId = '00000000-0000-4000-8000-000000000001';
+    const poller = new RemoteAgentPoller(async ([raw]) => {
+      const poll = parseRemoteAgentRequest(raw);
+      if (poll.op !== 'poll') throw new Error('expected poll');
+      if (poll.runs[0].walkApproval) activity.walkApproval(poll.runs[0].walkApproval);
+      await new Promise(resolve => setTimeout(resolve, poll.waitMs));
+      return { runs: [] };
+    });
+    let respond!: (line: string) => void;
+    let requestId!: number;
+    const client = new AppServerClient({
+      logger: createConsoleLogger(),
+      createTransport: () => ({
+        onLine(handler) { respond = handler; return () => {}; },
+        onStderr: () => () => {}, onClose: () => () => {}, close: async () => {},
+        writeLine: async line => { requestId = JSON.parse(line).id; },
+      }),
+    });
+    client.start();
+    try {
+      const turn = client.request('turn/start', {}, { timeoutMs: 60_000, extendWhileProgress: {
+        idleMs: 30_000, maxMs: 300_000, lastProgressAt: () => activity.snapshot().lastActivityAt,
+        lastApprovalAt: () => activity.snapshot().lastWalkApprovalAt,
+      } }).catch((error: Error) => error);
+      const run = new RemoteAgentRunClient(runId, poller, {
+        onWs: item => relay.handle(item), onClosed() {}, onState() {}, onEvent() {},
+        onRequest: async () => ({ type: 'callback' }),
+        walkApproval: outcome === 'old-controller' ? undefined : () => relay.walkApproval(),
+      }, () => runId);
+      poller.register(run);
+      const data = JSON.stringify({ id: 81, method: 'fs/walk',
+        params: { path: outcome === 'silent-child' ? root : path.dirname(root) } });
+      const deliver = (frame: Record<string, unknown>) =>
+        run.onData(Buffer.from(JSON.stringify({ t: 'ws', connId: 'c1', ...frame }) + '\n'), false);
+      deliver({ kind: 'open', path: '/ws/exec-server' });
+      activity.connection('c1', false);
+      activity.agentMessage('c1', data);
+      deliver({ kind: 'message', data });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(typeof answer === 'function').toBe(outcome !== 'silent-child');
+      if (outcome === 'disconnect') {
+        await vi.advanceTimersByTimeAsync(40_001);
+        poller.unregister(runId);
+        activity.connection('c1', true);
+        relay.reset();
+      }
+      await vi.advanceTimersByTimeAsync(outcome === 'short' ? 4_000 : outcome === 'long-approval' ? 540_000 : 70_000);
+      if (outcome === 'old-controller' || outcome === 'silent-child' || outcome === 'disconnect') {
+        expect(await turn).toBeInstanceOf(AppServerRequestTimeoutError);
+        return;
+      }
+      expect(spawned.lines).toEqual([]);
+      if (outcome === 'cancel') await executor.close();
+      answer(outcome !== 'deny');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(relay.walkApproval()).toBeUndefined();
+      expect(spawned.lines.length).toBe(outcome === 'allow' || outcome === 'short' || outcome === 'long-approval' ? 1 : 0);
+      if (outcome === 'deny' || outcome === 'cancel') {
+        expect(replies).toMatchObject([{ id: 81, error: { code: -32001 } }]);
+      }
+      respond(JSON.stringify({ id: requestId, result: { turn: { id: 'turn' } } }));
+      expect(await turn).toEqual({ turn: { id: 'turn' } });
+    } finally {
+      poller.unregister(runId);
+      await client.close();
+      relay.close();
+      await executor.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('replies to an invalid Windows path and continues the next request', async () => {
     const { relay, replies, send, sentIds } = setup();
     try {
@@ -400,7 +495,7 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       // CI 的 1s 查询期限会先于文件系统返回；只为 Windows 留出 5s，仍要求对应 id 到达。
       await vi.waitFor(() => expect(
         context.replies.some((item) => item.id === id),
-        `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}`,
+        `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}; warnings ${JSON.stringify(context.warnings.mock.calls)}`,
       ).toBe(true), { timeout: process.platform === 'win32' ? 5_000 : 1_000 });
       return context.replies.find((item) => item.id === id)!;
     };
@@ -468,5 +563,57 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       send({ id: 2, method: 'fs/canonicalize', params: { path: canonical, sandbox: null } });
       expect(await reply(2, native)).toEqual({ id: 2, result: { path: canonical } });
     } finally { relay.close(); }
+  });
+});
+
+// 回归 #12707：现有慢推送统计要等 push 返回。unit，通过子进程 stdout 和未决 push 分别控制两个等待点。
+describe('pending exec-server reads', () => {
+  it('reports only the observed phase and elapsed time, and cancels finished or closed reads', async () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    let delivered!: () => void;
+    const pushing = new Promise<void>((resolve) => { delivered = resolve; });
+    let started!: () => void;
+    const pushStarted = new Promise<void>((resolve) => { started = resolve; });
+    const relay = new ExecServerRelay({
+      codexPath: 'codex', cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }),
+      authorize: (action) => ({ ok: !(action.kind === 'read' && action.path.endsWith('denied')), reason: 'private-reason' }), log: { warn },
+      push: async () => { started(); await pushing; },
+    });
+    const read = (id: string, file = 'private-file') => relay.handle({ t: 'ws', connId: 'c1', kind: 'message',
+      data: JSON.stringify({ id, method: 'fs/readFile', params: { path: path.join(root, file) } }) });
+    const reply = (id: string) => spawned.outputs[0].write(JSON.stringify({ id, result: 'private-content' }) + '\n');
+    try {
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      read('private-pending');
+      read('private-reply');
+      reply('private-reply');
+      await pushStarted;
+      read('private-denied-id', 'denied');
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warn.mock.calls).toEqual([
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-child-reply', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
+        ['remote agent: exec-server fs/readFile pending', { phase: 'awaiting-push', elapsedMs: 15_000 }],
+      ]);
+      delivered();
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(2));
+      read('completed');
+      reply('completed');
+      await vi.waitFor(() => expect(relay.stats().pushes).toBe(3));
+      warn.mockClear();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(warn).not.toHaveBeenCalled();
+      read('closed');
+      relay.close();
+      warn.mockClear();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(warn).not.toHaveBeenCalled();
+      expect(spawned.lines).toHaveLength(4);
+    } finally {
+      delivered();
+      relay.close();
+      vi.useRealTimers();
+    }
   });
 });

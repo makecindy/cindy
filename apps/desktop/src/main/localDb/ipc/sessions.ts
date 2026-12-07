@@ -23,6 +23,7 @@ import { pagePermissionSessionChanged } from '../../mcp-apps/pagePermissions.js'
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 import { removeSessionModelInterface } from '../../maker-host/session-model-interface.js';
 import { getSilentContinuationTiming, isEndedWriteSuppressed } from '../sessionActiveTurn.js';
+import { isHostAutoContinuePending, noteHostAutoContinueSessionPatch } from '../sessionInterruptionBoot.js';
 import { writeSessionListActivity } from '../sessionActivityWrite.js';
 import { ensureOpenedProjectGit, openSession } from '../sessionOpening.js';
 import {
@@ -66,6 +67,11 @@ import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { SessionsSetTerminalStatusResult } from '../client/tx/types';
 import { sessions, messages, orcaTeams } from '../schema';
+import {
+  autoRenameSessionTitleInDrizzle,
+  type AutoRenameSessionTitleResult,
+  type AutoRenameSessionTitleSkipReason,
+} from '../autoRenameSessionTitle';
 import { clearSessionAttention } from '../../appBadgeService';
 import {
   selectOrdinarySessionListRows,
@@ -85,6 +91,11 @@ import {
   type SessionListProjectionBackfillItem,
 } from '../sessionListProjection';
 import { buildSessionListFlightKey, runSessionListSingleFlight } from './sessionListSingleFlight';
+import {
+  buildSessionGetFlightKey,
+  invalidateSessionGetFlight,
+  runSessionGetSingleFlight,
+} from './sessionGetSingleFlight';
 import { throwIpcError, requireString, requireObject } from '../../utils/ipcValidate';
 import { bindDeletedPiSubagentCleanupCancel } from './piSubagentDeletion';
 import { resolveBusinessSessionId } from '../../sessionIds';
@@ -112,6 +123,7 @@ import { createLogger } from '../../logger';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../shared/sessionSource.js';
 import { assertSessionContextWindowBudgetPatch } from '../sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../sessionSettingsOnlyPatch.js';
+import { inboxHandledWhere, validateInboxHandledPatch } from '../inboxHandled.js';
 import {
   pruneSessionContextWindowBudget,
   readSessionContextWindowBudget,
@@ -136,7 +148,6 @@ import {
   listErrorTailPendingRows,
   listErrorTailPendingSessionIds,
   listInterruptedPendingRows,
-  listInterruptedPendingSessionIds,
   setOnSessionTurnEndedPersisted,
 } from '../sessionActiveTurn';
 import { listInterruptedResumeCandidateRows } from '../interruptedResumeCandidates';
@@ -144,7 +155,9 @@ import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissErrorMessage, rebroadcastAgentSwitchBoundary } from './messages';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
-import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { parseSessionStatusIds, SESSION_STATUS_PROJECTION, type PluginSessionStatus } from '../../../shared/pluginObserve.js';
+import { isScopedPeer } from '@cindy/device-link';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
@@ -173,7 +186,7 @@ import { isCompanionShadowed } from '../../companion-cloud/homes.js';
 export { setSessionRuntimeCleanup } from '../sessionRuntimeCleanup.js';
 
 const log = createLogger('sessions');
-const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 let finishSideChatArchive: ((sessionId: string, assertCurrent: () => Promise<void>) => Promise<void>) | undefined;
 
 export function setSideChatArchiveCleanup(cleanup: typeof finishSideChatArchive): void {
@@ -242,6 +255,7 @@ export interface SessionRecycleScope {
 export interface RegisterSessionIpcOpts {
   isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
+  readSessionStatuses?: (ids: string[]) => Promise<PluginSessionStatus[]>;
   localPluginWorktrees?: UserSessionCreatePorts['localPluginWorktrees'];
   /** Use the same live catalog as runtime usage, without writing during reads. */
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
@@ -299,6 +313,28 @@ function isOwnerScopeCurrent(scope: OwnerScope): boolean {
   } catch {
     return true;
   }
+}
+
+function assertSessionReadOwnerCurrent(scope: OwnerScope): void {
+  if (!isOwnerScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+}
+
+function captureSessionReadOwner(): OwnerScope {
+  const scope = captureOwnerScope();
+  assertSessionReadOwnerCurrent(scope);
+  return scope;
+}
+
+async function settleSessionRead<T>(scope: OwnerScope, result: PromiseLike<T>): Promise<T> {
+  try {
+    return await result;
+  } finally {
+    assertSessionReadOwnerCurrent(scope);
+  }
+}
+
+function scopedSessionFlightKey(scope: OwnerScope, key: string): string {
+  return JSON.stringify([scope?.ownerScopeKey, scope?.ownerStamp?.dataOwnerId, scope?.ownerStamp?.ownerGeneration, key]);
 }
 
 async function withStatusWriteLock<T>(
@@ -419,6 +455,7 @@ async function writeSessionPatch(
   setObj: ReturnType<typeof sessionPatchToRow>,
   status: unknown,
   beforeWrite?: () => void,
+  inboxHandled?: string | null,
 ): Promise<void> {
   if (Object.keys(setObj).length === 0) return;
   if (status === 'active') await noteSessionsRestoring([sessionId], db);
@@ -435,11 +472,14 @@ async function writeSessionPatch(
     .update(sessions)
     .set(effectiveSetObj)
     .where(
-      deletedIsTerminal
+      inboxHandled !== undefined ? inboxHandledWhere(sessionId, inboxHandled) : deletedIsTerminal
         ? and(eq(sessions.id, sessionId), ne(sessions.status, 'deleted'))
         : eq(sessions.id, sessionId),
     )
     .run();
+  if (inboxHandled !== undefined && result.changes === 0) {
+    throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');
+  }
   if (!deletedIsTerminal || result.changes > 0) return;
 
   const [existing] = await db
@@ -564,13 +604,17 @@ export function broadcastSessionPatched(
   rawPatch: Record<string, unknown>,
   ownerScope?: OwnerScope,
 ): void {
+  invalidateSessionGetFlight(sessionId);
   if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope)) return;
   // Session.updatedAt 对外契约始终是 ISO-8601 字符串；若有内部调用误传 Unix ms 数字，
   // 在广播入口统一转成 ISO，避免 renderer / device-link 侧把数字合进 Session.updatedAt。
-  const patch =
+  const normalizedPatch =
     typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
       : rawPatch;
+  const patch = noteHostAutoContinueSessionPatch(sessionId, normalizedPatch)
+    ? { ...normalizedPatch, autoContinuePending: false }
+    : normalizedPatch;
   if (patch.status === 'deleted' || 'sdkSessionId' in patch || 'clearedAt' in patch || 'agentDeviceId' in patch) {
     scheduleNativeHistoryBackupCleanup(sessionId, patch.status === 'deleted');
   }
@@ -620,7 +664,7 @@ export function broadcastSessionPatched(
       // Teammate roster refresh never blocks the task patch itself.
     }
   }
-  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch) && !isProvisionalSession(sessionId)) {
+  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch || 'inboxHandledAt' in patch) && !isProvisionalSession(sessionId)) {
     notifyAgentIslandInboxFactsChanged(sessionId);
   }
   let windows: ReturnType<typeof BrowserWindow.getAllWindows> = [];
@@ -677,7 +721,8 @@ function broadcastRecentWorkdirsChanged(path: string, ownerScope: OwnerScope): v
  */
 export function broadcastWorktreeChanged(sessionId: string): void {
   for (const w of BrowserWindow.getAllWindows()) {
-    if (!w.isDestroyed()) w.webContents.send('worktree:changed', { sessionId });
+    if (!isTrustedAppRendererWindow(w)) continue;
+    w.webContents.send('worktree:changed', { sessionId });
   }
 }
 
@@ -983,6 +1028,7 @@ export async function touchSessionActivityInDb(
  * 状态机同源，否则 retry / rollback 时会出现 DB 已 bump 但输入没有被接受的分裂。
  */
 export async function touchUserSendInDb(id: string, atMs?: number): Promise<void> {
+  invalidateSessionGetFlight(id);
   const ownerScope = captureOwnerScope();
   const ts =
     typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 ? Math.floor(atMs) : Date.now();
@@ -994,7 +1040,12 @@ export async function touchUserSendInDb(id: string, atMs?: number): Promise<void
   // WHERE 条件由 SQLite 行锁原子执行，消除竞态窗口。
   // updatedAt 用 MAX 防止 run 完成路径写入 finishedAt 后被更早的 firedAt 回退。
   // 保留 updatedAt 的既有写入；列表活动时间与真人发送时间在同一条 UPDATE 中推进。
-  const updated = await touchUserSendRow(db, id, ts);
+  let updated: Awaited<ReturnType<typeof touchUserSendRow>>;
+  try {
+    updated = await touchUserSendRow(db, id, ts);
+  } finally {
+    invalidateSessionGetFlight(id);
+  }
   if (updated.length === 0) return;
   // 广播 sessions:patched,让 renderer 把刚发过消息的会话从「草稿(未分类)」即时重归到
   // 项目分组下(projectGrouping 的草稿兜底:userSendAt==null && messages==0 → unclassified)。
@@ -1052,6 +1103,29 @@ let _onUserTitleWritten: UserTitleListener | null = null;
  * 智能标题会把他刚保存的名字覆盖掉(PR #510 review P1)。`sessions` 表没有「谁写的」
  * 这一列,所以由改名出口显式说一声,自动起名据此收手。
  */
+type StartupAutoResumeSummaryReader = () => Promise<{
+  mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+  count: number;
+}>;
+let startupAutoResumeSummaryReader: StartupAutoResumeSummaryReader | null = null;
+
+/** Inject the main-process startup interrupted-task auto-resume summary reader without circular imports. */
+export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSummaryReader | null): void {
+  startupAutoResumeSummaryReader = reader;
+}
+
+type StartupAutoResumeCoveredReader = (sessionIds: readonly string[]) => Promise<ReadonlySet<string>>;
+let startupAutoResumeCoveredReader: StartupAutoResumeCoveredReader | null = null;
+
+/**
+ * Inject the main-process lookup of interrupted tasks that startup auto-resume already continues.
+ * The batch resume dialog offers every other interrupted task (Orca Workers, remote Leads, tasks
+ * auto-resume skipped or failed), so the regression from #15316 does not leave them unattended.
+ */
+export function setStartupAutoResumeCoveredReader(reader: StartupAutoResumeCoveredReader | null): void {
+  startupAutoResumeCoveredReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1157,7 +1231,7 @@ export async function persistSessionTitleIfStillDraft(
     return !!current && current.title === cleanTitle;
   }
 
-  const setObj = sessionPatchToRow({ title: cleanTitle }, { bumpUpdatedAt: false });
+  const setObj = sessionPatchToRow({ title: cleanTitle, titleSource: 'auto' }, { bumpUpdatedAt: false });
   await db
     .update(sessions)
     .set(setObj)
@@ -1187,6 +1261,7 @@ export async function persistSessionTitleIfStillDraft(
  * 补这一步。广播让被控端窗口和控制端镜像都收敛到同一个 clearedAt 边界。
  */
 export async function clearSessionContextInDb(sessionId: string, atMs?: number): Promise<void> {
+  invalidateSessionGetFlight(sessionId);
   clearSessionRuntimeRouteChange(sessionId);
   const ownerScope = captureOwnerScope();
   const ts =
@@ -1282,6 +1357,7 @@ export function registerSessionIpc(
       // not let an untrusted renderer turn the new branch into a full-table
       // session disclosure.
       if (usageHistory) assertTrustedAppRendererEvent(event);
+      const ownerScope = captureSessionReadOwner();
       const snapshot = readCurrentDbClientSnapshot();
       const db = snapshot?.client.drizzle ?? getDbClient().drizzle;
       const userId = snapshot?.userId ?? readCurrentDbClientUserId();
@@ -1295,6 +1371,7 @@ export function registerSessionIpc(
       // 同一时机清掉上次运行没来得及删的未发送任务；先等它清完再读列表，残留不会被列出来。
       // 每个账号库只真正清理一次，之后直接返回同一个结果。
       await sweepLeftoverProvisionalSessions().catch(() => undefined);
+      assertSessionReadOwnerCurrent(ownerScope);
       // 同步对账异步 worktree 创建态：上次运行中断的 provisioning 转为 failed 并继续锁队列。
       void import('../../maker-ipc/register.js')
         .then((m) => m.getHandoffProvisioningService()?.reconcileForCurrentOwner())
@@ -1339,7 +1416,7 @@ export function registerSessionIpc(
         status === 'active' || status === 'archived' ? status : null;
       const loadRows = async () => {
         if (ids?.length === 0) return [];
-        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
+        const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true }));
         scheduleSessionListProjectionBackfill(rows);
         return rows.map((row) =>
           projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
@@ -1352,27 +1429,27 @@ export function registerSessionIpc(
         const sourceFilter = inArray(sessions.source, DESKTOP_VISIBLE_SESSION_SOURCES);
         const statusWhere = () =>
           statusFilter ? eq(sessions.status, statusFilter) : ne(sessions.status, 'deleted');
-        const rows = await selectSessionUsageRows(db, and(sourceFilter, statusWhere()));
+        const rows = await settleSessionRead(ownerScope, selectSessionUsageRows(db, and(sourceFilter, statusWhere())));
         return rows.map((row) =>
           sessionUsageToCamel(projectSessionContextWindow(row, opts.resolveContextWindow)),
         );
       };
       // key 用同一快照上的 userId + clientEpoch + 归一化参数。
       // forceRefresh / status 重拉带 fresh，不并入写前那次查询。
-      const loaded = usageHistory
-        ? await loadUsageHistoryRows()
+      const loaded = await settleSessionRead(ownerScope, usageHistory
+        ? loadUsageHistoryRows()
         : userId && !fresh && !before && !ids
-          ? await runSessionListSingleFlight(
-              buildSessionListFlightKey({
+          ? runSessionListSingleFlight(
+              scopedSessionFlightKey(ownerScope, buildSessionListFlightKey({
                 userId,
                 clientEpoch,
                 cap,
                 statusFilter,
                 includePinned,
-              }),
+              })),
               loadRows,
             )
-          : await loadRows();
+          : loadRows());
       // 未发送任务只出现在本机任务列表里，手机 / 其它电脑在它第一次发送后才看到。
       // 在 single-flight 之外过滤：同一次查询可能同时供本机与控制端使用。
       const result = isDeviceLinkInvoke()
@@ -1420,7 +1497,11 @@ export function registerSessionIpc(
   // ⚠️ 只在**启动首拉**时消费:该判定对正在跑的 turn 天然成立,只有启动时刻才能
   // 断定飞行中的 turn 来自上一个进程。周期性重跑会把运行中的会话误判为中断。
   ipcMain.handle('local-db:sessions:interrupted-pending', async () => {
-    return listInterruptedPendingSessionIds();
+    // Interruptions being continued automatically after restart are shown as waiting, not red;
+    // the registry pushes `interruptedTurnStartedAt` back if that continuation fails.
+    const ownerScope = captureSessionReadOwner();
+    const rows = await settleSessionRead(ownerScope, listInterruptedPendingRows());
+    return rows.filter(({ sessionId, startedAt }) => !isHostAutoContinuePending(sessionId, startedAt)).map(({ sessionId }) => sessionId);
   });
 
   // 启动「继续上次中断的任务」弹窗:同一批中断会话,附中断时间与中断那一轮最后一次
@@ -1428,13 +1509,21 @@ export function registerSessionIpc(
   // 正在跑的 turn 算进来。只服务本机顶层 renderer,不进 device-link allowlist。
   ipcMain.handle('local-db:sessions:interrupted-resume-candidates', async (event) => {
     assertTrustedAppRendererEvent(event);
-    const rows = await listInterruptedResumeCandidateRows(
+    const listCandidates = () => listInterruptedResumeCandidateRows(
       ({ botId, role, profileStatus }) =>
         botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
         && !isShadowedCompanionSession({ role, botId }, isCompanionShadowed),
     );
+    let rows = await listCandidates();
+    let covered: ReadonlySet<string> | null = null;
+    if (rows.length > 0 && startupAutoResumeCoveredReader) {
+      covered = await startupAutoResumeCoveredReader(rows.map((row) => row.sessionId));
+      // The coverage wait can last up to the stagger window; tasks resumed meanwhile (e.g. a Worker
+      // re-dispatched by its auto-resumed Lead) are no longer interrupted, so re-read before offering.
+      rows = await listCandidates();
+    }
     const wording = createLocalizedToolRowWording();
-    return rows.map(({ sessionId, interruptedAt, lastToolUse }) => ({
+    return rows.filter((row) => !covered?.has(row.sessionId)).map(({ sessionId, interruptedAt, lastToolUse }) => ({
       sessionId,
       interruptedAt,
       activity: lastToolUse
@@ -1442,6 +1531,15 @@ export function registerSessionIpc(
           ?? lastToolUse.toolName)
         : null,
     }));
+  });
+
+  // 启动期无人值守中断任务自动恢复结果（在线已自动错峰继续 / 离线已挂网络恢复等待 / 总开关关闭）。
+  ipcMain.handle('local-db:sessions:startup-auto-resume-summary', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    if (!startupAutoResumeSummaryReader) {
+      return { mode: 'none' as const, count: 0 };
+    }
+    return startupAutoResumeSummaryReader();
   });
 
   // 「尾部停在未 dismissed 错误行」的 active 会话 id —— 红点派生的周期性重算源。
@@ -1487,6 +1585,7 @@ export function registerSessionIpc(
     }
     const wanted = new Set(ids as string[]);
     if (wanted.size === 0) return { dismissed: 0, processed: [], failed: [] };
+    for (const id of wanted) invalidateSessionGetFlight(id);
     const [tailRows, interruptedRows] = await Promise.all([
       listErrorTailPendingRows(),
       listInterruptedPendingRows(),
@@ -1527,6 +1626,7 @@ export function registerSessionIpc(
   // 幂等窄写,device-link 远程会话经隧道调用(allowlist 收录)。
   ipcMain.handle('local-db:sessions:ack-interrupted', async (_e, id: unknown) => {
     const sid = requireString(id, 'id');
+    invalidateSessionGetFlight(sid);
     // renderer 的「忽略」立即走本 IPC；「继续任务」由执行端 maker send 事务 /
     // coordinator 在 dispatch 成功后用进入 vendor 前冻结的本机时间戳直调 durable 写。
     // awaited 版:等落库完成才广播 / 返回 —— 用户点忽略后立刻退出/重载时,写不能
@@ -1535,7 +1635,11 @@ export function registerSessionIpc(
     // 广播(见 registerSessionIpc 头部注入点),ack 路径 await 写链完成,返回前广播
     // 必已发出 —— 其它窗口 / device-link 控制端的 session 快照 merge 后 banner 判定
     // 自动熄灭,启动红点也靠这条 patch 收敛(useInterruptedSessionsAttention)。
-    await ackSessionTurnEndedDurable(sid);
+    try {
+      await ackSessionTurnEndedDurable(sid);
+    } finally {
+      invalidateSessionGetFlight(sid);
+    }
     return { ok: true };
   });
 
@@ -1543,6 +1647,16 @@ export function registerSessionIpc(
   // Omitted rows mean missing or remotely hidden; the tunnel filters visibility.
   ipcMain.handle('local-db:sessions:get-many', async (event, value: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    // A tagged first argument makes older hosts reject this read before loading any message preview.
+    if (value && typeof value === 'object' && 'projection' in value && value.projection === SESSION_STATUS_PROJECTION) {
+      const peer = getDeviceLinkInvokeContext();
+      if (peer?.sharedTask || isScopedPeer(peer?.controllerDeviceId)) throwIpcError('PERMISSION_DENIED', 'An account-owned link is required');
+      const ids = parseSessionStatusIds('ids' in value ? value.ids : undefined);
+      if (!ids) throwIpcError('INVALID_PARAMS', 'Invalid session status ids');
+      if (!opts.readSessionStatuses) throwIpcError('UNSUPPORTED_CAPABILITY', 'Sidebar status is unavailable');
+      const ownerScope = captureSessionReadOwner();
+      return { sessions: await settleSessionRead(ownerScope, opts.readSessionStatuses(ids)) };
+    }
     if (!Array.isArray(value) || value.length > SESSION_READ_BATCH_LIMIT) {
       throwIpcError(
         'INVALID_PARAMS',
@@ -1551,11 +1665,12 @@ export function registerSessionIpc(
     }
     const ids = [...new Set(value.map((id) => requireString(id, 'sessionId')))];
     if (!ids.length) return [];
+    const ownerScope = captureSessionReadOwner();
     const db = getDbClient().drizzle;
-    const [rows, attachedIds] = await Promise.all([
+    const [rows, attachedIds] = await settleSessionRead(ownerScope, Promise.all([
       selectSessionsByIds(db, ids, true),
       selectImAttachedSessionIds(db, ids),
-    ]);
+    ]));
     return rows.map((row) => {
       const projected = projectSessionReadResult(row, opts.resolveContextWindow);
       return {
@@ -1572,28 +1687,47 @@ export function registerSessionIpc(
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
     const sid = requireString(id, 'id');
-    const dbClient = getDbClient();
-    const [row, imAttached] = await Promise.all([
-      selectSessionWithCount(dbClient.drizzle, sid, true),
-      isSessionImAttachedInDb(dbClient.drizzle, sid),
-    ]);
-    if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-    const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
-    const projected = projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt);
-    // A restarted host has no runtime memory. Reuse this single-session read's
-    // existing RPC to recover a visible boundary, with no additional remote call.
-    const candidateRouteChange = projected.runtimeLastRouteChange ??
-      await readLatestAgentSwitchAttribution(sid).catch(() => null);
-    const runtimeLastRouteChange = candidateRouteChange &&
-      !backgroundTurnPredatesSessionClear(sid, Date.parse(candidateRouteChange.at))
-      ? candidateRouteChange : null;
-    return {
-      ...projected,
-      ...(runtimeLastRouteChange || candidateRouteChange || row.clearedAt != null
-        ? { runtimeLastRouteChange }
-        : {}),
-      imAttached,
+    const ownerScope = captureSessionReadOwner();
+    const snapshot = readCurrentDbClientSnapshot();
+    const dbClient = snapshot?.client ?? getDbClient();
+    const userId = snapshot?.userId ?? readCurrentDbClientUserId();
+    const clientEpoch = snapshot?.clientEpoch ?? 0;
+    const callerScope = isDeviceLinkInvoke() ? 'remote' : 'local';
+    const loadSession = async () => {
+      const [row, imAttached] = await settleSessionRead(ownerScope, Promise.all([
+        selectSessionWithCount(dbClient.drizzle, sid, true),
+        isSessionImAttachedInDb(dbClient.drizzle, sid),
+      ]));
+      if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
+      const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
+      const projected = projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt);
+      // A restarted host has no runtime memory. Reuse this single-session read's
+      // existing RPC to recover a visible boundary, with no additional remote call.
+      // Empty tasks cannot hold an agent_switch row; pass the already-loaded clearedAt
+      // so the lookup avoids a redundant sessions SELECT and hits its revision cache.
+      const candidateRouteChange = projected.runtimeLastRouteChange ??
+        (row.messageCount > 0
+          ? await readLatestAgentSwitchAttribution(sid, { clearedAt: row.clearedAt }).catch(() => null)
+          : null);
+      const runtimeLastRouteChange = candidateRouteChange &&
+        !backgroundTurnPredatesSessionClear(sid, Date.parse(candidateRouteChange.at))
+        ? candidateRouteChange : null;
+      return {
+        ...projected,
+        ...(runtimeLastRouteChange || candidateRouteChange || row.clearedAt != null
+          ? { runtimeLastRouteChange }
+          : {}),
+        imAttached,
+      };
     };
+    const result = await settleSessionRead(ownerScope, userId
+      ? runSessionGetSingleFlight(
+          sid,
+          scopedSessionFlightKey(ownerScope, buildSessionGetFlightKey({ userId, clientEpoch, callerScope, sessionId: sid })),
+          loadSession,
+        )
+      : loadSession());
+    return { ...result };
   });
 
   /**
@@ -1663,6 +1797,7 @@ export function registerSessionIpc(
       }
 
       const db = getDbClient().drizzle;
+      invalidateSessionGetFlight(sid);
       const updated = await withStatusWriteLock(db, sid, 'active', async () => {
         if (!isOwnerScopeCurrent(ownerScope)) return null;
         await assertGenericSessionLifecycleAllowed(db, sid);
@@ -1739,7 +1874,8 @@ export function registerSessionIpc(
   // 用户可编辑元数据,是「写库必须经业务 handler、不开裸写」原则下的窄能力(规则 9/13)。
   // 仅被隧道(远程操作)调到 —— 本机操作走 sessions:update + renderer 乐观更新。
   ipcMain.handle('local-db:sessions:discard-unused', async (_e, id: unknown) => {
-    return patchSessionMetaInDb(requireString(id, 'id'), { status: 'deleted' }, { unusedOnly: true });
+    const sid = requireString(id, 'id');
+    return patchSessionMetaInDb(sid, { status: 'deleted' }, { unusedOnly: true });
   });
 
   ipcMain.handle(SESSION_DELETE_STATUS_CHANNEL, (_e, ...args: unknown[]) => readRemoteSessionDeletionStatus(args));
@@ -1776,7 +1912,12 @@ export function registerSessionIpc(
     'local-db:sessions:touchUserSend',
     async (_e, id: unknown, atMs: unknown): Promise<void> => {
       const sid = requireString(id, 'id');
-      await touchUserSendInDb(sid, typeof atMs === 'number' ? atMs : undefined);
+      invalidateSessionGetFlight(sid);
+      try {
+        await touchUserSendInDb(sid, typeof atMs === 'number' ? atMs : undefined);
+      } finally {
+        invalidateSessionGetFlight(sid);
+      }
     },
   );
 
@@ -1883,6 +2024,7 @@ export async function updateSessionInDb(
 ): Promise<ReturnType<typeof sessionToCamel>> {
   moveGuard?.assertCurrent();
   validateSnoozeTime(p.snoozedUntil);
+  validateInboxHandledPatch(p);
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, p.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, p.status);
   if (discardWorktreeChanges && p.workingDir !== undefined) {
@@ -1940,6 +2082,9 @@ export async function updateSessionInDb(
     const setObj = sessionPatchToRow(rowPatch as Parameters<typeof sessionPatchToRow>[0], {
       bumpUpdatedAt: !isSettingsOnly,
     });
+    if (typeof p.title === 'string') {
+      setObj.titleSource = 'user';
+    }
     if (p.clearedAt !== undefined) {
       setObj.summary = null;
       setObj.listPreview = null;
@@ -2002,6 +2147,7 @@ export async function updateSessionInDb(
               moveGuard?.assertCurrent();
               if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
             },
+            p.inboxHandled as string | null | undefined,
           );
         }
         cleanupSessionRuntimeForTerminalStatus(sid, p.status);
@@ -2098,11 +2244,13 @@ export async function updateSessionInDb(
             : null;
       }
     }
+    // The request flag is not a session field; mirrors receive the host-stamped time instead.
+    const { inboxHandled, ...fieldPatch } = p;
     const broadcastPatch =
-      p.pinnedAt === undefined && p.status === undefined && setObj.projectDir === undefined
-        ? p
+      fieldPatch.pinnedAt === undefined && fieldPatch.status === undefined && setObj.projectDir === undefined
+        ? fieldPatch
         : {
-            ...p,
+            ...fieldPatch,
             // Include mapper-derived changes so every mounted mirror drops the
             // old explicit membership after a move, just as SQLite does.
             ...(setObj.projectDir !== undefined ? { projectDir: updated.projectDir } : {}),
@@ -2121,12 +2269,14 @@ export async function updateSessionInDb(
       statusChanged ||
       p.pinnedAt !== undefined ||
       p.notificationsMuted !== undefined ||
-      p.snoozedUntil !== undefined
+      p.snoozedUntil !== undefined ||
+      inboxHandled !== undefined
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
+          ...(inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {}),
         }, ownerScope);
       }
     }
@@ -2192,7 +2342,12 @@ export async function updateSessionInDb(
     if (p.status === 'deleted' && updated.source !== 'side-chat') await deleteDependentSideChats(sid, dbClient, ownerScope, deletedSideChats);
     return updated;
   };
-  return withSessionWorkingDirMoveLocks({ sid, p, moveGuard, db, update });
+  invalidateSessionGetFlight(sid);
+  try {
+    return await withSessionWorkingDirMoveLocks({ sid, p, moveGuard, db, update });
+  } finally {
+    invalidateSessionGetFlight(sid);
+  }
 }
 
 /** Sending continues an ordinary archived task (archivedTaskRestore.ts), through this status writer. */
@@ -2277,6 +2432,7 @@ export async function patchSessionMetaInDb(
     title?: string;
     pinnedAt?: string | null;
     snoozedUntil?: string | null;
+    inboxHandled?: string | null;
   },
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
@@ -2285,6 +2441,7 @@ export async function patchSessionMetaInDb(
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, patch.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, patch.status);
   validateSnoozeTime(patch.snoozedUntil);
+  validateInboxHandledPatch(rawPatch);
   for (const k of Object.keys(rawPatch)) {
     if (!REMOTE_EDITABLE_META.has(k)) {
       throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${k}`);
@@ -2295,178 +2452,194 @@ export async function patchSessionMetaInDb(
       || patch.status !== 'archived' || Object.keys(rawPatch).length !== 2) {
       throwIpcError('INVALID_PARAMS', 'Invalid linked follow-up archive intent');
     }
-    return archiveLinkedSideChatInDb(sessionId, archiveSideChatParentId, options);
+    invalidateSessionGetFlight(sessionId);
+    try {
+      return await archiveLinkedSideChatInDb(sessionId, archiveSideChatParentId, options);
+    } finally {
+      invalidateSessionGetFlight(sessionId);
+    }
   }
-  if (
-    patch.status !== undefined &&
-    patch.status !== 'active' &&
-    patch.status !== 'archived' &&
-    patch.status !== 'deleted'
-  ) {
-    throwIpcError('INVALID_PARAMS', `invalid status: ${String(patch.status)}`);
-  }
-  if (patch.title !== undefined && typeof patch.title !== 'string') {
-    throwIpcError('INVALID_PARAMS', 'title must be a string');
-  }
+  invalidateSessionGetFlight(sessionId);
+  try {
+    if (
+      patch.status !== undefined &&
+      patch.status !== 'active' &&
+      patch.status !== 'archived' &&
+      patch.status !== 'deleted'
+    ) {
+      throwIpcError('INVALID_PARAMS', `invalid status: ${String(patch.status)}`);
+    }
+    if (patch.title !== undefined && typeof patch.title !== 'string') {
+      throwIpcError('INVALID_PARAMS', 'title must be a string');
+    }
 
-  const checkArchiveNotBusy = () => {
-    if (patch.status === 'archived' && !options.linkedArchive) {
-      assertTaskNotBusyForArchive(sessionId, options.isBusyForArchive);
-    }
-  };
-  const beforeWrite = () => {
-    if ((options.unusedOnly || discardWorktreeChanges) && (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted))
-      throwIpcError('PRECONDITION_FAILED', 'Session cleanup aborted');
-    options.beforeWrite?.();
-    checkArchiveNotBusy();
-  };
-  const dbClient = getDbClient();
-  const db = dbClient.drizzle;
-  const setObj = sessionPatchToRow(patch, {
-    bumpUpdatedAt: false,
-    ...(options.idleArchiveCutoff !== undefined
-      ? { archivedAt: null }
-      : options.archivedAt !== undefined
-        ? { archivedAt: options.archivedAt }
-        : {}),
-  });
-  // 控制端远程改名走这条,与本机改名同口径(同样先记号后写库)。
-  checkArchiveNotBusy();
-  if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
-  let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
-  // Guarded cleanup must not cancel a task before its unused check commits.
-  if (options.unusedOnly && (patch.status !== 'deleted' || typeof dbClient.tx !== 'function'))
-    throwIpcError('PRECONDITION_FAILED', 'Atomic unused cleanup unavailable');
-  if (!options.unusedOnly) await cancelValidatedCreation(dbClient, sessionId, patch.status, () => {
-    if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) {
-      throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
-    }
-    beforeWrite();
-  }, deleteTarget);
-  // A pin-only patch operates on metadata even when the IM turn owns the route lock.
-  // Compare and set in one write so retries cannot reorder cards or clear a newer summary.
-  const pinOnly = patch.pinnedAt !== undefined && Object.keys(rawPatch).length === 1;
-  let pinChanged = false;
-  const assertPatchCurrent = () => {
-    if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
-    beforeWrite();
-  };
-  const updated = await withStatusWriteLock(db, sessionId, patch.status, async () => {
-    if (patch.status !== undefined) await assertGenericSessionLifecycleAllowed(db, sessionId);
-    beforeWrite();
-    const terminal = patch.status === 'archived' || patch.status === 'deleted';
-    if (terminal) {
-      if (typeof dbClient.tx === 'function') {
-        const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
-        await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
-        beforeWrite();
-        deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
-          idleArchiveCutoff: options.idleArchiveCutoff,
-          archivedAt: options.archivedAt,
-          unusedOnly: options.unusedOnly,
-          projectGuard: options.projectGuard,
-          deleteTarget,
-          sideChatCloseParentId: options.linkedArchive?.parentId,
-        });
-      } else {
-        const prepared = await prepareSharedTaskClosure(sessionId, dbClient);
-        try {
-          beforeWrite();
-          await writeSessionPatch(db, sessionId, options.linkedArchive
-            ? { ...setObj, sideChatClosePending: true } : setObj, patch.status);
-        } catch (error) {
-          await rollbackSharedTaskClosure(dbClient, prepared);
-          throw error;
-        }
-        await finalizeSharedTaskClosure(dbClient, prepared);
+    const checkArchiveNotBusy = () => {
+      if (patch.status === 'archived' && !options.linkedArchive) {
+        assertTaskNotBusyForArchive(sessionId, options.isBusyForArchive);
       }
-    } else if (pinOnly) {
-      assertPatchCurrent();
-      const pinning = setObj.pinnedAt != null;
-      const result = await db.update(sessions)
-        .set(pinning ? setObj : { ...setObj, summary: null })
-        .where(and(eq(sessions.id, sessionId), ne(sessions.status, 'deleted'),
-          pinning ? isNull(sessions.pinnedAt) : sql`(${sessions.pinnedAt} IS NOT NULL OR ${sessions.summary} IS NOT NULL)`))
-        .run();
-      pinChanged = result.changes > 0;
-    } else if (patch.status === 'active' && typeof dbClient.tx === 'function') {
-      // Restore through the same transaction as batch actions, including the
-      // group receiver fence for archived rows written by older versions.
-      // Undo also uses this branch: persist its fresh retention before any write.
-      const assertRestoreCurrent = () => {
-        if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted)
-          throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
-        beforeWrite();
-      };
-      await noteSessionsRestoring([sessionId], db);
-      const { status: _status, archivedAt: _archivedAt, ...nonStatusPatch } = setObj;
-      await writeSessionPatch(db, sessionId, nonStatusPatch, undefined, assertRestoreCurrent);
-      assertRestoreCurrent();
-      await dbClient.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }) });
-    } else {
-      // All asynchronous preparation has finished. Once this write is issued,
-      // cancellation does not roll back a committed lifecycle transition.
-      if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
-      await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent);
-    }
-    const row = await selectSessionWithCount(db, sessionId);
-    if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-    if (pinOnly && row.status === 'deleted') throwIpcError('PRECONDITION_FAILED', '已删除的任务不能置顶或取消置顶');
-    if (!pinOnly && patch.pinnedAt !== undefined && row.pinnedAt == null) {
-      await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sessionId));
-      row.summary = null;
-    }
-    cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
-    if (terminal) {
-      const { closeSharedTaskForTask } = await import('../../device-link/sharedTaskRuntime.js');
-      await closeSharedTaskForTask(sessionId, dbClient);
-    }
-    return sessionToCamel(row);
-  }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
-  if (pinOnly && !pinChanged) return updated;
-  await options.linkedArchive?.finish();
-  if (updated.status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
-    clearSessionAttention(sessionId, 'explicit');
-  }
-  notifyAgentIslandSessionPatch(updated.id, {
-    status: updated.status,
-    title: updated.title,
-    workingDir: updated.workingDir,
-    workspaceKind: updated.workspaceKind,
-  });
-  if (patch.status === 'deleted') {
-    void imageCacheStore.removeSession(sessionId).catch((err) => {
-      log.warn('remote session image cleanup failed', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    });
-  }
-  cleanupSessionTerminalArtifacts(sessionId, patch.status);
-  if (!options.preserveFiles) scheduleWorktreeRecycleForStatusChange(sessionId, patch.status, { ownerScope, mediaDb: db });
-  notifyGhostSessionStatusChange(sessionId, patch.status, updated.workingDir);
-  // 远程 / MCP 改动绕过 renderer 乐观更新,故主动广播 sessions:patched:
-  //   - sessionsStore.onPatched → patchLocal,即时反映到 sidebar(删/归档移出 active 桶、改名/置顶刷新);
-  //   - CCAgentSessionView.onPatched → 合并进 serverSession。
-  // 经 tap 转发:订阅了该被控端 `sessions` topic 的控制端也即时收到这条 patched(push 驱动镜像)。
-  const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
-    ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
-  const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
-  const broadcastPatch =
-    patch.pinnedAt === undefined ? patch : {
-      ...patch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
     };
-  if (isOwnerScopeCurrent(ownerScope)) {
-    broadcastSessionPatched(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
+    const beforeWrite = () => {
+      if ((options.unusedOnly || discardWorktreeChanges) && (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted))
+        throwIpcError('PRECONDITION_FAILED', 'Session cleanup aborted');
+      options.beforeWrite?.();
+      checkArchiveNotBusy();
+    };
+    const dbClient = getDbClient();
+    const db = dbClient.drizzle;
+    const setObj = sessionPatchToRow(patch, {
+      bumpUpdatedAt: false,
+      ...(options.idleArchiveCutoff !== undefined
+        ? { archivedAt: null }
+        : options.archivedAt !== undefined
+          ? { archivedAt: options.archivedAt }
+          : {}),
+    });
+    if (patch.title !== undefined) {
+      setObj.titleSource = 'user';
+    }
+    // 控制端远程改名走这条,与本机改名同口径(同样先记号后写库)。
+    checkArchiveNotBusy();
+    if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
+    let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
+    // Guarded cleanup must not cancel a task before its unused check commits.
+    if (options.unusedOnly && (patch.status !== 'deleted' || typeof dbClient.tx !== 'function'))
+      throwIpcError('PRECONDITION_FAILED', 'Atomic unused cleanup unavailable');
+    if (!options.unusedOnly) await cancelValidatedCreation(dbClient, sessionId, patch.status, () => {
+      if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) {
+        throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
+      }
+      beforeWrite();
+    }, deleteTarget);
+    // A pin-only patch operates on metadata even when the IM turn owns the route lock.
+    // Compare and set in one write so retries cannot reorder cards or clear a newer summary.
+    const pinOnly = patch.pinnedAt !== undefined && Object.keys(rawPatch).length === 1;
+    let pinChanged = false;
+    const assertPatchCurrent = () => {
+      if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
+      beforeWrite();
+    };
+    const updated = await withStatusWriteLock(db, sessionId, patch.status, async () => {
+      if (patch.status !== undefined) await assertGenericSessionLifecycleAllowed(db, sessionId);
+      beforeWrite();
+      const terminal = patch.status === 'archived' || patch.status === 'deleted';
+      if (terminal) {
+        if (typeof dbClient.tx === 'function') {
+          const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
+          await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
+          beforeWrite();
+          deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
+            idleArchiveCutoff: options.idleArchiveCutoff,
+            archivedAt: options.archivedAt,
+            unusedOnly: options.unusedOnly,
+            projectGuard: options.projectGuard,
+            deleteTarget,
+            sideChatCloseParentId: options.linkedArchive?.parentId,
+          });
+        } else {
+          const prepared = await prepareSharedTaskClosure(sessionId, dbClient);
+          try {
+            beforeWrite();
+            await writeSessionPatch(db, sessionId, options.linkedArchive
+              ? { ...setObj, sideChatClosePending: true } : setObj, patch.status);
+          } catch (error) {
+            await rollbackSharedTaskClosure(dbClient, prepared);
+            throw error;
+          }
+          await finalizeSharedTaskClosure(dbClient, prepared);
+        }
+      } else if (pinOnly) {
+        assertPatchCurrent();
+        const pinning = setObj.pinnedAt != null;
+        const result = await db.update(sessions)
+          .set(pinning ? setObj : { ...setObj, summary: null })
+          .where(and(eq(sessions.id, sessionId), ne(sessions.status, 'deleted'),
+            pinning ? isNull(sessions.pinnedAt) : sql`(${sessions.pinnedAt} IS NOT NULL OR ${sessions.summary} IS NOT NULL)`))
+          .run();
+        pinChanged = result.changes > 0;
+      } else if (patch.status === 'active' && typeof dbClient.tx === 'function') {
+        // Restore through the same transaction as batch actions, including the
+        // group receiver fence for archived rows written by older versions.
+        // Undo also uses this branch: persist its fresh retention before any write.
+        const assertRestoreCurrent = () => {
+          if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted)
+            throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
+          beforeWrite();
+        };
+        await noteSessionsRestoring([sessionId], db);
+        const { status: _status, archivedAt: _archivedAt, ...nonStatusPatch } = setObj;
+        await writeSessionPatch(db, sessionId, nonStatusPatch, undefined, assertRestoreCurrent);
+        assertRestoreCurrent();
+        await dbClient.tx('sessions.setStatus', { sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }) });
+      } else {
+        // All asynchronous preparation has finished. Once this write is issued,
+        // cancellation does not roll back a committed lifecycle transition.
+        if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
+        await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);
+      }
+      const row = await selectSessionWithCount(db, sessionId);
+      if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
+      if (pinOnly && row.status === 'deleted') throwIpcError('PRECONDITION_FAILED', '已删除的任务不能置顶或取消置顶');
+      if (!pinOnly && patch.pinnedAt !== undefined && row.pinnedAt == null) {
+        await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sessionId));
+        row.summary = null;
+      }
+      cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
+      if (terminal) {
+        const { closeSharedTaskForTask } = await import('../../device-link/sharedTaskRuntime.js');
+        await closeSharedTaskForTask(sessionId, dbClient);
+      }
+      return sessionToCamel(row);
+    }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
+    if (pinOnly && !pinChanged) return updated;
+    await options.linkedArchive?.finish();
+    if (updated.status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
+      clearSessionAttention(sessionId, 'explicit');
+    }
+    notifyAgentIslandSessionPatch(updated.id, {
+      status: updated.status,
+      title: updated.title,
+      workingDir: updated.workingDir,
+      workspaceKind: updated.workspaceKind,
+    });
+    if (patch.status === 'deleted') {
+      void imageCacheStore.removeSession(sessionId).catch((err) => {
+        log.warn('remote session image cleanup failed', {
+          sessionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+    cleanupSessionTerminalArtifacts(sessionId, patch.status);
+    if (!options.preserveFiles) scheduleWorktreeRecycleForStatusChange(sessionId, patch.status, { ownerScope, mediaDb: db });
+    notifyGhostSessionStatusChange(sessionId, patch.status, updated.workingDir);
+    // 远程 / MCP 改动绕过 renderer 乐观更新,故主动广播 sessions:patched:
+    //   - sessionsStore.onPatched → patchLocal,即时反映到 sidebar(删/归档移出 active 桶、改名/置顶刷新);
+    //   - CCAgentSessionView.onPatched → 合并进 serverSession。
+    // 经 tap 转发:订阅了该被控端 `sessions` topic 的控制端也即时收到这条 patched(push 驱动镜像)。
+    const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
+      ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
+    const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
+    // The request flag is not a session field; mirrors receive the host-stamped time instead.
+    const { inboxHandled, ...fieldPatch } = patch;
+    const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
+    const broadcastPatch =
+      fieldPatch.pinnedAt === undefined ? fieldPatch : {
+        ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
+      };
+    if (isOwnerScopeCurrent(ownerScope)) {
+      broadcastSessionPatched(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
+    }
+    if (patch.pinnedAt !== undefined && updated.pinnedAt != null) {
+      void import('../../sessionTaskSummary.js').then((m) =>
+        m.maybeGenerateSessionTaskSummary(sessionId, { force: true }),
+      );
+    }
+    compactTerminalSessionToolResults(dbClient, sessionId, patch.status);
+    if (patch.status === 'deleted' && updated.source !== 'side-chat') await deleteDependentSideChats(sessionId, dbClient, ownerScope, deletedSideChats);
+    return options.linkedArchive ? { ...updated, orcaRole: null } : updated;
+  } finally {
+    invalidateSessionGetFlight(sessionId);
   }
-  if (patch.pinnedAt !== undefined && updated.pinnedAt != null) {
-    void import('../../sessionTaskSummary.js').then((m) =>
-      m.maybeGenerateSessionTaskSummary(sessionId, { force: true }),
-    );
-  }
-  compactTerminalSessionToolResults(dbClient, sessionId, patch.status);
-  if (patch.status === 'deleted' && updated.source !== 'side-chat') await deleteDependentSideChats(sessionId, dbClient, ownerScope, deletedSideChats);
-  return options.linkedArchive ? { ...updated, orcaRole: null } : updated;
 }
 
 export interface RenameSessionMetaChange {
@@ -2482,6 +2655,42 @@ export interface RenameSessionMetaItem {
   newTitle: string;
   workingDir: string | null;
   updatedAt: string;
+}
+
+export type { AutoRenameSessionTitleResult, AutoRenameSessionTitleSkipReason };
+
+/**
+ * 宿主级自动改名守门（`set_current_session_title({ mode: 'auto' })` 统一入口）。
+ *
+ * 复用 `autoRenameSessionTitleInDrizzle` 的原子 SQLite 条件 UPDATE 守门；
+ * 通过守门后同步 Agent Island 并向 renderer 广播标题变更，不触发 `noteUserTitleWritten`。
+ */
+export async function autoRenameSessionTitleInDb(
+  sessionId: string,
+  title: string,
+): Promise<AutoRenameSessionTitleResult> {
+  const ownerScope = captureOwnerScope();
+  invalidateSessionGetFlight(sessionId);
+  let result: Awaited<ReturnType<typeof autoRenameSessionTitleInDrizzle>>;
+  try {
+    result = await autoRenameSessionTitleInDrizzle(getDbClient().drizzle, sessionId, title);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  if (!result.ok || result.skipped) {
+    return result;
+  }
+  const { updatedRow } = result;
+  notifyAgentIslandSessionPatch(updatedRow.id, {
+    status: updatedRow.status,
+    title: updatedRow.title,
+    workingDir: updatedRow.workingDir,
+    workspaceKind: updatedRow.workspaceKind,
+  });
+  if (isOwnerScopeCurrent(ownerScope)) {
+    broadcastSessionPatched(sessionId, { title: updatedRow.title }, ownerScope);
+  }
+  return { ok: true, sessionId: updatedRow.id, title: updatedRow.title, skipped: false };
 }
 
 export async function renameSessionTitlesInDb(
@@ -3243,6 +3452,7 @@ export async function setWorktreePathInDb(
   sessionId: string,
   worktreePath: string | null,
 ): Promise<void> {
+  invalidateSessionGetFlight(sessionId);
   try {
     const db = getDbClient().drizzle;
     await db.update(sessions).set({ worktreePath }).where(eq(sessions.id, sessionId));
@@ -3251,6 +3461,8 @@ export async function setWorktreePathInDb(
       `[localDb] setWorktreePathInDb failed for ${sessionId}:`,
       err instanceof Error ? err.message : String(err),
     );
+  } finally {
+    invalidateSessionGetFlight(sessionId);
   }
 }
 
@@ -3272,6 +3484,7 @@ export async function setSessionProviderIdInDb(
   sessionId: string,
   providerId: string,
 ): Promise<void> {
+  invalidateSessionGetFlight(sessionId);
   try {
     const db = getDbClient().drizzle;
     await db.update(sessions).set({ providerId }).where(eq(sessions.id, sessionId));
@@ -3280,6 +3493,8 @@ export async function setSessionProviderIdInDb(
       `[localDb] setSessionProviderIdInDb failed for ${sessionId}:`,
       err instanceof Error ? err.message : String(err),
     );
+  } finally {
+    invalidateSessionGetFlight(sessionId);
   }
 }
 
@@ -3288,6 +3503,7 @@ export async function setSessionSourceInDb(
   sessionId: string,
   source: 'telegram' | 'x' | 'feishu' | 'discord-hook',
 ): Promise<void> {
+  invalidateSessionGetFlight(sessionId);
   try {
     const db = getDbClient().drizzle;
     await db.update(sessions).set({ source }).where(eq(sessions.id, sessionId));
@@ -3296,8 +3512,92 @@ export async function setSessionSourceInDb(
       `[localDb] setSessionSourceInDb failed for ${sessionId}:`,
       err instanceof Error ? err.message : String(err),
     );
+  } finally {
+    invalidateSessionGetFlight(sessionId);
   }
 }
+
+/**
+ * Persist external IM channel provenance on sessions.im_channel for tasks whose
+ * sessions.source remains 'desktop' (e.g. official Slack hook) so DB slimming
+ * does not drop their IM classification when messages are purged.
+ */
+export async function setSessionImChannelInDb(
+  sessionId: string,
+  imChannel: string,
+): Promise<void> {
+  const normalized = imChannel.trim();
+  if (!normalized) return;
+  invalidateSessionGetFlight(sessionId);
+  try {
+    const db = getDbClient().drizzle;
+    await db.update(sessions).set({ imChannel: normalized }).where(eq(sessions.id, sessionId));
+  } catch (err) {
+    log.warn(
+      `[localDb] setSessionImChannelInDb failed for ${sessionId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+}
+
+/**
+ * Stamp sessions.im_channel for an IM-relayed plugin task on its first IM turn
+ * (or upgrade a generic 'im' marker to the concrete relay platform). Returns
+ * true when the row changed and publishes the new channel to task lists.
+ */
+export async function persistPluginSessionImChannelInDb(
+  sessionId: string,
+  imChannel: string,
+): Promise<boolean> {
+  const normalized = imChannel.trim();
+  if (!normalized) return false;
+  invalidateSessionGetFlight(sessionId);
+  const ownerScope = captureOwnerScope();
+  try {
+    const db = getDbClient().drizzle;
+    const updated = await db
+      .update(sessions)
+      .set({ imChannel: normalized })
+      .where(
+        and(
+          eq(sessions.id, sessionId),
+          eq(sessions.source, 'plugin'),
+          sql`(sessions.im_channel IS NULL OR trim(sessions.im_channel) = '' OR trim(sessions.im_channel) = 'im')`,
+          sql`COALESCE(trim(sessions.im_channel), '') <> ${normalized}`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM messages m
+            WHERE m.session_id = sessions.id
+              AND m.role = 'user'
+              AND (
+                CASE
+                  WHEN json_valid(m.agent_meta)
+                    AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
+                    AND trim(json_extract(m.agent_meta, '$.sourcePlugin.relay.platform')) <> ''
+                    THEN 1
+                  ELSE 0
+                END
+              ) = 0
+          )`,
+        ),
+      )
+      .returning({ id: sessions.id });
+    if (updated.length === 0) return false;
+    broadcastSessionPatched(sessionId, { imChannel: normalized }, ownerScope);
+    return true;
+  } catch (err) {
+    log.warn(
+      `[localDb] persistPluginSessionImChannelInDb failed for ${sessionId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+}
+
+/** Done is the only inbox handling event; the host stamps its own clock, so callers send just `true`. */
 
 /** Only scheduled wake times are subject to the one-year limit. */
 function validateSnoozeTime(value: unknown): void {

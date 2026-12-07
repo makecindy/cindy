@@ -111,6 +111,53 @@ describe('isSessionTurnDispatchBoundaryBusy', () => {
     vi.advanceTimersByTime(2000);
     expect(isSessionTurnDispatchBoundaryBusy(t, 's', null)).toBe(false);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：SessionTurnActivityTracker.addDispatchBoundaryIdleObserver；验证
+  //   status(false)→terminal(done) 顺序、setSessionInTurn(false) 与 deleteSession 均在
+  //   isSessionTurnDispatchBoundaryBusy 已翻 false 后触发 idle 观察者，且异常观察者不破坏其他订阅。
+  // - Bug／规则依据：PrFollowWatch 依赖会话空闲即刻唤醒被退避的 PR follow-up；若仅监听 inTurn，
+  //   status(false) 提前翻 inTurn 而 dispatchBoundary 仍 busy，会导致 done 到达时漏唤醒。
+  // - 现有覆盖缺口：既有测试只覆盖 addSessionTurnObserver，未覆盖 dispatch-boundary idle 观察者。
+  // - 最小失败输入：setSessionInTurn('s', true) → scheduleIdleAfterStatusBroadcast('s') → scheduleIdleAfterTerminalBroadcast('s')。
+  // - tier：unit（纯内存状态机）。
+  it('notifies dispatch-boundary idle observers only after boundary is released, including status-then-terminal flow', () => {
+    const t = new SessionTurnActivityTracker();
+    const events: Array<{ id: string; inTurn: boolean; boundaryBusy: boolean }> = [];
+    t.addDispatchBoundaryIdleObserver(() => {
+      throw new Error('observer boom');
+    });
+    const stop = t.addDispatchBoundaryIdleObserver((id) => {
+      events.push({
+        id,
+        inTurn: t.isSessionInTurn(id),
+        boundaryBusy: t.isSessionTurnDispatchBoundaryBusy(id),
+      });
+    });
+
+    t.setSessionInTurn('s1', true);
+    t.scheduleIdleAfterStatusBroadcast('s1');
+    expect(events).toEqual([]); // still busy at dispatch boundary
+
+    t.scheduleIdleAfterTerminalBroadcast('s1');
+    expect(events).toEqual([{ id: 's1', inTurn: false, boundaryBusy: false }]);
+
+    // Direct setSessionInTurn(false) and deleteSession also notify once with boundary released.
+    t.setSessionInTurn('s2', true);
+    t.setSessionInTurn('s2', false);
+    t.setSessionInTurn('s3', true);
+    t.deleteSession('s3');
+    expect(events).toEqual([
+      { id: 's1', inTurn: false, boundaryBusy: false },
+      { id: 's2', inTurn: false, boundaryBusy: false },
+      { id: 's3', inTurn: false, boundaryBusy: false },
+    ]);
+
+    stop();
+    t.setSessionInTurn('s4', true);
+    t.setSessionInTurn('s4', false);
+    expect(events).toHaveLength(3);
+  });
 });
 
 describe('SessionTurnActivityTracker per-session change listener', () => {

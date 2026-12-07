@@ -54,7 +54,8 @@ vi.mock('@/lib/logger', () => ({
   }),
 }));
 
-import { AuthProvider, useAuth } from '../AuthContext';
+import { AuthProvider, useAuth, useOptionalAuthDeviceId } from '../AuthContext';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useLogin } from '@/hooks/useLogin';
 import { prefetchDeviceProviders, useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, useAgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -88,6 +89,7 @@ beforeEach(() => {
 afterEach(() => {
   process.off('unhandledRejection', onUnhandled);
   cleanup();
+  setCurrentAuthDeviceId(null);
   vi.clearAllMocks();
 });
 
@@ -116,6 +118,27 @@ describe('initial auth decision', () => {
     isCanary: false, deviceId: 'device', hasAccountDeletionReceipt: false,
     accountDeletionRestored: false, credentialStoreUnavailable: false,
   };
+  // #15145 r4781495016, unit: a global picker outside AuthProvider must see the
+  // same live device identity as its descendants. Existing auth tests only read
+  // inside the Provider; initialize + one identity change is the minimal gap.
+  it('publishes the real provider device identity to readers outside AuthProvider', async () => {
+    setCurrentAuthDeviceId(null);
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation(listener => {
+      push = listener;
+      return () => {};
+    });
+    mocks.service.initialize.mockResolvedValue({ ...signedOut, deviceId: 'self-a' });
+    const outside = renderHook(() => useOptionalAuthDeviceId());
+    expect(outside.result.current).toBeNull();
+    const inside = renderHook(() => useAuth(), { wrapper: AuthProvider });
+    await act(async () => {});
+    expect(inside.result.current.deviceId).toBe('self-a');
+    expect(outside.result.current).toBe('self-a');
+
+    act(() => push({ ...signedOut, deviceId: 'self-b' }));
+    expect(outside.result.current).toBe('self-b');
+  });
   // unit, real Provider (甲 2026-11-17): the Host's start-failure reason reaches the login page through this
   // context; a later Host state without one clears it.
   it('passes the Host start-failure reason through and clears it with the next state', async () => {

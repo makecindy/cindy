@@ -33,7 +33,7 @@ import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } 
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
-import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle } from '../../base-agent.js';
+import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
@@ -747,9 +747,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Review regression, integration: valid large history exceeds the outbound
-  // JSONL frame limit. The host must receive a bounded failure and settle using
-  // task policy; the former small-body fixture could not observe the lost frame.
+  // #14204/#15419, integration: send a string larger than a Pi RPC frame.
+  // Return an edited projection so the gateway can only get the original text
+  // if the bridge rehydrates it before dispatch.
   it('handles oversized selected request bodies without waiting on a discarded RPC frame', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-large-'));
     const deps = buildDeps();
@@ -757,7 +757,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       contextWindow: 20_000_000, efforts: [], defaultEffort: null }] };
     let handle: AgentSessionHandle | undefined;
     const before = seenRequests.length;
-    const payloads: unknown[] = [];
+    const payloads: ModelRequestInput[] = [];
+    const text = 'x'.repeat(17 * 1024 * 1024);
     try {
       handle = await new PiAgent(deps).startSession({ sessionId: 'control-large', workingDir,
         model: 'pi-test-model', permissionMode: 'bypassPermissions' });
@@ -765,16 +766,28 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         if (event.type === 'error') throw new Error(JSON.stringify(event.data));
         if (event.type === 'done') return event;
       } })();
-      await handle.send({ type: 'user', content: 'x'.repeat(17 * 1024 * 1024) }, {
+      await handle.send({ type: 'user', content: text }, {
         [MODEL_REQUEST_CONTROL]: async input => {
-          if (input.phase === 'payload') payloads.push(input);
-          return {};
+          if (input.phase !== 'payload') return {};
+          payloads.push(input);
+          return { request: { ...input.request, max_tokens: 1234 } };
         },
       });
       expect((await done)?.data).toMatchObject({ status: 'completed' });
-      expect(payloads).toEqual([expect.objectContaining({ phase: 'payload', failure: 'request-too-large' })]);
-      expect(JSON.stringify(payloads).length).toBeLessThan(1024);
-      expect(seenRequests.slice(before)).toHaveLength(1);
+      expect(payloads).toHaveLength(1);
+      const projected = payloads[0]!;
+      const retained = projected.retained?.find(item => item.chars === text.length);
+      expect(retained?.token).toMatch(/^[0-9a-f]{16}$/);
+      expect(projected.failure).toBeUndefined();
+      expect(projected.request?.messages).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }] },
+      ]);
+      expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1024 * 1024);
+      const requests = seenRequests.slice(before);
+      expect(requests).toHaveLength(1);
+      const body = JSON.parse(requests[0]!.body);
+      expect(body.max_tokens).toBe(1234);
+      expect(body.messages[0].content[0].text === text).toBe(true);
     } finally {
       await handle?.close();
       rmSync(workingDir, { recursive: true, force: true });

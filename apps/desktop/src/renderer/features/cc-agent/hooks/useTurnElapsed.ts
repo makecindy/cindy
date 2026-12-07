@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { isRemoteDisabledError } from '@cindy/device-link';
 import { useDocumentVisible } from '@/hooks/useWindowVisible';
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
 interface ClockInput {
   sessionId: string | null;
@@ -57,7 +58,7 @@ export function useTurnElapsed({
       try {
         const row = (deviceId
           ? await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [id])
-          : await window.electronAPI.localDb.sessions.get(id)) as SessionClockRow | null;
+          : await readLocalSessionInFlight(id)) as SessionClockRow | null;
         if (cancelled || row?.id !== id) return;
         // Old hosts have no elapsed sample. A supported host can temporarily have no
         // marker while its running/terminal event races the durable marker write.

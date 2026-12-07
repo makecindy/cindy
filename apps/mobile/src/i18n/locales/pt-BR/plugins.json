@@ -271,8 +271,8 @@
       "subscribeAssistantReply": "Pode ler e reescrever as respostas da IA",
       "subscribeAssistantReplyDetail": "Processa cada resposta da IA após sua conclusão: pode aprimorar ou reescrever o texto (substituindo-o diretamente, sem manter o original) ou substituir o balão de resposta por seu próprio cartão renderizado (nesse caso, o texto original é mantido e pode ser visto com um toque).",
       "card": "Renderiza cartões de mensagens",
-      "cardExternalLink": "Os cartões podem declarar links externos que abrem seu navegador após confirmação",
-      "cardExternalLinkDetail": "Clicar em um link de cartão exibe uma caixa de diálogo de confirmação; a URL só abre no navegador do sistema após sua aprovação. Apenas endereços http/https são permitidos.",
+      "cardExternalLink": "Ao selecionar um link externo no cartão, ele abre diretamente no navegador",
+      "cardExternalLinkDetail": "Clicar em um link de cartão abre a URL diretamente no navegador do sistema. Apenas endereços http/https são permitidos.",
       "notify": "Pode mostrar dicas do sistema (faixa discreta no topo da tela)",
       "notifyDetail": "O texto das dicas é fornecido por este plugin e identificado com seu nome; as dicas desaparecem automaticamente e nunca bloqueiam seu trabalho.",
       "badge": "Pode acender um indicador de não lido na entrada Plugins",
@@ -397,6 +397,13 @@
     "failed": "Não foi possível ativar as páginas interativas. Verifique a conexão e a versão do plugin e tente novamente."
   },
   "openLinkHost": "Abrir {{host}}",
+  "structuredStatusRunning": "Em execução",
+  "structuredStatusQueued": "Na fila",
+  "structuredStatusSuccess": "Concluído",
+  "structuredStatusFailure": "Falhou",
+  "structuredStatusWaiting": "Aguardando",
+  "structuredStatusCancelled": "Cancelado",
+  "structuredStatusSkipped": "Ignorado",
   "prStatus": {
     "checksFailed": "Falhas",
     "checksPending": "Pendentes",
@@ -425,6 +432,18 @@
   "market": {
     "title": "Marketplace de plugins",
     "installDestination": "Instalar em: {{device}}",
+    "categories": {
+      "label": "Filtrar plugins por categoria",
+      "all": "Todas as categorias",
+      "productivity": "Produtividade",
+      "communication": "Comunicação",
+      "creative": "Criação",
+      "knowledge": "Pesquisa e conhecimento",
+      "development": "Desenvolvimento",
+      "assistant": "Assistentes de IA",
+      "lifestyle": "Estilo de vida",
+      "other": "Outros"
+    },
     "filterLabel": "Filtrar plugins por origem",
     "filter": {
       "all": "Todas",

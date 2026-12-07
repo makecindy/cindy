@@ -10,7 +10,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
   const channelDisclosureRule =
     'label every delegated task with its actual execution channel: Orca Worker or native subagent.';
   const toolSurfaceRule =
-    'Tools: get_workspace_info, create_worker, create_workers, send_to_worker, interrupt_worker, get_worker_queue_status, update_queued_message, cancel_queued_message, merge_queued_messages, steer_queued_message, move_queued_message, update_worker.';
+    'Tools: get_workspace_info, list_available_models, create_worker, create_workers, send_to_worker, set_worker_runtime, interrupt_worker, get_worker_queue_status, update_queued_message, cancel_queued_message, merge_queued_messages, steer_queued_message, move_queued_message, update_worker.';
   const queueOrderRule =
     'Queue order: the worker queue is FIFO, so a later order runs after the earlier ones. To run an order sooner: steer_queued_message inserts a queued message into the worker\'s current turn, move_queued_message moves it to position 0 (front), and a more urgent order you send while the worker is busy should go out with delivery=steer instead of queueing. A send_to_worker reply carrying steer_fallback_reason was queued, not steered — it is not prioritized yet: promote it with move_queued_message to position 0 before you end the turn. merge_queued_messages combines related messages but keeps the earliest position and never reorders. QUEUE_CHANGED from merge_queued_messages means the queue moved under you: re-read get_worker_queue_status and retry.';
   const explicitCreationBoundary =
@@ -30,7 +30,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
   const interruptDispatchSignals =
     'Treat interrupt_worker as dispatched only when its payload has ok=true and queued_message_id; stop_outcome reports the graceful-stop result and never means the replacement was dropped.';
   const batchResultRule =
-    'After a multi-role tool-call batch returns, always relay create_workers.user_report verbatim when present, summarize every create_workers per-item result or error, and report every other failed/no-dispatch tool result.';
+    'After a multi-role tool-call batch has a terminal creation result, always relay create_workers.user_report verbatim when present, summarize every create_workers per-item result or error, and report every other failed/no-dispatch tool result.';
 
   it('routes explicit Worker assignments through Orca before considering native subagents', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
@@ -118,6 +118,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain(createDispatchSignals);
     expect(prompt).toContain(interruptDispatchSignals);
     expect(prompt).toContain(batchResultRule);
+    expect(prompt).toContain('Before ending this turn, call list_workers with wait_for_batch set to its batch_id');
     expect(prompt).toContain(multiRoleBatchBoundary);
     expect(prompt).toContain(
       'send_to_worker for existing targets, create_worker for exactly one authorized new target, and one create_workers call for 2+ authorized new targets.',
@@ -213,6 +214,15 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain('send it directly with send_to_worker on server cindy_orca');
     expect(prompt).toContain('use send_to_worker with target_session_id=session-1');
     expect(prompt).not.toContain('target_session_id=worker-1');
+  });
+
+  // 2026-12-02 回归：Lead 系统提示词需指引其按用户意图优先查看 custom_routes 并通过 model_group 派活/换模型。
+  it('guides the Lead to discover custom_routes via list_available_models and pass model_group', () => {
+    const prompt = renderOrcaLeadSystemPrompt(null);
+    expect(prompt).toContain('list_available_models');
+    expect(prompt).toContain('custom_routes');
+    expect(prompt).toContain('model_group');
+    expect(prompt).toContain('set_worker_runtime');
   });
 });
 

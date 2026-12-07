@@ -890,7 +890,14 @@ const SplitPaneView = memo(function SplitPaneView(props: PaneProps) {
   if (!isCompanionChatTarget(props.pane.sessionId)) return <SplitPaneContent {...props} />;
   return (
     <Suspense fallback={null}>
-      <CompanionPane key={props.pane.sessionId} target={props.pane.sessionId} focused={props.pane.key === props.ownerPaneKey}>
+      <CompanionPane
+        key={props.pane.sessionId}
+        target={props.pane.sessionId}
+        focused={props.pane.key === props.ownerPaneKey}
+        onSessionNavigate={(targetSessionId, routeOwnerSessionId) =>
+          props.onSessionNavigate(props.pane.sessionId, targetSessionId, routeOwnerSessionId)
+        }
+      >
         {(name, route, chat) => <SplitPaneContent {...props} companionTitle={name} paneRoute={route}>{chat}</SplitPaneContent>}
       </CompanionPane>
     </Suspense>

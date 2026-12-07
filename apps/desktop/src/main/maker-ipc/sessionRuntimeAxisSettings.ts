@@ -16,6 +16,7 @@ import { effectiveSourceIdForModel, findCatalogModel, supportsSubscriptionFastPo
 import type { Maker } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import type { ModelGroupResolvedRoute } from '../../shared/modelGroups.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -307,8 +308,7 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
-  /** 暂存的智能路由待下轮生效时，更新暂存路由的思考强度（并标 taskEffort）而非改写旧模型。 */
-  updateDeferredRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
+  updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
   rememberTaskEffort?: (sessionId: string, effort: string) => void;
   log: Logger;
 }) {
@@ -317,7 +317,7 @@ export function createSetSessionEffort(ports: {
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder,
-    updateDeferredRouteEffort, rememberTaskEffort, log,
+    updateRouteEffort, rememberTaskEffort, log,
   } = ports;
   return async (sessionId: unknown, effort: unknown, taskChoice = false) => {
     if (typeof sessionId !== 'string' || typeof effort !== 'string') {
@@ -362,20 +362,23 @@ export function createSetSessionEffort(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
+      const resetRouteEffort = taskChoice && effort === '';
       if (isUserPendingAgentSwitchIntent(userIntent)) {
+        if (resetRouteEffort) throwIpcError('PRECONDITION_FAILED', 'The selected route is no longer active');
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { effort }, assertOwnerCurrent);
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse ?? result;
       }
-      if (taskChoice && updateDeferredRouteEffort && await updateDeferredRouteEffort(sessionId, effort, () => {
+      if (taskChoice && await updateRouteEffort?.(sessionId, effort, () => {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
       })) {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
+      if (resetRouteEffort) throwIpcError('PRECONDITION_FAILED', 'The selected route is no longer active');
       if (await updateSavedScheduledAxis(sessionId, { effort: effort as ScheduledModelSelection['effort'] }, () => {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -532,6 +535,13 @@ export function createSetSessionFastMode(ports: {
   persistSessionFields: PersistSessionFields;
   getDesktopProviderService: ProviderListing;
   createSubscriptionFastPolicy: typeof import('../maker-host/subscription-fast-policy.js').createSubscriptionFastPolicy;
+  updateDeferredRouteFastMode: ((
+    sessionId: string,
+    fastMode: boolean | 'ultrafast',
+    assertCurrent: () => void,
+    isFastAllowed: (target: Pick<ModelGroupResolvedRoute, 'providerId' | 'agentDeviceId'>) => boolean,
+    sshHostId?: string,
+  ) => Promise<boolean>) | undefined;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   log: Logger;
@@ -541,7 +551,7 @@ export function createSetSessionFastMode(ports: {
     stagePendingUserRuntimeAxis, updateSavedScheduledAxis, resolvePendingRuntimeAxisPatch, maker,
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
-    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, log,
+    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, updateDeferredRouteFastMode, log,
   } = ports;
   return async (sessionId: unknown, requestedSpeed: unknown) => {
     if (typeof sessionId !== 'string' || (typeof requestedSpeed !== 'boolean' && requestedSpeed !== 'ultrafast')) {
@@ -572,7 +582,7 @@ export function createSetSessionFastMode(ports: {
     };
     const applyFastMode = async () => {
       const [runtimeStatus] = await getDbClient()
-        .drizzle.select({ status: sessions.status })
+        .drizzle.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
@@ -587,11 +597,21 @@ export function createSetSessionFastMode(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
+      const isFastAllowed = (target: { providerId?: string | null; agentDeviceId?: string | null }) =>
+        !!target.agentDeviceId || createSubscriptionFastPolicy(sessionId, () => target.providerId).isAllowed();
+      if (!isUserPendingAgentSwitchIntent(userIntent) && await updateDeferredRouteFastMode?.(
+        sessionId, enabled, () => {
+          assertOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+        }, isFastAllowed, runtimeStatus.remoteHostId ?? undefined,
+      )) {
+        if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
+        return remoteResponse;
+      }
       const fastProfile = (await readSessionRuntimeProfiles(sessionId))?.effective;
       assertOwnerCurrent();
-      const subscriptionForbidsFast = !fastProfile?.agentDeviceId && !createSubscriptionFastPolicy(sessionId,
-        () => fastProfile?.providerId ?? getSessionProvider(sessionId)).isAllowed();
-      if (subscriptionForbidsFast) enabled = false;
+      if (!isFastAllowed({ agentDeviceId: fastProfile?.agentDeviceId,
+        providerId: fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
       if (enabled === 'ultrafast') {
         const pendingSelection = isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
         const targetAgentKind = pendingSelection?.targetAgentKind;

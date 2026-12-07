@@ -68,6 +68,14 @@ describe('executeSidebarCommand', () => {
     await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated });
     expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: userInitiated === true });
   });
+  // D2: the receiver must use the original event, including after a queued command is delivered. tier: unit.
+  it('passes the original usage event into task-tab acceptance', async () => {
+    const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim',
+      kind: 'task-view' as const, source: 'user' as const, revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f',
+      owner: { dataOwnerId: 'owner', ownerGeneration: 1 } };
+    await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated: true, usageActivation });
+    expect(openPluginTaskTab).toHaveBeenCalledExactlyOnceWith('s1', 'sim', { userInitiated: true, usageActivation });
+  });
 
   // Unit: detached preview delivery must retain the same plugin identity and passive open.
   it('passes plugin preview reuse through the detached command executor', async () => {

@@ -51,6 +51,7 @@ export interface ProviderBindingCacheEntry {
 
 /** 持久化的单配置(不含任何凭证)。 */
 export interface SlackHookConfigState {
+  feishuCardGeneration?: number;
   /** Slack provider 开关（保留旧字段名，避免旧消费点变更）。 */
   enabled: boolean;
   /** Telegram provider 独立开关。 */
@@ -65,7 +66,7 @@ export interface SlackHookConfigState {
   xCompanionBotId?: string | null;
   /**
    * 各官方渠道交给哪位伙伴(设置 → IM 机器人 → 某平台 →「谁来回复」); 缺省 / null = 普通任务。
-   * 官方机器人只把已绑定主人本人的消息派到这台电脑, 所以交给伙伴的都是主人的轮次。X 仍由
+   * 官方机器人只把已绑定用户本人的消息派到这台电脑, 所以交给伙伴的都是用户的轮次。X 仍由
    * xCompanionBotId 承载(同一个值)。
    */
   companionBotIds?: Partial<Record<OfficialCompanionProvider, string | null>>;
@@ -288,6 +289,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     };
     /** 官方飞书 / Lark; 旧配置文件没有这个键, 解析为全默认(关闭、无缓存)。 */
     feishu: {
+      cardGeneration?: number;
       enabled: boolean;
       companionBotId?: string | null;
       bindingCache: ProviderBindingCacheEntry | null;
@@ -485,6 +487,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       },
       feishu: {
         enabled: feishu.enabled === true,
+        ...(typeof feishu.cardGeneration === 'number' && Number.isSafeInteger(feishu.cardGeneration) ? { cardGeneration: feishu.cardGeneration } : {}),
         companionBotId: typeof feishu.companionBotId === 'string' && feishu.companionBotId.length <= 200 ? feishu.companionBotId : null,
         bindingCache: parseProviderBindingCache(feishu.bindingCache),
         ...(Array.isArray(feishu.bindingsCache) ? { bindingsCache: feishu.bindingsCache.map(parseProviderBindingCache)
@@ -690,6 +693,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       telegramEnabled: account.telegram.enabled,
       xEnabled: account.x.enabled,
       feishuEnabled: account.feishu.enabled,
+      ...(account.feishu.cardGeneration ? { feishuCardGeneration: account.feishu.cardGeneration } : {}),
       discordEnabled: account.discord.enabled,
       xCompanionBotId: account.x.companionBotId ?? null,
       companionBotIds: {
@@ -747,6 +751,8 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       throw new HookConnectionValidationError('invalid companion id');
     }
     return mutateAccount((account) => {
+      if (provider === 'feishu' && (account.feishu.companionBotId ?? null) !== botId)
+        account.feishu.cardGeneration = (account.feishu.cardGeneration ?? 0) + 1;
       account[provider].companionBotId = botId;
     });
   }

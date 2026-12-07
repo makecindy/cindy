@@ -15,6 +15,8 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
 vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: (url: string) => url === 'cindy-media://blob/held.png' ? { hash: 'held' } : null }));
 vi.mock('../../cindy-media/ledger.js', () => ({ hasRef: async () => false, pinBlob: state.pin, addRef: state.add,
   removeRefById: state.remove, removeRefs: state.remove }));
+import { chatLocalHistory } from '../chatLocalHistory.js';
+import type { BotGroupDetail } from '../../../shared/botGroupChat.js';
 import { chatSendJournal } from '../chatSendJournal.js';
 import { createChatThreadIndexCache, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
 import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
@@ -26,6 +28,28 @@ beforeEach(() => {
   state.pin.mockReset().mockResolvedValue(undefined); state.add.mockReset().mockResolvedValue('ref'); state.remove.mockReset().mockResolvedValue(1);
 });
 afterEach(() => rmSync(state.root, { recursive: true, force: true }));
+
+// Unit, bot-group-chat §11.3.3: the transport fixture replaces local history. A warmed main
+// snapshot must respect revocation before its next read and stay gone across restart.
+it('fences warm room history on forget and owner changes', () => {
+  const owner = state.owner;
+  const current = () => owner === state.owner;
+  const forgotten = vi.fn();
+  const history = chatLocalHistory('https://chat.example', current, forgotten);
+  const group: BotGroupDetail = { id: 'room', name: 'Room', replyMode: 'all', speakingMode: 'auto', organizerBotId: null,
+    projectDir: null, lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+    messages: [], members: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } };
+  history.save('room', group);
+  expect(history.read('room')).toBe(group);
+  history.forget('room');
+  history.forget('room');
+  expect(forgotten.mock.calls).toEqual([['room']]);
+  expect(history.read('room')).toBeNull();
+  expect(chatLocalHistory('https://chat.example', current).read('room')).toBeNull();
+  history.save('room', group);
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(history.read('room')).toBeNull();
+});
 
 it('restores display snapshots, removes them durably and rejects late writes from another login', () => {
   const owner = state.owner;

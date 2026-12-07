@@ -110,4 +110,26 @@ describe('Host service discovery', () => {
     ]) });
     expect(JSON.stringify(execute.list(context))).not.toContain('approved');
   });
+
+  it('projects catalog entries for Tier 0 capabilities with server support gating', () => {
+    const catalog = new HostServiceCatalog();
+    catalog.replace([
+      provider('cindy_browser', [{ name: 'browser', category: 'browser' }]).value,
+      provider('cindy_computer', [{ name: 'click', category: 'computer' }]).value,
+    ]);
+    const projected = catalog.projectForCapabilities((server) => server !== 'cindy_computer');
+    expect(projected.find((entry) => entry.group === 'browser')).toEqual({
+      group: 'browser',
+      server: 'cindy_browser',
+      available: true,
+      tools: ['browser'],
+    });
+    expect(projected.find((entry) => entry.group === 'computer')).toEqual({
+      group: 'computer',
+      server: 'cindy_computer',
+      available: false,
+      reason: 'unsupported',
+      tools: [],
+    });
+  });
 });

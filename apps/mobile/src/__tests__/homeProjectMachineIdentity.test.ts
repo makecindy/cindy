@@ -32,7 +32,7 @@ describe('project machine identity parity with Desktop', () => {
       selectedDeviceId: null,
     }, connected);
     expect([...result.values()].map((item) => item.displayLabel)).toEqual(['Windows', 'MacBook', 'MacBook']);
-    expect(result.get('a')).toEqual({ displayLabel: 'Windows', disconnected: false, hideLabel: false });
+    expect(result.get('a')).toEqual({ deviceId: 'win', displayLabel: 'Windows', disconnected: false, hideLabel: false });
   });
 
   it('only disambiguates visible projects on distinct same-named devices, ignoring case and padding', () => {
@@ -54,7 +54,7 @@ describe('project machine identity parity with Desktop', () => {
       projects: [project('a', 'mac', 'MacBook')],
       deviceFilters: [device('mac', 'MacBook', false)], selectedDeviceId: 'mac',
     }, { ...connected, getPresenceAvailability: () => false });
-    expect(result.get('a')).toEqual({ displayLabel: 'MacBook', disconnected: true, hideLabel: true });
+    expect(result.get('a')).toEqual({ deviceId: 'mac', displayLabel: 'MacBook', disconnected: true, hideLabel: true });
   });
 
   // Regression: reopening a task list first paints cached tasks without its local
@@ -72,7 +72,7 @@ describe('project machine identity parity with Desktop', () => {
       [device('mac', 'MacBook')],
     ]) {
       expect(buildHomeProjectMachineIdentities({ ...home, deviceFilters }, connected).get('a'))
-        .toEqual({ displayLabel: 'MacBook', disconnected: false, hideLabel: false });
+        .toEqual({ deviceId: 'mac', displayLabel: 'MacBook', disconnected: false, hideLabel: false });
     }
   });
 

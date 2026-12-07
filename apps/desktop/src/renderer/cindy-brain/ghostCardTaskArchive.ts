@@ -18,5 +18,4 @@ export const isGhostCardTaskAutoArchivePending = store.isPending;
 export const cancelGhostCardTaskAutoArchive = store.cancel;
 export const cancelPendingGhostCardTaskAutoArchive = store.cancelPending;
 export const noteGhostCardTaskUserMessage = store.noteUserMessage;
-export const markGhostCardTaskSeen = store.markSeen;
-export const takeGhostCardTaskSeen = store.takeSeen;
+export const checkGhostTaskAfterLeave = store.checkAfterLeave;

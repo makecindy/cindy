@@ -7,6 +7,7 @@ import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
+import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import {
   botDirectMessages,
@@ -256,9 +257,11 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           : { ok: false as const, errorCode: 'IDEMPOTENCY_CONFLICT', message: t('groupTools.idempotencyConflict') };
         // An assistant message for the owner, never synthetic user input to the Bot.
         // Host-derived target prevents another account or a namesake from receiving it.
+        const senderMessageClientId = await readSessionSenderMessageAnchor(getDbClient().drizzle, input.callerSessionId);
         const saved = await createMessage(target.sessionId, {
           clientId, role: 'assistant', content: message, agentKind: null,
           agentMeta: { sourceGroup: authority.sourceGroup, origin: { kind: 'session', senderSessionId: input.callerSessionId,
+            ...(senderMessageClientId ? { senderMessageClientId } : {}),
             senderBotId: caller.botId, senderBotName: caller.botName } },
         }, { broadcastOwnerScope: scope, beforePublish: async () => {
           await authority.refresh();

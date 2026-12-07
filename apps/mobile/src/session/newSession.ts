@@ -9,6 +9,7 @@ import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
+import { remoteProjectAlias } from '@cindy/maker-shared/mobile-home';
 import {
   DEFAULT_DRAFT_SESSION_TITLE,
   deriveOptimisticSessionTitle,
@@ -80,6 +81,22 @@ export interface NewSessionDraft {
    * agentKind / model / providerId / Fast 不发；engine 只来自被控电脑的 listPluginEngines。
    */
   pluginEngine?: NewSessionPluginEngine | null;
+  /**
+   * 提交/失败恢复期间附带的本机自定义路由（含可选的「仅本次任务」强度覆盖）；
+   * 不经 buildRemoteCreateSessionOptions 发给 maker:create-session，仅用于校验与返回编辑恢复。
+   */
+  modelGroup?: NewSessionDraftModelGroup | null;
+}
+
+/** 记住的某台被控电脑自定义路由选择（仅路由身份与展示名，不含一次性任务强度覆盖）。 */
+export interface NewSessionModelGroupSelection {
+  id: string;
+  name?: string;
+}
+
+/** 提交/失败恢复期间附带在草稿上的自定义路由选择。 */
+export interface NewSessionDraftModelGroup extends NewSessionModelGroupSelection {
+  effort?: string;
 }
 
 /** 新任务选中的插件引擎(已按引擎规则校准：模型、思考深度、权限模式)。 */
@@ -184,10 +201,23 @@ export function applyRemoteAgentPick(
 
 export interface CreateSessionResult {
   sessionId: string;
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
   usedProjectContext?: boolean;
+}
+
+/** Ordinary local non-collaborative dialogues can persist before lazy first-send startup. */
+export function shouldDeferDialogueRuntimeStart(
+  draft: Pick<NewSessionDraft, 'workspaceKind' | 'agentDeviceId' | 'pluginEngine'>,
+  options?: { hasPrecreatedWorktree?: boolean; hasOrcaEnable?: boolean },
+): boolean {
+  return draft.workspaceKind === 'dialogue'
+    && !draft.agentDeviceId
+    && !draft.pluginEngine
+    && !options?.hasPrecreatedWorktree
+    && !options?.hasOrcaEnable;
 }
 
 export interface NewSessionDeviceOption {
@@ -250,6 +280,11 @@ export interface NewSessionStoredPreferences {
    * 选回内置模型或模型组时清掉。按账号保存，与 remoteAgentByDevice 同口径。
    */
   pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
+  /**
+   * 每台被控电脑上次在新建页选中的本机自定义路由（不含一次性任务强度覆盖）；
+   * 选回内置模型、远程模型或插件引擎时清掉。按账号保存，并与支持同步的主机默认双向对齐。
+   */
+  modelGroupByDevice?: Record<string, NewSessionModelGroupSelection>;
 }
 
 export interface NewSessionDraftSummary {
@@ -350,7 +385,9 @@ export function validateNewSessionDraft(
   if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) {
     return i18n.t('session.new.enterProjectPath');
   }
-  if (!(draft.pluginEngine?.model ?? draft.model).trim()) return i18n.t('session.new.enterModel');
+  if (!(draft.modelGroup?.id?.trim() || draft.pluginEngine?.model?.trim() || draft.model.trim())) {
+    return i18n.t('session.new.enterModel');
+  }
   if (content.failedAttachmentName !== undefined) {
     return i18n.t('composer.attachments.retryUpload', { name: content.failedAttachmentName });
   }
@@ -370,7 +407,7 @@ export function isNewSessionDraftMissingPayloadOnly(
   content: NewSessionDraftContentState = {},
 ): boolean {
   if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) return false;
-  if (!(draft.pluginEngine?.model ?? draft.model).trim()) return false;
+  if (!(draft.modelGroup?.id?.trim() || draft.pluginEngine?.model?.trim() || draft.model.trim())) return false;
   return !hasFirstMessagePayload(draft, content);
 }
 
@@ -382,12 +419,16 @@ export function summarizeNewSessionDraft(
   const agentLabel = draft.pluginEngine
     ? i18n.t('models.pluginEngines.genericName')
     : draft.agentKind === 'codex' ? 'Codex' : draft.agentKind === 'pi' ? 'Pi' : 'Claude';
-  const rawModel = draft.pluginEngine ? draft.pluginEngine.model.trim() : draft.model.trim();
-  const model = draft.pluginEngine && rawModel === 'default'
+  const rawModel = draft.modelGroup?.id?.trim()
+    ? (draft.modelGroup.name?.trim() || draft.modelGroup.id.trim())
+    : draft.pluginEngine ? draft.pluginEngine.model.trim() : draft.model.trim();
+  const model = !draft.modelGroup?.id?.trim() && draft.pluginEngine && rawModel === 'default'
     ? i18n.t('models.pluginEngines.defaultModel')
     : rawModel || i18n.t('session.new.noModelSelected');
-  const effort = (draft.pluginEngine ? (draft.pluginEngine.effort ?? '') : draft.effort).trim();
-  const fastLabel = draft.pluginEngine
+  const effort = (draft.modelGroup?.id?.trim()
+    ? (draft.modelGroup.effort ?? '')
+    : draft.pluginEngine ? (draft.pluginEngine.effort ?? '') : draft.effort).trim();
+  const fastLabel = draft.modelGroup?.id?.trim() || draft.pluginEngine
     ? null
     : draft.fastMode === 'ultrafast'
       ? i18n.t('models.options.speed.ultrafast')
@@ -534,6 +575,77 @@ export function buildRecentWorkspaceOptions(
   return [...byPath.values()]
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir))
     .slice(0, Math.max(0, limit));
+}
+
+/** 被控端登记的项目行(`local-db:recent-workdirs:list` 的返回元素)。 */
+export interface RegisteredProjectRow {
+  path: string;
+  lastUsedAt: string;
+}
+
+/**
+ * 新建页的项目候选 = 会话推导的最近项目 + 被控端登记的项目目录(按项目目录去重)。
+ *
+ * 手机归档任务时把该任务移出本地会话,项目下的任务全部归档后,只从会话推导的清单里
+ * 就没有这个项目了,新建页选不到它(#13362)。被控端登记的项目目录与任务归档无关,
+ * 合并后这个项目仍能被选中新建任务。
+ *
+ * 会话列表还没到时(冷启动只有旧快照)用 `cached` 顶上:上游口径是「没有活的会话行
+ * 才用缓存」,登记目录到了不等于缓存里的项目就该消失。
+ *
+ * 完整清单不受快捷项的条数上限约束(快捷选择由调用方另取前几条)。
+ */
+export function buildNewSessionProjectOptions(input: {
+  sessions: readonly RemoteSession[];
+  deviceId?: string;
+  projectAliases?: ProjectAliasDisplayIndex;
+  registered?: readonly RegisteredProjectRow[];
+  /** 冷启动缓存里的最近项目(上一次打开新建页时的快照)。 */
+  cached?: readonly RecentWorkspaceOption[];
+}): RecentWorkspaceOption[] {
+  const sessionOptions = buildRecentWorkspaceOptions(
+    input.sessions,
+    input.deviceId,
+    Number.POSITIVE_INFINITY,
+    input.projectAliases,
+  );
+  const byPath = new Map<string, RecentWorkspaceOption>();
+  for (const option of sessionOptions) {
+    byPath.set(normalizeProjectOrderPath(option.workingDir), { ...option });
+  }
+  for (const row of input.registered ?? []) {
+    const path = row.path?.trim();
+    if (!path) continue;
+    // 与上面会话推导那条路同一个谓词:队友工作区只从队友进入,不进项目选择器。
+    if (isTeammateProjectPath(path)) continue;
+    const lastActivityAt = typeof row.lastUsedAt === 'string' ? row.lastUsedAt : '';
+    const key = normalizeProjectOrderPath(path);
+    const current = byPath.get(key);
+    if (current) {
+      // 同一个项目目录:保留会话侧的标题与任务数,只把更近的活跃时间补上。
+      if (lastActivityAt > current.lastActivityAt) current.lastActivityAt = lastActivityAt;
+      continue;
+    }
+    byPath.set(key, {
+      workingDir: path,
+      // 登记项目也可能被改过名:按「当前电脑 + 项目目录」取别名,取不到才用目录名,
+      // 免得归档掉最后一个任务后新建页显示原始目录名、和首页对不上。
+      title: remoteProjectAlias(input.projectAliases, input.deviceId, path) ?? projectTitle(path),
+      sessionCount: 0,
+      lastActivityAt,
+    });
+  }
+  // 会话列表还没到时(冷启动只有旧快照),冷启动缓存里的项目继续留着:上游口径是
+  // 「没有活的会话行才用缓存」,登记目录先到不等于缓存里的项目就该消失。
+  if (!sessionOptions.length) {
+    for (const option of input.cached ?? []) {
+      const key = normalizeProjectOrderPath(option.workingDir);
+      if (byPath.has(key)) continue;
+      byPath.set(key, { ...option });
+    }
+  }
+  return [...byPath.values()]
+    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir));
 }
 
 type NewSessionDefaultModel = {
@@ -875,6 +987,38 @@ function findSectionModelRow(
 export function isHostDraftDefaultsReady(defaults: unknown): boolean {
   return !!defaults && typeof defaults === 'object'
     && Object.prototype.hasOwnProperty.call(defaults, 'worktreeEnabled');
+}
+
+const CUSTOM_MODEL_GROUP_ID_MAX_LEN = 64;
+
+/** 仅接受本机自定义路由 id（排除 `src:` / `auto:` 供应商合并路由与超长/空白值）。 */
+export function sanitizeCustomModelGroupId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim();
+  if (!id || id.length > CUSTOM_MODEL_GROUP_ID_MAX_LEN || id.startsWith('src:') || id.startsWith('auto:')) {
+    return null;
+  }
+  return id;
+}
+
+/**
+ * 从被控电脑 `maker:get-new-maker-defaults` 回包解析本机自定义路由默认：
+ * - `{ type: 'route', id }` = 新主机当前选中了该自定义路由；
+ * - `null` = 新主机明确未选中自定义路由；
+ * - `undefined` = 旧主机未提供该字段，或值畸形/非本机自定义路由（保守保留本地记忆）。
+ */
+export function hostDraftModelGroupFromDefaults(
+  defaults: unknown,
+): { type: 'route'; id: string } | null | undefined {
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(defaults, 'selectedModelGroup')) return undefined;
+  const raw = (defaults as { selectedModelGroup?: unknown }).selectedModelGroup;
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const item = raw as { type?: unknown; id?: unknown; deviceId?: unknown };
+  if (item.type !== 'route' || (item.deviceId !== undefined && item.deviceId !== null)) return undefined;
+  const id = sanitizeCustomModelGroupId(item.id);
+  return id ? { type: 'route', id } : undefined;
 }
 
 /**
@@ -1299,8 +1443,19 @@ export function normalizeCreateSessionResult(value: unknown): CreateSessionResul
   const record = value as Record<string, unknown>;
   const sessionId = record.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+  const candidate = record.session && typeof record.session === 'object' && !Array.isArray(record.session)
+    ? record.session as RemoteSession
+    : null;
+  const session = candidate
+    && candidate.id === sessionId
+    && typeof candidate.workingDir === 'string'
+    && candidate.workingDir.length > 0
+    && candidate.workingDir === record.workDir
+    ? candidate
+    : undefined;
   return {
     sessionId,
+    ...(session ? { session } : {}),
     agentKind: readString(record.agentKind),
     workDir: readString(record.workDir),
     capabilities: record.capabilities,

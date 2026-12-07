@@ -178,6 +178,7 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
         agentKind,
         workingDir: opts.workingDir,
         model: routeModel,
+        providerId: route.providerId,
         ...(routeEffort ? { effort: routeEffort } : {}),
         ...((route.fastMode ?? originMeta?.fastMode) != null
           ? { fastMode: route.fastMode ?? originMeta?.fastMode }

@@ -1,3 +1,6 @@
+import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
+import { registeredDesktopClientId } from '../devStartupStatus.js';
+import { runSshWindowRequest } from './ssh-window.desktop.js';
 import { checkForwardedProjectWrite } from './project-writes.desktop.js';
 import { app, webContents } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -7,19 +10,22 @@ import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import { getAuthState } from '../authManager.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { getComputerMcpDeps, cleanupComputerDriverSession } from '../mcp-integrations/computer.desktop.js';
+import { getComputerMcpDeps, cleanupComputerDriverSession, hasActiveComputerDriverOperations } from '../mcp-integrations/computer.desktop.js';
+import { isComputerPermissionGuideActive } from '../computer-permission-guide/window.js';
 import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.desktop.js';
 import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwnership.js';
+import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maintenance-lease.js';
 
 /** Only Main owns this socket and its bearer. It delegates to the existing signed
  * input and embedded browser implementations, not a second input coordinator. */
-export function connectHostPlatformClient(config: HostDelegationConfig) {
+export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
   let ownerScope: string | null = null;
   let closed = false;
   let pause: ReturnType<typeof pauseDesktopInputForClientUpgrade> = null;
+  let maintenancePause: ReturnType<typeof pauseComputerDriverMaintenanceForClientUpgrade> = null;
   const computer = getComputerMcpDeps();
   const computerSessions = new Set<string>();
   const createBrowser = () => createDesktopEmbeddedBackend(async sessionId => {
@@ -49,7 +55,13 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
   const created = (_event: Electron.Event, contents: Electron.WebContents) => guard(contents);
   app.on('web-contents-created', created);
   webContents.getAllWebContents().forEach(guard);
-  const resume = () => { pause?.release(); pause = null; return true; };
+  const resume = () => {
+    pause?.release();
+    pause = null;
+    maintenancePause?.release();
+    maintenancePause = null;
+    return true;
+  };
   const execute = async (value: unknown, signal: AbortSignal): Promise<unknown> => {
       if (!value || typeof value !== 'object') throw Error('PLATFORM_OPERATION_INVALID');
       const op = value as Record<string, any>;
@@ -58,7 +70,10 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
           throw Error('PLATFORM_OWNER_CHANGED');
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
-        return { protocol: 1, id, pid: process.pid, frozen: pause !== null };
+        const registrationId = registeredDesktopClientId();
+        return { protocol: 1, id, pid: process.pid, frozen: pause !== null,
+          ...(registrationId && { sshWindowRegistrationId: registrationId }),
+        };
       }
       if (!ownerId) throw Error('PLATFORM_IDENTITY_REQUIRED');
       check(); signal.throwIfAborted();
@@ -68,11 +83,39 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
         if (!browser.canReleaseClient()) return false;
         // Even an unreported guest can carry an in-progress form or page script.
         if (webContents.getAllWebContents().some(contents => !contents.isDestroyed() && contents.getType() === 'webview')) return false;
-        pause = pauseDesktopInputForClientUpgrade();
-        return pause !== null;
+        // Window-local CuaDriver installs, updates, and permission guides run in this
+        // Electron process; swapping the window while one is active would interrupt it.
+        const nextMaintenancePause = pauseComputerDriverMaintenanceForClientUpgrade(
+          () => hasActiveComputerDriverOperations() || isComputerPermissionGuideActive(),
+        );
+        if (!nextMaintenancePause) return false;
+        let nextInputPause: ReturnType<typeof pauseDesktopInputForClientUpgrade>;
+        try {
+          nextInputPause = pauseDesktopInputForClientUpgrade();
+        } catch (error) {
+          nextMaintenancePause.release();
+          throw error;
+        }
+        if (!nextInputPause) {
+          nextMaintenancePause.release();
+          return false;
+        }
+        maintenancePause = nextMaintenancePause;
+        pause = nextInputPause;
+        return true;
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'ssh.window-confirmation': {
+          if (!isSshWindowConfirmation(value) || value.ownerId !== ownerId
+            || value.registrationId !== registeredDesktopClientId()) {
+            throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
+          }
+          const answer = await runSshWindowRequest(getMainWindow?.(), value.request, signal);
+          check(); signal.throwIfAborted();
+          if (value.registrationId !== registeredDesktopClientId()) throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
+          return { nonce: value.nonce, ownerId, answer };
+        }
         case 'project.check': return checkForwardedProjectWrite(op.requestId, op.check, signal);
         case 'computer.status': return computer.getStatus();
         case 'computer.describe': return computer.describeDesktop?.();

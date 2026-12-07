@@ -29,6 +29,7 @@ import { createPluginManagementClient, type PluginManagementInvoke } from '../pl
 import { createPluginManagementController } from '../plugins/pluginManagementController';
 import { setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
+import * as relayRouting from '../device-link/selfHostedRelayRouting';
 // Platform process lifecycle is covered in fileWebViewTermination.test.tsx.
 const directTransport = vi.hoisted(() => ({ enabled: false, owner: '' }));
 vi.mock('../device-link/DirectLinkTransport', () => ({ DirectLinkTransport: (props: typeof directTransport) => {
@@ -40,10 +41,20 @@ const peerSession = vi.hoisted(() => ({ current: null as null | {
 // A native Agent-Net socket for the Provider's main connection (the network-change case below); null keeps the real runtime.
 const agentNetPrimary = vi.hoisted(() => ({ socket: null as null | object }));
 const agentNetNetworkChanged = vi.hoisted(() => vi.fn());
+// What this phone's Agent-Net directory says about a computer (mobileAgentNetPeerState); unset keeps the real runtime.
+const agentNetPeerStates = vi.hoisted(() => new Map<string, 'online' | 'offline'>());
+const agentNetDirectoryListeners = vi.hoisted(() => new Set<() => void>());
+const agentNetDirectory = vi.hoisted(() => ({ pending: false }));
 vi.mock('../device-link/agentNetRuntime', async original => {
   const actual = await original<typeof import('../device-link/agentNetRuntime')>();
   return {
     ...actual,
+    mobileAgentNetPeerState: (peer: string) => agentNetPeerStates.get(peer) ?? actual.mobileAgentNetPeerState(peer),
+    isMobileAgentNetDirectoryPending: () => agentNetDirectory.pending,
+    subscribeMobileAgentNetDirectory: (listener: () => void) => {
+      agentNetDirectoryListeners.add(listener);
+      return () => { agentNetDirectoryListeners.delete(listener); };
+    },
     mobileAgentNetSession: (peer: string) => peer === 'host' ? peerSession.current : null,
     notifyMobileAgentNetNetworkChanged: agentNetNetworkChanged,
     isMobileAgentNetActive: () => agentNetPrimary.socket !== null || actual.isMobileAgentNetActive(),
@@ -56,6 +67,7 @@ vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
 import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport';
+import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { createMobileMakerTransport, type MobileMakerTransport } from '../device-link/mobileMakerTransport';
 import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceSend, unresponsiveDevicesStore } from '../device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
@@ -76,7 +88,7 @@ const auth = vi.hoisted(() => ({
   accountGeneration: 1,
   user: { id: 'test-account' },
   getAccessToken: vi.fn(async () => 'test-token'),
-  apiFetch: vi.fn(async (..._args: unknown[]): Promise<{ devices: DeviceView[] }> => ({ devices: [] })),
+  apiFetch: vi.fn(async (..._args: unknown[]): Promise<{ devices: DeviceView[]; partial?: boolean }> => ({ devices: [] })),
 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('react-i18next', async (importOriginal) => {
@@ -885,6 +897,39 @@ describe('Provider device roster reads', () => {
     }
   });
 
+  // PR #15182, unit: Home can filter groups only after a complete account roster read.
+  it.each([
+    [{ partial: true }, undefined],
+    [{ encryptedOnly: true }, undefined],
+    [{}, true],
+  ] as const)('forwards roster coverage for %j to Home', async (source, accountDirectory) => {
+    const device: DeviceView = { deviceId: 'visible', name: 'Studio', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: null, isSelf: false };
+    const response = { devices: [device], ...source };
+    auth.apiFetch.mockResolvedValue(response);
+    await act(async () => { render(); });
+    await act(async () => {
+      const roster = await context.readDeviceList({ fresh: true });
+      expect(roster.devices).toEqual([device]);
+      expect(roster.partial).toBe('partial' in source ? true : undefined);
+      expect(roster.accountDirectory).toBe(accountDirectory);
+    });
+  });
+
+  it('keeps a complete private relay snapshot outside the account roster', async () => {
+    await act(async () => { render(); });
+    const relay = vi.spyOn(relayRouting, 'getActiveSelfHostedRelay').mockReturnValue({
+      relayId: 'private', name: 'Private', baseUrl: 'https://relay.example.invalid', credential: 'test', signing: null,
+    });
+    try {
+      await expect(context.readDeviceList({ fresh: true })).resolves.toEqual({
+        devices: [], displayBudget: { remainingMs: expect.any(Number) },
+      });
+    } finally {
+      relay.mockRestore();
+    }
+  });
+
   it('uses a bounded roster during an HTTP outage, projects only actual retained peers online, and never treats it as new presence', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance'] });
     try {
@@ -1044,8 +1089,8 @@ describe('Provider device roster reads', () => {
       current.resolve({ devices: [desktop] });
     });
 
-    expect(await joined).toEqual({ devices: [], displayBudget: { remainingMs: expect.any(Number) } });
-    expect(await fresh).toEqual({ devices: [desktop], displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await joined).toEqual({ devices: [], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await fresh).toEqual({ devices: [desktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
   });
 
   it('fences stale rosters without disturbing another device or a second controller sharing the host', async () => {
@@ -1092,13 +1137,13 @@ describe('Provider device roster reads', () => {
       });
       const staleRows = [row('desktop', false), row('other-host', false)];
       await act(async () => stale.resolve({ devices: staleRows }));
-      expect(await oldRead).toEqual({ devices: staleRows, displayBudget: { remainingMs: expect.any(Number) } });
+      expect(await oldRead).toEqual({ devices: staleRows, accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
       expect(context.getPresenceAvailability('desktop')).toBeNull();
       expect(context.getPresenceAvailability('other-host')).toBe(true);
       expect(secondContext.getPresenceAvailability('desktop')).toBe(true);
       const currentRows = [row('desktop', true), row('other-host', true)];
       await act(async () => current.resolve({ devices: currentRows }));
-      expect(await freshRead).toEqual({ devices: currentRows, displayBudget: { remainingMs: expect.any(Number) } });
+      expect(await freshRead).toEqual({ devices: currentRows, accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
       expect(context.getPresenceAvailability('desktop')).toBe(true);
       expect(context.getPresenceAvailability('other-host')).toBe(true);
       expect(secondContext.getPresenceAvailability('desktop')).toBe(true);
@@ -1150,8 +1195,8 @@ describe('Provider device roster reads', () => {
       current.resolve({ devices: [onlineDesktop] });
     });
 
-    expect(await joined).toEqual({ devices: [offlineDesktop], displayBudget: { remainingMs: expect.any(Number) } });
-    expect(await fresh).toEqual({ devices: [onlineDesktop], displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await joined).toEqual({ devices: [offlineDesktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
+    expect(await fresh).toEqual({ devices: [onlineDesktop], accountDirectory: true, displayBudget: { remainingMs: expect.any(Number) } });
     expect(context.getPresenceAvailability('desktop')).toBe(true);
   });
 });
@@ -2162,13 +2207,18 @@ describe('Provider shared-task relay compatibility', () => {
     // Other devices and path changes do not invalidate the target. Its own WS snapshots must,
     // because a busy or name change can arrive in a replacement connection's hello.
     const globalBefore = context.presenceVersion;
+    const availBeforePath = context.availabilityVersion;
     await act(async () => {
-      client.presenceChanged(snap('mac-studio', { busy: true }));
-      client.presenceChanged(snap('mac-studio', { online: false, remoteControlEnabled: false }));
       client.peerPath({ deviceId: 'mbp-16', path: 'direct' });
       client.peerPath({ deviceId: 'mbp-16', path: 'relay' });
     });
     expect(context.presenceVersion).toBeGreaterThan(globalBefore);
+    expect(context.availabilityVersion).toBe(availBeforePath);
+    await act(async () => {
+      client.presenceChanged(snap('mac-studio', { busy: true }));
+      client.presenceChanged(snap('mac-studio', { online: false, remoteControlEnabled: false }));
+    });
+    expect(context.availabilityVersion).toBeGreaterThan(availBeforePath!);
     expect(context.getDevicePresenceEpoch!('mbp-16')).toBe(baseline);
 
     await act(async () => {
@@ -2484,6 +2534,79 @@ describe('Provider network recovery priority', () => {
     else expect(client.notifyNetworkChanged).not.toHaveBeenCalled();
     expect(client.stop).not.toHaveBeenCalled();
   });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：真实 `DeviceLinkProvider` 在 iOS 开启 VPN/TUN 导致 `expo-network` 持续报 `type: 'UNKNOWN'`
+   *   且 `isConnected: true` 时，通过本地网卡 IP 指纹区分“同网抖动”与“真实 Wi-Fi ↔ 5G 切网”：
+   *   IP 未变时不误重启；IP 变化时（即便落在 60s 相同通知冷却窗内）立刻触发 `restartConnections('network-path-changed')`
+   *   与 `notifyMobileAgentNetNetworkChanged({ routeChanged: true })`，后台切网则延迟到回前台执行。
+   * - Bug／规则依据：2026-12-06 iOS Wi-Fi 切 5G 真机日志，179/184 次路径通知均为 `UNKNOWN`，原逻辑直接 return
+   *   导致 WebRTC 拖满 11s `ping-timeout`、旧直连缓存未清、Agent-Net relay 未换链。
+   * - 现有覆盖缺口：上方 `UNKNOWN` 用例仅测 `isConnected: false` 或 `isInternetReachable: false`；未覆盖已连通 `UNKNOWN` 下网卡 IP 变化。
+   * - 最小失败输入：连续 `UNKNOWN (connected=true, reachable=true)` 通知，`localIpAddresses()` 由 Wi-Fi IP 变为 5G IP。
+   * - tier：unit（真实 Provider + 假定时器/内存桩）。
+   */
+  it('detects Wi-Fi to cellular route changes under connected UNKNOWN via local interface IPs', async () => {
+    vi.useFakeTimers();
+    const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
+    let currentIps: string[] = ['192.168.1.50', '198.18.0.1'];
+    const ipsSpy = vi.spyOn(MobileAgentNetEngine, 'localIpAddresses').mockImplementation(async () => currentIps);
+    try {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+      const client = transport.clients.at(-1)!;
+      agentNetNetworkChanged.mockClear();
+      client.restartConnection.mockClear();
+      const unknownConnected: NetworkState = { type: 'UNKNOWN', isConnected: true, isInternetReachable: true };
+
+      // 1) Baseline established on first connected UNKNOWN; identical passive jitter does not restart.
+      await act(async () => { networkEvents.network(unknownConnected); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => { networkEvents.network(unknownConnected); });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      expect(agentNetNetworkChanged).not.toHaveBeenCalled();
+
+      // 2) Within the 60s identical-passive cooldown, switching Wi-Fi -> 5G changes local IPs and triggers full route recovery.
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      currentIps = ['10.22.33.44', '198.18.0.1'];
+      await act(async () => { networkEvents.network(unknownConnected); });
+      expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+
+      // 3) Background route change under UNKNOWN is deferred until foreground return.
+      client.restartConnection.mockClear();
+      agentNetNetworkChanged.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      currentIps = ['192.168.1.50', '198.18.0.1'];
+      await act(async () => {
+        networkEvents.state = 'background'; networkEvents.app('background');
+        networkEvents.network(unknownConnected);
+      });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      await act(async () => {
+        networkEvents.state = 'active'; networkEvents.app('active');
+      });
+      expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+
+      // 4) A switch arriving within the 1s throttle window is coalesced into a trailing check instead of dropped.
+      client.restartConnection.mockClear();
+      agentNetNetworkChanged.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => { networkEvents.network(unknownConnected); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      currentIps = ['10.99.88.77', '198.18.0.1'];
+      await act(async () => { networkEvents.network(unknownConnected); });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+    } finally {
+      supportsSpy.mockRestore();
+      ipsSpy.mockRestore();
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+      vi.useRealTimers();
+    }
+  });
 });
 
 // Production Provider, real session router and a fake peer. A background stay
@@ -2555,7 +2678,7 @@ describe('Provider history handshake lifetime', () => {
       await act(async () => current.resolve(accepted(supported)));
       expect(await fresh.result).toBe('history page');
       expect(currentClient.invoke).toHaveBeenCalledTimes(1);
-      expect(currentClient.invoke).toHaveBeenCalledWith('host', { channel: historyChannel, args: [] }, undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+      expect(currentClient.invoke).toHaveBeenCalledWith('host', { channel: historyChannel, args: [] }, 30_000, expect.objectContaining({ preSend: expect.any(Function) }));
       // A late old completion must not evict the new successful single-flight.
       await act(async () => { expect(await context.invoke('host', historyChannel)).toBe('history page'); });
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);
@@ -2590,5 +2713,271 @@ describe('Provider history handshake lifetime', () => {
     await act(async () => { open.resolve(accepted(supported)); await Promise.all(pending); });
     expect(client.invoke).toHaveBeenCalledTimes(4);
     expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Basis: Nara #100 / #88 (2026-12-02 iOS resume logs): an Agent-Net connection to a computer drops while the computer stays
+// online in the directory; the socket reports it offline (`presence(false)` before its path ends) and dials it again. The
+// phone failed every request in that second at once with DEVICE_OFFLINE (SYNC_DEVICE_OFFLINE / the retry loop), although the
+// computer was back right after.
+// Coverage gap: existing Provider tests only use relay presence (no Agent-Net directory), where offline fails fast.
+// Minimal failing input: host online, then offline presence while Agent-Net still has it online, then invoke; presence
+// online 300 ms later. Before the fix the invoke rejects DEVICE_OFFLINE at once and is never sent.
+// Contrast rows keep fast failure: directory offline, control turned off, wait bound, account switch and revocation.
+// Tier: unit/jsdom, real Provider and invoke path, fake transport boundary.
+describe('Provider Agent-Net peer redial window', () => {
+  const hostOnline = {
+    deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+    online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
+  } as const;
+  // Production order of a dropped connection: the socket reports offline (remote control masked), then dials again.
+  const dropped = { ...hostOnline, online: false, remoteControlEnabled: false } as const;
+  async function startDropped(request: () => Promise<unknown> = () => context.invoke('host', 'maker:send', [])) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    const client = transport.clients[0];
+    await act(async () => { client.presenceChanged(hostOnline); });
+    agentNetPeerStates.set('host', 'online');
+    await act(async () => { client.presenceChanged(dropped); });
+    let settled: unknown;
+    let done = false;
+    await act(async () => {
+      void request().then(
+        value => { settled = value; done = true; }, error => { settled = error; done = true; });
+    });
+    return { client, result: () => ({ done, settled }) };
+  }
+  const sends = (client: (typeof transport.clients)[number]) =>
+    client.invoke.mock.calls.filter(([deviceId, payload]) => deviceId === 'host' && payload.channel === 'maker:send');
+  afterEach(() => {
+    agentNetPeerStates.clear();
+    agentNetDirectory.pending = false;
+    revokedDevicesStore.clearAll();
+    vi.useRealTimers();
+  });
+
+  it('waits for the redial and sends the request once the computer is back', async () => {
+    const { client, result } = await startDropped();
+    // During redial while Agent-Net directory still reports online, availability stays null (optimistic).
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result().done).toBe(false);
+    expect(sends(client)).toHaveLength(0);
+    await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
+    expect(context.getPresenceAvailability('host')).toBe(true);
+    expect(result()).toEqual({ done: true, settled: 'history page' });
+    expect(sends(client)).toHaveLength(1);
+  });
+
+  it('keeps the redial grace on a cache-only socket and ends it on a fresh offline directory', async () => {
+    const { client, result } = await startDropped();
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    const availabilityVersion = context.availabilityVersion ?? 0;
+    await act(async () => {
+      agentNetDirectory.pending = true;
+      agentNetPeerStates.set('host', 'offline');
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    expect(result().done).toBe(false);
+    expect(sends(client)).toHaveLength(0);
+    await act(async () => {
+      agentNetDirectory.pending = false;
+      for (const listener of agentNetDirectoryListeners) listener();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(context.availabilityVersion).toBeGreaterThan(availabilityVersion);
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+  });
+
+  it('shares one redial deadline across requests even if the socket and live directory never return', async () => {
+    const { client, result } = await startDropped();
+    agentNetDirectory.pending = true;
+    agentNetPeerStates.delete('host');
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    const later = vi.fn();
+    await act(async () => {
+      void context.invoke('host', 'maker:send', []).catch(later);
+      await vi.advanceTimersByTimeAsync(999);
+    });
+    expect(result().done).toBe(false);
+    expect(later).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+    expect(later).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE' }));
+    const afterDeadline = vi.fn();
+    await act(async () => { void context.invoke('host', 'maker:send', []).catch(afterDeadline); });
+    expect(afterDeadline).toHaveBeenCalledWith(expect.objectContaining({ code: 'DEVICE_OFFLINE' }));
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it.each([
+    ['openLink', () => context.openLink('host')],
+    ['reopenLink', () => context.reopenLink('host')],
+    ['invoke', () => context.invoke('host', 'maker:send', [])],
+  ] as const)('cancels a waiting %s when the user closes the link', async (_name, request) => {
+    const { client, result } = await startDropped(request);
+    expect(result().done).toBe(false);
+    client.openLink.mockClear();
+
+    await act(async () => { context.closeLink('host'); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
+    await act(async () => { client.presenceChanged(hostOnline); });
+    expect(client.openLink).not.toHaveBeenCalled();
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('does not send a link-open if the user closes during connection readiness after redial', async () => {
+    const { client, result } = await startDropped(() => context.openLink('host'));
+    client.openLink.mockClear();
+    let online!: () => void;
+    client.waitUntilOnline.mockImplementation(() => new Promise<never>(resolve => {
+      online = () => resolve(undefined as never);
+    }));
+    client.status = 'connecting';
+
+    await act(async () => { client.presenceChanged(hostOnline); });
+    expect(client.waitUntilOnline).toHaveBeenCalled();
+    expect(result().done).toBe(false);
+    await act(async () => {
+      context.closeLink('host');
+      client.status = 'online';
+      online();
+    });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
+    expect(client.openLink).not.toHaveBeenCalled();
+
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the directory reports it offline', 'DEVICE_OFFLINE', (client: (typeof transport.clients)[number]) => {
+      agentNetPeerStates.set('host', 'offline');
+      client.presenceChanged(dropped);
+    }],
+    ['its owner turns remote control off', 'REMOTE_DISABLED', (client: (typeof transport.clients)[number]) => {
+      client.presenceChanged({ ...hostOnline, remoteControlEnabled: false });
+    }],
+    ['its access is revoked', 'DEVICE_OFFLINE', (client: (typeof transport.clients)[number]) => {
+      // The production revocation notice reaches the Provider as an ACCESS_REVOKED link-close frame.
+      client.frame({ v: 1, kind: 'link-close', src: 'host', payload: { reason: 'revoked' } } as never);
+    }],
+  ] as const)('stops waiting at once when %s', async (_name, code, change) => {
+    const { client, result } = await startDropped();
+    expect(context.getPresenceAvailability('host')).toBeNull();
+    const versionBefore = context.availabilityVersion ?? 0;
+    await act(async () => { change(client); await vi.advanceTimersByTimeAsync(0); });
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(context.availabilityVersion ?? 0).toBeGreaterThan(versionBefore);
+    expect(result()).toMatchObject({ done: true, settled: { code } });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('keeps shared task peers optimistic before handshake settles and marks offline only on DEVICE_OFFLINE', async () => {
+    const client = transport.clients[0];
+    const sharedPeer = sharedTaskHostPeer('optimistic-shared', 'host');
+    expect(context.getPresenceAvailability(sharedPeer)).toBeNull();
+    client.openLink.mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'host offline'));
+    const beforeOffline = context.availabilityVersion ?? 0;
+    await act(async () => {
+      await expect(context.openLink(sharedPeer)).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    });
+    expect(context.getPresenceAvailability(sharedPeer)).toBe(false);
+    expect(context.availabilityVersion ?? 0).toBeGreaterThan(beforeOffline);
+
+    const beforeRecovered = context.availabilityVersion ?? 0;
+    client.openLink.mockImplementationOnce(async () => {
+      client.readyPeers.add(sharedPeer);
+      return accepted(supported);
+    });
+    await act(async () => { await context.openLink(sharedPeer); });
+    expect(context.getPresenceAvailability(sharedPeer)).toBe(true);
+    expect(context.availabilityVersion ?? 0).toBeGreaterThan(beforeRecovered);
+
+    // Transient transport-timeout closes the link without confirming the host offline (returns null, not false).
+    client.readyPeers.delete(sharedPeer);
+    await act(async () => {
+      client.frame({ v: 1, kind: 'link-close', src: sharedPeer, dst: 'mobile', payload: { reason: 'transport-timeout' } } as never);
+    });
+    expect(context.getPresenceAvailability(sharedPeer)).toBeNull();
+
+    // Confirmed host shutdown marks the shared task peer offline.
+    await act(async () => {
+      client.frame({ v: 1, kind: 'link-close', src: sharedPeer, dst: 'mobile', payload: { reason: 'shutdown' } } as never);
+    });
+    expect(context.getPresenceAvailability(sharedPeer)).toBe(false);
+  });
+
+  it('fails as before after the bounded wait', async () => {
+    const { client, result } = await startDropped();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+    expect(result().done).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('never moves a waiting request to the next account', async () => {
+    setMobileAuthOwner('owner-a');
+    const { client, result } = await startDropped();
+    await act(async () => { setMobileAuthOwner('owner-b'); await vi.advanceTimersByTimeAsync(0); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'NOT_CONNECTED' } });
+    await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('does not wait when Agent-Net never had the computer online', async () => {
+    vi.useFakeTimers();
+    const client = transport.clients[0];
+    await act(async () => { client.presenceChanged(hostOnline); client.presenceChanged(dropped); });
+    let error: unknown;
+    await act(async () => { error = await context.invoke('host', 'maker:send', []).catch(e => e); });
+    expect(error).toMatchObject({ code: 'DEVICE_OFFLINE' });
+  });
+
+  // Regression: a synchronous burst of multi-device presence updates must coalesce into one
+  // presenceVersion bump and deliver every distinct device's latest snapshot via lastPresenceBatch.
+  it('coalesces burst presence updates without dropping intermediate devices', async () => {
+    const client = transport.clients[0];
+    const beforePresence = context.presenceVersion;
+    const beforeAvailability = context.availabilityVersion ?? 0;
+    const snap = (deviceId: string, busy = false) => ({
+      deviceId,
+      deviceName: deviceId,
+      platform: 'darwin',
+      appVersion: '0.1.200',
+      online: true,
+      remoteControlEnabled: true,
+      busy,
+      lastSeenAt: 100,
+    });
+    await act(async () => {
+      client.presenceChanged(snap('host-a', false));
+      client.presenceChanged(snap('host-b', false));
+      client.presenceChanged(snap('host-c', false));
+      client.presenceChanged(snap('host-a', true));
+    });
+    expect(context.presenceVersion).toBe(beforePresence + 1);
+    expect(context.availabilityVersion).toBe(beforeAvailability + 1);
+    expect(context.lastPresenceBatch?.map((s) => `${s.deviceId}:${s.busy}`)).toEqual([
+      'host-b:false',
+      'host-c:false',
+      'host-a:true',
+    ]);
+    expect(context.lastPresenceSnapshot).toMatchObject({ deviceId: 'host-a', busy: true });
+  });
+
+  // Regression: clearing an authenticated owner (logout/switch) must stop the active client
+  // immediately before React unmount so late createWebSocket errors see stopped=true.
+  it('stops the active client immediately when an authenticated auth owner is cleared', async () => {
+    setMobileAuthOwner('signed-in-owner', 'global');
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    const activeClient = transport.clients.at(-1)!;
+    activeClient.stop.mockClear();
+    await act(async () => { setMobileAuthOwner(null); });
+    expect(activeClient.stop).toHaveBeenCalledTimes(1);
   });
 });

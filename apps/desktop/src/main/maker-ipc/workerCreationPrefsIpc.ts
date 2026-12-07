@@ -6,7 +6,11 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../app
 import { getDeepLinkMainWindow } from '../deepLink.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { getWorkerPermissionOverrideMirror, getWorkerRolesMirror, setWorkerCreationPrefsCache } from '../maker-host/newMakerDefaultsCache.js';
-import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+  isTrustedAppRendererWindow,
+} from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_PUSH, MAKER_SEND } from './channels.js';
 import { createWorkerCreationPrefsSyncHandler } from './workerCreationPrefsSyncHandler.js';
@@ -74,7 +78,8 @@ export function registerWorkerCreationPrefsIpc(): void {
   ipcMain.on(
     MAKER_SEND.SYNC_WORKER_CREATION_PREFS,
     createWorkerCreationPrefsSyncHandler<Electron.IpcMainEvent>({
-      assertTrustedSender: assertTrustedAppRendererEvent,
+      isTrustedSender: (event) =>
+        guardTrustedAppRendererIpcOnEvent(event, MAKER_SEND.SYNC_WORKER_CREATION_PREFS),
       setWorkerPermissionMode: workerPermissionMode => setWorkerCreationPrefsCache({ workerPermissionMode }),
       getActiveOwner: getActiveDataOwnerPushStamp,
       isBoundaryPending: isAppSessionBoundaryPending,

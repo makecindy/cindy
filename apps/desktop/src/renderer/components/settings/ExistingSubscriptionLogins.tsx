@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import { EXISTING_LOGIN_REVIEW_TTL_MS, type ExistingLogin, type ExistingLoginResult, type SubscriptionProvider } from '../../../shared/subscriptionAccounts';
 
 type ReviewAction = 'discover-logins' | 'pick-login';
@@ -17,6 +18,7 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
   const [found, setFound] = useState<Review | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [unsupported, setUnsupported] = useState(false);
   const operation = useRef(0);
   const api = window.electronAPI.subscriptionAccounts.existingLogins;
   const requestReview = useCallback(async (action: ReviewAction): Promise<Review | null> => {
@@ -32,11 +34,26 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
 
   useEffect(() => {
     const generation = ++operation.current;
+    setUnsupported(false);
     void requestReview('discover-logins').then(result => {
       if (generation === operation.current) setFound(result);
-    }).catch(() => {});
+    }).catch(error => {
+      if (generation === operation.current && extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+        setUnsupported(true);
+      }
+    });
     return () => { operation.current++; };
   }, [requestReview]);
+
+  function showLoginError(error: unknown) {
+    if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+      setUnsupported(true);
+      setOpen(false);
+      toast.info(t('subscriptionAccounts.managementUnavailable'));
+      return;
+    }
+    toast.error(t('subscriptionAccounts.existing.unverified'));
+  }
 
   async function load(action: ReviewAction) {
     if (busy) return;
@@ -47,8 +64,8 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
       if (generation !== operation.current || !result) return;
       setFound(result);
       setOpen(true);
-    } catch {
-      if (generation === operation.current) toast.error(t('subscriptionAccounts.existing.unverified'));
+    } catch (error) {
+      if (generation === operation.current) showLoginError(error);
     } finally {
       if (generation === operation.current) setBusy(false);
     }
@@ -73,17 +90,17 @@ export function ExistingSubscriptionLogins({ provider, disabled, children }: {
       if (generation !== operation.current) return;
       setFound(previous => previous && ({ ...previous, candidates: previous.candidates.filter(row => row.receipt !== candidate.receipt) }));
       setOpen(false);
-    } catch {
+    } catch (error) {
       if (generation === operation.current) {
         // The host can consume or invalidate a receipt before our local deadline.
         setFound(previous => previous && ({ ...previous, validUntil: 0 }));
-        toast.error(t('subscriptionAccounts.existing.unverified'));
+        showLoginError(error);
       }
     } finally {
       if (generation === operation.current) setBusy(false);
     }
   }
-  if (!api) return <>{children}</>;
+  if (!api || unsupported) return <>{children}</>;
   const expired = !!found?.candidates.length && found.validUntil <= Date.now();
   const candidates = expired ? [] : found?.candidates ?? [];
   const available = candidates.filter(candidate => !candidate.connected).length;

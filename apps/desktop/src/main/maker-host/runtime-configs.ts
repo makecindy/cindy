@@ -1,3 +1,4 @@
+import { readMemorySettings } from './memory-settings-store.js';
 import { createAgentRuntimeConfigs } from './runtimeConfigsCore.js';
 /**
  * Desktop AgentRuntimeConfig 实现。
@@ -33,6 +34,7 @@ function desktopRipgrepCandidates(key: string): string[] {
 }
 
 export const desktopRuntimeConfigs = createAgentRuntimeConfigs({
+  readMemorySettings,
   userDataPath: () => app.getPath('userData'),
   ripgrepCandidates: desktopRipgrepCandidates,
   codexBinaryPath: () => getCachedBinaryStatus('codex').binaryPath,

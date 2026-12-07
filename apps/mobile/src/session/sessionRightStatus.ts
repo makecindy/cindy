@@ -117,6 +117,29 @@ export function resolveMobileSessionRowStatus(
   };
 }
 
+export interface MobileSessionRowRightSlots {
+  /** 标题行右侧是否显示任务信息(时间 / PR / Token / 费用)。 */
+  showTitleMeta: boolean;
+  /** 状态槽挂载在哪一行:双行列表 / 置顶卡片挂在预览行右下角,单行模式留在标题行尾。 */
+  statusRow: 'title' | 'preview';
+}
+
+/**
+ * 决定会话行「任务信息」与「右侧状态指示器」的占位分工,对齐桌面侧栏:
+ * - 有预览行(双行列表 / 置顶卡片):第一行常显任务信息,状态点 / spinner 下沉到第二行右下角
+ *   (对齐桌面 SessionCard list 变体),不再遮挡时间、PR 等任务信息;
+ * - 无预览行(单行文字模式 / 零消息空行):没有第二行,状态点 / spinner 留在第一行替代任务信息
+ *   (对齐桌面 SessionItem)。
+ */
+export function resolveMobileSessionRowRightSlots(
+  rightStatus: MobileSessionRightStatus,
+  showPreviewLine: boolean,
+): MobileSessionRowRightSlots {
+  return showPreviewLine
+    ? { showTitleMeta: true, statusRow: 'preview' }
+    : { showTitleMeta: rightStatus === 'time', statusRow: 'title' };
+}
+
 export type MobileCollapsedGroupDot = 'error' | 'awaiting' | 'done';
 
 export interface MobileCollapsedGroupStatus {

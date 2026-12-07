@@ -19,13 +19,16 @@ import type { AgentEvent } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
-import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton';
-import { onUiSessionIntervention } from '../maker-ipc/uiContinuationSignal';
 import { prependHandoffToUserMessage } from '../maker-ipc/agentHandoff';
 import {
+  GOAL_NETWORK_RECOVERY_BACKOFF_MS,
+  GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
+  GOAL_NETWORK_RECOVERY_MAX_WAIT_MS,
   MAX_CONSECUTIVE_OVERLOAD_TURNS,
+  NETWORK_OUTAGE_LAST_REASON,
   OVERLOAD_LAST_REASON,
   OVERLOAD_RESUME_DELAY_MS,
+  classifyTurnNetworkOutage,
   classifyTurnOverload,
   classifyTurnUsageLimit,
   readStructuredUsageResetAt,
@@ -34,6 +37,8 @@ import { parseVerdict, type GoalVerdict } from './verdict';
 import {
   TERMINAL_GOAL_STATUSES,
   type GoalControllerDeps,
+  type GoalTurnReservation,
+  type GoalTurnEventObserver,
   type GoalState,
   type GoalStatus,
   type GoalStatusPayload,
@@ -207,11 +212,11 @@ export interface TurnOutcome {
   /** Raw terminal error payload forwarded to Smart Routing failure classification when errored. */
   errorData?: unknown;
   /**
-   * 错误归类:'usage_limit' = 账号限流,'overload' = 上游模型没容量。两者都置
-   * usageLimited(可恢复、到点自动续),区别只在等多久——限额等账号周期重置,
-   * 过载等一分钟(见 usageLimit.ts)。其它错误按 abort/真错处理。
+   * 错误归类:'usage_limit' = 账号限流,'overload' = 上游模型没容量,'network' = 断网/代理不可达。
+   * 三者都置 usageLimited(可恢复、到点自动续),区别只在恢复判据——限额等账号周期重置,
+   * 过载等一分钟,断网等连通恢复(见 usageLimit.ts)。其它错误按 abort/真错处理。
    */
-  errorKind?: 'usage_limit' | 'overload';
+  errorKind?: 'usage_limit' | 'overload' | 'network';
 }
 
 export interface GoalDecision {
@@ -258,14 +263,22 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
   //  - 其它错误 → blocked(止损,避免反复撞错空转),用户处理后可重起。
   if (outcome.errored) {
     const msg = outcome.errorMessage ?? 'unknown error';
-    // 账号限流 / 上游过载 → usageLimited(可恢复、到点自动续;resetAt 由 finalizeTurn
-    // 按 errorKind 分别补:限额读账号快照,过载用固定短窗口)。
-    if (outcome.errorKind === 'usage_limit' || outcome.errorKind === 'overload') {
+    // 账号限流 / 上游过载 / 断网 → usageLimited(可恢复、到点自动续;resetAt 由 finalizeTurn
+    // 按 errorKind 分别补:限额读账号快照,过载用固定短窗口,断网按退避并响应连通恢复事件)。
+    if (
+      outcome.errorKind === 'usage_limit' ||
+      outcome.errorKind === 'overload' ||
+      outcome.errorKind === 'network'
+    ) {
       return {
         status: 'usageLimited',
         lastReason:
-          outcome.errorKind === 'overload' ? OVERLOAD_LAST_REASON : 'usage limit reached',
-        turnsUsed,
+          outcome.errorKind === 'overload'
+            ? OVERLOAD_LAST_REASON
+            : outcome.errorKind === 'network'
+              ? NETWORK_OUTAGE_LAST_REASON
+              : 'usage limit reached',
+        turnsUsed: outcome.errorKind === 'network' ? prev.turnsUsed : turnsUsed,
         tokensUsed,
         noProgressStreak: prev.noProgressStreak,
         shouldFire: false,
@@ -365,6 +378,8 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
 // ── 每轮事件累计状态 ─────────────────────────────────────────────────────────
 
 interface TurnAccumulator {
+  reservation?: GoalTurnReservation;
+  terminalSubmitted?: boolean;
   userDispatchPending: boolean;
   /** 创建目标之前已在运行的轮次；只保存在本生命周期内，不计入目标裁决。 */
   precedingTurn: { session: SessionLike; generation: number } | null;
@@ -482,13 +497,21 @@ export class GoalController {
    * 动 schema。有产出的一轮(或手动 resume)即清零。
    */
   private readonly consecutiveOverloadTurns = new Map<string, number>();
+  /** 断网等待态（首错时刻、当前退避阶梯、已确认在线后仍失败的次数），按 sessionId。 */
+  private readonly networkOutageState = new Map<
+    string,
+    { firstFailedAt: number; step: number; onlineAttempts: number }
+  >();
   private readonly now: () => number;
   private readonly debounceMs: number;
   private disposed = false;
   /** Disposal is two-phase: detach synchronously, then drain old-owner writes. */
   private disposing = false;
   private disposePromise: Promise<void> | null = null;
-  private readonly unsubscribeIntervention: () => void;
+  /** Moved-goal imports still writing; disposal drains them with the owner writes. */
+  private readonly pendingImportWrites = new Set<Promise<void>>();
+  private readonly unsubscribeIntervention: (() => void) | undefined;
+  private readonly acceptingGoals = new Map<string, { terminal?: () => void }>();
 
   /** Throw if the controller has been disposed. */
   private assertActive(): void {
@@ -498,7 +521,7 @@ export class GoalController {
   constructor(private readonly deps: GoalControllerDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.debounceMs = deps.continuationDebounceMs ?? DEFAULT_DEBOUNCE_MS;
-    this.unsubscribeIntervention = onUiSessionIntervention((sessionId) => {
+    this.unsubscribeIntervention = deps.onIntervention?.((sessionId) => {
       // 新消息（包括同轮插话）撤销旧轮豁免；按真实来源结算后继续目标。
       const turn = this.turns.get(sessionId);
       if (turn) turn.precedingTurn = null;
@@ -560,6 +583,7 @@ export class GoalController {
     // 否则上一个目标撞过载上限变 blocked 后，新目标会继承耗尽的计数，第一次容量
     // 错误就直接 blocked、拿不到自己的重试预算。
     this.consecutiveOverloadTurns.delete(sessionId);
+    this.networkOutageState.delete(sessionId);
     if (entryBoundary?.pendingCompletion) {
       // 旧目标已经进入“达成记录 → clear”顺序提交区。新 /goal 先同步接管 owner，
       // 等旧 clear 完成后再读行；否则旧 clear 可能在新目标 upsert 之后把它删掉。
@@ -746,22 +770,7 @@ export class GoalController {
       await this.awaitPendingLifecycle(createBoundary);
       if (this.turns.get(sessionId) !== createBoundary) return null;
       const agentKind = input.agentKind ?? ensured?.agentKind ?? this.deps.getSession(sessionId)?.agentKind ?? 'claude-code';
-      const state: GoalState = {
-        sessionId,
-        objective,
-        status: 'active',
-        budgetTokens: limits.budgetTokens,
-        maxTurns: limits.maxTurns,
-        noProgressLimit: limits.noProgressLimit,
-        turnsUsed: 0,
-        tokensUsed: 0,
-        noProgressStreak: 0,
-        usageResetAt: null,
-        lastReason: null,
-        agentKind,
-        startedAt: ts,
-        updatedAt: ts,
-      };
+      const state = newGoalState(sessionId, objective, agentKind, limits, ts);
       createdState = state;
       await this.trackPersistence(createBoundary, this.deps.storage.upsert(state), async () => {
         this.clarificationApplied.delete(sessionId);
@@ -786,6 +795,50 @@ export class GoalController {
     // Same as the edit path: post-dispatch status refresh is observational and
     // cannot revoke a lifecycle that may already own a rejection retry.
     return (await this.deps.storage.get(sessionId)) ?? createdState;
+  }
+
+  managesGoal(sessionId: string): boolean {
+    return this.acceptingGoals.has(sessionId) || this.unsubscribers.has(sessionId)
+      || this.usageResumeTimers.has(sessionId);
+  }
+
+  /** Start on a Host only after an explicit request. A refused first send leaves the saved row intact. */
+  async startGoal(input: SetGoalInput & { agentKind: GoalState['agentKind'] }, signal: AbortSignal): Promise<void> {
+    this.assertActive();
+    const { sessionId } = input;
+    const objective = input.objective.trim();
+    if (!objective) throw new GoalControllerInputError('objective must not be empty');
+    if (this.managesGoal(sessionId) || this.isBusy(sessionId)) {
+      throw new GoalUpdateSupersededError();
+    }
+    const previous = this.turns.get(sessionId);
+    this.stopSession(sessionId);
+    const boundary = freshTurn(false, previous?.pendingPersistence, previous?.pendingCompletion);
+    boundary.userDispatchPending = true;
+    this.turns.set(sessionId, boundary);
+    const accepting: { terminal?: () => void } = {};
+    this.acceptingGoals.set(sessionId, accepting);
+    let accepted = false;
+    try {
+      await this.awaitPendingLifecycle(boundary);
+      signal.throwIfAborted();
+      if (this.turns.get(sessionId) !== boundary) throw new GoalUpdateSupersededError();
+      const state = newGoalState(sessionId, objective, input.agentKind, input.limits ?? this.deps.getDefaults(), this.now());
+      accepted = (await this.fireTurn(sessionId, {
+        first: {
+          state,
+          signal,
+          publishTerminal: () => {
+            this.acceptingGoals.delete(sessionId);
+            accepting.terminal?.();
+          },
+        },
+      })) === true;
+      if (!accepted) throw new GoalSessionRestoreError();
+    } finally {
+      if (this.acceptingGoals.get(sessionId) === accepting) this.acceptingGoals.delete(sessionId);
+      if (!accepted && this.turns.get(sessionId) === boundary) this.stopSession(sessionId);
+    }
   }
 
   async updateGoal(sessionId: string, patch: GoalUpdatePatch): Promise<GoalState | null> {
@@ -1116,10 +1169,44 @@ export class GoalController {
   }
 
   /** 清除目标(用户主动)。删行 + 停止一切续跑 + 取消 usage 自动续 + 通知 renderer 隐藏指示器。 */
+  /**
+   * A task moved here from another computer with its goal: keep the objective, limits and
+   * progress, paused until the task continues here (`resumeGoal`). Never replaces a goal the
+   * task already has here. Returns whether it was added.
+   */
+  async importMovedGoal(state: GoalState): Promise<boolean> {
+    this.assertActive();
+    const { sessionId } = state;
+    if (await this.deps.storage.get(sessionId)) return false;
+    // Guard: dispose() may have been called during the await above; storage resolves the
+    // current account's DB per call, so a late write would land in the next account.
+    this.assertActive();
+    const now = this.now();
+    const imported: GoalState = {
+      ...state,
+      status: 'paused',
+      usageResetAt: null,
+      networkFirstFailedAt: null,
+      networkOnlineAttempts: 0,
+      updatedAt: now,
+    };
+    // dispose() drains this write before account teardown closes the DB. It is kept out of
+    // `turns`: an import owns no goal lifecycle, and a temporary owner there would supersede
+    // a concurrent setGoal or vanish while an overlapping import is still writing.
+    const write = this.deps.storage.upsert(imported);
+    const settled = write.then(() => undefined, () => undefined);
+    this.pendingImportWrites.add(settled);
+    void settled.then(() => this.pendingImportWrites.delete(settled));
+    await write;
+    this.emit(imported);
+    return true;
+  }
+
   async clearGoal(sessionId: string): Promise<void> {
     if (this.disposed || this.disposing) return;
     this.clarificationApplied.delete(sessionId);
     this.consecutiveOverloadTurns.delete(sessionId);
+    this.networkOutageState.delete(sessionId);
     this.cancelDeferredManualResume(sessionId);
     this.cancelUsageResume(sessionId);
     // 只中断 GoalController 自己发起的 turn。目标仍挂着时，用户可能已经让一条普通
@@ -1195,6 +1282,8 @@ export class GoalController {
         this.deps.storage.update(sessionId, {
           status: 'paused',
           usageResetAt: null,
+          networkFirstFailedAt: null,
+          networkOnlineAttempts: 0,
           lastReason: reason ?? 'paused by user',
           updatedAt: this.now(),
         }),
@@ -1287,6 +1376,7 @@ export class GoalController {
     // 等于让计数永远回到 0,止损闸门形同不存在。
     if (!opts?.auto) {
       this.consecutiveOverloadTurns.delete(sessionId);
+      this.networkOutageState.delete(sessionId);
       this.dispatchRejectionRetries.delete(sessionId);
     }
     const budgetAlreadyExhausted = exceedsGoalBudget(state);
@@ -1330,6 +1420,8 @@ export class GoalController {
           status: 'active',
           noProgressStreak: 0, // 给一次干净续跑机会(原暂停可能正是空轮触顶)
           usageResetAt: null, // 恢复后清掉限额重置标记
+          // 用户显式恢复会清掉断网预算；自动续跑必须保留首次失败时刻和已用次数。
+          ...(opts?.auto ? {} : { networkFirstFailedAt: null, networkOnlineAttempts: 0 }),
           lastReason: null,
           updatedAt: this.now(),
         }),
@@ -1390,6 +1482,8 @@ export class GoalController {
     }
     if (!this.unsubscribers.has(sessionId)) return;
     if (this.firing.has(sessionId)) return;
+    const turn = this.turns.get(sessionId);
+    if (turn?.reservation && !turn.finalized) return;
     const state = await this.deps.storage.get(sessionId);
     if (this.disposed) return;
     if (!state || state.status !== 'active') return;
@@ -1608,6 +1702,15 @@ export class GoalController {
     for (const g of limited) {
       if (this.disposed || this.disposing) return;
       if (g.usageResetAt == null) continue;
+      if (g.lastReason === NETWORK_OUTAGE_LAST_REASON) {
+        const originAt = g.networkFirstFailedAt
+          ?? (Number.isFinite(g.updatedAt) && g.updatedAt > 0 ? g.updatedAt : this.now());
+        this.networkOutageState.set(g.sessionId, {
+          firstFailedAt: originAt,
+          step: 0,
+          onlineAttempts: Math.max(0, g.networkOnlineAttempts ?? 0),
+        });
+      }
       this.scheduleUsageResume(g.sessionId, g.usageResetAt);
       rescheduled += 1;
     }
@@ -1620,16 +1723,19 @@ export class GoalController {
   async dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
-    this.unsubscribeIntervention();
+    this.unsubscribeIntervention?.();
     // Snapshot all old-owner persistence barriers before stopSession removes
     // their owners.  The DB may be closed as soon as account teardown returns;
     // dropping either a completion clear or a goal-state write leaves stale
     // active rows behind (or lets a late write hit the next account).
-    const pendingWrites = [...this.turns.values()].flatMap((turn) =>
-      [turn.pendingPersistence, turn.pendingCompletion].filter(
-        (pending): pending is Promise<void> => Boolean(pending),
+    const pendingWrites = [
+      ...[...this.turns.values()].flatMap((turn) =>
+        [turn.pendingPersistence, turn.pendingCompletion].filter(
+          (pending): pending is Promise<void> => Boolean(pending),
+        ),
       ),
-    );
+      ...this.pendingImportWrites,
+    ];
     for (const sessionId of new Set([
       ...this.unsubscribers.keys(),
       ...this.turns.keys(),
@@ -1646,6 +1752,7 @@ export class GoalController {
     this.deferredManualResumeContexts.clear();
     this.unpersistedDispatchFailures.clear();
     this.consecutiveOverloadTurns.clear();
+    this.networkOutageState.clear();
     this.dispatchRejectionRetries.clear();
     this.disposePromise = Promise.allSettled(pendingWrites).then(() => {
       this.disposed = true;
@@ -1688,6 +1795,8 @@ export class GoalController {
   private resetTurn(sessionId: string): void {
     const turn = this.turns.get(sessionId);
     if (!turn || turn.cancelled) return;
+    turn.reservation = undefined;
+    turn.terminalSubmitted = false;
     turn.text = '';
     turn.sawToolUse = false;
     turn.tokensThisTurn = 0;
@@ -1806,25 +1915,37 @@ export class GoalController {
       // session 被 agent switch 换掉了 → 迁移 listener 到新对象。
       try { this.unsubscribers.get(sessionId)?.(); } catch { /* ignore */ }
     }
-    const off = session.onEvent((event) => {
-      try {
-        this.onEvent(sessionId, event);
-      } catch (e) {
-        this.deps.logger.error('[goal] event handler threw', { sessionId, error: String(e) });
-      }
-    });
+    const off = this.deps.withGoalTurn ? () => {} : session.onEvent(this.observeTurnEvents(session));
     this.unsubscribers.set(sessionId, off);
     this.listenerSessions.set(sessionId, session);
   }
 
-  private onEvent(sessionId: string, event: AgentEvent): void {
+  private observeTurnEvents(session: SessionLike): GoalTurnEventObserver {
+    return (event, phase) => {
+      try {
+        this.onEvent(session, event, phase);
+      } catch (error) {
+        this.deps.logger.error('[goal] event handler threw', { sessionId: session.id, error: String(error) });
+      }
+    };
+  }
+
+  private onEvent(session: SessionLike, event: AgentEvent, phase?: Parameters<GoalTurnEventObserver>[1]): void {
     if (this.disposed || event.turnScope === 'background') return;
+    const sessionId = session.id;
     let turn = this.turns.get(sessionId);
     if (!turn) {
       turn = freshTurn();
       this.turns.set(sessionId, turn);
     }
     if (turn.cancelled) return;
+    if (this.deps.withGoalTurn) {
+      const reservation = turn.reservation;
+      if (!reservation || turn.terminalSubmitted || reservation.session !== session
+        || this.deps.getSession(sessionId) !== session
+        || event.sessionInstanceId !== session.instanceId
+        || event.sessionTurnGeneration !== reservation.generation) return;
+    }
     const preceding = turn.precedingTurn;
     if (
       preceding && this.listenerSessions.get(sessionId) === preceding.session
@@ -1844,11 +1965,13 @@ export class GoalController {
         if (d && typeof d.text === 'string') {
           if (d.isFinal) turn.text = d.text;
           else turn.text += d.text;
+          if (d.text.trim()) this.networkOutageState.delete(sessionId);
         }
         return;
       }
       case 'tool_use': {
         turn.sawToolUse = true;
+        this.networkOutageState.delete(sessionId);
         return;
       }
       case 'status': {
@@ -1868,6 +1991,15 @@ export class GoalController {
       }
       case 'done': {
         if (isTurnContinuationBoundaryEvent(event)) return;
+        const usage = (event.data as { usage?: { promptTokens?: number; completionTokens?: number } } | null)?.usage;
+        if (phase !== 'settled-segment' && usage &&
+          (typeof usage.promptTokens === 'number' || typeof usage.completionTokens === 'number')) {
+          turn.tokensThisTurn = turn.continuationTokens + Math.max(0, (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0));
+        }
+        if (phase === 'segment') {
+          turn.continuationTokens = turn.tokensThisTurn;
+          return;
+        }
         // AgentInputCoordinator releases the input boundary on the same terminal
         // event and may immediately start a queued user turn. Drop Goal ownership
         // synchronously here, before finalizeTurn awaits storage, so Clear cannot
@@ -1875,18 +2007,7 @@ export class GoalController {
         if (event.turnOrigin?.kind === 'goal') {
           this.goalTurnsInFlight.delete(sessionId);
         }
-        // Codex 的 per-turn 真实用量在 done.data.usage(promptTokens/completionTokens,
-        // 见 maker-core codex/index.ts task_complete:"永远是 per-turn 增量")。优先用它覆盖
-        // status 带来的累积上下文快照,避免 Codex 目标的 token 预算随上下文增长过早触顶。
-        // Claude 的 done.data 是 SDKResultMessage(usage 走 input_tokens/output_tokens),无
-        // promptTokens/completionTokens → 不命中,沿用上面 status 的 per-turn tokenUsage。
-        const u = (event.data as { usage?: { promptTokens?: number; completionTokens?: number } } | null)?.usage;
-        if (u && (typeof u.promptTokens === 'number' || typeof u.completionTokens === 'number')) {
-          turn.tokensThisTurn =
-            turn.continuationTokens +
-            Math.max(0, (u.promptTokens ?? 0) + (u.completionTokens ?? 0));
-        }
-        void this.finalizeTurn(sessionId, event, false);
+        this.settleTerminal(sessionId, turn, event, false);
         return;
       }
       default: {
@@ -1894,11 +2015,29 @@ export class GoalController {
           if (event.turnOrigin?.kind === 'goal') {
             this.goalTurnsInFlight.delete(sessionId);
           }
-          void this.finalizeTurn(sessionId, event, true);
+          this.settleTerminal(sessionId, turn, event, true);
         }
         return;
       }
     }
+  }
+
+  private settleTerminal(sessionId: string, turn: TurnAccumulator, event: AgentEvent, errored: boolean): void {
+    const generation = turn.generation;
+    const reservation = turn.reservation;
+    if (reservation) turn.terminalSubmitted = true;
+    const finish = async () => {
+      if (this.turns.get(sessionId) === turn && turn.generation === generation && turn.reservation === reservation) {
+        await this.finalizeTurn(sessionId, event, errored);
+      }
+    };
+    const submit = () => {
+      if (reservation && this.deps.afterTurnPersistence) this.deps.afterTurnPersistence(reservation, finish);
+      else void finish();
+    };
+    const pending = this.acceptingGoals.get(sessionId);
+    if (pending) pending.terminal ??= submit;
+    else submit();
   }
 
   private async finalizeTurn(sessionId: string, event: AgentEvent, errored: boolean): Promise<void> {
@@ -1936,8 +2075,14 @@ export class GoalController {
     // token、不推进 noProgressStreak,所以必须有一个不依赖用户配置的上限。
     // 本轮不是过载(成功、真错、或用户 Stop)→ 立刻清零,只掐"连续"过载。
     const isOverloadTurn = errored && classifyTurnOverload(event.data);
+    const isUsageLimitTurn = errored && !isOverloadTurn && classifyTurnUsageLimit(event.data);
+    const isNetworkOutageTurn =
+      errored && !isOverloadTurn && !isUsageLimitTurn && classifyTurnNetworkOutage(event.data);
     if (!isOverloadTurn) {
       this.consecutiveOverloadTurns.delete(sessionId);
+    }
+    if (!isNetworkOutageTurn) {
+      this.networkOutageState.delete(sessionId);
     }
     const overloadStreak = isOverloadTurn
       ? (this.consecutiveOverloadTurns.get(sessionId) ?? 0) + 1
@@ -1954,6 +2099,47 @@ export class GoalController {
         max: MAX_CONSECUTIVE_OVERLOAD_TURNS,
       });
     }
+    let networkOutageResetAt: number | null = null;
+    let networkOutageExhausted = false;
+    let networkOutageTrack: { firstFailedAt: number; onlineAttempts: number } | null = null;
+    if (isNetworkOutageTurn) {
+      const now = this.now();
+      const prevNet = this.networkOutageState.get(sessionId);
+      // 本轮已有正文或工具产出 = 实质进展，必须从这一刻重新计预算，不能沿用
+      // 持久化行里上一次断网周期的首次失败时刻与次数。
+      const sawProgress = Boolean(turn?.sawToolUse || turn?.text.trim());
+      const firstFailedAt = sawProgress
+        ? now
+        : prevNet?.firstFailedAt ?? state.networkFirstFailedAt ?? now;
+      const onlineAttempts = sawProgress
+        ? 0
+        : prevNet?.onlineAttempts ?? Math.max(0, state.networkOnlineAttempts ?? 0);
+      const step = prevNet ? prevNet.step : 0;
+      if (
+        now - firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS ||
+        onlineAttempts >= GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS
+      ) {
+        networkOutageExhausted = true;
+        this.networkOutageState.delete(sessionId);
+        this.deps.logger.warn('[goal] network-outage recovery exhausted — stopping auto-resume', {
+          sessionId,
+          onlineAttempts,
+          elapsedMs: now - firstFailedAt,
+        });
+      } else {
+        const delay =
+          GOAL_NETWORK_RECOVERY_BACKOFF_MS[
+            Math.min(step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
+          ];
+        this.networkOutageState.set(sessionId, {
+          firstFailedAt,
+          step: Math.min(step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
+          onlineAttempts,
+        });
+        networkOutageTrack = { firstFailedAt, onlineAttempts };
+        networkOutageResetAt = now + delay;
+      }
+    }
     const outcome: TurnOutcome = {
       origin,
       sawToolUse: turn?.sawToolUse ?? false,
@@ -1963,8 +2149,8 @@ export class GoalController {
       errorMessage,
       errorReason,
       errorData: errored ? event.data : undefined,
-      // 被动检测:本轮以"账号限流"或"上游没容量"型 error 收尾 → 标记,
-      // decideNextGoalState 据此置 usageLimited(非终态、到点自动续)。
+      // 被动检测:本轮以"账号限流"、"上游没容量"或"断网/代理不可达"型 error 收尾 → 标记,
+      // decideNextGoalState 据此置 usageLimited(非终态、到点/恢复后自动续)。
       // **过载优先判**:529 同时命中两条判定,但只有过载分支能拿到可用的 resetAt
       // ——走限额分支会因 getAccountLimit 不报 limited 而停在原地等人手动 resume。
       // 连续过载超上限后不再当可恢复态:命中过载但预算已耗尽时留空 errorKind,
@@ -1974,9 +2160,11 @@ export class GoalController {
         ? overloadBudgetExhausted
           ? {}
           : { errorKind: 'overload' as const }
-        : errored && classifyTurnUsageLimit(event.data)
+        : isUsageLimitTurn
           ? { errorKind: 'usage_limit' as const }
-          : {}),
+          : isNetworkOutageTurn && !networkOutageExhausted
+            ? { errorKind: 'network' as const }
+            : {}),
     };
     const decision = decideNextGoalState(
       {
@@ -2048,6 +2236,9 @@ export class GoalController {
     // 让目标停在 usageLimited 等人手动 resume。
     if (status === 'usageLimited' && outcome.errorKind === 'overload') {
       usageResetAt = this.now() + OVERLOAD_RESUME_DELAY_MS;
+      shouldFire = false;
+    } else if (status === 'usageLimited' && outcome.errorKind === 'network') {
+      usageResetAt = networkOutageResetAt;
       shouldFire = false;
     } else if (status === 'usageLimited' && reportedResetAt != null) {
       // 错误自带重置时刻(Claude 订阅):比账号快照准,直接用。
@@ -2136,6 +2327,14 @@ export class GoalController {
         tokensUsed: decision.tokensUsed,
         noProgressStreak: switchedByModelGroup ? 0 : decision.noProgressStreak,
         usageResetAt: status === 'usageLimited' ? usageResetAt : null,
+        networkFirstFailedAt:
+          status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
+            ? networkOutageTrack?.firstFailedAt ?? null
+            : null,
+        networkOnlineAttempts:
+          status === 'usageLimited' && lastReason === NETWORK_OUTAGE_LAST_REASON
+            ? networkOutageTrack?.onlineAttempts ?? 0
+            : 0,
         ...(objectiveRewrite ? { objective: objectiveRewrite } : {}),
         updatedAt: this.now(),
       }),
@@ -2171,6 +2370,66 @@ export class GoalController {
     }
   }
 
+  private async deferNetworkOutageDispatchFailure(
+    sessionId: string,
+    state: GoalState,
+    boundary: TurnAccumulator,
+    isCurrent: () => boolean,
+  ): Promise<boolean> {
+    if (!isCurrent()) return true;
+    const now = this.now();
+    const prevNet = this.networkOutageState.get(sessionId);
+    const firstFailedAt = prevNet?.firstFailedAt
+      ?? state.networkFirstFailedAt
+      ?? now;
+    const onlineAttempts = prevNet?.onlineAttempts
+      ?? Math.max(0, state.networkOnlineAttempts ?? 0);
+    const step = prevNet ? prevNet.step : 0;
+    if (
+      now - firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS ||
+      onlineAttempts >= GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS
+    ) {
+      this.networkOutageState.delete(sessionId);
+      return false;
+    }
+    const delay =
+      GOAL_NETWORK_RECOVERY_BACKOFF_MS[
+        Math.min(step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
+      ];
+    this.networkOutageState.set(sessionId, {
+      firstFailedAt,
+      step: Math.min(step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
+      onlineAttempts,
+    });
+    const usageResetAt = now + delay;
+    try {
+      const updated = await this.trackPersistence(
+        boundary,
+        this.deps.storage.update(sessionId, {
+          status: 'usageLimited',
+          lastReason: NETWORK_OUTAGE_LAST_REASON,
+          usageResetAt,
+          networkFirstFailedAt: firstFailedAt,
+          networkOnlineAttempts: onlineAttempts,
+          updatedAt: now,
+        }),
+      );
+      if (!isCurrent()) return true;
+      if (updated) this.emit(updated, 'active');
+    } catch (persistError) {
+      this.deps.logger.error('[goal] failed to persist network-outage wait', {
+        sessionId,
+        error: String(persistError),
+      });
+      return false;
+    }
+    if (isCurrent()) {
+      this.stopSession(sessionId);
+      this.scheduleUsageResume(sessionId, usageResetAt);
+    }
+    return true;
+  }
+
   private async blockDispatchFailure(
     sessionId: string,
     boundary: TurnAccumulator,
@@ -2184,6 +2443,8 @@ export class GoalController {
         this.deps.storage.update(sessionId, {
           status: 'blocked',
           lastReason,
+          networkFirstFailedAt: null,
+          networkOnlineAttempts: 0,
           updatedAt: this.now(),
         }),
       );
@@ -2308,15 +2569,49 @@ export class GoalController {
     this.deferredManualResumeTimers.set(sessionId, timer);
   }
 
-  /** A confirmed quota refresh can satisfy an existing wait; overload backoff stays unchanged. */
+  /** A confirmed quota refresh can satisfy an existing wait; overload and network waits stay unchanged. */
   async resumeRestoredQuota(matches: (sessionId: string) => Promise<boolean>): Promise<void> {
     for (const [sessionId, timer] of this.usageResumeTimers) {
       const state = await this.deps.storage.get(sessionId).catch(() => null);
-      if (state?.status !== 'usageLimited' || state.lastReason === OVERLOAD_LAST_REASON) continue;
+      if (
+        state?.status !== 'usageLimited' ||
+        state.lastReason === OVERLOAD_LAST_REASON ||
+        state.lastReason === NETWORK_OUTAGE_LAST_REASON
+      ) {
+        continue;
+      }
       if (!await matches(sessionId) || this.usageResumeTimers.get(sessionId) !== timer) continue;
       clearTimeout(timer);
       await this.autoResumeFromUsageLimit(sessionId);
     }
+  }
+
+  /** Event-driven connectivity wake: reset backoff and stagger-wake network-waiting Goals. */
+  async notifyConnectivityRecovered(): Promise<void> {
+    if (this.disposed || this.disposing || this.usageResumeTimers.size === 0) return;
+    const pendingSessionIds = [...this.usageResumeTimers.keys()];
+    const targets: string[] = [];
+    for (const sessionId of pendingSessionIds) {
+      const state = await this.deps.storage.get(sessionId).catch(() => null);
+      if (this.disposed || this.disposing) return;
+      if (
+        this.usageResumeTimers.has(sessionId) &&
+        state?.status === 'usageLimited' &&
+        state.lastReason === NETWORK_OUTAGE_LAST_REASON
+      ) {
+        targets.push(sessionId);
+      }
+    }
+    targets.forEach((sessionId, index) => {
+      if (!this.usageResumeTimers.has(sessionId)) return;
+      const existing = this.networkOutageState.get(sessionId);
+      if (existing) {
+        this.networkOutageState.set(sessionId, { ...existing, step: 0 });
+      }
+      // 1.5s settle debounce before the first wake so DHCP/local proxy finishes stabilizing.
+      const staggerMs = 1_500 + Math.min(index * 1_500, 30_000);
+      this.scheduleUsageResume(sessionId, this.now() + staggerMs);
+    });
   }
 
   /**
@@ -2380,6 +2675,62 @@ export class GoalController {
         this.deps.logger.info('[goal] skipped usage auto resume — task is shared', { sessionId });
         return;
       }
+      // 断网等待：先检查 24h 上限，再用共享探针确认连通后再恢复，避免离线期间反复拉起或落假卡片。
+      let networkOutageTrack: { firstFailedAt: number; step: number; onlineAttempts: number } | null = null;
+      const rescheduleNetworkOutage = async (
+        track: { firstFailedAt: number; step: number; onlineAttempts: number },
+      ): Promise<void> => {
+        const delay =
+          GOAL_NETWORK_RECOVERY_BACKOFF_MS[
+            Math.min(track.step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
+          ];
+        this.networkOutageState.set(sessionId, {
+          ...track,
+          step: Math.min(track.step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
+        });
+        const nextResetAt = this.now() + delay;
+        const rescheduled = await this.deps.storage
+          .update(sessionId, {
+            usageResetAt: nextResetAt,
+            networkFirstFailedAt: track.firstFailedAt,
+            networkOnlineAttempts: track.onlineAttempts,
+          })
+          .catch(() => null);
+        if (isCurrent()) {
+          if (rescheduled) this.emit(rescheduled, 'usageLimited');
+          this.scheduleUsageResume(sessionId, nextResetAt);
+        }
+      };
+      if (state.lastReason === NETWORK_OUTAGE_LAST_REASON) {
+        const now = this.now();
+        networkOutageTrack = this.networkOutageState.get(sessionId) ?? {
+          firstFailedAt: state.networkFirstFailedAt
+            ?? (Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now),
+          step: 0,
+          onlineAttempts: Math.max(0, state.networkOnlineAttempts ?? 0),
+        };
+        if (now - networkOutageTrack.firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS) {
+          this.networkOutageState.delete(sessionId);
+          const blocked = await this.deps.storage.update(sessionId, {
+            status: 'blocked',
+            lastReason: 'network unavailable (24h wait expired)',
+            usageResetAt: null,
+            networkFirstFailedAt: null,
+            networkOnlineAttempts: 0,
+            updatedAt: now,
+          });
+          if (isCurrent() && blocked) this.emit(blocked, 'usageLimited');
+          return;
+        }
+        if (this.deps.probeConnectivity) {
+          const online = await this.deps.probeConnectivity().catch(() => false);
+          if (!isCurrent()) return;
+          if (!online) {
+            await rescheduleNetworkOutage(networkOutageTrack);
+            return;
+          }
+        }
+      }
       // 预算已经用尽时一条都不该说：下面的 resumeGoal → fireTurn 有 preflight 预算守卫，
       // 会立刻把目标转成 budgetLimited、一轮都不发，而这张卡片已经落库，会在会话里永久
       // 留下一句「正在重试目标 / 用量已恢复」——那次重试根本没发生（review #844 codex P1）。
@@ -2395,6 +2746,8 @@ export class GoalController {
       // 用户手动 resume 或下次启动的 usageLimited 重排(见 start() 里按 listUsageLimited 补排
       // timer)都会再试一次;既不落假卡片,也不把目标推进一个停滞的 active。
       // 刻意不在这里重排 timer:hydrate 不出来通常不是几十秒能自愈的,循环重排只会空转。
+      // 断网/远端设备离线等待是例外:本地探针通过时远端执行机可能仍未上线,必须继续按退避重排
+      // (受 24h 上限约束),并保留在 usageResumeTimers 里以便 peer-online 信号唤醒。
       // ensureSession 是幂等的 ensure 语义,下面 resumeGoal 再调一次拿到的是同一个 session。
       // **预算已耗尽的目标不需要 live session 就能收口**: fireTurn 的预算 preflight 跑在
       // ensureSession 之前, 会把状态转成 budgetLimited(终态)并 stopSession。把下面的
@@ -2409,7 +2762,26 @@ export class GoalController {
           sessionId,
           lastReason: state.lastReason ?? null,
         });
+        if (networkOutageTrack) {
+          await rescheduleNetworkOutage(networkOutageTrack);
+        }
         return;
+      }
+      if (networkOutageTrack) {
+        const nextTrack = {
+          ...networkOutageTrack,
+          step: 0,
+          onlineAttempts: networkOutageTrack.onlineAttempts + 1,
+        };
+        this.networkOutageState.set(sessionId, nextTrack);
+        await this.trackPersistence(
+          lifecycleBoundary,
+          this.deps.storage.update(sessionId, {
+            networkFirstFailedAt: nextTrack.firstFailedAt,
+            networkOnlineAttempts: nextTrack.onlineAttempts,
+          }),
+        );
+        if (!isCurrent()) return;
       }
       if (this.deps.persistGoalNotice && !budgetAlreadyExhausted) {
         // 过载与账号限流共用 usageLimited 状态和这同一个 timer，但说法必须分开：
@@ -2417,7 +2789,11 @@ export class GoalController {
         // 判据用存档的 lastReason 而不是内存计数——后者在进程重启后会丢，而
         // usageLimited 目标恰好会在重启后按存档的 usageResetAt 重排 timer。
         const noticeKind =
-          state.lastReason === OVERLOAD_LAST_REASON ? 'capacity-resumed' : 'usage-resumed';
+          state.lastReason === OVERLOAD_LAST_REASON
+            ? 'capacity-resumed'
+            : state.lastReason === NETWORK_OUTAGE_LAST_REASON
+              ? 'network-resumed'
+              : 'usage-resumed';
         try {
           await this.deps.persistGoalNotice(sessionId, noticeKind);
         } catch (e) {
@@ -2443,8 +2819,9 @@ export class GoalController {
     opts?: {
       throwOnRestoreFailure?: boolean;
       throwOnUnpersistedRestoreFailure?: boolean;
+      first?: { state: GoalState; signal: AbortSignal; publishTerminal: () => void };
     },
-  ): Promise<void> {
+  ): Promise<true | void> {
     if (this.disposed) return;
     const lifecycleBoundary = this.turns.get(sessionId);
     if (!lifecycleBoundary || lifecycleBoundary.cancelled) return;
@@ -2454,7 +2831,7 @@ export class GoalController {
       lifecycleBoundary.generation === lifecycleGeneration;
     let state: GoalState | null;
     try {
-      state = await this.deps.storage.get(sessionId);
+      state = opts?.first?.state ?? await this.deps.storage.get(sessionId);
     } catch (error) {
       this.deps.logger.warn('[goal] fireTurn preflight state read failed', {
         sessionId,
@@ -2480,6 +2857,7 @@ export class GoalController {
     // 转 budgetLimited,但调度链上可能仍有在途 fireTurn / continuation timer 指向旧 active 状态)。
     // 超(新)预算就转 budgetLimited 并停,绝不越过新上限再发一轮(reviewer #354)。
     if (exceedsGoalBudget(state)) {
+      if (opts?.first) return;
       const limited = await this.trackPersistence(
         lifecycleBoundary,
         this.deps.storage.update(sessionId, {
@@ -2517,6 +2895,7 @@ export class GoalController {
     try {
       if (this.deps.ensureInputReady && !await this.deps.ensureInputReady(sessionId)) return;
     } catch (error) {
+      if (opts?.first) throw error;
       if (!isCurrentLifecycle()) return;
       const persisted = await this.blockDispatchFailure(
         sessionId, lifecycleBoundary,
@@ -2537,7 +2916,7 @@ export class GoalController {
       // 直接丢弃首轮 → 目标永久卡在 active/0 轮、首轮指令从未下发(用户侧表现为"没有交互卡片、
       // 目标不动")。重试期间若有普通输入抢跑，先完成输入，再由终态通知续跑目标。
       this.deps.logger.info('[goal] session busy, retry fire soon', { sessionId, kind });
-      this.scheduleContinuation(sessionId);
+      if (!opts?.first) this.scheduleContinuation(sessionId);
       return;
     }
     const firingOwner = { sendStarted: false, continueAfterOrdinaryTurn: false };
@@ -2557,6 +2936,7 @@ export class GoalController {
     let releaseAgentSwitchLock = (): void => {};
     let restoringSession = true;
     let baselineStarted = false;
+    let firstAccepted = false;
     try {
       // fireTurn 每次都可能是登记 deferred intent 后的第一条直发消息。锁必须覆盖
       // apply、重新读取 live session 和 Session.send；否则并发 SET_MODEL 能在 fresh
@@ -2570,85 +2950,146 @@ export class GoalController {
       if (await this.deps.recyclePiRuntimeIfResourcesDrifted?.(sessionId)) {
         this.deps.logger.info?.('[goal] project resources drifted, recycled runtime before dispatch', { sessionId });
       }
-      const session = await this.deps.ensureSession(sessionId);
-      if (!isCurrentLifecycle()) return;
-      if (!session) throw new GoalSessionRestoreError();
-      restoringSession = false;
-      if (this.deps.isInputBlocked?.(sessionId)) return;
-      // deferred switch 可能刚把 live session 换成目标引擎的新对象;本会话若有 goal
-      // listener,必须迁到新 session,否则这轮 turn 的 done/error 事件进不了 finalizeTurn,
-      // 目标卡死在 active(reviewer P1)。attachListener 按 session 身份判等,未换则 no-op;
-      // 只对已在管(非 dormant)的 goal 重挂,不给 dormant 会话平白加 listener。
-      if (this.unsubscribers.has(sessionId)) {
-        this.attachListener(sessionId);
-      }
-
-      this.resetTurn(sessionId);
-      dispatchBoundary = this.turns.get(sessionId);
-      if (!dispatchBoundary) return;
-      dispatchGeneration = dispatchBoundary.generation;
-      const content =
-        kind === 'first'
-          ? buildFirstTurnDirective(state.objective, {
-              maxTurns: state.maxTurns,
-              // Plugin engines have no AskUserQuestion: the goal is pursued as written.
-              clarify: session.agentKind !== 'acp',
-            })
-          : buildContinuationDirective(state.objective, state.lastReason);
-
-      // 目标文案的落库只发生在 setGoal 创建 / 编辑时(各一次),不挂在这里 —— Fix A 后 kind
-      // 由 turnsUsed 派生,'first' 可能被 busy 重试 / 暂停后重发,放这里会重复落库。
-      // 这里只负责把完整 directive(含裁决约定)发给模型。
-      if (this.deps.beforeDispatchUserTurn) {
-        await this.deps.beforeDispatchUserTurn(sessionId, dispatchAbortController.signal);
-        baselineStarted = true;
-      }
-      // session-agent-switch:本路径直发 session.send(不经 makerSendTransaction),
-      // 交接注入自己接——切换后 goal 循环的下一轮 directive 同样要带交接上下文
-      // (2026-07-20 审计)。
-      const pendingHandoff = await agentHandoffPending.peek(sessionId);
-      if (!isCurrentDispatch() || this.deps.isInputBlocked?.(sessionId)) {
-        if (baselineStarted) {
-          this.deps.onUndispatchedUserTurn?.(sessionId);
-          baselineStarted = false;
+      const dispatch = async (
+        session: SessionLike, signal: AbortSignal, assertCurrent: () => void,
+        noteAccepted?: () => void,
+        noteReserved?: (generation: number, observe: GoalTurnEventObserver) => GoalTurnReservation,
+      ) => {
+        if (!isCurrentLifecycle()) return;
+        restoringSession = false;
+        if (!this.deps.withGoalTurn && this.deps.isInputBlocked?.(sessionId)) return;
+        // deferred switch 可能刚把 live session 换成目标引擎的新对象;本会话若有 goal
+        // listener,必须迁到新 session,否则这轮 turn 的 done/error 事件进不了 finalizeTurn,
+        // 目标卡死在 active(reviewer P1)。attachListener 按 session 身份判等,未换则 no-op;
+        // 只对已在管(非 dormant)的 goal 重挂,不给 dormant 会话平白加 listener。
+        if (opts?.first || this.unsubscribers.has(sessionId)) {
+          this.attachListener(sessionId);
         }
-        return;
-      }
-      const outgoing = pendingHandoff
-        ? prependHandoffToUserMessage({ type: 'user', content }, pendingHandoff)
-        : { type: 'user' as const, content };
-      const userDispatchAt = this.now();
-      const noteUserDispatched = () => {
-        if (!dispatchBoundary?.userDispatchPending) return;
-        dispatchBoundary.userDispatchPending = false;
-        this.deps.onGoalUserDispatched?.(sessionId, userDispatchAt);
-      };
-      firingOwner.sendStarted = true;
-      const result = await session.send(
-        outgoing as { type: 'user'; content: string },
-        {
-          origin: { kind: 'goal', goalSessionId: sessionId },
-          planMode: false,
-          // Session.send 只在 vendor dispatch 前的最后一个同步边界调用它。不能等
-          // send Promise 返回后才登记：派发调用尚未返回时用户点清除，clearGoal 必须
-          // 已经知道这个 turn 属于目标模式，才能立即走 Stop 边界。
-          onDispatching: () => {
-            if (!isCurrentDispatch()) return;
-            this.goalTurnsInFlight.add(sessionId);
-            // signal 只负责取消 dispatch 前的 gate。跨过这个边界后由 coordinator Stop
-            // 负责 active turn；否则快速终态的 stopSession 会把真实已派发轮次误报为
-            // cancelled-before-dispatch。
-            if (this.goalDispatchAbortControllers.get(sessionId)?.owner === firingOwner) {
-              this.goalDispatchAbortControllers.delete(sessionId);
-            }
+
+        this.resetTurn(sessionId);
+        const accumulator = this.turns.get(sessionId);
+        if (!accumulator) return;
+        dispatchBoundary = accumulator;
+        dispatchGeneration = accumulator.generation;
+        const content =
+          kind === 'first'
+            ? buildFirstTurnDirective(state.objective, {
+                maxTurns: state.maxTurns,
+                // Plugin engines have no AskUserQuestion: the goal is pursued as written.
+                clarify: session.agentKind !== 'acp',
+              })
+            : buildContinuationDirective(state.objective, state.lastReason);
+
+        // 目标文案的落库只发生在 setGoal 创建 / 编辑时(各一次),不挂在这里 —— Fix A 后 kind
+        // 由 turnsUsed 派生,'first' 可能被 busy 重试 / 暂停后重发,放这里会重复落库。
+        // 这里只负责把完整 directive(含裁决约定)发给模型。
+        if (this.deps.beforeDispatchUserTurn) {
+          await this.deps.beforeDispatchUserTurn(sessionId, dispatchAbortController.signal);
+          baselineStarted = true;
+        }
+        // session-agent-switch:本路径直发 session.send(不经 makerSendTransaction),
+        // 交接注入自己接——切换后 goal 循环的下一轮 directive 同样要带交接上下文
+        // (2026-07-20 审计)。
+        const pendingHandoff = await this.deps.pendingHandoff?.peek(sessionId);
+        if (!isCurrentDispatch() || (!this.deps.withGoalTurn && this.deps.isInputBlocked?.(sessionId))) {
+          if (baselineStarted) {
+            this.deps.onUndispatchedUserTurn?.(sessionId);
+            baselineStarted = false;
+          }
+          return;
+        }
+        const outgoing = pendingHandoff
+          ? prependHandoffToUserMessage({ type: 'user', content }, pendingHandoff)
+          : { type: 'user' as const, content };
+        const userDispatchAt = this.now();
+        const noteUserDispatched = () => {
+          if (!dispatchBoundary?.userDispatchPending) return;
+          dispatchBoundary.userDispatchPending = false;
+          this.deps.onGoalUserDispatched?.(sessionId, userDispatchAt);
+        };
+        assertCurrent();
+        firingOwner.sendStarted = true;
+        const result = await session.send(
+          outgoing as { type: 'user'; content: string },
+          {
+            origin: { kind: 'goal', goalSessionId: sessionId },
+            planMode: false,
+            onTurnReserved: noteReserved && (generation => {
+              if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
+              accumulator.reservation = noteReserved(generation, this.observeTurnEvents(session));
+            }),
+            // Session.send 只在 vendor dispatch 前的最后一个同步边界调用它。不能等
+            // send Promise 返回后才登记：派发调用尚未返回时用户点清除，clearGoal 必须
+            // 已经知道这个 turn 属于目标模式，才能立即走 Stop 边界。
+            onDispatching: () => {
+              assertCurrent();
+              if (!isCurrentDispatch()) {
+                if (this.deps.withGoalTurn) throw new GoalUpdateSupersededError();
+                return;
+              }
+              this.goalTurnsInFlight.add(sessionId);
+              // signal 只负责取消 dispatch 前的 gate。跨过这个边界后由 coordinator Stop
+              // 负责 active turn；否则快速终态的 stopSession 会把真实已派发轮次误报为
+              // cancelled-before-dispatch。
+              if (this.goalDispatchAbortControllers.get(sessionId)?.owner === firingOwner) {
+                this.goalDispatchAbortControllers.delete(sessionId);
+              }
+            },
+            signal,
           },
-          signal: dispatchAbortController.signal,
-        },
-      );
-      if (result.accepted) noteUserDispatched();
-      if (pendingHandoff && result.accepted) {
-        agentHandoffPending.consume(sessionId);
-      }
+        );
+        if (result.accepted) noteAccepted?.();
+        if (result.accepted && opts?.first && isCurrentDispatch()) {
+          // The locked Host send was accepted. A terminal delivered before the
+          // provider's receipt is released only after this row is durable.
+          const acceptedState = { ...state, agentKind: session.agentKind };
+          await this.trackPersistence(
+            dispatchBoundary, this.deps.storage.upsert(acceptedState),
+            async () => {
+              try {
+                await this.deps.persistUserMessage?.(sessionId, state.objective, {
+                  goalObjective: { updated: false }, createdAt: userDispatchAt - 1,
+                });
+              } catch (error) {
+                if (isCurrentDispatch()) {
+                  try {
+                    const blocked = await this.deps.storage.update(sessionId, {
+                      status: 'blocked', lastReason: 'failed to save goal objective', updatedAt: this.now(),
+                    });
+                    if (blocked && isCurrentDispatch()) this.emit(blocked);
+                  } catch (persistError) {
+                    this.deps.logger.error('[goal] failed to record objective write failure', {
+                      sessionId, error: String(persistError),
+                    });
+                  }
+                }
+                throw error;
+              }
+            },
+          );
+          firstAccepted = true;
+          if (isCurrentDispatch()) {
+            this.emit(acceptedState);
+            opts.first.publishTerminal();
+          }
+        }
+        if (result.accepted) noteUserDispatched();
+        if (pendingHandoff && result.accepted) {
+          this.deps.pendingHandoff?.consume(sessionId);
+        }
+        return result;
+      };
+      const signal = opts?.first
+        ? AbortSignal.any([dispatchAbortController.signal, opts.first.signal])
+        : dispatchAbortController.signal;
+      const result = this.deps.withGoalTurn
+        ? await this.deps.withGoalTurn(sessionId, signal, dispatch)
+        : await dispatch(await this.deps.ensureSession(sessionId).then(session => {
+          if (!session) throw new GoalSessionRestoreError();
+          return session;
+        }), signal, () => {});
+      if (!result) return;
+      if (opts?.first) return firstAccepted ? true : undefined;
       if (!result.accepted) {
         if (baselineStarted) {
           this.deps.onUndispatchedUserTurn?.(sessionId);
@@ -2664,10 +3105,10 @@ export class GoalController {
           const attempts = (previousRetry?.attempts ?? 0) + 1;
           const elapsedMs = Math.max(0, rejectedAt - firstRejectedAt);
 
-          if (
+          if (dispatchBoundary && (
             attempts >= DISPATCH_REJECTION_MAX_ATTEMPTS ||
             elapsedMs >= DISPATCH_REJECTION_MAX_WINDOW_MS
-          ) {
+          )) {
             this.deps.logger.warn('[goal] provider rejection retry limit reached', {
               sessionId,
               kind,
@@ -2723,6 +3164,7 @@ export class GoalController {
         this.deps.onUndispatchedUserTurn?.(sessionId);
         baselineStarted = false;
       }
+      if (opts?.first) throw e;
       const failureBoundary = dispatchBoundary ?? lifecycleBoundary;
       const isCurrentFailure = (): boolean =>
         dispatchBoundary ? isCurrentDispatch() : isCurrentLifecycle();
@@ -2739,6 +3181,18 @@ export class GoalController {
       }
 
       const errorMessage = e instanceof Error ? e.message : String(e);
+      if (
+        classifyTurnNetworkOutage({ message: errorMessage }) &&
+        !this.deps.isSessionShared?.(sessionId)
+      ) {
+        const deferred = await this.deferNetworkOutageDispatchFailure(
+          sessionId,
+          state,
+          failureBoundary,
+          isCurrentFailure,
+        );
+        if (deferred) return;
+      }
       const persisted = await this.blockDispatchFailure(
         sessionId,
         failureBoundary,
@@ -2776,7 +3230,19 @@ export class GoalController {
   }
 }
 
-function toPayload(state: GoalState): GoalStatusPayload {
+function newGoalState(
+  sessionId: string, objective: string, agentKind: GoalState['agentKind'],
+  limits: ReturnType<GoalControllerDeps['getDefaults']>, now: number,
+): GoalState {
+  return {
+    sessionId, objective, status: 'active', ...limits, agentKind,
+    turnsUsed: 0, tokensUsed: 0, noProgressStreak: 0, usageResetAt: null,
+    networkFirstFailedAt: null, networkOnlineAttempts: 0, lastReason: null,
+    startedAt: now, updatedAt: now,
+  };
+}
+
+export function toPayload(state: GoalState): GoalStatusPayload {
   return {
     sessionId: state.sessionId,
     status: state.status,

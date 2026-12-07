@@ -5,7 +5,7 @@ import { Stack } from 'expo-router';
 import { useAnimationVisibilityBridge } from '@/hooks/useLoopingAnimation';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { useTheme } from '@/theme';
-import { iconSize, navigationChrome, spacing } from '@/theme/tokens';
+import { navigationChrome, spacing } from '@/theme/tokens';
 import { homeMenuArtworkSize, homeMenuIcon } from './homeMenuIcon';
 
 /**
@@ -69,7 +69,7 @@ export const HomeStackHeader = memo(function HomeStackHeader({
         <Stack.Toolbar.View hidesSharedBackground>
           <View ref={menuRef} onLayout={measureMenu} style={styles.menu}>
             <HomeHeaderGlassButton accessibilityLabel={menuA11y} accessibilityValue={menuAvatar?.value}
-              onPress={onOpenMenu} testID={menuTestID} artworkSize={menuAvatar ? iconSize.display : homeMenuArtworkSize}>
+              onPress={onOpenMenu} testID={menuTestID} artworkSize={menuAvatar ? navigationChrome.target : homeMenuArtworkSize}>
               {menuAvatar ? visibleAvatar : <Image source={homeMenuIcon} tintColor={colors.textPrimary} style={styles.artwork} />}
             </HomeHeaderGlassButton>
           </View>

@@ -13,6 +13,7 @@
  */
 import { createHash } from 'node:crypto';
 import {
+  ASYNC_QUESTION_ANSWER,
   LOCAL_AGENT_CLIENT,
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
@@ -290,7 +291,7 @@ export interface RemoteAgentOpenPayload {
   relayModelAccess?: boolean;
   /**
    * 供应商组转分享：组所在电脑把受邀者的任务转给分享来的组内电脑时，带上这个受邀者(按账号)的转分享键，
-   * 与组所在电脑经 op `reshare` 报上去的键相同。那台的主人同意过这个人才运行；没同意或没带时拒绝。
+   * 与组所在电脑经 op `reshare` 报上去的键相同。那台电脑的拥有者同意过这个人才运行；没同意或没带时拒绝。
    * 只发给分享来的组内电脑；旧版本解码时丢弃。
    */
   reshareKey?: string;
@@ -745,6 +746,8 @@ export interface RemoteAgentWireSendOptions {
     autoReviewUserIntent?: unknown;
     delegatedContinuation?: true;
     inheritedCapabilitySelection?: string;
+    /** Optional additive marker forwarding `ASYNC_QUESTION_ANSWER`; older hosts ignore it. */
+    asyncQuestionAnswer?: true;
   };
 }
 
@@ -813,6 +816,7 @@ export async function encodeSendOptions(
   if (sanitizedIntent !== undefined) cindy.autoReviewUserIntent = jsonSafe(sanitizedIntent);
   if (opts[AUTO_REVIEW_DELEGATED_CONTINUATION]) cindy.delegatedContinuation = true;
   if (typeof opts[INHERITED_CAPABILITY_SELECTION] === 'string') cindy.inheritedCapabilitySelection = opts[INHERITED_CAPABILITY_SELECTION];
+  if (opts[ASYNC_QUESTION_ANSWER]) cindy.asyncQuestionAnswer = true;
   if (Object.keys(cindy).length) wire.cindy = cindy;
   return {
     wire,
@@ -934,6 +938,7 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     if (cindy.delegatedContinuation === true) opts[AUTO_REVIEW_DELEGATED_CONTINUATION] = true;
     const inherited = optString(cindy.inheritedCapabilitySelection);
     if (inherited !== undefined) opts[INHERITED_CAPABILITY_SELECTION] = inherited;
+    if (cindy.asyncQuestionAnswer === true) opts[ASYNC_QUESTION_ANSWER] = true;
   }
   return opts as SendOptions;
 }

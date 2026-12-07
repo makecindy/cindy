@@ -38,10 +38,11 @@ vi.mock('../cardActionHandler', () => ({ createCardActionHandler: () => vi.fn() 
 
 import { createImOrchestrator } from '../orchestrator';
 import {
+  channelTurnReservation,
   channelTurnSourceFor,
+  createChannelTurnObserver,
   publishChannelTurn,
   publishProviderInitiatedTurn,
-  withChannelTurnSource,
 } from '../../../maker-ipc/channelTurnSignal';
 
 import * as control from '../../../maker-ipc/register';
@@ -113,9 +114,13 @@ describe('background output route recovery', () => {
   it('passes the other-task source of the send that starts the turn, only to that turn', async () => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, source: 'telegram', imBotContextId: 'bot', imUserId: 'native-user' }]);
     const other = { kind: 'session', senderSessionId: 'sender', displayText: 'hi' };
-    await withChannelTurnSource(session.id, channelTurnSourceFor(other, false), () => publishChannelTurn(session, 'starting'));
+    const observer = createChannelTurnObserver(session);
+    observer.onTurnReserved();
+    channelTurnReservation(session, channelTurnSourceFor(other, false))?.(1);
+    await observer.beforeProviderStart();
     expect(mocks.attach).toHaveBeenLastCalledWith(session, 'native-user', { attached: false, scopeKey: undefined }, 'other-task');
-    await publishChannelTurn(session, 'starting');
+    observer.onTurnReserved();
+    await observer.beforeProviderStart();
     expect(mocks.attach).toHaveBeenLastCalledWith(session, 'native-user', { attached: false, scopeKey: undefined }, undefined);
     // Internal delegation coordination and guest-projected origins are not other-task mail.
     expect(channelTurnSourceFor(other, true)).toBeUndefined();

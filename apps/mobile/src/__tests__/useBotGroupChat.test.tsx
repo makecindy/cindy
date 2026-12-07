@@ -40,6 +40,7 @@ vi.mock('@/session/remoteHistoryDiskCache', () => ({
 vi.mock('@/device-link/remoteStatus', async () => ({ formatRemoteError: (await import('@cindy/maker-shared/device-link-contract')).formatRemoteError }));
 
 import { useBotGroupChat } from '@/session/useBotGroupChat';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { readConversationDisk } from '@/session/remoteHistoryDiskCache';
 import { botGroupViewTopic } from '@cindy/device-link';
 
@@ -66,6 +67,7 @@ async function push(payload: Parameters<typeof h.listeners extends Set<infer L> 
 }
 
 beforeEach(() => {
+  localNetworkStore.update();
   h.focused = true; h.accountGeneration++; h.disk.clear(); h.appState.currentState = 'active'; h.appState.listeners.clear();
   vi.clearAllMocks(); h.listeners.clear(); h.link.status = 'online';
   h.link.getPresenceAvailability.mockReturnValue(true);
@@ -215,10 +217,23 @@ it('runs actions on the group and re-reads after success and refusal', async () 
   expect(reads()).toHaveLength(3);
 });
 
-it('treats a computer known to be offline as unavailable for actions', async () => {
+it('treats a computer known to be offline as unavailable for actions and distinguishes confirmed hostOffline from phone network loss', async () => {
   h.link.getPresenceAvailability.mockReturnValue(false);
   await render();
   expect(result.online).toBe(false);
+  expect(result.hostOffline).toBe(true);
+
+  // Phone network loss or relay reconnect keeps hostOffline false (optimistic).
+  act(() => localNetworkStore.update({ type: 'NONE', isConnected: false }));
+  await render();
+  expect(result.online).toBe(false);
+  expect(result.hostOffline).toBe(false);
+
+  act(() => localNetworkStore.update({ type: 'WIFI', isConnected: true }));
+  h.link.status = 'connecting';
+  await render();
+  expect(result.online).toBe(false);
+  expect(result.hostOffline).toBe(false);
 });
 
 it('forwards only the measured message to a read-capable host without a re-read loop', async () => {

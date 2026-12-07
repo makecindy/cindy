@@ -153,6 +153,7 @@ function setup(opts?: {
   steerSupported?: boolean;
   steerAccepted?: boolean;
   queueItem?: AgentInputQueuedMessage;
+  pluginEngine?: boolean;
 }) {
   const activity: SessionActivitySnapshot = {
     sessionId: 'target',
@@ -203,6 +204,7 @@ function setup(opts?: {
     getPluginCaller: vi.fn<() => { source: { pluginId: string }; assertCurrent(): void } | undefined>(() => undefined),
     runSessionAction: vi.fn<NonNullable<SessionControlServiceDeps['runSessionAction']>>(async () => ({ ok: true, result: { executionPaused: true } })),
     sessionExists: vi.fn(async () => opts?.exists ?? true),
+    isPluginEngineTask: vi.fn(async () => opts?.pluginEngine ?? false),
     getLiveSession,
     getSessionActivitySnapshot: vi.fn(async () => activity),
     setSessionPermissionMode: vi.fn(async ({ beforeMutation }: { sessionId: string; mode: string; beforeMutation?: () => Promise<void> }) => { await beforeMutation?.(); return true; }),
@@ -271,6 +273,7 @@ function setup(opts?: {
     }),
     releaseQueueHold: vi.fn(),
     createId: vi.fn(() => 'steer-1'),
+    detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
   };
   return { deps, live, service: createSessionControlService(deps) };
 }
@@ -1004,6 +1007,49 @@ describe('session control domain service', () => {
       }),
     ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
     expect(missing.deps.setSessionRuntime).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：sessionControlService.setSessionRuntime（cindy_helper set_session_runtime 本机与跨电脑都经它）；
+  //   插件引擎任务得到 UNSUPPORTED_CAPABILITY 与原因，而不是 NOT_FOUND，写入链路与权限档都不被调用。
+  // - Bug／规则依据：#14179；2026-12-03 对 ACP 路线上的 bd7b181d 调用三次都返回 NOT_FOUND。
+  // - 现有覆盖缺口：上一条只覆盖不存在的任务；插件引擎任务存在但没有内置运行配置，写入端把它当成不存在。
+  // - 最小失败输入：存在的插件引擎任务 + 仅改模型，或仅改权限档。
+  // - tier：unit（注入的服务依赖）。
+  it.each([
+    ['a model change', { model: 'gemini-next' }],
+    ['a permission-mode change', { permissionMode: 'auto' as const }],
+    ['a mixed harness and permission-mode change', { harness: 'claude-code' as const, model: 'claude-opus-5-5', permissionMode: 'auto' as const }],
+  ])('reports a plugin-engine task as unsupported, not missing, for %s', async (_label, patch) => {
+    const { deps, service } = setup({ pluginEngine: true });
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('plugin engine') });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：sessionControlService.setSessionRuntime；
+  //   插件引擎（acp）任务在指定内置 harness 或 model_group（且不改 permissionMode）时放行进入写入链路，支持从离线 ACP 切回内置引擎或自定义路由。
+  // - Bug／规则依据：2026-12-06 排障离线 ACP 会话时 set_session_runtime 一刀切拒改导致无法通过工具自愈切走。
+  // - 现有覆盖缺口：此前仅测试 acp 任务拒改 model / permissionMode，未覆盖显式 harness 或 modelGroup 切出路径。
+  // - 最小失败输入：pluginEngine=true + `{ harness: 'claude-code', model: 'claude-opus-5-5' }` 或 `{ modelGroup: 'route-expert' }`。
+  // - tier：unit。
+  it.each([
+    ['an explicit built-in harness switch', { harness: 'claude-code' as const, model: 'claude-opus-5-5', agentDeviceId: null }],
+    ['a custom route modelGroup switch', { modelGroup: 'route-expert' }],
+  ])('allows switching a plugin-engine task off ACP via %s', async (_label, patch) => {
+    const { deps, service } = setup({ pluginEngine: true });
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, builtinSourceOnly: true, patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
+      .resolves.toMatchObject({ ok: true, status: 'applied' });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'target',
+      expectedGeneration: 0,
+      patch,
+    }));
   });
 
   it('prefers an in-memory live session when persisted metadata is unavailable', async () => {

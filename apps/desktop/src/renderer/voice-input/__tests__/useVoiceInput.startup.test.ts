@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   engines: [] as Array<{ emit: (chunk: PcmChunk) => void; keepAlive: boolean }>,
   prepareMicrophone: vi.fn(),
   releasePreparation: vi.fn(),
+  prewarmAudio: vi.fn().mockResolvedValue(undefined),
   promptExpired: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.translate }) }));
@@ -49,7 +50,7 @@ vi.mock('@/hooks/useVoiceInputUsageStats', () => ({
 }));
 vi.mock('../workletUrl', () => ({ getVoiceInputWorkletUrl: () => '' }));
 vi.mock('../audioContextPool', () => ({
-  prewarmVoiceInputAudio: vi.fn().mockResolvedValue(undefined),
+  prewarmVoiceInputAudio: mocks.prewarmAudio,
 }));
 vi.mock('../WebMicAudioEngine', () => ({
   WebMicAudioEngine: class {
@@ -166,6 +167,7 @@ beforeEach(() => {
   mocks.stopEngine.mockReset();
   mocks.drainEngine.mockReset();
   mocks.promptExpired.mockReset();
+  mocks.prewarmAudio.mockReset().mockResolvedValue(undefined);
   mocks.releasePreparation.mockReset();
   mocks.prepareMicrophone.mockReset().mockReturnValue(mocks.releasePreparation);
 });
@@ -891,5 +893,41 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.result.current.isCaptureReady).toBe(false);
     expect(h.result.current.isBusy).toBe(false);
     expect(h.api.start).not.toHaveBeenCalled();
+  });
+
+  // 回归测试：挂载 useVoiceInput 时仅预热 main 侧凭证缓存，不得提前触发共享 AudioContext 构造；
+  // 真正触发语音准备（prepare）时（含编辑器与 textTarget 两种入口）才按需预热共享 AudioContext。
+  // 依据：CN-AWGZ-B4NP 视图切换 commit 阶段同步 new AudioContext() 阻塞主线程 20ms；
+  // 且 useFieldVoiceInput 以 editor=null + textTarget 调用，prepare() 不得早退。
+  // 缺口：既有 startup 测试未断言挂载期不调用 prewarmVoiceInputAudio，也未覆盖 textTarget 的 prepare()。
+  // 最小输入：mount()（editor 及 textTarget 两条路径）断言 mount 期 prewarmAudio 未调用 → prepare() 各调用一次。
+  // tier: unit（jsdom + fake timers）。
+  it('defers shared AudioContext prewarm on mount until voice input is prepared for both editor and textTarget', () => {
+    const h = mount();
+    expect(h.api.prewarm).toHaveBeenCalledOnce();
+    expect(mocks.prewarmAudio).not.toHaveBeenCalled();
+
+    h.result.current.prepare();
+    expect(mocks.prewarmAudio).toHaveBeenCalledOnce();
+
+    // textTarget 模式（useFieldVoiceInput 入口：editor=null）：挂载同样不预热，prepare() 必须生效。
+    mocks.prewarmAudio.mockClear();
+    h.api.prewarm.mockClear();
+    const fieldHook = renderHook(() =>
+      useVoiceInput(null, false, undefined, {
+        textTarget: {
+          getText: () => '',
+          getSelection: () => ({ from: 0, to: 0 }),
+          replace: () => ({ start: 0, end: 0 }),
+          focus: () => {},
+        },
+      }),
+    );
+    expect(h.api.prewarm).toHaveBeenCalledOnce();
+    expect(mocks.prewarmAudio).not.toHaveBeenCalled();
+
+    fieldHook.result.current.prepare();
+    expect(mocks.prewarmAudio).toHaveBeenCalledOnce();
+    expect(h.api.prewarm).toHaveBeenCalledTimes(2);
   });
 });

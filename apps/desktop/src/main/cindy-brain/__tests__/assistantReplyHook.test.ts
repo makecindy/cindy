@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   isSuccessfulAssistantReplyDoneData,
+  observeAssistantReply,
   runAssistantReplyHook,
   type AssistantReplyHookDeps,
 } from '../assistantReplyHook';
@@ -21,6 +22,7 @@ function makeDeps(overrides: Partial<AssistantReplyHookDeps> = {}) {
     setPending: vi.fn(),
   };
   const deps: AssistantReplyHookDeps = {
+    ownerScope: () => 'owner',
     hasHook: () => true,
     isEligible: async () => true,
     screen: async (): Promise<GhostAssistantScreenResult> => ({ action: 'allow' }),
@@ -134,4 +136,28 @@ describe('runAssistantReplyHook', () => {
       ['s1', 'c1', false],
     ]);
   });
+});
+
+// An eligibility failure never reaches the renderer pending broadcast. The host
+// still has to release this exact message, without invalidating unrelated reads.
+it('isolates hook activity by owner, session and message and cleans up on error', async () => {
+  const eligible = Promise.withResolvers<boolean>();
+  const { deps } = makeDeps({ isEligible: () => eligible.promise });
+  const running = runAssistantReplyHook(deps, 's1', 'c1', 'Draft');
+  const read = observeAssistantReply('owner', 's1', 'c1');
+  const others = [
+    observeAssistantReply('other', 's1', 'c1'),
+    observeAssistantReply('owner', 's2', 'c1'),
+    observeAssistantReply('owner', 's1', 'c2'),
+  ];
+  eligible.reject(new Error('session closed'));
+  await running;
+  const fresh = observeAssistantReply('owner', 's1', 'c1');
+  try {
+    expect(read.isSettled()).toBe(false);
+    expect(others.every(other => other.isSettled())).toBe(true);
+    expect(fresh.isSettled()).toBe(true);
+  } finally {
+    for (const observation of [read, ...others, fresh]) observation.release();
+  }
 });

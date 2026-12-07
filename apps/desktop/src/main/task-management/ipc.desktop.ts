@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { z } from 'zod';
 import { activeDataOwnerId, ownerGeneration } from '../ownerContext.js';
 import { onAppSessionInvalidated } from '../appSessionState.js';
@@ -9,6 +10,7 @@ import {
 import { getKnownControllerIds } from '../device-link/subscriptions.js';
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from '../remote-desktop-viewer/registry.js';
+import { isDeviceTerminalWindow } from '../device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from '../right-sidebar-window/registry.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
@@ -50,6 +52,8 @@ const requestSchema = z.discriminatedUnion('operation', [
   }),
 ]);
 
+let disposeResumeListener: (() => void) | null = null;
+
 export function registerTaskManagementIpc(): void {
   const reports = new Map<number, { scope: string; value: TaskArchiveProtection }>();
   const watched = new Set<number>();
@@ -70,6 +74,7 @@ export function registerTaskManagementIpc(): void {
         return (
           !isResourceUsageWebContentsId(id) &&
           !isRemoteDesktopViewer(id) &&
+          !isDeviceTerminalWindow(id) &&
           !isRsbWindowWebContentsId(id)
         );
       });
@@ -95,7 +100,8 @@ export function registerTaskManagementIpc(): void {
     taskArchiveEngine.invalidate();
     refreshTaskArchiveReadiness();
   });
-  powerMonitor.on('resume', () => {
+  disposeResumeListener?.();
+  disposeResumeListener = onPowerMonitorEvent('resume', () => {
     requestTaskArchiveCheck();
   });
   ipcMain.handle(TASK_MANAGEMENT_CHANNEL, async (event, raw: unknown) => {

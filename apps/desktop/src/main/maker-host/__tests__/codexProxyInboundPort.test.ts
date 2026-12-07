@@ -13,7 +13,7 @@ import sharp from 'sharp';
 import { once } from 'node:events';
 import type { Transform } from 'node:stream';
 import { createWebSocketMessageTransform } from '@cindy/anthropic-compat-proxy';
-import type { RequestSizeController } from '@cindy/anthropic-compat-proxy';
+import type { RequestSizeController, RoutingTransform } from '@cindy/anthropic-compat-proxy';
 import { createAttachmentRecoveryService } from '../oversizedAttachmentRecoveryCore.js';
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../anthropicCompatProxyHostCore.js';
 import { setSessionProvider, clearSessionProvider } from '../session-provider-store.js';
@@ -91,6 +91,38 @@ describe('the optional inbound check port of the Codex proxy core', () => {
       expect(Object.keys(b).filter(key => key !== 'authorizeInbound'), kind).toEqual(Object.keys(a));
     }
   });
+});
+
+// Unit: exercise the actual HTTP route from the Codex factory. A child can
+// resolve to its parent for provider routing while still lacking payload scope.
+it('proves the registered Codex root thread before allowing companion payload scope', async () => {
+  const eligible: Array<() => boolean> = [];
+  const policy: NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']> = (decision, identity) => {
+    expect(identity).toMatchObject({ agentKind: 'codex', sessionId: 'buddy-main' });
+    eligible.push(identity.companionEligible!);
+    return Promise.resolve(decision);
+  };
+  const host = createCodexProxyHost({ ...ports(), withRuntimeModelRequestPolicy: policy });
+  current.kind = 'companion-payload-scope';
+  host.registerComposed('buddy-main', 'root-thread', '');
+  expect(host.registerChildThread('root-thread', 'child-thread')).toBe(true);
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (threadId: string) => route({ model: 'gpt-5', input: 'body' }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'thread-id': threadId },
+    });
+    await send('unregistered-thread');
+    expect(eligible).toHaveLength(0);
+    await send('root-thread');
+    await send('child-thread');
+    expect(eligible.map(check => check())).toEqual([true, false]);
+    host.unregister('buddy-main');
+    expect(eligible[0]!()).toBe(false);
+  } finally {
+    host.unregister('buddy-main');
+    await host.disposeCodexProxy();
+  }
 });
 
 

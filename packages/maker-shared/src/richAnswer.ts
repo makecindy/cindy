@@ -121,8 +121,14 @@ function inlineRichCloseStart(source: string, fence: string): number {
   return start < fenceStart || source[start - 1] === "}" ? start : -1;
 }
 
+const RICH_ANSWER_FAST_CHECK_RE = /cindy-ui/i;
+
 /** Split only explicit answer fences, never a cindy-ui example inside another fence. */
 export function splitRichAnswer(source: string): RichPart[] {
+  if (!source) return [];
+  if (!RICH_ANSWER_FAST_CHECK_RE.test(source)) {
+    return [{ kind: "markdown", key: 0, source, complete: false }];
+  }
   const parts: RichPart[] = [];
   let cursor = 0,
     start = 0,

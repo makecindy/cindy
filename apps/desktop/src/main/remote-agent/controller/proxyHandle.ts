@@ -30,6 +30,7 @@ import type {
   UserMessage,
 } from '@cindy/maker-core';
 
+import { sharedTurnRejectionDiagnostic } from '../sharedTurnRejection';
 import type { ExecutorAction } from '../executor/gate';
 import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
@@ -227,6 +228,7 @@ export function approvalActionsFor(
  * 句柄与对方电脑之间的连接。连接池让出名额后 `live()` 为 null，`ensure()` 连回同一个会话。
  */
 export interface RemoteAgentLink {
+  guardRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   /** 连着的连接；正在连回时等它连上；已让出名额(或正在让)时为 null。 */
   live(): Promise<RemoteAgentRunClient | null>;
   /** 要对方 Agent 干活：已让出名额就连回来。 */
@@ -292,6 +294,12 @@ export interface RemoteHandleDeps {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   /** 供应商组(分享的人)：这次发送要不要告诉对方开始新的一轮(用户亲自接手过)。 */
   takeGroupNewRound?(): boolean;
+  /** 本机执行器(cindy_exec)中仍在运行的后台命令快照（并入 listBackgroundTasks，不阻断远端名额让出）。 */
+  listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
+  /** 停止本机执行器管理的一条后台命令；不属于本执行器时返回 false。 */
+  stopLocalBackgroundTask?(taskId: string): boolean;
+  /** 远端重连成功后读取一次性本机后台命令说明；仅在 send 被确认受理后调用 consume() 消费。 */
+  peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
 }
 
 /** 本机自己发起的确认的内容(确认卡上显示的工具、参数与说明)。 */
@@ -300,6 +308,8 @@ export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permis
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
   onEvent(event: unknown): void;
+  /** 推送控制端本机产生的事件（如本机 cindy_exec 后台任务的 agent_task_update），无需远端路径反投影。 */
+  emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
   onClosed(reason: string, message?: string, runId?: string): void;
@@ -307,6 +317,8 @@ export interface RemoteAgentHandleController {
   onInterrupted(close: { reason: string; runId: string }, onUnsettled?: () => void): void;
   /** Decide idle reclaim only after the owning Session consumes queued events. */
   onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
+  /** Run a callback in FIFO order after the owning Session consumes all currently queued events. */
+  afterQueuedEvents(onDrained: () => void): void;
   hasActiveTurn(): boolean;
   /**
    * 本机自己发起的确认(不是 Agent 发来的)：走与 Agent 确认同一个确认卡通道，桌面、手机远控与 IM 都能
@@ -516,6 +528,21 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
     // 连回成功后才取供应商组的「新一轮」标记：连不回时消息没发出，标记要留给重试。
     if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
+    // 远端重连后若本机执行器仍有活跃或未读后台命令，随首条 send 附一次性客观说明，避免远端引擎的
+    // "server restart" 提示误导模型重复启动或误判本机命令已被中断；仅在 send 确认受理后消费，常态零开销。
+    const localBackgroundNotice = method === 'send'
+      ? deps.peekReconnectLocalBackgroundJobsNote?.()
+      : undefined;
+    if (localBackgroundNotice) {
+      // 追加在消息末尾，避免打断开头的斜杠命令或前缀解析。
+      if (typeof wireMessage.content === 'string') {
+        wireMessage.content = wireMessage.content
+          ? `${wireMessage.content}\n\n${localBackgroundNotice.note}`
+          : localBackgroundNotice.note;
+      } else {
+        wireMessage.content = [...wireMessage.content, { type: 'text', text: localBackgroundNotice.note }];
+      }
+    }
     // 连回之后才转换路径：让出期间改过的目录要等连回补发后才有虚拟路径。
     projectMessage(wireMessage);
     if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
@@ -533,7 +560,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       // Keep Session cancellation and delivery evidence local.
       await client.callWithId(callId, method, [wireMessage, encoded.wire], opts?.signal,
         evidence && (() => { evidence.handedToTransport = true; }));
-      if (method === 'send') terminalOwnership.acceptSend(callId);
+      if (method === 'send') {
+        terminalOwnership.acceptSend(callId);
+        localBackgroundNotice?.consume();
+      }
     } catch (error) {
       const rejected = error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED';
       if (evidence?.handedToTransport) {
@@ -558,7 +588,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
             sendOwnerOptions = previousOwnerOptions;
           }
           if (rejected) {
-            throw new TurnDispatchRejectedError(error.message, { cause: error });
+            throw new TurnDispatchRejectedError(error.message, {
+              cause: error,
+              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+            });
           }
         }
         throw error;
@@ -580,25 +613,26 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       await callIfLive('requestGracefulStop');
     },
     setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
-      if (opts?.remoteRuntimeAxes) {
-        const end = link.begin();
-        try {
-          const live = await link.live();
-          const { remoteRuntimeWireModelId, ...settings } = opts;
-          const receipt = await live?.call('setModel', [model, settings]);
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        const { remoteRuntimeWireModelId, assertScheduledModelCurrent, ...settings } = opts ?? {};
+        const receipt = live && await live.call('setModel', [model, opts && settings], assertScheduledModelCurrent);
+        if (opts?.remoteRuntimeAxes) {
           assertRemoteRuntimeSelectionReceipt(receipt, {
             deviceId: deps.runtimeSelectionDeviceId, providerId: opts.providerId, requestedModel: model,
             wireModelId: remoteRuntimeWireModelId, ...opts.remoteRuntimeAxes,
           });
-        } finally {
-          end();
+          if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
+          deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
+        } else if (!live) {
+          state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
         }
-        if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
-        deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
-      } else if (!await callIfLive('setModel', model, opts)) {
-        state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
+      } finally {
+        end();
       }
       deps.onModel?.(model, opts);
+      if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);
     },
     // 已让出名额时下一次连回本来就是带新模型的冷启动接回，不用另外重建。
     requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {
@@ -691,8 +725,15 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       // 撤掉的不再被本机上限当可信根；失败时两边都保持原状。
       deps.onWritableDirs?.(dirs);
     },
-    // 已让出名额时对方进程里没有后台任务(有后台任务时不会让)。
+    // 已让出名额时对方进程里没有后台任务(有后台任务时不会让)；本机执行器里的后台命令直接在本机结束。
     stopBackgroundTask: async (taskId: string) => {
+      if (deps.stopLocalBackgroundTask?.(taskId)) return;
+      if (!supported.has('stopBackgroundTask')) {
+        throw Object.assign(new Error("Capability 'stopBackgroundTask' not supported"), {
+          name: 'NotSupportedError',
+          capability: 'stopBackgroundTask',
+        });
+      }
       await callIfLive('stopBackgroundTask', taskId);
     },
     resumeBackgroundTask: async (taskId: string, message: string, childId?: string) => {
@@ -765,6 +806,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       deps.onAbort?.();
       await callIfLive('abort');
     },
+    guardRemoteRunForArchive: (runId, phase) => link.guardRunForArchive?.(runId, phase) === true,
     close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),
     detach: (opts?: AgentSessionTeardownOptions) => teardown('detach', opts),
     events: () => queue,
@@ -797,7 +839,14 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     getFastMode: () => state.fastMode === 'ultrafast' ? 'ultrafast' : state.fastMode === true,
     getEffort: () => (typeof state.effort === 'string' ? state.effort as Effort : null),
-    listBackgroundTasks: () => (Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : []),
+    listBackgroundTasks: () => {
+      const remote = Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : [];
+      const local = deps.listLocalBackgroundTasks?.() ?? [];
+      if (local.length === 0) return remote;
+      if (remote.length === 0) return local;
+      const seen = new Set(remote.map((task) => task.taskId));
+      return [...remote, ...local.filter((task) => !seen.has(task.taskId))];
+    },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
     requiresRuntimeRecycleForExtraDirs: () => {
       if (typeof state.requiresRuntimeRecycleForExtraDirs === 'boolean') {
@@ -825,8 +874,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     supported = next;
     const mutable = handle as unknown as Record<string, unknown>;
     for (const [method, impl] of Object.entries(optionalMethods)) {
-      if (next.has(method)) mutable[method] = impl;
-      else delete mutable[method];
+      if (next.has(method) || (method === 'stopBackgroundTask' && deps.stopLocalBackgroundTask)) {
+        mutable[method] = impl;
+      } else {
+        delete mutable[method];
+      }
     }
     return previous.size !== next.size || [...next].some((method) => !previous.has(method));
   };
@@ -877,6 +929,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
 
   return {
     handle,
+    emitLocalEvent(event) {
+      if (disposed) return;
+      queue.push(event);
+    },
     onEvent(event) {
       if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
@@ -985,6 +1041,14 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const ownerOptions = sendOwnerOptions;
       queue.push(() => {
         onDrained(!teardownRequested && !disposed && sendOwnerOptions === ownerOptions && hasActiveProductTurn());
+        return [];
+      });
+    },
+    afterQueuedEvents(onDrained) {
+      if (disposed) return;
+      for (const projected of projection.flush()) queue.push(projected);
+      queue.push(() => {
+        if (!disposed) onDrained();
         return [];
       });
     },

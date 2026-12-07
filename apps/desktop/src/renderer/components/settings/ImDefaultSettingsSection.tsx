@@ -98,7 +98,7 @@ export function ImDefaultSettingsSection({
   embedded?: boolean;
   /**
    * section = 完整的「新对话配置」区块；fields = 机器人页「新任务默认」里的「模型」「权限」两格
-   * （2026-11-30 主人定稿：项目 / 模型 / 权限并排，模型永远显示具体名字）；group-permission = 飞书
+   * （2026-11-30 产品定稿：项目 / 模型 / 权限并排，模型永远显示具体名字）；group-permission = 飞书
    * 「更多设置」里的「群里新建任务的权限」（原在「新对话配置」里）。
    */
   variant?: 'section' | 'fields' | 'group-permission';

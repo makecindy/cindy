@@ -688,4 +688,161 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://www.google.com/chrome/');
     expect(openExtensionStore).not.toHaveBeenCalled();
   });
+
+  // Item 12 (B16): when Linux only has a Snap-packaged browser, external browser
+  // mode must guide the user to switch to the sidebar browser or install a native
+  // package instead of presenting a broken "Open agent browser" button.
+  // Gap: existing tests cover detected (native) and not-detected only.
+  // Minimal failing input: external backend + `{ detected: true, snapPackaged: true }`.
+  // Tier: unit/jsdom.
+  it('shows Snap browser guidance with sidebar-switch and native-download actions', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external' });
+    api.getBrowserStatus.mockResolvedValue({
+      detected: true,
+      browserKind: 'chromium',
+      executablePath: '/snap/bin/chromium',
+      snapPackaged: true,
+    });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(screen.queryByText('settings.computerUse.browser.openForLoginHint')).toBeNull();
+
+    const downloadBtn = screen.getByRole('button', {
+      name: 'settings.computerUse.browser.download',
+    });
+    fireEvent.click(downloadBtn);
+    expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://www.google.com/chrome/');
+
+    const switchBtn = screen.getByRole('button', {
+      name: 'settings.computerUse.browser.switchToSidebarBrowser',
+    });
+    fireEvent.click(switchBtn);
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
+  });
+
+  // 依据：Codex P2 (#14385) — 切换「使用我的浏览器登录态」后，实际启动的浏览器可能从 Snap 变为原生浏览器
+  // （例如从 Snap Brave 切到原生 Edge），设置页必须重新拉取主进程算出的 availability 以恢复登录入口。
+  // 覆盖缺口：已有 Snap UI 测试只测静态初始态，未覆盖切换登录态后重新探测。
+  // 最小失败输入：初始 Snap Brave（snapPackaged: true），开启登录态后 status 返回原生 Edge（无 snapPackaged）。
+  // tier: unit/jsdom。
+  it('refreshes browser availability after toggling real-profile mode so native Edge restores the login entry', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'brave',
+        executablePath: '/snap/bin/brave',
+        snapPackaged: true,
+      })
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'edge',
+        executablePath: '/usr/bin/microsoft-edge',
+      });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+
+    const realProfileSwitch = screen.getByRole('switch', {
+      name: 'settings.computerUse.realProfile.toggleAria',
+    });
+    fireEvent.click(realProfileSwitch);
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
+
+  // 依据：评审 #14385 (PRRT_kwDOTgdRUs697Kwm) 指出 Linux 独立浏览器仅检测到 Snap 时，用户点下载并安装
+  // 原生浏览器后切回设置页，必须在窗口聚焦/恢复可见时重新探测以自动恢复登录入口（不加轮询）。
+  // 覆盖缺口：已有测试仅覆盖切换登录态开关后的刷新，未覆盖独立模式下安装原生浏览器后切回页面自动恢复。
+  // 最小失败输入：external 模式 + snapPackaged: true，触发 window focus 返回页面且二次探测返回原生 Chrome。
+  // tier: unit/jsdom。
+  it('refreshes Snap browser availability when returning to the settings window after installing a native browser', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    const recheck = deferred<BrowserAvailability>();
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chromium',
+        executablePath: '/snap/bin/chromium',
+        snapPackaged: true,
+      })
+      .mockReturnValueOnce(recheck.promise);
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+
+    // Returning to the window triggers a single deduplicated refresh while keeping current UI visible.
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+
+    await act(async () => {
+      recheck.resolve({
+        detected: true,
+        browserKind: 'chrome',
+        executablePath: '/usr/bin/google-chrome',
+      });
+    });
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+
+    // Once a native browser is detected, subsequent window focus events do not re-probe unnecessarily.
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
+
+  // 依据：评审 #14385 (discussion_r4783570699) 指出先切到侧边栏、安装原生浏览器后再切回独立浏览器时，
+  // 返回窗口时因不是 external 不会刷新，切回后旧的 snapPackaged 仍会隐藏登录入口。
+  // 覆盖缺口：上一用例只覆盖停留在 external 时窗口聚焦刷新，未覆盖后端切换回 external 的路径。
+  // 最小失败输入：external + Snap → 切到 rsb-webview → 再选独立浏览器，二次探测返回原生 Chrome。
+  // tier: unit/jsdom。
+  it('re-probes stale Snap availability when switching back to the standalone browser', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chromium',
+        executablePath: '/snap/bin/chromium',
+        snapPackaged: true,
+      })
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chrome',
+        executablePath: '/usr/bin/google-chrome',
+      });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.computerUse.browser.switchToSidebarBrowser' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('external'));
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
 });

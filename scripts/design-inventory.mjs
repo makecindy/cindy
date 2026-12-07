@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import {
   mobileRouteCoverage,
   INVENTORY_REL_PATH,
-  MAIN_ENTRY_REL_PATH,
+  VIEW_ENTRY_REL_PATHS,
   RENDERER_INDEX_REL_PATH,
   REPORT_REL_PATH,
   ROUTER_REL_PATH,
@@ -50,7 +50,6 @@ const DOC_PATH =
   process.env.CINDY_INVENTORY_DOC ??
   path.join(repoRoot, ...INVENTORY_REL_PATH.split('/'));
 const ROUTER_PATH = path.join(repoRoot, ...ROUTER_REL_PATH.split('/'));
-const MAIN_ENTRY_PATH = path.join(repoRoot, ...MAIN_ENTRY_REL_PATH.split('/'));
 const RENDERER_INDEX_PATH = path.join(repoRoot, ...RENDERER_INDEX_REL_PATH.split('/'));
 const REPORT_PATH = path.join(repoRoot, ...REPORT_REL_PATH.split('/'));
 
@@ -149,13 +148,20 @@ if (danglingExtraStyleRoots.length > 0) {
   process.exit(1);
 }
 
-// ?view= 分支覆盖守卫：main-entry.tsx 的 view 分支是非 router 生产入口，源码新增
+// ?view= 分支覆盖守卫：各 renderer 入口的 view 分支是非 router 生产入口，源码新增
 // 分支而 catalog 未登记 surface 时，这里必须失败——否则权威台账会静默漏掉整个 surface。
 // 此外还核对「view → 渲染组件」映射：view 名保留但分支改渲染别的组件（换浮窗
 // 实现）时，catalog 的 productionEntry / reachableComponents / styleRoots 仍指向
 // 旧组件，这里必须失败——与路由组件核对、模块图入口核对同构。
 {
-  const actualViews = extractViewEntries(fs.readFileSync(MAIN_ENTRY_PATH, 'utf8'));
+  const actualViews = new Map();
+  for (const entryPath of VIEW_ENTRY_REL_PATHS) {
+    const source = fs.readFileSync(path.join(repoRoot, entryPath), 'utf8');
+    for (const [view, component] of extractViewEntries(source)) {
+      if (actualViews.has(view)) throw new Error(`Duplicate renderer view: ${view}`);
+      actualViews.set(view, component);
+    }
+  }
   const coveredViews = new Map(
     catalog.flatMap((surface) =>
       Object.entries(surface.viewEntryComponents ?? {}).map(([view, component]) => [
@@ -177,7 +183,7 @@ if (danglingExtraStyleRoots.length > 0) {
   }
   for (const [view, covered] of coveredViews) {
     if (!actualViews.has(view)) {
-      lines.push(`  - catalog 登记的 view 分支 ${view} 已不在 main-entry.tsx 中（surface ${covered.surfaceId}）`);
+      lines.push(`  - catalog 登记的 view 分支 ${view} 已不在 renderer 入口中（surface ${covered.surfaceId}）`);
     }
   }
   if (lines.length > 0) {

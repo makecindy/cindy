@@ -26,7 +26,7 @@ import {
  */
 export function createAgentHandoffPending(deps: {
   /** Persists the consumed flag (ipc/messages.ts on the desktop); not awaited, its result is not read. */
-  markLatestAgentHandoffConsumed(sessionId: string): Promise<void>;
+  markLatestAgentHandoffConsumed(sessionId: string, assertCommit?: () => void): Promise<void>;
   log: { warn(message: string, fields?: Record<string, unknown>): void };
 }): AgentHandoffPendingRegistry {
   return createAgentHandoffPendingRegistry(async (sessionId) => {
@@ -55,8 +55,8 @@ export function createAgentHandoffPending(deps: {
     const pendingForkOrigin = await findPendingForkOrigin(sessionId).catch(() => null);
     return pendingForkOrigin ? buildForkOriginHandoff(pendingForkOrigin) : null;
   },
-    (sessionId) => {
-      void deps.markLatestAgentHandoffConsumed(sessionId).catch((err) => {
+    (sessionId, assertCommit) => {
+      void deps.markLatestAgentHandoffConsumed(sessionId, assertCommit).catch((err) => {
         // accepted 已跨不可逆边界,持久标记失败不能把这次 send 改判失败；内存态
         // 仍已消费,日志用于定位极少见的重启后重复注入风险。
         deps.log.warn('mark consumed failed', {

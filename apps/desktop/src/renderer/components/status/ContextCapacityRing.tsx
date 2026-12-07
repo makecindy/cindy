@@ -87,8 +87,11 @@ export function ContextCapacityRing({
     nativeContextPending: codexContext?.pendingApply,
     modelContextWindow: getModelContextWindow(model, vendorKey, deviceId),
   });
+  // Built-in agents use zero before receiving their first prompt usage sample.
+  const hasUsage = contextWindow > 0 && Number.isFinite(contextTokens)
+    && (contextTokens > 0 || (reportedOnly && contextTokens === 0));
   const pct =
-    contextWindow > 0
+    hasUsage
       ? Math.min(Math.max(Math.round((contextTokens / contextWindow) * 100), 0), 100)
       : 0;
 
@@ -109,7 +112,7 @@ export function ContextCapacityRing({
 
   const usedTokens = Math.max(0, contextTokens);
   const tooltipText =
-    contextWindow > 0
+    hasUsage
       ? `Context — ${formatTokenCount(usedTokens)} / ${formatTokenCount(contextWindow)} (${pct}%)`
       : 'No context data yet';
 
@@ -147,13 +150,13 @@ export function ContextCapacityRing({
         />
       </svg>
       <span className="text-12 font-medium leading-none" style={{ color: fillColor }}>
-        {contextWindow > 0 ? `${pct}%` : '—'}
+        {hasUsage ? `${pct}%` : '—'}
       </span>
     </>
   );
 
   const statusKey =
-    contextWindow <= 0 ? 'unknown' : pct > 90 ? 'nearLimit' : pct > 70 ? 'elevated' : 'available';
+    !hasUsage ? 'unknown' : pct > 90 ? 'nearLimit' : pct > 70 ? 'elevated' : 'available';
   const details = (
     <div className="space-y-4">
       <div>
@@ -169,9 +172,9 @@ export function ContextCapacityRing({
         <div className="flex items-end justify-between gap-3">
           <div className="flex items-baseline gap-1 tabular-nums text-[var(--text-primary)]">
             <span className="text-28 font-medium leading-none tracking-tight">
-              {contextWindow > 0 ? pct : '—'}
+              {hasUsage ? pct : '—'}
             </span>
-            {contextWindow > 0 && <span className="text-16">%</span>}
+            {hasUsage && <span className="text-16">%</span>}
             <span className="ml-1 text-12 text-[var(--text-secondary)]">
               {t('ccAgent.contextRingPanel.used')}
             </span>
@@ -180,7 +183,7 @@ export function ContextCapacityRing({
             {t(`ccAgent.contextRingPanel.${statusKey}`)}
           </span>
         </div>
-        {contextWindow > 0 && (
+        {hasUsage && (
           <>
             <div
               role="progressbar"
@@ -197,15 +200,16 @@ export function ContextCapacityRing({
             </div>
             <p className="mt-2 text-11 tabular-nums text-[var(--text-secondary)]">
               {t('ccAgent.contextRingPanel.tokens', {
-                used: formatTokenCount(usedTokens),
-                total: formatTokenCount(contextWindow),
+                used: usedTokens.toLocaleString(appI18n.language),
+                total: contextWindow.toLocaleString(appI18n.language),
+                remaining: Math.max(0, contextWindow - usedTokens).toLocaleString(appI18n.language),
               })}
             </p>
           </>
         )}
-        {(contextWindow <= 0 || pct <= 70) && (
+        {(!hasUsage || pct <= 70) && (
           <p className="mt-2 text-12 leading-relaxed text-[var(--text-secondary)]">
-            {t(`ccAgent.contextRingPanel.${contextWindow <= 0 ? 'unknownHint' : 'continueHint'}`)}
+            {t(`ccAgent.contextRingPanel.${!hasUsage ? 'unknownHint' : 'continueHint'}`)}
           </p>
         )}
       </div>

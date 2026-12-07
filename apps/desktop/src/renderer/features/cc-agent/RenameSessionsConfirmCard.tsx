@@ -13,18 +13,26 @@ import { Check, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { useSplitPaneFocus } from './splitPaneFocus';
 import type { PendingRenameSessionsConfirm } from '@/lib/makerChatStore';
 
 interface RenameSessionsConfirmCardProps {
+  /** Only the task owning hardware actions may consume window-level shortcuts. */
+  keyboardShortcutsEnabled?: boolean;
   pending: PendingRenameSessionsConfirm;
   onRespond: (result: { confirmed: true } | { confirmed: false }) => void;
 }
 
 export function RenameSessionsConfirmCard({
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   pending,
   onRespond,
 }: RenameSessionsConfirmCardProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
 
   const handleSubmit = useCallback(() => {
     onRespond({ confirmed: true });
@@ -35,6 +43,7 @@ export function RenameSessionsConfirmCard({
   }, [onRespond]);
 
   useEffect(() => {
+    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -46,7 +55,7 @@ export function RenameSessionsConfirmCard({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleSubmit, handleCancel]);
+  }, [keyboardShortcutsEnabled, handleSubmit, handleCancel]);
 
   return (
     <div

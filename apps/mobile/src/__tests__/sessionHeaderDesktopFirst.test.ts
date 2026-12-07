@@ -13,12 +13,14 @@ describe('mobile session header desktop-first surface', () => {
     const nativeBranch = source.slice(start, source.indexOf('/> : (', start));
     expect(start).toBeGreaterThan(-1);
     for (const prop of ['syncing={syncing}', 'syncingImmediately={syncingImmediately}',
-      'pinned={!messageOnly && !!currentSession?.pinnedAt}', 'notice={notice}']) {
+      'automation={automation}', 'notice={notice}']) {
       expect(nativeBranch).toContain(prop);
     }
+    expect(nativeBranch).not.toContain('pinned=');
     const native = readTextLf(resolve(process.cwd(), 'src/session/SessionHeaderNativeControls.ios.tsx'), 'utf8');
     expect(native).toContain('<QuietSyncIndicator active={syncing} immediate={syncingImmediately} />');
-    expect(native).toContain('{pinned ? <Pin');
+    expect(native).not.toContain('<Pin');
+    expect(native).toContain('testID="session.headerAutomation"');
     expect(native).toContain('testID="session.headerNotice"');
     expect(native).toContain('flexShrink: 1');
   });
@@ -50,7 +52,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).not.toContain("if (queueCount > 0) return `队列 ${queueCount}`;");
     expect(source).toContain('if (!session) return null;');
     // Routine work uses the trailing title indicator, without an extra subtitle.
-    expect(source).toContain('const showSyncingIndicator = !showConnectionBanner && !showCachedHistoryNotice');
+    expect(source).toContain('const showSyncingIndicator = localNetworkStatus !== \'unavailable\' && !showConnectionBanner && !showCachedHistoryNotice');
     expect(source).toContain('<QuietSyncIndicator active={syncing} immediate={syncingImmediately} />');
     expect(source).not.toContain("if (syncing) return i18n.t('session.screen.syncing');");
     expect(source).toContain("if (queuePaused) return i18n.t('session.screen.queuePausedNotice');\n  return null;");
@@ -82,7 +84,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(chromeStyle).toContain("backgroundColor: 'transparent'");
     expect(source).toContain('<BlurBackdrop intensity={50} overlayColor={colors.surfaceTranslucent} />');
     expect(source).toContain('<SessionChromeLayer');
-    expect(source).toContain("topInset={Platform.OS === 'android' ? 0 : topOverlayHeight}");
+    expect(source).toContain("topInset={Platform.OS === 'android' ? 0 : messageListTopOverlayHeight}");
     // 输入区同理:安卓整块经根浮层盖在消息层上,外框高度取键盘避让容器的实测高度。
     expect(source).toContain("const androidFrostedComposer = Platform.OS === 'android' && !companionChat;");
     expect(source).toContain('bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}');

@@ -119,3 +119,110 @@ describe('remote pending worktrees', () => {
     expect(toast.success).toHaveBeenCalledWith('settings.worktreeRecycle.remote.keepSuccess');
   });
 });
+
+/*
+ * Test value (engineering-conventions §3.2)
+ * - Production entry: WorktreeRecycleCard P2 "Worktree storage" auto-cleanup policy & cross-repo overview in Settings → Storage.
+ * - Bug/rule basis: users had no global view of idle worktrees across repos and no opt-in auto-cleanup toggle.
+ * - Existing coverage gap: WorktreeRecycleCard.test.tsx only tested failed recycle queue rows.
+ * - Minimal failing inputs: toggling auto-cleanup switch calls worktreeSetAutoCleanupPolicy; clicking Clean all safe invokes worktreeCleanupIdle and refreshes.
+ */
+describe('worktree storage governance (P2)', () => {
+  it.each([undefined, 0, 1])('distinguishes an empty scan from an incomplete scan (unavailableCount: %s)', async (unavailableCount) => {
+    const overview = vi.fn().mockResolvedValue({
+      repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false, unavailableCount,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      value: { worktreeRecycle: { list: vi.fn().mockResolvedValue([]) }, worktreeStorageOverview: overview },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    const empty = 'settings.worktreeStorage.overviewEmpty';
+    const incomplete = 'settings.worktreeStorage.overviewIncomplete';
+    await screen.findByText(unavailableCount ? incomplete : empty);
+    expect(screen.queryByText(unavailableCount ? empty : incomplete)).toBeNull();
+    expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+  });
+
+  it('loads and saves auto-cleanup policy and cleans safe idle worktrees across projects', async () => {
+    const getPolicy = vi.fn().mockResolvedValue({
+      enabled: false,
+      idleDays: 14,
+      deleteMergedBranches: true,
+      customized: false,
+    });
+    const setPolicy = vi.fn(async (patch: Record<string, unknown>) => ({
+      enabled: true,
+      idleDays: 14,
+      deleteMergedBranches: true,
+      customized: true,
+      ...patch,
+    }));
+    const safePaths = Array.from({ length: 201 }, (_, index) => `/projects/cindy/.cindy-worktrees/old-task-${index}`);
+    const overview = vi
+      .fn()
+      .mockResolvedValueOnce({
+        repos: [
+          {
+            baseRepo: '/projects/cindy',
+            name: 'cindy',
+            idleCount: safePaths.length,
+            safeCount: safePaths.length,
+            activeCount: 0,
+            totalIdleBytes: 200 * 1024 * 1024,
+            safeReclaimableBytes: 120 * 1024 * 1024,
+            safePaths,
+          },
+        ],
+        totalIdleBytes: 200 * 1024 * 1024,
+        safeReclaimableBytes: 120 * 1024 * 1024,
+        unavailableCount: 1,
+        isMacOs: false,
+      })
+      .mockResolvedValueOnce({
+        repos: [],
+        totalIdleBytes: 0,
+        safeReclaimableBytes: 0,
+        isMacOs: false,
+      });
+    const cleanIdle = vi.fn().mockResolvedValue({
+      removedCount: 1,
+      reclaimedBytes: 120 * 1024 * 1024,
+      results: [{ path: '/projects/cindy/.cindy-worktrees/old-task', name: 'old-task', ok: true, reclaimedBytes: 120 * 1024 * 1024 }],
+    });
+
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]), control: vi.fn() },
+        worktreeGetAutoCleanupPolicy: getPolicy,
+        worktreeSetAutoCleanupPolicy: setPolicy,
+        worktreeStorageOverview: overview,
+        worktreeCleanupIdle: cleanIdle,
+      },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    await screen.findByText('cindy');
+    expect(screen.getByText('settings.worktreeStorage.overviewSummary')).toBeTruthy();
+    expect(screen.getByText('settings.worktreeStorage.overviewIncomplete')).toBeTruthy();
+
+    // Toggle auto-cleanup policy ON
+    fireEvent.click(screen.getByTestId('settings-worktree-auto-clean-switch'));
+    await waitFor(() => expect(setPolicy).toHaveBeenCalledWith({ enabled: true }));
+
+    // Clean all safe idle worktrees
+    fireEvent.click(screen.getByTestId('settings-clean-all-safe-btn'));
+    await waitFor(() =>
+      expect(cleanIdle.mock.calls).toEqual([
+        [{ baseRepo: '/projects/cindy', paths: safePaths.slice(0, 200), allowUnpushed: false, deleteMergedBranches: true }],
+        [{ baseRepo: '/projects/cindy', paths: safePaths.slice(200), allowUnpushed: false, deleteMergedBranches: true }],
+      ]),
+    );
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
+    await screen.findByText('settings.worktreeStorage.overviewEmpty');
+    expect(screen.queryByText('settings.worktreeStorage.overviewIncomplete')).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('settings.worktreeStorage.cleanedToast');
+  });
+});

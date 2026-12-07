@@ -80,6 +80,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -397,6 +398,27 @@ describe('isQueuePausedWithPending', () => {
         state({
           queuePaused: true,
           pendingQueue: [queued('remote-exec-bg:job-1'), queued('question-reply:answered:q1')],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('is true when execution-pause holds visible pending messages even with queuePaused=false', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [queued('a')],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [],
         }),
       ),
     ).toBe(false);

@@ -290,6 +290,13 @@ interface LeaseEntry {
   lease: { ownerDeviceId: string; nonce: string; generation: string; availability?: boolean; linkedShareAgentNet?: boolean };
 }
 
+const activeRecheckWakers = new Set<() => void>();
+
+/** 网络恢复、系统唤醒或 Agent-Net 就绪时唤醒被本地 404 退避推迟的后台检查，同时保留服务端 429 限流期限。 */
+export function wakeProviderShareDelegationRechecks(): void {
+  for (const wake of [...activeRecheckWakers]) wake();
+}
+
 /** Spread peers over the minute, and inspect only one at a time. There is no
  * renewal here: a failed read leaves the original deadline untouched.
  */
@@ -297,9 +304,12 @@ export function startProviderShareDelegationRechecks(deps: {
   leases(): LeaseEntry[];
   check(item: LeaseEntry): Promise<DelegationCheckResult>;
   invalidate(item: LeaseEntry): void;
+  minRetryAt?: () => number;
   random?: () => number;
 }): () => void {
   const due = new Map<string, number>();
+  const rateLimitedUntil = new Map<string, number>();
+  const localDeferred = new Set<string>();
   const random = deps.random ?? Math.random;
   let stopped = false, running = false;
   const tick = () => {
@@ -312,16 +322,23 @@ export function startProviderShareDelegationRechecks(deps: {
       groups.set(key, items);
       if (!due.has(key)) due.set(key, Date.now() + 30_000 + Math.floor(random() * 30_000));
     }
-    for (const peer of due.keys()) if (!groups.has(peer)) due.delete(peer);
+    for (const peer of due.keys()) if (!groups.has(peer)) {
+      due.delete(peer);
+      rateLimitedUntil.delete(peer);
+      localDeferred.delete(peer);
+    }
     if (running) return;
     const next = [...due].filter(([, at]) => at <= Date.now()).sort((a, b) => a[1] - b[1])[0];
     if (!next) return;
     const [peer] = next;
     const items = groups.get(peer)!;
     due.set(peer, Date.now() + 60_000);
+    localDeferred.delete(peer);
     running = true;
     void deps.check(items[0]).then(confirmed => {
       if (stopped) return;
+      rateLimitedUntil.delete(peer);
+      localDeferred.delete(peer);
       for (const item of items) if (!confirmed.active || confirmed.ownerDeviceId !== item.lease.ownerDeviceId) {
         deps.invalidate(item);
       }
@@ -329,11 +346,42 @@ export function startProviderShareDelegationRechecks(deps: {
       if (!stopped && error && typeof error === 'object' && 'retryAt' in error
         && typeof error.retryAt === 'number' && Number.isSafeInteger(error.retryAt) && due.has(peer)) {
         due.set(peer, Math.max(due.get(peer)!, error.retryAt));
+        if (providerShareDelegationErrorKind(error) === 'rate') {
+          rateLimitedUntil.set(peer, Math.max(rateLimitedUntil.get(peer) ?? 0, error.retryAt));
+          localDeferred.delete(peer);
+        } else {
+          localDeferred.add(peer);
+        }
       }
     }).finally(() => { running = false; });
   };
+  const wake = () => {
+    if (stopped || !localDeferred.size) return;
+    const now = Date.now();
+    const sharedFloor = deps.minRetryAt?.() ?? 0;
+    let woken = false;
+    for (const peer of [...localDeferred]) {
+      localDeferred.delete(peer);
+      const at = due.get(peer);
+      if (at === undefined) continue;
+      const floor = Math.max(now, sharedFloor, rateLimitedUntil.get(peer) ?? 0);
+      if (at > floor) {
+        due.set(peer, floor);
+        woken = true;
+      }
+    }
+    if (woken) tick();
+  };
+  activeRecheckWakers.add(wake);
   const timer = setInterval(tick, 1_000);
   timer.unref?.();
   tick();
-  return () => { stopped = true; clearInterval(timer); due.clear(); };
+  return () => {
+    stopped = true;
+    activeRecheckWakers.delete(wake);
+    clearInterval(timer);
+    due.clear();
+    rateLimitedUntil.clear();
+    localDeferred.clear();
+  };
 }

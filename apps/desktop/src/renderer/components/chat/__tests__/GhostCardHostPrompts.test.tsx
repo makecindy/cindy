@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { GhostCardLinkConfirm, GhostCardPromptPanel } from '../GhostCardHostPrompts';
+import { GhostCardPromptPanel } from '../GhostCardHostPrompts';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -48,37 +46,57 @@ it('prompt panel keeps typed text when the scrim is clicked and closes only via 
   expect(onSubmit).toHaveBeenCalledTimes(1);
 });
 
-it.each(['Escape', 'Cancel', 'Open'])('link confirmation ignores scrim clicks and handles %s once', async (action) => {
-  const onCancel = vi.fn();
-  const onConfirm = vi.fn();
-  render(<GhostCardLinkConfirm url="https://example.com/path" host="example.com" onConfirm={onConfirm} onCancel={onCancel} />);
-  expect(pressScrim()).toBe(true);
-  expect(onCancel).not.toHaveBeenCalled();
-  expect(onConfirm).not.toHaveBeenCalled();
-  if (action === 'Escape') fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
-  else fireEvent.click(screen.getByRole('button', { name: action === 'Cancel' ? 'chat.ghostCall.linkConfirmCancel' : 'chat.ghostCall.linkConfirmOpen' }));
-  await waitFor(() => expect(action === 'Open' ? onConfirm : onCancel).toHaveBeenCalledOnce());
-  expect(action === 'Open' ? onCancel : onConfirm).not.toHaveBeenCalled();
-  expect(screen.queryByRole('alertdialog')).toBeNull();
-});
+// 回归测试（PR #15600 P1）：MessageStream 滚动容器加 contain: size layout style 后，
+// BlockingScrim 与输入面板必须一并 portal 到 document.body，既保证 fixed inset-0 覆盖全窗口、
+// 又保证面板（z-50）与遮罩（z-page-top）同在根层叠上下文且跟随锚点滚动更新视口坐标。
+it('portals scrim and prompt panel to document.body outside a contained ancestor and tracks anchor viewport coords on scroll', () => {
+  let anchorTop = 240;
+  let anchorLeft = 360;
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'ghost-card-prompt-anchor') {
+        return new DOMRect(anchorLeft, anchorTop, 0, 0);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    });
+  try {
+    const { container } = render(
+      <div data-testid="contained-scroll" style={{ contain: 'size layout style' }}>
+        <div style={{ position: 'relative' }}>
+          <GhostCardPromptPanel
+            top={48}
+            left={16}
+            placeholder=""
+            text="keep draft"
+            onTextChange={() => {}}
+            onSubmit={() => {}}
+            onCancel={() => {}}
+          />
+        </div>
+      </div>,
+    );
 
-it('focuses Cancel, traps Tab in both directions, and restores the link opener', async () => {
-  function Harness() {
-    const [open, setOpen] = useState(false);
-    return <><button onClick={() => setOpen(true)}>Open link</button>{open && <GhostCardLinkConfirm url="https://example.com" host="example.com" onConfirm={() => setOpen(false)} onCancel={() => setOpen(false)} />}</>;
+    const contained = screen.getByTestId('contained-scroll');
+    const anchor = screen.getByTestId('ghost-card-prompt-anchor');
+    const scrim = screen.getByTestId('ghost-card-scrim');
+    const panel = screen.getByTestId('ghost-card-prompt-panel');
+
+    expect(contained.contains(anchor)).toBe(true);
+    expect(container.contains(scrim)).toBe(false);
+    expect(container.contains(panel)).toBe(false);
+    expect(scrim.parentElement).toBe(document.body);
+    expect(panel.parentElement).toBe(document.body);
+    expect(panel.style.top).toBe('240px');
+    expect(panel.style.left).toBe('360px');
+
+    // 消息区滚动后，固定定位面板同步跟随锚点最新视口坐标。
+    anchorTop = 180;
+    anchorLeft = 340;
+    fireEvent.scroll(contained);
+    expect(panel.style.top).toBe('180px');
+    expect(panel.style.left).toBe('340px');
+  } finally {
+    rectSpy.mockRestore();
   }
-  const user = userEvent.setup();
-  render(<Harness />);
-  const opener = screen.getByRole('button', { name: 'Open link' });
-  await user.click(opener);
-  const cancel = screen.getByRole('button', { name: 'chat.ghostCall.linkConfirmCancel' });
-  const confirm = screen.getByRole('button', { name: 'chat.ghostCall.linkConfirmOpen' });
-  expect(document.activeElement).toBe(cancel);
-  await user.tab({ shift: true });
-  expect(document.activeElement).toBe(confirm);
-  await user.tab();
-  expect(document.activeElement).toBe(cancel);
-  await user.keyboard('{Escape}');
-  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(opener));
 });

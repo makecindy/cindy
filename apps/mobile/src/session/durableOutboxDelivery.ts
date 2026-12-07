@@ -1,12 +1,15 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
-import { isExplicitRemoteNotFoundError } from "./newSessionWorktree";
+import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
   createDurableOutbox,
+  isDurableHistoryAnchor,
   isDurableOutboxHandedOff,
   isDurableOutboxSettled,
   isDurableOutboxUnsent,
+  isInterruptedCreationDraft,
   needsHostCreation,
+  type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type DurableUpload,
 } from "./durableOutbox";
@@ -28,6 +31,7 @@ export interface DurableOutboxDeliveryDeps {
   store: ReturnType<typeof createDurableOutbox>;
   isCurrent(): boolean;
   canRun(record: DurableOutboxRecord): boolean;
+  observeCreationStatus?(record: DurableOutboxRecord): () => boolean;
   createMissingDialogue?(record: DurableOutboxRecord): Promise<boolean>;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
@@ -50,20 +54,20 @@ export interface DurableOutboxDeliveryDeps {
     record: DurableOutboxRecord,
     upload: DurableUpload,
   ): Promise<RemoteSerializedAttachment>;
-  enqueue(record: DurableOutboxRecord, preSend?: () => void): Promise<InputProjection>;
+  enqueue(record: DurableOutboxRecord, preSend?: () => void, onRequestWritten?: () => void): Promise<InputProjection>;
   /** Recheck resource ownership before recording that an external write has started. */
   validateResource?(record: DurableOutboxRecord, ref: NonNullable<DurableOutboxRecord["resourceRef"]>): Promise<void>;
   onHandedOff?(record: DurableOutboxRecord): void;
   cancel(record: DurableOutboxRecord, unsentGeneration?: string): Promise<boolean>;
   /** A live view can trigger a read for a locally unconfirmed input. */
   retainedInView?(record: DurableOutboxRecord): boolean;
-  history(record: DurableOutboxRecord, fresh?: boolean): Promise<boolean>;
+  history(record: DurableOutboxRecord, fresh?: boolean): Promise<boolean | DurableHistoryAnchor>;
   /** Positive, in-memory user row for this task and original client ID. Never treats absence as a miss. */
-  observedHistory?(record: DurableOutboxRecord): boolean;
+  observedHistory?(record: DurableOutboxRecord): boolean | DurableHistoryAnchor;
   /** One compatible page read after an explicit denial of the exact-ID read. */
-  legacyHistory?(record: DurableOutboxRecord): Promise<boolean>;
+  legacyHistory?(record: DurableOutboxRecord): Promise<boolean | DurableHistoryAnchor>;
   /** A remote row alone cannot release the local bubble before offline history owns it. */
-  cacheHistory?(record: DurableOutboxRecord): Promise<boolean>;
+  cacheHistory?(record: DurableOutboxRecord, anchor?: DurableHistoryAnchor): Promise<boolean>;
   bindProjection(record: DurableOutboxRecord): (projection: InputProjection) => void;
   cleanup(record: DurableOutboxRecord, cancelled: boolean): Promise<void>;
   discardUploads(record: DurableOutboxRecord, attachments: RemoteSerializedAttachment[]): void;
@@ -129,18 +133,24 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       /* diagnostics never affect delivery */
     }
   };
-  const readHistory = async (record: DurableOutboxRecord, fresh?: boolean): Promise<'found' | 'missing' | 'unknown'> => {
+  const readHistory = async (
+    record: DurableOutboxRecord,
+    fresh?: boolean,
+  ): Promise<{ kind: 'found'; anchor?: DurableHistoryAnchor } | { kind: 'missing' | 'unknown' }> => {
     try {
       const found = await (fresh ? deps.history(record, true) : deps.history(record));
-      return found ? 'found' : 'unknown';
+      if (isDurableHistoryAnchor(found)) return { kind: 'found', anchor: found };
+      return { kind: found ? 'found' : 'unknown' };
     } catch (error) {
-      if (isExplicitRemoteNotFoundError(error)) return hasRemoteCode(error, 'NOT_FOUND') ? 'missing' : 'unknown';
+      if (isExplicitRemoteNotFoundError(error)) {
+        return { kind: hasRemoteCode(error, 'NOT_FOUND') ? 'missing' : 'unknown' };
+      }
       throw error;
     }
   };
-  const hasHistory = async (record: DurableOutboxRecord) => await readHistory(record) === 'found';
   async function deliver(initial: DurableOutboxRecord) {
     let record = initial;
+    const creationStatusCurrent = record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
     let retryWithDurableDelivery = false;
     // The upload in progress when an attempt throws is the image that did not get through.
@@ -183,17 +193,19 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       await finish(cancelled === true);
       return true;
     };
-    const finishHistory = async (alreadyCached = false) => {
+    const finishHistory = async (alreadyCached = false, anchor?: DurableHistoryAnchor) => {
       if (!current(record)) return;
+      const nextAnchor = anchor ?? record.historyAnchor;
       trace("send history confirmed", {
         client: record.item.clientId.slice(-8),
         clickToHistoryMs: Date.now() - record.createdAt,
       });
-      if (!alreadyCached && deps.cacheHistory && !await deps.cacheHistory(record)) {
+      if (!alreadyCached && deps.cacheHistory && !await deps.cacheHistory(record, nextAnchor)) {
         // Even a legacy host has durably accepted this row. Retaining its local
         // bubble must not block later sends or make the old message retryable.
-        if (current(record) && !record.historyConfirmed)
+        if (current(record) && (!record.historyConfirmed || (nextAnchor && !record.historyAnchor)))
           await update({ state: 'host-owned', historyConfirmed: true,
+            ...(nextAnchor ? { historyAnchor: nextAnchor } : {}),
             historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined });
         return;
       }
@@ -207,7 +219,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       failedUploadSlot: undefined,
     });
     const confirmHistory = async (fresh?: boolean, tolerateUnknown = false) => {
-      let history;
+      let history: { kind: 'found'; anchor?: DurableHistoryAnchor } | { kind: 'missing' | 'unknown' };
       try {
         history = await readHistory(record, fresh);
       } catch (error) {
@@ -225,11 +237,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           await holdForHistoryConfirmation();
           return 'handled';
         }
-        history = 'found';
+        history = { kind: 'found', anchor: isDurableHistoryAnchor(found) ? found : undefined };
       }
       if (!current(record)) return 'handled';
-      if (history !== 'found') return history;
-      await finishHistory();
+      if (history.kind !== 'found') return history.kind;
+      await finishHistory(false, history.anchor);
       return 'handled';
     };
     let confirmationEpoch: number | undefined;
@@ -249,18 +261,27 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
     };
     try {
-      if (needsHostCreation(record)) {
+      const recreateDialogue = needsHostCreation(record);
+      if (recreateDialogue || isInterruptedCreationDraft(record)) {
         // Only a submitted, unclaimed first send can create a missing host task.
         // Probe first: a previous create may have committed before the process died.
         let found;
         try {
           found = await deps.session(record);
+          // Only the row-specific IPC error proves absence for editor recovery.
+          if (!recreateDialogue && !found) return;
         } catch (error) {
           if (!isExplicitRemoteNotFoundError(error)) throw error;
+          // Other NOT_FOUND replies may hide a resource or an unavailable handler.
+          if (!recreateDialogue && !isMissingRemoteSessionRow(error)) throw error;
           found = null;
         }
         if (!current(record) || !deps.canRun(record)) return;
         if (found === null) {
+          if (!recreateDialogue) {
+            await update({ suspended: true, state: 'failed', error: undefined, creation: { ...record.creation!, editReady: true } });
+            return;
+          }
           if (!await deps.createMissingDialogue?.(record)) return;
         } else if (found?.id !== record.item.sessionId) {
           return;
@@ -270,7 +291,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           deps.onHostSessionReady?.(record, found);
         }
         if (!current(record)) return;
-        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true } });
+        const archived = found?.status === 'archived';
+        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+          ...(archived ? { state: 'failed', error: undefined } : {}) });
+        // Preserve the unsent input for explicit retry in its archived task.
+        if (archived) return;
       }
       if (deps.sessionPolicy && !isDurableOutboxSettled(record)) {
         const policy = await deps.sessionPolicy(record);
@@ -294,7 +319,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         // A later history push may nevertheless prove that the original ID was
         // accepted. Persist the history view when possible; otherwise mark
         // host ownership so a lagging local disk view cannot block FIFO.
-        if (deps.observedHistory?.(record)) await finishHistory();
+        const observed = deps.observedHistory?.(record);
+        if (observed) await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
         return;
       }
       // Persisted completion never re-enters delivery, even after missing files or lost host history.
@@ -323,8 +349,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         return;
       }
       // When the view has not caught up, keep the already-confirmed local bubble.
-      // A legacy peer still cannot answer the exact read, so do not check again.
-      if (record.historyConfirmed && !record.cancelRequested) return;
+      // A legacy peer still cannot answer exact reads or delivery receipts, so stop here.
+      // Durable v1 peers continue below so pre-fix aged-out records recover their
+      // historyAnchor and rows deleted/rewound/cleared on the host still retire.
+      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) return;
       if (!current(record)) return;
       // A first attempt has no receipt to reconcile. When the host's durable
       // delivery support and the task's clear boundary are already known, the
@@ -426,10 +454,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         } else if (state === "pending") {
           // Legacy hosts cannot seal a not-yet-arrived enqueue. Keep uncertain cancellation visible.
           await update({ state: "failed", error: deps.confirmationMessage });
-        } else if (await hasHistory(record)) {
-          await finishHistory();
-        } else if (current(record)) {
-          await update({ state: "failed", error: deps.confirmationMessage });
+        } else {
+          const history = await readHistory(record);
+          if (history.kind === 'found') {
+            await finishHistory(false, history.anchor);
+          } else if (current(record)) {
+            await update({ state: "failed", error: deps.confirmationMessage });
+          }
         }
         return;
       }
@@ -452,9 +483,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!hasDurableOwnership(record) || record.error)
           await update({ state: "host-owned", retrySafe: true, retryAfterConfirmedMiss: undefined, error: undefined });
         resending = false;
-        if (current(record) && deps.canRun(record) && await hasHistory(record)) {
-          await finishHistory();
+        if (record.historyConfirmed && record.historyAnchor && receipt?.state === "accepted") {
+          due.set(id(record), Date.now() + 5_000);
           return;
+        }
+        if (current(record) && deps.canRun(record)) {
+          const history = await readHistory(record);
+          if (history.kind === 'found') {
+            await finishHistory(false, history.anchor);
+            return;
+          }
         }
         due.set(id(record), Date.now() + 5_000);
         return;
@@ -576,10 +614,29 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       preparation = undefined;
       const applyEnqueueProjection = deps.bindProjection(record);
       let result: InputProjection;
-      try {
+      let blockedByStatus = false;
+      let requestWritten = false;
+      const preSend = () => {
+        if (creationStatusCurrent && !creationStatusCurrent()) {
+          blockedByStatus = true;
+          throw new Error('OUTBOX_CREATION_STATUS_CHANGED');
+        }
         if (resending) assertResendCurrent();
-        result = await (resending ? deps.enqueue(record, assertResendCurrent) : deps.enqueue(record));
+      };
+      try {
+        preSend();
+        if (creationStatusCurrent) {
+          result = await deps.enqueue(record, preSend, () => { requestWritten = true; });
+        } else {
+          result = await (resending ? deps.enqueue(record, preSend) : deps.enqueue(record));
+        }
       } catch (error) {
+        if (blockedByStatus && current(record)) {
+          // This attempt never left the phone. Leave its input available for an explicit retry.
+          if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
+          await update({ state: 'failed', enqueueStarted: false, error: undefined });
+          return;
+        }
         // The host refused the known boundary before accepting anything. Undo
         // only that local preparation and ask the host once, like the first send
         // would have; a second refusal follows the ordinary cleared-task path.
@@ -656,7 +713,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       await update({
         ...preparation,
         state:
-          isDurableOutboxSettled(record)
+          isDurableOutboxSettled(record) || hasDurableOwnership(record)
             ? record.state
             : record.state === "sending"
               ? "confirming"

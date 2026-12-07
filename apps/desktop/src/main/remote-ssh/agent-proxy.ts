@@ -234,6 +234,21 @@ export async function getRemoteAgentProxyEnv(
   return buildAgentProxyEnv(proxyUrl);
 }
 
+/** Resolve the active tunnel only when bootstrap actually needs to download.
+ * The shell exports travel in SSH stdin, never in the logged exec command.
+ */
+export function getInstallerProxySetup(host: RemoteHost): (() => Promise<string>) | undefined {
+  if (!getSshHostAgentProxy(host.id)?.enabled) return undefined;
+  return async () => {
+    const url = await ensureAgentProxyReady(host);
+    if (!url) return '';
+    const setup = buildAgentProxyMarkerContent(url);
+    // Wget owns ambient proxy policy (including wgetrc). Only enforce a
+    // SOCKS route here when the user selected that route in Cindy.
+    return /^socks5h?:/i.test(url) ? setup + 'CINDY_INSTALL_SOCKS=1\n' : setup;
+  };
+}
+
 /** one-shot quick test 路径 (envBlock 只收大写)。 */
 export async function getRemoteAgentProxyEnvUppercase(
   host: RemoteHost,

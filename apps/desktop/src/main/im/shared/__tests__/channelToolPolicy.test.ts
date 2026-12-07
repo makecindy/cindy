@@ -62,6 +62,24 @@ describe('channel policy for scheduler command execution', () => {
   });
 });
 
+describe('channel policy for stringified dispatcher args', () => {
+  it('judges a stringified inner call like the object form', () => {
+    const inner = { name: 'delete_file', args: { path: 'notes.md' } };
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: inner }).destructive).toBe(true);
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: JSON.stringify(inner) }).destructive).toBe(true);
+  });
+
+  it('keeps a stringified opaque write visible for forced confirmation', () => {
+    expect(channelForceConfirmToolCall('ghost_call', { tool: 'call_tool', args: JSON.stringify({ name: 'file_change' }) })).toBe(true);
+  });
+
+  it('does not invent an inner call from a malformed string', () => {
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: '{"name":' }).destructive).toBe(false);
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: '"delete_file"' }).destructive).toBe(false);
+    expect(channelForceConfirmToolCall('ghost_call', { tool: 'call_tool', args: '{"name":' })).toBe(false);
+  });
+});
+
 describe('channel policy for Host app update cards', () => {
   it.each([
     ['cindy.app.update', { from: '0.1.86', to: '0.1.90' }],

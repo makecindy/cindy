@@ -16,6 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
+import { getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
 import { registerRsbWindowIpc } from '../ipc.js';
 import type { RsbWindowController } from '../controller.js';
@@ -92,6 +93,27 @@ describe('right-sidebar-window IPC', () => {
     await handler({ sender: mainWebContents }, { command, allowOpen: true });
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
     await expect(handler({ sender: mainWebContents }, { command: { ...command, resourceInput: [] }, allowOpen: true })).rejects.toThrow();
+  });
+  // D2: the existing resource test does not carry a Host acceptance event. A mismatched
+  // event must not attach to another plugin, or prevent that plugin tab opening. tier: unit.
+  it('forwards matching task-view metadata through the actual IPC parser', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = { type: 'open-plugin-task', sessionId: 's1', instanceId: 'planner' };
+    const owner = getActiveDataOwnerPushStamp();
+    const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'planner',
+      kind: 'task-view', source: 'user', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f', owner };
+    const send = (activation: typeof usageActivation) =>
+      handler({ sender: mainWebContents }, { command: { ...command, usageActivation: activation }, allowOpen: true });
+
+    await send(usageActivation);
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command: { ...command, usageActivation }, allowOpen: true });
+    await send({ ...usageActivation, instanceId: 'other' });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command, allowOpen: true });
+    await send({ ...usageActivation, eventId: 'malformed' });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command, allowOpen: true });
+    await send({ ...usageActivation, owner: { ...owner, ownerGeneration: owner.ownerGeneration + 1 } });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command, allowOpen: true });
   });
   // The mail card gesture must survive detached-window routing without mail content.
   it('routes a mail card by ID and rejects malformed card references', async () => {

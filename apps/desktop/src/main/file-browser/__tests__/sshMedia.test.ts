@@ -138,9 +138,90 @@ describe('serveSshRemoteMedia', () => {
     expect(deps.request).not.toHaveBeenCalled();
   });
 
-  it('workdir 外 → 403', async () => {
-    const r = await serveSshRemoteMedia(origin, 'xdt-file://local/?path=%2Ftmp%2Fa.png', null, makeDeps());
+  it('workdir 外合法媒体路径 → 走 statAbs + readFileChunkAbs 返回 200', async () => {
+    const request = vi.fn(async (_host: string, method: string, params: Record<string, unknown>) => {
+      if (method === 'statAbs') {
+        return { absPath: params.absPath as string, type: 'file', size: 4, mtimeMs: 1 };
+      }
+      throw new Error(`unexpected ${method}`);
+    }) as unknown as SshMediaDeps['request'];
+    const deps = makeDeps({ request });
+    const r = await serveSshRemoteMedia(origin, 'xdt-file://local/?path=%2Ftmp%2Fa.png', null, deps);
+    expect(r.status).toBe(200);
+    expect(request).toHaveBeenCalledWith('host-1', 'statAbs', { absPath: '/tmp/a.png' });
+    expect(deps.fetchToCache).toHaveBeenCalledWith(
+      expect.objectContaining({ transport: 'ssh', endpointId: 'host-1', workdir: '', relPath: '/tmp/a.png' }),
+      expect.any(Function),
+      expect.any(Function),
+    );
+  });
+
+  it('workdir 外命中敏感路径黑名单(FORBIDDEN)→ 403 且不拉字节', async () => {
+    const request = vi.fn(async () => {
+      throw Object.assign(new Error('FORBIDDEN: blocked'), { code: 'FORBIDDEN' });
+    }) as unknown as SshMediaDeps['request'];
+    const deps = makeDeps({ request });
+    const r = await serveSshRemoteMedia(origin, 'xdt-file://local/?path=%2Fetc%2Fhosts.png', null, deps);
     expect(r.status).toBe(403);
+    expect(deps.fetchToCache).not.toHaveBeenCalled();
+  });
+
+  it('allowOutsideWorkdir:false(共享任务访客)→ workdir 外返回 403 且不触 statAbs', async () => {
+    const deps = makeDeps();
+    const r = await materializeSshRemoteMedia(
+      origin,
+      'xdt-file://open?path=%2Ftmp%2Fa.png',
+      deps,
+      { allowOutsideWorkdir: false, allowAnyMime: true },
+    );
+    expect(r).toMatchObject({ ok: false, status: 403 });
+    expect(deps.request).not.toHaveBeenCalled();
+    expect(deps.fetchToCache).not.toHaveBeenCalled();
+  });
+
+  it('allowAnyMime:true(Device-Link media:fetch)放行 .md/.txt,默认 serveSshRemoteMedia 仍 415', async () => {
+    const deps = makeDeps({
+      request: vi.fn(async () => ({ absPath: '/tmp/note.md', type: 'file', size: 4, mtimeMs: 1 })) as unknown as SshMediaDeps['request'],
+    });
+    const mediaFetchRes = await materializeSshRemoteMedia(
+      origin,
+      'xdt-file://open?path=%2Ftmp%2Fnote.md',
+      deps,
+      { allowAnyMime: true },
+    );
+    expect(mediaFetchRes).toMatchObject({ ok: true, mime: 'application/octet-stream', relPath: '/tmp/note.md' });
+
+    const protocolRes = await serveSshRemoteMedia(
+      origin,
+      'xdt-file://local/?path=%2Ftmp%2Fnote.md',
+      null,
+      deps,
+    );
+    expect(protocolRes.status).toBe(415);
+  });
+
+  it('workdir 内 symlink 指向 workdir 外合法文件 → 同账号回落 statAbs 放行,访客 403', async () => {
+    const request = vi.fn(async (_host: string, method: string, params: Record<string, unknown>) => {
+      if (method === 'stat') throw new Error('PATH_OUTSIDE_WORKDIR: symlink escapes workdir');
+      if (method === 'statAbs') return { absPath: params.absPath as string, type: 'file', size: 4, mtimeMs: 1 };
+      throw new Error(`unexpected ${method}`);
+    }) as unknown as SshMediaDeps['request'];
+    const deps = makeDeps({ request });
+    const ownerRes = await materializeSshRemoteMedia(
+      origin,
+      'xdt-file://open?path=%2Fhome%2Fu%2Fproj%2Flink.png',
+      deps,
+      { allowOutsideWorkdir: true },
+    );
+    expect(ownerRes).toMatchObject({ ok: true, relPath: '/home/u/proj/link.png' });
+
+    const guestRes = await materializeSshRemoteMedia(
+      origin,
+      'xdt-file://open?path=%2Fhome%2Fu%2Fproj%2Flink.png',
+      deps,
+      { allowOutsideWorkdir: false },
+    );
+    expect(guestRes).toMatchObject({ ok: false, status: 403 });
   });
 
   it('非媒体扩展名 → 415(不做任意二进制下载通道)', async () => {
@@ -294,13 +375,31 @@ describe('materializeSshRemoteMedia — baseDir / maxBytes 约束', () => {
     expect(r.ok).toBe(true);
   });
 
-  it('baseDir 落在 workdir 外 → 403', async () => {
+  it('baseDir 落在 workdir 外:目标不在 baseDir 内 → 403;目标在 baseDir 内 → 透传 baseDir 给 statAbs', async () => {
     const { deps, fetchToCache } = makeDeps();
-    const r = await materializeSshRemoteMedia(origin, urlFor('/home/u/proj/out/a.png'), deps, {
+    const denied = await materializeSshRemoteMedia(origin, urlFor('/home/u/proj/out/a.png'), deps, {
       baseDir: '/etc',
     });
-    expect(r.ok === false && r.status).toBe(403);
+    expect(denied.ok === false && denied.status).toBe(403);
     expect(fetchToCache).not.toHaveBeenCalled();
+
+    const outsideRequest = vi.fn(async () => ({
+      absPath: '/tmp/report/a.png',
+      type: 'file',
+      size: 4,
+      mtimeMs: 1,
+    })) as unknown as SshMediaDeps['request'];
+    const allowed = await materializeSshRemoteMedia(
+      origin,
+      urlFor('/tmp/report/a.png'),
+      { request: outsideRequest, fetchToCache: fetchToCache as unknown as SshMediaDeps['fetchToCache'] },
+      { baseDir: '/tmp/report' },
+    );
+    expect(allowed.ok).toBe(true);
+    expect(outsideRequest).toHaveBeenCalledWith('host-1', 'statAbs', {
+      absPath: '/tmp/report/a.png',
+      baseDir: '/tmp/report',
+    });
   });
 
   it('maxBytes:远端 stat 超限 → 403,且不把文件拉进 Desktop 缓存', async () => {

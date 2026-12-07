@@ -8,6 +8,7 @@ import {
   commitRegisteredLevel,
   createDisclosureController,
   detachDisclosureScope,
+  holdDisclosureWindow,
   openDisclosureWindow,
   runDisclosure,
   type DisclosureController,
@@ -67,8 +68,10 @@ function disclosureExit() {
   };
 }
 
+const NOOP_RELEASE = () => {};
 const DisclosureLevelContext = createContext<DisclosureLevel>(0);
 const DisclosurePrepareContext = createContext<(nested?: boolean) => void>(() => {});
+const DisclosureHoldContext = createContext<(nested?: boolean) => () => void>(() => NOOP_RELEASE);
 
 /** 系统「减弱动态效果」的约定:只有明确为 false 才播放(偏好未查到的 null 也不播)。 */
 const motionAllowed = () => getCachedReduceMotionEnabled() === false;
@@ -106,28 +109,46 @@ export function ListDisclosureScope({
   controller: DisclosureController;
   motionEnabled?: boolean;
 }) {
-  const [level, setLevel] = useState<DisclosureLevel>(0);
+  // 附带 revision 避免定时器 setLevel(0) 与同拍重新打开 setLevel(2) 被 React 合并为无变化而跳过
+  // useLayoutEffect(导致 controller.registered 停在 0、pending 变更干等一个尾窗);Context 仍只传标量 level。
+  const [windowState, setWindowState] = useState<{ level: DisclosureLevel; revision: number }>({
+    level: 0,
+    revision: 0,
+  });
+  const setLevel = useCallback((nextLevel: DisclosureLevel) => {
+    setWindowState((prev) => ({ level: nextLevel, revision: prev.revision + 1 }));
+  }, []);
   useLayoutEffect(() => {
     controller.setLevel = setLevel;
     return () => detachDisclosureScope(controller);
-  }, [controller]);
+  }, [controller, setLevel]);
   // 子行的 componentDidUpdate(登记布局动画)先于这里执行,此时再改折叠状态。
   useLayoutEffect(() => {
-    commitRegisteredLevel(controller, level);
-  }, [level, controller]);
+    commitRegisteredLevel(controller, windowState.level);
+  }, [windowState, controller]);
   const prepare = useCallback((nested?: boolean) => {
     openDisclosureWindow(controller, nested ? 2 : 1, motionEnabled && motionAllowed());
   }, [controller, motionEnabled]);
+  const hold = useCallback((nested?: boolean) => (
+    holdDisclosureWindow(controller, nested ? 2 : 1, motionEnabled && motionAllowed())
+  ), [controller, motionEnabled]);
   return (
-    <DisclosurePrepareContext.Provider value={prepare}>
-      <DisclosureLevelContext.Provider value={level}>{children}</DisclosureLevelContext.Provider>
-    </DisclosurePrepareContext.Provider>
+    <DisclosureHoldContext.Provider value={hold}>
+      <DisclosurePrepareContext.Provider value={prepare}>
+        <DisclosureLevelContext.Provider value={windowState.level}>{children}</DisclosureLevelContext.Provider>
+      </DisclosurePrepareContext.Provider>
+    </DisclosureHoldContext.Provider>
   );
 }
 
 /** 分组标题的 onPressIn:手指按下即提前挂上动画。nested 同 run 的选项。 */
 export function useDisclosurePrepare() {
   return useContext(DisclosurePrepareContext);
+}
+
+/** 持续手势期间提前挂上并保活列表过渡(返回释放函数,松手 / 取消 / 卸载时调用)。 */
+export function useDisclosureHold() {
+  return useContext(DisclosureHoldContext);
 }
 
 /**

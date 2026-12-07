@@ -3,35 +3,70 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { gitExec, GitExecError } from './gitExec';
+import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { SnapshotOperationDeadlineError } from '../utils/operationBudget';
 import { createLogger } from '../logger';
 
 const log = createLogger('worktree:dirty');
 
 const UNMERGED_PORCELAIN_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
+export type WorktreeStatusInspection =
+  | { status: 'clean' }
+  | { status: 'dirty' }
+  | { status: 'unmerged' }
+  | { status: 'timed-out' }
+  | { status: 'error' };
+
+function isTimedOutOrAbortedError(error: unknown): boolean {
+  if (error instanceof SnapshotOperationDeadlineError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { timedOut?: unknown; aborted?: unknown; name?: unknown };
+  return candidate.timedOut === true || candidate.aborted === true || candidate.name === 'AbortError';
+}
+
+/**
+ * Single-pass read-only `git status --porcelain` inspection distinguishing clean, uncommitted
+ * changes, unmerged index conflicts, budget timeouts/cancellations, and Git execution errors.
+ * Uses `GIT_OPTIONAL_LOCKS=0` so read-only probes never contend on `.git/index.lock`.
+ */
+export async function inspectWorktreeStatus(
+  worktreePath: string,
+  opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>,
+  exec = gitExec,
+): Promise<WorktreeStatusInspection> {
+  try {
+    const { stdout } = await exec(['status', '--porcelain'], worktreePath, {
+      ...opts,
+      extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
+    });
+    if (stdout.trim().length === 0) return { status: 'clean' };
+    for (const line of stdout.split(/\r?\n/)) {
+      if (line.length >= 2 && UNMERGED_PORCELAIN_CODES.has(line.slice(0, 2))) {
+        return { status: 'unmerged' };
+      }
+    }
+    return { status: 'dirty' };
+  } catch (error) {
+    if (isTimedOutOrAbortedError(error)) {
+      return { status: 'timed-out' };
+    }
+    return { status: 'error' };
+  }
+}
+
 /**
  * Single-pass `git status --porcelain` inspection returning both dirty and unmerged-conflict state.
- * Fails closed to `{ dirty: true, unmerged: false }` if git fails.
+ * Fails closed to `{ dirty: true, unmerged: false }` if git fails or times out.
  */
 export async function inspectWorktreeDirtyState(
   worktreePath: string,
 ): Promise<{ dirty: boolean; unmerged: boolean }> {
-  try {
-    const { stdout } = await gitExec(['status', '--porcelain'], worktreePath);
-    if (stdout.trim().length === 0) return { dirty: false, unmerged: false };
-    let unmerged = false;
-    for (const line of stdout.split(/\r?\n/)) {
-      if (line.length >= 2 && UNMERGED_PORCELAIN_CODES.has(line.slice(0, 2))) {
-        unmerged = true;
-        break;
-      }
-    }
-    return { dirty: true, unmerged };
-  } catch {
-    return { dirty: true, unmerged: false };
-  }
+  const inspection = await inspectWorktreeStatus(worktreePath);
+  if (inspection.status === 'clean') return { dirty: false, unmerged: false };
+  if (inspection.status === 'unmerged') return { dirty: true, unmerged: true };
+  return { dirty: true, unmerged: false };
 }
 
 /** git status --porcelain 非空 = dirty。git 执行失败时保守视为 dirty（不删）。 */
@@ -123,7 +158,7 @@ export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): P
     const { stdout } = await gitExec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
       worktreePath,
-      { extraEnv: indexEnv },
+      { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
     );
     for (const entry of stdout.split('\0')) {
       if (!entry) continue;
@@ -225,6 +260,7 @@ function consumedSnapshotRefForSession(sessionId: string): string {
 }
 
 interface SnapshotProbeOptions {
+  runGit?: typeof gitExec;
   /** Preserve probe failures and disable automatic Git trust changes. */
   strict?: boolean;
 }
@@ -244,7 +280,7 @@ async function readSnapshotRef(
   options?: SnapshotProbeOptions,
 ): Promise<string | null> {
   try {
-    const { stdout } = await gitExec(
+    const { stdout } = await (options?.runGit ?? gitExec)(
       ['rev-parse', '--verify', '--quiet', ref],
       repoPath,
       options?.strict ? { repairSafeDirectory: false } : undefined,
@@ -310,7 +346,7 @@ async function listStashEntries(
   worktreePath: string,
   options?: SnapshotProbeOptions,
 ): Promise<Array<{ sha: string; subject: string }>> {
-  const { stdout } = await gitExec(
+  const { stdout } = await (options?.runGit ?? gitExec)(
     ['stash', 'list', '--format=%H%x09%gs'],
     worktreePath,
     options?.strict ? { repairSafeDirectory: false } : undefined,

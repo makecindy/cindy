@@ -12,7 +12,7 @@
  *   恢复默认 = 删除 override」「停用是准入，隐藏不是」；electron-security §5 写入前校验载荷与归属。
  * - 现有覆盖缺口：此前没有测试覆盖 pluginEnginesIpc 的列表投影与写入通道(appDefaultModelControl.test 把它整个替掉)。
  * - 最小失败输入：没有任何设置时回包多出字段(旧端与已有快照比较会当成变化)；停用的引擎仍报可用；关掉的模型
- *   仍在 `models` 里；手机或另一台电脑拿到只给设置页看的字段；另一台电脑借用时被主人的「隐藏」影响；
+ *   仍在 `models` 里；手机或另一台电脑拿到只给设置页看的字段；另一台电脑借用时被用户的「隐藏」影响；
  *   device-link 能改这台电脑的设置；能给没列出的模型或已卸载的引擎写入设置；写入后窗口没收到新列表；
  *   恢复默认后文件里还留着条目；停用后其他电脑或受邀者仍能调用，或重新启用后「允许被远程调用」被悄悄关掉。
  * - 「允许被远程调用」的开关存储(remote-provider-access-store)用内存替身：它连着分享可用性的上报通道，
@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
+import { GOOGLE_GEMINI_MARK_DATA_URL, GOOGLE_GEMINI_PROVIDER_NAME } from '@cindy/maker-shared/branding';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
@@ -59,9 +60,14 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
     else remoteAccess.allowed.delete(providerId);
   },
 }));
-// Cindy's two generic permission modes; the engine's permission menu is not what this file is about.
-vi.mock('@cindy/maker-core', () => ({
-  ACP_PERMISSION_MODES: [{ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
+// Cindy's generic permission modes for ACP engines.
+vi.mock('@cindy/maker-core', async (importOriginal) => ({
+  supportsAcpAutoReview: (await importOriginal<typeof import('@cindy/maker-core')>()).supportsAcpAutoReview,
+  ACP_PERMISSION_MODES: [
+    { id: 'ask', displayName: 'Ask' },
+    { id: 'auto', displayName: 'Auto-review' },
+    { id: 'bypassPermissions', displayName: 'Allow all' },
+  ],
 }));
 
 import {
@@ -82,7 +88,14 @@ import {
   setPluginEngineRemoteUse,
 } from '../../maker-host/pluginEngineRemoteUse.js';
 import { observePluginEngineModelDetails } from '../../maker-host/pluginEngineModelCache.js';
-import { onPluginEnginesChanged, pluginEngineDescriptors, pluginEngineSettingsOf, registerPluginEnginesIpc } from '../pluginEnginesIpc.js';
+import {
+  listPluginEngineViews,
+  listPluginEngineViewsWithDetails,
+  onPluginEnginesChanged,
+  pluginEngineDescriptors,
+  pluginEngineSettingsOf,
+  registerPluginEnginesIpc,
+} from '../pluginEnginesIpc.js';
 
 const KEY = '_ns__local__dsh-acp:dsh';
 const dsh = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
@@ -158,9 +171,12 @@ describe('plugin engines with the settings from Settings → Model providers', (
     report(data);
     expect(ipc.pushes.at(-1)?.[0]?.reportedModelDetails).toEqual([data]);
     expect(ipc.list()[0]?.reportedModelDetails).toEqual([data]);
+    expect(listPluginEngineViews()[0]?.reportedModelDetails).toBeUndefined();
+    expect(listPluginEngineViewsWithDetails()[0]?.reportedModelDetails).toEqual([data]);
     expect(ipc.listFromAnotherDevice()[0]?.reportedModelDetails).toBeUndefined();
     report(undefined);
     expect(ipc.list()[0]?.reportedModelDetails).toBeUndefined();
+    expect(listPluginEngineViewsWithDetails()[0]?.reportedModelDetails).toBeUndefined();
     expect(ipc.pushes.at(-1)?.[0]?.reportedModelDetails).toBeUndefined();
     expect(catalogueChanged).not.toHaveBeenCalled();
   });
@@ -178,7 +194,11 @@ describe('plugin engines with the settings from Settings → Model providers', (
         { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
         { id: 'deepseek-lite', displayName: 'DeepSeek Lite' },
       ],
-      permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Ask' },
+        { id: 'auto', displayName: 'Auto-review' },
+        { id: 'bypassPermissions', displayName: 'Allow all' },
+      ],
       defaultPermissionMode: 'ask',
       remoteUse: { supported: true, enabled: false, shareSupported: false },
     };
@@ -186,6 +206,27 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(JSON.stringify(ipc.list())).toBe(JSON.stringify([unchanged]));
     expect(JSON.stringify(ipc.listFromAnotherDevice())).toBe(JSON.stringify([unchanged]));
     expect(fs.existsSync(ipc.prefsFile())).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：listPluginEngineViews 对仅声明 [default, plan]（无 auto）的 ACP 插件，仍把 Cindy 的 auto 档插在 plan 之前、bypassPermissions 置末；已声明 auto 的插件则保持原顺序。
+  // - 最小失败输入与 tier：unit，harness.modes = ['default', 'plan']。
+  it('includes Cindy auto permission mode for engines whose declared modes omit auto', () => {
+    const ipc = register([dsh({ modes: ['default', 'plan'], defaultMode: 'default' })]);
+    expect(ipc.list()[0]?.permissionModes.map((m) => m.id)).toEqual(['default', 'auto', 'plan', 'bypassPermissions']);
+    expect(ipc.list()[0]?.defaultPermissionMode).toBe('default');
+
+    const withAuto = register([dsh({ modes: ['default', 'auto', 'acceptEdits', 'plan'], defaultMode: 'default' })]);
+    expect(withAuto.list()[0]?.permissionModes.map((m) => m.id)).toEqual([
+      'default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions',
+    ]);
+  });
+
+  // PR #15535, unit: the list used before a session starts must match the live session's
+  // availability when the published modes provide no safe target for Auto-review.
+  it('omits Cindy auto-review for a plan-capable engine without a compatible mode', () => {
+    const ipc = register([dsh({ modes: ['acceptEdits', 'plan'] })]);
+    expect(ipc.list()[0]?.permissionModes.map((m) => m.id)).toEqual(['acceptEdits', 'plan', 'bypassPermissions']);
   });
 
   // #13225, unit: build the actual LIST reply for one engine with an in-budget icon.
@@ -253,11 +294,39 @@ describe('plugin engines with the settings from Settings → Model providers', (
     });
   });
 
+  // 纯宿主路由 Harness 不再进入「模型供应商」设置页：忽略旧版本遗留的 hidden/suspended 偏好（避免永久卡死），
+  // 且不出现在独立引擎目录 pluginEngineDescriptors 中。tier: unit。
+  it('ignores stale hidden/suspended prefs and omits pure host-routed harnesses from standalone descriptors', async () => {
+    const grok: PluginHarness = {
+      key: 'grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+    };
+    const ipc = register([dsh(), grok]);
+    await ipc.set({ key: 'grok-acp:grok', hidden: true, suspended: true });
+    const grokView = ipc.list().find((item) => item.key === 'grok-acp:grok');
+    expect(grokView).toMatchObject({
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+    });
+    expect(grokView).not.toHaveProperty('hidden');
+    expect(grokView).not.toHaveProperty('suspended');
+    expect(pluginEngineDescriptors().map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
+  });
+
   // The last model toggle must not reopen the engine-selected default in device catalogs (unit).
   it('keeps the default unavailable when all listed models are turned off', async () => {
-    const ipc = register();
+    const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });
     expect(ipc.list()[0]).toMatchObject({ models: [], defaultModelAllowed: false });
+    expect(ipc.listFromAnotherDevice()[0]).toMatchObject({ models: [], standaloneProvider: true });
+    expect(ipc.listFromAnotherDevice()[0]).not.toHaveProperty('disabledModels');
     expect(pluginEngineDescriptors()[0]).toMatchObject({ available: false, models: [] });
     expect(isPluginEngineModelTurnedOff(ipc.list()[0]!.providerId, 'default')).toBe(true);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: false } });
@@ -265,12 +334,12 @@ describe('plugin engines with the settings from Settings → Model providers', (
   });
 
   it('gives a phone or another computer the engine as offered, without this computer’s settings details', async () => {
-    const ipc = register();
+    const ipc = register([dsh({ hostToolsOnly: true })]);
     await ipc.set({ key: KEY, name: 'Work DeepSeek', hidden: true, models: { ids: ['deepseek-lite'], disabled: true } });
     const [remote] = ipc.listFromAnotherDevice();
     // The name and the model list are what that reader offers; the hidden flag lets a controller of
     // this computer keep it out of its picker.
-    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true });
+    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true, hostToolsOnly: true });
     expect(remote!.models.map((model) => model.id)).toEqual(['deepseek-v4']);
     expect(remote).not.toHaveProperty('declaredName');
     expect(remote).not.toHaveProperty('disabledModels');
@@ -453,10 +522,74 @@ describe('plugin engines with accounts', () => {
     // Unit #13748: borrowing the engine uses the authenticated peer's hosted task, even
     // when a task with the same original id exists here or a caller supplies a different peer.
     await runDeviceLinkInvokeContext({ controllerDeviceId: 'desk', channel: PLUGIN_ENGINES_INVOKE.USAGE },
-      () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other' }));
+      () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other', hostedForDeviceId: 'other' }));
     expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: true });
     deviceLink = false;
+    // Viewing the other computer's project on the very computer that provides its engine.
+    await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'desk' });
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: false });
+    expect(await usage({}, KEY, { sessionId: 's1', hosted: true })).toBeNull();
+    expect(await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'share:other' })).toBeNull();
     expect(await usage({}, KEY)).toBeNull();
-    expect(readTaskUsage).toHaveBeenCalledTimes(3);
+    expect(readTaskUsage).toHaveBeenCalledTimes(4);
+  });
+
+  it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {
+    host.owner = `antigravity-branding-${caseIndex += 1}`;
+    const AGY_KEY = 'legacy:cli';
+    host.harnesses = [{
+      key: AGY_KEY,
+      ghostId: 'legacy',
+      harnessId: 'cli',
+      protocol: 'acp',
+      name: 'Antigravity',
+      description: 'Run Antigravity CLI as a Cindy task engine',
+      iconDataUrl: 'data:image/png;base64,old-agy-icon',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+      accounts: { methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }] },
+      remoteWorkspace: true,
+    } satisfies PluginHarness];
+
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, fn) => { handlers.set(channel, fn as (...args: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: {
+        list: (key) => key === AGY_KEY ? [{ suffix: 'ab12cd34', identity: 'dash@google.com' }] : [],
+        onChange: () => () => {},
+      },
+    }));
+
+    const list = () => handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!({}) as PluginEngineView[];
+    const [base, separate] = list();
+    expect(base).toMatchObject({
+      key: AGY_KEY,
+      name: GOOGLE_GEMINI_PROVIDER_NAME,
+      harnessBrand: 'antigravity',
+      iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+    });
+    expect(base).not.toHaveProperty('declaredName');
+    expect(separate).toMatchObject({
+      key: `${AGY_KEY}~ab12cd34`,
+      name: `${GOOGLE_GEMINI_PROVIDER_NAME} · dash@google.com`,
+      iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+      accountProviderOf: AGY_KEY,
+      harnessBrand: 'antigravity',
+    });
+
+    // Renaming records declaredName as Google Gemini; setting it back to Google Gemini clears the override.
+    await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: AGY_KEY, name: 'Work Gemini' });
+    expect(list()[0]).toMatchObject({ name: 'Work Gemini', declaredName: GOOGLE_GEMINI_PROVIDER_NAME });
+    await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: AGY_KEY, name: GOOGLE_GEMINI_PROVIDER_NAME });
+    expect(list()[0]!.name).toBe(GOOGLE_GEMINI_PROVIDER_NAME);
+    expect(list()[0]).not.toHaveProperty('declaredName');
+
+    // A persisted pre-upgrade rename that equals the new default ("Google Gemini") does not surface a redundant declaredName.
+    await updatePluginEnginePrefs(AGY_KEY, { name: GOOGLE_GEMINI_PROVIDER_NAME });
+    expect(list()[0]!.name).toBe(GOOGLE_GEMINI_PROVIDER_NAME);
+    expect(list()[0]).not.toHaveProperty('declaredName');
   });
 });

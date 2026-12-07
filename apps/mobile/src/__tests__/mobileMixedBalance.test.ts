@@ -1,10 +1,10 @@
 /**
  * 测试价值
  * - 生产入口与可观察结果：buildMobileMixedBalances / routeQuotaProbes / parseRouteQuotaReadings——手机选择器的来源页、分组标题
- *   和任务菜单写的「剩余 N%」、成员列表与「快过期」提醒都直接取这份结果。
+ *   和任务菜单写的「剩余 N%」、成员列表与「尽情用」提示都直接取这份结果。
  * - Bug／规则依据：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」(2026-11-30 用户裁决，2026-12-01 要求手机同样支持)：
  *   账号取没过期的窗口里最紧的那个，成员取平均；关掉的来源、暂停的账号不算；读不到账号的成员用选路时读到的那一份；
- *   只为「快过期还没用完」提醒，别人分享来的不算。
+ *   只为「快重置、还用不完」(尽情用)提示，别人分享来的不算。
  * - 现有覆盖缺口：此前手机只取合并供应商里领头成员的周余量，没有这套计算；Desktop 的同名规则在 renderer 里，测不到手机的取数。
  * - 最小失败输入：见各用例——两个成员一高一低、一个账号在路由里被关掉、一个分享来的成员、一个引用合并供应商的来源。
  * - tier：unit(纯计算，无 I/O)。
@@ -61,6 +61,34 @@ const payloadOf = (extra: Partial<HostModelGroupsPayload>): HostModelGroupsPaylo
   ({ groups: [], sourceRoutes: [], expandedRoutes: [], ...extra });
 
 describe('手机上的混合余额', () => {
+  it('按 Codex 档位给独立连接的 Pro 和通用连接的 Plus 加权', () => {
+    const codexUsage = (usedPercent: number) => ({ codex: { buckets: {
+      codex: { primary: { usedPercent, windowMinutes: 10_080, resetsAt: seconds(NOW + 96 * HOUR) } },
+    } } });
+    const standalone = 'openai-sub-a1b2c3d4';
+    const balances = build(payloadOf({ sourceRoutes: [{ id: 'all', name: 'All', sources: [
+      { providerId: standalone }, { providerId: 'openai' },
+    ] }] }), {
+      ['/'.concat(standalone)]: { accounts: [{ id: 'pro', plan: 'Pro', usage: codexUsage(100) }] },
+      '/openai': { accounts: [{ id: 'plus', plan: 'Plus', usage: codexUsage(0) }] },
+    });
+    expect(balances.get(mixedBalanceKeyOfSourceRoute('all'))?.left).toBe(9);
+  });
+
+  it.each([false, true])('独立的 Spark 桶单独算，同用通用桶的两行只算一次（反序：%s）', (reverse) => {
+    const models = ['gpt-5.3-codex-spark', 'gpt-6-astra', 'gpt-6-nova'];
+    const candidates = (reverse ? [...models].reverse() : models).map((model) => ({
+      agentKind: 'codex' as const, providerId: 'openai', model,
+    }));
+    const balances = build(payloadOf({ userRoutes: [{ id: 'daily', name: 'Daily', candidates }] }), {
+      '/openai': { accounts: [{ id: 'default', accountKey: 'same-account', usage: { codex: { buckets: {
+        codex: { primary: { usedPercent: 10, windowMinutes: 10_080, resetsAt: seconds(NOW + 96 * HOUR) } },
+        spark: { limitName: 'GPT-5.3-Codex-Spark', primary: { usedPercent: 100, windowMinutes: 10_080, resetsAt: seconds(NOW + 48 * HOUR) } },
+      } } } }] },
+    });
+    expect(balances.get(mixedBalanceKeyOfUserRoute('daily'))?.left).toBe(45);
+  });
+
   it('合并的供应商：账号取最紧的窗口，成员各自平均后再平均；路由里关掉的账号和暂停的账号不算', () => {
     const balances = build(payloadOf({
       sourceRoutes: [{
@@ -84,16 +112,17 @@ describe('手机上的混合余额', () => {
       '/old': { accounts: [{ id: 'default', usage: claude(0, 0) }] },
     });
     const balance = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
-    // anthropic 这一格只剩 a 在用 = 20%；team = 60%；old 整个关掉。平均 40%。
-    expect(balance?.left).toBe(40);
+    // 2026-12-06 规则：平时 5h > 0% 时直接显示周期余量（a 周限 90% + team 周限 60% = 75%），
+    // 单账号成员格 anthropic 同样显示周限 90%（只有 5h=0% 限流才降到 0%），old 关掉不算。
+    expect(balance?.left).toBe(75);
     expect(balance?.members.map((member) => [member.name, member.left, member.off])).toEqual([
-      ['anthropic', 20, false],
+      ['anthropic', 90, false],
       ['team', 60, false],
       ['old', 100, true],
     ]);
   });
 
-  it('读不到账号的成员用选路时读到的那一份；别人分享来的不读账号池，也不算「快过期」', () => {
+  it('读不到账号的成员用选路时读到的那一份；别人分享来的不读账号池，也不算「尽情用」', () => {
     const soon = claude(0, 40, 5);
     const balances = build(payloadOf({
       sourceRoutes: [{
@@ -147,9 +176,9 @@ describe('手机上的混合余额', () => {
       '/xai': { accounts: [{ id: 'default', left: 100 }] },
     });
     expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'))?.left).toBe(60);
-    // 合并的供应商 60%、OpenAI 20%，关掉的 xAI 不算。
+    // 2026-12-05 统一按底层去重账号加权汇总：anthropic 80%、team 40%、OpenAI 20% → (80+40+20)/3 = 47%，关掉的 xAI 不算。
     expect(balances.get(mixedBalanceKeyOfUserRoute('daily'))).toMatchObject({
-      left: 40,
+      left: 47,
       members: [{ name: 'opus · anthropic · Anthropic', left: 60 }, { name: 'gpt · openai', left: 20 }, { name: 'grok · xai', off: true }],
     });
   });
@@ -427,7 +456,7 @@ describe('任务菜单看哪一份混合余额', () => {
     expect(fableBalance?.left).toBe(10);
     expect(fableBalance?.members.map((m) => [m.name, m.left])).toEqual([['a@x.dev', 0], ['b@x.dev', 20]]);
 
-    // 2) Opus 4.7：Anthropic 按 Opus 窗口算(80% 与 70% → 75%，不被 Fable=0% 拉低)，加上支持 Opus 的 Antigravity(42%) → 平均 59%。
+    // 2) Opus 4.7：2026-12-05 统一按底层去重账号加权汇总：2 个 Anthropic 账号 (80%, 70%) + Antigravity (42%) → (80+70+42)/3 = 64%。
     const opusScope = sessionMixedBalanceScope(
       { modelGroupBinding: { selection: { id: 'x:opus' }, parentId: 'auto:anthropic' }, providerId: 'anthropic', model: 'claude-opus-4-7' },
       fablePayload,
@@ -444,7 +473,7 @@ describe('任务菜单看哪一份混合余额', () => {
       accountName: (index) => `账号 ${index}`,
       nowMs: NOW,
     }).get(opusScope!.key);
-    expect(opusBalance?.left).toBe(59);
+    expect(opusBalance?.left).toBe(64);
 
     // 3) 自定义路由引用合并供应商的 Fable 5.2：同样只算支持 Fable 的两个 Anthropic 账号(10%)，不混入 Antigravity。
     const customBalances = buildMobileMixedBalances({
@@ -504,5 +533,101 @@ describe('任务菜单看哪一份混合余额', () => {
     });
     expect(sessionMixedBalanceScope({ providerId: 'anthropic', agentDeviceId: 'mac-2' }, payload)).toBeNull();
     expect(sessionMixedBalanceScope({ providerId: 'acp-plugin:x', agentKind: 'acp' }, payload)).toBeNull();
+  });
+
+  it('按实测容量加权计算混合余额，并输出双层周期余量与错峰恢复波次', () => {
+    const bigCapacity = [{
+      poolKey: 'weekly',
+      windowMinutes: 10_080,
+      status: 'ready' as const,
+      fullUsd: 1200,
+      fullTokens: 2_400_000_000,
+      remainingUsd: 960,
+      remainingTokens: 1_920_000_000,
+      remainingPercent: 80,
+      currentWindowUsd: 100,
+      currentWindowTokens: 200_000_000,
+      cacheReadRatio: 0.9,
+      sampleCount: 3,
+      observedDeltaPercent: 18,
+      requiredDeltaPercent: 10,
+      updatedAtMs: NOW,
+    }];
+    const smallCapacity = [{
+      ...bigCapacity[0]!,
+      fullUsd: 300,
+      fullTokens: 600_000_000,
+      remainingUsd: 30,
+      remainingTokens: 60_000_000,
+      remainingPercent: 10,
+    }];
+    const balances = build(
+      payloadOf({
+        sourceRoutes: [{
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          sources: [{ providerId: 'anthropic' }],
+        }],
+      }),
+      {
+        '/anthropic': {
+          accounts: [
+            {
+              id: 'big',
+              identity: 'big@x.dev',
+              plan: 'Max 20x',
+              capacity: bigCapacity,
+              // 5h 剩 20%（2h 后解锁），周限剩 80%（72h 后重置）
+              usage: claude(80, 20, 72),
+            },
+            {
+              id: 'small',
+              identity: 'small@x.dev',
+              plan: 'Pro',
+              capacity: smallCapacity,
+              // 5h 剩 100%，周限剩 10%（24h 后重置）
+              usage: claude(0, 90, 24),
+            },
+          ],
+        },
+      },
+    );
+    const mixed = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
+    expect(mixed).toBeDefined();
+    // 权重 1200:300 = 80%:20%。small 仍可运行，所以整池不进入 5h 限流态，显示加权周余量 = 0.8*80 + 0.2*10 = 66%。
+    expect(mixed!.left).toBe(66);
+    expect(mixed!.pool?.shortThrottled).toBe(false);
+    expect(mixed!.pool?.cycleRemainingPercent).toBe(66);
+    expect(mixed!.pool?.lockedByShortPercent).toBe(0);
+    expect(mixed!.pool?.hasWeightedCapacity).toBe(true);
+    expect(mixed!.pool?.recovery.cadence.staggeredWavesPerCycle).toBe(2);
+
+    // 当两个账号全部撞 5h 限流（均为 0%）时，整池切入 5h 限流双层态：立即可用 0%，周期余量 66%，下一波为 5h 解锁。
+    const allBlocked = build(
+      payloadOf({
+        sourceRoutes: [{
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          sources: [{ providerId: 'anthropic' }],
+        }],
+      }),
+      {
+        '/anthropic': {
+          accounts: [
+            { id: 'big', identity: 'big@x.dev', plan: 'Max 20x', capacity: bigCapacity, usage: claude(100, 20, 72) },
+            { id: 'small', identity: 'small@x.dev', plan: 'Pro', capacity: smallCapacity, usage: claude(100, 90, 24) },
+          ],
+        },
+      },
+    ).get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
+    expect(allBlocked!.left).toBe(0);
+    expect(allBlocked!.pool?.shortThrottled).toBe(true);
+    expect(allBlocked!.pool?.cycleRemainingPercent).toBe(66);
+    expect(allBlocked!.pool?.lockedByShortPercent).toBe(66);
+    expect(allBlocked!.pool?.recovery.nextWave).toMatchObject({
+      kind: 'unlock',
+      deltaPercent: 66,
+      projectedPercent: 66,
+    });
   });
 });

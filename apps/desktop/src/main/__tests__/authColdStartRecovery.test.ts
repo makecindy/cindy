@@ -53,6 +53,7 @@ const source = ts.createSourceFile(
   true,
 );
 const names = new Set([
+  'assertNotClientModeLocalAuthWrite',
   'apiFetch',
   'clearAuth',
   'finishColdStartSignedOut',
@@ -79,8 +80,7 @@ const names = new Set([
   'waitForColdStartRetry',
   'stopColdStartRecovery',
   'runLoginAction',
-  // The two sign-in entries the window refuses while its Host did not start.
-  'hostNotStartedInClientMode',
+  // Sign-in entries whose temporary hostNotStartedInClientMode block was lifted in §3.5.
   'dispatchLoginAction',
   'enterLocalMode',
   // The step of switchSavedAccount that renews a saved account from its vault copy.
@@ -160,6 +160,29 @@ return {
   renewPassport: (client) => productionRefreshPassportSessionSingleFlight(client, 'global', 'passport-original'),
   hostAuth: (reader) => { authRefreshOverride = reader; },
   receiveHostAuthState,
+  seedStalePerAccountState: () => {
+    currentUser = { id: 'stale-a' };
+    accessToken = 'stale-token-a';
+    pendingAuthRealm = 'cn';
+    pendingAccountToken = 'stale-account-token';
+    pendingAccountRefreshToken = 'stale-account-refresh';
+    pendingAccountMemberships = [{ membershipId: 'stale-a' }];
+    confirmedAccountDeletionCredential = { token: 'stale' };
+    accountDeletionRestoredNoticePending = true;
+    loginFlowState = { step: 'identifier' };
+  },
+  inspectPerAccountState: () => ({
+    currentUser,
+    accessToken,
+    pendingAuthRealm,
+    pendingAccountToken,
+    pendingAccountRefreshToken,
+    pendingAccountMemberships,
+    confirmedAccountDeletionCredential,
+    accountDeletionRestoredNoticePending,
+    loginFlowState,
+    delegatedAuthState,
+  }),
   invalidateSession,
   activateRuntime: () => { accessToken = 'test-expired'; currentUser = { id: 'original' }; },
   backoff: refreshBackoff,
@@ -300,6 +323,8 @@ function setup(random = 0) {
     readActiveVaultRefreshCandidate: vi.fn((): { accountKey: string; realm: string; refreshToken: string } | null => null),
     clearConfirmedDeadRefreshTokens: clear,
     resetActiveAuthRealmToBuild: vi.fn(),
+    app: { getPath: () => 'test-user-data' },
+    clearActiveDesktopOrgSplash: vi.fn(),
     isPassiveSharedUserDataInstance: vi.fn(() => false),
     canRestoreAuthSessionForMembership: () => true,
     getActiveAppSession: () => ({ mode: 'signed-out', dataOwnerId: null }),
@@ -317,6 +342,7 @@ function setup(random = 0) {
     migrateLocalProviderBindingsAfterCloudCommit: vi.fn(async () => {}),
     scheduleCanaryFlagSync: vi.fn(),
     scheduleXdOrgBetaDefault: vi.fn(),
+    scheduleDesktopOrgSplashSync: vi.fn(),
     notifyAccessTokenRefreshed: vi.fn(),
     mergeMembershipWithExisting: (membership: unknown) => membership,
     getProviderSecretStore: () => ({ reconcileOwner: vi.fn(), invalidateCaches: vi.fn() }),
@@ -889,29 +915,49 @@ describe('delegated Host owner state', () => {
     expect(h.deps.commitVolatileAppSession).toHaveBeenCalledWith('cloud', 'host-owner');
   });
 
-  // 甲 (2026-11-17): the window's own sign-in and Skip Sign-In write a session, the saved accounts and the
-  // owner. While the Host it serves reports that it did not start, both are refused with one fixed code and
-  // touch nothing; outside client mode, and once the Host state carries no reason, they run as before.
-  it('refuses its own sign-in and Skip Sign-In while the Host reports that it did not start', async () => {
+  // §3.5 / S6: once Host owns sign-in, the temporary hostNotStartedInClientMode gate is removed,
+  // while S6 refuses local dispatchLoginAction and enterLocalMode with CLIENT_MODE_AUTH_DELEGATED
+  // whenever authRefreshOverride is installed.
+  it('replaces hostNotStartedInClientMode with S6 CLIENT_MODE_AUTH_DELEGATED refusal in client mode', async () => {
     const h = setup();
     h.hostAuth(async () => ({ isAuthenticated: false, user: null }));
     h.receiveHostAuthState({ isAuthenticated: false, user: null, hostUnavailable: { reason: 'HOST_DATABASE_UNAVAILABLE' } });
-    const original = structuredClone(h.saved);
 
-    await expect(h.dispatchLoginAction({ type: 'discover', email: 'person@example.invalid' }))
-      .resolves.toEqual({ success: false, code: HOST_NOT_STARTED, state: null });
-    await expect(h.enterLocalMode()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: `[PRECONDITION_FAILED] ${HOST_NOT_STARTED}` });
-    expect(h.request).not.toHaveBeenCalled();
-    expect(h.loadProviders).not.toHaveBeenCalled();
-    expect(h.transaction).not.toHaveBeenCalled();
-    expect(h.saved).toEqual(original);
-    expect(h.deps.commitCloudAppSession).not.toHaveBeenCalled();
-    expect(h.deps.withAccountFreeOwnerCommit).not.toHaveBeenCalled();
-
-    // A Host state with no reason lifts the refusal: the action reaches the ordinary parsing.
-    h.receiveHostAuthState({ isAuthenticated: false, user: null });
     await expect(h.dispatchLoginAction({ type: 'not-an-action' }))
-      .resolves.toMatchObject({ success: false, code: 'INVALID_AUTH_ACTION' });
+      .resolves.toMatchObject({ success: false, code: 'CLIENT_MODE_AUTH_DELEGATED', state: null });
+    await expect(h.enterLocalMode())
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    expect(h.deps.withAccountFreeOwnerCommit).not.toHaveBeenCalled();
+  });
+
+  // §8.6: direct A -> B (or A -> signed-out) auth_changed push clears per-account main state.
+  it('clears per-account main-process state on direct A to B receiveHostAuthState push', () => {
+    const h = setup();
+    h.hostAuth(async () => ({ isAuthenticated: true, user: { id: 'owner-a' } }));
+    h.receiveHostAuthState({ isAuthenticated: true, user: { id: 'owner-a' } });
+    h.seedStalePerAccountState();
+    h.deps.canaryFlagStore.clear.mockClear();
+    h.deps.notifyRenderer.mockClear();
+    h.deps.notifyAuthListeners.mockClear();
+
+    h.receiveHostAuthState({ isAuthenticated: true, user: { id: 'owner-b' } });
+
+    expect(h.inspectPerAccountState()).toMatchObject({
+      currentUser: null,
+      accessToken: null,
+      pendingAuthRealm: null,
+      pendingAccountToken: null,
+      pendingAccountRefreshToken: null,
+      pendingAccountMemberships: [],
+      confirmedAccountDeletionCredential: null,
+      accountDeletionRestoredNoticePending: false,
+      loginFlowState: null,
+      delegatedAuthState: { isAuthenticated: true, user: { id: 'owner-b' } },
+    });
+    expect(h.deps.canaryFlagStore.clear).toHaveBeenCalledOnce();
+    expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('cloud', 'owner-b');
+    expect(h.deps.notifyRenderer).toHaveBeenCalledOnce();
+    expect(h.deps.notifyAuthListeners).toHaveBeenCalledOnce();
   });
 
   it('signs in and skips sign-in as before outside client mode', async () => {
@@ -927,6 +973,144 @@ describe('delegated Host owner state', () => {
     expect(() => h.receiveHostAuthState({ isAuthenticated: true, user: { id: 'foreign' } }))
       .toThrow('explicit client mode');
     expect(h.deps.commitVolatileAppSession).not.toHaveBeenCalled();
+  });
+
+  // S6 second line of defense: when authRefreshOverride is installed, every local credential
+  // write, vault mutation, login completion, and durable owner commit in authManager.ts refuses
+  // with CLIENT_MODE_AUTH_DELEGATED before touching disk or locks.
+  it('S6 second line of defense refuses every local auth write and owner commit in client mode', async () => {
+    const guardNames = new Set([
+      'assertNotClientModeLocalAuthWrite',
+      'writeSafe',
+      'writeAtomicSafeCiphertext',
+      'writeAtomicSafe',
+      'removeAtomicSafeOrThrow',
+      'removeSafe',
+      'commitWithClearedAccountDeletionReceipt',
+      'removeSafeIfUnchanged',
+      'writePersistedAuthSession',
+      'writeAuthAccountVault',
+      'transactAuthAccountVault',
+      'clearAuthAccountVault',
+      'persistLogoutTombstoneOnly',
+      'withCloudOwnerCommit',
+      'withAccountFreeOwnerCommit',
+      'syncSavedAccounts',
+      'switchSavedAccount',
+      'beginAddAccountLogin',
+      'completeLogin',
+      'enterLocalMode',
+      'exitLocalMode',
+      'dispatchLoginAction',
+      'logout',
+    ]);
+    const guardParts = source.statements
+      .filter((node) => ts.isFunctionDeclaration(node) && guardNames.has(node.name?.text ?? ''))
+      .map((node) => node.getText(source).replace(/^export /, ''));
+    const guardCompiled = ts.transpileModule(`
+let authRefreshOverride = async () => ({ isAuthenticated: true, user: { id: 'host' } });
+let activeAuthRealm = 'global';
+let loginFlowEpoch = 0;
+${guardParts.join('\n')}
+return {
+  writeSafe,
+  writeAtomicSafeCiphertext,
+  writeAtomicSafe,
+  removeAtomicSafeOrThrow,
+  removeSafe,
+  commitWithClearedAccountDeletionReceipt,
+  removeSafeIfUnchanged,
+  writePersistedAuthSession,
+  writeAuthAccountVault,
+  transactAuthAccountVault,
+  clearAuthAccountVault,
+  persistLogoutTombstoneOnly,
+  withCloudOwnerCommit,
+  withAccountFreeOwnerCommit,
+  syncSavedAccounts,
+  switchSavedAccount,
+  beginAddAccountLogin,
+  completeLogin,
+  enterLocalMode,
+  exitLocalMode,
+  dispatchLoginAction,
+  logout,
+};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const fsStub = {
+      writeFileSync: vi.fn(),
+      unlinkSync: vi.fn(),
+      statSync: vi.fn(),
+      readFileSync: vi.fn(),
+      mkdirSync: vi.fn(),
+    };
+    const atomicWriteFileSync = vi.fn();
+    const withCrossProcessLock = vi.fn(async () => undefined);
+    const withGhostSkillProjectionOwnerCommit = vi.fn(async () => undefined);
+    const assertInstanceAuthMutationAllowed = vi.fn();
+    const isCredentialEncryptionAvailable = vi.fn(() => true);
+    const guarded = new Function(
+      'AuthApiError', 'fs', 'path', 'SAFE_STORAGE_DIR', 'atomicWriteFileSync',
+      'isCredentialEncryptionAvailable', 'withCrossProcessLock',
+      'withGhostSkillProjectionOwnerCommit', 'assertInstanceAuthMutationAllowed',
+      guardCompiled,
+    )(
+      AuthApiError, fsStub, { join: (...p: string[]) => p.join('/') }, () => '/tmp/unused',
+      atomicWriteFileSync, isCredentialEncryptionAvailable, withCrossProcessLock,
+      withGhostSkillProjectionOwnerCommit, assertInstanceAuthMutationAllowed,
+    );
+
+    expect(() => guarded.writeSafe('k', 'v'))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.writeAtomicSafeCiphertext('k', 'ct'))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.writeAtomicSafe('k', 'v'))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.removeAtomicSafeOrThrow('k'))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.removeSafe('k'))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.commitWithClearedAccountDeletionReceipt(() => {}))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.removeSafeIfUnchanged('k', 'v'))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.writePersistedAuthSession('tok', 'global'))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    expect(() => guarded.writeAuthAccountVault({ version: 2, activeAccountKey: null, resources: {}, passports: {}, loggedOutAccountKeys: [] }))
+      .toThrow(expect.objectContaining({ code: 'CLIENT_MODE_AUTH_DELEGATED' }));
+    await expect(guarded.transactAuthAccountVault(() => undefined))
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.clearAuthAccountVault())
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.persistLogoutTombstoneOnly('["global","a"]'))
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.withCloudOwnerCommit({ previousOwnerId: null, nextOwnerId: 'a', prepareTransition: async () => {}, commit: () => {} }))
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.withAccountFreeOwnerCommit({ reason: 'test', nextMode: 'signed-out' }))
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.syncSavedAccounts())
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.switchSavedAccount('["global","a"]'))
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.beginAddAccountLogin())
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.completeLogin({ status: 'ok', accessToken: 'a', refreshToken: 'r', membership: { id: 'a' } }))
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.enterLocalMode())
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.exitLocalMode())
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+    await expect(guarded.dispatchLoginAction({ type: 'reset' }))
+      .resolves.toMatchObject({ success: false, code: 'CLIENT_MODE_AUTH_DELEGATED', state: null });
+    await expect(guarded.logout())
+      .rejects.toMatchObject({ code: 'CLIENT_MODE_AUTH_DELEGATED' });
+
+    expect(fsStub.writeFileSync).not.toHaveBeenCalled();
+    expect(fsStub.unlinkSync).not.toHaveBeenCalled();
+    expect(atomicWriteFileSync).not.toHaveBeenCalled();
+    expect(isCredentialEncryptionAvailable).not.toHaveBeenCalled();
+    expect(withCrossProcessLock).not.toHaveBeenCalled();
+    expect(withGhostSkillProjectionOwnerCommit).not.toHaveBeenCalled();
+    expect(assertInstanceAuthMutationAllowed).not.toHaveBeenCalled();
   });
 });
 
@@ -1067,6 +1251,7 @@ describe('a login the Host renewed, then used by the desktop', () => {
 describe('the saved-account vault after a Host renewal', () => {
   const hostRefreshModule = '../../../../host/src/auth/refresh.mjs';
   const vaultNames = new Set([
+    'assertNotClientModeLocalAuthWrite',
     'readAuthAccountVault', 'readAuthAccountLogoutTombstones', 'writeAuthAccountVault',
     'writeAuthAccountLogoutTombstones', 'emptyAuthAccountVault', 'writePassportSessionToVault',
     'isStoredAccountMetadata', 'savedAccountSummaries', 'accountSummaryFromMetadata', 'listSavedAccounts',
@@ -1081,6 +1266,7 @@ describe('the saved-account vault after a Host renewal', () => {
     .replace('function readStoredRefreshTokenCandidates(', 'function productionReadStoredRefreshTokenCandidates('));
   const vaultCompiled = ts.transpileModule(`
 let currentUser = { id: 'member-a' };
+let authRefreshOverride = null;
 const activeAuthRealm = 'global';
 const isPassiveSharedUserDataInstance = () => false;
 ${vaultParts.join('\n')}
@@ -1521,7 +1707,9 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
       h.saved.session.refreshToken = 'test-newer-resource';
       h.request.mockResolvedValue(h.ok);
     } else {
+      h.deps.clearActiveDesktopOrgSplash.mockClear();
       h.clearRuntimeAuth();
+      expect(h.deps.clearActiveDesktopOrgSplash).toHaveBeenCalledExactlyOnceWith('test-user-data');
       h.request.mockResolvedValue({ ok: false, status: 0, data: null });
     }
     await vi.advanceTimersByTimeAsync(122_500);

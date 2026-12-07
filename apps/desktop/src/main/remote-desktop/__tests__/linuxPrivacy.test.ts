@@ -7,7 +7,7 @@ afterEach(() => {
   owners.splice(0).forEach((owner) => owner.stop());
   vi.useRealTimers();
 });
-function fixture() {
+function fixture(failed?: () => Promise<void>) {
   let state = 'active';
   const resume = vi.fn(async () => {});
   const pause = vi.fn(async () => resume);
@@ -20,7 +20,7 @@ function fixture() {
     return state;
   });
   const awake = vi.fn();
-  const owner = new LinuxPrivacyScreen(stop, pause, { prepare, call, labels: () => [] }, awake);
+  const owner = new LinuxPrivacyScreen(stop, pause, { prepare, call, labels: () => [] }, awake, failed);
   owners.push(owner);
   return {
     owner,
@@ -77,6 +77,28 @@ it('ends only this desktop when native privacy disappears', async () => {
   expect(h.stop).toHaveBeenCalledOnce();
   expect(h.owner.active).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
+});
+// User decision 2026-12-05 (docs/product-rules/privacy-screen.md): masks that stop
+// answering are not someone here choosing to disconnect. The session ends through the
+// failure path (exit protection: a cover), never the local-exit lock; only 「断开连接」 in
+// the compositor's confirmation is the local exit.
+it('ends through the failure path, not the local exit, when native privacy disappears', async () => {
+  vi.useFakeTimers();
+  const failed = vi.fn(async () => {});
+  const h = fixture(failed);
+  await h.owner.set(true, () => true);
+  h.state('off');
+  await vi.advanceTimersByTimeAsync(250);
+  expect(failed).toHaveBeenCalledOnce();
+  expect(h.stop).not.toHaveBeenCalled();
+  expect(h.owner.active).toBe(false);
+  h.state('active');
+  await h.owner.set(true, () => true);
+  h.state('disconnect');
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.stop).toHaveBeenCalledOnce();
+  expect(failed).toHaveBeenCalledOnce();
+  expect(h.owner.active).toBe(false);
 });
 it('stopping during a local input pause cannot reopen the dialog', async () => {
   vi.useFakeTimers();
