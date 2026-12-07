@@ -148,6 +148,7 @@ import {
   botGroupMemberNames,
   botGroupPlanFollowUp,
   collapseBotGroupMemberJoined,
+  collectBotGroupSharedReplies,
   continuableRoundEndId,
   findFirstUnreadBotGroupMessageId,
   hasUnreadBotGroupMessages,
@@ -990,16 +991,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     );
     return groupOwnBotGroupMessageFailures(realMessages, combined, members, selfActorId);
   }, [state, tailMessages, page.executionFailures, realMessages, members, selfActorId]);
-  const sharedReplies = useMemo(() => {
-    const shares = new Map<string, { messageId: string; bySelf: boolean }>();
-    for (const message of realMessages) {
-      const share = message.threadShare;
-      if (share?.status !== 'available') continue;
-      const bySelf = message.authorKind === 'user' && message.isSelf !== false;
-      if (!shares.has(share.messageId) || bySelf) shares.set(share.messageId, { messageId: message.id, bySelf });
-    }
-    return shares;
-  }, [realMessages]);
+  const sharedReplies = useMemo(() => collectBotGroupSharedReplies(realMessages), [realMessages]);
   const outboxGroupId = group?.id ?? groupId;
   const outbox = useBotGroupOutbox(outboxGroupId);
   useLayoutEffect(() => {
