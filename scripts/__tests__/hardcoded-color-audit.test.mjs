@@ -60,6 +60,12 @@ test('markdown link labels after multiline template literals remain excluded', (
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+test('nested image label remains inside its enclosing Markdown link label', () => {
+  const source = 'const label = "[#4022 ![CI](badge.svg)](https://example.org)";';
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
 test('markdown labels are the innermost brackets, not the surrounding statement', () => {
   for (const [source, values] of [
     ["const rows = [{ color: '#fff', help: '[Guide](https://example.org)' }];", ['#fff']],
