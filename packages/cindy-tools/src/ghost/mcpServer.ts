@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 import { z } from "zod";
+import { getSharedMcpJsonSchemaValidator } from "../mcpJsonSchemaValidator.js";
 
 import type {
   CindyEvaluateToolRequest,
@@ -1386,7 +1386,7 @@ export function prepareStartupGhostToolInputSchema(
   if (parameters.type !== "object" || new TextEncoder().encode(serialized).length > 4096 ||
       /"\$(?:ref|id|schema|dynamicRef|recursiveRef)"\s*:/.test(serialized)) return undefined;
   try {
-    const validate = new AjvJsonSchemaValidator().getValidator(parameters);
+    const validate = getSharedMcpJsonSchemaValidator().getValidator(parameters);
     const argsSchema = z.looseObject({}).refine((args) => validate(args).valid, {
       message: "Arguments do not match the plugin tool schema.",
     }).meta(parameters);

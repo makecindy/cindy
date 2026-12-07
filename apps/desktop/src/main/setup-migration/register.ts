@@ -91,8 +91,8 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
-import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
-import * as skillInstallService from '../skillhub/installService.js';
+import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
+import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
@@ -114,6 +114,8 @@ import { BUILTIN_SECRET_NAMES } from '../../shared/setupMigration.js';
 const log = createLogger('setup-migration');
 
 export interface RegisterSetupMigrationOptions {
+  /** A Host client cannot import into a window-local memory store. */
+  skipMemorySettings?: boolean;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
   getBuiltInSkills(): readonly BuiltInSkillDescriptor[];
@@ -707,6 +709,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       setSkillEnabled,
     }),
     settingsGroups: SETUP_SETTINGS_GROUPS,
+    skipMemorySettings: options.skipMemorySettings,
     apply: {
       marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
       addMarketSource: async (source) => {

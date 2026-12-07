@@ -492,9 +492,10 @@ describe('stored agent restore gating', () => {
 
   it('reads and writes the host new-task defaults instead of inferring from task history', () => {
     const source = newSessionSources;
-    // 读:与桌面远程新建同一读源,三个 agent 一次读齐。
+    // 读:与桌面远程新建同一读源,三个 agent 一次读齐(同时解析本机自定义路由默认)。
     expect(source).toContain('return maker.getNewMakerDefaults(agentKind);');
-    expect(source).toContain('return hostDraftRuntimeFromDefaults(defaults, agentKind);');
+    expect(source).toContain('hostDraftRuntimeFromDefaults(defaults, agentKind)');
+    expect(source).toContain('hostDraftModelGroupFromDefaults(defaults)');
     // 写:本页的模型选择写回被控电脑;远程 Agent 的模型属于另一台电脑,不写回。
     expect(source).toMatch(/active: true,\s+markModelChoice: hostChoiceRequest\.markModelChoice,/);
     expect(source).toContain('if (!selectedDeviceId || remoteAgentChoice || !draft.model) return;');
@@ -593,15 +594,19 @@ describe('isNewSessionRuntimePending', () => {
     expect(source).toContain('result.appliedDeviceId);');
   });
 
-  it('drops the previous computer\'s auto-picked model on device switch and gates goal creation too', () => {
+  it('drops the previous computer\'s runtime selection on device switch and gates goal creation too', () => {
     const source = newSessionSources;
     const selectStart = source.indexOf('const selectDevice = useCallback(');
     const selectDevice = source.slice(selectStart, source.indexOf('const handleBack = useCallback(', selectStart));
-    // 用户没手动选过模型时清掉旧电脑的自动选择并重新等待;手动选过的保留。
-    expect(selectDevice).toContain('option.deviceId !== selectedDeviceIdRef.current && !userTouchedRuntimeRef.current');
+    // 换了电脑后一律重置运行时与旧电脑草稿字段，防止旧电脑模型/来源/Fast 泄漏到新电脑且新电脑默认无法恢复。
+    expect(selectDevice).toContain('const deviceChanged = option.deviceId !== previousDeviceId;');
+    expect(selectDevice).toContain('userTouchedRuntimeRef.current = false;');
     expect(selectDevice).toContain('autoDefaultDeviceRef.current = null;');
     expect(selectDevice).toContain('setRuntimeSettledDeviceId(null);');
-    expect(selectDevice).toContain("...(clearAutoRuntime ? { model: '', providerId: null, fastMode: false } : {}),");
+    expect(selectDevice).toContain("...(deviceChanged ? { model: '', providerId: null, effort: '', fastMode: false } : {}),");
+    // 页内改选/取消远程模型或插件引擎时同步更新 newSessionPreferences 快照，避免同页 A→B→A 切回恢复已取消选择。
+    expect(source).toContain('applyNewSessionModelPreferencePatch(prev, patch)');
+    expect(source).not.toMatch(/saveNewSessionPreferences\(\{\s*(?:agentKind:[^\n]+\n\s*)?(?:remoteAgentForDevice|pluginEngineForDevice):/);
     // 目标模式是独立创建入口:表单禁用 + 函数内兜底。
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');

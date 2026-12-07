@@ -308,9 +308,15 @@ test('a database handle swap while the save waits on the settings lock refuses t
   const settingsFile = path.join(ownerScopedUserDataPath(), 'im-default-settings.json');
   const store = createImDefaultSettingsStore(() => settingsFile);
   const unbind = bindImRuntimePorts(runtimePortsDeps(channel => store.readImDefaultSettings(channel)));
-  t.after(() => {
+  const { promise: holderGate, resolve: releaseLock } = Promise.withResolvers();
+  let holder;
+  let pending;
+  t.after(async () => {
+    // The holder's async release edits the lock directory even if the save has already refused.
+    releaseLock();
+    await Promise.allSettled([holder, pending]);
     unbind();
-    clearCurrentDbClient(clientA);
+    clearCurrentDbClient(currentClient);
     configureHostOwner({ userDataDir: profileDir, ownerId: null });
     rawA.close();
     rawB.close();
@@ -334,16 +340,25 @@ test('a database handle swap while the save waits on the settings lock refuses t
 
   // Hold the real settings-file lock: the save completes A's backfill, then waits here.
   const lockPath = settingsFile + '.lock';
-  let releaseLock;
-  let signalLockHeld;
-  const holderGate = new Promise(resolve => { releaseLock = resolve; });
-  const lockHeld = new Promise(resolve => { signalLockHeld = resolve; });
-  const holder = withCrossProcessLock(lockPath, { label: 'batch5b-settings-lock-holder', waitMs: 15_000 }, async () => {
+  const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers();
+  holder = withCrossProcessLock(lockPath, { label: 'batch5b-settings-lock-holder', waitMs: 15_000 }, async status => {
+    assert.equal(status.held, true, 'the fixture acquired the settings lock');
     signalLockHeld();
     await holderGate;
   });
-  t.after(async () => { releaseLock?.(); await holder.catch(() => undefined); });
-  await lockHeld;
+  await Promise.race([lockHeld, holder]);
+
+  // Observe a real failed exclusive open so the DB swap happens inside lock acquisition.
+  const { promise: lockContended, resolve: signalLockContended } = Promise.withResolvers();
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (file, flags, ...args) => {
+    try {
+      return await open(file, flags, ...args);
+    } catch (error) {
+      if (file === lockPath && flags === 'wx' && error.code === 'EEXIST') signalLockContended();
+      throw error;
+    }
+  });
 
   const prepare = createHostImDefaultSettingsPrepare({
     readOrchestratorConfig: () => ({ agentKind: 'codex', defaultModel: 'gpt-5.5', defaultPermissionMode: 'auto', effortOverrides: {} }),
@@ -362,24 +377,22 @@ test('a database handle swap while the save waits on the settings lock refuses t
     broadcastBotReadStateChanged: () => {},
   });
   const ctx = { caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal };
-  const pending = bindings['maker:im-default-settings:set'](
+  pending = bindings['maker:im-default-settings:set'](
     [{ agents: { codex: { model: 'gpt-5.6-sol', providerId: 'openai', effort: 'high' } } }, 'telegram'],
     ctx,
   );
 
-  // A's legacy row gets its follow record while the save is still waiting for the file lock.
-  let backfilled = null;
-  for (let i = 0; i < 5_000; i += 1) {
-    const [row] = await dbA.select().from(sessions).where(eq(sessions.id, 'telegram-lock-a'));
-    if (row?.imDefaultRoute) { backfilled = row; break; }
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  assert.ok(backfilled, 'A backfilled its legacy row before the lock');
+  await Promise.race([
+    lockContended,
+    pending.then(() => assert.fail('the save finished without waiting for the settings lock')),
+  ]);
+  const [rowA] = await dbA.select().from(sessions).where(eq(sessions.id, 'telegram-lock-a'));
+  assert.ok(rowA?.imDefaultRoute, 'A backfilled its legacy row before the lock');
 
   currentClient = clientB;
   setCurrentDbClient(clientB, OWNER);
   releaseLock();
-  await assert.rejects(pending, /database changed while the settings save waited/);
+  await Promise.all([holder, assert.rejects(pending, /database changed while the settings save waited/)]);
   assert.equal(fs.readFileSync(settingsFile, 'utf8'), settingsBefore, 'the refused save wrote no settings');
   const [rowB] = await dbB.select().from(sessions).where(eq(sessions.id, 'telegram-lock-b'));
   assert.equal(rowB.imDefaultRoute, null, 'B was not silently skipped: the save was refused for a retry');

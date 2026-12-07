@@ -2,7 +2,7 @@
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
-import { AgentNotAuthenticatedError, Session, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
 import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink } from '../controller/proxyHandle';
@@ -105,6 +105,37 @@ describe('remote stream close settles the product turn', () => {
       await vi.waitFor(() => expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done', generation: 1 }));
       expect(f.controller.isQuiet()).toBe(true);
       expect(f.seen.filter(e => e.type === 'error')).toEqual([]);
+      f.deliver({ t: 'closed', reason: 'ended' });
+      await f.finish();
+    } finally { await f.session.close(); }
+  });
+
+  // 2026-12-06 incident, unit: a shared host refused sends with a fixed reason,
+  // but the guest kept only "Provider rejected the Session send before
+  // dispatch", so neither the UI nor the log could say why. Released hosts send
+  // these exact strings; unknown text must stay generic.
+  it.each([
+    ['previous shared turn is still running', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
+    ['previous shared turn is still being admitted', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
+    ['shared turn was stopped before dispatch', 'shared-turn-stopped', '[SHARED_TURN_STOPPED] '],
+    ['unsupported turn options', undefined, 'Provider rejected the Session send before dispatch: '],
+  ] as const)('keeps the shared host refusal "%s" as a bounded cause', async (remoteMessage, diagnostic, prefix) => {
+    const f = fixture();
+    try {
+      f.invoke.mockImplementationOnce(async (args: unknown[]) => {
+        const request = args[0] as { callId: string };
+        f.deliver({ t: 'result', callId: request.callId, ok: false,
+          error: { code: 'TURN_DISPATCH_REJECTED', name: 'TurnDispatchRejectedError', message: remoteMessage } });
+        return {};
+      });
+      const refused = await f.session.send('refused');
+      expect(refused).toEqual({
+        accepted: false,
+        reason: 'provider-rejected-before-dispatch',
+        ...(diagnostic ? { diagnostic } : {}),
+      });
+      const outcome = toSessionDispatchOutcome(refused, 'SEND/session/send');
+      expect(outcome.dispatched === false && outcome.message.startsWith(prefix)).toBe(true);
       f.deliver({ t: 'closed', reason: 'ended' });
       await f.finish();
     } finally { await f.session.close(); }

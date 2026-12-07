@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -7,7 +7,7 @@ import { toast } from '@/lib/toast';
 import { MarketInfoEditDialog } from '../components/MarketInfoEditDialog';
 import { type MarketCardManageAction } from '../components/MarketCard';
 import { VisibilityEditorDialog, type VisibilityTier } from '../components/VisibilityEditorDialog';
-import { marketActionErrorMessage } from '../lib/marketErrors';
+import { marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
 import { refresh as refreshSkillhub } from './useSkillhub';
 import type { MarketSkill } from './useMarketList';
 import { useSkillhubIdentityPolicy } from './useSkillhubIdentityPolicy';
@@ -42,26 +42,40 @@ export function useMarketManagement(options: {
     [identityPolicy.canWrite],
   );
 
+  const deletingRef = useRef(false);
   const handleDelete = useCallback(async (skill: MarketSkill) => {
-    const skillName = skill.displayName || skill.name;
-    const ok = await confirm({
-      title: t('skillhub.marketConfirm.deleteTitle', { name: skillName }),
-      description: t('skillhub.marketConfirm.deleteDesc', { name: skillName }),
-      confirmText: t('skillhub.marketConfirm.deleteConfirm'),
-      cancelText: t('skillhub.publishDialog.cancel'),
-      confirmVariant: 'destructive',
-    });
-    if (!ok) return;
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    try {
+      const skillName = skill.displayName || skill.name;
+      const ok = await confirm({
+        title: t('skillhub.marketConfirm.deleteTitle', { name: skillName }),
+        description: t('skillhub.marketConfirm.deleteDesc', { name: skillName }),
+        confirmText: t('skillhub.marketConfirm.deleteConfirm'),
+        cancelText: t('skillhub.publishDialog.cancel'),
+        confirmVariant: 'destructive',
+      });
+      if (!ok) return;
 
-    const res = await window.electronAPI.skillhub.deletePublished(skill.name);
-    if (!res.success) {
-      toast.error(marketActionErrorMessage(res.error, res.errorCode, t));
-      return;
+      let res: Awaited<ReturnType<typeof window.electronAPI.skillhub.deletePublished>>;
+      try {
+        res = await window.electronAPI.skillhub.deletePublished(skill.name);
+      } catch (err) {
+        const failure = marketActionFailure(err);
+        toast.error(marketActionErrorMessage(failure.error, failure.errorCode, t));
+        return;
+      }
+      if (!res.success) {
+        toast.error(marketActionErrorMessage(res.error, res.errorCode, t));
+        return;
+      }
+      toast.success(t('skillhub.marketActions.deleteSuccess'));
+      onDeleted?.(skill);
+      reload();
+      void refreshSkillhub();
+    } finally {
+      deletingRef.current = false;
     }
-    toast.success(t('skillhub.marketActions.deleteSuccess'));
-    onDeleted?.(skill);
-    reload();
-    void refreshSkillhub();
   }, [confirm, onDeleted, reload, t]);
 
   const handleManageAction = useCallback((skill: MarketSkill, action: MarketCardManageAction) => {

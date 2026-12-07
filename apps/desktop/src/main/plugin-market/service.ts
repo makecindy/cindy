@@ -7,6 +7,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
   compareCindyVersions,
+  isPureHostRoutedHarnessDecl,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -2105,11 +2106,6 @@ export class PluginMarketService {
     });
     assertCurrent();
     const candidates = (page.legacyQueryPlugins ?? page.plugins).filter(plugin => plugin.scope === 'public' && plugin.publisherKind === 'official');
-    if (page.filterApplied === 'official-model-engines') {
-      return { items: candidates.map(plugin => ({ pluginId: plugin.id, ghostId: plugin.ghostId,
-        ...deliveryNamespaceFields(plugin), name: plugin.name, description: plugin.description })),
-        nextCursor: page.nextCursor, officialIds: candidates.map(plugin => plugin.id), totalOfficial: null };
-    }
     const items: OfficialModelPluginPage['items'] = [];
     let incomplete = false;
     for (const plugin of candidates) {
@@ -2134,13 +2130,19 @@ export class PluginMarketService {
         try { assertDetailMatchesSummary(plugin, detail); } catch { continue; }
         const manifest = validateNormalizedGhostManifest(detail.currentRelease.manifest);
         if (!manifest.ok) continue;
-        capability = { digest, hasEngine: manifest.manifest.harnesses?.some(engine => engine.protocol === 'acp') === true };
+        capability = {
+          digest,
+          hasEngine: manifest.manifest.harnesses?.some(
+            engine => engine.protocol === 'acp' && !isPureHostRoutedHarnessDecl(engine),
+          ) === true,
+        };
         this.officialEngineCapabilities.set(key, capability);
       }
       if (capability.hasEngine)
         items.push({ pluginId: plugin.id, ghostId: plugin.ghostId, ...deliveryNamespaceFields(plugin), name: plugin.name, description: plugin.description });
     }
-    return { items, incomplete, nextCursor: page.legacyQueryPlugins ? null : page.nextCursor, officialIds: candidates.map(plugin => plugin.id), totalOfficial: page.counts?.official ?? null };
+    return { items, incomplete, nextCursor: page.legacyQueryPlugins ? null : page.nextCursor, officialIds: candidates.map(plugin => plugin.id),
+      totalOfficial: page.filterApplied === 'official-model-engines' ? null : page.counts?.official ?? null };
   }
 
   /** UI and Agent queries share target-owned pagination; they never run maintenance. */

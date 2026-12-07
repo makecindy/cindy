@@ -445,6 +445,10 @@ export const homeListStyles = (colors: ThemeColors, listSurface: string = colors
     lineHeight: lineHeight.listTitle,
     minWidth: 0,
   },
+  // 没有标签色球且无自动化组展开箭头时占满标题组宽度，避免 Android Fabric 内容宽度零余量误截断。
+  sessionTitleFill: {
+    flex: 1,
+  },
   sessionPreviewRow: {
     alignItems: 'center',
     flexDirection: 'row',

@@ -750,6 +750,21 @@ describe('binary version checks after an applied update', () => {
     });
   });
 
+  // Unit: callers reaching the production IPC handlers cannot prepare or
+  // relaunch Desktop's engines while it is attached to a Host.
+  it('refuses both backends for desktop harness updates in Host client mode', async () => {
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService({ hostClientMode: true });
+    const event = { sender: { id: 1 } };
+    try {
+      await expect(ipcHandlers.get('update-harness-prepare')?.(event, 'codex', '9.0.0')).rejects.toThrow('PRECONDITION_FAILED');
+      expect(() => ipcHandlers.get('update-harness-relaunch')?.(event, 'codex')).toThrow('PRECONDITION_FAILED');
+      expect(prefetchAgentBinary).not.toHaveBeenCalled();
+      expect(appRelaunch).not.toHaveBeenCalled();
+      expect(appQuit).not.toHaveBeenCalled();
+    } finally { service.stopUpdateService(); }
+  });
+
   // New local preparation IPC: deferred/failed binary downloads must leave a
   // staged application patch ready and must not restart Cindy. Tier: unit.
   it('keeps the application update ready while About prepares an engine, including preparation failure', async () => {

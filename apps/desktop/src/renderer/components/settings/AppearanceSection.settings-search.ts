@@ -337,14 +337,17 @@ export const appearanceSettings = defineSettings({
     keywordKeys: [
       'settings.streamFade.sparkleColor.label',
       'settings.streamFade.orbColor.label',
+      'settings.streamFade.matrixColor.label',
       ...['orange', 'crimson', 'ocean', 'aurora', 'violet', 'silver'].map((id) => `settings.streamFade.sparkleColor.presets.${id}`),
       ...['crimson', 'aurora', 'ocean', 'sunset', 'mint', 'silver'].map((id) => `settings.streamFade.orbColor.presets.${id}`),
+      ...['orange', 'green', 'crimson', 'ocean', 'violet', 'silver'].map((id) => `settings.streamFade.matrixColor.presets.${id}`),
       'settings.streamFade.colorPicker.custom',
     ],
-    aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '运行动画', '思考动画'],
+    aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'dot matrix', 'led', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '点阵', '点阵颜色', '运行动画', '思考动画'],
     options: [
       { value: 'sparkle', labelKey: 'settings.streamFade.runningIndicator.options.sparkle' },
       { value: 'orb', labelKey: 'settings.streamFade.runningIndicator.options.orb' },
+      { value: 'matrix', labelKey: 'settings.streamFade.runningIndicator.options.matrix' },
       { value: 'cat', labelKey: 'settings.streamFade.runningIndicator.options.cat' },
     ],
   },
