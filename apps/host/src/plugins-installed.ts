@@ -1,12 +1,3 @@
-/**
- * Installed plugin projection for the host.
- *
- * Reuses the desktop's `GhostManager` — the same implementation, constructed with
- * the host's owner-scoped roots instead of Electron's. Listing is read-only; the
- * security-sensitive adapters (market ledger, namespace migration, resident
- * spawning) stay at their defaults, which fail closed.
- */
-
 import path from 'node:path';
 
 import { GhostManager, type GhostManagerOptions } from '../../desktop/src/main/cindy-brain/GhostManager.ts';
@@ -21,7 +12,6 @@ export interface HostGhostManagerOptions {
   readonly log?: GhostManagerOptions['log'];
 }
 
-/** One manager per process: the receipt store memoizes owner-scoped roots. */
 let cached: { key: string; manager: GhostManager } | null = null;
 
 export function hostGhostManager(options: HostGhostManagerOptions): GhostManager {
@@ -34,8 +24,6 @@ export function hostGhostManager(options: HostGhostManagerOptions): GhostManager
   return manager;
 }
 
-/** Runtime-owned manager; released with its owner, never a cached callback from
- * a previous login generation. The listing helper remains read-only. */
 export function createHostGhostManager(options: HostGhostManagerOptions): GhostManager {
   const ownerKey = dataOwnerStorageKey(options.ownerId);
   const ownerRoot = ownerScopedPath(options.userDataDir, options.ownerId);
@@ -44,8 +32,6 @@ export function createHostGhostManager(options: HostGhostManagerOptions): GhostM
     getStateDir: () => path.join(ownerRoot, 'ghost-install-state'),
     getOwnerContextKey: () => ownerKey,
     getLocale: () => 'en',
-    // A listing-only caller has no vault. Keep the existing journal isolated
-    // until the runtime can revoke references; never delete first and forget it.
     onUninstallSourceState: options.onUninstallSourceState ?? (async () => {
       throw new Error('Plugin account cleanup is unavailable');
     }),

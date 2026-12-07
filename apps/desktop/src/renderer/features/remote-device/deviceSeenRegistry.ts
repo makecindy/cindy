@@ -1,18 +1,3 @@
-/**
- * deviceSeenRegistry —— 「仅在有新设备出现时提示一次」的账号级已见设备账本。
- * ---------------------------------------------------------------------------
- * 规则：
- *  - 按账号（dataOwnerId）隔离持久化到 localStorage，跨重启、跨窗口同步（storage 事件）。
- *  - 首次建立基线（该账号尚未初始化）时，收到权威设备目录后把当前所有设备 ID 静默记入基线，
- *    绝不对老用户升级后存量的十几台设备轰炸弹窗。
- *  - 基线建立后，任何未在 seenIds 里的非本机设备一旦上线（或连入本机 controlledBy），
- *    立即进入 pendingNewDevices 触发一次性提醒。
- *  - 用户点击「查看设备」「知道了」「×」或主动打开设备管理弹窗后调用 acknowledgeNewDevices，
- *    写入 seenIds 后该设备永久不再触发第二次提醒。
- *  - 用户在设备管理里主动移除设备时调用 forgetSeenDevice，把该 deviceId 移出基线，
- *    日后若它重新加入会再次提醒一次。
- */
-
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { isScopedPeer } from '@cindy/device-link';
 
@@ -84,23 +69,17 @@ function writeStoredState(accountKey: string, state: SeenDeviceAccountState): vo
     };
     window.localStorage.setItem(storageKey(accountKey), JSON.stringify(trimmed));
   } catch {
-    // Storage full or unavailable: keep in-memory ledger for the current run.
   }
 }
 
-/**
- * 纯函数：结合当前已见账本与最新设备目录 / 连入状态，计算是否需要建基线或弹出新设备提醒。
- */
 export function reconcileSeenDevices(
   current: SeenDeviceAccountState,
   input: DeviceSeenInput,
 ): ReconcileSeenResult {
   const { devices, authoritative } = input;
-  // 跨账号共享任务访客（shared-task:...）不是本账号设备，不能算进本账号「发现新设备」提醒。
   const controlledBy = input.controlledBy.filter((c) => !isScopedPeer(c.deviceId));
   const controllingIds = new Set(controlledBy.map((c) => c.deviceId));
 
-  // 尚未初始化基线：必须等第一份完整权威目录到达后静默建基线，避免把历史设备误报为新设备。
   if (!current.initialized) {
     if (!devices || !authoritative) {
       return { nextState: current, stateChanged: false, newArrivals: [] };
@@ -185,7 +164,6 @@ export function removeSeenDevice(
   };
 }
 
-// 模块级内存缓存 + 跨窗口 storage 事件同步
 const stateCache = new Map<string, SeenDeviceAccountState>();
 const listeners = new Set<() => void>();
 let storageListenerInstalled = false;
@@ -247,9 +225,6 @@ export function __resetDeviceSeenRegistryForTests(): void {
   version += 1;
 }
 
-/**
- * 订阅当前云端账号的「待提醒新设备」列表（复用已有单例目录与 controlledBy，不额外发请求）。
- */
 export function useNewDeviceArrival(): {
   accountKey: string | null;
   pendingNewDevices: readonly NewDeviceArrival[];
@@ -275,7 +250,6 @@ export function useNewDeviceArrival(): {
     });
   }, [accountKey, devices, authoritative, controlledBy, snapVersion]);
 
-  // 首次建基线落盘放到 effect，避免在 render 期间写 storage。
   useEffect(() => {
     if (accountKey && reconciled.stateChanged) {
       setAccountState(accountKey, reconciled.nextState);

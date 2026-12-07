@@ -6,7 +6,6 @@ import { createModelRequestPayloadRunner } from './runtimeModelRequestCore.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { pluginMessageText } from '../../shared/pluginMessage.js';
 
-/** Read only the separately captured input; do not parse authored JSON as an envelope. */
 export function runtimePluginInputText(message: unknown): string {
   if (typeof message === 'string') return message;
   const content = Array.isArray(message) ? message : (message as { content?: unknown } | null)?.content;
@@ -14,7 +13,6 @@ export function runtimePluginInputText(message: unknown): string {
     ? content.filter(item => item?.type === 'text' && typeof item.text === 'string').map(item => item.text).join('\n') : '';
 }
 
-/** Ordinary reference material for normal App sends. */
 export function appendRuntimePluginContext(message: HandoffWireMessage, context: string): HandoffWireMessage {
   return context ? prependNoteToWireUserMessage(message, pluginMessageText('', context).trimStart()) : message;
 }
@@ -61,18 +59,13 @@ export function createTaskRuntimePlugins(deps: {
         }, signal);
         if (turn) await turn;
         const readCompanionTargets = checkCompanion && deps.readCompanionPayloadTargets;
-        // Prove canonical ownership before attaching Pi's request callback to a scoped-only send.
         const companionTargets = readCompanionTargets ? await readCompanionTargets(sessionId, signal) : undefined;
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
-        // Scoped optimization is optional even if the runtime profile becomes unavailable.
         const selected = ordinaryTargets?.length
           ? await deps.readRoute(sessionId)
           : await deps.readRoute(sessionId).catch(() => undefined);
         if (!selected || (!ordinaryTargets?.length && selected.agentKind !== 'pi')) return {};
         const supportsPayloadHarness = selected.agentKind === 'pi' || selected.agentKind === 'cc' || selected.agentKind === 'codex';
-        // Local Claude Code subscription sessions (`nativeCliAuth`) strip `ANTHROPIC_BASE_URL`
-        // and talk directly to Anthropic without passing through the loopback proxy, so
-        // `will-model-request` cannot observe or rewrite them.
         const directClaudeSubscription = selected.agentKind === 'cc'
           && resolveAgentCredentialMode({
             agentKind: 'claude-code',
@@ -95,9 +88,6 @@ export function createTaskRuntimePlugins(deps: {
           }
           return {};
         }
-        // Claude Code and Codex run `will-model-request` (`phase: 'payload'`) inside their
-        // local loopback proxies (anthropicCompatProxyHostCore / codex-proxy-host), so no
-        // Pi-specific send option is attached here.
         if (selected.agentKind !== 'pi') return {};
         if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
         const payloadRunner = createModelRequestPayloadRunner({
@@ -145,8 +135,6 @@ export function createTaskRuntimePlugins(deps: {
               return { ...data, route: verdict.route };
             }
           }, signal, undefined, sharedRequestBudget, { taskSelectionOnly: true });
-          // 选模阶段只问任务显式选择的插件;没有就是无事可做。真正的选择变化由
-          // assertCurrent 在飞行中抛出,这里返回 undefined 不代表竞态。
           if (!result) return {};
           let data;
           try { data = await result; }

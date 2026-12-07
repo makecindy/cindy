@@ -98,14 +98,12 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
   private let teardownQueue: DispatchQueue
   private let emit: (String, [String: Any]) -> Void
   private let finish: () -> Void
-  // Leaf-only lock guarding fast-path JS send checks and closed fencing; never held across WebRTC calls or emit.
   private let sendLock = NSLock()
   private var isOpen = false
   private var isClosed = false
   private var congested = false
   private var queuedBytes: UInt64 = 0
   private var reportedBufferedBytes: UInt64 = 0
-  // Queue-confined state below.
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
   private var offerReply: ((String?) -> Void)?
@@ -191,7 +189,6 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     }
   }
 
-  // Called synchronously from the JS thread: never wait on `queue` or libwebrtc internals.
   func send(_ frame: Data) -> Bool {
     guard !frame.isEmpty, frame.count <= Self.maxFrame else { return false }
     let frameBytes = UInt64(frame.count)
@@ -268,8 +265,6 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     answerReply?(false)
     answerReply = nil
     emit("closed", [:])
-    // libwebrtc's `close()` synchronously blocks on internal C++ signaling/network threads;
-    // run it on a dedicated utility teardown queue so it never stalls active peers or JS.
     if oldChannel != nil || oldPeer != nil {
       teardownQueue.async {
         oldChannel?.close()

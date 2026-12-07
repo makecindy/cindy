@@ -116,9 +116,6 @@ describe('isBlockingConnectionIssue / isOptimisticConnectionError / resolveVisib
 
 describe('resolveEffectiveConnectionError', () => {
   it('熔断已关后残留的 DEVICE_UNRESPONSIVE 错误按陈旧丢弃(review P1)', () => {
-    // 屏幕在熔断 open 期间重试失败会把这类文案存进 error;探测成功自动关熔断
-    // 只翻转 deviceUnresponsive,不清屏幕 error——不丢弃的话恢复后 banner 会
-    // 带着"自动重试中"常驻到用户手动同步。
     expect(
       resolveEffectiveConnectionError('[DEVICE_UNRESPONSIVE] circuit open', false),
     ).toBeNull();

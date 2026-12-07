@@ -1,9 +1,3 @@
-/*
- * 生产入口：真实 HTTP、Goal IPC 绑定、Host 输入协调器和 SQLite。
- * 覆盖缺口：桌面 Goal 测试不经过 Host 受理、结算、Stop 和撤权边界。
- * 最小失败输入：一条历史目标、一次受理回执或终态、一次同步进入 hold 或切号。
- * tier：进程内联调，使用临时目录、回环端口和替身 SDK。
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,8 +43,6 @@ const deferred = () => Promise.withResolvers();
 
 async function fixture(context, gitSnapshot, options) {
   const setupFinished = deferred();
-  // node:test may start teardown as soon as the test times out, while
-  // startup is still registering resources for the LIFO cleanup.
   context.after(() => setupFinished.promise);
   const t = lifoCleanup(context);
   try {
@@ -122,8 +114,6 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
   };
   live.abort = async () => { onAbort(); await abort(); };
   const insertMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: events.publish });
-  // The old queue's DB lease survives until its production teardown. The
-  // route's owner stamp and Goal's current DB can advance while a reply waits.
   const queueOwner = getCurrentDbClientSnapshot();
   const pendingHandoff = { peek: async () => null, consume() {} };
   const queueHooks = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
@@ -567,7 +557,6 @@ test('late terminal and completion text from before Stop cannot settle a new Goa
   assert.equal((await f.stop()).status, 200);
   assert.equal((await f.set('Replacement objective')).status, 200);
   terminal(f.live, 'complete', oldGeneration);
-  // The actual new turn's verdict takes precedence over any late old frame.
   const next = deferred();
   t.after(f.maker.onSent(() => next.resolve()));
   const stream = new AbortController();
@@ -640,8 +629,6 @@ test('a duplicate set during the continuation debounce leaves the accepted Goal 
   assert.equal((await readGoalPush(response)).payload.goal?.turnsUsed, 1);
   const next = deferred();
   t.after(f.maker.onSent(() => next.resolve()));
-  // If an erroneous replacement reaches the provider, it is refused. A
-  // continuation of the original Goal remains possible with the same provider.
   let replacing = true;
   let rejectedAttempts = 0;
   f.rejectSend(() => {

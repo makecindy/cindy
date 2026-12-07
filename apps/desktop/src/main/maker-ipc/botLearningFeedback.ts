@@ -18,7 +18,6 @@ export function learningTurnIdentity(session: Session, generation = session.getT
   return `${session.instanceId}:${generation}`;
 }
 
-/** Frozen owner + reply ID, so delayed writes cannot migrate to a later bubble/account. */
 export function learningReceiptPublisher(sessionId: string) {
   const owner = activeOwnerScopeKey();
   return (replyId: string, receipts: BotLearningReceipt[]) => {
@@ -66,7 +65,6 @@ export function observeBotLearningTurn(session: Session, generation?: number) {
   );
 }
 
-/** Feed only the local foreground incarnation; child/background events cannot claim saves. */
 export function observeBotLearningEvent(session: Session, event: AgentEvent) {
   if (session.remoteHostId || event.turnScope === 'background' || event.agentMeta?.parentUuid
     || (event.type !== 'tool_use' && event.type !== 'tool_result_full')

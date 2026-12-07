@@ -1,12 +1,4 @@
 /** @vitest-environment jsdom */
-/**
- * #1541 review fix: an organization publish started from the UI reports its progress and outcome,
- * even after the user leaves the plugin page. Protects: after the user confirms, a refusal from
- * the service reaches the user; cancelling stays silent; a page that unmounts mid-publish still
- * gets the result when it comes back; other accounts' transfers are not shown.
- * Entry: TeamPublishProgressProvider + TeamPublishResults with the real progress push shape.
- * Minimal failing input: unmount the page between start and the `succeeded` push. jsdom tier.
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +20,6 @@ vi.mock('../AuthContext', () => ({ useAuth: () => ({
 const copy = 'settings.ghosts.publish.progress';
 let push: ((progress: unknown) => void) | null = null;
 
-/** Stands in for the plugin page: starts a publish when mounted, can be navigated away from. */
 function StartPage({ transferId, name }: { transferId: string; name: string }) {
   const { track } = useTeamPublishProgress();
   useEffect(() => { track(transferId, name); }, [track, transferId, name]);
@@ -67,8 +58,6 @@ describe('TeamPublishProgressProvider', () => {
     expect(toasts.error).toHaveBeenCalledWith(`${copy}.versionExists Meeting Notes`);
   });
 
-  // #1593: a publish the server rejects for anyone was already explained on the confirmation
-  // screen; the result says so instead of "try again later".
   it('reports a publish the server does not allow as not allowed, not as a retryable failure', () => {
     render(app('start'));
     act(() => push?.({ transferId: 't1', stage: 'failed', errorCode: 'PLUGIN_ARCHIVED' }));
@@ -81,7 +70,6 @@ describe('TeamPublishProgressProvider', () => {
     view.rerender(app('other'));
     view.rerender(app('results'));
     expect(shown()).toEqual([`${copy}.publishing Meeting Notes`]);
-    // MagicLizi review on #12495: in progress uses the shared Spinner, a finished result its icon.
     expect(screen.getByTestId('team-publish-spinner').className).toContain('animate-spinner');
     expect(document.querySelector('.animate-spin')).toBeNull();
     view.rerender(app('other'));
@@ -110,9 +98,6 @@ describe('TeamPublishProgressProvider', () => {
     expect(shown()).toEqual([]);
   });
 
-  // Greptile review on #12208: a team publish the conversation started is not tracked by this
-  // window, yet its success must still let the team list read again. Minimal failing input: a
-  // `succeeded` push for an untracked transfer.
   it('counts successful team publishes started anywhere, once per transfer', () => {
     function Signal() {
       return <output>{useTeamPublishProgress().publishedSignal}</output>;

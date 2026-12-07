@@ -1,7 +1,3 @@
-/**
- * 供应商组命令的业务体：入参解析与 21 个动作的执行，依赖全部经 ProviderGroupCommandDeps 注入。
- * 不引入 Electron、设备互联运行时或任何 *.desktop 模块，桌面窗口(ipc.ts)与 Node Host 共用这一份。
- */
 import { DEFAULT_ROUTE_STRATEGY, knownRouteStrategy } from '../../shared/routeStrategy.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
@@ -51,40 +47,23 @@ export interface ProviderGroupCommandDeps {
   directory: ProviderGroupDirectory;
   readGroup(providerId: string): ProviderGroupConfig | null;
   writeGroup(providerId: string, config: unknown, expectedConfig?: ProviderGroupConfig | null): Promise<ProviderGroupConfig | null>;
-  /** 解除指向已不在组里的电脑的任务绑定；keep 为 null = 整个组已删除。 */
   pruneBindings(providerId: string, keep: ReadonlySet<string> | null): Promise<void>;
-  /** 当前账号：等远端目录期间换了账号时不写入(否则会把上一个账号的组写进新账号)。 */
   ownerKey(): string;
-  /** 另一台电脑上某个供应商的组与组内电脑状态(设置页只读展示)。 */
   remoteView(deviceId: string, providerId: string, display?: ProviderGroupDisplayRead): Promise<ProviderGroupView>;
-  /** 本机设备 id(另一台电脑的组里可能也有本机这台)。 */
   localDeviceId(): string | null;
-  /** 本机全部组的设置(不读远端，模型列表据此收起本机组里的远程供应商)。 */
   listGroups(): Record<string, ProviderGroupConfig>;
-  /** 这个任务此刻归哪个组(只读本机记录)。 */
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
-  /** 用户发下一条消息前要不要提议换号(provider-groups.md §6.2「任务进行中换号」)。 */
   rebalanceSuggestion(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
-  /** 记下用户确认的换号。 */
   rebalanceDecision(sessionId: string, memberKey: string, remember: boolean, clientId?: string): Promise<boolean>;
   rebalancePreference(sessionId: string, enabled: boolean): Promise<boolean>;
   changed(providerId: string): void;
-  /**
-   * 转分享(provider-sharing.md §4.3)：分享来的组内电脑的拥有者对本机分享出去的人逐人同意的结果，设置页据此显示；
-   * 设置页打开时顺带核对一次。不提供时不显示(测试)。
-   */
   reshare?: {
     summary(providerId: string, agentDeviceId: string): ProviderGroupReshareSummary | null;
     refreshIfStale(): void;
   };
-  /**
-   * 读动作此刻能否顺带落盘：`get` 核对转分享、`account-detail` 迁移旧版账号组都会写资料。返回 false 时
-   * 两者都跳过，只按现有记录作答(Node Host 在桌面接管资料期间据此做到读路径零写)。不提供时照旧写。
-   */
   allowsRepairWrites?(): boolean;
 }
 
-/** 本机自己的组：分享来的组内电脑补上转分享的结果(只给本机设置页，不经设备互联发出)。 */
 function withReshare(deps: ProviderGroupCommandDeps, view: ProviderGroupView): ProviderGroupView {
   if (deps.fastPolicyPending?.(view.providerId)) view = { ...view, fastPolicyPending: true };
   const reshare = deps.reshare;
@@ -117,7 +96,7 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
     }
     return { action: 'remote-manage', deviceId: value.deviceId, request: value.request };
   }
-  if (value.action === 'list') return { action: 'list' };
+  if (value.action === 'list') return { action: 'list', ...(value.includeKeyChecks === true ? { includeKeyChecks: true } : {}) };
   if (value.action === 'session-group') {
     if (typeof value.sessionId !== 'string' || !SESSION_ID_PATTERN.test(value.sessionId)) {
       throwIpcError('INVALID_PARAMS', 'sessionId required');
@@ -171,7 +150,6 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
         throwIpcError('INVALID_PARAMS', 'Mixed group allocation snapshot required');
       }
       if (Object.keys(edit).length === 1 && Object.hasOwn(edit, 'strategy')) {
-        // 与智能路由同一套选法；旧版发来的四种旧名字换成对应的新选法，认不出的按无效处理。
         const strategy = knownRouteStrategy(edit.strategy);
         if (strategy) return { action: value.action, providerId, expectedConfig, edit: { strategy } };
       }
@@ -219,10 +197,8 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
   }
 }
 
-/** 核对这台电脑连不连得上组里某台的上限：设置页每 15 秒重读，不能让一台慢的电脑拖住整个组的状态。 */
 export const PROVIDER_GROUP_REACHABILITY_CHECK_TIMEOUT_MS = 3_000;
 
-/** 读那台的目录：读到了 true，读失败 false，到点还没结果 null(说不准，不下结论)。 */
 function readsCatalog(
   directory: Pick<ProviderGroupDirectory, 'readDeviceCatalog'>,
   agentDeviceId: string,
@@ -236,11 +212,6 @@ function readsCatalog(
   ]).finally(() => clearTimeout(timer));
 }
 
-/**
- * 另一台电脑上的组：状态是组所在电脑看到的。组里的同账号电脑与分享来的电脑都由这台电脑直连(§4)，
- * 组所在电脑那边看它能用、这台却读不到它的目录时标出来(`unreachableHere`)：否则这里显示能用，换电脑时却总换不过去。
- * 目录有短时缓存；每台最多等 3 秒，到点还没结果的不标，照组所在电脑的状态显示。
- */
 export async function markMembersUnreachableHere(
   view: ProviderGroupView,
   directory: Pick<ProviderGroupDirectory, 'readDeviceCatalog'>,
@@ -260,7 +231,6 @@ export async function markMembersUnreachableHere(
   };
 }
 
-/** 业务体(依赖注入，单测直接调)。 */
 export async function executeProviderGroupCommand(deps: ProviderGroupCommandDeps, command: ProviderGroupLocalCommand) {
   const assertCurrent = captureProviderManagementScope(deps.ownerKey);
   const result = await runProviderGroupCommand(deps, command, assertCurrent);
@@ -394,8 +364,6 @@ async function runProviderGroupCommand(
         assertMergeCurrent();
         const test = await deps.probeAccount(keyId);
         assertMergeCurrent();
-        // A confirmed billing refusal persists in the account's health store. It
-        // prevents new assignments, but does not invalidate the membership itself.
         if (!test.ok && !(test.code === 'QUOTA_EXCEEDED' && test.billingCode)) return test;
         const latest = await readMergePair();
         assertMergeCurrent();
@@ -504,8 +472,6 @@ async function runProviderGroupCommand(
       try {
         await deps.syncFastPolicy?.(providerId);
       } finally {
-        // The setting is already committed. Publish it even when a native
-        // engine is busy, so views show the restriction and pending status.
         assertCurrent();
         await deps.pruneBindings(providerId, null);
         assertCurrent();
@@ -527,17 +493,13 @@ async function runProviderGroupCommand(
           ...(localAccountIds ? { localAccountIds } : {}), ...(localAccountSettings ? { localAccountSettings } : {}) }
         : undefined;
       if (next) {
-        // 新加入的电脑必须是这台电脑已经能用的同一个供应商(§3)，不能凭渲染端点名加入。
         const stored = new Map(deps.readGroup(providerId)?.members.map((m) => [m.key, m]) ?? []);
         const previous = new Set(stored.keys());
-        // 设置页拿着对账补记之前的组来保存时，不丢掉已经记下的分享者那台电脑(removedShares.ts)。
         for (const member of next.members) {
           const host = stored.get(member.key)?.hostDeviceId;
           if (member.kind === 'share' && !member.hostDeviceId && host) member.hostDeviceId = host;
         }
         const added = next.members.filter((m) => m.kind !== 'local' && !previous.has(m.key));
-        // 分享成员的 hostDeviceId 由 Main 端收到的分享目录持有。即使只是修改已有成员，
-        // 也不能接受渲染端快照自报的物理电脑键(协议兼容规则中的供应商组聚合条目)。
         if (added.length > 0 || next.members.some((m) => m.kind === 'share')) {
           const candidates = await deps.directory.listCandidates(providerId, deps.readGroup(providerId));
           assertCurrent();
@@ -547,7 +509,6 @@ async function runProviderGroupCommand(
           if (rejected.length > 0) {
             throwIpcError('PRECONDITION_FAILED', 'Only the same provider that this computer can already use can join the group');
           }
-          // 显示名(电脑名与供应商名)以目录为准，渲染端给的只是快照。
           for (const member of next.members) {
             const candidate = byKey.get(member.key);
             if (candidate?.label) member.label = candidate.label;

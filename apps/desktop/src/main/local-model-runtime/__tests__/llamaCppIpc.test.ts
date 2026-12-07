@@ -109,7 +109,7 @@ describe('managed llama.cpp IPC boundary', () => {
       .mockImplementationOnce(async () => {
         mocks.catalog.mockReturnValue({ providers: [] });
       })
-      .mockImplementationOnce(async () => {}) // another swallowed read failure
+      .mockImplementationOnce(async () => {})
       .mockImplementationOnce(async () => {
         mocks.catalog.mockReturnValue({
           providers: [{ id: 'cindy-local-llamacpp' }, { id: 'other' }],

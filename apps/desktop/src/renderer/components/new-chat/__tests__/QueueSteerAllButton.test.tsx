@@ -26,9 +26,6 @@ const taskMessage = (clientId: string): QueuedMessage => ({
   origin: { kind: 'session', senderSessionId: 'sender', displayText: clientId },
 });
 
-// Unit: real Desktop preview and confirm; #15364 mixed-queue dogfood showed
-// zero remaining even though the middle user row stayed queued. Coordinator
-// tests cover delivery, not the visible preview; minimum input is task/user/task.
 it('shows the remaining non-task message and steers only the two task messages', async () => {
   const user = { ...taskMessage('user-message'), origin: undefined };
   render(<QueueSteerAllButton sessionId="receiver" queue={[taskMessage('a'), user, taskMessage('b')]} available onRetain={vi.fn()} />);
@@ -39,9 +36,6 @@ it('shows the remaining non-task message and steers only the two task messages',
   await waitFor(() => expect(executeQueueSteer).toHaveBeenCalledExactlyOnceWith('receiver', 'turn', ['a', 'b']));
 });
 
-// Unit: real preview popover, reports from #15364 dogfood can be blocked by
-// Auto-review. Existing tests cover remaining counts, not mode-specific copy.
-// Minimum inputs: two eligible rows, a partial preview, and a non-Auto mode.
 it.each([
   ['auto', 2, true],
   ['auto', 1, false],

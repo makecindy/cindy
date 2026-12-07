@@ -13,8 +13,6 @@ export interface SharedTaskInteractionCapture {
   kind: 'permission' | 'ask_user_question' | 'plan_review';
   toolName?: string;
   suggestions?: unknown[];
-  /** Host-owned consent riding the generic card (plugin install, media download,
-   * task actions, provider credential sharing). */
   hostOwnedConfirmation?: boolean;
 }
 let host: SharedTaskHost | null = null;
@@ -23,7 +21,6 @@ let readInteractionSession: ((requestId: string) => SharedTaskInteractionCapture
 export function setSharedTaskQueueReader(value: typeof readQueueItem): void { readQueueItem = value; }
 export function setSharedTaskInteractionReader(value: typeof readInteractionSession): void { readInteractionSession = value; }
 export function setSharedTaskDispatchHost(value: SharedTaskHost | null): void { host = value; }
-/** 本机当前是否在共享这个任务(共享未关闭)。宿主不可用时访客本就无法操作,按未共享处理。 */
 export function isSessionSharedTaskActive(sessionId: string): boolean {
   const current = host;
   if (!current) return false;
@@ -37,7 +34,6 @@ export function captureSharedTaskPeer(source: string): SharedTaskPeerCapture | n
   return host?.capturePeer(source) ?? null;
 }
 
-/** Only confirmed membership loss may evict a guest's shared task on the client. */
 export function sharedTaskAccessFailure(source: string, capture?: SharedTaskPeerCapture | null): InvokeResultPayload {
   const status = host?.peerStatus(source) ?? 'unavailable';
   if (status === 'revoked') return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Shared task access revoked' } };
@@ -47,8 +43,6 @@ export function sharedTaskAccessFailure(source: string, capture?: SharedTaskPeer
   return { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Shared task request denied' } };
 }
 
-// These existing list events also carry single-task state. Shared peers receive
-// only this explicit subset through their task subscription, never `sessions`.
 const sessionMetadataChannels = new Set([
   'local-db:sessions:created', 'local-db:sessions:patched', 'local-db:sessions:activity',
   'local-db:session:error-persisted', 'usage:session-spend-changed', 'usage:session-tokens-changed',
@@ -59,7 +53,6 @@ export function sharedTaskMetadataTopic(channel: string, payload: unknown): `ses
     ? `session:${sessionId}` : null;
 }
 
-/** A newly invited device can arrive before the periodic authority refresh. */
 export async function refreshSharedTaskPeer(source: string): Promise<void> {
   const peer = parseSharedTaskPeer(source);
   const capturedHost = host;
@@ -68,8 +61,6 @@ export async function refreshSharedTaskPeer(source: string): Promise<void> {
   if (host !== capturedHost) throw new Error('Shared task host changed');
 }
 
-// Deliberately separate from the same-account allowlist: adding a full-device
-// channel must never implicitly grant that capability to sharedTask guests.
 const sessionReads = new Set([
   'local-db:sessions:get', 'local-db:messages:list', 'local-db:messages:view',
   'local-db:messages:view-intent', 'local-db:messages:work-details',
@@ -80,13 +71,9 @@ const sessionReads = new Set([
   'maker:get-pending-interactions', 'maker:get-session-agent-switch-intent',
 ]);
 const inputEdits = new Set(['maker:input:update-text', 'maker:input:update-content', 'maker:input:set-edit-lock']);
-// Model, Agent and reasoning changes belong to the owner, including result replay.
 const interactionDecisionKinds = new Set(['permission', 'ask_user_question', 'plan_review']);
-// Guests browse and edit the task workdir like the owner. Export jobs stay
-// same-account only: they stage bytes under the owner's transfer paths.
 const fileReadOps = new Set(['caps', 'listDir', 'listAllFiles', 'readFile', 'stat', 'searchCollect', 'thumbnail', 'fileUrl']);
 const fileWriteOps = new Set(['writeFile', 'createFile', 'createFolder', 'renameEntry', 'deleteEntry']);
-/** A frame carries at most the task stream plus its workdir watch (reconnect replay merges them). */
 export const MAX_SHARED_TASK_TOPICS = 4;
 
 export function sharedTaskFileOperation(op: unknown): 'file.read' | 'file.write' | null {
@@ -94,20 +81,11 @@ export function sharedTaskFileOperation(op: unknown): 'file.read' | 'file.write'
   return fileReadOps.has(op) ? 'file.read' : fileWriteOps.has(op) ? 'file.write' : null;
 }
 
-// Bumped synchronously on every workdir patch. Watch admission captures it
-// before its DB read and re-checks it at install time, so a move that lands
-// during the lookup cannot install a watch on the former directory.
 const workdirGenerations = new Map<string, number>();
 export function sharedTaskWorkdirGeneration(sessionId: string): number {
   return workdirGenerations.get(sessionId) ?? 0;
 }
 
-/**
- * A watch was admitted for the task workdir at subscribe time. When the owner
- * moves the task, release guest watches on any other directory so they stop
- * streaming the old one; the guest client re-subscribes to the new workdir
- * through the normal admission. (`remoteHostId` never changes after creation.)
- */
 export function releaseSharedTaskWatchesOnWorkdirChange(channel: string, payload: unknown): void {
   if (channel !== 'local-db:sessions:patched') return;
   const row = record(payload);
@@ -165,11 +143,6 @@ function assertSharedTaskPermissionUpdates(
   }
 }
 
-/** Shared-task guests may answer the generic Agent interaction cards. Host-only
- * confirmations (plugin setup, issue review, grants, and rename prompts) never
- * enter this branch and remain protected by the normal origin gate. Owner-only
- * Host cards that do use the generic channel are refused: every card marked
- * `hostOwnedConfirmation`, plus the app-update and contribution tools by name. */
 function assertSharedTaskInteractionResolve(
   capture: SharedTaskPeerCapture, args: unknown[], sessionId: string,
   phase: 'invoke' | 'result',
@@ -181,8 +154,6 @@ function assertSharedTaskInteractionResolve(
   if (interaction?.toolName && (OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName) || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName))) deny();
   const decision = record(args[1]);
   if (!decision || typeof decision.kind !== 'string' || !interactionDecisionKinds.has(decision.kind)) deny();
-  // Guests approve the host-displayed input, never substitute executable input
-  // or forge responder attribution (Main stamps answeredBy from verified membership).
   if (decision.updatedInput !== undefined || decision.answeredBy !== undefined) deny();
   if (phase === 'invoke' && interaction?.kind !== decision.kind) deny();
   if (decision.kind === 'permission' || decision.kind === 'plan_review') {
@@ -200,15 +171,12 @@ function assertSharedTaskInteractionResolve(
   if (!capture.authorize('approval.resolve')) deny();
 }
 
-/** Re-run the shared-task gate immediately before a pending decision is consumed. */
 export function assertSharedTaskInteractionResolveCurrent(
   capture: SharedTaskPeerCapture, args: unknown[],
 ): void {
   assertSharedTaskInteractionResolve(capture, args, capture.author.sessionId, 'invoke');
 }
 
-/** Existing attachments can survive a text edit without being re-uploaded. The
- * set comes exclusively from this member's current host-owned pending row. */
 export function sharedTaskOwnedQueueReferences(capture: SharedTaskPeerCapture, clientId: unknown): ReadonlySet<string> {
   const result = new Set<string>();
   const item = typeof clientId === 'string' ? readQueueItem?.(capture.author.sessionId, clientId) : undefined;
@@ -220,7 +188,6 @@ export function sharedTaskOwnedQueueReferences(capture: SharedTaskPeerCapture, c
   return result;
 }
 
-/** Input reference metadata is consumed before Agent execution, under host authority. */
 export function assertSharedTaskReferences(value: unknown, sessionId: string, depth = 0, sharedTaskId?: string, existing: ReadonlySet<string> = new Set()): void {
   if (depth > 32) deny();
   if (Array.isArray(value)) {
@@ -232,11 +199,8 @@ export function assertSharedTaskReferences(value: unknown, sessionId: string, de
   for (const [key, child] of Object.entries(row)) {
     if (['sessionId', 'parentSessionId', 'sourceSessionId', 'targetSessionId'].includes(key) && child !== sessionId) deny();
     if (key === 'botId' || key === 'hostSnapshot') deny();
-    // Native Agent tools retain normal task permissions; client references are
-    // direct host reads and must come from this task's authorized upload area.
     if ((key === 'path' || key === 'url') && child !== undefined && child !== null && child !== '' &&
         !(typeof child === 'string' && (existing.has(child) || sharedTaskId && isSharedTaskAttachment(child, sharedTaskId)))) deny();
-    // Persisted reference chips are another input to host-side hydration.
     if (key === 'persistedContent' && typeof child === 'string') {
       let parsed: unknown;
       try { parsed = JSON.parse(child); } catch { continue; }
@@ -245,11 +209,6 @@ export function assertSharedTaskReferences(value: unknown, sessionId: string, de
   }
 }
 
-/**
- * Validate the actual channel shape; unknown channels fail closed.
- * `verifiedFsWatchTopics` comes from the async workdir admission in
- * sharedTaskFileAccess; a new fs-watch subscription is rejected without it.
- */
 export function assertSharedTaskPluginPageInvoke(
   capture: SharedTaskPeerCapture, args: unknown[], phase: 'invoke' | 'result' = 'invoke',
 ): void {
@@ -289,11 +248,8 @@ export function assertSharedTaskInvoke(
           Object.keys(request).some((key) => !['url', 'skipCache', 'thumbnail', 'prepareOnly', 'metadataOnly'].includes(key)) ||
         (request.metadataOnly !== undefined && typeof request.metadataOnly !== 'boolean') ||
         !capture.authorize('attachment.read')) deny();
-    // The media handler validates ledger/workdir ownership before reading bytes.
     return;
   }
-  // Display-only catalogs used by the existing remote composer. The provider
-  // response goes through dispatch's normal credential-free projection.
   if (channel === 'maker:get-capabilities' || channel === 'maker:provider:list') {
     if (args.length > 1 || !capture.authorize('history.read')) deny();
     if (channel === 'maker:get-capabilities' && !['claude-code', 'codex', 'pi'].includes(String(args[0]))) deny();
@@ -314,7 +270,6 @@ export function assertSharedTaskInvoke(
         continue;
       }
       if (typeof topic !== 'string' || parseFsWatchTopic(topic) === null || !capture.authorize('file.read')) deny();
-      // Results and unsubscribes carry no file data; only new watches need the workdir binding.
       if (phase === 'invoke' && channel === 'device-link:subscribe' && !verifiedFsWatchTopics.has(topic)) deny();
     }
     return;
@@ -328,7 +283,6 @@ export function assertSharedTaskInvoke(
     deny();
   }
   if (channel === FILE_BROWSER_REMOTE_OP_CHANNEL) {
-    // Workdir ownership needs the host DB; device-op binds it before any file access.
     const request = record(args[0]);
     const operation = sharedTaskFileOperation(request?.op);
     if (args.length !== 1 || !request || !operation || typeof request.workdir !== 'string' ||
@@ -356,33 +310,24 @@ export function assertSharedTaskInvoke(
   }
 }
 
-/** Synchronous last-mile gate, including batches, delayed pushes and offline replay. */
 export function captureSharedTaskPush(source: string, channel: string, payload: unknown): (() => boolean) | null {
   if (!isSharedTaskPeer(source)) return () => true;
-  // Turn-change reads/actions are same-account only; do not expose an unusable guest card.
   if (channel === 'maker:turn-change-set:updated') return null;
   const capture = captureSharedTaskPeer(source);
   if (!capture || !capture.authorize('events.subscribe')) return null;
   const sessionId = capture.author.sessionId;
   const row = record(payload);
   if (channel === FILE_BROWSER_EVENT_CHANNEL) {
-    // Workdir-scoped and carries no sessionId; the subscription itself was
-    // admitted only for this task's workdir.
     const workdir = row?.workdir;
     if (typeof workdir !== 'string' || !capture.authorize('file.read') ||
         !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir))) return null;
     return () => capture.isCurrent() && capture.authorize('file.read');
   }
   if (row?.sessionId !== sessionId) return null;
-  // Never forward a device/account projection just because it has a sessionId.
   if (!(channel.startsWith('maker:') || channel.startsWith('local-db:messages:') ||
       sharedTaskMetadataTopic(channel, payload) !== null ||
       channel.startsWith('usage:message-') || channel === 'usage:session-spend-changed' || channel === 'usage:session-tokens-changed')) return null;
   if (channel === 'maker:event:batch' && (!Array.isArray(row.events) || row.events.some((event) => record(event)?.sessionId !== sessionId))) return null;
-  // 代输入, feedback drafts, and host file grants are owner-only; guests never see or answer them.
-  // Identify real grants by either remoteConfirmSupported or their ghost-grant- prefix so mobile
-  // compaction cannot turn them into guest-visible notices while redacted mcp_setup (desktop-confirm-*)
-  // stays aligned with GET_PENDING_INTERACTIONS.
   const interaction = channel === 'maker:interaction-request' ? record(row.request) : null;
   if (
     interaction &&

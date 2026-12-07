@@ -1,13 +1,3 @@
-/**
- * Grouping and summary rules for plugin engine account usage (`GhostHarnessUsage`),
- * shared by Desktop and Mobile model pickers.
- *
- * Some engines meter independent model pools in one usage snapshot — notably Antigravity,
- * whose `/usage` reports separate windows for `"Gemini Models"` (weekly / 5h) and
- * `"Claude and GPT models"` (weekly / 5h). Grouping preserves each pool independently so
- * callers can render one progress bar per pool instead of collapsing them into a single
- * engine-wide number.
- */
 import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from './quotaLevel';
 
 export interface PluginEngineUsageWindowInput {
@@ -30,19 +20,12 @@ export interface PluginEngineUsageInput {
 }
 
 export interface PluginEngineQuotaGroup {
-  /** Stable identifier within the snapshot (lowercase label prefix, model set, or `'default'`). */
   id: string;
-  /** Original group prefix parsed from `"<Group> · <period>"` (null when ungrouped). */
   rawName: string | null;
-  /** Compact display label for narrow picker headers (e.g. `"Gemini"`, `"Claude & GPT"`). */
   shortLabel: string | null;
-  /** Binding (tightest unexpired) window representing this group's current remaining quota. */
   primary: PluginEngineUsageWindowInput;
-  /** Rounded remaining percentage (0..100) of `primary`. */
   remainingPercent: number;
-  /** Quota severity level of `primary` (<=30% warn, <=10% crit, else normal). */
   level: QuotaLevel;
-  /** All unexpired windows belonging to this group, preserving upstream order. */
   windows: PluginEngineUsageWindowInput[];
 }
 
@@ -53,25 +36,13 @@ export interface PluginEngineQuotaBalance {
 }
 
 export interface PluginEngineUsagePresentation {
-  /** Live quota groups in upstream first-seen order. */
   groups: PluginEngineQuotaGroup[];
-  /**
-   * Single tightest live group across all groups (for compact single-bar surfaces like the
-   * source rail icon). Null when no live window exists.
-   */
   primaryGroup: PluginEngineQuotaGroup | null;
-  /**
-   * True when the snapshot declares 2+ distinct quota groups (even if one group's windows
-   * temporarily expired awaiting refresh), so surviving groups keep their group labels.
-   */
   isMultiGroup: boolean;
-  /** Strongest quota level across all live groups (or depleted balance). */
   level: QuotaLevel;
-  /** Valid numeric currency balances reported by the plugin. */
   balances: PluginEngineQuotaBalance[];
 }
 
-/** Splits `"<Group> · <period>"` into group name and period; returns `{ group: null }` otherwise. */
 export function splitPluginUsageWindowLabel(label: string): { group: string | null; period: string } {
   const sep = label.indexOf(' · ');
   if (sep > 0) {
@@ -82,10 +53,6 @@ export function splitPluginUsageWindowLabel(label: string): { group: string | nu
   return { group: null, period: label.trim() };
 }
 
-/**
- * Shortens an upstream quota group name for tight picker rows without inventing brand names:
- * `"Gemini Models"` → `"Gemini"`, `"Claude and GPT models"` → `"Claude & GPT"`.
- */
 export function compactPluginUsageGroupLabel(rawGroup: string): string {
   const words: string[] = [];
   let start = -1;
@@ -135,7 +102,6 @@ function isBetterPrimary(
   const currentHasReset = typeof current.resetsAt === 'number' && current.resetsAt > 0;
   if (candidateHasReset !== currentHasReset) return candidateHasReset;
   if (!candidateHasReset || !currentHasReset) return false;
-  // When both windows are exhausted (0% left), the later reset is the actual blocker.
   if (candidate.remainingPercent <= 0) {
     return candidate.resetsAt! > current.resetsAt!;
   }
@@ -151,10 +117,6 @@ function pickPrimaryWindow(windows: readonly PluginEngineUsageWindowInput[]): Pl
   return best;
 }
 
-/**
- * Normalizes a plugin engine's usage snapshot into independent quota groups and balances
- * as of `nowMs`. Expired windows (`resetsAt <= nowMs`) are excluded from live bars.
- */
 export function buildPluginEngineUsagePresentation(
   usage: PluginEngineUsageInput | null | undefined,
   nowMs: number,
@@ -282,15 +244,6 @@ function groupWithWindows(
   };
 }
 
-/**
- * Matches a plugin engine model row to its governing quota group (e.g. `gemini-4-neon` →
- * `Gemini Models`, `claude-sonnet-5-5` / `gpt-oss-120b-medium` → `Claude and GPT models`).
- *
- * Explicit `window.models` restrictions are always checked first across both single-group
- * and multi-group snapshots: windows that declare `models` only apply to those models and
- * never leak to other models through single-group or name-based fallback. Returns null when
- * no applicable window matches unambiguously.
- */
 export function matchPluginEngineQuotaGroup(
   presentation: PluginEngineUsagePresentation | null | undefined,
   model: { id: string; name?: string | null },
@@ -353,10 +306,6 @@ export function matchPluginEngineQuotaGroup(
   return catchAll.length === 1 ? catchAll[0]! : null;
 }
 
-/**
- * Stable string key of time-dependent display fields for a usage snapshot, so local
- * display clocks only trigger a React re-render when a window expires or a countdown changes.
- */
 export function pluginEngineUsageClockKey(
   usage: PluginEngineUsageInput | null | undefined,
   nowMs: number,

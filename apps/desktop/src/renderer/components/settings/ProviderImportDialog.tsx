@@ -20,7 +20,6 @@ interface ProviderImportDialogProps {
   onDone: (providerId: string) => void;
 }
 
-/** The native picker and secret-bearing file stay in Main; only a draft id comes back. */
 export function ProviderImportFileButton({ onImported }: { onImported: (id: string | string[]) => void }) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
@@ -162,7 +161,6 @@ export function ProviderImportFileButton({ onImported }: { onImported: (id: stri
   );
 }
 
-/** A secret-free review surface. Mutations and credentials remain in Main. */
 const NEW_CONNECTION_TARGET = '__new-connection';
 
 export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImportDialogProps) {
@@ -189,8 +187,6 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
     activeImportId.current = importId;
     return () => {
       alive.current = false;
-      // StrictMode immediately reattaches the same effect; only a real departure
-      // or a different import releases the secret-bearing draft.
       queueMicrotask(() => {
         if (!alive.current || activeImportId.current !== importId) {
           void pageApi.maker.cancelProviderImport(importId).catch(() => undefined);
@@ -263,7 +259,6 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
     setSaving(true);
     try {
       if (createdId) {
-        // Keep AlertDialog.Action's synchronous close from cancelling the retry.
         await Promise.resolve();
         savingRef.current = false;
         setSaving(false);
@@ -283,7 +278,6 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
       setBusyCount(null);
       if (result.authMethod === 'oauth') {
         setCreatedId(result.providerId);
-        // Saving and OAuth have separate lifetimes; failed/cancelled login retains the connection.
         savingRef.current = false;
         setSaving(false);
         await login(result.providerId, review.name);
@@ -305,8 +299,6 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
       savingRef.current = false;
       if (alive.current) setSaving(false);
       else {
-        // Main does not interrupt a confirmed write. If it failed after unmount,
-        // release the now-retryable draft as well as the earlier cleanup attempt.
         void pageApi.maker.cancelProviderImport(importId).catch(() => undefined);
       }
     }
@@ -348,7 +340,6 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
               {!createdId && preview.updateTargets.length > 0 && (
                 <div className="flex flex-col gap-2">
                   {t('settings.providers.import.destination')}
-                  {/* Radix Select items cannot use '' — a sentinel stands for a new connection. */}
                   <Select data-settings-search-action="Choose whether the import creates a connection or updates an existing one"
                     label={t('settings.providers.import.destination')}
                     width="full"
@@ -461,7 +452,6 @@ interface BatchRow {
   selected: boolean;
 }
 
-/** Only orchestrates the existing preview/confirm operations; Main retains all validation and writes. */
 export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
   importIds: string[];
   onClose: () => void;
@@ -478,8 +468,6 @@ export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
   const patchRow = useCallback((id: string, patch: Partial<BatchRow>) => {
     setRows(current => current.map(row => row.id === id ? { ...row, ...patch } : row));
   }, []);
-  // Provider-change broadcasts rerender Settings during a save. Stable callbacks
-  // keep individual review from previewing an already-consumed OAuth draft again.
   const closeIndividual = useCallback((savedId?: string) => {
     if (!activeId) return;
     if (savedId) lastSavedId.current = savedId;
@@ -532,7 +520,6 @@ export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
         if (!alive.current) break;
         patchRow(row.id, { status: 'saving' });
         try {
-          // Never consent to interruption or run OAuth implicitly for a batch.
           const result = await pageApi.maker.confirmProviderImport(row.id);
           if (!alive.current) break;
           if (result.ok) {

@@ -1,11 +1,5 @@
 import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
-/**
- * 首页伙伴段里的群聊行（对照桌面 BotGroupSidebarSection.tsx）：与伙伴行同一个 CompanionListRow，
- * 按最近活动和伙伴混排。成员组合头像收在 44 框内；第二行是电脑给的预览（安排状态或最近一条消息，
- * 已按语言给好，手机不改写）；状态统一放在头像右下角实心点，时间位保留时间。
- * 只在至少一台电脑支持群聊时出现（旧版桌面没有这个集合）。新建群聊在伙伴段的「+」菜单里。
- */
 import { useSyncExternalStore } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -19,7 +13,6 @@ import { botGroupMemberLinks } from './botGroupRemote';
 import { CompanionListRow } from './CompanionListRow';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
 
-/** Offline rows keep the avatar readable but visibly unavailable. */
 export const OFFLINE_AVATAR_OPACITY = 0.45;
 
 export function BotGroupListRow({ row, online, last = false, onPress }: {

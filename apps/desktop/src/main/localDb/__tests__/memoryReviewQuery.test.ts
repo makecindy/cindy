@@ -1,12 +1,3 @@
-/**
- * Test value: #14979. Exercise the runtime's actual coordinator count port and the
- * generated legacy hook against SQLite, including first/cursor query plans.
- * Existing coordinator tests fake counting and cannot catch planner regressions.
- * Minimal failure: skewed rewind statistics plus multiple linked sessions and
- * more than one page of synthetic user messages. Tier: db, no timing assertions.
- * SQLite versions may choose either a session or a time-range index. The old
- * predicate regresses on Node 22's planner; newer planners may already avoid it.
- */
 import { DatabaseSync } from 'node:sqlite';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -47,8 +38,6 @@ const queries: { sql: string; args: (string | number)[]; plan: string[] }[] = []
 
 beforeAll(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'memory-count-query-'));
-  // Use production column types and every production index. Omit foreign keys /
-  // required-column constraints so unrelated tables need no synthetic seed rows.
   const dialect = new SQLiteSyncDialect();
   for (const table of [messages, botSessionLinks]) {
     const { name, columns, indexes } = getTableConfig(table);
@@ -67,7 +56,6 @@ beforeAll(async () => {
   `);
   const link = db.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role) VALUES (?, ?, ?, ?)');
   const insert = db.prepare('INSERT INTO messages (id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  // Many distinct non-null rewinds make the low-cardinality NULL key look cheap.
   for (let s = 0; s < 100; s++) {
     link.run(`link-${s}`, `bot-${s % 5}`, `session-${s}`, 'routine');
     for (let n = 0; n < 200; n++) {
@@ -75,11 +63,9 @@ beforeAll(async () => {
     }
   }
   link.run('target-link', 'bot-0', 'target', 'canonical');
-  // Equal timestamps force the id tie-breaker through a full cursor page.
   for (let n = 0; n < 430; n++) {
     insert.run(`target-${String(n).padStart(3, '0')}`, 'target', 'user', 'human', null, 1500, null);
   }
-  // These 400 rows must not count, leaving 30 real inputs after full cursor pages.
   db.exec(`UPDATE messages SET agent_meta = '{"autoResume":true}' WHERE id >= 'target-030' AND session_id = 'target'`);
   insert.run('rewound', 'target', 'user', 'excluded', null, 2600, 1);
   insert.run('assistant', 'target', 'assistant', 'excluded', null, 2600, null);
@@ -108,7 +94,6 @@ it('counts humans across cursor pages without scanning the global rewind index',
   for (const { sql, args, plan } of queries) {
     expect(plan.join('\n')).not.toContain('idx_messages_rewind_at');
     expect(plan.join('\n')).toMatch(/SEARCH m USING INDEX idx_messages_(session_created|created_at)\b/);
-    // Compare actual rows/order to the original predicate, including both pages.
     expect(db.prepare(sql).all(...args)).toEqual(db.prepare(sql.replace('+m.rewind_at', 'm.rewind_at')).all(...args));
   }
   queries.length = 0;

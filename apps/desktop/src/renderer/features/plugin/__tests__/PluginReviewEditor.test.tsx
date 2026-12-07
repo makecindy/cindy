@@ -24,8 +24,6 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-// 生产入口：真实编辑器，经 IPC fake 观察写请求。契约 §4.3 明确点星不保存、取消不写；
-// 原详情测试未覆盖新评价状态。最小输入：已有3星、改5星、空文字；tier: unit。
 describe('PluginReviewEditor', () => {
   it('selects the focused star on Enter and saves only from the submit button', async () => {
     const user = userEvent.setup();
@@ -87,8 +85,6 @@ describe('PluginReviewEditor', () => {
     expect(putMyReview).not.toHaveBeenCalled();
   });
 
-  // 生产编辑器：延迟mine曾先展示空草稿/加载行再回填，产生闪烁和高度跳变。
-  // 最小输入为在途读取；fake timers区分快/慢响应，不做真实等待；unit。
   it('reveals only the loaded draft and avoids a brief loading flash', async () => {
     vi.useFakeTimers();
     let resolve!: (value: unknown) => void;

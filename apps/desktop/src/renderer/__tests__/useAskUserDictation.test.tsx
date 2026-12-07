@@ -44,10 +44,6 @@ describe('useAskUserDictation', () => {
     vi.unstubAllGlobals();
   });
 
-  // Unit: real hook, delayed readiness/IPC. Existing coverage only delivered
-  // transcripts after startup; it missed lost opening words and late captures
-  // continuing after Escape/unmount in the question answer field. PR #7438:
-  // submitting before startup settles must also unlock when cancelled.
   it.each(['cancel', 'unmount'] as const)('captures before readiness and ignores a late service start after %s', async (action) => {
     let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
     let check!: (value: Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>) => void;
@@ -75,7 +71,6 @@ describe('useAskUserDictation', () => {
     await act(async () => { check({ ok: true, permission: { ok: true, status: 'granted' }, readiness: { ok: true } } as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>); });
     expect(start).toHaveBeenCalledOnce();
     act(() => onEvent?.({ type: 'draft', runId: 'late-run', text: '未提交语音', source: 'partial' } as VoiceInputRendererEvent));
-    // A pre-return event has no confirmed owner yet; cancellation must discard it.
     expect(hook.result.current.liveText).toBeNull();
     let stopped: boolean | undefined;
     await act(async () => { void hook.result.current.stop().then((ok) => { stopped = ok; }); });
@@ -96,10 +91,6 @@ describe('useAskUserDictation', () => {
     hook.unmount();
   });
 
-  // Unit regression, 2026-11-09: the question field shares event ownership with
-  // the composer. Existing tests only sent stale events after the new start.
-  // Pending start + old done must keep recording; an early matching draft must
-  // still appear once that start resolves. No device/network or real timers.
   it('filters old terminal events during startup and retains the matching early draft', async () => {
     let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
     let connected!: (value: { ok: true; runId: string }) => void;
@@ -133,8 +124,6 @@ describe('useAskUserDictation', () => {
     hook.unmount();
   });
 
-  // PR #7438, unit: cancel during a pending stop must not allow a new take
-  // until that IPC settles. Startup-cancel tests never reached this phase.
   it.each(['success', 'failure', 'reject'] as const)('keeps the stop lock through cancellation and ignores a late %s', async (outcome) => {
     let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
     let settleStop!: (value: { ok: true } | { ok: false; error: string }) => void;
@@ -235,8 +224,6 @@ describe('useAskUserDictation', () => {
     } as unknown as VoiceInputRendererEvent));
     await waitFor(() => expect(setText).toHaveBeenCalledWith('已有补充'));
 
-    // #6785, unit: an IPC acknowledgement alone is not a completed answer.
-    // The final refinement may arrive later; submit must await the terminal event.
     let completed = false;
     let stopping!: Promise<boolean>;
     await act(async () => {
@@ -261,11 +248,6 @@ describe('useAskUserDictation', () => {
     expect(text).toBe('已有补充说明');
   });
 
-  // Unit regression, 2026-11-11: the start cue used to begin together with the
-  // microphone request; starting idle speakers delayed the first captured audio
-  // by about 450 ms. The question field wires its own cue and mute, which the
-  // composer startup tests do not reach. Minimal failing input: cue enabled,
-  // capture started but not yet retaining audio.
   it('plays the start cue and mutes only once capture is retaining audio', async () => {
     let captureReady!: () => void;
     vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce(async (options) => {

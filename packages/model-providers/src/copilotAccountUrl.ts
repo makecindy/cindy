@@ -1,4 +1,3 @@
-/** Parse the official account origin once; callers validate their own URL paths. */
 export function parseCopilotAccountUrl(value: string): URL | undefined {
   let url: URL;
   try { url = new URL(value); } catch { return undefined; }

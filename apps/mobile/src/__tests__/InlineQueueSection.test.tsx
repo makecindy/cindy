@@ -78,8 +78,6 @@ it('allows clearing an error without retry content', async () => {
   await show({ projection: { ...projection, errorRetryText: null } });
   expect(button('retry').disabled).toBe(true); expect(button('clearError').disabled).toBe(false);
 });
-// Scheduler failures release the original recovery record. The real error UI
-// must activate the manual continuation callback while retaining its busy gate.
 it('continues a settled error without replaying its old scheduled input', async () => {
   const onContinueAfterError = vi.fn();
   const props = { projection: { ...projection, errorRetryText: null }, onContinueAfterError };
@@ -108,9 +106,6 @@ it('explains a legacy compact failure without its discarded details and retains 
   expect(onContinueAfterError).toHaveBeenCalledOnce();
   expect(retry).not.toHaveBeenCalled();
 });
-// #7119 review: a host-confirmed scheduler failure without a retry token must
-// obey the existing history-error exclusions. Unit: render the real component;
-// previously these three minimal errors exposed a continuation action.
 it.each([
   'codex not authenticated: no_credentials',
   'thread not found',
@@ -122,9 +117,6 @@ it.each([
   expect(button('clearError').disabled).toBe(false);
   expect(onContinueAfterError).not.toHaveBeenCalled();
 });
-// Review #6347: the real error actions must announce in-flight work, separately
-// from read-only disabling. Existing tests only checked activation, not VoiceOver
-// state. Minimal input: busy=true with a recovery action; unit (RN props -> DOM).
 it('announces busy recovery actions without treating read-only as busy', async () => {
   const onRecoverHistory = vi.fn();
   const recovery = () => host.querySelector<HTMLButtonElement>('[data-testid="session.readableHistoryRecovery"]')!;
@@ -221,18 +213,13 @@ const taskMessage = (clientId: string): QueuedRemoteMessage => ({
   origin: { kind: 'session', senderSessionId: 'sender', displayText: clientId },
 });
 
-// Compatibility contract (unit): an older host can report a live turn and queued rows
-// without the new capability. Rendering must not offer an unsupported RPC.
 it('does not offer batch steer on an older controlled host', async () => {
   const actions = { preview: vi.fn(), execute: vi.fn(), notice: vi.fn() };
   const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false };
   await show({ projection: live, isRunning: true, queueSteerActions: actions });
   expect(host.textContent).not.toContain('message.queue.steerAll');
-  // Host eligibility is authoritative even if this window's running status is delayed.
   await show({ projection: { ...live, queueSteerAll: { eligibleCount: 2 } }, isRunning: false, queueSteerActions: actions });
   expect(host.textContent).toContain('message.queue.steerAll');
-  // Main's execution-pause and blocking locks can arrive with a previously
-  // computed count; don't offer an action the host cannot execute.
   for (const lock of ['execution-pause', 'profile-coexistence']) {
     await show({ projection: { ...live, queueInteractionLocks: [lock], queueSteerAll: { eligibleCount: 2 } }, queueSteerActions: actions });
     expect(host.textContent).not.toContain('message.queue.steerAll');
@@ -245,8 +232,6 @@ it('does not offer batch steer on an older controlled host', async () => {
   expect(host.textContent).not.toContain('message.queue.steerAll');
 });
 
-// Unit: host drops eligibility as soon as the first row starts steering; the
-// pending execute response must still produce the partial-success notice.
 it('retains the batch confirmation until execution settles even if eligibility drops', async () => {
   const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
   let finish!: (value: { steered: number; remaining: number }) => void;
@@ -262,9 +247,6 @@ it('retains the batch confirmation until execution settles even if eligibility d
   expect(host.textContent).not.toContain('message.queue.steerAllConfirm');
 });
 
-// Unit: real InlineQueueSection → preview sheet → execute. #15364 mixed-queue
-// dogfood showed 0 remaining despite a queued user row. Existing coverage only
-// checked task rows. Minimum input: task/user/task, host offers both task rows.
 it('counts the user message that stays queued without selecting it for steering', async () => {
   const user = { ...taskMessage('user-message'), origin: undefined };
   const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), user, taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
@@ -278,8 +260,6 @@ it('counts the user message that stays queued without selecting it for steering'
   expect(actions.execute).toHaveBeenCalledExactlyOnceWith('turn', ['a', 'b']);
 });
 
-// Unit: real InlineQueueSection and confirmation sheet, #15364 dogfood:
-// existing queue tests do not cover Auto-review's multi-message limitation.
 it.each([
   ['auto', 2, true],
   ['auto', 1, false],
@@ -294,9 +274,6 @@ it.each([
   expect(host.textContent?.includes('message.queue.steerAllAutoReviewNotice')).toBe(visible);
 });
 
-// Unit: an execution-paused queue with visible pending items must surface the
-// paused banner + Resume action (and suppress steer-unsupported notice), while
-// disabling Resume if another blocking lock (e.g. profile-coexistence) is held.
 it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {
   const base = {
     sessionId: 's1',

@@ -34,8 +34,6 @@ export function QueueSteerAllButton({ sessionId, queue, available, permissionMod
     setPreviewQueue(queue);
     try {
       const result = await api.previewQueueSteer(sessionId);
-      // Optimistic local rows are not yet owned by the host; never include them
-      // in the selection even if a delayed enqueue ACK arrives while loading.
       const pendingIds = new Set(rows.filter((row) => row.isPendingEnqueue).map((row) => row.clientId));
       setPreview({ ...result, rows: [
         ...result.rows.filter((row) => rows.some((entry) => entry.clientId === row.clientId)).map((row) => pendingIds.has(row.clientId) ? { ...row, reason: 'pending' as const } : row),

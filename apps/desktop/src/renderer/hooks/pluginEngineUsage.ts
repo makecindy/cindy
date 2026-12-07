@@ -4,10 +4,6 @@ import { PLUGIN_ENGINES_INVOKE, type PluginEngineUsageTask } from '../../shared/
 
 const reader = createPluginHarnessUsageReader();
 
-/**
- * `sessionId`: an engine with several accounts reports the task's own account,
- * so the read is cached per task rather than shared by every task of the engine.
- */
 export function readPluginEngineUsage(owner: DataOwnerGeneration, deviceId: string | null, engineKey: string, task?: PluginEngineUsageTask) {
   return reader.read(owner, deviceId, task ? `${engineKey}|${JSON.stringify(task)}` : engineKey, () => {
     if (!isDataOwnerGenerationCurrent(owner)) return;

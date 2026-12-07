@@ -1,7 +1,3 @@
-/**
- * githubAccountsMigration 单测:老 GitHub 集成(单账号 PAT safe-storage)
- * → cindy-github 意识保险库的一次性搬账(规则 14,内存假体零 Electron)。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -35,7 +31,6 @@ function memoryVault(seed?: Record<string, string>): GithubAccountsMigrationVaul
   };
 }
 
-/** 模拟老 safe-storage 存储:记录读取次数,断言迁移对老存储只读不写。 */
 function makeDeps(overrides?: Partial<GithubAccountsMigrationDeps>): GithubAccountsMigrationDeps {
   return {
     readLegacyToken: () => available('ghp_legacy_token'),
@@ -48,14 +43,11 @@ function makeDeps(overrides?: Partial<GithubAccountsMigrationDeps>): GithubAccou
 describe('migrateGithubAccounts', () => {
   it('成功迁移:返回 1,PAT 落到 cindy-github/github_pat,老存储只读不动', () => {
     const vault = memoryVault();
-    // 老存储侧只有两个只读函数(deps 形态本身保证不了删除通道),这里额外
-    // 断言 legacy 常量仍指向老文件名——防止后人误把迁移改成"搬完就删"。
     expect(LEGACY_GITHUB_TOKEN_FILE).toBe('github_token.enc');
     expect(LEGACY_GITHUB_CONNECTION_FILE).toBe('github_connection.json');
 
     expect(migrateGithubAccounts(makeDeps({ vault }))).toBe(1);
     expect(vault.read(CINDY_GITHUB_GHOST_ID, CINDY_GITHUB_SECRET_KEY)).toBe('ghp_legacy_token');
-    // 只写这一个键,不夹带清单等多余键(user 凭证槽是 secretKey → 值一条)。
     expect(vault.data.size).toBe(1);
   });
 
@@ -74,7 +66,6 @@ describe('migrateGithubAccounts', () => {
       ),
     ).toBe(0);
     expect(vault.read(CINDY_GITHUB_GHOST_ID, CINDY_GITHUB_SECRET_KEY)).toBe('ghp_manual_value');
-    // 已有值时直接短路,连老 token 都不解密。
     expect(legacyReads).toBe(0);
   });
 
@@ -130,7 +121,6 @@ describe('migrateGithubAccounts', () => {
       migrated: 0,
       retryPending: true,
     });
-    // 没有任何值落库,保持"没迁过"状态。
     expect(vault.data.size).toBe(0);
   });
 });

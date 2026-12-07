@@ -7,7 +7,6 @@ import {
   buildTeammateGuide,
 } from './teammateGuide.js';
 
-/** Managed, versioned source shared by every local Bot; never lives on a Bot's learned shelf. */
 export async function collectTeammateGuideMount(userDataDir: string) {
   const source = `---\nname: ${TEAMMATE_GUIDE_NAME}\ndescription: ${JSON.stringify(TEAMMATE_GUIDE_DESCRIPTION)}\n---\n\n${buildTeammateGuide()}\n`;
   const version = createHash('sha256').update(source).digest('hex');
@@ -15,7 +14,6 @@ export async function collectTeammateGuideMount(userDataDir: string) {
   const skillPath = path.join(pluginRoot, 'skills', TEAMMATE_GUIDE_NAME);
   const filePath = path.join(skillPath, 'SKILL.md');
   const manifestPath = path.join(pluginRoot, '.claude-plugin', 'plugin.json');
-  // Immutable generations avoid rewriting a Skill underneath an active harness.
   for (const [target, content] of [
     [filePath, source],
     [manifestPath, JSON.stringify({ name: 'teammate-guide', version: '1.0.0', description: TEAMMATE_GUIDE_DESCRIPTION })],

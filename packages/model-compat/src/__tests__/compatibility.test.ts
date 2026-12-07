@@ -15,8 +15,6 @@ async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
 }
 
 describe('request-owned Responses compatibility', () => {
-  // #15403, unit: exercise the outbound Codex policy with a self-configured Agnes URL.
-  // A gateway rejecting the standard search declaration also needs matching forced/allowed selectors.
   it('sends the preview search dialect only to Agnes while preserving callable tools and history', () => {
     const route = { harness: 'codex', protocol: 'openai-responses', model: 'agnes-3.0-flash',
       upstreamBase: 'https://apihub.agnes-ai.com/v1/' } as const;
@@ -38,9 +36,6 @@ describe('request-owned Responses compatibility', () => {
       expect(normalizeProviderRequest(body, { ...route, upstreamBase: 'https://api.openai.com/v1' })).toEqual(body);
     }
   });
-  // #14563 review, unit: an unselected x.x must not shadow the selected bare x
-  // during provider echo repair. Cover both call kinds and selector forms through
-  // the production JSON/SSE pipeline; selected namespace and auto are controls.
   it.each(['application/json', 'text/event-stream'])('scopes self-named conflicts to selected namespace tools (%s)', async contentType => {
     for (const kind of ['custom', 'function']) {
       for (const selection of ['bare', 'allowed', 'namespace', 'auto']) {
@@ -62,8 +57,6 @@ describe('request-owned Responses compatibility', () => {
         else expect(call).not.toHaveProperty('namespace');
       }
     }
-    // The selector plan does not lower inline namespace fields. Preserve the
-    // scrubber's existing conservative guard for declarations outside that plan.
     const adapter = createCodexResponsesCompatibilityAdapter();
     adapter.adaptRequest({ tools: [{ type: 'custom', name: 'x' }, { type: 'custom', name: 'x', namespace: 'x' }] }, 15, undefined, true);
     const output = [{ type: 'function_call', name: 'x', namespace: 'x', call_id: 'inline', arguments: '{"input":"task"}' }];
@@ -74,9 +67,6 @@ describe('request-owned Responses compatibility', () => {
     expect((sse ? parsed.response : parsed).output[0].namespace).toBe('x');
   });
 
-  // #14563 review, unit: a function-lowered custom call must retain its explicit
-  // same-name namespace. Minimal collision: x.y versus x__y.x__y; include a bare
-  // echo control to keep the provider repair working when no conflict exists.
   it.each(['application/json', 'text/event-stream'])('preserves custom conflicts during function scrubbing (%s)', async contentType => {
     for (const conflict of [false, true]) {
       const adapter = createCodexResponsesCompatibilityAdapter();
@@ -96,8 +86,6 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
-  // #14563 review, unit: lowering must retain logical conflict guards. Exercise the
-  // production response pipeline with minimal inline catalogs and no-conflict controls.
   it.each(['application/json', 'text/event-stream'])('preserves logical conflicts during response repair (%s)', async contentType => {
     const parameters = { type: 'object', properties: {} };
     for (const conflict of [false, true]) {
@@ -127,8 +115,6 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
-  // #10085, unit: the production adapter must preserve two distinct tool identities whose
-  // flat spellings collide. Existing round trips only cover non-colliding catalogs.
   it.each(['application/json', 'text/event-stream'])('round-trips colliding collaboration tools (%s)', async contentType => {
     const adapter = createCodexResponsesCompatibilityAdapter();
     const parameters = { type: 'object', properties: { count: { type: 'integer' } } };
@@ -200,9 +186,6 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
-  // #14563 review, unit: a generated suffix must not capture a child's logical
-  // selector. Existing reservation cases only cover top-level names. Exercise
-  // the production adapter with bare a__b, a.b and a.a__b_2, including inline catalogs.
   it.each(['function', 'custom'])('reserves namespace child logical names for %s selectors', kind => {
     for (const inline of [false, true]) for (const allowed of [false, true]) {
       const bare = { type: 'function', name: 'a__b' };
@@ -227,8 +210,6 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
-  // #14563 review, unit: nested Chat-shaped declarations are accepted by the
-  // production catalog readers, but were missing from namespace alias reservation.
   it('reserves nested function names across inline catalogs and declaration order', () => {
     const bare = { type: 'function', function: { name: 'a__b' } };
     const reserved = { type: 'function', function: { name: 'a__b_2' } };
@@ -256,8 +237,6 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
-  // #14563 review, unit: the production adapter must accept an authorized dotted
-  // custom alias too; existing tests only return the allocated double-underscore name.
   it.each(['application/json', 'text/event-stream'])('restores dotted custom aliases without stealing bare names (%s)', async contentType => {
     for (const bareName of ['mcp__run', 'mcp.run']) {
       const adapter = createCodexResponsesCompatibilityAdapter();
@@ -292,8 +271,6 @@ describe('request-owned Responses compatibility', () => {
     expect(JSON.parse(prepared.restoreJson(JSON.stringify(response)))).toEqual(response);
   });
 
-  // #14563: provider aliases may retain the original namespace. Exercise the real
-  // JSON/SSE adapter; dotted-only coverage misses the double qualification (unit).
   it.each(['application/json', 'text/event-stream'])('restores custom aliases retaining their namespace (%s)', async contentType => {
     for (const name of ['b', 'a__b_2', 'a.b']) {
       const adapter = createCodexResponsesCompatibilityAdapter();
@@ -341,7 +318,6 @@ describe('request-owned Responses compatibility', () => {
     expect(restored.some(event => event.type === 'response.function_call_arguments.delta')).toBe(false);
   });
 
-  // Explicit original identities remain distinct from allocated custom aliases.
   it.each(['json', 'sse'])('preserves declared qualified identities beside allocated custom aliases (%s)', format => {
     const prepared = prepareResponsesCompatibility({ tools: [
       { type: 'function', name: 'a__b' },
@@ -445,9 +421,6 @@ describe('request-owned Responses compatibility', () => {
     expect(input.tools[1]!.type).toBe('namespace');
   });
 
-  // Fingerprint 5f6758cf87bdd605, unit: a function-only gateway model returned the Code Mode
-  // call with an object `input`. The production chain must hand it to Codex as raw custom input
-  // instead of failing the stream mid-response, and report its shape once through the logger.
   it.each(['application/json', 'text/event-stream'])('restores malformed Code Mode arguments without failing the response (%s)', async contentType => {
     const logger = { warn: vi.fn() };
     const adapter = createCodexResponsesCompatibilityAdapter({ logger });
@@ -697,8 +670,6 @@ describe('request-owned Responses compatibility', () => {
 });
 
 describe('provider policy boundaries across harnesses', () => {
-  // #10434, unit: production normalization must emit the documented Chat toggle,
-  // never reasoning_effort, and must not copy Chat fields to native Responses.
   it.each(['api', 'token-plan-cn', 'token-plan-ams', 'token-plan-sgp'])('normalizes MiMo V2.6 Chat switches on %s', host => {
     for (const model of ['mimo-v2.6-pro', 'mimo-v2.6-flash', 'mimo-v2.6-pro-ultraspeed']) {
       const route = { harness: 'pi' as const, protocol: 'openai-chat' as const,

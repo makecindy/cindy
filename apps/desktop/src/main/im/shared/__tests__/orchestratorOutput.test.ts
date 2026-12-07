@@ -76,8 +76,6 @@ beforeEach(() => {
 });
 
 describe('background output route recovery', () => {
-  // Tier 1: an iMessage group schedule was reported successful after restart but no
-  // transport received it until the next human message. The canonical buddy has no single destination.
   it('restores a dedicated companion output before the first incoming chat message', async () => {
     const output = createImOrchestrator({
       channel: 'imessage', im: { getStatus: mocks.status }, sessions: { source: 'imessage' },
@@ -122,7 +120,6 @@ describe('background output route recovery', () => {
     observer.onTurnReserved();
     await observer.beforeProviderStart();
     expect(mocks.attach).toHaveBeenLastCalledWith(session, 'native-user', { attached: false, scopeKey: undefined }, undefined);
-    // Internal delegation coordination and guest-projected origins are not other-task mail.
     expect(channelTurnSourceFor(other, true)).toBeUndefined();
     expect(channelTurnSourceFor({ ...other, senderSessionId: '' }, false)).toBeUndefined();
     expect(channelTurnSourceFor({ kind: 'scheduler', scheduleId: 's' }, false)).toBeUndefined();
@@ -130,7 +127,6 @@ describe('background output route recovery', () => {
 
   it.each([true, false])('marks a harness wake-up synchronously without a cold lookup (relay: %s)', (relay) => {
     mocks.limit.mockResolvedValue([{ ...nativeRow, source: 'telegram', imBotContextId: 'bot', imUserId: 'native-user' }]);
-    // Not awaited: the wake-up's first event fans out right after this call returns.
     void publishProviderInitiatedTurn(session, relay);
     expect(mocks.note).toHaveBeenCalledTimes(6);
     expect(mocks.note).toHaveBeenCalledWith(session, relay ? 'provider-wake' : 'provider-wake-local');
@@ -160,7 +156,6 @@ describe('background output route recovery', () => {
     mocks.botContextId.mockReturnValue('other-bot');
     await publishChannelTurn(session, 'starting');
     expect(mocks.attach).not.toHaveBeenCalled();
-    // An unavailable identity must not fall back to a matching display label.
     mocks.status.mockReturnValue({ kind: 'connected', appId: 'bot' });
     mocks.botContextId.mockReturnValue('');
     await publishChannelTurn(session, 'starting');
@@ -201,7 +196,6 @@ describe('background output route recovery', () => {
   });
 });
 
-// Unit: a rejected provider dispatch must revoke any reply-media lease before another tool call.
 it('clears background reply authority when provider dispatch is rejected', async () => {
   await publishChannelTurn(session, 'undispatched');
   expect(mocks.note).toHaveBeenCalledWith(session, undefined);

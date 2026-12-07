@@ -40,7 +40,6 @@ const DOWNLOAD_EXPORT_PATTERNS = [
   /^bot-ai-export.*\.zip$/i,
 ];
 
-// Tool auth stores are machine-local configuration, not portable skill assets.
 const ZIP_CREDENTIAL_FILE_RE = /(?:^|\/)(?:\.env(?:\.[^/]+)?|[^/]*private[^/]*key[^/]*|(?:id_rsa|id_ed25519|id_ecdsa|cookies?)(?:\.[^/]+)?|\.npmrc|\.pypirc|[._]netrc|\.git-credentials|\.docker\/config\.json|\.aws\/credentials|\.cargo\/credentials(?:\.toml)?)$|\.(?:pem|p12|pfx|key)$/i;
 const UNSUPPORTED_ZIP_ENTRY_RE = /(?:^|\/)(?:\.git|node_modules)(?:\/|$)|\.(?:zip|tar|gz|tgz|7z|rar)$/i;
 
@@ -50,11 +49,6 @@ const TOKEN_VALUE_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|
 
 const SCHEDULE_TRIGGERS = new Set(['', 'schedule', 'scheduled', 'time', 'cron', 'interval', 'daily', 'weekly', 'weekdays', 'monthly', 'hourly']);
 
-/**
- * Prompt the user pastes into a Grok Bot chat so the Bot exports its own state cleanly.
- * Explicitly asks for routine context/dependencies so Cindy's teammate AI can review and
- * adapt automations instead of blindly importing broken cloud-bound tasks.
- */
 export const GROK_BOT_EXPORT_PROMPT = `I'm migrating to Cindy and need a clean, machine-readable export of your setup.
 Do NOT change, pause, or delete anything in Grok Bot.
 Do NOT include any passwords, API keys, tokens, cookies, private keys, or .env contents.
@@ -131,7 +125,6 @@ async function pathExists(target: string): Promise<boolean> {
   }
 }
 
-/** Read-only existence probe for Grok Bot desktop install/config markers; never reads secrets or cookies. */
 export async function detectGrokBotInstallation(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -185,8 +178,6 @@ function grokCredentialField(name: string, value: unknown): boolean {
 }
 
 function grokCredentialSegment(name: string, value: unknown): boolean {
-  // A model's numeric token budget is not a token. Apply this exception only
-  // to the exact setting and a numeric value, not to arbitrary credential data.
   if (/^(?:min|max)[_-]?(?:(?:input|output|completion|new|context)[_-]?)?tokens$/i.test(name)
     && (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
       || typeof value === 'string' && /^\d+$/.test(value.trim()))) return false;
@@ -226,8 +217,6 @@ function isPrivateConnectorUrl(connectors: ReadonlySet<Record<string, unknown>>,
 
 function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<Record<string, unknown>>): void {
   const connectors = manifestConnectors(manifestBots ?? []);
-  // YAML aliases may visit the same object first as ordinary metadata and
-  // later as a credential. Verify each object once under each classification.
   const seenPublic = new WeakSet<object>();
   const seenCredential = new WeakSet<object>();
   const visit = (node: unknown, credential: boolean, depth: number, privateConnectorUrl = false): void => {
@@ -244,8 +233,6 @@ function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<Record<st
     for (const key in record) {
       if (!Object.hasOwn(record, key)) continue;
       const child = record[key];
-      // OpenBot's manifest key names a Bot. A key in any other object is
-      // classified by the same policy as a skill resource or connection.
       const botIdentity = key === 'key' && typeof child === 'string' && manifestBots?.has(record);
       const privateUrl = isPrivateConnectorUrl(connectors, record, key, child);
       visit(child, credential || !botIdentity && grokCredentialField(key, child), depth + 1, privateUrl);
@@ -261,7 +248,6 @@ function assertPlaceholderSecret(value: unknown): void {
   }
 }
 
-/** Only repair delimiters and trailing commas, never punctuation in a quoted value. */
 function repairJsonSyntax(raw: string): string {
   const changes: string[] = [];
   let start = 0;
@@ -290,8 +276,6 @@ function repairJsonSyntax(raw: string): string {
   return changes.length ? changes.join('') + raw.slice(start) : raw;
 }
 
-/** JSON.parse validates syntax but collapses repeated members. Check their
- * decoded names in the original text before trusting the parsed object. */
 function parseUnambiguousJson(text: string): unknown {
   const parsed: unknown = JSON.parse(text);
   const scopes: Array<Set<string> | undefined> = [];
@@ -333,9 +317,6 @@ function tryParseJsonObject(raw: string): Record<string, unknown> | undefined {
   return undefined;
 }
 
-/** Shared decoding for manifests and skills. An explicitly textual resource
- * must decode before we inspect it. Only opaque, unmarked assets may skip
- * text validation, and those are carried as bytes only. */
 function decodeGrokText(bytes: Buffer, required: boolean) {
   const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
     : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
@@ -351,8 +332,6 @@ function decodeGrokText(bytes: Buffer, required: boolean) {
   }
 }
 
-/** Java-properties continuation, escaping and separators are applied before
- * validating key segments and decoded values. Comments are never continued. */
 function* propertyAssignments(text: string): Iterable<[string, string]> {
   const parts: string[] = [];
   const decode = (input: string) => input.replace(/\\(?:u([0-9a-fA-F]{4})|(.))/g, (_, hex: string | undefined, char: string | undefined) => {
@@ -377,7 +356,6 @@ function assertAssignment(key: string, value: string): void {
   assertNoResourceUrlCredentials(value);
 }
 
-/** Validate decoded text before publishing it. Only the runtime entry uses canonical UTF-8. */
 function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; text?: string } {
   const structured = /\.(?:json|ya?ml|toml)$/i.test(name);
   const assignments = /\.(?:ini|cfg|conf|properties)$/i.test(name);
@@ -449,7 +427,6 @@ interface NormalizedGrokSkill {
   issue?: 'SKILL_ATTACHMENT_UNSUPPORTED' | 'IMPORT_ITEM_FAILED';
 }
 
-/** Null means the archive listed this resource but policy excludes its bytes. */
 type GrokZipFiles = Map<string, { bytes: Buffer; executable: boolean } | null>;
 
 interface NormalizedGrokRoutine {
@@ -610,8 +587,6 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
       if (parsed) {
         url = rawUrl;
         if (parsed.protocol === 'http:') {
-          // A review-only endpoint keeps its public route prefix. User info,
-          // query/fragment and capability path segments never become prose.
           const privateValues = new Set(urlCredentialValues(rawUrl, true));
           const route: string[] = [];
           for (const segment of parsed.pathname.split('/').filter(Boolean)) {
@@ -744,8 +719,6 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
   for (const [index, raw] of rawBots.entries()) {
     const name = sanitizeGrokBotText(string(raw.name)).trim().slice(0, 120);
     if (!name) continue;
-    // Charge the catalog metadata before normalization. Large but valid collections
-    // either fit the shared import budget or fail, never succeed with missing rows.
     for (const field of ['memories', 'user_facts', 'userFacts', 'skills', 'routines', 'apps', 'connectors', 'plugins']) {
       const rows = raw[field];
       if (Array.isArray(rows)) budget.reserve(rows.length * 256);
@@ -769,7 +742,6 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
           validateBotAvatarBuffer(bytes);
           avatarBytes = bytes;
         } catch {
-          // Invalid avatar bytes are ignored so the rest of the bot still imports cleanly.
         }
       }
     }
@@ -858,8 +830,6 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
   return bots;
 }
 
-// JSZip parses the directory without inflating it. Use Node's bounded inflater
-// on that same entry data so even a false declared size cannot exceed the cap.
 async function readBoundedZipEntry(entry: JSZip.JSZipObject, available: number, budget: ImportReadBudget): Promise<Buffer> {
   const data = (entry as JSZip.JSZipObject & { _data?: {
     uncompressedSize: number;
@@ -903,7 +873,6 @@ async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<
     }
     return { entry, path: normalizePosixZipPath(entry.unsafeOriginalName ?? entry.name) };
   });
-  // Strip a single wrapping top-level folder if the user re-zipped a directory (ignoring __MACOSX metadata).
   const realEntries = normalizedPaths.filter(item => !item.path.startsWith('__MACOSX/') && path.posix.basename(item.path) !== '.DS_Store');
   const topSegments = new Set(realEntries.map(item => item.path.split('/')[0]));
   const hasRootManifest = realEntries.some(item => /^(?:cindy-import|cindy-grok-bot-export|openbot-import|grok-bot-export)\.json$/i.test(item.path));
@@ -984,8 +953,6 @@ export async function parseGrokBotExportFromText(rawText: string, budget = creat
     const doc = extractJsonDocument(rawText);
     const bots = parseDocumentBots(doc, scoped!);
     const connectors = manifestConnectors(manifestBotRecords(doc));
-    // The paste source is host-memory only. Its private connector URLs are
-    // projected into connection items, never retained in the snapshot source.
     const sanitizedInline = JSON.stringify(doc, function (this: Record<string, unknown>, key, value: unknown) {
       return typeof value === 'string' && !isPrivateConnectorUrl(connectors, this, key, value) ? sanitizeGrokBotText(value) : value;
     });
@@ -1004,7 +971,6 @@ export async function parseGrokBotExportFromText(rawText: string, budget = creat
   return { bots, sources };
 }
 
-/** Auto-discover Grok Bot export files saved to ~/Downloads (ignoring .part files and symlinks). */
 export async function discoverGrokBotSources(home: string, budget = createImportBudget()): Promise<ImportSource[]> {
   const downloadsDir = path.join(home, 'Downloads');
   let entries: import('node:fs').Dirent[];
@@ -1026,7 +992,6 @@ export async function discoverGrokBotSources(home: string, budget = createImport
       const stat = await fs.lstat(fullPath);
       if (stat.isFile() && !stat.isSymbolicLink()) matched.push({ filePath: fullPath, mtimeMs: stat.mtimeMs });
     } catch {
-      // Ignore transient files disappearing during scan.
     }
   }
   matched.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -1037,13 +1002,11 @@ export async function discoverGrokBotSources(home: string, budget = createImport
       const { sources } = await parseGrokBotExportFromFile(candidate.filePath, budget);
       results.push(...sources);
     } catch {
-      // Malformed or unrelated files in Downloads should never block discovery of Hermes/OpenClaw or other valid exports.
     }
   }
   return results;
 }
 
-/** Build an ImportSnapshot from a Grok Bot source. Memories & automations default to unselected for AI-assisted review. */
 export async function inspectGrokBotSource(
   source: ImportSource,
   env: NodeJS.ProcessEnv = process.env,
@@ -1065,7 +1028,6 @@ export async function inspectGrokBotSource(
   const reviewRoutines: GrokBotReviewRoutine[] = [];
   const reviewApps: GrokBotReviewApp[] = [];
 
-  // 1. Personality (selected by default)
   const personalityParts = [
     bot.title ? `Role: ${bot.title}` : '',
     bot.instructions,
@@ -1084,7 +1046,6 @@ export async function inspectGrokBotSource(
     });
   }
 
-  // 2. Skills (selected by default; validated against Cindy's skill file rules)
   for (const skill of bot.skills) {
     const slug = normalizeBotSkillSlug(skill.key) || `skill-${fingerprint(skill.key).slice(0, 8)}`;
     let issue = skill.issue;
@@ -1109,7 +1070,6 @@ export async function inspectGrokBotSource(
     });
   }
 
-  // 3. Memories & user facts (unselected by default -> AI-assisted review in buddy chat)
   for (const [index, memory] of bot.memories.entries()) {
     const id = entryId(memory.role === 'user' ? 'user-fact' : 'memory', [bot.key, index, memory.content]);
     const label = memory.topic
@@ -1135,7 +1095,6 @@ export async function inspectGrokBotSource(
     });
   }
 
-  // 4. Remote MCP apps (unselected by default) + full connector checklist for review draft
   for (const app of bot.apps) {
     let appEntryId: string | undefined;
     if (app.url && app.transport && !app.reviewAddress) {
@@ -1155,7 +1114,6 @@ export async function inspectGrokBotSource(
       url: app.url === app.reviewAddress ? undefined : app.url, reviewAddress: app.reviewAddress, notes: app.notes });
   }
 
-  // 5. Automations (unselected by default, always paused -> AI-assisted context adaptation)
   const defaultTimezone = env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   for (const [index, routine] of bot.routines.entries()) {
     const id = entryId('automation', [bot.key, index, routine.name, routine.instruction]);
@@ -1177,8 +1135,6 @@ export async function inspectGrokBotSource(
         input = parseRoutineInput({ ...draft, triggers: [] });
         issues.push('AUTOMATION_TRIGGER_NEEDS_ADAPTER');
       } catch {
-        // The scheduler rejected the actual text even without a trigger.
-        // Keep the original for review; do not create a clipped routine.
         captureIssue = 'SOURCE_AUTOMATION_INVALID';
         issues.unshift(captureIssue);
       }
@@ -1225,7 +1181,6 @@ export async function inspectGrokBotSource(
     workspaceFiles: bot.workspaceFiles,
   };
 
-  // Drop raw pasted text once parsed into immutable snapshot items so checkpoints stay lean and redacted.
   const storedSource: ImportSource = ref.origin === 'text'
     ? { ...source, grokBot: { origin: 'text', botIndex: ref.botIndex, botKey: ref.botKey } }
     : source;
@@ -1247,10 +1202,6 @@ export interface RenderedGrokBotReview {
   pendingApps: number;
 }
 
-/**
- * Render a clean, redacted workspace review document for items not blindly imported.
- * The newly created buddy reads this file when the user asks to review and adapt them.
- */
 export function renderGrokBotReviewMarkdown(
   review: GrokBotReviewDraft,
   savedEntryIds: ReadonlySet<string>,
