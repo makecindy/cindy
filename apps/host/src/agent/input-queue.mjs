@@ -256,6 +256,11 @@ export function createInputQueue(deps) {
     function refuseWhileHeld() {
       if (profileHold) throw holdError(profileHold.reason);
     }
+    function assertLearnRevisionAvailable(id) {
+      if (deps.isLearnRevisionIsolated?.(id)) {
+        throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
+      }
+    }
     function holdIfHeld(id) {
       if (profileHold) holdTaskForProfile(coordinator, id);
       if (deps.isWorktreeProvisioningBlocked?.(id)) {
@@ -472,7 +477,7 @@ export function createInputQueue(deps) {
       },
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
-      && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false;
+      && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
     const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
@@ -1092,6 +1097,7 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        assertLearnRevisionAvailable(id);
         assertTaskNotBeingRemoved(id);
         assertTaskAcceptsInput(id);
         const continuationNotQueued = () => throwIpcError(
@@ -1140,6 +1146,7 @@ export function createInputQueue(deps) {
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
@@ -1333,9 +1340,11 @@ export function createInputQueue(deps) {
         });
       },
       send(id, message, createOpts, sendOpts) {
+        assertLearnRevisionAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
@@ -1377,8 +1386,10 @@ export function createInputQueue(deps) {
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
+        assertLearnRevisionAvailable(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');

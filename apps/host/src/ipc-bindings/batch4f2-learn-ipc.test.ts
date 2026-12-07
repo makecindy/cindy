@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createInputQueue } from '../agent/input-queue.mjs';
 import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
 import { deliverHostPluginPush } from '../../../desktop/src/main/hostPluginPushDelivery.js';
 import { createLearnPorts } from '../agent/learn-ports.js';
@@ -159,12 +161,15 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
   t.after(async () => { acceptTurn.resolve(); await learn.retire(); });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly).learn;
   let beforeReply: (() => Promise<void>) | undefined;
+  const proposalRequested = Promise.withResolvers<void>();
   const route = createHostIpcRoute({
     entries: HOST_IPC_FAMILIES.learn, bindings, instanceId, readOwnerStamp: () => owner, assertWritable: gate,
     captureReplyScope: createHostReplyScopes(assembly),
   });
   const routed = { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
-    const reply = await route.handle(request);
+    const pending = route.handle(request);
+    if (request.channel === 'learn:get-proposal-diff') proposalRequested.resolve();
+    const reply = await pending;
     if (request.channel === (options.replyChannel ?? 'learn:list-runs')) await beforeReply?.();
     return reply;
   } };
@@ -212,6 +217,7 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
     return dir;
   };
   return {
+    server, proposalRequested: proposalRequested.promise,
     root, home, raw, owner: () => owner, url, eventRuntime: events.replay({}).runtime, learn, observed, when, invoke, seed, proposal, history, fake,
     events, proxy,
     collectProfile: () => {
@@ -245,6 +251,14 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
 
 const list = (f: Awaited<ReturnType<typeof fixture>>) =>
   f.invoke<{ ready: boolean; runs: LearnRunPublic[] }>('list-runs');
+
+async function until(description: string, ready: () => boolean | Promise<boolean>) {
+  const deadline = performance.now() + 3_000;
+  while (!await ready()) {
+    assert.ok(performance.now() < deadline, description);
+    await delay(10);
+  }
+}
 
 test('Learn history is read-only during hold and cold recovery never dispatches interrupted work', async t => {
   const f = await fixture(t);
@@ -280,7 +294,7 @@ test('Learn recovery keeps a running turn’s staging until a failed retirement 
   await f.hold();
   assert.equal(attempts, 1);
   await f.release();
-  assert.equal(attempts, 2);
+  await until('the held Learn turn is retried', () => attempts === 2);
   await assert.rejects(f.invoke('get-proposal-diff', { runId }), { code: 'PRECONDITION_FAILED' });
   assert.equal((await list(f)).runs[0]?.status, 'distilling');
   assert.ok(fs.existsSync(cwd));
@@ -295,6 +309,8 @@ test('Learn recovery keeps a running turn’s staging until a failed retirement 
   assert.equal((await list(f)).runs[0]?.status, 'distilling');
   confirmDrain.resolve();
   await recovery;
+  await until('the interrupted run is recovered and swept', async () =>
+    !fs.existsSync(cwd) && (await list(f)).runs[0]?.status === 'failed');
   assert.equal((await list(f)).runs[0]?.status, 'failed');
   assert.equal(fs.existsSync(cwd), false);
   assert.equal(f.creations(), 1);
@@ -314,6 +330,7 @@ test('Learn cancel returns its durable receipt while turn drain still needs retr
 
   f.setDrainGate(async () => {});
   await f.learn.recover();
+  await until('cancelled staging is swept after its drain', () => !fs.existsSync(cwd));
   assert.equal((await list(f)).runs[0]?.status, 'cancelled');
   assert.equal(fs.existsSync(cwd), false);
 });
@@ -351,12 +368,14 @@ test('Learn retirement waits for the original revision session to close before s
   } });
   await f.hold();
   const recovery = f.release();
-  assert.equal(await Promise.race([closeStarted.promise.then(() => 'closing'), recovery?.then(() => 'recovered')]), 'closing');
+  await closeStarted.promise;
   assert.equal(f.fake.getSession(run.sessionId), session);
   assert.equal((await list(f)).runs[0]?.status, 'awaiting-review');
   assert.ok(fs.existsSync(path.join(workingCopy, 'SKILL.md')));
   confirmClose.resolve();
   await recovery;
+  await until('the expired proposal is recovered and swept after close', async () =>
+    !fs.existsSync(workingCopy) && (await list(f)).runs[0]?.status === 'expired');
   assert.equal(f.fake.getSession(run.sessionId), null);
   assert.equal((await list(f)).runs[0]?.status, 'expired');
   assert.equal(fs.existsSync(workingCopy), false);
@@ -382,12 +401,14 @@ test('Learn retries a failed old-owner drain during recovery without reopening t
   assert.ok(fs.existsSync(cwd));
   await f.switchOwner(ownerId);
   await f.learn.recover();
+  await until('the previous owner recovers only after its turn has drained', async () =>
+    !fs.existsSync(cwd) && (await list(f)).runs[0]?.status === 'failed');
   assert.equal(attempts, 2);
   assert.equal((await list(f)).runs[0]?.status, 'failed');
   assert.equal(fs.existsSync(cwd), false);
 });
 
-test('a hung Learn revision close does not block a later owner boundary or release its staging', async t => {
+test('a hung Learn revision close isolates every entry without blocking owner boundaries or accumulating handlers', { timeout: 15_000 }, async t => {
   const f = await fixture(t);
   const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
   const { runId } = await f.invoke<{ runId: string }>('start',
@@ -418,39 +439,111 @@ test('a hung Learn revision close does not block a later owner boundary or relea
     session.emitStatus('closed');
   } });
 
-  try {
-    await f.learn.retire();
-    assert.equal(attempts, 1);
-    await f.switchOwner('fixture-b');
-    await f.learn.recover();
-    await retryStarted.promise;
-    assert.deepEqual((await list(f)).runs, []);
-
-    await f.learn.retire();
-    const boundary = f.learn.retire();
-    const nextTurn = new Promise<boolean>(resolve => setImmediate(resolve, false));
-    assert.equal(await Promise.race([boundary.then(() => true), nextTurn]), true,
-      'the second retirement on B must not wait for A');
-    await f.switchOwner('fixture-c');
-    await f.learn.recover();
-    assert.equal(f.owner().dataOwnerId, 'fixture-c');
-    assert.deepEqual((await list(f)).runs, []);
+  const failures: string[] = [];
+  const pending: Promise<unknown>[] = [];
+  async function bounded<T>(name: string, work: Promise<T> | undefined) {
+    const expired = Symbol(name);
+    const timer = new AbortController();
+    try {
+      const result = await Promise.race([work, delay(2_000, expired, { signal: timer.signal })]);
+      if (result === expired) failures.push(name + ' waited for the old close');
+      else return result;
+    } finally { timer.abort(); }
+  }
+  async function enter(id: string) {
+    await bounded('retire before ' + id, f.learn.retire());
+    await bounded('pause before ' + id, f.server.pauseOwnerRequests());
+    await bounded('switch to ' + id, f.switchOwner(id));
+    f.server.resumeOwnerRequests();
+  }
+  const preserve = () => {
     assert.equal(session.running, true);
     assert.deepEqual(fs.readFileSync(skill), originalSkill);
     assert.deepEqual(fs.readFileSync(f.history), originalHistory);
+  };
+  try {
+    await enter('fixture-b');
+    assert.equal(attempts, 1);
+    await bounded('recover B', f.learn.recover());
+    await bounded('start A retry', retryStarted.promise);
+    assert.deepEqual((await list(f)).runs, []);
 
-    await f.switchOwner(ownerId);
-    const recovery = f.learn.recover();
-    assert.equal((await list(f)).runs[0]?.status, 'awaiting-review');
-    assert.deepEqual(fs.readFileSync(skill), originalSkill);
-    assert.deepEqual(fs.readFileSync(f.history), originalHistory);
+    const observed = new Map<Promise<unknown>, number>();
+    const originalCatch = Promise.prototype.catch;
+    const originalThen = Promise.prototype.then;
+    const observe = (promise: Promise<unknown>, caller?: string) => {
+      if (caller?.includes('learn-runtime.ts:')) observed.set(promise, (observed.get(promise) ?? 0) + 1);
+    };
+    try {
+      Promise.prototype.catch = function (handler) {
+        observe(this, new Error().stack?.split('\n')[2]);
+        return originalCatch.call(this, handler);
+      };
+      Promise.prototype.then = function (fulfilled, rejected) {
+        observe(this, new Error().stack?.split('\n')[2]);
+        return Reflect.apply(originalThen, this, [fulfilled, rejected]);
+      };
+      for (let index = 0; index < 16; index++) await bounded('repeat recover B', f.learn.recover());
+    } finally {
+      Promise.prototype.catch = originalCatch;
+      Promise.prototype.then = originalThen;
+    }
+    const maxHandlers = Math.max(0, ...observed.values());
+    if (maxHandlers > 1) failures.push('one hung close received ' + maxHandlers + ' handlers during repeated recovery');
+    await enter('fixture-c');
+    await bounded('recover C', f.learn.recover());
+    assert.deepEqual((await list(f)).runs, []);
+    preserve();
+
+    await enter(ownerId);
+    const recovery = Promise.resolve(f.learn.recover());
+    pending.push(recovery);
+    const requests = [
+      ['get-proposal-diff', { runId }], ['apply', { runId }], ['discard', { runId }], ['cancel', { runId }],
+      ['start', { input: 'another Learn run', sourceKind: 'freetext', originSessionId: origin.id }],
+    ] as const;
+    const responses = requests.map(([name, args]) => {
+      const response = f.invoke(name, args).then(() => 'accepted', error => error.code ?? 'unclassified');
+      pending.push(response);
+      return bounded(name, response).then(code => {
+        if (code !== undefined && code !== 'PRECONDITION_FAILED') failures.push(name + ' returned ' + code);
+      });
+    });
+    await bounded('proposal request reached the server', f.proposalRequested);
+    const listed = await bounded('list-runs', list(f));
+    assert.equal(listed?.runs[0]?.status, 'awaiting-review');
+
+    const revisionQueue = createInputQueue({
+      getMaker: () => f.fake, hub: f.events,
+      isLearnRevisionIsolated: (id: string) => f.learn.isRevisionIsolated?.(id) ?? false,
+    });
+    const revision = Promise.resolve().then(() => revisionQueue.enqueue(session.id, {
+      clientId: 'isolated-revision', text: 'Revise the proposal',
+    })).then(() => 'accepted', error => error.code ?? 'unclassified');
+    const revisionCode = await bounded('revision enqueue', revision);
+    if (revisionCode !== 'PRECONDITION_FAILED') failures.push('revision returned ' + revisionCode);
+
+    await Promise.all(responses);
+    await bounded('recover reentered A', recovery);
+    await bounded('retire reentered A', f.learn.retire());
+    const pause = f.server.pauseOwnerRequests();
+    pending.push(pause);
+    await bounded('pauseOwnerRequests after reentry', pause);
+    preserve();
+    assert.equal(attempts, 2);
     confirmClose.resolve();
-    await recovery;
+    await Promise.allSettled(pending);
+    f.server.resumeOwnerRequests();
+    await f.learn.recover();
+    await until('A recovers its history and sweeps staging only after close', async () =>
+      !fs.existsSync(workingCopy) && (await list(f)).runs[0]?.status === 'expired');
     assert.equal(f.fake.getSession(run.sessionId), null);
     assert.equal((await list(f)).runs[0]?.status, 'expired');
     assert.equal(fs.existsSync(workingCopy), false);
     await f.learn.recover();
     assert.equal(attempts, 2);
+    t.diagnostic('maximum handlers added per promise during 16 recoveries: ' + maxHandlers + '; close attempts: ' + attempts);
+    assert.deepEqual(failures, []);
   } finally {
     confirmClose.resolve();
   }
@@ -483,7 +576,7 @@ test('Learn discard returns its durable receipt when staging cleanup fails after
   assert.ok(refusedCleanup);
   assert.ok(fs.existsSync(staging));
   await f.learn.recover();
-  assert.equal(fs.existsSync(staging), false);
+  await until('discarded staging is swept after cleanup failure', () => !fs.existsSync(staging));
 });
 
 test('Learn finalizes a list reply against the owner generation after the handler resolves', async t => {

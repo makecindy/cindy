@@ -23,7 +23,13 @@ type Active = {
   startup: Promise<unknown>;
   off(): void;
   starting: boolean;
-  draining?: Promise<void>;
+  revisionSessions: Set<string>;
+};
+
+type Retirement = {
+  previous: Active;
+  attempt?: 'initial' | 'retry';
+  retryAfterInitial: boolean;
 };
 
 export interface HostLearnRuntimeDeps extends HostLearnStorageDeps {
@@ -39,29 +45,42 @@ export interface HostLearnRuntimeDeps extends HostLearnStorageDeps {
 export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
   const storage = createHostLearnStorage(deps);
   let active: Active | undefined;
-  const retiring = new Map<string, Active>();
+  const retiring = new Map<string, Retirement>();
+  let deferredOwner: LearnCall['owner'] | undefined;
 
-  function drain(previous: Active) {
-    return previous.draining ??= previous.controller.dispose({ persist: false }).then(() => {
+  function drain(retirement: Retirement, attempt: NonNullable<Retirement['attempt']>) {
+    if (retirement.attempt) {
+      if (retirement.attempt === 'initial' && attempt === 'retry') retirement.retryAfterInitial = true;
+      return;
+    }
+    retirement.attempt = attempt;
+    const { previous } = retirement;
+    void previous.controller.dispose({ persist: false }).then(() => {
       retiring.delete(previous.scope.ownerId);
-    }).finally(() => { previous.draining = undefined; });
+      const owner = deferredOwner;
+      if (!owner || previous.scope.ownerId !== owner.dataOwnerId) return;
+      deferredOwner = undefined;
+      if (canRecover(owner)) void recoverWriter(owner);
+    }, () => {
+      retirement.attempt = undefined;
+      deps.log.warn('Learn runtime retirement did not complete cleanly');
+      if (retirement.retryAfterInitial) {
+        retirement.retryAfterInitial = false;
+        drain(retirement, 'retry');
+      }
+    });
   }
 
   async function retire() {
     storage.retire();
-    if (!active) {
-      const owner = deps.readOwnerStamp();
-      const previous = owner.dataOwnerId ? retiring.get(owner.dataOwnerId) : undefined;
-      if (previous && matchesHostIpcOwnerStamp(previous.scope.owner, owner)) {
-        await previous.draining?.catch(() => undefined);
-      }
-      return;
-    }
+    deferredOwner = undefined;
+    if (!active) return;
     const previous = active;
     active = undefined;
     previous.off();
-    retiring.set(previous.scope.ownerId, previous);
-    await drain(previous).catch(() => deps.log.warn('Learn runtime retirement did not complete cleanly'));
+    const retirement = { previous, retryAfterInitial: false };
+    retiring.set(previous.scope.ownerId, retirement);
+    drain(retirement, 'initial');
   }
 
   async function writer(owner: LearnCall['owner'], signal?: AbortSignal) {
@@ -71,19 +90,23 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     }
     const maker = deps.maker();
     if (!maker || !deps.isReady()) throwIpcError('PRECONDITION_FAILED', 'Learn runtime is not ready');
-    if (active && !active.scope.isCurrentWriter(owner)) retire();
-    const scope = storage.writer(owner);
-    const previous = retiring.get(scope.ownerId);
-    if (previous) {
-      try { await drain(previous); }
-      catch { throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained'); }
+    if (active && !active.scope.isCurrentWriter(owner)) void retire();
+    if (owner.dataOwnerId && retiring.has(owner.dataOwnerId)) {
+      throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
     }
+    const scope = storage.writer(owner);
     signal?.throwIfAborted();
     scope.assertWrite();
     if (!active) {
       const ports = createLearnPorts(deps.ports, maker, scope, deps.input.profileRouteStartupSignal(), deps.log);
+      const revisionSessions = new Set<string>();
       const controller = new LearnController({
         ...ports,
+        async createSession(options) {
+          const session = await ports.createSession(options);
+          revisionSessions.add(session.id);
+          return session;
+        },
         isTerminalErrorEvent: event => isTerminalAgentErrorEvent(event as AgentEvent),
         store: scope.store,
         applyProposal: createHostLearnApply(scope, scope.ownerId),
@@ -102,11 +125,16 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
         }),
       }, createHostLearnTurnDriver(deps.input, scope.assertWrite));
       const started: Active = {
-        scope, controller, starting: false,
+        scope, controller, starting: false, revisionSessions,
         startup: Promise.resolve(deps.ports.recoverInstalls(owner)).then(() => {
           scope.assertWrite();
           return controller.resume();
-        }).then(keep => scope.staging.sweepOrphans(keep)),
+        }).then(keep => {
+          for (const run of scope.store.list()) {
+            if (run.sessionId) revisionSessions.add(run.sessionId);
+          }
+          return scope.staging.sweepOrphans(keep);
+        }),
         off: maker.on(event => { if (event.type === 'session:created') controller.notifySessionAlive(event.session); }),
       };
       active = started;
@@ -236,22 +264,34 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     }
   };
 
+  function canRecover(owner: LearnCall['owner']) {
+    return deps.isReady() && !deps.isOwnerBoundaryPending() && matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp());
+  }
+
+  function recoverWriter(owner: LearnCall['owner']) {
+    return writer(owner).then(() => undefined, error => {
+      if (matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp()) && !isIpcError(error)) {
+        deps.log.warn('Learn recovery is pending');
+      }
+    });
+  }
+
   return {
     operations, retire,
     tools: { authorizeSkillLearning, skillLearning },
+    isRevisionIsolated(sessionId: string) {
+      const { dataOwnerId } = deps.readOwnerStamp();
+      const retirement = dataOwnerId ? retiring.get(dataOwnerId) : undefined;
+      return retirement?.previous.revisionSessions.has(sessionId) ?? false;
+    },
     recover() {
-      if (!deps.isReady() || deps.isOwnerBoundaryPending()) return;
       const owner = deps.readOwnerStamp();
-      for (const [ownerId, previous] of retiring) {
-        if (ownerId === owner.dataOwnerId) continue;
-        const retry = previous.draining?.catch(() => drain(previous)) ?? drain(previous);
-        void retry.catch(() => deps.log.warn('Previous Learn owner retirement is pending'));
-      }
-      return writer(owner).then(() => undefined, error => {
-        if (matchesHostIpcOwnerStamp(owner, deps.readOwnerStamp()) && !isIpcError(error)) {
-          deps.log.warn('Learn recovery is pending');
-        }
-      });
+      if (!canRecover(owner)) return;
+      if (active && !active.scope.isCurrentWriter(owner)) void retire();
+      const isolated = !!owner.dataOwnerId && retiring.has(owner.dataOwnerId);
+      deferredOwner = isolated ? owner : undefined;
+      for (const retirement of retiring.values()) drain(retirement, 'retry');
+      if (!isolated) return recoverWriter(owner);
     },
   };
 }
