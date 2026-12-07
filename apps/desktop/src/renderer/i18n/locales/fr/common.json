@@ -8943,9 +8943,16 @@
           "slotAria": "AG{{slot}} ouvre la tâche récente {{position}}",
           "role": {
             "label": "Rôle de la touche",
-            "description": "Une touche de tâche change de tâche et affiche son statut par l'éclairage. Une touche d'action exécute un raccourci et peut recevoir un keycap.",
+            "description": "Une touche de tâche change de tâche et affiche son statut par l'éclairage. Une touche d'action exécute un raccourci et peut recevoir un keycap. Ouvrir un ami ouvre la conversation principale d'un ami.",
             "task": "Touche de tâche",
-            "action": "Touche d'action"
+            "action": "Touche d'action",
+            "bot": "Ouvrir un ami",
+            "descriptions": {
+              "task": "Change de tâche selon l’ordre défini et indique le statut par l’éclairage.",
+              "action": "Exécute un raccourci et permet de choisir un keycap.",
+              "bot": "Ouvre directement la conversation principale de l’ami sélectionné."
+            },
+            "taskDisabledMerged": "Séparez cette touche avant de la définir comme touche de tâche"
           },
           "taskHint": "Un keycap transparent est recommandé pour que le statut des tâches s'affiche en différentes couleurs."
         },
@@ -8994,12 +9001,32 @@
         },
         "actions": {
           "choose": "Choisir une action",
+          "openBot": "Ouvrir un ami",
+          "botUnavailable": "Ami indisponible",
           "none": "Aucune action",
           "tasks": "Tâches",
           "commands": "Commandes",
           "keycaps": "Keycaps",
           "skills": "Skills",
-          "voice": "Saisie vocale"
+          "voice": "Saisie vocale",
+          "openBotDescription": "Ouvre directement la conversation principale de l’ami sélectionné.",
+          "chooseBot": "Choisir un ami",
+          "botGroups": {
+            "local": "Cet ordinateur",
+            "remote": "Autres ordinateurs",
+            "hidden": "Masqués"
+          },
+          "botLoading": "Chargement des amis…",
+          "botLoadError": "Impossible de charger les amis",
+          "botRetry": "Réessayer",
+          "botEmpty": "Aucun ami disponible",
+          "botUnavailableNamed": "{{name}} (Indisponible)",
+          "botPausedNamed": "{{name}} (En pause)",
+          "botOffline": "Hors ligne",
+          "botDeviceOffline": "{{device}} · Hors ligne",
+          "botUnavailableNotice": "Cet ami est indisponible. Choisissez un autre ami ou passez en Touche de tâche ou Touche d’action.",
+          "botPausedNotice": "Cet ami est en pause. Appuyer sur la touche ouvre sa conversation pour le reprendre.",
+          "botEmptyNotice": "Créez ou ajoutez d’abord un ami dans la barre latérale."
         },
         "layout": {
           "editor": {
@@ -9013,13 +9040,13 @@
             "assignedShortcut": "Action attribuée",
             "selectKeycap": "Sélectionner le keycap {{keycap}}",
             "keyTitle": "Modifier la touche",
-            "keyDescription": "Les touches de tâche ouvrent des tâches et affichent des voyants de statut. Les touches d'action exécutent des raccourcis et peuvent utiliser un keycap.",
+            "keyDescription": "Choisissez le rôle et l’action de cette touche.",
             "blank": "Vierge"
           },
           "keyboard": {
             "indicator": "Voyants de statut",
             "title": "Disposition",
-            "description": "Cliquez sur un keycap pour choisir son libellé et son action intégrée.",
+            "description": "Cliquez sur une touche, le joystick ou la molette pour modifier son rôle, son action, son ami ou son keycap.",
             "analogStick": "Joystick",
             "encoder": "Molette"
           },
@@ -9490,7 +9517,8 @@
           "voiceDescription": "Maintenez pour la saisie vocale, relâchez pour arrêter.",
           "commands": "Commandes",
           "skills": "Skills",
-          "choose": "Choisir une action"
+          "choose": "Choisir une action",
+          "botUnavailableNotice": "Cet ami est indisponible. Choisissez un autre ami ou sélectionnez une autre action."
         },
         "errors": {
           "load": "Impossible de charger les paramètres de la manette",

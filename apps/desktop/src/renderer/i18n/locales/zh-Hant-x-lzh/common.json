@@ -8786,9 +8786,16 @@
           "slotAria": "AG{{slot}} 啟最近第 {{position}} 則差事",
           "role": {
             "label": "鍵之用",
-            "description": "差事鍵用以切換差事，並以燈光示其狀。動作鍵用以行捷徑，且可易鍵帽。",
+            "description": "差事鍵用以切換差事，並以燈光示其狀；動作鍵用以行捷徑，且可易鍵帽；喚同伴直啟所選同伴的主談。",
             "task": "差事鍵",
-            "action": "動作鍵"
+            "action": "動作鍵",
+            "bot": "喚同伴",
+            "descriptions": {
+              "task": "循序切換差事，並以燈光示其行狀。",
+              "action": "行所定捷徑，亦可易實體鍵帽。",
+              "bot": "一按直啟所選同伴的主談。"
+            },
+            "taskDisabledMerged": "須先拆為二鍵，方可設為差事鍵"
           },
           "taskHint": "宜用透明鍵帽，差事之狀自有異色流光示之。"
         },
@@ -8837,12 +8844,32 @@
         },
         "actions": {
           "choose": "擇動作",
+          "openBot": "喚同伴",
+          "botUnavailable": "同伴暫不可用",
           "none": "無所為",
           "tasks": "差事",
           "commands": "令",
           "keycaps": "鍵帽",
           "skills": "技藝",
-          "voice": "聲入"
+          "voice": "聲入",
+          "openBotDescription": "直啟所選同伴的主談。",
+          "chooseBot": "擇同伴",
+          "botGroups": {
+            "local": "此機",
+            "remote": "他機",
+            "hidden": "已隱"
+          },
+          "botLoading": "方載同伴…",
+          "botLoadError": "未能載入同伴名錄",
+          "botRetry": "重試",
+          "botEmpty": "暫無可擇同伴",
+          "botUnavailableNamed": "{{name}}（不可用）",
+          "botPausedNamed": "{{name}}（已暫停）",
+          "botOffline": "離線",
+          "botDeviceOffline": "{{device}} · 離線",
+          "botUnavailableNotice": "原同伴已不可用，另擇他位，或改此鍵為差事鍵、動作鍵。",
+          "botPausedNotice": "此同伴方暫停，按下將啟其談頁以復之。",
+          "botEmptyNotice": "先於側欄新建或延請同伴，再繫於此鍵。"
         },
         "layout": {
           "editor": {
@@ -8856,13 +8883,13 @@
             "assignedShortcut": "已配動作",
             "selectKeycap": "擇鍵帽 {{keycap}}",
             "keyTitle": "修按鍵",
-            "keyDescription": "差事鍵啟差事並示狀態燈；動作鍵行捷徑，且可擇鍵帽。",
+            "keyDescription": "定此鍵之用與所行之事。",
             "blank": "空"
           },
           "keyboard": {
             "indicator": "狀態燈",
             "title": "佈局",
-            "description": "點鍵帽，擇其標籤與預設動作。",
+            "description": "點任一鍵、搖桿或旋鈕，調其用、動作、同伴或鍵帽。",
             "analogStick": "搖桿",
             "encoder": "旋鈕"
           },
@@ -9333,7 +9360,8 @@
           "voiceDescription": "按住以聲入，鬆手即止。",
           "commands": "令",
           "skills": "技藝",
-          "choose": "擇其功"
+          "choose": "擇其功",
+          "botUnavailableNotice": "原同伴已不可用，另擇他位，或改設他用。"
         },
         "errors": {
           "load": "手把之設讀取未成",

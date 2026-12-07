@@ -8786,9 +8786,16 @@
           "slotAria": "AG{{slot}} で最近の {{position}} 件目のタスクを開く",
           "role": {
             "label": "キーの役割",
-            "description": "タスクキーはタスクを切り替え、ライトで状態を示します。アクションキーはショートカットを実行し、キーキャップも選べます。",
+            "description": "タスクキーはタスクを切り替え、ライトで状態を示します。アクションキーはショートカットを実行し、キーキャップも選べます。仲間を開くキーは選んだ仲間との会話を開きます。",
             "task": "タスクキー",
-            "action": "アクションキー"
+            "action": "アクションキー",
+            "bot": "仲間を開く",
+            "descriptions": {
+              "task": "タスク順にタスクを切り替え、ライトで状態を表示します。",
+              "action": "ショートカット動作を実行し、キーキャップも選べます。",
+              "bot": "押すと選んだ仲間とのメイン会話を直接開きます。"
+            },
+            "taskDisabledMerged": "タスクキーにするには、先に2つのキーに分割してください"
           },
           "taskHint": "透明なキーキャップがおすすめです。タスクの状態は色の違うライトで表示されます。"
         },
@@ -8837,12 +8844,32 @@
         },
         "actions": {
           "choose": "アクションを選択",
+          "openBot": "仲間を開く",
+          "botUnavailable": "仲間を利用できません",
           "none": "アクションなし",
           "tasks": "タスク",
           "commands": "コマンド",
           "keycaps": "キーキャップ",
           "skills": "スキル",
-          "voice": "音声入力"
+          "voice": "音声入力",
+          "openBotDescription": "選んだ仲間とのメイン会話を直接開きます。",
+          "chooseBot": "仲間を選択",
+          "botGroups": {
+            "local": "このコンピュータ",
+            "remote": "他のコンピュータ",
+            "hidden": "非表示"
+          },
+          "botLoading": "仲間を読み込み中…",
+          "botLoadError": "仲間を読み込めませんでした",
+          "botRetry": "再試行",
+          "botEmpty": "利用できる仲間がいません",
+          "botUnavailableNamed": "{{name}}（利用不可）",
+          "botPausedNamed": "{{name}}（一時停止）",
+          "botOffline": "オフライン",
+          "botDeviceOffline": "{{device}} · オフライン",
+          "botUnavailableNotice": "この仲間は利用できません。別の仲間を選ぶか、役割をタスクキーまたはアクションキーに変更してください。",
+          "botPausedNotice": "この仲間は一時停止中です。キーを押すと再開できる会話ページを開きます。",
+          "botEmptyNotice": "サイドバーで仲間を作成または追加してから割り当ててください。"
         },
         "layout": {
           "editor": {
@@ -8856,13 +8883,13 @@
             "assignedShortcut": "割り当てられたアクション",
             "selectKeycap": "キーキャップ {{keycap}} を選択",
             "keyTitle": "キーを編集",
-            "keyDescription": "タスクキーはタスクを開きステータスライトを表示します。アクションキーはショートカットを実行し、キーキャップを選べます。",
+            "keyDescription": "このキーの役割と動作を設定します。",
             "blank": "ブランク"
           },
           "keyboard": {
             "indicator": "ステータスライト",
             "title": "配置",
-            "description": "キーキャップをクリックしてラベルと組み込みアクションを選択します。",
+            "description": "キー、スティック、ノブをクリックして、役割・動作・仲間・キーキャップを変更します。",
             "analogStick": "ジョイスティック",
             "encoder": "エンコーダー"
           },
@@ -9333,7 +9360,8 @@
           "voiceDescription": "押している間は音声入力し、離すと終了します。",
           "commands": "コマンド",
           "skills": "スキル",
-          "choose": "機能を選択"
+          "choose": "機能を選択",
+          "botUnavailableNotice": "この仲間は利用できません。別の仲間を選ぶか、別の機能に変更してください。"
         },
         "errors": {
           "load": "コントローラー設定を読み込めませんでした",

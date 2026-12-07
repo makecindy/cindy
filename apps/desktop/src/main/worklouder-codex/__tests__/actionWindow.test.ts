@@ -51,7 +51,7 @@ describe('workLouderCodexActionWindowTarget', () => {
 });
 
 describe('createWorkLouderCodexActiveWindowRouter', () => {
-  it('routes send to the focused secondary window and task switching to main', () => {
+  it('routes send to the focused secondary window and task or companion switching to main', () => {
     const main = fakeWindow('main');
     const secondary = fakeWindow('secondary');
     const router = createWorkLouderCodexActiveWindowRouter({
@@ -62,6 +62,7 @@ describe('createWorkLouderCodexActiveWindowRouter', () => {
 
     expect(router.resolve({ type: 'command', commandId: 'composer.submit' })).toBe(secondary);
     expect(router.resolve({ type: 'command', commandId: 'session.selectNext' })).toBe(main);
+    expect(router.resolve({ type: 'bot', botId: 'bot_stable' })).toBe(main);
   });
 
   it('does not steal send from a utility window back to the main Cindy window', () => {

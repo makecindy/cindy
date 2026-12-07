@@ -56,6 +56,11 @@ export function readRemoteBots(): readonly RemoteBot[] {
   return owner ? snapshot : empty;
 }
 
+/** Subscribe to the synced remote-bot mirror without requiring AuthProvider. */
+export function useRemoteBotsMirror(): readonly RemoteBot[] {
+  return useSyncExternalStore(subscribe, readRemoteBots, readRemoteBots);
+}
+
 export function useRemoteBots(): readonly RemoteBot[] {
   const { dataOwnerId, isAuthenticated } = useAuth();
   const rows = useSyncExternalStore(subscribe, () => snapshot);

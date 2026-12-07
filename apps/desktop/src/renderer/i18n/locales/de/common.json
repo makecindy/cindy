@@ -8848,9 +8848,16 @@
           "slotAria": "AG{{slot}} öffnet die {{position}}. zuletzt verwendete Aufgabe",
           "role": {
             "label": "Tastenfunktion",
-            "description": "Eine Aufgabentaste wechselt zwischen Aufgaben und zeigt deren Status durch Beleuchtung an. Eine Aktionstaste führt eine Schnellaktion aus und kann eine Tastenkappe tragen.",
+            "description": "Eine Aufgabentaste wechselt zwischen Aufgaben und zeigt deren Status durch Beleuchtung an. Eine Aktionstaste führt eine Schnellaktion aus und kann eine Tastenkappe tragen. Freund öffnen öffnet den Hauptchat eines Freundes.",
             "task": "Aufgabentaste",
-            "action": "Aktionstaste"
+            "action": "Aktionstaste",
+            "bot": "Freund öffnen",
+            "descriptions": {
+              "task": "Wechselt Aufgaben in Aufgabenreihenfolge und zeigt den Status per Beleuchtung.",
+              "action": "Führt eine Schnellaktion aus und lässt dich eine Tastenkappe wählen.",
+              "bot": "Öffnet beim Drücken direkt den Hauptchat des gewählten Freundes."
+            },
+            "taskDisabledMerged": "Taste zuerst teilen, um sie als Aufgabentaste festzulegen"
           },
           "taskHint": "Eine transparente Tastenkappe wird empfohlen, damit der Aufgabenstatus in verschiedenen Farben angezeigt werden kann."
         },
@@ -8899,12 +8906,32 @@
         },
         "actions": {
           "choose": "Aktion wählen",
+          "openBot": "Freund öffnen",
+          "botUnavailable": "Freund nicht verfügbar",
           "none": "Keine Aktion",
           "tasks": "Aufgaben",
           "commands": "Befehle",
           "keycaps": "Tastenkappen",
           "skills": "Skills",
-          "voice": "Spracheingabe"
+          "voice": "Spracheingabe",
+          "openBotDescription": "Öffnet direkt den Hauptchat des ausgewählten Freundes.",
+          "chooseBot": "Freund wählen",
+          "botGroups": {
+            "local": "Dieser Computer",
+            "remote": "Andere Computer",
+            "hidden": "Ausgeblendet"
+          },
+          "botLoading": "Freunde werden geladen…",
+          "botLoadError": "Freunde konnten nicht geladen werden",
+          "botRetry": "Erneut versuchen",
+          "botEmpty": "Keine Freunde verfügbar",
+          "botUnavailableNamed": "{{name}} (Nicht verfügbar)",
+          "botPausedNamed": "{{name}} (Pausiert)",
+          "botOffline": "Offline",
+          "botDeviceOffline": "{{device}} · Offline",
+          "botUnavailableNotice": "Dieser Freund ist nicht verfügbar. Wähle einen anderen Freund oder wechsle zu Aufgabentaste oder Aktionstaste.",
+          "botPausedNotice": "Dieser Freund ist pausiert. Beim Drücken öffnet sich der Chat zum Fortsetzen.",
+          "botEmptyNotice": "Erstelle oder füge zuerst einen Freund in der Seitenleiste hinzu."
         },
         "layout": {
           "editor": {
@@ -8918,13 +8945,13 @@
             "assignedShortcut": "Zugewiesene Aktion",
             "selectKeycap": "Tastenkappe {{keycap}} auswählen",
             "keyTitle": "Taste bearbeiten",
-            "keyDescription": "Aufgabentasten öffnen Aufgaben und zeigen Statuslichter an. Aktionstasten führen Schnellaktionen aus und können eine Tastenkappe verwenden.",
+            "keyDescription": "Funktion und Aktion dieser Taste festlegen.",
             "blank": "Leer"
           },
           "keyboard": {
             "indicator": "Statusleuchten",
             "title": "Layout",
-            "description": "Klicke auf eine Tastenkappe, um ihre Beschriftung und integrierte Aktion auszuwählen.",
+            "description": "Klicke auf eine Taste, den Joystick oder den Drehregler, um Funktion, Aktion, Freund oder Tastenkappe anzupassen.",
             "analogStick": "Joystick",
             "encoder": "Drehregler"
           },
@@ -9395,7 +9422,8 @@
           "voiceDescription": "Für Spracheingabe gedrückt halten, zum Beenden loslassen.",
           "commands": "Befehle",
           "skills": "Skills",
-          "choose": "Aktion auswählen"
+          "choose": "Aktion auswählen",
+          "botUnavailableNotice": "Dieser Freund ist nicht verfügbar. Wähle einen anderen Freund oder eine andere Aktion."
         },
         "errors": {
           "load": "Controller-Einstellungen konnten nicht geladen werden",

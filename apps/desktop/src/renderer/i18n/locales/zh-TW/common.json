@@ -8786,9 +8786,16 @@
           "slotAria": "AG{{slot}} 開啟最近第 {{position}} 個任務",
           "role": {
             "label": "按鍵用途",
-            "description": "任務鍵用來切換任務，並用燈光顯示狀態。動作鍵用來執行快捷操作，還可以更換鍵帽。",
+            "description": "任務鍵用來切換任務，並用燈光顯示狀態；動作鍵用來執行快捷操作並可更換鍵帽；喚起夥伴直接開啟對應夥伴的主對話。",
             "task": "任務鍵",
-            "action": "動作鍵"
+            "action": "動作鍵",
+            "bot": "喚起夥伴",
+            "descriptions": {
+              "task": "依任務順序切換任務，並用狀態燈顯示執行狀態。",
+              "action": "執行指定快捷動作，可更換實體鍵帽圖示。",
+              "bot": "按一下直接開啟所選夥伴的主對話。"
+            },
+            "taskDisabledMerged": "需先拆成兩個按鍵才能設為任務鍵"
           },
           "taskHint": "建議使用透明鍵帽，任務狀態會以不同顏色的燈效顯示。"
         },
@@ -8837,12 +8844,32 @@
         },
         "actions": {
           "choose": "選擇動作",
+          "openBot": "喚起夥伴",
+          "botUnavailable": "夥伴無法使用",
           "none": "無動作",
           "tasks": "任務",
           "commands": "命令",
           "keycaps": "鍵帽",
           "skills": "技能",
-          "voice": "語音輸入"
+          "voice": "語音輸入",
+          "openBotDescription": "直接開啟所選夥伴的主對話。",
+          "chooseBot": "選擇夥伴",
+          "botGroups": {
+            "local": "這台電腦",
+            "remote": "其他電腦",
+            "hidden": "已隱藏"
+          },
+          "botLoading": "正在載入夥伴…",
+          "botLoadError": "無法載入夥伴列表",
+          "botRetry": "重試",
+          "botEmpty": "暫無可用夥伴",
+          "botUnavailableNamed": "{{name}}（無法使用）",
+          "botPausedNamed": "{{name}}（已暫停）",
+          "botOffline": "離線",
+          "botDeviceOffline": "{{device}} · 離線",
+          "botUnavailableNotice": "原夥伴已無法使用，請選擇其他夥伴，或將按鍵用途改為任務鍵或動作鍵。",
+          "botPausedNotice": "該夥伴目前已暫停，按下按鍵會開啟其對話頁以便恢復。",
+          "botEmptyNotice": "先在側邊欄建立或加入夥伴，再綁定到這顆按鍵。"
         },
         "layout": {
           "editor": {
@@ -8856,13 +8883,13 @@
             "assignedShortcut": "已分配動作",
             "selectKeycap": "選擇鍵帽 {{keycap}}",
             "keyTitle": "編輯按鍵",
-            "keyDescription": "任務鍵開啟任務並顯示狀態燈；動作鍵執行快捷操作，並可以選擇鍵帽。",
+            "keyDescription": "設定這顆按鍵的用途與動作。",
             "blank": "空白"
           },
           "keyboard": {
             "indicator": "狀態指示燈",
             "title": "配置",
-            "description": "點選鍵帽，選擇它的標籤和預設動作。",
+            "description": "點擊任意按鍵、搖桿或旋鈕，調整用途、動作、夥伴或鍵帽。",
             "analogStick": "搖桿",
             "encoder": "旋鈕"
           },
@@ -9333,7 +9360,8 @@
           "voiceDescription": "按住進行語音輸入，鬆開結束。",
           "commands": "命令",
           "skills": "技能",
-          "choose": "選擇功能"
+          "choose": "選擇功能",
+          "botUnavailableNotice": "原夥伴已無法使用，請選擇其他夥伴，或將功能改為其他操作。"
         },
         "errors": {
           "load": "無法讀取手把設定",

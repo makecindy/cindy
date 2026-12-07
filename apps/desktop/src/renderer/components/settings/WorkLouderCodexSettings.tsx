@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Slider } from '@/components/ui/slider';
-import { Button, type ButtonProps } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import {
   useEffect,
   useMemo,
@@ -18,13 +18,27 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Select, type SelectProps } from '@/components/ui/select';
+import { Select } from '@/components/ui/select';
 import { SETTINGS_ROW_LABEL_CLASS, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useCodexMicroGuard } from '@/hooks/useCodexMicroGuard';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useSkillhub } from '@/features/skillhub/hooks/useSkillhub';
-import { SegmentedControl } from '@/components/ui/segmented-control';
+import { keyboardShortcutsSettings } from './KeyboardShortcutsSection.settings-search';
+import {
+  InputDeviceBotStatusNotice,
+  useInputDeviceBotCatalog,
+} from './InputDeviceBotSelect';
+import {
+  CreatorKeyRoleChoice,
+  WorkLouderCodexActionSelect,
+  WorkLouderCodexBotSelect,
+  captureWorkLouderBotOrderSnapshot,
+  resolveWorkLouderBotBinding,
+  type WorkLouderBotCatalog,
+  type WorkLouderBotOrderSnapshot,
+  type WorkLouderBotTarget,
+} from './WorkLouderCodexActionSelect';
 import {
   WorkLouderCodexKeyboardLayout,
   WorkLouderCodexKeycapPicker,
@@ -49,35 +63,39 @@ import {
   WORKLOUDER_CODEX_AGENT_SOURCES,
   WORKLOUDER_CODEX_ANALOG_DIRECTIONS,
   WORKLOUDER_CODEX_AUTO_DIM_OPTIONS,
-  WORKLOUDER_CODEX_COMMAND_IDS,
   WORKLOUDER_CODEX_COMMAND_SLOTS,
   WORKLOUDER_CODEX_ENCODER_ACTIONS,
   WORKLOUDER_CODEX_ENCODER_MODES,
   WORKLOUDER_CODEX_KEYCAP_ACTIONS,
   WORKLOUDER_CODEX_KEYCAP_IDS,
+  WORKLOUDER_CONTROL_CAPABILITIES,
   WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS,
   canonicalizeWorkLouderCodexKeycapId,
   cloneWorkLouderCodexLayout,
   createWorkLouderCodexDefaultSettings,
   creatorCommandAssignment,
   isCreatorTaskKey,
+  isWorkLouderBotKey,
   isWorkLouderCodexBlankKeycap,
   isWorkLouderCreatorProgrammableKey,
   normalizeWorkLouderCreatorTaskKeys,
+  workLouderKeyRole,
   workLouderTaskKeysForLayout,
   workLouderLayoutMerges,
   workLouderMergeForKey,
+  workLouderMergeNeighbor,
   workLouderAvailableMergeDirections,
   addWorkLouderMerge,
   removeWorkLouderMerge,
   workLouderMicrophoneKeysSeparate,
   isWorkLouderCodexDoubleKeycap,
   isWorkLouderCodexMicrophoneKeycap,
+  isWorkLouderCodexVoiceAssignment,
+  type WorkLouderKeyRole,
   type WorkLouderMergeDirection,
   type WorkLouderCodexAction,
   type WorkLouderCodexAgentSource,
   type WorkLouderCodexAutoDim,
-  type WorkLouderCodexCommandId,
   type WorkLouderCodexCommandSlot,
   type WorkLouderCodexConnectionStatus,
   type WorkLouderCodexKeycapId,
@@ -185,6 +203,18 @@ export function WorkLouderCodexEntryContainer({
   return <WorkLouderCodexEntry model={model} state={state} loading={loading} onOpen={onOpen} />;
 }
 
+interface ProgrammableKeyEditorDraft {
+  key: WorkLouderCreatorProgrammableKey;
+  role: WorkLouderKeyRole;
+  keycapId: WorkLouderCodexKeycapId;
+  action: WorkLouderCodexAction | null;
+  botTarget: WorkLouderBotTarget | null;
+  customTaskAction: WorkLouderCodexAction | null;
+  /** Distinguishes untouched custom task slot from explicitly clearing it to null. */
+  customTaskActionEdited: boolean;
+  buddyOrderSnapshot: WorkLouderBotOrderSnapshot;
+}
+
 export function WorkLouderCodexSettings({
   model = 'codex-micro',
   onBack,
@@ -213,20 +243,20 @@ export function WorkLouderCodexSettings({
   } = useCodexMicroGuard();
   const { skills, bootstrapped, refresh: refreshSkills } = useSkillhub();
   const [brightnessDraft, setBrightnessDraft] = useState(100);
-  const [editingSlot, setEditingSlot] = useState<
-    WorkLouderCodexCommandSlot | WorkLouderCreatorProgrammableKey | null
-  >(null);
-  const [editingKeycapId, setEditingKeycapId] = useState<WorkLouderCodexKeycapId | null>(null);
-  const [editingAction, setEditingAction] = useState<WorkLouderCodexAction | null>(null);
-  const [editingSeparateMicrophoneKeys, setEditingSeparateMicrophoneKeys] = useState(false);
+  const [keyEditor, setKeyEditor] = useState<ProgrammableKeyEditorDraft | null>(null);
   const [keycapQuery, setKeycapQuery] = useState('');
-  const [editingPart, setEditingPart] = useState<WorkLouderCodexEditableKey | null>(null);
+  const [editingPart, setEditingPart] = useState<WorkLouderCodexControlPart | null>(null);
   const [pressedParts, setPressedParts] = useState<ReadonlySet<WorkLouderCodexPreviewPart>>(
     () => new Set(),
   );
   const [encoderTurns, setEncoderTurns] = useState(0);
   const [analogStick, setAnalogStick] = useState<{ angle: number; distance: number } | null>(null);
   const settings = state?.settings ?? createWorkLouderCodexDefaultSettings(model);
+  const {
+    liveCatalog: liveBotCatalog,
+    editorCatalog: editorBotCatalog,
+    retryLoad: retryBotProfilesLoad,
+  } = useInputDeviceBotCatalog(keyEditor?.buddyOrderSnapshot ?? null);
   const enabledSkills = useMemo(
     () => skills.filter((skill) => skill.kind === 'skill' && !skill.parseError),
     [skills],
@@ -285,162 +315,236 @@ export function WorkLouderCodexSettings({
     }
   };
 
-  /**
-   * Every part of the board is configured by clicking it. A command key opens
-   * the keycap library; the other parts open a small editor of their own. That
-   * is why the panel below carries no per-key rows.
-   */
-  const setCreatorTaskKey = (key: WorkLouderCreatorProgrammableKey, isTask: boolean): void => {
-    patchLayout((layout) => {
-      const selected = new Set(normalizeWorkLouderCreatorTaskKeys(layout.taskKeys));
-      if (isTask) selected.add(key);
-      else selected.delete(key);
-      layout.taskKeys = workLouderTaskKeysForLayout({
-        ...layout,
-        taskKeys: WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((item) => selected.has(item)),
-      });
-    });
-    if (isTask) {
-      closeKeycapEditor();
+  const closeKeyEditor = (): void => {
+    setKeyEditor(null);
+    setKeycapQuery('');
+  };
+
+  const openPartEditor = (key: WorkLouderCodexEditableKey): void => {
+    if (key === 'analog' || key === 'encoder') {
+      closeKeyEditor();
       setEditingPart(key);
       return;
     }
-    const assignment = creatorCommandAssignment(settings.layout, key);
+    const programmableKey: WorkLouderCreatorProgrammableKey =
+      key === 'ACT10_ACT11' ? 'ACT10' : key;
+    const role = workLouderKeyRole(settings.layout, programmableKey);
+    const assignment = creatorCommandAssignment(settings.layout, programmableKey);
+    const taskIndex = normalizeWorkLouderCreatorTaskKeys(settings.layout.taskKeys).indexOf(
+      programmableKey,
+    );
     setEditingPart(null);
-    setEditingSlot(key);
-    setEditingKeycapId(assignment.keycapId);
-    setEditingAction(assignment.action);
-    setEditingSeparateMicrophoneKeys(settings.layout.separateMicrophoneKeys);
     setKeycapQuery('');
+    setKeyEditor({
+      key: programmableKey,
+      role,
+      keycapId: assignment.keycapId,
+      action: assignment.action?.type === 'bot' ? null : assignment.action,
+      botTarget:
+        assignment.action?.type === 'bot'
+          ? {
+              botId: assignment.action.botId,
+              ...(assignment.action.deviceId ? { deviceId: assignment.action.deviceId } : {}),
+            }
+          : null,
+      customTaskAction:
+        taskIndex >= 0 && taskIndex < settings.customAgentKeys.length
+          ? (settings.customAgentKeys[taskIndex] ?? null)
+          : null,
+      customTaskActionEdited: false,
+      buddyOrderSnapshot: captureWorkLouderBotOrderSnapshot(liveBotCatalog),
+    });
   };
 
-  const creatorKeyRoleRow = (key: WorkLouderCreatorProgrammableKey, isTask: boolean): ReactNode => (
-    <>
-      <SettingsRow
-        wrap
-        flush
-        title={t('settings.shortcuts.workLouderCodex.agentKeys.role.label')}
-        hint={t('settings.shortcuts.workLouderCodex.agentKeys.role.description')}
-        trailing={
-          <CreatorKeyRoleChoice
-            isTask={isTask}
-            disabled={!state}
-            taskLabel={t('settings.shortcuts.workLouderCodex.agentKeys.role.task')}
-            actionLabel={t('settings.shortcuts.workLouderCodex.agentKeys.role.action')}
-            ariaLabel={t('settings.shortcuts.workLouderCodex.agentKeys.role.label')}
-            onChange={(next) => setCreatorTaskKey(key, next)}
-          />
-        }
-      />
-      {isTask ? (
-        <p className="text-12 leading-[1.45] text-[var(--text-secondary)] pb-3">
-          {t('settings.shortcuts.workLouderCodex.agentKeys.taskHint')}
-        </p>
-      ) : null}
-    </>
+  const resolvedDraftBot = useMemo(
+    () =>
+      keyEditor?.role === 'bot'
+        ? resolveWorkLouderBotBinding(keyEditor.botTarget, editorBotCatalog, t)
+        : null,
+    [keyEditor, editorBotCatalog, t],
   );
 
-  const editingProgrammableActionKey =
-    editingSlot !== null && isWorkLouderCreatorProgrammableKey(editingSlot);
-  const editingProgrammableTaskKey =
-    editingPart !== null && isWorkLouderCreatorProgrammableKey(editingPart);
-  const editingTaskIndex =
-    editingProgrammableTaskKey && isWorkLouderCreatorProgrammableKey(editingPart)
-      ? normalizeWorkLouderCreatorTaskKeys(settings.layout.taskKeys).indexOf(editingPart)
-      : -1;
+  const keyEditorMerged = Boolean(
+    keyEditor && workLouderMergeForKey(layoutMerges, keyEditor.key),
+  );
 
-  const openPartEditor = (key: WorkLouderCodexEditableKey): void => {
-    if (isWorkLouderCreatorProgrammableKey(key)) {
-      if (isCreatorTaskKey(settings.layout, key)) {
-        setEditingPart(key);
-        return;
+  const keyEditorTaskIndex = useMemo(() => {
+    if (!keyEditor || keyEditor.role !== 'task') return -1;
+    const selected = new Set(normalizeWorkLouderCreatorTaskKeys(settings.layout.taskKeys));
+    selected.add(keyEditor.key);
+    const nextTaskKeys = workLouderTaskKeysForLayout({
+      ...settings.layout,
+      taskKeys: WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((item) => selected.has(item)),
+    });
+    return nextTaskKeys.indexOf(keyEditor.key);
+  }, [keyEditor, settings.layout]);
+
+  const existingCustomTaskAction =
+    keyEditorTaskIndex >= 0 && keyEditorTaskIndex < settings.customAgentKeys.length
+      ? (settings.customAgentKeys[keyEditorTaskIndex] ?? null)
+      : null;
+  const displayedCustomTaskAction = keyEditor?.customTaskActionEdited
+    ? (keyEditor.customTaskAction ?? null)
+    : existingCustomTaskAction;
+
+  const canSaveKeyEditor = Boolean(
+    state &&
+      !saving &&
+      keyEditor &&
+      (keyEditor.role === 'task' ||
+        (keyEditor.role === 'action' && Boolean(keyEditor.keycapId)) ||
+        (keyEditor.role === 'bot' &&
+          Boolean(keyEditor.botTarget) &&
+          (resolvedDraftBot?.status === 'available' || resolvedDraftBot?.status === 'paused'))),
+  );
+
+  const saveKeyEditor = (): void => {
+    if (!keyEditor || !canSaveKeyEditor) return;
+    const draft = keyEditor;
+    const layout = cloneWorkLouderCodexLayout(settings.layout);
+    const selectedTaskKeys = new Set(normalizeWorkLouderCreatorTaskKeys(layout.taskKeys));
+
+    if (draft.role === 'task') {
+      selectedTaskKeys.add(draft.key);
+      layout.taskKeys = workLouderTaskKeysForLayout({
+        ...layout,
+        taskKeys: WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((item) =>
+          selectedTaskKeys.has(item),
+        ),
+      });
+      const current = layout.slots[draft.key];
+      if (current?.action?.type === 'bot') {
+        layout.slots[draft.key] = { ...current, action: null };
+        if (draft.key === 'ACT10') {
+          layout.slots.ACT10_ACT11 = { ...layout.slots.ACT10 };
+        }
       }
-      const assignment = creatorCommandAssignment(settings.layout, key);
-      setEditingSlot(key);
-      setEditingKeycapId(assignment.keycapId);
-      setEditingAction(assignment.action);
-      setEditingSeparateMicrophoneKeys(settings.layout.separateMicrophoneKeys);
-      setKeycapQuery('');
-      return;
-    }
-    if (key.startsWith('ACT')) {
-      const slot = key as WorkLouderCodexCommandSlot;
-      setEditingSlot(slot);
-      setEditingKeycapId(settings.layout.slots[slot].keycapId);
-      setEditingAction(settings.layout.slots[slot].action);
-      setEditingSeparateMicrophoneKeys(settings.layout.separateMicrophoneKeys);
-      setKeycapQuery('');
-      return;
-    }
-    // A task key is only its own thing under "custom"; otherwise all six follow
-    // the shared rule and there is nothing per-key to edit.
-    if (key.startsWith('AG') && settings.agentSource !== 'custom') return;
-    setEditingPart(key);
-  };
-
-  const closeKeycapEditor = (): void => {
-    setEditingSlot(null);
-    setEditingKeycapId(null);
-    setEditingAction(null);
-    setEditingSeparateMicrophoneKeys(false);
-    setKeycapQuery('');
-  };
-
-  const saveKeycapEditor = (): void => {
-    if (!editingSlot || !editingKeycapId) return;
-    const slot = editingSlot;
-    patchLayout((layout) => {
-      const merged = workLouderMergeForKey(workLouderLayoutMerges(layout), slot)?.origin === slot;
-      let keycapId = canonicalizeWorkLouderCodexKeycapId(editingKeycapId);
+    } else if (draft.role === 'bot' && draft.botTarget) {
+      selectedTaskKeys.delete(draft.key);
+      layout.taskKeys = workLouderTaskKeysForLayout({
+        ...layout,
+        taskKeys: WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((item) =>
+          selectedTaskKeys.has(item),
+        ),
+      });
+      const current = creatorCommandAssignment(layout, draft.key);
+      const committedTarget = resolvedDraftBot?.target ?? draft.botTarget;
+      layout.slots[draft.key] = {
+        ...current,
+        action: {
+          type: 'bot',
+          botId: committedTarget.botId,
+          ...(committedTarget.deviceId ? { deviceId: committedTarget.deviceId } : {}),
+        },
+      };
+      if (draft.key === 'ACT10') {
+        layout.slots.ACT10_ACT11 = { ...layout.slots.ACT10 };
+      }
+    } else {
+      selectedTaskKeys.delete(draft.key);
+      layout.taskKeys = workLouderTaskKeysForLayout({
+        ...layout,
+        taskKeys: WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((item) =>
+          selectedTaskKeys.has(item),
+        ),
+      });
+      const merged = workLouderMergeForKey(workLouderLayoutMerges(layout), draft.key)?.origin === draft.key;
+      let keycapId = canonicalizeWorkLouderCodexKeycapId(draft.keycapId);
       if (keycapId !== 'MIC' && merged !== isWorkLouderCodexDoubleKeycap(keycapId)) {
         keycapId = merged ? 'EMPT5' : 'EMPT1';
       }
-      const action = editingAction;
-      applyCommandKeycap(layout, slot, keycapId);
-      layout.slots[slot as WorkLouderCodexCommandSlot] = {
-        ...creatorCommandAssignment(layout, slot as WorkLouderCreatorProgrammableKey),
+      applyCommandKeycap(layout, draft.key, keycapId);
+      layout.slots[draft.key] = {
+        ...creatorCommandAssignment(layout, draft.key),
         keycapId,
-        action,
+        action: draft.action,
       };
-      if (slot === 'ACT10') {
+      if (draft.key === 'ACT10') {
         layout.slots.ACT10_ACT11 = { ...layout.slots.ACT10 };
       }
       layout.taskKeys = workLouderTaskKeysForLayout(layout);
-    });
-    closeKeycapEditor();
+    }
+
+    const patch: WorkLouderCodexSettingsPatch = {};
+    const layoutChanged = JSON.stringify(layout) !== JSON.stringify(settings.layout);
+    if (layoutChanged) patch.layout = layout;
+
+    if (draft.role === 'task' && settings.agentSource === 'custom' && draft.customTaskActionEdited) {
+      const nextTaskIndex = normalizeWorkLouderCreatorTaskKeys(layout.taskKeys).indexOf(draft.key);
+      if (
+        nextTaskIndex >= 0 &&
+        nextTaskIndex < settings.customAgentKeys.length &&
+        JSON.stringify(settings.customAgentKeys[nextTaskIndex] ?? null) !==
+          JSON.stringify(draft.customTaskAction)
+      ) {
+        const customAgentKeys = settings.customAgentKeys.map((item) => (item ? { ...item } : null));
+        customAgentKeys[nextTaskIndex] = draft.customTaskAction;
+        patch.customAgentKeys = customAgentKeys;
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      void setSettings(patch);
+    }
+    closeKeyEditor();
   };
 
   const mergeEditingKey = (
     origin: WorkLouderCreatorProgrammableKey,
     direction: WorkLouderMergeDirection,
   ): void => {
-    const previousAction = creatorCommandAssignment(settings.layout, origin).action;
+    const cover = workLouderMergeNeighbor(origin, direction);
+    const keepBot = keyEditor?.key === origin && keyEditor.role === 'bot';
+    const currentAssignment = creatorCommandAssignment(settings.layout, origin);
+    const nextKeycap = isWorkLouderCodexMicrophoneKeycap(
+      keyEditor?.key === origin ? keyEditor.keycapId : currentAssignment.keycapId,
+    )
+      ? 'MIC'
+      : isWorkLouderCodexDoubleKeycap(
+            keyEditor?.key === origin ? keyEditor.keycapId : currentAssignment.keycapId,
+          )
+        ? (keyEditor?.key === origin ? keyEditor.keycapId : currentAssignment.keycapId)
+        : 'EMPT5';
+
     patchLayout((layout) => {
       layout.merges = addWorkLouderMerge(workLouderLayoutMerges(layout), origin, direction);
       layout.separateMicrophoneKeys = workLouderMicrophoneKeysSeparate(layout.merges);
+      if (cover) {
+        // Clear the covered slot so splitting later restores a clean blank key instead of resurrecting a stale binding.
+        layout.slots[cover] = { keycapId: 'EMPT1', action: null };
+        if (cover === 'ACT10') {
+          layout.slots.ACT10_ACT11 = { ...layout.slots.ACT10 };
+        }
+      }
       const assignment = creatorCommandAssignment(layout, origin);
-      const nextKeycap = isWorkLouderCodexMicrophoneKeycap(assignment.keycapId)
-        ? 'MIC'
-        : isWorkLouderCodexDoubleKeycap(assignment.keycapId)
-          ? assignment.keycapId
-          : 'EMPT5';
       layout.slots[origin] = { ...assignment, keycapId: nextKeycap };
+      if (origin === 'ACT10') {
+        layout.slots.ACT10_ACT11 = { ...layout.slots.ACT10 };
+      }
       layout.taskKeys = workLouderTaskKeysForLayout(layout);
     });
-    setEditingPart(null);
-    setEditingSlot(origin);
-    setEditingKeycapId(
-      isWorkLouderCodexMicrophoneKeycap(creatorCommandAssignment(settings.layout, origin).keycapId)
-        ? 'MIC'
-        : 'EMPT5',
+
+    setKeyEditor((current) =>
+      current && current.key === origin
+        ? {
+            ...current,
+            role: keepBot ? 'bot' : 'action',
+            keycapId: nextKeycap,
+          }
+        : current,
     );
-    setEditingAction(previousAction);
-    setKeycapQuery('');
   };
 
   const splitEditingKey = (key: WorkLouderCreatorProgrammableKey): void => {
     const previous = creatorCommandAssignment(settings.layout, key);
-    const wasMic = isWorkLouderCodexMicrophoneKeycap(previous.keycapId);
+    const activeKeycap = keyEditor?.key === key ? keyEditor.keycapId : previous.keycapId;
+    const wasMic = isWorkLouderCodexMicrophoneKeycap(activeKeycap);
+    const nextKeycap: WorkLouderCodexKeycapId = wasMic
+      ? 'MIC'
+      : isWorkLouderCodexDoubleKeycap(activeKeycap)
+        ? 'EMPT1'
+        : activeKeycap;
+
     patchLayout((layout) => {
       layout.merges = removeWorkLouderMerge(workLouderLayoutMerges(layout), key);
       layout.separateMicrophoneKeys = workLouderMicrophoneKeysSeparate(layout.merges);
@@ -448,12 +552,20 @@ export function WorkLouderCodexSettings({
       if (isWorkLouderCodexDoubleKeycap(assignment.keycapId) && !wasMic) {
         layout.slots[key] = { ...assignment, keycapId: 'EMPT1' };
       }
+      if (key === 'ACT10') {
+        layout.slots.ACT10_ACT11 = { ...layout.slots.ACT10 };
+      }
       layout.taskKeys = workLouderTaskKeysForLayout(layout);
     });
-    setEditingPart(null);
-    setEditingSlot(key);
-    setEditingKeycapId(wasMic ? 'MIC' : 'EMPT1');
-    setEditingAction(previous.action);
+
+    setKeyEditor((current) =>
+      current && current.key === key
+        ? {
+            ...current,
+            keycapId: nextKeycap,
+          }
+        : current,
+    );
   };
 
   const hintFor = (key: WorkLouderCodexEditableKey): WorkLouderCodexKeyHint | null => {
@@ -465,7 +577,7 @@ export function WorkLouderCodexSettings({
         legend: key,
         name: custom
           ? index >= 0 && index < settings.customAgentKeys.length
-            ? (actionLabel(settings.customAgentKeys[index] ?? null, t, state) ??
+            ? (actionLabel(settings.customAgentKeys[index] ?? null, t, state, liveBotCatalog) ??
               t('settings.shortcuts.workLouderCodex.agentKeys.newTask'))
             : slot?.title || t('settings.shortcuts.workLouderCodex.agentKeys.newTask')
           : slot?.title || t('settings.shortcuts.workLouderCodex.agentKeys.newTask'),
@@ -474,6 +586,26 @@ export function WorkLouderCodexSettings({
           : t(
               `settings.shortcuts.workLouderCodex.agentKeys.source.options.${settings.agentSource}`,
             ),
+      };
+    }
+    if (isWorkLouderBotKey(settings.layout, key)) {
+      const assignment = creatorCommandAssignment(
+        settings.layout,
+        key as WorkLouderCreatorProgrammableKey,
+      );
+      const target =
+        assignment.action?.type === 'bot'
+          ? {
+              botId: assignment.action.botId,
+              ...(assignment.action.deviceId ? { deviceId: assignment.action.deviceId } : {}),
+            }
+          : null;
+      const resolved = resolveWorkLouderBotBinding(target, liveBotCatalog, t);
+      return {
+        legend: key,
+        name: resolved.label ?? t('settings.shortcuts.workLouderCodex.actions.botUnavailable'),
+        description: t('settings.shortcuts.workLouderCodex.agentKeys.role.bot'),
+        unavailable: resolved.status === 'unavailable',
       };
     }
     if (key === 'analog') {
@@ -496,7 +628,7 @@ export function WorkLouderCodexSettings({
       : settings.layout.slots[key as WorkLouderCodexCommandSlot];
     const action =
       assignment.action ?? WORKLOUDER_CODEX_KEYCAP_ACTIONS[assignment.keycapId] ?? null;
-    if (isWorkLouderCodexMicrophoneKeycap(assignment.keycapId)) {
+    if (isWorkLouderCodexVoiceAssignment(assignment)) {
       return {
         legend: assignment.keycapId,
         name: t('settings.shortcuts.workLouderCodex.actions.voice'),
@@ -507,7 +639,7 @@ export function WorkLouderCodexSettings({
       return {
         legend: blankKeycapLegend(assignment.keycapId, t),
         name:
-          actionLabel(action, t, state) ??
+          actionLabel(action, t, state, liveBotCatalog) ??
           t('settings.shortcuts.workLouderCodex.commandKeys.builtIn'),
         description:
           action.type === 'command'
@@ -583,6 +715,7 @@ export function WorkLouderCodexSettings({
               trailing={
                 <div className="flex items-center gap-2">
                   <Switch
+                    data-settings-search-action="Enable input from the selected Work Louder device"
                     checked={settings.deviceEnabled}
                     disabled={!state || saving}
                     onCheckedChange={(checked) => void setSettings({ deviceEnabled: checked })}
@@ -599,7 +732,10 @@ export function WorkLouderCodexSettings({
             />
           </SettingsCard>
 
-          <SettingsCard className="flex flex-col gap-3 p-4">
+          <SettingsCard
+            id={keyboardShortcutsSettings.workLouderBotBinding.targetId}
+            className="flex flex-col gap-3 p-4"
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 flex-col gap-1">
                 <h3 className={SETTINGS_ROW_LABEL_CLASS}>
@@ -628,6 +764,7 @@ export function WorkLouderCodexSettings({
                 layout={settings.layout}
                 agentSlots={state?.agentSlots ?? []}
                 disabled={!state || saving}
+                suppressTooltips={keyEditor !== null || editingPart !== null}
                 model={model}
                 labels={{
                   analogStick: t('settings.shortcuts.workLouderCodex.layout.keyboard.analogStick'),
@@ -649,8 +786,8 @@ export function WorkLouderCodexSettings({
             </div>
           </SettingsCard>
 
-          {/* Task keys follow one shared assignment rule. Picking "custom" is what
-              makes them individually clickable. */}
+          {/* Task keys follow one shared order unless set to "custom"; individual key
+              roles (task, action, or buddy) are configured directly on the board above. */}
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.agentKeys.title')}>
             <SettingsCard>
               <SettingsRow
@@ -681,6 +818,7 @@ export function WorkLouderCodexSettings({
                 hint={t('settings.shortcuts.workLouderCodex.agentKeys.singleTap.description')}
                 trailing={
                   <Switch
+                    data-settings-search-action="Change how the selected device focuses Cindy from its task keys"
                     checked={settings.singleTapAgentKeys}
                     disabled={!state || saving}
                     onCheckedChange={(checked) => void setSettings({ singleTapAgentKeys: checked })}
@@ -691,39 +829,141 @@ export function WorkLouderCodexSettings({
             </SettingsCard>
           </SettingsSection>
 
+          {/* Unified single-dialog editor for all programmable keys (task, action, or buddy). */}
           <WorkLouderCodexKeycapPicker
-            open={editingSlot !== null}
-            slot={editingSlot}
+            open={keyEditor !== null}
+            slot={keyEditor?.key ?? null}
             double={Boolean(
-              editingSlot && workLouderMergeForKey(layoutMerges, editingSlot)?.origin === editingSlot,
+              keyEditor &&
+                workLouderMergeForKey(layoutMerges, keyEditor.key)?.origin === keyEditor.key,
             )}
-            selectedKeycapId={editingKeycapId}
+            showKeycapLibrary={keyEditor?.role === 'action'}
+            autoFocusSearch={false}
+            saveDisabled={!canSaveKeyEditor}
+            selectedKeycapId={keyEditor?.keycapId ?? null}
             query={keycapQuery}
             onQueryChange={setKeycapQuery}
             onOpenChange={(open) => {
-              if (!open) closeKeycapEditor();
+              if (!open) closeKeyEditor();
             }}
-            onSelect={setEditingKeycapId}
-            onCancel={closeKeycapEditor}
-            onSave={saveKeycapEditor}
+            onSelect={(keycapId) =>
+              setKeyEditor((current) => (current ? { ...current, keycapId } : current))
+            }
+            onCancel={closeKeyEditor}
+            onSave={saveKeyEditor}
             header={
-              editingProgrammableActionKey &&
-              editingSlot &&
-              isWorkLouderCreatorProgrammableKey(editingSlot)
-                ? creatorKeyRoleRow(editingSlot, false)
-                : undefined
+              keyEditor ? (
+                <SettingsRow
+                  wrap
+                  flush
+                  title={t('settings.shortcuts.workLouderCodex.agentKeys.role.label')}
+                  hint={t(
+                    `settings.shortcuts.workLouderCodex.agentKeys.role.descriptions.${keyEditor.role}`,
+                  )}
+                  trailing={
+                    <CreatorKeyRoleChoice
+                      role={keyEditor.role}
+                      disabled={!state || saving}
+                      disableTask={keyEditorMerged}
+                      disableTaskTitle={t(
+                        'settings.shortcuts.workLouderCodex.agentKeys.role.taskDisabledMerged',
+                      )}
+                      taskLabel={t('settings.shortcuts.workLouderCodex.agentKeys.role.task')}
+                      actionLabel={t('settings.shortcuts.workLouderCodex.agentKeys.role.action')}
+                      botLabel={t('settings.shortcuts.workLouderCodex.agentKeys.role.bot')}
+                      ariaLabel={t('settings.shortcuts.workLouderCodex.agentKeys.role.label')}
+                      onChange={(nextRole) => {
+                        if (nextRole === 'task' && keyEditorMerged) return;
+                        setKeyEditor((current) =>
+                          current ? { ...current, role: nextRole } : current,
+                        );
+                      }}
+                    />
+                  }
+                />
+              ) : undefined
+            }
+            body={
+              keyEditor ? (
+                <div className="flex flex-col">
+                  {keyEditor.role === 'task' ? (
+                    <p className="pb-3 text-12 leading-[1.45] text-[var(--text-secondary)]">
+                      {t('settings.shortcuts.workLouderCodex.agentKeys.taskHint')}
+                    </p>
+                  ) : null}
+                  {keyEditor.role === 'bot' ? (
+                    <>
+                      <SettingsRow
+                        wrap
+                        flush
+                        title={t('settings.shortcuts.workLouderCodex.actions.openBot')}
+                        hint={t('settings.shortcuts.workLouderCodex.actions.openBotDescription')}
+                        trailing={
+                          <WorkLouderCodexBotSelect
+                            botTarget={keyEditor.botTarget}
+                            catalog={editorBotCatalog}
+                            disabled={!state || saving}
+                            onChange={(botTarget) =>
+                              setKeyEditor((current) =>
+                                current ? { ...current, botTarget } : current,
+                              )
+                            }
+                            onRetryLoad={retryBotProfilesLoad}
+                          />
+                        }
+                      />
+                      <InputDeviceBotStatusNotice
+                        botTarget={keyEditor.botTarget}
+                        catalog={editorBotCatalog}
+                      />
+                    </>
+                  ) : null}
+                  <KeyMergeControls
+                    origin={keyEditor.key}
+                    merges={layoutMerges}
+                    disabled={!state || saving}
+                    onMerge={(direction) => mergeEditingKey(keyEditor.key, direction)}
+                    onSplit={() => splitEditingKey(keyEditor.key)}
+                  />
+                  {keyEditor.role === 'task' &&
+                    settings.agentSource === 'custom' &&
+                    keyEditorTaskIndex >= 0 &&
+                    keyEditorTaskIndex < WORKLOUDER_CODEX_AGENT_SLOT_COUNT && (
+                      <SettingsRow
+                        wrap
+                        flush
+                        title={t('settings.shortcuts.workLouderCodex.agentKeys.source.options.custom')}
+                        hint={t(
+                          'settings.shortcuts.workLouderCodex.agentKeys.customDescription',
+                        )}
+                        trailing={
+                          <WorkLouderCodexActionSelect
+                            action={displayedCustomTaskAction}
+                            state={state}
+                            skills={enabledSkills}
+                            disabled={!state || saving}
+                            emptyLabel={t('settings.shortcuts.workLouderCodex.agentKeys.newTask')}
+                            allowTasks
+                            allowKeycaps
+                            allowBot={WORKLOUDER_CONTROL_CAPABILITIES['programmable-key'].supportsBot}
+                            botCatalog={editorBotCatalog}
+                            onChange={(customTaskAction) =>
+                              setKeyEditor((current) =>
+                                current
+                                  ? { ...current, customTaskAction, customTaskActionEdited: true }
+                                  : current,
+                              )
+                            }
+                          />
+                        }
+                      />
+                    )}
+                </div>
+              ) : null
             }
             copy={{
-              title: t(
-                editingProgrammableActionKey
-                  ? 'settings.shortcuts.workLouderCodex.layout.editor.keyTitle'
-                  : 'settings.shortcuts.workLouderCodex.layout.editor.title',
-              ),
-              description: t(
-                editingProgrammableActionKey
-                  ? 'settings.shortcuts.workLouderCodex.layout.editor.keyDescription'
-                  : 'settings.shortcuts.workLouderCodex.layout.editor.description',
-              ),
+              title: t('settings.shortcuts.workLouderCodex.layout.editor.keyTitle'),
+              description: t('settings.shortcuts.workLouderCodex.layout.editor.keyDescription'),
               searchPlaceholder: t(
                 'settings.shortcuts.workLouderCodex.layout.editor.searchPlaceholder',
               ),
@@ -740,118 +980,31 @@ export function WorkLouderCodexSettings({
                 title={t('settings.shortcuts.workLouderCodex.layout.editor.assignedShortcut')}
                 hint={t('settings.shortcuts.workLouderCodex.commandKeys.builtInDescription')}
                 trailing={
-                  <ActionSelect
-                    action={editingAction}
+                  <WorkLouderCodexActionSelect
+                    action={keyEditor?.action ?? null}
                     state={state}
                     skills={enabledSkills}
-                    disabled={!state || saving || !editingSlot}
+                    disabled={!state || saving || !keyEditor}
                     allowVoice
+                    botCatalog={editorBotCatalog}
                     emptyLabel={t('settings.shortcuts.workLouderCodex.commandKeys.builtIn')}
-                    onChange={setEditingAction}
+                    onChange={(action) =>
+                      setKeyEditor((current) => (current ? { ...current, action } : current))
+                    }
                   />
                 }
               />
-              {editingSlot && isWorkLouderCreatorProgrammableKey(editingSlot) && (
-                <>
-                  <KeyMergeControls
-                    origin={editingSlot}
-                    merges={layoutMerges}
-                    disabled={!state || saving}
-                    onMerge={(direction) => mergeEditingKey(editingSlot, direction)}
-                    onSplit={() => splitEditingKey(editingSlot)}
-                  />
-                </>
-              )}
+              {keyEditor ? (
+                <KeyMergeControls
+                  origin={keyEditor.key}
+                  merges={layoutMerges}
+                  disabled={!state || saving}
+                  onMerge={(direction) => mergeEditingKey(keyEditor.key, direction)}
+                  onSplit={() => splitEditingKey(keyEditor.key)}
+                />
+              ) : null}
             </div>
           </WorkLouderCodexKeycapPicker>
-
-          {/* Task keys follow the shared order; custom source is the only per-key task pick. */}
-          <WorkLouderCodexPartEditor
-            open={Boolean(
-              editingPart &&
-              (editingPart.startsWith('AG') || isWorkLouderCreatorProgrammableKey(editingPart)),
-            )}
-            onOpenChange={(open) => {
-              if (!open) setEditingPart(null);
-            }}
-            onConfirm={() => {
-              if (editingPart && isWorkLouderCreatorProgrammableKey(editingPart)) {
-                patchLayout((layout) => {
-                  const selected = new Set(normalizeWorkLouderCreatorTaskKeys(layout.taskKeys));
-                  selected.add(editingPart);
-                  layout.taskKeys = workLouderTaskKeysForLayout({
-                    ...layout,
-                    taskKeys: WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((item) => selected.has(item)),
-                  });
-                });
-              }
-            }}
-            title={
-              editingProgrammableTaskKey
-                ? t('settings.shortcuts.workLouderCodex.layout.editor.keyTitle')
-                : (editingPart ?? '')
-            }
-            description={
-              editingProgrammableTaskKey
-                ? t('settings.shortcuts.workLouderCodex.layout.editor.keyDescription')
-                : t('settings.shortcuts.workLouderCodex.agentKeys.customDescription')
-            }
-            closeLabel={t('settings.shortcuts.workLouderCodex.layout.editor.done')}
-          >
-            {editingPart &&
-              (editingPart.startsWith('AG') || isWorkLouderCreatorProgrammableKey(editingPart)) && (
-                <div className="flex flex-col">
-                  {editingProgrammableTaskKey &&
-                    isWorkLouderCreatorProgrammableKey(editingPart) &&
-                    creatorKeyRoleRow(editingPart, true)}
-                  {isWorkLouderCreatorProgrammableKey(editingPart) && (
-                    <KeyMergeControls
-                      origin={editingPart}
-                      merges={layoutMerges}
-                      disabled={!state || saving}
-                      onMerge={(direction) => mergeEditingKey(editingPart, direction)}
-                      onSplit={() => splitEditingKey(editingPart)}
-                    />
-                  )}
-                  {settings.agentSource === 'custom' &&
-                    editingTaskIndex >= 0 &&
-                    editingTaskIndex < WORKLOUDER_CODEX_AGENT_SLOT_COUNT && (
-                      <SettingsRow
-                        wrap
-                        flush
-                        title={t('settings.shortcuts.workLouderCodex.agentKeys.source.options.custom')}
-                        hint={t(
-                          'settings.shortcuts.workLouderCodex.agentKeys.customDescription',
-                        )}
-                        trailing={
-                          <ActionSelect
-                            action={settings.customAgentKeys[editingTaskIndex] ?? null}
-                            state={state}
-                            skills={enabledSkills}
-                            disabled={!state || saving}
-                            emptyLabel={t('settings.shortcuts.workLouderCodex.agentKeys.newTask')}
-                            allowTasks
-                            allowKeycaps
-                            onChange={(action) => {
-                              if (
-                                editingTaskIndex < 0 ||
-                                editingTaskIndex >= settings.customAgentKeys.length
-                              ) {
-                                return;
-                              }
-                              const customAgentKeys = settings.customAgentKeys.map((item) =>
-                                item ? { ...item } : null,
-                              );
-                              customAgentKeys[editingTaskIndex] = action;
-                              void setSettings({ customAgentKeys });
-                            }}
-                          />
-                        }
-                      />
-                    )}
-                </div>
-              )}
-          </WorkLouderCodexPartEditor>
 
           <WorkLouderCodexPartEditor
             open={editingPart === 'analog'}
@@ -871,11 +1024,12 @@ export function WorkLouderCodexSettings({
                   title={t(`settings.shortcuts.workLouderCodex.analog.directions.${direction}`)}
                   hint={t('settings.shortcuts.workLouderCodex.analog.description')}
                   trailing={
-                    <ActionSelect
+                    <WorkLouderCodexActionSelect
                       action={settings.layout.analogStick[direction]}
                       state={state}
                       skills={enabledSkills}
                       disabled={!state || saving}
+                      allowBot={WORKLOUDER_CONTROL_CAPABILITIES['analog-stick-direction'].supportsBot}
                       emptyLabel={t('settings.shortcuts.workLouderCodex.actions.none')}
                       onChange={(action) =>
                         patchLayout((layout) => {
@@ -931,11 +1085,12 @@ export function WorkLouderCodexSettings({
                     title={t(`settings.shortcuts.workLouderCodex.encoder.gestures.${gesture}`)}
                     hint={t('settings.shortcuts.workLouderCodex.encoder.customDescription')}
                     trailing={
-                      <ActionSelect
+                      <WorkLouderCodexActionSelect
                         action={settings.layout.encoder[gesture]}
                         state={state}
                         skills={enabledSkills}
                         disabled={!state || saving}
+                        allowBot={WORKLOUDER_CONTROL_CAPABILITIES['encoder-gesture'].supportsBot}
                         emptyLabel={t('settings.shortcuts.workLouderCodex.actions.none')}
                         onChange={(action) =>
                           patchLayout((layout) => {
@@ -954,7 +1109,12 @@ export function WorkLouderCodexSettings({
               message={t(workLouderCopyKey(model, `errors.${error}`))}
               actions={
                 error === 'load' && (
-                  <Button size="sm" compact onClick={() => void reload()}>
+                  <Button
+                    data-settings-search-action="Retry loading settings for the selected device"
+                    size="sm"
+                    compact
+                    onClick={() => void reload()}
+                  >
                     {t('settings.shortcuts.workLouderCodex.retry')}
                   </Button>
                 )
@@ -973,6 +1133,7 @@ export function WorkLouderCodexSettings({
                   )}
                   trailing={
                     <Button
+                      data-settings-search-action="Open macOS Input Monitoring for a device denied access"
                       variant="secondary"
                       size="md"
                       compact
@@ -996,6 +1157,7 @@ export function WorkLouderCodexSettings({
                 trailing={
                   <div className="flex min-w-[220px] items-center gap-3">
                     <Slider
+                      data-settings-search-action="Adjust key lighting brightness on the selected device"
                       min={0}
                       max={100}
                       step={10}
@@ -1058,15 +1220,22 @@ export function WorkLouderCodexSettings({
                         </span>
                       )}
                     {guardState?.status === 'recovery-required' ? (
-                      <SettingsSecondaryButton
+                      <Button
+                        data-settings-search-action="Restore Codex Micro access when recovery is required"
+                        variant="secondary"
+                        size="md"
+                        compact
+                        type="button"
+                        className="shrink-0"
                         loading={guardSaving}
                         disabled={guardSaving}
                         onClick={() => void recoverGuard()}
                       >
                         {t('settings.shortcuts.workLouderCodex.codexGuard.recover')}
-                      </SettingsSecondaryButton>
+                      </Button>
                     ) : (
                       <Switch
+                        data-settings-search-action="Toggle conflict protection for the selected Codex Micro"
                         checked={guardState?.enabled ?? false}
                         disabled={
                           guardLoading ||
@@ -1114,6 +1283,7 @@ function KeyMergeControls({
         hint={t('settings.shortcuts.workLouderCodex.layout.merge.splitDescription')}
         trailing={
           <Button
+            data-settings-search-action="Split the selected merged key into two keys"
             variant="secondary"
             size="md"
             compact
@@ -1141,6 +1311,7 @@ function KeyMergeControls({
           hint={t(`settings.shortcuts.workLouderCodex.layout.merge.${direction}Description`)}
           trailing={
             <Button
+              data-settings-search-action="Merge the selected key with the adjacent key in this direction"
               variant="secondary"
               size="md"
               compact
@@ -1154,131 +1325,6 @@ function KeyMergeControls({
         />
       ))}
     </>
-  );
-}
-
-function ActionSelect({
-  action,
-  state,
-  skills,
-  disabled,
-  emptyLabel,
-  allowTasks = false,
-  allowKeycaps = false,
-  allowVoice = false,
-  onChange,
-  className,
-}: {
-  action: WorkLouderCodexAction | null;
-  state: WorkLouderCodexState | null;
-  skills: SkillhubSkill[];
-  disabled: boolean;
-  emptyLabel: string;
-  allowTasks?: boolean;
-  allowKeycaps?: boolean;
-  /** Only physical keys can hold-to-talk; stick, encoder, and task editors omit it. */
-  allowVoice?: boolean;
-  onChange(action: WorkLouderCodexAction | null): void;
-  className?: string;
-}) {
-  const { t } = useTranslation();
-  const groups: NonNullable<SelectProps['groups']>[number][] = [
-    {
-      options: [
-        { value: 'none', label: emptyLabel },
-        // Hold-to-talk voice on a physical key — how blank-cap boards bind it.
-        ...(allowVoice
-          ? [{ value: 'voice', label: t('settings.shortcuts.workLouderCodex.actions.voice') }]
-          : []),
-      ],
-    },
-  ];
-  if (allowTasks && state && state.taskOptions.length > 0) {
-    groups.push({
-      label: t('settings.shortcuts.workLouderCodex.actions.tasks'),
-      options: state.taskOptions.map((task) => ({
-        value: `task:${task.id}`,
-        label: task.title || t('ccAgent.common.unnamedSession'),
-      })),
-    });
-  }
-  groups.push({
-    label: t('settings.shortcuts.workLouderCodex.actions.commands'),
-    options: WORKLOUDER_CODEX_COMMAND_IDS.map((commandId) => ({
-      value: `command:${commandId}`,
-      label: workLouderCodexCommandName(t, commandId),
-    })),
-  });
-  if (allowKeycaps) {
-    groups.push({
-      label: t('settings.shortcuts.workLouderCodex.actions.keycaps'),
-      options: WORKLOUDER_CODEX_KEYCAP_IDS.filter(
-        (keycapId) => WORKLOUDER_CODEX_KEYCAP_ACTIONS[keycapId],
-      ).map((keycapId) => ({
-        value: `keycap:${keycapId}`,
-        label: keycapId,
-      })),
-    });
-  }
-  if (skills.length > 0) {
-    groups.push({
-      label: t('settings.shortcuts.workLouderCodex.actions.skills'),
-      options: skills.map((skill) => ({
-        value: `skill:${skill.id}`,
-        label: skill.name,
-      })),
-    });
-  }
-  return (
-    <Select
-      data-settings-search-action="Choose the action bound to this device input"
-      label={t('settings.shortcuts.workLouderCodex.actions.choose')}
-      value={actionValue(action)}
-      disabled={disabled}
-      onValueChange={(value) => onChange(parseActionValue(value, state, skills))}
-      width="sm"
-      className={className}
-      groups={groups}
-    />
-  );
-}
-
-function CreatorKeyRoleChoice({
-  isTask,
-  disabled,
-  taskLabel,
-  actionLabel,
-  ariaLabel,
-  onChange,
-}: {
-  isTask: boolean;
-  disabled: boolean;
-  taskLabel: string;
-  actionLabel: string;
-  ariaLabel: string;
-  onChange: (isTask: boolean) => void;
-}) {
-  return (
-    <SegmentedControl
-      aria-label={ariaLabel}
-      value={isTask ? 'task' : 'action'}
-      onValueChange={(next) => {
-        if ((next === 'task') !== isTask) onChange(next === 'task');
-      }}
-      options={[
-        { value: 'task', label: taskLabel },
-        { value: 'action', label: actionLabel },
-      ]}
-      disabled={disabled}
-    />
-  );
-}
-
-function SettingsSecondaryButton({ children, ...props }: Omit<ButtonProps, 'className' | 'type'>) {
-  return (
-    <Button variant="secondary" size="md" compact {...props} type="button" className="shrink-0">
-      {children}
-    </Button>
   );
 }
 
@@ -1434,15 +1480,16 @@ function workLouderCodexSettingsMatchRestoreDefaults(
  */
 function actionLabel(
   action: WorkLouderCodexAction | null,
-  t?: ReturnType<typeof useTranslation>['t'],
-  state?: WorkLouderCodexState | null,
+  t: ReturnType<typeof useTranslation>['t'],
+  state: WorkLouderCodexState | null,
+  botCatalog: WorkLouderBotCatalog,
 ): string | null {
   if (!action) return null;
   switch (action.type) {
     case 'command':
-      return t ? workLouderCodexCommandName(t, action.commandId) : action.commandId;
+      return workLouderCodexCommandName(t, action.commandId);
     case 'voice':
-      return t ? t('settings.shortcuts.workLouderCodex.actions.voice') : 'voice';
+      return t('settings.shortcuts.workLouderCodex.actions.voice');
     case 'skill':
       return action.name;
     case 'keycap':
@@ -1451,71 +1498,19 @@ function actionLabel(
       return action.text;
     case 'external-url':
       return action.url;
+    case 'bot':
+      return (
+        resolveWorkLouderBotBinding(
+          { botId: action.botId, ...(action.deviceId ? { deviceId: action.deviceId } : {}) },
+          botCatalog,
+          t,
+        ).label ?? t('settings.shortcuts.workLouderCodex.actions.botUnavailable')
+      );
     case 'task':
       return (
         state?.taskOptions.find((task) => task.id === action.sessionId)?.title ?? action.sessionId
       );
   }
-}
-
-function actionValue(action: WorkLouderCodexAction | null): string {
-  if (!action) return 'none';
-  switch (action.type) {
-    case 'command':
-      return `command:${action.commandId}`;
-    case 'voice':
-      return 'voice';
-    case 'task':
-      return `task:${action.sessionId}`;
-    case 'keycap':
-      return `keycap:${action.keycapId}`;
-    case 'skill':
-      return `skill:${action.skillId}`;
-    case 'composer-text':
-      return `text:${action.text}`;
-    case 'external-url':
-      return `url:${action.url}`;
-  }
-}
-
-function parseActionValue(
-  value: string,
-  state: WorkLouderCodexState | null,
-  skills: SkillhubSkill[],
-): WorkLouderCodexAction | null {
-  if (value === 'none') return null;
-  if (value === 'voice') return { type: 'voice' };
-  if (value.startsWith('command:')) {
-    return { type: 'command', commandId: value.slice(8) as WorkLouderCodexCommandId };
-  }
-  if (value.startsWith('task:')) {
-    const sessionId = value.slice(5);
-    return state?.taskOptions.some((task) => task.id === sessionId)
-      ? { type: 'task', sessionId }
-      : null;
-  }
-  if (value.startsWith('keycap:')) {
-    return { type: 'keycap', keycapId: value.slice(7) as WorkLouderCodexKeycapId };
-  }
-  if (value.startsWith('skill:')) {
-    const skillId = value.slice(6);
-    const skill = skills.find((item) => item.id === skillId);
-    return skill ? { type: 'skill', skillId, name: skill.name } : null;
-  }
-  if (value.startsWith('text:')) {
-    return { type: 'composer-text', text: value.slice(5) };
-  }
-  if (value.startsWith('url:')) {
-    const url = value.slice(4);
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    } catch {
-      return null;
-    }
-    return { type: 'external-url', url };
-  }
-  return null;
 }
 
 export type { WorkLouderCodexSettingsPatch };

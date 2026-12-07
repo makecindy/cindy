@@ -120,14 +120,47 @@ describe('actual interaction preference readers', () => {
     write('android-automation-settings.json', { adbPathOverride: '/private/adb', defaultDeviceSerial: 'private-serial' }, false);
     write('telegram-bot-persona.json', { botName: 'private-name', soul: 'private-persona' });
     write('im-default-settings.json', { schemaVersion: 3, channels: { telegram: { agents: { codex: { model: 'retired-private-model', effort: 'high' } } } } });
-    write('worklouder-codex-settings.json', { customAgentKeys: [{ type: 'task', sessionId: 'private-session' }], deviceEnabled: true, layout: { encoderMode: 'custom', encoder: { click: { type: 'composer-text', text: 'private-command' } } } });
+    write('worklouder-codex-settings.json', {
+      customAgentKeys: [{ type: 'task', sessionId: 'private-session' }],
+      deviceEnabled: true,
+      layout: {
+        slots: {
+          ACT06: { keycapId: 'EMPT1', action: { type: 'bot', botId: 'private-bot-id', deviceId: 'private-device-id' } },
+        },
+        encoderMode: 'custom',
+        encoder: { click: { type: 'composer-text', text: 'private-command' } },
+      },
+    });
+    write('playstation-gamepad-settings.json', {
+      deviceEnabled: true,
+      layout: {
+        version: 1,
+        buttons: {
+          a: { type: 'bot', botId: 'private-gamepad-bot', deviceId: 'private-gamepad-device' },
+        },
+      },
+    });
     const result = noWrites(read);
     expect(result.fields['voice.language']).toMatchObject({ value: 'ja', source: 'unknown' });
     expect(result.fields['voice.dictionarySyncEnabled']).toMatchObject({ value: false, source: 'override' });
     expect(value(result, 'im.telegram.agents.codex.model')).toBe('retired-private-model');
     expect(value(result, 'worklouder.codex-micro.customAgentKeys.0')).toEqual({ type: 'task', configured: true });
+    expect(value(result, 'worklouder.codex-micro.layout.slots.ACT06.action')).toEqual({ type: 'bot', configured: true });
+    expect(value(result, 'gamepad.playstation.layout.buttons.a')).toEqual({ type: 'bot', configured: true });
+    expect(
+      z.safeParse(
+        SETTINGS_READ_CATALOG['worklouder.codex-micro.layout.slots.ACT06.action'].valueSchema,
+        value(result, 'worklouder.codex-micro.layout.slots.ACT06.action'),
+      ).success,
+    ).toBe(true);
+    expect(
+      z.safeParse(
+        SETTINGS_READ_CATALOG['gamepad.playstation.layout.buttons.a'].valueSchema,
+        value(result, 'gamepad.playstation.layout.buttons.a'),
+      ).success,
+    ).toBe(true);
     const text = JSON.stringify(result);
-    for (const secret of ['private-mic', 'private-prompt', 'private-dictionary', 'private-history', 'private-asr-model', '/private/adb', 'private-serial', 'private-persona', 'private-name', 'private-session', 'private-command']) expect(text).not.toContain(secret);
+    for (const secret of ['private-mic', 'private-prompt', 'private-dictionary', 'private-history', 'private-asr-model', '/private/adb', 'private-serial', 'private-persona', 'private-name', 'private-session', 'private-command', 'private-bot-id', 'private-device-id', 'private-gamepad-bot', 'private-gamepad-device']) expect(text).not.toContain(secret);
     const other = inspectInteractionSettings({ ...context(), ownerRoot: path.join(root, 'owner-b'), ownerId: 'owner-b' });
     expect(value(other, 'worklouder.codex-micro.deviceEnabled')).toBe(false);
   });

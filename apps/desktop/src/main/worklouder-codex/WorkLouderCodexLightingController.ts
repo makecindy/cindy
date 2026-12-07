@@ -146,8 +146,10 @@ export class WorkLouderCodexLightingController {
     private readonly sink: WorkLouderCodexLightingSink,
     private readonly activateSession: (sessionId: string, focus?: boolean) => void,
     private readonly loadTaskCatalog: TaskCatalogLoader = async () => [],
-    private readonly dispatchRendererAction: (action: WorkLouderCodexRendererAction) => void = () =>
-      undefined,
+    private readonly dispatchRendererAction: (
+      action: WorkLouderCodexRendererAction,
+      focus?: boolean,
+    ) => void = () => undefined,
     private readonly dispatchPreviewInput: (input: WorkLouderCodexPreviewInput) => void = () =>
       undefined,
   ) {}
@@ -406,12 +408,12 @@ export class WorkLouderCodexLightingController {
       void this.refreshTaskSlots().catch(() => undefined);
       return;
     }
-    if (action.type === 'task') {
+    if (action.type === 'task' || action.type === 'bot') {
       const now = Date.now();
       const previous = this.pendingAgentKeyTap;
       const isDoubleTap = previous?.slot === slot && now - previous.at <= AGENT_KEY_DOUBLE_TAP_MS;
       this.pendingAgentKeyTap = isDoubleTap ? null : { slot, at: now };
-      this.activateSession(action.sessionId, this.settings.singleTapAgentKeys || isDoubleTap);
+      this.executeAction(action, this.settings.singleTapAgentKeys || isDoubleTap);
     } else {
       this.pendingAgentKeyTap = null;
       this.executeAction(action, true);
@@ -465,7 +467,7 @@ export class WorkLouderCodexLightingController {
       const clockwise = event.key === 'ENC_CW';
       switch (this.settings.layout.encoderMode) {
         case 'custom':
-          this.executeNullableAction(
+          this.executeNonBotNullableAction(
             this.settings.layout.encoder[clockwise ? 'right' : 'left'],
             true,
           );
@@ -513,7 +515,7 @@ export class WorkLouderCodexLightingController {
         if (!this.encoderPressed) return;
         this.encoderLongPressed = true;
         if (this.settings.layout.encoderMode === 'custom') {
-          this.executeNullableAction(this.settings.layout.encoder.longPress, true);
+          this.executeNonBotNullableAction(this.settings.layout.encoder.longPress, true);
         } else {
           this.dispatchRendererAction({ type: 'command', commandId: 'settings' });
         }
@@ -530,7 +532,7 @@ export class WorkLouderCodexLightingController {
     }
     switch (this.settings.layout.encoderMode) {
       case 'custom':
-        this.executeNullableAction(this.settings.layout.encoder.click, true);
+        this.executeNonBotNullableAction(this.settings.layout.encoder.click, true);
         break;
       case 'conversation-scroll':
         this.dispatchRendererAction({ type: 'command', commandId: 'conversation.scrollBottom' });
@@ -575,7 +577,7 @@ export class WorkLouderCodexLightingController {
     if (direction === this.joystickDirection) return;
     this.joystickDirection = direction;
     if (!direction) return;
-    this.executeNullableAction(this.settings.layout.analogStick[direction], true);
+    this.executeNonBotNullableAction(this.settings.layout.analogStick[direction], true);
   }
 
   /**
@@ -662,6 +664,14 @@ export class WorkLouderCodexLightingController {
     this.dispatchRendererAction({ type: 'scroll-stop' });
   }
 
+  private executeNonBotNullableAction(
+    action: WorkLouderCodexAction | null,
+    focusTask: boolean,
+  ): void {
+    if (!action || action.type === 'bot') return;
+    this.executeAction(action, focusTask);
+  }
+
   private executeNullableAction(action: WorkLouderCodexAction | null, focusTask: boolean): void {
     if (action) this.executeAction(action, focusTask);
   }
@@ -669,6 +679,8 @@ export class WorkLouderCodexLightingController {
   private executeAction(action: WorkLouderCodexAction, focusTask: boolean): void {
     if (action.type === 'task') {
       this.activateSession(action.sessionId, focusTask);
+    } else if (action.type === 'bot') {
+      this.dispatchRendererAction(action, focusTask);
     } else if (action.type === 'keycap') {
       const resolved = WORKLOUDER_CODEX_KEYCAP_ACTIONS[action.keycapId];
       if (resolved) this.executeAction(resolved, focusTask);
@@ -1039,6 +1051,7 @@ function actionTitle(action: WorkLouderCodexAction | null): string | null {
     case 'external-url':
       return action.url;
     case 'voice':
+    case 'bot':
       return null;
     case 'task':
       return action.sessionId;

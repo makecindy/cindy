@@ -119,6 +119,33 @@ describe('Work Louder Codex settings store', () => {
     });
   });
 
+  // Unit, hardware binding contract. The existing patch round-trip only covers scalar settings.
+  // Verifies both local and cross-computer (deviceId) bot bindings round-trip and malformed deviceId drops cleanly.
+  it('round-trips companion bindings for both models alongside legacy task and command actions', () => {
+    electronMock.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worklouder-settings-'));
+    const bot = { type: 'bot', botId: 'bot_stable' } as const;
+    const remoteBot = { type: 'bot', botId: 'cindy-default', deviceId: 'mac-studio' } as const;
+    const task = { type: 'task', sessionId: 'legacy-task' } as const;
+    for (const model of ['codex-micro', 'creator-micro-2'] as const) {
+      const defaults = createWorkLouderCodexDefaultSettings(model);
+      const layout = cloneWorkLouderCodexLayout(defaults.layout);
+      layout.slots.ACT06.action = bot;
+      layout.slots.ACT07.action = remoteBot;
+      writeWorkLouderCodexSettingsPatch(model, { customAgentKeys: [bot, task, null, null, null, null], layout });
+      const saved = readWorkLouderCodexSettings(model);
+      expect(saved.customAgentKeys).toEqual([bot, task, null, null, null, null]);
+      expect(saved.layout.slots.ACT06.action).toEqual(bot);
+      expect(saved.layout.slots.ACT07.action).toEqual(remoteBot);
+      expect(saved.layout.slots.ACT12.action).toEqual(defaults.layout.slots.ACT12.action);
+      layout.slots.ACT06.action = null;
+      writeWorkLouderCodexSettingsPatch(model, { customAgentKeys: [null, task, null, null, null, null], layout });
+      const unbound = readWorkLouderCodexSettings(model);
+      expect(unbound.customAgentKeys.slice(0, 2)).toEqual([null, task]);
+      expect(unbound.layout.slots.ACT06.action).toBeNull();
+    }
+    expect(__testing.normalizeAction({ type: 'bot', botId: 'bot_stable', deviceId: '' })).toBeNull();
+  });
+
   it('keeps the keyboard enabled when restoring other defaults', () => {
     electronMock.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worklouder-settings-'));
 
@@ -361,5 +388,37 @@ describe('Work Louder Codex settings store', () => {
       'creator-micro-2',
     );
     expect(next.layout.slots.ACT10.action).toEqual({ type: 'voice' });
+  });
+
+  it('strips bot actions from analogStick and encoder during normalization while keeping slot bot actions', () => {
+    const next = __testing.normalize(
+      {
+        layout: {
+          version: 1,
+          slots: {
+            ACT06: { keycapId: 'EMPT1', action: { type: 'bot', botId: 'bot-slot' } },
+          },
+          analogStick: {
+            up: { type: 'bot', botId: 'bot-stick' },
+            left: { type: 'command', commandId: 'toggleSidebar' },
+          },
+          encoder: {
+            left: { type: 'bot', botId: 'bot-enc-left' },
+            right: { type: 'bot', botId: 'bot-enc-right' },
+            click: { type: 'bot', botId: 'bot-enc-click' },
+            longPress: { type: 'command', commandId: 'settings' },
+          },
+          encoderMode: 'custom',
+        },
+      },
+      'codex-micro',
+    );
+    expect(next.layout.slots.ACT06.action).toEqual({ type: 'bot', botId: 'bot-slot' });
+    expect(next.layout.analogStick.up).toBeNull();
+    expect(next.layout.analogStick.left).toEqual({ type: 'command', commandId: 'toggleSidebar' });
+    expect(next.layout.encoder.left).toBeNull();
+    expect(next.layout.encoder.right).toBeNull();
+    expect(next.layout.encoder.click).toBeNull();
+    expect(next.layout.encoder.longPress).toEqual({ type: 'command', commandId: 'settings' });
   });
 });
