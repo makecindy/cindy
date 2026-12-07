@@ -239,6 +239,8 @@ case "$PLATFORM" in
   Linux)
     command -v flock >/dev/null 2>&1 || exit 78
     flock -n 9 || exit 73
+    IFS= read -r BOOT_ID < /proc/sys/kernel/random/boot_id || exit 75
+    [[ "$BOOT_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || exit 75
     ;;
   Darwin)
     command -v lockf >/dev/null 2>&1 || exit 78
@@ -251,7 +253,7 @@ lock_domain() {
   local NODE BOOT PID_NS
   NODE="$(hostname)" && [ -n "$NODE" ] || return 1
   if [ "$PLATFORM" = Linux ]; then
-    IFS= read -r BOOT < /proc/sys/kernel/random/boot_id || return 1
+    BOOT="$BOOT_ID"
     PID_NS="$(readlink /proc/self/ns/pid)" && [ -n "$PID_NS" ] || return 1
   else
     BOOT="$(sysctl -n kern.bootsessionuuid)" || return 1
@@ -267,12 +269,26 @@ process_start() {
     # /proc field 22 is measured from boot, independently of wall clock edits.
     # Strip through the final parenthesis because the process name can contain spaces.
     IFS= read -r STAT < "/proc/$1/stat" || return 1
-    IFS= read -r BOOT_ID < /proc/sys/kernel/random/boot_id || return 1
     set -- ${'$'}{STAT##*) }
-    [[ "${'$'}{20:-}" =~ ^[0-9]+$ ]] && [ -n "$BOOT_ID" ] || return 1
+    [ "$#" -ge 20 ] || return 1
     printf '%s:%s' "$BOOT_ID" "${'$'}{20}"
   else
     LC_ALL=C TZ=UTC0 ps -p "$1" -o lstart=
+  fi
+}
+
+parse_process_start() {
+  if [ "$PLATFORM" = Linux ]; then
+    [[ "$1" =~ ^"$BOOT_ID":(0|[1-9][0-9]{0,19})$ ]] || return 1
+    printf '%s' "$1"
+  else
+    # macOS ps pads lstart with spaces. Compare its canonical C/UTC timestamp.
+    local STAMP PARSED FORMAT='%a %b %e %H:%M:%S %Y'
+    [[ "$1" =~ ^(.{24})[[:blank:]]*$ ]] || return 1
+    STAMP="${'$'}{BASH_REMATCH[1]}"
+    PARSED="$(LC_ALL=C TZ=UTC0 /bin/date -j -f "$FORMAT" "$STAMP" "+$FORMAT" 2>/dev/null)" || return 1
+    [ "$STAMP" = "$PARSED" ] || return 1
+    printf '%s' "$PARSED"
   fi
 }
 
@@ -285,10 +301,11 @@ if [ -e "$LOCK/owner" ] || [ -L "$LOCK/owner" ]; then
   } < "$LOCK/owner" || exit 75
   # Local process status cannot establish liveness in another lock domain.
   [ "$OWNER_DOMAIN" = "$DOMAIN" ] || exit 75
-  case "$OWNER_PID" in ''|0|*[!0-9]*) exit 73 ;; esac
-  [ -n "$OWNER_START" ] || exit 73
-  if CURRENT_START="$(process_start "$OWNER_PID" 9>&- 2>/dev/null)" && [ -n "$CURRENT_START" ]; then
-    [ "$CURRENT_START" != "$OWNER_START" ] || exit 73
+  [[ "$OWNER_PID" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$OWNER_PID" -le 2147483647 ] || exit 73
+  OWNER_ID="$(parse_process_start "$OWNER_START" 9>&-)" || exit 73
+  if CURRENT_START="$(process_start "$OWNER_PID" 9>&- 2>/dev/null)"; then
+    CURRENT_ID="$(parse_process_start "$CURRENT_START" 9>&-)" || exit 73
+    [ "$CURRENT_ID" != "$OWNER_ID" ] || exit 73
   else
     DIAGNOSTIC="$(LC_ALL=C kill -0 "$OWNER_PID" 2>&1)" && exit 73
     case "$DIAGNOSTIC" in *'No such process'*) ;; *) exit 73 ;; esac
@@ -322,7 +339,8 @@ fi
 SOCKET="$CONTROL_DIR/app-server-control.sock"
 [ ! -e "$SOCKET" ] && [ ! -L "$SOCKET" ] || exit 74
 
-START="$(process_start "$$" 9>&- 2>/dev/null)" && [ -n "$START" ] || exit 73
+START="$(process_start "$$" 9>&- 2>/dev/null)" || exit 73
+parse_process_start "$START" 9>&- >/dev/null || exit 73
 # Publish a complete record without replacing a reservation won in another
 # lock domain. The kernel guard may only be local to this node.
 STAGED="$(mktemp "$LOCK/owner.XXXXXXXX")" || exit 73

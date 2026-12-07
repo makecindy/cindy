@@ -1823,6 +1823,33 @@ for (const recorded of ['another lock domain', 'unverified legacy owner']) {
     });
 }
 
+test('Host explicit daemon preparation preserves a malformed start identity in its own lock domain',
+  { timeout: 20_000, skip: process.platform === 'win32' }, async t => {
+    const reference = await isolatedDaemonShell(t);
+    const f = await isolatedDaemonShell(t);
+    assert.equal((await reference.start().receipt).exitCode, 0);
+    const reservation = path.join('.codex-daemon-prepare', 'owner');
+    const [, start, domain] = (await fs.readFile(path.join(reference.install, reservation), 'utf8')).split('\n');
+    assert.ok(domain);
+    const owner = path.join(f.install, reservation);
+    await fs.mkdir(path.dirname(owner));
+    const invalid = `${process.pid}\n?\n${domain}\n`;
+    await fs.writeFile(owner, invalid);
+    const receipt = await f.start().receipt;
+    assert.deepEqual({
+      status: receipt.exitCode,
+      starts: await f.startCount(),
+      record: await fs.readFile(owner, 'utf8'),
+    }, { status: 73, starts: 0, record: invalid });
+
+    // The live PID can still be reclaimed against a valid, different identity.
+    const oldStart = process.platform === 'darwin'
+      ? 'Sun Jan  1 00:00:00 2023' : start.replace(/:[0-9]+$/, ':0');
+    await fs.writeFile(owner, `${process.pid}\n${oldStart}\n${domain}\n`);
+    assert.equal((await f.start().receipt).exitCode, 0);
+    assert.equal(await f.startCount(), 1);
+  });
+
 // A fake Codex executable at the managed path lets the actual guarded shell
 // action observe a daemon that came up, or a version that changed, after the
 // earlier SSH probe. Neither case may run the bootstrap command.
