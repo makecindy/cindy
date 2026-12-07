@@ -145,6 +145,7 @@ import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/sess
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
+import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
 import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -968,6 +969,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearPersistedMessageReadingPositions().catch(() => undefined),
       clearRemoteResourceCache().catch(() => undefined),
       clearCachedHomeListSnapshot().catch(() => undefined),
+      clearProjectIconDiskCache().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
       clearHomeSessionPrCache().catch(() => undefined),
       clearPluginResultCardCache().catch(() => undefined),
@@ -3407,6 +3409,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // 首页设备+会话快照与消息缓存一样属于账号数据,登出必须清掉。
         clearRemoteResourceCache().catch(() => undefined),
         clearCachedHomeListSnapshot().catch(() => undefined),
+        clearProjectIconDiskCache().catch(() => undefined),
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),

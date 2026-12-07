@@ -58,6 +58,13 @@ export function matchDialogueWorkspacePath(
   return { dayKey, sessionIdSegment };
 }
 
+/** The project preview and the creator use the same dated and recovered folder shapes. */
+export function isManagedDialogueWorkspacePath(workingDir: string, root: string): boolean {
+  if (!workingDir || !root) return false;
+  return matchDialogueWorkspacePath(workingDir, root) !== null
+    || /^[a-f0-9]{64}$/.test(path.relative(path.join(root, 'dialogue-recovery'), workingDir));
+}
+
 /**
  * 由当前 userData 推导 legacy userData 的 dialogues 根列表
  * (同级目录 `<parent>/<legacyName>/dialogues`,legacyName 来自 BRAND_IDENTITY)。

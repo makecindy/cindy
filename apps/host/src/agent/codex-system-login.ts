@@ -15,6 +15,7 @@ import {
   shouldSuppressLocalCodexAuth,
 } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.js';
 import { codexWorkspaceIdFromTokens } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
+import { haveSameStableFileIdentity } from '../../../desktop/src/main/maker-host/localCliCredentialShare.js';
 import {
   claimDetectedNativeProviderAuth,
   isNativeProviderAuthBound,
@@ -62,11 +63,6 @@ async function readCodexAccountId(authPath: string): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-/** auth-adapters.ts haveSameStableFileIdentity (that module loads Electron). */
-function haveSameStableFileIdentity(left: { dev: bigint; ino: bigint }, right: { dev: bigint; ino: bigint }): boolean {
-  return left.ino !== 0n && right.ino !== 0n && left.dev === right.dev && left.ino === right.ino;
 }
 
 /** auth-adapters.ts pathsReferToSameFileSync. */

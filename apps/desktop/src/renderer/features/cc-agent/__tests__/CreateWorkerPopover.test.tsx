@@ -5,6 +5,7 @@ import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectF
 import type { WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   applyWorkerRolesMutation,
@@ -3960,5 +3961,92 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     });
     expect(screen.getByTestId('model-selector').textContent).toBe('claude-opus-5-5');
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('lists online remote companions, blocks outdated peers, and submits supported remote companion defaults', async () => {
+    onTestFinished(() => setRemoteBotsSnapshot([]));
+    setRemoteBotsSnapshot([
+      {
+        id: 'bot_win_qa',
+        deviceId: 'dev-win',
+        deviceName: 'Win Studio',
+        name: 'Win 测试搭子',
+        avatar: '🧪',
+        avatarColor: '#2563eb',
+        description: '负责 Windows 测试',
+        preview: '',
+        activityAt: 1,
+        sessionId: 's_win',
+        online: true,
+        followingSessionIds: [],
+      },
+      {
+        id: 'bot_old_pc',
+        deviceId: 'dev-old',
+        deviceName: 'Old PC',
+        name: '旧机搭子',
+        avatar: '🖥️',
+        avatarColor: '#64748b',
+        description: '',
+        preview: '',
+        activityAt: 1,
+        sessionId: 's_old',
+        online: true,
+        followingSessionIds: [],
+      },
+    ]);
+    const prevElectronApi = window.electronAPI;
+    onTestFinished(() => {
+      window.electronAPI = prevElectronApi;
+    });
+    window.electronAPI = {
+      ...(prevElectronApi ?? {}),
+      localDb: {
+        ...(prevElectronApi?.localDb ?? {}),
+        orcaWorkflows: {
+          ...(prevElectronApi?.localDb?.orcaWorkflows ?? {}),
+          listExecutionDevices: vi.fn().mockResolvedValue({
+            devices: [
+              { deviceId: 'dev-win', name: 'Win Studio', platform: 'win32', supported: true, supportsCompanionWorker: true },
+              { deviceId: 'dev-old', name: 'Old PC', platform: 'win32', supported: true },
+            ],
+          }),
+        },
+      },
+    } as typeof window.electronAPI;
+    const onCreate = vi.fn();
+    render(
+      <Tooltip.Provider>
+        <CreateWorkerPopover
+          open
+          leadSessionId="local-lead"
+          executionDevicesEnabled
+          onClose={vi.fn()}
+          onCreate={onCreate}
+        />
+      </Tooltip.Provider>,
+    );
+
+    const winChip = await screen.findByRole('radio', { name: /Win 测试搭子/ });
+    const oldChip = screen.getByRole('radio', { name: /旧机搭子/ }) as HTMLButtonElement;
+    expect(oldChip.disabled).toBe(true);
+    expect(oldChip.textContent).toContain('orca.createWorker.companionNeedsUpdate');
+
+    fireEvent.click(winChip);
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+
+    await waitFor(() => {
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: 'bot_win_qa',
+          executionDeviceId: 'dev-win',
+          executionDeviceName: 'Win Studio',
+          model: '',
+        }),
+      );
+    });
   });
 });

@@ -20,7 +20,7 @@ import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, hostIpcPath, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
@@ -395,7 +395,10 @@ export function createHostServer(input) {
             request.off('aborted', onAborted);
             response.off('close', onClose);
           }
-          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
+          if (!response.writableEnded && !response.destroyed) {
+            const result = routed.finalizeReply?.() ?? routed;
+            send(response, result.status, result.body);
+          }
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
@@ -440,7 +443,8 @@ export function createHostServer(input) {
             !matchesCurrent || !matchesSubscription
           );
           const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
-            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'))
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
+              || event.channel === SKILLHUB_PUBLISH_PROGRESS))
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;
@@ -468,6 +472,28 @@ export function createHostServer(input) {
           }
         }
 
+        const unsubscribeNativeProgress = versioned && url.searchParams.get('nativeSkillProgress') === '1'
+          && isTrustedNativeClient() ? deps.events.subscribeNativeProgress?.(event => {
+            if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES
+              || !isTrustedNativeClient()) return;
+            // Only installation progress belongs on this subscription; other native events never
+            // ride it into a window.
+            if (!event?.progress || typeof event.progress !== 'object') return;
+            // Installation progress carries the initiating owner and is written here, not in the
+            // replayable stream. Compare it with the Host's authoritative owner on every frame: a
+            // switch or hold must not hand the previous account's skill names and paths to a new
+            // owner's connection, and a connection that subscribed for another owner gets nothing.
+            // A connection without an owner subscription has no claim to the event either.
+            const current = deps.readSessionOwnerStamp?.();
+            const stamp = event.ownerStamp;
+            if (!current?.dataOwnerId || typeof requestedOwner !== 'string'
+              || stamp?.dataOwnerId !== current.dataOwnerId
+              || stamp.ownerGeneration !== current.ownerGeneration
+              || requestedOwner !== current.dataOwnerId
+              || requestedGeneration !== current.ownerGeneration) return;
+            response.write('data: ' + JSON.stringify({ ...event, type: 'host_skill_progress' }) + '\n\n');
+            response.flush?.();
+          }) : undefined;
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { response.end(); return; }
@@ -496,6 +522,7 @@ export function createHostServer(input) {
           revoke();
           clearInterval(keepAlive);
           unsubscribe();
+          unsubscribeNativeProgress?.();
         });
         return;
       }
