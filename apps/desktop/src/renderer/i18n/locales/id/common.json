@@ -18572,6 +18572,8 @@
       "accountBoundaryPending": "Cindy sedang mengganti status akun, jadi tugas ini belum bisa dimulai. Tunggu sebentar lalu klik “Coba lagi”; jika terus terjadi, mulai ulang Cindy.",
       "codexThreadStale": "Mode autentikasi Codex berubah: tugas ini tidak bisa dilanjutkan. Buat tugas baru untuk menerapkannya.",
       "codexStartupAuthBlocked": "Codex tidak dapat dimulai karena sumber model memerlukan otorisasi. Pesan Anda belum terkirim. Pulihkan akses pada komputer atau layanan yang menyediakan model untuk tugas ini, lalu coba lagi.",
+      "codexFallbackMetadataStale": "Tidak dapat memulai tugas ini: versi Codex tidak cocok dengan yang diharapkan build {{appName}} ini.",
+      "codexFallbackMetadataStaleRecovery": "Perbarui {{appName}} dan Codex ke versi terbaru, lalu pilih Coba lagi. Jika masih gagal, laporkan kesalahan ini ke tim {{appName}}.",
       "codexTaskLoginDisconnected": "Login Codex yang dipakai tugas ini terputus. Masuk lagi ke ChatGPT, lalu coba lagi.",
       "codexSharedAuthLinkUnavailable": "Codex di komputer ini sudah login, tetapi tugas ini tidak dapat membaca login tersebut: tautan ke sana tidak bisa dibuat (di Windows biasanya karena izin biasa). Pastikan {{appName}} di komputer ini memiliki izin membuat tautan (di Windows bisa dijalankan sekali sebagai administrator atau aktifkan developer mode), lalu klik 'Coba lagi'. Anda juga bisa klik 'Login ulang ChatGPT' agar Cindy memakai login-nya sendiri untuk menjalankan tugas ini.",
       "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini sekarang. Coba lagi sebentar lagi",

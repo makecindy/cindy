@@ -247,6 +247,12 @@ export function ErrorBanner({
       error,
     );
   const isCodexThreadStale = /thread not found/i.test(error);
+  // 启动期 Codex 兼容描述与本机二进制对不上(catalogWithModels 校验兜底模板失败)。
+  // 这是确定性失败:同一二进制 + 同一模型每次重发都撞同一处校验,不是「等一会儿就好」。
+  // 本地 Codex 的队首恢复会把它显示成「排队中」(#16260),这里单独识别,改显示启动失败
+  // 并指向更新 Codex 这个恢复动作。原始英文诊断仍留在「错误详情」。
+  const isCodexFallbackMetadataStale =
+    agentKind === 'codex' && /native fallback metadata changed/i.test(error);
   const isCodexAppServerForceRetired =
     errorReason === 'app-server-force-retired' ||
     (agentKind === 'codex' && /app-server force-retired:/i.test(error));
@@ -567,6 +573,10 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexThreadStale');
   } else if (codexStartupAuthBlocked) {
     displayError = t('chat.errorBanner.codexStartupAuthBlocked');
+  } else if (isCodexFallbackMetadataStale) {
+    // 放在本地 Codex 队首恢复的「排队中」分支之前:这条失败重发不会变好,
+    // 不能让用户以为等一等就会执行(#16260)。
+    displayError = t('chat.errorBanner.codexFallbackMetadataStale');
   } else if (isDefaultCodexDisconnected) {
     displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
   } else if (isCodexSharedAuthLinkUnavailable) {
@@ -910,11 +920,13 @@ export function ErrorBanner({
       description={
         isAttachmentAccessDenied
           ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
-          : showQueuedSendRecovery
-            ? t('chat.errorBanner.queuedSendRecovery')
-            : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
-              ? t('chat.errorBanner.readableHistoryRecoveryDescription')
-              : renderProviderErrorExplanation(error, displayError, t)
+          : isCodexFallbackMetadataStale
+            ? t('chat.errorBanner.codexFallbackMetadataStaleRecovery')
+            : showQueuedSendRecovery
+              ? t('chat.errorBanner.queuedSendRecovery')
+              : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
+                ? t('chat.errorBanner.readableHistoryRecoveryDescription')
+                : renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
       details={canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}

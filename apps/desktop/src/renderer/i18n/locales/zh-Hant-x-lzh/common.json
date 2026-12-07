@@ -18479,6 +18479,8 @@
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
       "codexThreadStale": "Codex 鑑權之式已易，此差事不能續 —— 請新開差事，方生效。",
       "codexStartupAuthBlocked": "模型所出未獲授權，Codex 未能啟動，原信未發。請於供此任務模型之電腦或服務復授權，再試。",
+      "codexFallbackMetadataStale": "此差事不能起：Codex 之版本與本機 {{appName}} 所期者不符。",
+      "codexFallbackMetadataStaleRecovery": "請將本機 {{appName}} 與 Codex 更新至最新，然後點「再試」。若仍不成，請以此錯告諸 {{appName}} 之眾。",
       "codexTaskLoginDisconnected": "此務所用 Codex 登入已斷，請復登 ChatGPT 後重試。",
       "codexSharedAuthLinkUnavailable": "本機之 Codex 已登入，而此差事不能讀其登入：指向其之連結建不出來（Windows 常權之下，通常建不了）。請確認此電腦之 {{appName}} 有權建立連結（Windows 上可以管理員之身執行一次，或開啟開發人員模式），而後點「再試」。亦可點「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",

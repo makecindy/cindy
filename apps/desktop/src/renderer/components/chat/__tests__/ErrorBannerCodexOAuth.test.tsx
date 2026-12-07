@@ -1907,3 +1907,46 @@ describe('output-limit guidance', () => {
     expect(screen.getByText(`logic.errors.outputLimitUsage ${expected}`)).toBeTruthy();
   });
 });
+
+// #16260, unit: 启动期 Codex 兼容描述与本机二进制对不上是确定性失败,
+// 重发不会变好。本地 Codex 的队首恢复原本把它显示成「排队中」,容易让用户
+// 以为等一等就会执行。这里锁住:显示启动失败 + 更新指引,且不再出现「排队中」。
+describe('Codex fallback metadata mismatch', () => {
+  const error =
+    'LAZY_CREATE_FAILED: Codex native fallback metadata changed; update the bundled compatibility descriptor';
+
+  it('reports a startup failure instead of a queued message and keeps Retry', () => {
+    const retry = vi.fn();
+    render(
+      <ErrorBanner
+        error={error}
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={retry}
+        agentKind="codex"
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.codexFallbackMetadataStale')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.codexFallbackMetadataStaleRecovery')).toBeTruthy();
+    // 这条失败重发仍撞同一处校验,但不能让界面停在「排队中」。
+    expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
+  });
+
+  it('leaves other queue-head failures on the queued presentation', () => {
+    render(
+      <ErrorBanner
+        error="Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL"
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={vi.fn()}
+        agentKind="codex"
+      />,
+    );
+
+    expect(screen.getByText('newChat.pendingQueue.queued')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStale')).toBeNull();
+  });
+});
