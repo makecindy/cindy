@@ -5,8 +5,10 @@ import {
   botGroupReplyMention,
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
+  hasLeadingBotGroupMention,
   insertBotGroupMemberMention,
   insertBotGroupMention,
+  prependBotGroupMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
   splitBotGroupMentionSegments,
@@ -370,5 +372,29 @@ describe('insertBotGroupMemberMention and canMentionBotGroupMember', () => {
     { label: 'read-only archived group', member: { botId: 'u1', name: 'Alice', actorKind: 'human' as const, isSelf: false, status: 'active' as const }, opts: { readOnly: true }, expected: false },
   ])('canMentionBotGroupMember returns $expected for $label', ({ member, opts, expected }) => {
     expect(canMentionBotGroupMember({ avatar: '', avatarColor: '', ...member }, opts)).toBe(expected);
+  });
+});
+
+describe('prependBotGroupMention', () => {
+  it.each([
+    { label: '小满', text: '@小满 已修复', expected: '@小满 已修复', leading: true },
+    { label: '小满', text: '@小满，已修复', expected: '@小满，已修复', leading: true },
+    { label: '小满', text: '@小满: 已修复', expected: '@小满: 已修复', leading: true },
+    { label: '小满', text: '@小满\n已修复', expected: '@小满\n已修复', leading: true },
+    { label: '小满', text: '@小满', expected: '@小满', leading: true },
+    { label: '小满', text: '＠小满 已修复', expected: '＠小满 已修复', leading: true },
+    { label: '小满', text: '  @小满 已修复', expected: '  @小满 已修复', leading: true },
+    { label: '小满', text: '@小满满 已修复', expected: '@小满 @小满满 已修复', leading: false },
+    { label: 'Alice', text: '@Alice2 done', expected: '@Alice @Alice2 done', leading: false },
+    { label: 'Alice', text: '@Alice_dev done', expected: '@Alice @Alice_dev done', leading: false },
+    { label: 'Alice', text: '@Alice-Wu done', expected: '@Alice @Alice-Wu done', leading: false },
+    { label: 'Alice', text: '@Alice.Smith done', expected: '@Alice @Alice.Smith done', leading: false },
+    { label: 'scope', text: '@scope/pkg updated', expected: '@scope @scope/pkg updated', leading: false },
+    { label: '小满', text: '已修复', expected: '@小满 已修复', leading: false },
+    { label: '小满', text: '已修复，请 @小满 确认', expected: '@小满 已修复，请 @小满 确认', leading: false },
+    { label: '  ', text: '已修复', expected: '已修复', leading: false },
+  ])('handles "$text" for "$label"', ({ label, text, expected, leading }) => {
+    expect(hasLeadingBotGroupMention(text, label)).toBe(leading);
+    expect(prependBotGroupMention(text, label)).toBe(expected);
   });
 });

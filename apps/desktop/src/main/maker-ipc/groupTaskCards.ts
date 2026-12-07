@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { prependBotGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupLiveTaskReplyLine, buildBotGroupLiveTaskCard, buildBotGroupQuoteCard, isBotGroupNoReplyText,
   type BotGroupLiveTaskCardLabels, type BotGroupLiveTaskState, type BotGroupLiveTaskView, type BotGroupQuoteView,
@@ -220,7 +221,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
           operationId: item.op, mentions: names ? [card.requesterId!] : [],
           ...(threadRootId ? { threadRootId } : {}),
           content: [...(result && card.quote ? [buildBotGroupQuoteCard(card.quote)] : []),
-            { type: 'text', text: names && card.requesterName ? `@${card.requesterName} ${item.text}` : item.text }],
+            { type: 'text', text: names && card.requesterName ? prependBotGroupMention(item.text, card.requesterName) : item.text }],
         });
         update(messageId, drop);
         deps.changed(card.roomId);

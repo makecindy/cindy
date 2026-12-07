@@ -116,4 +116,48 @@ describe('group task card refresh', () => {
     expect(stored.card.outbox).toEqual([]);
     expect(stored.card.state).toBe('idle');
   });
+
+  it.each([
+    { caseName: 'already starts with @requester and space', resultText: '@小满 已修复', expectedText: '@小满 已修复' },
+    { caseName: 'already starts with @requester and comma', resultText: '@小满，已修复', expectedText: '@小满，已修复' },
+    { caseName: 'already starts with @requester and newline', resultText: '@小满\n已修复', expectedText: '@小满\n已修复' },
+    { caseName: 'is only @requester', resultText: '@小满', expectedText: '@小满' },
+    { caseName: 'starts with prefix namesake @小满满', resultText: '@小满满 已修复', expectedText: '@小满 @小满满 已修复' },
+    { caseName: 'has no leading @mention', resultText: '已修复', expectedText: '@小满 已修复' },
+  ])('avoids duplicating requester @mention on task card results ($caseName)', async ({ resultText, expectedText }) => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      card: {
+        taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
+        title: 'Fix task result mention', requesterName: '小满', botName: 'Cindy', state: 'running',
+        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: 'requester-1', revision: 1, createdAt: Date.now(),
+      },
+    };
+    const post = vi.fn(async () => ({ id: 'posted' }));
+    let posted!: () => void;
+    const delivered = new Promise<void>(resolve => { posted = resolve; });
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post,
+      edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Fix task result mention', state: 'idle' }),
+      inputSender: async () => 'child',
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() { posted(); },
+    });
+
+    await cards.noteTurn({ sessionId: 'opener', activeInputClientId: 'input', resultMessageClientId: 'reply', outcome: 'done', resultText }, false);
+    await delivered;
+    await cards.sync();
+
+    expect(post).toHaveBeenCalledExactlyOnceWith('room', 'bot', {
+      operationId: expect.stringMatching(/^task-result:card:/),
+      mentions: ['requester-1'],
+      content: [{ type: 'text', text: expectedText }],
+    });
+    expect(stored.card.outbox).toEqual([]);
+  });
 });

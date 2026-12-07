@@ -446,6 +446,29 @@ export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
 ] as const;
 
 const LEADING_MENTION_SEPARATORS = /^[\s,，:：、]+/;
+/**
+ * Mention-terminating characters when checking a single known label without the full member roster:
+ * whitespace or clear mention-terminating punctuation, never letters/digits or name-joining marks
+ * (`_`, `-`, `.`, `/`, `(`), so prefix namesakes like `@小满满` or `@Alice2` are not misclassified.
+ */
+const SINGLE_MENTION_BOUNDARY = /^[\s,，:：、;；!！?？。~～—–]/;
+
+/** True when `text` already opens with `@<label>` (or full-width `＠<label>`) at a safe boundary. */
+export function hasLeadingBotGroupMention(text: string, rawLabel: string): boolean {
+  const label = rawLabel.trim();
+  if (!label) return false;
+  const trimmed = text.trimStart();
+  if (!(trimmed.startsWith('@') || trimmed.startsWith('＠')) || !trimmed.startsWith(label, 1)) return false;
+  const after = trimmed.slice(1 + label.length);
+  return after.length === 0 || SINGLE_MENTION_BOUNDARY.test(after);
+}
+
+/** Prepend `@<label> ` unless `text` already opens with a mention of `<label>`. */
+export function prependBotGroupMention(text: string, rawLabel: string): string {
+  const label = rawLabel.trim();
+  if (!label || hasLeadingBotGroupMention(text, label)) return text;
+  return text ? `@${label} ${text}` : `@${label}`;
+}
 
 /**
  * Strip leading `@member` / broadcast mentions from a group message before using it as a
