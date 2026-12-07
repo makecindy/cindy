@@ -7799,8 +7799,8 @@ export function ChatInput({
   const handleNavigateToProviders = useCallback((target?: ProvidersNavigationTarget) => {
     navigate(providersSettingsPath(target));
   }, [navigate]);
-  const handleManageDeviceProviders = useCallback((targetDeviceId: string) => {
-    openRemoteDeviceSettings(navigate, targetDeviceId, 'providers');
+  const handleManageDeviceProviders = useCallback((targetDeviceId: string, target?: ProvidersNavigationTarget) => {
+    openRemoteDeviceSettings(navigate, targetDeviceId, 'providers', target);
   }, [navigate]);
 
   const handleReconnectSource = useCallback(() => {
