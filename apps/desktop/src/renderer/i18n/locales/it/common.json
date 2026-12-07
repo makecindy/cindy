@@ -7757,10 +7757,10 @@
         "confirm": "Revoca accesso"
       },
       "v2": {
-        "sectionTitle": "Rete Agent sperimentale",
+        "sectionTitle": "Rete Agent",
         "switch": {
-          "title": "Agent-Net (beta)",
-          "hint": "Funzionalità sperimentale. Al momento se ne sconsiglia l'uso. Mostra la topologia delle connessioni e l'attività recente. Le connessioni sono crittografate quando entrambi i dispositivi abilitano Agent-Net e sono stati associati tramite Agent-Net. Gli altri dispositivi usano la connessione esistente. Si applica solo a questo computer."
+          "title": "Protocollo di connessione",
+          "hint": "Agent-Net è il protocollo predefinito. La scelta vale solo per questo computer. I dispositivi che usano protocolli diversi restano compatibili."
         },
         "empty": "Ancora nessun altro dispositivo. Accedi allo stesso account su un altro computer o telefono e apparirà qui.",
         "stats": {
