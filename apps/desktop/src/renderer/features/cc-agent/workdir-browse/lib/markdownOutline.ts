@@ -123,23 +123,24 @@ function trimAndCapRawHeading(raw: string): string {
 
 /**
  * 线性扫描行内代码（`...`）与反斜杠转义（\x），将字面量放入 stash 保护。
+ *
+ * 语义口径（CommonMark）：
+ * - 代码跨度之外：反斜杠转义紧邻可转义标点（含 `\\` 与 `` \` ``），被消费后剩余未转义的反引号仍从当前位置重新计数。
+ * - 代码跨度之内：反斜杠按字面量保留，不参与转义，因此合法闭合反引号序列始终是原始文本中位于 `openEnd` 之后的等长反引号 run。
  */
 function stashCodeAndEscapes(input: string, stash: (value: string) => string): string {
-  const runs: Array<{ start: number; end: number; len: number }> = [];
-  const runsByLen = new Map<number, number[]>();
+  const rawRunsByLen = new Map<number, Array<{ start: number; end: number }>>();
   for (let i = 0; i < input.length; ) {
     if (input[i] === '`') {
       let end = i + 1;
       while (end < input.length && input[end] === '`') end++;
       const len = end - i;
-      const runIdx = runs.length;
-      runs.push({ start: i, end, len });
-      let list = runsByLen.get(len);
+      let list = rawRunsByLen.get(len);
       if (!list) {
         list = [];
-        runsByLen.set(len, list);
+        rawRunsByLen.set(len, list);
       }
-      list.push(runIdx);
+      list.push({ start: i, end });
       i = end;
     } else {
       i++;
@@ -148,40 +149,41 @@ function stashCodeAndEscapes(input: string, stash: (value: string) => string): s
 
   const nextPtrByLen = new Map<number, number>();
   let out = '';
-  let runCursor = 0;
 
   for (let i = 0; i < input.length; ) {
-    if (input[i] === '`') {
-      while (runCursor < runs.length && runs[runCursor].start < i) {
-        runCursor++;
-      }
-      const openRun = runs[runCursor];
-      const list = runsByLen.get(openRun.len);
-      let ptr = nextPtrByLen.get(openRun.len) ?? 0;
-      if (list) {
-        while (ptr < list.length && list[ptr] <= runCursor) {
-          ptr++;
-        }
-        nextPtrByLen.set(openRun.len, ptr);
-      }
-
-      if (list && ptr < list.length) {
-        const closeRun = runs[list[ptr]];
-        out += stash(input.slice(openRun.end, closeRun.start).trim());
-        i = closeRun.end;
-        runCursor = list[ptr] + 1;
-        nextPtrByLen.set(openRun.len, ptr + 1);
-      } else {
-        out += input.slice(openRun.start, openRun.end);
-        i = openRun.end;
-        runCursor++;
-      }
-      continue;
-    }
-
     if (input[i] === '\\' && i + 1 < input.length && ESCAPABLE_PUNCT.has(input[i + 1])) {
       out += stash(input[i + 1]);
       i += 2;
+      continue;
+    }
+
+    if (input[i] === '`') {
+      let openEnd = i + 1;
+      while (openEnd < input.length && input[openEnd] === '`') openEnd++;
+      const tickLen = openEnd - i;
+
+      const list = rawRunsByLen.get(tickLen);
+      let closeRun: { start: number; end: number } | undefined;
+      if (list) {
+        let ptr = nextPtrByLen.get(tickLen) ?? 0;
+        while (ptr < list.length && list[ptr].start < openEnd) {
+          ptr++;
+        }
+        if (ptr < list.length) {
+          closeRun = list[ptr];
+          nextPtrByLen.set(tickLen, ptr + 1);
+        } else {
+          nextPtrByLen.set(tickLen, ptr);
+        }
+      }
+
+      if (closeRun) {
+        out += stash(input.slice(openEnd, closeRun.start).trim());
+        i = closeRun.end;
+      } else {
+        out += input.slice(i, openEnd);
+        i = openEnd;
+      }
       continue;
     }
 

@@ -30,6 +30,11 @@ describe('stripInlineMarkdown', () => {
     ['inline code preserves symbols', 'Use `foo_bar * baz` safely', 'Use foo_bar * baz safely'],
     ['bold italic strikethrough and html', '***Bold Italic*** ~~old~~ <span>tag</span>', 'Bold Italic old tag'],
     ['escaped punctuation and backticks', 'Step \\#1 \\*important\\* \\`raw\\`', 'Step #1 *important* `raw`'],
+    ['escaped backtick before trailing backtick', 'Trailing \\``', 'Trailing ``'],
+    ['escaped backtick before inline code', 'Mix \\``a_b` and `c_d`', 'Mix `a_b and c_d'],
+    ['escaped backtick before double-backtick code span', 'Prefix \\```a ` b``', 'Prefix `a ` b'],
+    ['escaped backslash before inline code', 'Slash \\\\`a_b`', 'Slash \\a_b'],
+    ['backslash literal inside inline code', 'Keep `foo\\` intact', 'Keep foo\\ intact'],
     ['word-internal underscores preserved', 'foo_bar_baz and _em_', 'foo_bar_baz and em'],
     ['empty after stripping', '   ###   ', ''],
   ])('cleans %s', (_label, input, expected) => {
@@ -121,6 +126,20 @@ describe('extractMarkdownHeadings', () => {
     expect(result).toHaveLength(MAX_OUTLINE_HEADINGS);
     expect(result[0]).toEqual({ id: 'h-1', level: 2, text: 'H1', line: 1 });
     expect(result[result.length - 1]?.line).toBe(MAX_OUTLINE_HEADINGS);
+  });
+
+  it('extracts headings mixing escaped backticks and inline code without throwing', () => {
+    const md = [
+      '# Heading \\``',
+      '## Mix \\``a_b` and `c_d`',
+      '### Normal Section',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 1, text: 'Heading ``', line: 1 },
+      { id: 'h-2', level: 2, text: 'Mix `a_b and c_d', line: 2 },
+      { id: 'h-3', level: 3, text: 'Normal Section', line: 3 },
+    ]);
   });
 
   it('handles a crafted multi-hundred-kilobyte unclosed-bracket heading without dropping later headings', () => {
