@@ -405,7 +405,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
     ] }));
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
-      type: 'status', data: expect.objectContaining({ status: 'Compacting context…' }),
+      type: 'status', data: expect.objectContaining({ status: 'Compacting...' }),
     })));
     expect(events).toContainEqual(expect.objectContaining({
       type: 'text', data: expect.objectContaining({ text: 'Build finished.', isFinal: true }),
