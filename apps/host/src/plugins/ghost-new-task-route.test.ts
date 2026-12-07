@@ -15,6 +15,7 @@ import { GhostSubscriptionGateway } from '../../../desktop/src/main/cindy-brain/
 import type { GhostControlPointResult, InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { createHostGhostManager } from '../plugins-installed.ts';
+import { holdError } from '../agent/profile-hold.ts';
 
 const base = { agentKind: 'codex', providerId: 'provider', model: 'model' } as const;
 const chosen = { ...base, effort: 'high' };
@@ -63,13 +64,19 @@ function setup(readPlugin = () => plugin, readModels: (id: string) => Record<str
     recordUsage: () => { writes++; },
     warn() {},
   });
+  const request = { signal: answer.signal, isAuthorized: () => authorized,
+    assertWritable() { if (!writable) throw holdError('Fixture profile hold'); },
+  };
   return {
     assertCounts(expected: { sends: number; writes: number }) {
       assert.deepEqual({ sends, writes }, expected);
     },
-    route: () => router(id, input, { signal: answer.signal,
-      assertWritable() { if (!writable) throw new Error('profile hold'); },
-      isAuthorized: () => authorized,
+    route: () => router(id, input, request),
+    screen: () => gateway.screenControlPoint('will-start-task', input, {
+      pluginId: id, onFailure: 'block', newTaskScope: {
+        signal: request.signal, resolutionCurrent: request.isAuthorized,
+        dispatchCurrent() { request.assertWritable(); return true; },
+      },
     }),
     waking: waking.promise, ready: ready.resolve, delivered: delivered.promise,
     verdict(hookId: string) { gateway.handleVerdict(id, { type: 'event-verdict', hookId, action: 'route', route: chosen, reason: 'fixture' }); },
@@ -82,7 +89,7 @@ function setup(readPlugin = () => plugin, readModels: (id: string) => Record<str
 
 test('Host waits for wake, then checks hold in the actual dispatch segment', { timeout: 10_000 }, async () => {
   const f = setup(undefined, undefined, true);
-  const result = f.route();
+  const result = assert.rejects(f.route(), { code: 'PRECONDITION_FAILED' });
   await f.waking;
   f.hold();
   f.ready();
@@ -91,6 +98,65 @@ test('Host waits for wake, then checks hold in the actual dispatch segment', { t
   await result;
   f.assertCounts({ sends: 0, writes: 0 });
 });
+
+test('hold after dispatch preserves a route without a usage write', { timeout: 10_000 }, async () => {
+  const f = setup();
+  const result = f.route();
+  const hook = await f.delivered;
+  f.hold();
+  f.verdict(hook);
+  assert.equal((await result).outcome, 'routed');
+  f.assertCounts({ sends: 1, writes: 0 });
+});
+
+test('cold gateway reports hold without a synthetic plugin verdict', { timeout: 10_000 }, async () => {
+  const f = setup(undefined, undefined, true);
+  const result = assert.rejects(f.screen(), { code: 'PRECONDITION_FAILED' });
+  await f.waking;
+  f.hold();
+  f.ready();
+  await result;
+  f.assertCounts({ sends: 0, writes: 0 });
+});
+
+for (const waitAt of ['local projection', 'remote dispatch'] as const) {
+  test('revoked request cannot dispatch a remote catalog read after ' + waitAt, { timeout: 10_000 }, async () => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const pause = async () => { entered.resolve(); await resume.promise; };
+    let authorized = true;
+    let portCalls = 0;
+    let reads = 0;
+    let harness = 0;
+    let writes = 0;
+    const route = createGhostNewTaskRouter({
+      ownerScope: () => 'fixture-owner', findPlugin: () => plugin, readPublishedModels: () => models,
+      screen: async () => ({ action: 'route', ghostId: 'fixture', ghostName: 'Fixture',
+        route: { ...chosen, agentDeviceId: 'desk' }, reason: '' }),
+      localViews: async () => { if (waitAt === 'local projection') await pause(); return views; },
+      localAgents: () => ['codex'],
+      remoteViews: async (_deviceId, scope) => {
+        portCalls++;
+        if (waitAt === 'remote dispatch') await pause();
+        if (scope?.isCurrent() === false) return [];
+        reads++;
+        return views;
+      },
+      harnessInstalled: async () => { harness++; return true; },
+      recordUsage: () => { writes++; },
+      warn() {},
+    });
+    const result = route('fixture', input,
+      { signal: new AbortController().signal, isAuthorized: () => authorized, assertWritable() {} });
+    await entered.promise;
+    authorized = false;
+    resume.resolve();
+    assert.equal((await result).outcome, 'kept');
+    assert.deepEqual({ portCalls, reads, harness, writes }, {
+      portCalls: waitAt === 'remote dispatch' ? 1 : 0, reads: 0, harness: 0, writes: 0,
+    });
+  });
+}
 
 for (const boundary of ['revision', 'authorization', 'owner generation', 'closed document'] as const) {
   test('Host ignores a verdict after ' + boundary + ' changes', { timeout: 10_000 }, async () => {

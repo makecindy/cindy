@@ -797,6 +797,7 @@ export class GhostSubscriptionGateway {
     }, timeoutMs);
     timer.unref?.();
     let deliverFailure: string | null = null;
+    let admissionRefusal: { cause: unknown } | undefined;
     void (async () => {
       if (pause?.aborted) return;
       // 自动化节点不要求常驻：不在跑就按需拉起，唤醒耗时计入同一时限。
@@ -821,10 +822,19 @@ export class GhostSubscriptionGateway {
         delivery = payloadScope.prepareDelivery?.(data, payloadScope.installationCurrent);
       }
       if (!this.pendingHooks.has(hookId)) return;
-      if (newTaskScope && !newTaskScope.dispatchCurrent()) {
-        this.pendingHooks.delete(hookId);
-        resolveVerdict({ action: 'allow' });
-        return;
+      if (newTaskScope) {
+        try {
+          if (!newTaskScope.dispatchCurrent()) {
+            this.pendingHooks.delete(hookId);
+            resolveVerdict(null);
+            return;
+          }
+        } catch (cause) {
+          admissionRefusal = { cause };
+          this.pendingHooks.delete(hookId);
+          resolveVerdict(null);
+          return;
+        }
       }
       this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data: delivery?.data ?? data });
     })().catch((err) => {
@@ -837,8 +847,10 @@ export class GhostSubscriptionGateway {
     clearTimeout(timer);
     stopWatchingPause?.();
     stopWatchingRequest?.();
+    if (admissionRefusal) throw admissionRefusal.cause;
     if (verdict === null) {
-      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted || newTaskScope?.signal.aborted) return null;
+      if (!this.ownerScopeUsable(ownerScope) || pause?.aborted || newTaskScope?.signal.aborted
+        || newTaskScope?.resolutionCurrent() === false) return null;
       e.pointFails += 1;
       this.deps.log?.warn('ghost control point failed', { ghostId, point, why: deliverFailure ?? 'timeout', fails: e.pointFails });
       if (e.pointFails >= GHOST_HOOK_FUSE_THRESHOLD && !e.pointFused) {

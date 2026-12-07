@@ -19,10 +19,10 @@ interface RoutePorts {
   findPlugin(id: string): InstalledGhost | null;
   readPublishedModels(plugin: InstalledGhost): readonly { id: string }[];
   screen(data: GhostStartTaskPointData, target: RuntimePluginDispatchTarget): Promise<GhostControlPointResult>;
-  localViews(): Promise<ProviderView[]>;
+  localViews(scope?: GhostNewTaskReadScope): Promise<ProviderView[]>;
   localAgents(): readonly string[];
-  remoteViews(deviceId: string): Promise<ProviderView[]>;
-  harnessInstalled(agent: 'claude-code' | 'pi' | 'codex', deviceId?: string): Promise<boolean>;
+  remoteViews(deviceId: string, scope?: GhostNewTaskReadScope): Promise<ProviderView[]>;
+  harnessInstalled(agent: 'claude-code' | 'pi' | 'codex', deviceId?: string, scope?: GhostNewTaskReadScope): Promise<boolean>;
   recordUsage(plugin: InstalledGhost): void;
   warn(message: string, fields: Record<string, unknown>): void;
 }
@@ -31,6 +31,11 @@ interface RequestScope {
   signal: AbortSignal;
   assertWritable(): void;
   isAuthorized(): boolean;
+}
+
+export interface GhostNewTaskReadScope {
+  readonly signal: AbortSignal;
+  isCurrent(): boolean;
 }
 
 const agentOf = (route: GhostModelRoute) => route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
@@ -54,37 +59,59 @@ export function createGhostNewTaskRouter(ports: RoutePorts) {
       return current !== null && ghostControlPointActive(current, 'will-start-task')
         && approval === ghostInstallApprovalToken(current.approval);
     };
+    let dispatched = false;
     const dispatchCurrent = () => {
       if (!resolutionCurrent()) return false;
-      try { scope?.assertWritable(); return true; } catch { return false; }
+      scope?.assertWritable();
+      dispatched = true;
+      return true;
     };
     // An unpublished picker row cannot have a verdict. "block" is only the
     // fallback discriminator here: this control point never blocks the send.
     const published = ghost && ports.readPublishedModels(ghost).some(model => model.id === data.modelId);
-    const result = published && (!scope || dispatchCurrent())
+    const shouldDispatch = published && (!scope || resolutionCurrent());
+    if (shouldDispatch) scope?.assertWritable();
+    const result = shouldDispatch
       ? await ports.screen(data, {
         pluginId, onFailure: 'block',
         ...(scope && { newTaskScope: { signal: scope.signal, dispatchCurrent, resolutionCurrent } }),
       })
       : { action: 'block' as const };
+    // The gateway's pause signal can settle the wake before its actual send
+    // guard runs. Report admission failure only for work that never dispatched.
+    if (shouldDispatch && !dispatched && resolutionCurrent()) scope?.assertWritable();
 
-    const local = await ports.localViews();
-    const { views, agents } = await readPluginModelRouteCatalog(result.action === 'route' ? result.route : {}, {
-      local: async () => local, remote: id => ports.remoteViews(id), localAgents: () => ports.localAgents(),
-    }).catch(() => ({ views: [], agents: [] }));
+    let local: ProviderView[] = [];
     const kept = (why: 'no-opinion' | 'failed' | 'unavailable-route'): GhostStartTaskRouteResult =>
       ({ outcome: 'kept', pluginName: ghost?.manifest.name ?? pluginId, why, modelName: modelName(data.route, local) });
+    const readScope = scope && { signal: scope.signal, isCurrent: resolutionCurrent };
+    if (readScope?.isCurrent() === false) return kept('failed');
+    local = await (readScope ? ports.localViews(readScope) : ports.localViews());
+    const { views, agents } = await readPluginModelRouteCatalog(result.action === 'route' ? result.route : {}, {
+      local: async () => local,
+      remote: id => {
+        if (!readScope) return ports.remoteViews(id);
+        return readScope.isCurrent() ? ports.remoteViews(id, readScope) : Promise.resolve([]);
+      },
+      localAgents: () => readScope?.isCurrent() === false ? [] : ports.localAgents(),
+    }).catch(() => ({ views: [], agents: [] }));
     if (!resolutionCurrent() || result.action === 'block') return kept('failed');
     if (result.action !== 'route') return kept('no-opinion');
     const base = { ...result.route, fastMode: false as const };
     const agentKind = agentOf(base);
-    if (!await ports.harnessInstalled(agentKind, base.agentDeviceId)) {
+    const installed = await (readScope ? ports.harnessInstalled(agentKind, base.agentDeviceId, readScope)
+      : ports.harnessInstalled(agentKind, base.agentDeviceId));
+    if (!installed && readScope?.isCurrent() !== false) {
       ports.warn('plugin chose a Harness that is not installed', { pluginId, agentKind: base.agentKind });
       return kept('unavailable-route');
     }
     if (!resolutionCurrent()) return kept('failed');
     const routed = (route: GhostModelRoute): GhostStartTaskRouteResult => {
-      if (ghost) ports.recordUsage(ghost);
+      if (ghost) {
+        let writable = true;
+        try { scope?.assertWritable(); } catch { writable = false; }
+        if (writable) ports.recordUsage(ghost);
+      }
       return { outcome: 'routed', pluginName: result.ghostName, route, modelName: modelName(result.route, views), reason: result.reason };
     };
     if (base.effort && isPluginModelPickerRouteAvailable({ ...base, effort: base.effort }, views, agents)) {
