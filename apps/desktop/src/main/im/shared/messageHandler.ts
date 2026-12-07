@@ -43,6 +43,7 @@ import { buildImReplyContextBlock } from './replyContext';
 import { captureImContext } from '../../../shared/imMessageSource';
 import { imChannelNoteSourceFromEvent, imMessageOriginFor, type ImChannelNoteSource } from './channelNote';
 import { isLaneTurnScopeChannel, type ChannelToolScope } from './channelToolScope';
+import { isRemoteAgentFailure, terminalErrorText } from './turnRetryNotice';
 
 /**
  * `!stop` 控制指令 — 半角/全角感叹号、大小写不敏感(issue #867)。
@@ -666,9 +667,12 @@ export function createMessageHandler(
       // 本条消息自己开了话题(groupContextLane)时, 开场白卡还没被流式认领 —
       // 用内部错误内容收口它, 否则卡永久残留且同话题下一条会 patch 错卡。
       if (isImAccountScopeClosedError(err)) throw err;
+      const friendlyRemote = !notificationSessionId && isRemoteAgentFailure(err)
+        ? terminalErrorText(err, { surface: 'personal', supportsModelCommand: richIm !== null })
+        : null;
       const errorText = notificationSessionId
         ? adapter.notificationReplyText!.unavailable
-        : ui.agent.sendInternalError(msg);
+        : friendlyRemote ?? ui.agent.sendInternalError(msg);
       const openerConsumed = event.groupContextLane
         ? await consumeOpenerWithText(event.senderId, errorText)
         : false;

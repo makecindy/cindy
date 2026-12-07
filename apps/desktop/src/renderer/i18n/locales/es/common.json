@@ -15925,6 +15925,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Tarea"
         },
+        "remoteAgent": {
+          "offlineNamed": "La computadora que ejecuta el Agent («{{device}}») está sin conexión, por lo que esta tarea no puede continuar por ahora.",
+          "accessDeniedNamed": "Se denegó el acceso remoto a «{{device}}», por lo que esta tarea no puede continuar por ahora.",
+          "unresponsiveNamed": "La computadora que ejecuta el Agent («{{device}}») no respondió en varios intentos, por lo que las llamadas se pausaron temporalmente.",
+          "recoveryModelCommand": "Envía /model para cambiar el modelo de esta tarea y vuelve a enviar este mensaje.",
+          "recoveryOpenTaskOrNew": "Abre esta tarea en Cindy para cambiar de modelo o envía /new para iniciar una nueva tarea.",
+          "recoveryOpenTask": "Abre esta tarea en Cindy para cambiar de modelo y vuelve aquí para reenviar este mensaje."
+        },
         "outputLimit": {
           "usage": "Esta solicitud al modelo generó {{outputTokens}} tokens.",
           "usageWithReasoning": "Esta solicitud al modelo generó {{outputTokens}} tokens, {{reasoningTokens}} de ellos para razonar.",

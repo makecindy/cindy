@@ -24,6 +24,7 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isChannelStartupFallbackCandidateError,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 
@@ -552,5 +553,76 @@ describe('createChannelModelGroupOverloadFallback', () => {
       canSwitchAccount: true,
       modelGroupAutoSwitch: false,
     })).toEqual({ action: 'stop' });
+  });
+
+  // Production entry: isChannelStartupFallbackCandidateError + decideChannelFallbackRecovery +
+  // createChannelModelGroupOverloadFallback.
+  // Gap: offline remote computers at startup must switch Smart Routing immediately with locationUnavailable=true,
+  // while unconfirmed REMOTE_AGENT_TIMEOUT and local preparation/session-closed errors must never switch. Tier: unit.
+  it('switches Smart Routing off an offline remote computer with locationUnavailable while blocking unconfirmed/local startup errors', async () => {
+    const offlineErr = new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
+    const timeoutErr = new Error('[REMOTE_AGENT_TIMEOUT] peer did not reply in time');
+    const closedErr = Object.assign(new Error('session closed'), { code: 'SESSION_CLOSED' });
+
+    expect(isChannelStartupFallbackCandidateError(offlineErr)).toBe(true);
+    expect(isChannelStartupFallbackCandidateError(new Error('[REMOTE_AGENT_SHARE_PAUSED] paused'))).toBe(true);
+    expect(isChannelStartupFallbackCandidateError(timeoutErr)).toBe(false);
+    expect(isChannelStartupFallbackCandidateError(closedErr)).toBe(false);
+    expect(isChannelStartupFallbackCandidateError(new Error('SQLITE_BUSY: database is locked'))).toBe(false);
+
+    const decision = decideChannelFallbackRecovery({
+      errorData: offlineErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      fromStartupFailure: true,
+    });
+    expect(decision).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      locationUnavailable: true,
+      cause: 'unavailable',
+    });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: timeoutErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toEqual({ action: 'stop' });
+
+    const maybeApply = vi.fn(async () => ({ session: null, outcome: 'switched' as const }));
+    const runFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      log: { warn: vi.fn() },
+    });
+    await runFallback('sess-offline', {
+      hasImages: false,
+      accountUnavailable: true,
+      locationUnavailable: true,
+      fallbackReason: 'unavailable',
+    });
+    expect(maybeApply).toHaveBeenCalledWith(
+      'sess-offline',
+      1,
+      expect.any(Number),
+      true,
+      expect.any(Function),
+      expect.objectContaining({
+        accountUnavailable: true,
+        locationUnavailable: true,
+      }),
+      'unavailable',
+      undefined,
+    );
   });
 });

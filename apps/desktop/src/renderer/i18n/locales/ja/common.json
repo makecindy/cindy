@@ -15706,6 +15706,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "タスク"
         },
+        "remoteAgent": {
+          "offlineNamed": "Agent を実行しているパソコン「{{device}}」がオフラインのため、このタスクを一時的に続行できません。",
+          "accessDeniedNamed": "パソコン「{{device}}」へのリモートアクセスが拒否されたため、このタスクを一時的に続行できません。",
+          "unresponsiveNamed": "Agent を実行しているパソコン「{{device}}」が繰り返し応答しなかったため、呼び出しを一時停止しました。",
+          "recoveryModelCommand": "/model を送信してこのタスクのモデルを変更し、このメッセージを再送してください。",
+          "recoveryOpenTaskOrNew": "Cindy でこのタスクを開いてモデルを変更するか、/new を送信して新しいタスクを開始してください。",
+          "recoveryOpenTask": "Cindy でこのタスクを開いてモデルを変更し、ここに戻ってこのメッセージを再送してください。"
+        },
         "outputLimit": {
           "usage": "今回のモデルリクエストは {{outputTokens}} tokens を出力しました。",
           "usageWithReasoning": "今回のモデルリクエストは {{outputTokens}} tokens を出力し、そのうち {{reasoningTokens}} tokens を思考に使いました。",

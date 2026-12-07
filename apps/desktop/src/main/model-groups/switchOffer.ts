@@ -74,6 +74,8 @@ export interface ModelGroupRecoveryRequest {
   manual?: true;
   /** 见 {@link ModelGroupSwitchOfferHint.providerGroupExhausted}。 */
   providerGroupExhausted?: true;
+  /** 当前远端电脑或分享位置离线/不可达：跳过该运行位置上的所有候选，直接切往其他可用电脑或本机。 */
+  locationUnavailable?: true;
   /** 允许在已有独立覆盖选择(如伙伴 profile modelGroup)时无需 sessionBindings 直接解析。 */
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
@@ -149,8 +151,10 @@ export async function computeModelGroupSwitchOffer(
   const sshHostId = row.remoteHostId || undefined;
   const accountUnavailable = recovery?.accountUnavailable ?? true;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
+  const locationUnavailable = recovery?.locationUnavailable === true && Boolean(currentLocation);
   // 同一运行位置上的同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
   // 不同电脑或不同分享上即使 providerId 同名，也不是同一份额度，保留为可用接替候选。
+  // 当整台远端电脑或分享位置离线/不可达时，跳过该位置上的所有候选。
   // SSH 任务不能跨 agentDeviceId，仅允许本机直传/SSH 原生候选。
   const eligible: ModelGroupRoute = {
     ...route,
@@ -161,6 +165,7 @@ export async function computeModelGroupSwitchOffer(
       const sameGroup = groupExhausted && candidate.providerId === current.providerId
         && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation);
       const failed = key === currentKey || sameGroup
+        || (locationUnavailable && sameLocation)
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);
       const locationBlocked = (!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;

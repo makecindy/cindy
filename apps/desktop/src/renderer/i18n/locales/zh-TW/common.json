@@ -15706,6 +15706,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "任務"
         },
+        "remoteAgent": {
+          "offlineNamed": "執行 Agent 的電腦「{{device}}」目前離線，這個任務暫時無法繼續。",
+          "accessDeniedNamed": "未獲准遠端存取電腦「{{device}}」，這個任務暫時無法繼續。",
+          "unresponsiveNamed": "執行 Agent 的電腦「{{device}}」多次未回應，呼叫已暫時暫停。",
+          "recoveryModelCommand": "傳送 /model 為目前任務更換模型，再重發這則訊息。",
+          "recoveryOpenTaskOrNew": "在 Cindy 裡開啟這個任務更換模型，或傳送 /new 開啟新任務。",
+          "recoveryOpenTask": "在 Cindy 裡開啟這個任務更換模型，再回到這裡重發這則訊息。"
+        },
         "outputLimit": {
           "usage": "本次模型請求已輸出 {{outputTokens}} tokens。",
           "usageWithReasoning": "本次模型請求已輸出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用於思考。",

@@ -4,6 +4,7 @@ import {
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
+  parseAgentErrorCode,
   TLS_CERTIFICATE_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -12,8 +13,83 @@ import {
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
+import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
+
+/**
+ * Remote/control errors whose dispatch acceptance is uncertain: neither retrying nor
+ * switching routes is safe because the original computer may still be running the turn.
+ */
+const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
+  'REMOTE_AGENT_TIMEOUT',
+  'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE',
+]);
+
+/**
+ * Remote computer or share-location failures where no model on the current agentDeviceId
+ * can serve the turn (offline, revoked, unresponsive, outdated peer, paused/removed share).
+ */
+const REMOTE_LOCATION_UNAVAILABLE_CODES = new Set([
+  'REMOTE_AGENT_OFFLINE',
+  'REMOTE_AGENT_ACCESS_DENIED',
+  'REMOTE_AGENT_UNRESPONSIVE',
+  'REMOTE_AGENT_PEER_TOO_OLD',
+  'REMOTE_AGENT_DEVICE_UNREACHABLE',
+  'DEVICE_LINK_DEVICE_OFFLINE',
+  'DEVICE_LINK_CONTROL_DISABLED',
+  'REMOTE_AGENT_SHARE_PAUSED',
+  'REMOTE_AGENT_SHARE_REMOVED',
+  'REMOTE_AGENT_SHARE_UNAVAILABLE',
+  'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
+]);
+
+/** Remote connection-level failures that should switch immediately without same-source retries. */
+const REMOTE_CONNECTION_UNAVAILABLE_CODES = new Set([
+  ...REMOTE_LOCATION_UNAVAILABLE_CODES,
+  'REMOTE_AGENT_UNAVAILABLE',
+  'REMOTE_AGENT_GROUP_USAGE_LIMIT',
+  'REMOTE_AGENT_GROUP_UNAVAILABLE',
+  'REMOTE_AGENT_GROUP_FULL',
+  'SUBSCRIPTION_ACCOUNTS_FULL',
+]);
+
+/** Remote model/agent/resume failures where other models or routes can still take over. */
+const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
+  'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+  'REMOTE_AGENT_MODEL_UNAVAILABLE',
+  'REMOTE_AGENT_UNSUPPORTED',
+  'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_BUSY',
+  'REMOTE_AGENT_DEVICE_LIMIT',
+  'REMOTE_AGENT_TOTAL_LIMIT',
+  'REMOTE_AGENT_RESUME_UNAVAILABLE',
+  'REMOTE_AGENT_RESUME_REJECTED',
+  'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
+  'PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED',
+  'MODEL_SELECTION_UNAVAILABLE',
+]);
+
+function remoteAgentCodeOf(signals: InterruptedTurnErrorSignals): string | undefined {
+  return signals.message ? parseAgentErrorCode(signals.message)?.code : undefined;
+}
+
+/** True when remote acceptance is unconfirmed and automatic retry/fallback must stop. */
+export function isRemoteUnconfirmedError(signals: InterruptedTurnErrorSignals): boolean {
+  const code = remoteAgentCodeOf(signals);
+  return Boolean(code && REMOTE_UNCONFIRMED_ERROR_CODES.has(code));
+}
+
+/** True when the remote computer or share location itself cannot serve any candidate on it. */
+export function isRemoteLocationUnavailableError(signals: InterruptedTurnErrorSignals): boolean {
+  const reason = signals.reason ?? '';
+  if (reason && !MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) {
+    return false;
+  }
+  const code = remoteAgentCodeOf(signals);
+  return Boolean(code && REMOTE_LOCATION_UNAVAILABLE_CODES.has(code));
+}
 
 /** A model-specific rate limit leaves other models on the connection available. */
 export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorSignals): boolean {
@@ -56,6 +132,14 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   }
   // Explicit product/control failures must never be reinterpreted from their text.
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
+  const agentCode = parseAgentErrorCode(message)?.code;
+  if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return false;
+  if (
+    (agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
+    || isMemberBudgetPaused(message)
+  ) {
+    return true;
+  }
   if ([400, 413, 422].includes(signals.errorStatus ?? 0) || NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return false;
   // Exhaustion forbids retrying this account, not trying the user's configured
   // backups. The caller requires a successful route change before resuming.
@@ -192,6 +276,8 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason);
   if (reason && !startupFailure && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return null;
   const message = input.message ?? tag;
+  const agentCode = parseAgentErrorCode(message)?.code;
+  if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
   if ([400, 413, 422].includes(status ?? 0) ||
     isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||
@@ -210,6 +296,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     // 供应商里的账号池没有能接的账号(都撞了额度、都不可用或都满了)：换账号已经轮不到，交给路由换来源(§4.1)。
     // OpenAI 的账号池只给一句普通的话，原来落到「原地再试」，同一个来源白试两次才换(2026-11-26 排查)。
     || Boolean(signals.providerGroupUsageLimit)
+    || Boolean(agentCode && REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode))
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]/.test(message)
     || /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i.test(message)
     // 任务绑定的订阅账号要重新登录或正在登录：账号池没能换号才会报到这里，换来源(§4.1)，不在原来源白试两次。
@@ -219,6 +306,8 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
     BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
+    Boolean(agentCode && REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)) ||
+    isMemberBudgetPaused(message) ||
     status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
     /\bthe caller does not have permission\b/i.test(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
   if (tag === 'permission_error' || /\bpermission denied\b/i.test(message)) return null;
@@ -248,6 +337,8 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
   providerGroupExhausted?: true;
+  /** The current remote computer or share location is offline/unreachable: skip every candidate on that location. */
+  locationUnavailable?: true;
   /**
    * Zero-output channel replay clientId: when a cross-engine switch builds a handoff for a turn whose
    * user message is already persisted and will be replayed verbatim on the new engine, pass its clientId
@@ -276,9 +367,12 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
+  const agentCode = parseAgentErrorCode(text)?.code;
   if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
     || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || tag === 'model_not_found'
+    || Boolean(agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
+    || isMemberBudgetPaused(text)
     || /\bmodel_not_found\b/i.test(text)) return 'unavailable';
   return 'failed';
 }

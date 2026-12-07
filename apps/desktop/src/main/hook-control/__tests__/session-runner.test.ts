@@ -6951,4 +6951,128 @@ describe('official hook external-IM cindy-ui degradation', () => {
     }));
     expect(onEnd.mock.calls[0]?.[0]?.finalText).not.toContain('cindy-ui');
   });
+
+  // Production entry: createMakerHookSessionRunner().run for reused remote sessions (!req.isNew).
+  // Gap: (1) pinned offline remote sessions leaked raw [REMOTE_AGENT_OFFLINE] diagnostics and logged reason=unclassified;
+  // (2) Smart Routing sessions failed directly at startSession without releasing the send lock and switching off the offline device. Tier: unit.
+  it('localizes offline remote startup error with device name and /new for pinned Feishu sessions without silent fallback', async () => {
+    setMainLocale('zh-CN');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const { resolveSessionErrorContext } = await import('../../im/shared/sessionProviderLabel.js');
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+      providerId: 'anthropic',
+      agentDeviceId: 'peer-mac-mini',
+    } as never);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({
+      workDir: 'D:/repo',
+      model: 'claude-opus-4-6',
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+      sdkSessionId: 'sdk-offline-pinned',
+      agentDeviceId: 'peer-mac-mini',
+    });
+    vi.mocked(resolveSessionErrorContext).mockResolvedValueOnce({
+      providerLabel: 'Anthropic',
+      modelLabel: 'Claude Opus 4.6',
+      taskLabel: 'Cindy（285484a6）',
+      deviceLabel: 'Cindy’s Mac mini',
+    });
+    fakeMaker.createSession.mockRejectedValueOnce(
+      new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1'),
+    );
+
+    const runner = createMakerHookSessionRunner({ log });
+    const outcome = await runner.run(baseReq({
+      isNew: false,
+      sessionId: '285484a6-91aa-4c15-a5f4-a834c21545f2',
+      source: { im: 'feishu', userText: '帮我搞' } as never,
+      origin: { connectionId: 'conn-1', connectionName: 'Feishu', externalKey: 'feishu:g1' },
+    }));
+
+    expect(outcome.status).toBe('error');
+    expect(outcome.errorReason).toBe('remote_agent_offline');
+    expect(outcome.errorMessage).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+    expect(outcome.errorMessage).toContain('Claude Opus 4.6');
+    expect(outcome.errorMessage).toContain('Cindy（285484a6）');
+    expect(outcome.errorMessage).toContain('/new');
+    expect(outcome.errorMessage).not.toContain('REMOTE_AGENT_OFFLINE');
+    expect(outcome.errorMessage).not.toContain('requestedTarget=');
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+  });
+
+  it('releases the send lock and switches Smart Routing off an offline remote computer during reused session startup', async () => {
+    setMainLocale('zh-CN');
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    let lockHeld = false;
+    h.acquirePendingAgentSwitch.mockImplementationOnce(async () => {
+      lockHeld = true;
+      return () => { lockHeld = false; };
+    });
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      lockHeld = true;
+      return () => { lockHeld = false; };
+    });
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+      providerId: 'anthropic',
+      agentDeviceId: 'peer-mac-mini',
+    } as never);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({
+      workDir: 'D:/repo',
+      model: 'claude-opus-4-6',
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+      sdkSessionId: 'sdk-offline-switch',
+      agentDeviceId: 'peer-mac-mini',
+    });
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockImplementationOnce(async () => {
+      expect(lockHeld).toBe(false);
+      return {
+        outcome: 'switched',
+        sourceSwitch: { from: 'Claude Opus · Mac mini', to: 'Claude Opus · Mac Studio' },
+      };
+    });
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active',
+      agentKind: 'cc',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      effort: null,
+      fastMode: false,
+      sdkSessionId: null,
+      workingDir: 'D:/repo',
+    } as never);
+    const localSession = makeManualSession('sess-offline-switch');
+    fakeMaker.createSession
+      .mockRejectedValueOnce(new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline'))
+      .mockResolvedValueOnce(localSession);
+
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({
+      isNew: false,
+      sessionId: 'sess-offline-switch',
+      source: { im: 'feishu', userText: '帮我搞' } as never,
+    }));
+    await vi.waitFor(() => expect(fakeMaker.createSession).toHaveBeenCalledTimes(2));
+
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledWith(
+      'sess-offline-switch',
+      expect.objectContaining({
+        accountUnavailable: true,
+        locationUnavailable: true,
+        fallbackReason: 'unavailable',
+      }),
+    );
+    expect(fakeMaker.createSession.mock.calls[0]?.[0]).toMatchObject({ agentDeviceId: 'peer-mac-mini' });
+    expect(fakeMaker.createSession.mock.calls[1]?.[0]).not.toHaveProperty('agentDeviceId');
+
+    h.eventCbs.get('sess-offline-switch')!({ type: 'text', data: { text: '已切到在线电脑完成。', isFinal: true } });
+    h.eventCbs.get('sess-offline-switch')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('已切到在线电脑完成。');
+    expect(lockHeld).toBe(false);
+  });
 });

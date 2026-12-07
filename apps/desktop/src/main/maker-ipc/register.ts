@@ -1987,7 +1987,7 @@ import {
   shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
-import { modelGroupFailureScope, modelGroupSwitchCause } from './botCandidateRecovery.js';
+import { isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause } from './botCandidateRecovery.js';
 import { readInterruptedTurnAutoResumeSettings } from '../maker-host/interrupted-turn-auto-resume-store.js';
 
 import {
@@ -22321,6 +22321,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         accountUnavailable,
         hasImages: false,
         ...(normalizedSignals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
+        ...(isRemoteLocationUnavailableError(normalizedSignals) ? { locationUnavailable: true as const } : {}),
       },
       cause,
     );

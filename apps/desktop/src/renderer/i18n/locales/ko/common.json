@@ -15706,6 +15706,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "작업"
         },
+        "remoteAgent": {
+          "offlineNamed": "Agent를 실행하는 컴퓨터 ‘{{device}}’이(가) 오프라인이라 이 작업을 잠시 계속할 수 없습니다.",
+          "accessDeniedNamed": "컴퓨터 ‘{{device}}’에 대한 원격 접근이 거부되어 이 작업을 잠시 계속할 수 없습니다.",
+          "unresponsiveNamed": "Agent를 실행하는 컴퓨터 ‘{{device}}’이(가) 반복해서 응답하지 않아 호출을 일시 중지했습니다.",
+          "recoveryModelCommand": "/model을 보내 이 작업의 모델을 바꾼 뒤 이 메시지를 다시 보내세요.",
+          "recoveryOpenTaskOrNew": "Cindy에서 이 작업을 열어 모델을 바꾸거나, /new를 보내 새 작업을 시작하세요.",
+          "recoveryOpenTask": "Cindy에서 이 작업을 열어 모델을 바꾼 뒤, 여기로 돌아와 이 메시지를 다시 보내세요."
+        },
         "outputLimit": {
           "usage": "이번 모델 요청은 토큰 {{outputTokens}}개를 출력했습니다.",
           "usageWithReasoning": "이번 모델 요청은 토큰 {{outputTokens}}개를 출력했고, 그중 {{reasoningTokens}}개를 사고에 사용했습니다.",

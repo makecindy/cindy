@@ -15706,6 +15706,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "差事"
         },
+        "remoteAgent": {
+          "offlineNamed": "行 Agent 之机「{{device}}」已离线，此差事暂难续行。",
+          "accessDeniedNamed": "未获准远程访问「{{device}}」，此差事暂难续行。",
+          "unresponsiveNamed": "行 Agent 之机「{{device}}」屡未回应，已暂停呼叫。",
+          "recoveryModelCommand": "遣 /model 为此差事易模型，再重发此讯。",
+          "recoveryOpenTaskOrNew": "于 Cindy 启此差事以易模型，或遣 /new 另起新差。",
+          "recoveryOpenTask": "于 Cindy 启此差事以易模型，再归此处重发此讯。"
+        },
         "outputLimit": {
           "usage": "此番模型请求已出 {{outputTokens}} tokens。",
           "usageWithReasoning": "此番模型请求已出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用于思。",

@@ -42,6 +42,8 @@ import {
 import {
   MODEL_GROUP_SAME_SOURCE_RETRIES,
   isBotCandidateUnavailable,
+  isRemoteLocationUnavailableError,
+  isRemoteUnconfirmedError,
   modelGroupFailureScope,
   modelGroupSwitchCause,
   type ModelGroupSwitchCause,
@@ -376,26 +378,56 @@ export function extractChannelTurnErrorSignals(
   return reason ? { reason } : {};
 }
 
-function isTurnDispatchUnconfirmedError(err: unknown): boolean {
+const NON_FALLBACK_SESSION_CODES = new Set([
+  'TURN_DISPATCH_UNCONFIRMED',
+  'SESSION_CLOSED',
+  'SESSION_CLOSING',
+  'SESSION_ERROR',
+  'SESSION_RUNNING',
+]);
+
+function isNonFallbackControlError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const rec = err as { code?: unknown; name?: unknown };
-  return rec.code === 'TURN_DISPATCH_UNCONFIRMED' || rec.name === 'TurnDispatchUnconfirmedError';
+  return (
+    rec.name === 'TurnDispatchUnconfirmedError' ||
+    (typeof rec.code === 'string' && NON_FALLBACK_SESSION_CODES.has(rec.code))
+  );
 }
 
 /**
  * 同步快速预判：终态错误是否可能被渠道过载重试、智能路由换源或伙伴静态备用链接管。
- * 接受状态未知的 TurnDispatchUnconfirmedError 严禁盲目重放，直接排除。
+ * 接受状态未知的 TurnDispatchUnconfirmedError / REMOTE_AGENT_TIMEOUT 以及本地会话态错误
+ * 严禁盲目重放或换源，直接排除。
  * 用于决定是否暂缓终态通知/错误收口；真正的路由绑定与策略判定由异步决策函数完成。
  */
 export function isChannelFallbackCandidateError(
   errorData: unknown,
   errorReason?: string | null,
 ): boolean {
-  if (isTurnDispatchUnconfirmedError(errorData)) return false;
+  if (isNonFallbackControlError(errorData)) return false;
   const signals = extractChannelTurnErrorSignals(errorData, errorReason);
-  if (signals.reason === 'UPSTREAM_OVERLOADED') return false;
+  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
   if (isChannelOverloadError(errorData, errorReason)) return true;
   return modelGroupFailureScope(signals) !== null || isBotCandidateUnavailable(signals);
+}
+
+/**
+ * 启动/接线阶段（`startSession` / `ensureSessionWired` / `session.prepare`）的严格换源预判：
+ * 仅在命中明确的远端电脑/供应商/模型/订阅启动失败时返回 true，绝不把本地数据库错误、
+ * 会话已关闭或未知 preparation 异常误判为可换源故障。
+ */
+export function isChannelStartupFallbackCandidateError(
+  errorData: unknown,
+  errorReason?: string | null,
+): boolean {
+  if (isNonFallbackControlError(errorData)) return false;
+  const signals = extractChannelTurnErrorSignals(errorData, errorReason);
+  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
+  if (isChannelOverloadError(errorData, errorReason)) return true;
+  if (isBotCandidateUnavailable(signals)) return true;
+  const scope = modelGroupFailureScope(signals);
+  return scope !== null && scope !== 'transient';
 }
 
 export type ChannelFallbackRecoveryDecision =
@@ -419,6 +451,7 @@ export type ChannelFallbackRecoveryDecision =
       delayMs: 0;
       maxTotalAttempts: number;
       accountUnavailable: boolean;
+      locationUnavailable: boolean;
       providerGroupExhausted: boolean;
       cause: ModelGroupSwitchCause;
       allowBotFallback: boolean;
@@ -448,9 +481,9 @@ export function decideChannelFallbackRecovery(input: {
   fromStartupFailure?: boolean;
   random?: () => number;
 }): ChannelFallbackRecoveryDecision {
-  if (isTurnDispatchUnconfirmedError(input.errorData)) return { action: 'stop' };
+  if (isNonFallbackControlError(input.errorData)) return { action: 'stop' };
   const signals = extractChannelTurnErrorSignals(input.errorData, input.errorReason);
-  if (signals.reason === 'UPSTREAM_OVERLOADED') return { action: 'stop' };
+  if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return { action: 'stop' };
   const forceContinuation =
     input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(signals.reason));
 
@@ -460,6 +493,7 @@ export function decideChannelFallbackRecovery(input: {
       return {
         ...overloadDecision,
         accountUnavailable: false,
+        locationUnavailable: false,
         providerGroupExhausted: false,
         cause: 'overload',
         allowBotFallback: input.botFallback === true,
@@ -479,6 +513,7 @@ export function decideChannelFallbackRecovery(input: {
         delayMs: 0,
         maxTotalAttempts,
         accountUnavailable: false,
+        locationUnavailable: false,
         providerGroupExhausted: false,
         cause: 'overload',
         allowBotFallback: true,
@@ -514,6 +549,7 @@ export function decideChannelFallbackRecovery(input: {
       delayMs: 0,
       maxTotalAttempts,
       accountUnavailable: scope === 'connection',
+      locationUnavailable: isRemoteLocationUnavailableError(signals),
       providerGroupExhausted,
       cause: modelGroupSwitchCause(signals, scope),
       allowBotFallback: input.botFallback === true,
@@ -554,6 +590,7 @@ export function decideChannelFallbackRecovery(input: {
       delayMs: 0,
       maxTotalAttempts,
       accountUnavailable: false,
+      locationUnavailable: isRemoteLocationUnavailableError(signals),
       providerGroupExhausted: false,
       cause: modelGroupSwitchCause(signals, null),
       allowBotFallback: true,

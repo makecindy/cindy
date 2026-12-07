@@ -17,6 +17,8 @@ export interface ChannelModelGroupOverloadFallbackOptions {
   accountUnavailable?: boolean;
   /** 供应商组整组额度耗尽（REMOTE_AGENT_GROUP_USAGE_LIMIT）时传 true，跳过该组其余电脑成员。 */
   providerGroupExhausted?: boolean;
+  /** 当前远端电脑或分享位置离线/不可达时传 true，跳过该位置下的全部候选。 */
+  locationUnavailable?: boolean;
   /** 切源原因（默认 'overload'，用于归因与状态行展示）。 */
   fallbackReason?: string;
   /** 允许未绑智能路由的伙伴任务回落到伙伴静态备用链。 */
@@ -115,6 +117,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
             accountUnavailable: options.accountUnavailable === true,
             hasImages: options.hasImages,
             ...(options.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+            ...(options.locationUnavailable ? { locationUnavailable: true as const } : {}),
             ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
           }
         : undefined;
