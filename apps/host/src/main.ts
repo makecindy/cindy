@@ -79,7 +79,6 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
-import { createHostWindowTerminal } from './ipc-bindings/terminal.js';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
@@ -238,6 +237,7 @@ import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
+import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext } from './assembly/context.js';
@@ -2155,14 +2155,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 }
 
 const eventHub = createEventHub();
-const windowTerminal = createHostWindowTerminal({
-  currentOwner: () => getActiveDataOwnerPushStamp().dataOwnerId,
-  currentRevision: () => String(getActiveDataOwnerPushStamp().ownerGeneration),
-  held: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop(),
-  holdGeneration: () => inputQueue.profileHoldGeneration(),
-  defaultCwd: () => profileDir,
+const windowTerminalAssembly = assembleWindowTerminal({
+  profileDir,
+  readOwnerStamp: getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+  isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   environmentForCwd: getMultiboxEnvForWorkingDir,
-  prefsFile: path.join(profileDir, 'terminal-prefs.json'),
   publish: event => eventHub.publish(event),
 });
 const taskTags = createTaskTagService({
@@ -2692,7 +2691,7 @@ let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
 
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
-  windowTerminal.service.disposeScoped();
+  windowTerminalAssembly.windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   stopCompanionRuntime();
@@ -3510,7 +3509,7 @@ const serverDeps = {
     getDb: () => getDbClient().drizzle,
     changed: sessionId => { eventHub.publish({ type: 'right_sidebar_tabs_changed', sessionId }); },
   }),
-  windowTerminal,
+  ...windowTerminalAssembly,
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
   isCleanlySignedOutIdle: () =>
@@ -4197,7 +4196,7 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
-  windowTerminal.service.disposeScoped();
+  windowTerminalAssembly.windowTerminal.service.disposeScoped();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();
