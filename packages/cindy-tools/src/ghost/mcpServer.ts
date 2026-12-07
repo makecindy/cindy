@@ -49,8 +49,14 @@ const ghostNamespaceInput = z
  *
  * 这里只解析 ghost_call.args 这一个字段一次，随后仍交给原来的 record 校验：
  * 不是字符串原样透传，坏 JSON 也原样交给 record 报原本的错，不吞坏数据。
+ *
+ * null → `{}`：宿主侧实测（issue #16235），空对象 `args: {}` 到 MCP 入口时可能变成
+ * null，被 record 层以 `-32602 expected record` 拒掉；null 与省略对消费方同义
+ * （`handleGhostCall` 都按 `args ?? {}` 处理），统一归一成 `{}`。只认非字符串的
+ * null，字符串 "null" 仍交给 record 报错。
  */
 function parseStringifiedGhostCallArgs(value: unknown): unknown {
+  if (value === null) return {};
   if (typeof value !== "string") return value;
   try {
     return JSON.parse(value);
