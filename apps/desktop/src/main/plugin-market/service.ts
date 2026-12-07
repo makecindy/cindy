@@ -1,3 +1,4 @@
+import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
 import fs from 'node:fs';
@@ -332,14 +333,6 @@ function requirePluginVisibleForOwner(
   }
 }
 
-function defaultInstallSubject(owner: ActiveAppSession): string {
-  const subject = getCurrentUserId() ?? owner.dataOwnerId;
-  if (!subject) {
-    throwIpcError('PRECONDITION_FAILED', 'Plugin market data owner is unavailable');
-  }
-  return subject;
-}
-
 async function yieldMarketReconciliation(owner: ActiveAppSession): Promise<void> {
   // Promise-only stages otherwise chain synchronous filesystem work in one
   // main-process turn. Let native input run between scans and recheck the owner.
@@ -521,6 +514,7 @@ function recordFrom(
     scope: plugin.scope,
     organizationId: plugin.organizationId,
     source,
+    ...(['market', 'legacy-adopted'].includes(source) ? { defaultInstall: plugin.defaultInstall } : {}),
     installed: true,
     updatedAt: new Date().toISOString(),
     manifestDigest: identity.legacyManifestDigest,
@@ -2681,13 +2675,27 @@ export class PluginMarketService {
         });
       }
       await yieldMarketReconciliation(owner);
-      // Only an exact delivered release proves a legacy installation's reporting endpoint.
       if (catalogServerRoot === getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '')) {
         let rebound = false;
+        let placementChanged = false;
         try {
           await this.withCapturedLedgerMutation(ledger, () => {
             requireSameMarketOwner(owner);
             const installations = ledger.read().installations;
+            const pluginsById = new Map(plugins.map(plugin => [plugin.id, plugin]));
+            // Default installation is a catalog policy that also applies to older installed releases.
+            for (const [key, record] of Object.entries(installations)) {
+              const plugin = pluginsById.get(record.pluginId);
+              if (!plugin || !record.installed || (record.source !== 'market' && record.source !== 'legacy-adopted')
+                || record.ghostId !== plugin.ghostId || record.scope !== plugin.scope || record.organizationId !== plugin.organizationId
+                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)
+                || record.defaultInstall === plugin.defaultInstall) continue;
+              if (ledger.updateDefaultInstall(record, plugin.defaultInstall)) {
+                installations[key] = { ...record, defaultInstall: plugin.defaultInstall };
+                placementChanged = true;
+              }
+            }
+            // Only an exact delivered release proves a legacy installation's reporting endpoint.
             for (const plugin of plugins) {
               const record = installations[pluginLedgerRecordKey(plugin)];
               if (record?.installed && !record.serverRoot && record.source !== 'git-market'
@@ -2702,6 +2710,7 @@ export class PluginMarketService {
           requireSameMarketOwner(owner);
           log.warn('plugin usage reporting provenance unavailable');
         }
+        if (placementChanged) republishGhostRoster({ projectionOnly: true });
         if (rebound) await refreshPluginUsageBindings(true);
       }
       await yieldMarketReconciliation(owner);
@@ -5364,6 +5373,7 @@ export class PluginMarketService {
     }
     requireSameMarketOwner(owner);
 
+    let optOutsChanged = false;
     for (const record of candidates) {
       // 只修用户已批准的这份包：未批准的安装本就不走后台更新，退订留到批准后再判。
       if (installedGhostMatchingMarketPlugin(record, ghosts)?.approval.state !== 'approved') continue;
@@ -5380,6 +5390,7 @@ export class PluginMarketService {
               ledger.clearOptOutIfStillInstalled(record, installSubject));
           }));
         if (cleared) {
+          optOutsChanged = true;
           log.info('stale default-install opt-out cleared', {
             pluginId: record.pluginId,
             ghostId: record.ghostId,
@@ -5395,6 +5406,10 @@ export class PluginMarketService {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+    }
+    if (optOutsChanged) {
+      requireSameMarketOwner(owner);
+      republishGhostRoster({ projectionOnly: true });
     }
   }
 

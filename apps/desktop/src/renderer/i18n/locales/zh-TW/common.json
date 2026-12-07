@@ -4510,7 +4510,8 @@
           "updated": "已更新供應商",
           "saveFailed": "儲存失敗",
           "deleted": "已刪除供應商",
-          "deleteFailed": "刪除失敗"
+          "deleteFailed": "刪除失敗",
+          "credentialsNotWritten": "Cindy 桌面端正在使用設定，這個連線沒有完整儲存，可能缺少金鑰。請稍後打開它檢查，並重新填寫金鑰。"
         },
         "deleteConfirm": {
           "title": "刪除供應商？",
@@ -19505,6 +19506,11 @@
       "markedAsRead_one": "已將 {{count}} 筆執行記錄標為已讀",
       "markedAsRead_other": "已將 {{count}} 筆執行記錄標為已讀",
       "markAllReadFailed": "全部標記已讀失敗：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "遠端連線狀態已變更，請重試",
+        "gaveUp": "遠端電腦暫時無法連線，請檢查連線後重試",
+        "revoked": "對這台電腦的存取權已撤銷"
+      },
       "apiKeyDialog": {
         "title": "需要連線 Cindy AI",
         "description": "傳送訊息前需要先在「模型供應商」連線 Cindy AI，點選下方前往設定",

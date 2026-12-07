@@ -4510,7 +4510,8 @@
           "updated": "プロバイダーを更新しました",
           "saveFailed": "保存に失敗しました",
           "deleted": "プロバイダーを削除しました",
-          "deleteFailed": "削除に失敗しました"
+          "deleteFailed": "削除に失敗しました",
+          "credentialsNotWritten": "Cindy デスクトップ版が設定を使用中のため、この接続は完全には保存されず、キーが欠けている可能性があります。しばらくしてから接続を開いて確認し、キーを入力し直してください。"
         },
         "deleteConfirm": {
           "title": "プロバイダーを削除しますか？",
@@ -19505,6 +19506,11 @@
       "markedAsRead_one": "{{count}} 件の実行を既読にしました",
       "markedAsRead_other": "{{count}} 件の実行を既読にしました",
       "markAllReadFailed": "すべて既読の処理に失敗：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "リモート接続の状態が変化しました。もう一度お試しください",
+        "gaveUp": "リモートコンピュータに一時的に接続できません。接続を確認してもう一度お試しください",
+        "revoked": "このコンピュータへのアクセスが取り消されました"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI の接続が必要です",
         "description": "メッセージを送信する前に、モデルプロバイダーで Cindy AI に接続してください。下のボタンで設定画面を開きます",

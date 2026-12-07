@@ -4510,7 +4510,8 @@
           "updated": "已更新供应商",
           "saveFailed": "保存失败",
           "deleted": "已删除供应商",
-          "deleteFailed": "删除失败"
+          "deleteFailed": "删除失败",
+          "credentialsNotWritten": "Cindy 桌面端正在使用配置，这个连接没有完整保存，可能缺少密钥。请稍后打开它检查，并重新填写密钥。"
         },
         "deleteConfirm": {
           "title": "删除供应商？",
@@ -19505,6 +19506,11 @@
       "markedAsRead_one": "已标记 {{count}} 条运行为已读",
       "markedAsRead_other": "已将 {{count}} 条运行记录标为已读",
       "markAllReadFailed": "全部标记已读失败：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "远程连接状态已变化，请重试",
+        "gaveUp": "远程电脑暂时不可达，请检查连接后重试",
+        "revoked": "对这台电脑的访问已撤销"
+      },
       "apiKeyDialog": {
         "title": "需要连接 Cindy AI",
         "description": "发送消息前需要先在「模型供应商」连接 Cindy AI，点击下方前往设置",

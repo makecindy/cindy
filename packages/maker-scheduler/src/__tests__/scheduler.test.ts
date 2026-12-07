@@ -3717,6 +3717,19 @@ describe('Scheduler', () => {
       .resolves.toMatchObject(route);
   });
 
+  it.each([
+    { modelAgentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'plugin-model' },
+    { modelAgentKind: 'codex', providerId: 'openai', model: 'gpt-5' },
+  ] as const)('keeps an explicit $modelAgentKind route when unbinding an ACP schedule', async route => {
+    const { id } = await h.scheduler.create({ ...baseInput, agentKind: 'acp', targetSessionId: 'buddy', ...route });
+    await h.scheduler.update(id, { targetSessionId: undefined });
+    const reloaded = makeHarness({ storage: h.storage });
+    const fresh = { ...route, agentKind: route.modelAgentKind, targetSessionId: undefined };
+    expect(await reloaded.scheduler.get(id)).toMatchObject(fresh);
+    await reloaded.scheduler.runNow(id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([fresh]);
+  });
+
   // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19; bound switch & remote 2026-11-26):
   // unit through Scheduler.create / update. A plugin engine runs as a fresh task (with optional
   // worktree and/or another computer) or bound to an ordinary task; persistent/script shapes,

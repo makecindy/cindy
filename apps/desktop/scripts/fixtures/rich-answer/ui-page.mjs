@@ -19,6 +19,9 @@ export default {
     'invalid-image': { about: '#9158: invalid image references offer explicit redelivery rather than reloading the placeholder' },
     'invalid-image-narrow': { about: 'Invalid image recovery wraps at 320px', viewport: { width: 320, height: 520 } },
     'invalid-image-readonly': { about: 'Read-only invalid images cannot submit recovery messages' },
+    'side-by-side-options': { about: 'Long choices reflow across rows while action buttons keep their labels inside', viewport: { width: 780, height: 540 } },
+    'side-by-side-options-fixed': { about: 'Explicitly weighted columns align buttons with different label and preview heights', viewport: { width: 780, height: 540 } },
+    'side-by-side-options-narrow': { about: 'Long option and link button labels wrap inside 320px without horizontal overflow', viewport: { width: 320, height: 760 } },
   },
   async check(page, ui) {
     if (ui.case.startsWith('long-options')) {
@@ -55,6 +58,69 @@ export default {
           assert.equal(await selected.locator('.rich-answer-choice-label').innerText(), title);
         }
       }
+      return;
+    }
+    if (ui.case.startsWith('side-by-side-options')) {
+      await ui.capture('options');
+      const metrics = await page.evaluate(() => {
+        const root = document.querySelector('[data-rich-answer]');
+        const rootRect = root.getBoundingClientRect();
+        const buttons = [...root.querySelectorAll('.cindy-button')].map((el) => {
+          const rect = el.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const contentRect = range.getBoundingClientRect();
+          return {
+            text: el.textContent?.trim() ?? '',
+            inGrid: Boolean(el.closest('[data-rich-node="options"]')),
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            contentLeft: contentRect.left,
+            contentRight: contentRect.right,
+          };
+        });
+        return {
+          rootLeft: rootRect.left,
+          rootRight: rootRect.right,
+          docScrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          buttons,
+        };
+      });
+      assert.equal(metrics.buttons.length, 5);
+      assert.ok(metrics.docScrollWidth <= metrics.innerWidth + 1, `Horizontal page overflow: ${metrics.docScrollWidth} > ${metrics.innerWidth}`);
+      for (const btn of metrics.buttons) {
+        assert.ok(btn.scrollWidth <= btn.clientWidth + 1, `Button scrollWidth overflow for "${btn.text}": ${btn.scrollWidth} > ${btn.clientWidth}`);
+        assert.ok(btn.contentLeft >= btn.left - 1 && btn.contentRight <= btn.right + 1, `Button text spills past pill bounds for "${btn.text}": [${btn.contentLeft}, ${btn.contentRight}] vs [${btn.left}, ${btn.right}]`);
+        assert.ok(btn.left >= metrics.rootLeft - 1 && btn.right <= metrics.rootRight + 1, `Button exceeds answer bounds for "${btn.text}"`);
+      }
+      const gridButtons = metrics.buttons.filter((btn) => btn.inGrid);
+      assert.equal(gridButtons.length, 3);
+      if (ui.case === 'side-by-side-options') {
+        assert.ok(gridButtons[2].top >= gridButtons[0].bottom, 'Long choices should flow onto another row');
+        for (const [index, button] of gridButtons.entries()) {
+          for (const previous of gridButtons.slice(0, index)) {
+            assert.ok(button.top >= previous.bottom || button.left >= previous.right, 'Choices must not overlap');
+          }
+        }
+      }
+      if (ui.case === 'side-by-side-options-fixed') {
+        assert.ok(gridButtons[0].right <= gridButtons[1].left + 1, `Column 1 overlaps column 2: ${gridButtons[0].right} > ${gridButtons[1].left}`);
+        assert.ok(gridButtons[1].right <= gridButtons[2].left + 1, `Column 2 overlaps column 3: ${gridButtons[1].right} > ${gridButtons[2].left}`);
+        assert.ok(Math.abs(gridButtons[0].bottom - gridButtons[1].bottom) <= 2 && Math.abs(gridButtons[1].bottom - gridButtons[2].bottom) <= 2, 'Side-by-side send buttons should stay bottom-aligned');
+        assert.ok(gridButtons.every((btn) => btn.height > 36), `Expected wrapped multi-line option buttons, got heights ${gridButtons.map((b) => b.height).join(', ')}`);
+      }
+      const third = page.getByRole('button', { name: /前半段清晰留白/ });
+      await third.click();
+      await third.getByText(await ui.t('richAnswer.sent'), { exact: true }).waitFor({ state: 'attached' });
+      assert.equal(await third.isDisabled(), true);
+      assert.equal(await page.getByTestId('sent-messages').innerText(), '按「前半段清晰留白 + 列表区紧凑高密度」的折中方案重排首页，改完截前后对比图给我看');
       return;
     }
     if (ui.case.startsWith('invalid-image')) {

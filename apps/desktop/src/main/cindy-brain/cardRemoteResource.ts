@@ -8,6 +8,7 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cind
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import type { PrStatusKind, PrStatusResult } from '@cindy/maker-shared';
 import { getGhostCard, listGhostSpawnCallIds, upsertGhostCard, type GhostCardRecord } from './cardStoreDb.js';
+import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
 import { remoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
@@ -915,7 +916,10 @@ export function notifyGhostCardRemoteChanged(sessionId: string | null, callId: s
 export async function persistGhostCardWithRemoteChange(row: GhostCardRow): Promise<void> {
   const scope = captureDataOwnerBroadcastScope();
   await upsertGhostCard(row);
-  if (isDataOwnerBroadcastScopeCurrent(scope)) notifyGhostCardRemoteChanged(row.sessionId, row.callId);
+  if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
+  notifyGhostCardRemoteChanged(row.sessionId, row.callId);
+  // 卡片指向某条 PR 就登记到所属任务(顶栏 PR 标签、卡片实时状态都靠这份关联);不阻塞出卡。
+  trackCardPrRefs(row);
 }
 
 

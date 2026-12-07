@@ -20,7 +20,7 @@ import { findDeviceCode } from './deviceCode.js';
  */
 
 export interface ExtractedStep {
-  /** Everything readable on the step; the Host keeps it to act and to detect changes. */
+  /** Bounded list of readable controls; the Host keeps it to act and to detect changes. */
   controls: ScreenControl[];
   /**
    * What the owner is asked for: the text fields to type into and any error
@@ -28,6 +28,7 @@ export interface ExtractedStep {
    * boxes, headings and links stay with the agent.
    */
   shown: InputHandoffControl[];
+  /** Includes every readable text field, even if the display cap leaves its control out. */
   bindings: Map<string, ControlBinding>;
   source: InputHandoffSource;
   /** Stable when the visible structure is unchanged; used for settle and change detection. */
@@ -298,6 +299,9 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
   const refs = new Map<string, string>();
   let hasSecure = false;
   let lastTextControl: Extract<InputHandoffControl, { kind: 'text' }> | undefined;
+  /** Text fields laid out outside the page's visible area (a hidden code field the step took in is not one). */
+  const offscreen = new Set<string>();
+  const viewport = topWeb?.frame ?? windowFrame;
 
   const groupOf = (radio: NativeAxNode): string => {
     const group = inScope
@@ -334,6 +338,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
       };
       controls.push(control);
       lastTextControl = control;
+      if (!takenHidden(node) && !visible(node, viewport)) offscreen.add(controlId);
       // Static validation text can shift AX indices without changing a field.
       // Only depend on position when neither DOM id nor fingerprint is unique.
       const stable = (node.domId && domIds.get(node.domId) === 1) || fingerprints.get(node.fp) === 1;
@@ -342,7 +347,11 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
       const frameOrigin = frameArea?.url ? classifyOrigin(frameArea.url, browser).origin : undefined;
       // Read back by position in `keptHidden` (session.ts), which leaves the name out.
       const identity = JSON.stringify([node.domId, node.fp, label, stable ? null : node.ref, frameOrigin]);
-      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, identity, secure: !!node.secure, ...(frameOrigin ? { frameOrigin } : {}) });
+      // The browser's own view of the page (what the agent reads) may name the field by its placeholder or its visible
+      // label, where accessibility here names it by its title ("Username" there, "Your username" here).
+      const names = [...new Set([node.titleElement, node.title, node.desc, node.placeholder, node.help, nearbyLabel(node, textNodes, index)]
+        .filter((name): name is string => !!name?.trim()).map(clip))];
+      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, identity, secure: !!node.secure, names, ...(frameOrigin ? { frameOrigin } : {}) });
       refs.set(controlId, node.ref);
       return;
     }
@@ -432,6 +441,8 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     refs.set(controlId, group.members[0].ref);
   }
 
+  const away = fieldsOutOfView(controls, offscreen);
+
   // Short pages: a few explanatory lines that are not field labels, so a changed message counts as a new step.
   const interactive = controls.filter((control) => control.kind !== 'note').length;
   if (interactive <= 12 && textNodes.length <= 24) {
@@ -448,13 +459,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
     }
   }
 
-  // Exactly one primary action: the first labelled like a submit, after the last input.
-  const lastInput = controls.reduce((last, control, i) => (
-    control.kind === 'text' || control.kind === 'choice' || control.kind === 'toggle' ? i : last
-  ), -1);
-  const primary = controls.findIndex(
-    (control, i) => control.kind === 'button' && !control.link && i > lastInput && PRIMARY_LABEL.test(control.label),
-  );
+  const primary = primaryActionIndex(controls, away);
   if (primary >= 0) (controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
 
   const source: InputHandoffSource = {
@@ -466,6 +471,7 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
   warnForEmbeddedPasswords(source, controls, bindings);
   const texts = inScope.map((node) => textOf(node)).filter((text): text is string => !!text);
   const fieldTypes = controls.flatMap((control) => (control.kind === 'text' ? [control.contentType] : []));
+  const askedFields = controls.filter((control) => isOwnerField(control) && !away.has(control.id)).length;
   const labels = inScope.filter((node) => !TEXT_ROLES.has(node.role)).map((node) => textOf(node)).filter((text): text is string => !!text);
   let addressSaysLogin = false;
   try {
@@ -479,18 +485,18 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
       (looksLikeLogin && fieldTypes.some((type) => SIGN_IN_ACCOUNTS.has(type))));
   // Never expose a partial form, but retain its verified source for picture
   // input and page-read protection. A truncated tree may hide the password.
-  if (snapshot.truncated || fieldTypes.length > INPUT_HANDOFF_MAX_CONTROLS) {
+  if (snapshot.truncated || askedFields > INPUT_HANDOFF_MAX_CONTROLS) {
     throw new IncompleteFormError({
       source,
       ...(topWeb?.url ? { url: topWeb.url } : {}),
       signIn: signIn || (!!snapshot.truncated && /^https?:/i.test(topWeb?.url ?? '')),
     });
   }
-  const capped = capControls(controls, bindings);
-  const deviceCode = findDeviceCode(inScope, capped.some((control) => control.kind === 'text'));
+  const capped = capControls(controls, bindings, away);
+  const deviceCode = findDeviceCode(inScope, controls.some((control) => control.kind === 'text'));
   return {
     controls: capped,
-    shown: deviceCode ? [] : ownerControls(capped),
+    shown: deviceCode ? [] : ownerControls(capped).filter((control) => !away.has(control.id)),
     bindings,
     source,
     signature: signatureOf(source, capped),
@@ -511,11 +517,15 @@ export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: Readon
  * page shows about them. Buttons, pick lists and boxes stay with the agent, so
  * a step without a text field asks the owner for nothing.
  */
+function isOwnerField(control: ScreenControl): control is Extract<InputHandoffControl, { kind: 'text' }> {
+  return control.kind === 'text' && control.contentType !== 'search';
+}
+
 function ownerControls(controls: ScreenControl[]): InputHandoffControl[] {
   const shown = (control: ScreenControl): control is InputHandoffControl =>
-    (control.kind === 'text' && control.contentType !== 'search') || (control.kind === 'note' && control.tone === 'error');
+    isOwnerField(control) || (control.kind === 'note' && control.tone === 'error');
   // A search box alone (a page after sign-in) is not something the owner was asked for.
-  if (!controls.some((control) => control.kind === 'text' && control.contentType !== 'search')) return [];
+  if (!controls.some(isOwnerField)) return [];
   return controls.filter(shown);
 }
 
@@ -533,14 +543,74 @@ function controlIndexAfter(
   return controls.length;
 }
 
+function isSubmitAction(control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> {
+  return control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label);
+}
+
+function isFormEndAction(control: ScreenControl): boolean {
+  // A submit-like prefix makes a button an action candidate, not proof that
+  // the following fields belong to another form. Only an unqualified terminal
+  // action is a boundary; advancing/verifying may be an intermediate step.
+  return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
+    !/^(?:next|continue|verify|proceed)$/i.test(control.label);
+}
+
+/**
+ * Select the action of the last form being answered, using its original
+ * order. Its final submit-like button bounds any trailing choices/toggles;
+ * intermediate actions before them (Send code) are not its submit button.
+ * A step offering only an intermediate action can still advance using it.
+ */
+function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
+  const lastField = controls.reduce((last, control, i) =>
+    isOwnerField(control) && !away.has(control.id) ? i : last, -1);
+  const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
+    i > lastField && isOwnerField(control));
+  const end = nextField < 0 ? controls.length : nextField;
+  if (lastField >= 0) {
+    const submit = controls.findIndex((control, i) =>
+      i > lastField && i < end && isFormEndAction(control));
+    if (submit >= 0) return submit;
+  }
+  // No final submit (or a choice-only step): retain its last non-text input
+  // before selecting an action, never using a button before that input.
+  const lastInput = controls.reduce((last, control, i) =>
+    i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
+  return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
+}
+
+/**
+ * Keep the rest of a scrollable form, but not an unrelated offscreen form.
+ * Links, toggles and intermediate buttons (such as Send code) do not end a
+ * form. Only a submit-like action separates runs; search fields never anchor
+ * a form. When no owner field is in view, keep the laid-out fields.
+ */
+function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {
+  const fields = controls.filter(isOwnerField);
+  if (!offscreen.size || !fields.some((field) => !offscreen.has(field.id))) return new Set();
+  const away = new Set<string>();
+  let run: typeof fields = [];
+  const finish = () => {
+    if (run.every((field) => offscreen.has(field.id))) for (const field of run) away.add(field.id);
+    run = [];
+  };
+  for (const control of controls) {
+    if (isOwnerField(control)) run.push(control);
+    else if (isFormEndAction(control)) finish();
+  }
+  finish();
+  return away;
+}
+
 /** Keep inputs and primary actions when a screen is crowded; links go first. */
 function capControls(
   controls: ScreenControl[],
   bindings: Map<string, ControlBinding>,
+  away: ReadonlySet<string>,
 ): ScreenControl[] {
   if (controls.length <= INPUT_HANDOFF_MAX_CONTROLS) return controls;
   const rank = (control: ScreenControl) =>
-    control.kind === 'text' ? 0
+    control.kind === 'text' ? (away.has(control.id) || !isOwnerField(control) ? 3 : 0)
       : control.kind === 'button' && control.primary ? 1
         : control.kind === 'choice' ? 1
         : control.kind === 'note' && control.tone !== 'info' ? 1
@@ -554,7 +624,10 @@ function capControls(
       .slice(0, INPUT_HANDOFF_MAX_CONTROLS)
       .map((entry) => entry.control.id),
   );
-  for (const control of controls) if (!keep.has(control.id)) bindings.delete(control.id);
+  // The cap is a display/step-detection limit, not the page's identity.
+  // sameFields and hidden-field tracking compare every text binding, even
+  // when scrolling changes which fields the card would show.
+  for (const control of controls) if (!keep.has(control.id) && control.kind !== 'text') bindings.delete(control.id);
   return controls.filter((control) => keep.has(control.id));
 }
 
@@ -567,13 +640,30 @@ function warnForEmbeddedPasswords(source: InputHandoffSource, controls: ScreenCo
   })) source.warning = 'embedded-frame';
 }
 
+const sameLabel = (a: string, b: string) => a.replace(/\s+/g, ' ').trim().toLowerCase() === b.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * The field the agent named: its exact label, else the one label that differs only in case or spacing, else the one
+ * field that goes by that name another way (placeholder, title, visible label). Two candidates are never a match.
+ */
+function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>, label: string, bindings: Map<string, ControlBinding>) {
+  const exact = fields.filter((c) => c.label === label);
+  if (exact.length) return exact;
+  const loose = fields.filter((c) => sameLabel(c.label, label));
+  if (loose.length) return loose;
+  return fields.filter((c) => {
+    const binding = bindings.get(c.id);
+    return binding?.kind === 'text' && !!binding.names?.some((name) => sameLabel(name, label));
+  });
+}
+
 /** Validate the entire plan before replacing any field. Ambiguous labels never guess a target. */
 export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): boolean {
   const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
   const used = new Set<string>();
   const replacements: Array<{ control: typeof fields[number]; binding: ControlBinding }> = [];
   for (const field of plan) {
-    const matches = field.targets.map((target) => fields.filter((c) => c.label === target.label));
+    const matches = field.targets.map((target) => planTargets(fields, target.label, step.bindings));
     if (!matches.length || matches.some((items) => items.length !== 1)) return false;
     const originals = matches.map((items) => items[0]);
     const bindings = originals.map((c) => step.bindings.get(c.id));
@@ -596,15 +686,27 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
       ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
     } });
   }
-  if (used.size !== fields.length || !fields.length) return false;
-  const first = step.controls.findIndex((c) => used.has(c.id));
-  step.controls = step.controls.filter((c) => !used.has(c.id));
-  step.controls.splice(first, 0, ...replacements.map((r) => r.control));
+  // The discovered form, not the plan, decides which fields the owner can answer.
+  // An incomplete plan falls back to that whole form; it cannot hide a field.
+  if (!used.size || used.size !== fields.length) return false;
+  const replacementById = new Map(replacements.map((r) => [r.control.id, r.control]));
+  // Keep the document order and its already-selected submit action. A split
+  // code takes the place of its first target, never moving the last input's
+  // submit boundary (e.g. Phone → Send code → Code → Sign in).
+  step.controls = step.controls.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
+  step.shown = step.shown.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
   for (const id of used) step.bindings.delete(id);
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
-  step.shown = ownerControls(step.controls);
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;

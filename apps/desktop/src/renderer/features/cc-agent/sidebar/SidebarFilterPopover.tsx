@@ -192,7 +192,7 @@ const PROJECT_ORDER_OPTIONS: ReadonlyArray<Option<FilterProjectOrder>> = [
 
 /**
  * 任务标识：行上表明「这是谁的、在哪、用什么跑」的各项标识，均独立开关。
- * 默认仅开启「项目图标」（平铺/置顶/收件箱左锚点），其余默认关闭保持清爽。
+ * 默认全部关闭保持清爽；「项目图标」可勾选打开，作平铺/置顶/收件箱的行首左锚点。
  */
 const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
   { value: 'project', labelKey: 'ccAgent.sidebar.taskInfo.project', Icon: Folder },

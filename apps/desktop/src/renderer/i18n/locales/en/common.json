@@ -4570,7 +4570,8 @@
           "updated": "Provider updated",
           "saveFailed": "Save failed",
           "deleted": "Provider deleted",
-          "deleteFailed": "Delete failed"
+          "deleteFailed": "Delete failed",
+          "credentialsNotWritten": "The Cindy desktop app is using the settings, so this connection wasn’t fully saved and may be missing its key. Open it again in a moment, check it and enter the key again."
         },
         "deleteConfirm": {
           "title": "Delete provider?",
@@ -19606,6 +19607,11 @@
       "markedAsRead_one": "Marked {{count}} run as read",
       "markedAsRead_other": "Marked {{count}} runs as read",
       "markAllReadFailed": "Failed to mark all read: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "Remote connection state changed; try again",
+        "gaveUp": "Remote computer is temporarily unreachable; check the connection and try again",
+        "revoked": "Access to this computer was revoked"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI required",
         "description": "Connect Cindy AI in Model Providers before sending messages — click below to open settings",

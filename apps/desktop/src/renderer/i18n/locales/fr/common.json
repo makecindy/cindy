@@ -4640,7 +4640,8 @@
           "updated": "Fournisseur mis à jour",
           "saveFailed": "Échec de l'enregistrement",
           "deleted": "Fournisseur supprimé",
-          "deleteFailed": "Échec de la suppression"
+          "deleteFailed": "Échec de la suppression",
+          "credentialsNotWritten": "L’app de bureau Cindy utilise les réglages : cette connexion n’a pas été entièrement enregistrée et sa clé manque peut-être. Rouvrez-la dans un instant, vérifiez-la et saisissez à nouveau la clé."
         },
         "deleteConfirm": {
           "title": "Supprimer le fournisseur ?",
@@ -19810,6 +19811,11 @@
       "markedAsRead_one": "{{count}} exécution marquée comme lue",
       "markedAsRead_other": "{{count}} exécutions marquées comme lues",
       "markAllReadFailed": "Impossible de tout marquer comme lu : {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "L’état de la connexion distante a changé ; réessayez",
+        "gaveUp": "L’ordinateur distant est temporairement inaccessible ; vérifiez la connexion et réessayez",
+        "revoked": "L’accès à cet ordinateur a été révoqué"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI requis",
         "description": "Connectez Cindy AI dans Fournisseurs de modèles avant d'envoyer des messages. Cliquez ci-dessous pour ouvrir les paramètres",

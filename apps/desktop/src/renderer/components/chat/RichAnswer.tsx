@@ -161,7 +161,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   const spent = once && state.status === 'done';
   const disabled = !ready || !caller || !request || busy || spent;
   return <div className="rich-answer-layout rich-answer-stack rich-answer-send">
-    <Button type="button" variant="secondary" loading={busy} disabled={disabled}
+    <Button type="button" variant="secondary" className="rich-answer-button" loading={busy} disabled={disabled}
       onClick={() => {
         if (disabled || !request || !caller) return;
         void calls.call(receiptKey, { stateKey, result, once }, request, caller);
@@ -323,7 +323,7 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
   const feedback = status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : '';
   return <div className="rich-answer-layout rich-answer-stack rich-answer-send" data-choice={choice || undefined} style={style}>
     {!choice && preview}
-    <Button type="button" variant="secondary" disabled={disabled} aria-busy={status === 'sending' || undefined}
+    <Button type="button" variant="secondary" className="rich-answer-button" disabled={disabled} aria-busy={status === 'sending' || undefined}
       aria-describedby={choice && text ? previewId : undefined}
       onClick={() => { if (!disabled) void submissions.submit(receiptKey, text, value => sender.send(value, { literalText: true, independent: true })); }}>
       {choice ? <ChoiceLabel text={label} /> : feedback || label}
@@ -672,9 +672,9 @@ function RichAnswerDocument({
         if (Object.prototype.hasOwnProperty.call(node.props, 'open')) {
           const url = richOpenTarget(node, values);
           return (
-            <Button type="button" variant="secondary" tone="quiet" disabled={!url} title={url}
+            <Button type="button" variant="secondary" tone="quiet" className="rich-answer-button" disabled={!url} title={url}
               onClick={() => { if (url) void window.electronAPI.openExternal(url); }}>
-              {label || richString(node, 'text')}
+              <span className="rich-answer-button-label">{label || richString(node, 'text')}</span>
               <ExternalLink size={14} aria-hidden="true" />
             </Button>
           );
@@ -684,7 +684,7 @@ function RichAnswerDocument({
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
           return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} />;
         return (
-          <Button type="button" variant="secondary" tone="quiet" onClick={() => apply(node, values)}>
+          <Button type="button" variant="secondary" tone="quiet" className="rich-answer-button" onClick={() => apply(node, values)}>
             {label || richString(node, 'text')}
           </Button>
         );
@@ -703,7 +703,7 @@ function RichAnswerDocument({
           >
             {children}
             {label && (
-              <Button type="submit" variant="secondary">
+              <Button type="submit" variant="secondary" className="rich-answer-button">
                 {label}
               </Button>
             )}
@@ -736,6 +736,7 @@ function RichAnswerDocument({
                   aria-selected={selected === child}
                   variant="secondary"
                   tone="quiet"
+                  className="rich-answer-button"
                   onClick={() => change(bind, child)}
                 >
                   {richString(doc.nodes.get(child)!, 'label', child)}
@@ -856,10 +857,10 @@ function RichAnswerDocument({
               </tbody>
             </table>
             {editable && rows.length < 200 && (
-              <Button type="button" variant="secondary" tone="quiet" className="rich-answer-table-add"
+              <Button type="button" variant="secondary" tone="quiet" className="rich-answer-button rich-answer-table-add"
                 onClick={() => change(bind, [...raw(), {}])}>
                 <Plus size={14} aria-hidden="true" />
-                {richString(node, 'addLabel') || t('richAnswer.addRow')}
+                <span className="rich-answer-button-label">{richString(node, 'addLabel') || t('richAnswer.addRow')}</span>
               </Button>
             )}
           </div>

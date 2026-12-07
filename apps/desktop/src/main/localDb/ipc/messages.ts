@@ -59,7 +59,7 @@ import { adoptLegacySessionBeforeOpen } from '../../session-import/legacy';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context';
 import { onMessageCreated as onChatMessageCreatedForEmbedding } from '../../embedders/chat-history-embedder';
 import { recomputePrRefsForSession } from '../../git-context/prRefsStore';
-import { reconcileCorrectedMessagePrRefs, reconcileUpdatedMessagePrRefs, trackMessagePrRefs } from '../messagePrRefs';
+import { reconcileCorrectedMessagePrRefs, reconcileUpdatedMessagePrRefs, reconcileUpdatedToolResultCards, trackMessagePrRefs } from '../messagePrRefs';
 import {
   isSyntheticTriggerText,
   mergeDismissedIntoErrorContent,
@@ -1384,6 +1384,8 @@ export async function updateMessageContent(
   if (original) await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
   else if (row && (row.role === 'user' || row.role === 'assistant')) {
     await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
+  } else if (row && row.role === 'tool_result' && isCurrent()) {
+    await reconcileUpdatedToolResultCards(row);
   }
   return row ? messageToCamel(row) : null;
 }

@@ -16,6 +16,7 @@
   font-size: var(--rich-fontSize, var(--text-lg));
   font-weight: var(--rich-fontWeight, 500);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .rich-answer-layout {
   display: flex;
@@ -44,11 +45,6 @@
 }
 .rich-answer-send > button {
   margin-top: auto;
-  min-height: var(--space-8);
-  height: auto;
-  padding-block: var(--space-1);
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 .rich-answer-send[data-choice] {
   gap: var(--space-1);
@@ -68,6 +64,23 @@
 .rich-answer-send[data-choice] > .rich-answer-send-preview {
   padding-inline: var(--space-3);
 }
+/* Model-authored action labels may exceed a narrow column; wrap and grow vertically
+ * inside the pill frame instead of overflowing neighboring columns (DESIGN.md §4). */
+.rich-answer .rich-answer-button {
+  height: auto;
+  min-height: var(--space-8);
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+  padding-block: var(--space-1_5);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.rich-answer-button-label {
+  min-width: 0;
+}
 .rich-answer-grid {
   display: grid;
   grid-template-columns: var(--rich-ratio, repeat(var(--rich-columns, 2), minmax(0, 1fr)));
@@ -78,6 +91,12 @@
 /* Let the label choose its column before wrapping the words. A long send
    preview can fold and must not force an otherwise short choice onto a new row. */
 @container (width > 600px) {
+  /* Fixed columns share a title row so each preview starts below the tallest button. */
+  .rich-answer-grid:not([data-flow-choices]) > .rich-answer-send[data-choice] {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+  }
   [data-flow-choices] {
     display: flex;
     flex-wrap: wrap;
@@ -105,6 +124,7 @@
   color: var(--text-secondary);
   font-size: var(--text-xs);
   font-weight: 400;
+  overflow-wrap: anywhere;
 }
 .rich-answer-stat {
   border-top: 1px solid var(--border-default);
@@ -141,6 +161,8 @@
   background: var(--surface);
   color: var(--text-primary);
   min-height: 36px;
+  min-width: 0;
+  max-width: 100%;
 }
 .rich-answer-select:focus-visible,
 .rich-answer-check input:focus-visible {
@@ -447,9 +469,13 @@
 .rich-answer-steps li[data-status='current'] .rich-answer-step-label {
   font-weight: 600;
 }
-.rich-answer-badge {
+.rich-answer .rich-answer-badge {
   align-self: flex-start;
   color: var(--rich-color, var(--text-secondary));
+  max-width: 100%;
+  flex-shrink: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Horizontal steps: marks on one line joined by a rule; labels sit under each mark. */
@@ -649,6 +675,8 @@ circle.rich-annotate-mark {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
 }
 .rich-answer-more {
   min-height: 32px;
@@ -670,6 +698,7 @@ circle.rich-annotate-mark {
   border-radius: 4px;
 }
 .rich-answer-send-preview > .rich-answer-caption {
+  max-width: 100%;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
