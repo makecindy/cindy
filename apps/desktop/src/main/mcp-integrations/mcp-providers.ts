@@ -779,10 +779,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     },
     scheduler: {
       withReplyOrigin: async (sessionId, work) => {
+        const lane = readChannelToolScope({ sessionId, sessionInstanceId: getTaskActionSession(sessionId)?.instanceId });
+        const topicInput = lane?.channel === 'feishu' && lane.threadId ? { clientId: lane.inputClientId } : undefined;
         const captured = await captureSessionAgentRequest(sessionId, '', { sessionId });
         const request = channelReplyRequestFor(captured.autoReviewUserText);
         return withScheduleReplyOrigin({ targetSessionId: sessionId,
-          ...(request?.sessionId === sessionId ? { request } : {}) }, work);
+          ...(request?.sessionId === sessionId ? { request } : {}) }, work, topicInput);
       },
       getSessionProject: readCurrentSessionProject,
       provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({

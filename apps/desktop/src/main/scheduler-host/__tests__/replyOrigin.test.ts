@@ -11,7 +11,8 @@ vi.mock('../../appSessionState', () => ({
 vi.mock('../../im/feishu/notificationOrigin', () => ({
   hasFeishuOutputAssociation: vi.fn(), readFeishuReplyInput: vi.fn(),
 }));
-import { readFeishuReplyInput } from '../../im/feishu/notificationOrigin';
+import { hasFeishuOutputAssociation, readFeishuReplyInput } from '../../im/feishu/notificationOrigin';
+import { ChannelReplyUnavailableError } from '../../maker-ipc/channelReplyRequest';
 import { createScheduleReplyOriginFiles, scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
 
 function fixture() {
@@ -41,6 +42,38 @@ describe('scheduled reply provenance', () => {
     vi.mocked(readFeishuReplyInput).mockResolvedValue({ im });
     try {
       expect(await scheduledReplyRequest({ id: 'schedule', targetSessionId: 'task' })).toEqual(request);
+    } finally { read.mockRestore(); }
+  });
+  it.each([undefined, 'current-topic-input'])('rejects missing or historical topic provenance (%s)', async (clientId) => {
+    const work = vi.fn(async () => undefined);
+    const origin = { targetSessionId: 'task', request: { sessionId: 'task', clientId: 'old-group-input' } };
+    expect(() => withScheduleReplyOrigin(origin, work, { clientId })).toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(work).not.toHaveBeenCalled();
+  });
+  it('persists only the matching current topic input', async () => {
+    const h = fixture();
+    const request = { sessionId: 'task', clientId: 'current-topic-input' };
+    await withScheduleReplyOrigin({ targetSessionId: 'task', request }, async () => {
+      await (await h.store.prepare('schedule', 'task'))();
+    }, { clientId: request.clientId });
+    expect(await h.store.read('schedule', 'task')).toEqual(request);
+  });
+  it.each([false, true])('handles missing scheduled inputs with Feishu association=%s', async (associated) => {
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue({ sessionId: 'task', clientId: 'rewound' });
+    vi.mocked(readFeishuReplyInput).mockRejectedValue(new ChannelReplyUnavailableError());
+    vi.mocked(hasFeishuOutputAssociation).mockResolvedValue(associated);
+    try {
+      const result = scheduledReplyRequest({ id: 'schedule', targetSessionId: 'task' });
+      if (associated) await expect(result).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      else await expect(result).resolves.toBeUndefined();
+    } finally { read.mockRestore(); }
+  });
+  it('does not mask storage or owner failures as missing local inputs', async () => {
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue({ sessionId: 'task', clientId: 'input' });
+    vi.mocked(readFeishuReplyInput).mockRejectedValue(new Error('owner changed'));
+    vi.mocked(hasFeishuOutputAssociation).mockResolvedValue(false);
+    try {
+      await expect(scheduledReplyRequest({ id: 'schedule', targetSessionId: 'task' })).rejects.toThrow('owner changed');
     } finally { read.mockRestore(); }
   });
   it('invalidates the old input on editor retarget, preserving unrelated edits and interrupted-write protection', async () => {

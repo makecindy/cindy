@@ -11,7 +11,12 @@ export async function scheduledReplyRequest(schedule: { id: string; targetSessio
   if (!schedule.targetSessionId) return undefined;
   const request = await scheduleReplyOrigins.read(schedule.id, schedule.targetSessionId);
   if (request) {
-    const source = await readFeishuReplyInput(request.sessionId, request.clientId);
+    let source;
+    try { source = await readFeishuReplyInput(request.sessionId, request.clientId); }
+    catch (error) {
+      if (error instanceof ChannelReplyUnavailableError && !await hasFeishuOutputAssociation(schedule.targetSessionId)) return undefined;
+      throw error;
+    }
     if (source) return request;
     if (await hasFeishuOutputAssociation(schedule.targetSessionId)) throw new ChannelReplyUnavailableError();
     return undefined;

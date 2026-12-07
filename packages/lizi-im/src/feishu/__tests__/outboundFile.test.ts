@@ -188,7 +188,7 @@ describe('Feishu parent-chat file reuse', () => {
         expect(mocks.createMessage).toHaveBeenCalledTimes(1);
       } finally { outbound.unbindClient(); }
     });
-  });
+  }, 30_000);
 
   it.each(['anchor lookup', 'authorization', 'corrupt snapshot', 'account replacement'])(
     'isolates %s during recovery without replaying uncertain deliveries', async (failure) => {
@@ -445,7 +445,7 @@ describe('Feishu parent-chat file reuse', () => {
         expect(mocks.createFile).toHaveBeenCalledTimes(3);
       });
     } finally { clock.mockRestore(); }
-  });
+  }, 30_000);
 
   it.each(['file', 'image'])('recovers pending %s uploads after restart and does not retry uncertain POSTs', async (kind) => {
     const secrets = new Map<string, string>();

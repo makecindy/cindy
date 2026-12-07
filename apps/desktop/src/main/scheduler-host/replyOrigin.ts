@@ -5,7 +5,10 @@ import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker
 interface ReplyOriginMutation { targetSessionId: string; request?: ChannelReplyRequest }
 const mutation = new AsyncLocalStorage<ReplyOriginMutation>();
 
-export function withScheduleReplyOrigin<T>(origin: ReplyOriginMutation, work: () => Promise<T>): Promise<T> {
+export function withScheduleReplyOrigin<T>(origin: ReplyOriginMutation, work: () => Promise<T>,
+  activeTopicInput?: { clientId?: string }): Promise<T> {
+  if (activeTopicInput && (!activeTopicInput.clientId || origin.request?.sessionId !== origin.targetSessionId ||
+      origin.request.clientId !== activeTopicInput.clientId)) throw new ChannelReplyUnavailableError();
   return mutation.run(origin, work);
 }
 
