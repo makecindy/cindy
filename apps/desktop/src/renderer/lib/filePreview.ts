@@ -28,7 +28,15 @@ export async function shouldOpenTextLightbox(filePath: string): Promise<boolean>
   return filePath.length > 0;
 }
 
-export async function shouldOpenTextLightboxForOrigin(
+export type SharedPluginFilePreviewVerdict = 'handled' | 'cancelled' | 'fallback';
+
+/**
+ * Attempt to route a clicked confirmed-local file to an approved `fileOpener.view` plugin
+ * before specialized native file previews (image, 3D model, HTML, or text lightbox).
+ * Shares `sharedFileOpenGen` so newer clicks, lightbox opens/closes, or owner switches
+ * cancel stale in-flight lookups cleanly.
+ */
+export async function tryOpenSharedPluginFilePreview(
   ctx: {
     origin: SessionFileOrigin;
     workingDir: string;
@@ -39,10 +47,10 @@ export async function shouldOpenTextLightboxForOrigin(
   },
   filePath: string,
   options?: { skipPluginOpener?: boolean },
-): Promise<boolean> {
+): Promise<SharedPluginFilePreviewVerdict> {
   const gen = ++sharedFileOpenGen;
-  if (!(await shouldOpenTextLightbox(filePath))) return false;
-  if (sharedFileOpenGen !== gen) return false;
+  if (!(await shouldOpenTextLightbox(filePath))) return 'cancelled';
+  if (sharedFileOpenGen !== gen) return 'cancelled';
   if (
     !options?.skipPluginOpener &&
     ctx.origin.kind === 'local' &&
@@ -59,7 +67,23 @@ export async function shouldOpenTextLightboxForOrigin(
       },
       { isCancelled: () => sharedFileOpenGen !== gen },
     );
-    if (sharedFileOpenGen !== gen || handled) return false;
+    if (sharedFileOpenGen !== gen) return 'cancelled';
+    if (handled) return 'handled';
   }
-  return true;
+  return 'fallback';
+}
+
+export async function shouldOpenTextLightboxForOrigin(
+  ctx: {
+    origin: SessionFileOrigin;
+    workingDir: string;
+    sessionId?: string;
+    localConfirmed?: boolean;
+    taskSidebarReachable?: boolean;
+    disableFileSidebar?: boolean;
+  },
+  filePath: string,
+  options?: { skipPluginOpener?: boolean },
+): Promise<boolean> {
+  return (await tryOpenSharedPluginFilePreview(ctx, filePath, options)) === 'fallback';
 }

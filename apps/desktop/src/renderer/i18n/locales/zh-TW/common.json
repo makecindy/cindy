@@ -10131,6 +10131,7 @@
         "previewDetail": "只能開啟下方列出的網站；每次開啟都會提示是哪個插件開啟的。",
         "fileOpener": "你在 Cindy 裡開啟以下類型的檔案時，由它開啟",
         "fileOpenerDetail": "插件會取得檔案的完整路徑，代替系統預設應用程式開啟它；無法開啟時仍使用預設應用程式。可以在插件詳情中關閉。",
+        "fileOpenerViewDetail": "插件會取得檔案的完整路徑，代替系統預設應用程式開啟它，並在你點擊聊天中的檔案連結或卡片時優先在右側欄視圖「{{view}}」中開啟；無法開啟時仍回退預設行為。可以在插件詳情中關閉。",
         "browserExtension": "可讓它自帶的瀏覽器擴充功能連線到 Cindy",
         "browserNativeHost": "可註冊瀏覽器連線「{{name}}」",
         "browserNativeHostDetail": "註冊的程式在沙箱外執行，依你的系統帳號與系統授權存取本機。",

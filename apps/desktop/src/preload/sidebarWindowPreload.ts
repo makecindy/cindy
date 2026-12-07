@@ -392,6 +392,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       opts?: { hasSessionId?: boolean },
     ): Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null> =>
       ipcRenderer.invoke('ghosts:file-opener:resolve-preview', filePath, opts),
+    onFileOpenerChanged: (
+      cb: (
+        payload: import('../shared/ghost').PluginFileOpenerChangedPayload,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ): (() => void) => onPayloadWithMetadata('ghosts:file-opener-changed', cb),
     resolvePanelMedia: (
       uri: string,
       purpose?: 'attach' | 'menu',

@@ -25,6 +25,8 @@ export interface RsbPluginFileOpenerAuth {
   workingDir?: string;
   ownerStamp: DataOwnerPushStamp;
   approvalToken: string;
+  /** Main/Host-issued file-opener preference revision captured when authorization was granted. */
+  prefRevision?: number;
 }
 
 /** 子窗口全局状态：均仅在当前进程有效；重启后 detached / lastOpen 重置。 */

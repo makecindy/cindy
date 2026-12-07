@@ -127,6 +127,7 @@ import {
   approvedHarnessesField,
   runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
+  approvedFileOpenerViewField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
   legacyFirstPartyEligibilityAfterUpdate,
@@ -3677,6 +3678,7 @@ export class GhostManager {
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
+          ...approvedFileOpenerViewField(receipt.approvedFileOpenerView, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
           ...(!retired && receipt.manifest.skill?.items.length
@@ -4657,6 +4659,7 @@ export class GhostManager {
       approvedHarnesses?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4698,6 +4701,7 @@ export class GhostManager {
       approvedHarnesses?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4890,6 +4894,7 @@ export class GhostManager {
           approvedHarnesses: opts?.approvedHarnesses,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
+          approvedFileOpenerView: opts?.approvedFileOpenerView,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
           ...(opts?.checksCapabilityApproved === true && approvedManifest.agent?.checks === true ? { checksCapabilityApproved: true as const } : {}),
@@ -5029,6 +5034,7 @@ export class GhostManager {
       approvedHarnesses?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -5075,6 +5081,7 @@ export class GhostManager {
       approvedHarnesses?: readonly string[];
       approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedFileOpenerView?: string;
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -5420,6 +5427,11 @@ export class GhostManager {
           ...(archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
         ],
+        approvedFileOpenerView:
+          opts.approvedFileOpenerView ??
+          (archiveId === undefined && approvalResult.state === 'approved'
+            ? approvalResult.receipt.approvedFileOpenerView
+            : undefined),
         approvedHarnesses: [
           ...(opts.approvedHarnesses ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedHarnesses ?? [] : []),
@@ -5872,6 +5884,7 @@ export class GhostManager {
         // 「对本机所有任务默认生效」不由发行方代批：它让插件读取、改写每个任务的模型请求，
         // 必须由用户本人在安装／更新确认里同意。随包种子只带声明，不带同意。
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
+        approvedFileOpenerView: approvedManifest.fileOpener?.view,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...(current.state === 'approved' && current.receipt.companionsCapabilityApproved === true &&

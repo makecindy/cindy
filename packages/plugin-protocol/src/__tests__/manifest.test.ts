@@ -160,6 +160,11 @@ describe('Ghost manifest contract', () => {
       expect(ghostFileOpenerWithinCap({ extensions: ['.docx', '.pdf'] }, decl)).toBe(false);
       expect(ghostFileOpenerWithinCap(decl, undefined)).toBe(false);
       expect(ghostFileOpenerWithinCap(undefined, undefined)).toBe(true);
+      // Adding or changing `fileOpener.view` widens runtime capability; keeping or dropping it stays within cap.
+      expect(ghostFileOpenerWithinCap({ extensions: ['.docx'], view: 'studio' }, decl)).toBe(false);
+      expect(ghostFileOpenerWithinCap({ extensions: ['.docx'], view: 'other' }, { ...decl, view: 'studio' })).toBe(false);
+      expect(ghostFileOpenerWithinCap({ extensions: ['.docx'], view: 'studio' }, { ...decl, view: 'studio' })).toBe(true);
+      expect(ghostFileOpenerWithinCap({ extensions: ['.docx'] }, { ...decl, view: 'studio' })).toBe(true);
     });
 
     it('accepts fileOpener.view matching a declared mcpApps.host.views id and rejects dangling views', () => {

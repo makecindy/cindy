@@ -10293,6 +10293,7 @@
         "previewDetail": "Só podem ser abertos os sites indicados abaixo; cada página aberta é atribuída a este plugin.",
         "fileOpener": "Pode abrir os tipos de ficheiro abaixo quando os abre a partir do Cindy",
         "fileOpenerDetail": "O plugin recebe o caminho completo do ficheiro e abre-o em vez da aplicação predefinida; se não conseguir, a aplicação predefinida abre-o. Pode desativar isto nos detalhes do plugin.",
+        "fileOpenerViewDetail": "O plugin recebe o caminho completo do ficheiro, abre-o em vez da aplicação predefinida e abre ligações ou cartões de ficheiro correspondentes no chat na respetiva vista lateral «{{view}}»; se não conseguir, regressa ao comportamento predefinido. Pode desativar isto nos detalhes do plugin.",
         "browserExtension": "Permite que a extensão de navegador incluída se ligue a Cindy",
         "browserNativeHost": "Pode registar a ligação do navegador «{{name}}»",
         "browserNativeHostDetail": "O programa registado é executado fora da sandbox e acede ao computador com a sua conta e as permissões do sistema.",

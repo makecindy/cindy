@@ -3,10 +3,16 @@ import { useSyncExternalStore } from 'react';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  isDataOwnerPushStampCurrent,
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { ghostInstallApprovalToken, type InstalledGhost } from '../../../../shared/ghost';
+import {
+  ghostInstallApprovalToken,
+  type InstalledGhost,
+  type PluginFileOpenerChangedPayload,
+} from '../../../../shared/ghost';
+import type { DataOwnerPushStamp } from '../../../../shared/dataOwnerPush';
 import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
 import type { SidebarTabPluginFilePreviewPayload } from '../../../../shared/sidebarTabWindow';
 import { absoluteToWorkdirRelative } from './lastTurnChangedFiles';
@@ -64,20 +70,81 @@ interface EphemeralPluginResourceEntry {
  *
  * Local file paths opened by a user click must never be persisted to `localStorage` or
  * SQLite and replayed across restarts, account switches, plugin updates, or toggle-offs.
- * Entries are bound to the live data-owner generation and plugin approval token, and are
- * cleared immediately on account switches, tab closes, or `fileOpener` disable toggles.
+ * Entries are bound to the live data-owner generation, plugin approval token, and Main/Host
+ * file-opener preference revision, and are cleared immediately across every renderer window
+ * on account switches, tab closes, or `fileOpener` disable broadcasts.
  */
 const entries = new Map<string, EphemeralPluginResourceEntry>();
 const instanceClearRevisions = new Map<string, number>();
+const latestPrefRevisions = new Map<string, number>();
+const disabledInstances = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
+let fileOpenerPushSubscribedOn: unknown = null;
+let fileOpenerPushUnsubscribe: (() => void) | null = null;
 
 function notify(): void {
   version += 1;
   for (const listener of listeners) listener();
 }
 
+function ensureFileOpenerPushSubscribed(): void {
+  if (typeof window === 'undefined') return;
+  const subscribePush = window.electronAPI?.ghosts?.onFileOpenerChanged;
+  if (typeof subscribePush !== 'function') return;
+  if (fileOpenerPushSubscribedOn === subscribePush) return;
+  fileOpenerPushUnsubscribe?.();
+  fileOpenerPushSubscribedOn = subscribePush;
+  fileOpenerPushUnsubscribe = subscribePush((payload, ownerStamp) => {
+    applyPluginFileOpenerPreferenceChange(payload, ownerStamp);
+  });
+}
+
+/**
+ * Apply a Main/Host-broadcast `ghosts:file-opener-changed` preference update in this renderer.
+ * Disabling revokes all cached entries for `instanceId`, records the Main-issued revision,
+ * and notifies subscribers so mounted views in main, detached, and popped-out windows drop
+ * the file input immediately.
+ */
+export function applyPluginFileOpenerPreferenceChange(
+  payload: PluginFileOpenerChangedPayload,
+  ownerStamp?: DataOwnerPushStamp,
+): void {
+  if (
+    !payload ||
+    typeof payload.instanceId !== 'string' ||
+    payload.instanceId.length === 0 ||
+    typeof payload.enabled !== 'boolean' ||
+    typeof payload.revision !== 'number' ||
+    !Number.isSafeInteger(payload.revision) ||
+    payload.revision < 0
+  ) {
+    return;
+  }
+  if (ownerStamp !== undefined && !isDataOwnerPushStampCurrent(ownerStamp)) return;
+  const prevRev = latestPrefRevisions.get(payload.instanceId) ?? -1;
+  if (payload.revision < prevRev) return;
+  latestPrefRevisions.set(payload.instanceId, payload.revision);
+  if (!payload.enabled) {
+    disabledInstances.add(payload.instanceId);
+    clearEphemeralPluginResourceInputsForInstance(payload.instanceId);
+  } else {
+    disabledInstances.delete(payload.instanceId);
+  }
+}
+
+function isEntryRevokedByPreference(entry: EphemeralPluginResourceEntry): boolean {
+  if (disabledInstances.has(entry.instanceId)) return true;
+  const entryPrefRev = entry.fileOpenerAuth?.prefRevision;
+  if (entryPrefRev !== undefined) {
+    const knownRev = latestPrefRevisions.get(entry.instanceId);
+    if (knownRev !== undefined && knownRev > entryPrefRev) return true;
+  }
+  return false;
+}
+
 function subscribe(listener: () => void): () => void {
+  ensureFileOpenerPushSubscribed();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -85,6 +152,8 @@ function subscribe(listener: () => void): () => void {
 }
 
 subscribeDataOwnerGeneration(() => {
+  disabledInstances.clear();
+  latestPrefRevisions.clear();
   if (entries.size === 0) return;
   entries.clear();
   notify();
@@ -109,6 +178,19 @@ export function setEphemeralPluginResourceInput(
   approvalToken: string,
   fileOpenerAuth?: RsbPluginFileOpenerAuth,
 ): void {
+  ensureFileOpenerPushSubscribed();
+  const incomingPrefRev = fileOpenerAuth?.prefRevision;
+  const knownRev = latestPrefRevisions.get(instanceId);
+  if (incomingPrefRev !== undefined) {
+    if (knownRev !== undefined && incomingPrefRev < knownRev) return;
+    if (knownRev === incomingPrefRev && disabledInstances.has(instanceId)) return;
+    if (knownRev === undefined || incomingPrefRev > knownRev) {
+      latestPrefRevisions.set(instanceId, incomingPrefRev);
+      disabledInstances.delete(instanceId);
+    }
+  } else if (disabledInstances.has(instanceId)) {
+    return;
+  }
   entries.set(key, {
     instanceId,
     input,
@@ -129,6 +211,7 @@ export function readEphemeralPluginFilePreviewPayload(params: {
   instanceId: string;
   resourceViewId: string;
 }): SidebarTabPluginFilePreviewPayload | null {
+  ensureFileOpenerPushSubscribed();
   const { sessionId, instanceId, resourceViewId } = params;
   if (!instanceId || !resourceViewId) return null;
   const scope: 'global' | 'task' = sessionId === null ? 'global' : 'task';
@@ -139,6 +222,7 @@ export function readEphemeralPluginFilePreviewPayload(params: {
   const entry = entries.get(key);
   if (!entry || entry.instanceId !== instanceId || !entry.fileOpenerAuth) return null;
   if (!isDataOwnerGenerationCurrent(entry.ownerGeneration)) return null;
+  if (isEntryRevokedByPreference(entry)) return null;
   if (entry.fileOpenerAuth.approvalToken !== entry.approvalToken) return null;
   if (
     !matchesAuthorizedPluginFilePreviewInput(
@@ -185,10 +269,12 @@ export function readEphemeralPluginResourceInput(
   key: string | null,
   ghost: InstalledGhost | undefined,
 ): Record<string, unknown> | undefined {
+  ensureFileOpenerPushSubscribed();
   if (!key || !ghost || !ghost.enabled || ghost.approval.state !== 'approved') return undefined;
   const entry = entries.get(key);
   if (!entry) return undefined;
   if (!isDataOwnerGenerationCurrent(entry.ownerGeneration)) return undefined;
+  if (isEntryRevokedByPreference(entry)) return undefined;
   if (ghostInstallApprovalToken(ghost.approval) !== entry.approvalToken) return undefined;
   return entry.input;
 }
@@ -205,6 +291,11 @@ export const __testing = {
   reset(): void {
     entries.clear();
     instanceClearRevisions.clear();
+    latestPrefRevisions.clear();
+    disabledInstances.clear();
+    fileOpenerPushUnsubscribe?.();
+    fileOpenerPushUnsubscribe = null;
+    fileOpenerPushSubscribedOn = null;
     notify();
   },
   size(): number {

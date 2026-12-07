@@ -24,11 +24,19 @@ const store = createOverrideSettingsFile<Record<string, boolean>>({
   preserveUnreadableFile: true,
 });
 
+let fileOpenerPrefRevision = 0;
+
+export function getPluginFileOpenerRevision(): number {
+  return fileOpenerPrefRevision;
+}
+
 export function isPluginFileOpenerEnabled(instance: string): boolean {
   store.invalidateIfChanged();
   return store.read()[instance] !== false;
 }
 
-export function setPluginFileOpenerEnabled(instance: string, enabled: boolean): void {
+export function setPluginFileOpenerEnabled(instance: string, enabled: boolean): number {
   store.writePatch({ [instance]: enabled });
+  fileOpenerPrefRevision += 1;
+  return fileOpenerPrefRevision;
 }

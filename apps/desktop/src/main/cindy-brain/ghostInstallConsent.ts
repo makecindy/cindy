@@ -189,6 +189,21 @@ export function confirmedFileOpenerExtensions(
   return shown?.some(item => item.key === 'file-opener') ? declared : [];
 }
 
+/** Approved sidebar preview view (`fileOpener.view`) shown in the install or update confirmation. */
+export function confirmedFileOpenerView(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): string | undefined {
+  const declared = next.fileOpener?.view;
+  if (!declared) return undefined;
+  if (decision.mode === 'exempt') return declared;
+  if (decision.mode !== 'confirmed') return undefined;
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === 'file-opener') ? declared : undefined;
+}
+
 /**
  * 本次确认里用户看到过的免确认工具(`tools[].approval: "auto"`)。口径同控制节点：
  * 服务端默认安装(exempt)视为已批准全部声明；未确认/无需确认时返回空，已批准项由 update 延续。
@@ -440,6 +455,7 @@ export function verifyGhostPackageApproval(
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
+    approvedFileOpenerView: confirmedFileOpenerView(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),
     checksCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'checks'),

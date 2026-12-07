@@ -86,12 +86,18 @@ export function ghostFileOpenerMatches(
   return decl.extensions.some((ext) => base.endsWith(ext) && base.length > ext.length);
 }
 
-/** Market cap: the real package may only open a subset of the reviewed extensions. */
+/**
+ * Market cap: the real package may only open a subset of the reviewed extensions,
+ * and may only bind a sidebar `view` that was reviewed (dropping `view` is narrowing;
+ * adding or retargeting `view` widens runtime capability).
+ */
 export function ghostFileOpenerWithinCap(
-  actual: Pick<GhostFileOpenerDecl, 'extensions'> | undefined,
-  cap: Pick<GhostFileOpenerDecl, 'extensions'> | undefined,
+  actual: Pick<GhostFileOpenerDecl, 'extensions' | 'view'> | undefined,
+  cap: Pick<GhostFileOpenerDecl, 'extensions' | 'view'> | undefined,
 ): boolean {
   if (!actual) return true;
   if (!cap) return false;
-  return actual.extensions.every((ext) => cap.extensions.includes(ext));
+  if (!actual.extensions.every((ext) => cap.extensions.includes(ext))) return false;
+  if (actual.view !== undefined && actual.view !== cap.view) return false;
+  return true;
 }

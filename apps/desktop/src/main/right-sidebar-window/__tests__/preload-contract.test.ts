@@ -84,6 +84,8 @@ it('exposes ghosts.resolveFileOpenerPreview through the detached sidebar preload
     filePath,
     { hasSessionId: true },
   );
+  expect(typeof api.ghosts.onFileOpenerChanged).toBe('function');
+  expect(source).toContain("onPayloadWithMetadata('ghosts:file-opener-changed', cb)");
 });
 
 let source = '';
@@ -293,7 +295,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'claim', 'setBounds', 'command', 'close', 'onEvent',
     ]));
     expect(ghostKeys).toEqual(expect.arrayContaining([
-      'listSync', 'reload', 'setEnabled', 'resolveFileOpenerPreview', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
+      'listSync', 'reload', 'setEnabled', 'resolveFileOpenerPreview', 'onFileOpenerChanged', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
       'onChanged', 'onRuntimeChanged', 'onPreviewMedia',
       'unreadSync', 'clearUnread', 'onBadge', 'onUnreadSnapshot',
     ]));

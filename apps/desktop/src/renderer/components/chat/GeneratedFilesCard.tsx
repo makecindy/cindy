@@ -59,7 +59,10 @@ import {
   type RemotePathVerdict,
   verifyRemotePathCached,
 } from '@/lib/remoteFileOpen';
-import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import {
+  shouldOpenTextLightboxForOrigin,
+  tryOpenSharedPluginFilePreview,
+} from '@/lib/filePreview';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { useChatSessionFile } from './ChatSessionFileContext';
@@ -283,6 +286,8 @@ function GeneratedFileChip({
   // 非文本兜底交给 shouldOpenTextLightboxForOrigin:本地 openPath、远程取回
   // 缓存副本,均含失败 toast。
   const open = async (): Promise<void> => {
+    const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, file.path);
+    if (pluginVerdict !== 'fallback') return;
     const kind = classifyMarkdownHref(file.path);
     if (kind === 'image-local') {
       const localUrl = toLocalFileUrl(file.path);
@@ -323,7 +328,7 @@ function GeneratedFileChip({
       }
       return;
     }
-    if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path))) return;
+    if (!(await shouldOpenTextLightboxForOrigin(fileCtx, file.path, { skipPluginOpener: true }))) return;
     setTextLightboxOpen(true);
   };
 

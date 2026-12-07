@@ -259,6 +259,7 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
             ownerGeneration: { type: 'number', integer: true },
           },
         },
+        prefRevision: { type: 'number', integer: true, optional: true },
         candidates: {
           type: 'array',
           items: {

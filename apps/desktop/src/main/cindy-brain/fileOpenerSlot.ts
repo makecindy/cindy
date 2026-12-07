@@ -144,6 +144,7 @@ export interface PluginSidebarFilePreviewDeps {
   listGhosts(): InstalledGhost[];
   instanceId(ghost: InstalledGhost): string;
   isEnabledByUser(instanceId: string): boolean;
+  prefRevision?(): number;
   ownerStamp(): DataOwnerPushStamp;
   isRequestCurrent(): boolean;
   resolveTarget(filePathOrUrl: string): string | null;
@@ -173,8 +174,8 @@ export async function resolvePluginSidebarFilePreview(
   for (const ghost of deps.listGhosts()) {
     if (!ghost.enabled || ghost.approval.state !== 'approved') continue;
     if (ghost.manifest.node === undefined) continue;
-    const viewId = ghost.manifest.fileOpener?.view;
-    if (typeof viewId !== 'string' || viewId.length === 0) continue;
+    const viewId = ghost.approvedFileOpenerView;
+    if (typeof viewId !== 'string' || viewId.length === 0 || ghost.manifest.fileOpener?.view !== viewId) continue;
     const approvedExts = ghost.approvedFileOpenerExtensions ?? [];
     if (!ghostFileOpenerMatches({ extensions: approvedExts }, resolvedPath)) continue;
     const view = getApprovedGhostHostUi(ghost)?.views?.find((v) => v.id === viewId);
@@ -191,9 +192,11 @@ export async function resolvePluginSidebarFilePreview(
     });
   }
   if (candidates.length === 0 || !deps.isRequestCurrent()) return null;
+  const prefRevision = deps.prefRevision?.();
   return {
     filePath: resolvedPath,
     ownerStamp: deps.ownerStamp(),
+    ...(prefRevision !== undefined ? { prefRevision } : {}),
     candidates,
   };
 }

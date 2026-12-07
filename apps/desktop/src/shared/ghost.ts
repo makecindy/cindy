@@ -2168,6 +2168,12 @@ export interface InstalledGhost {
   approvedRuntimeDefaultOn?: boolean;
   /** File extensions granted by the host install or update confirmation. */
   approvedFileOpenerExtensions?: string[];
+  /**
+   * Sidebar preview view (`fileOpener.view`) explicitly granted by the host install or update
+   * confirmation. Missing means unapproved, so historical stored receipts that preserved an
+   * uninterpreted `fileOpener.view` field never silently hijack chat clicks after an upgrade.
+   */
+  approvedFileOpenerView?: string;
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
   /** 安装目录绝对路径(userData/brain/<id> 或 userData/brain/_ns/<org>/<id>)。 */
@@ -2921,14 +2927,18 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       detail: manifest.preview.hosts.join('\n'),
     });
   }
-  // fileOpener:接管打开的扩展名如实列出。插件会拿到用户所开文件的完整路径。
+  // fileOpener:接管打开的扩展名与可选侧栏预览视图如实列出。插件会拿到用户所开文件的完整路径。
   if (manifest.fileOpener) {
+    const openerViewId = manifest.fileOpener.view;
     items.push({
       key: 'file-opener',
       kind: 'file-opener',
       labelKey: 'fileOpener',
-      detailKey: 'fileOpenerDetail',
-      detail: manifest.fileOpener.extensions.join(' '),
+      detailKey: openerViewId ? 'fileOpenerViewDetail' : 'fileOpenerDetail',
+      ...(openerViewId ? { detailArgs: { view: openerViewId } } : {}),
+      detail: openerViewId
+        ? `${manifest.fileOpener.extensions.join(' ')} → ${openerViewId}`
+        : manifest.fileOpener.extensions.join(' '),
     });
   }
   // browserExtension 槽:允许连接的扩展 id 逐行列出;实现页面控制契约的扩展
@@ -3381,7 +3391,11 @@ export function diffInstalledGhostPermissionItems(
       tools: withoutUnapprovedAutoTools(installed),
       harnesses: withoutUnapprovedHarnesses(installed),
       fileOpener: installed.approvedFileOpenerExtensions?.length
-        ? { extensions: installed.approvedFileOpenerExtensions } : undefined,
+        ? {
+            extensions: installed.approvedFileOpenerExtensions,
+            ...(installed.approvedFileOpenerView ? { view: installed.approvedFileOpenerView } : {}),
+          }
+        : undefined,
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
@@ -10857,5 +10871,14 @@ export interface PluginFileOpenerPreviewCandidate {
 export interface PluginFileOpenerPreviewResolution {
   filePath: string;
   ownerStamp: import('./dataOwnerPush.js').DataOwnerPushStamp;
+  /** Main/Host-issued monotonic file-opener preference revision when this resolution was granted. */
+  prefRevision?: number;
   candidates: PluginFileOpenerPreviewCandidate[];
+}
+
+/** Broadcast payload pushed to all renderer windows when a plugin's file-opener preference toggles. */
+export interface PluginFileOpenerChangedPayload {
+  instanceId: string;
+  enabled: boolean;
+  revision: number;
 }

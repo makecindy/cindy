@@ -5880,11 +5880,33 @@ it('lists fileOpener as its own permission, caps it to reviewed extensions and k
   // 新包必须引用已声明的 mcpApps.host.views[].id；存量快照里无效或悬空的 view 只剥离，保留已批准的扩展名。
   const mcpApps = {
     ui: { resources: [{ uri: 'ui://office/v1', file: 'ui/office.html' }], tools: {} },
-    host: { views: [{ id: 'editor', title: 'Editor', resourceUri: 'ui://office/v1', scope: 'task' }] },
+    host: {
+      views: [
+        { id: 'editor', title: 'Editor', resourceUri: 'ui://office/v1', scope: 'task' },
+        { id: 'viewer', title: 'Viewer', resourceUri: 'ui://office/v1', scope: 'task' },
+      ],
+    },
   };
-  expect(
-    validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: 'editor' } }),
-  ).toMatchObject({ ok: true, manifest: { fileOpener: { extensions: ['.docx'], view: 'editor' } } });
+  const withView = validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: 'editor' } });
+  const withOtherView = validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: 'viewer' } });
+  const withoutViewSameHost = validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'] } });
+  expect(withView).toMatchObject({ ok: true, manifest: { fileOpener: { extensions: ['.docx'], view: 'editor' } } });
+  if (!withView.ok || !withOtherView.ok || !withoutViewSameHost.ok) throw new Error('invalid fixture');
+  expect(ghostPermissionItems(withView.manifest).find((item) => item.key === 'file-opener')).toMatchObject({
+    kind: 'file-opener',
+    labelKey: 'fileOpener',
+    detailKey: 'fileOpenerViewDetail',
+    detailArgs: { view: 'editor' },
+    detail: '.docx → editor',
+  });
+  // Adding or retargeting fileOpener.view must surface in permission diffs & market cap checks,
+  // even when extensions and mcpApps.host.views are unchanged; dropping view is narrowing.
+  expect(diffGhostPermissionItems(withoutViewSameHost.manifest, withView.manifest).added.map((i) => i.key)).toEqual(['file-opener']);
+  expect(diffGhostPermissionItems(withView.manifest, withOtherView.manifest).added.map((i) => i.key)).toEqual(['file-opener']);
+  expect(diffGhostPermissionItems(withView.manifest, withoutViewSameHost.manifest).added).toEqual([]);
+  expect(unreviewedGhostPermissionItems(withoutViewSameHost.manifest, undefined, withView.manifest).map((i) => i.key)).toEqual(['file-opener']);
+  expect(unreviewedGhostPermissionItems(withView.manifest, undefined, withOtherView.manifest).map((i) => i.key)).toEqual(['file-opener']);
+  expect(unreviewedGhostPermissionItems(withView.manifest, undefined, withoutViewSameHost.manifest)).toEqual([]);
   expect(validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: 'missing' } }).ok).toBe(false);
   expect(validateGhostManifest({ ...base, fileOpener: { extensions: ['.docx'], view: 'editor' } }).ok).toBe(false);
   expect(validateGhostManifest({ ...base, mcpApps, fileOpener: { extensions: ['.docx'], view: '' } }).ok).toBe(false);

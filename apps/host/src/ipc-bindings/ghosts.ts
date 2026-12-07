@@ -125,6 +125,7 @@ const PLUGIN_FILE_OPENER_PREVIEW_CANDIDATE_FIELDS = {
 const PLUGIN_FILE_OPENER_PREVIEW_RESOLUTION_FIELDS = {
   filePath: 'required',
   ownerStamp: 'required',
+  prefRevision: 'optional',
   candidates: 'required',
 } as const satisfies ResultFields<PluginFileOpenerPreviewResolution>;
 

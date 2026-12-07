@@ -110,7 +110,11 @@ function parsePluginFileOpenerAuth(raw: unknown) {
     !isDataOwnerPushStamp(auth.ownerStamp) ||
     typeof auth.approvalToken !== 'string' ||
     auth.approvalToken.length === 0 ||
-    auth.approvalToken.length > 256
+    auth.approvalToken.length > 256 ||
+    (auth.prefRevision !== undefined &&
+      (typeof auth.prefRevision !== 'number' ||
+        !Number.isSafeInteger(auth.prefRevision) ||
+        auth.prefRevision < 0))
   ) {
     throwIpcError('INVALID_PARAMS', 'Invalid plugin file opener authorization context');
   }
@@ -120,6 +124,7 @@ function parsePluginFileOpenerAuth(raw: unknown) {
     ...(auth.workingDir !== undefined ? { workingDir: auth.workingDir } : {}),
     ownerStamp: { dataOwnerId, ownerGeneration },
     approvalToken: auth.approvalToken,
+    ...(auth.prefRevision !== undefined ? { prefRevision: auth.prefRevision } : {}),
   };
 }
 

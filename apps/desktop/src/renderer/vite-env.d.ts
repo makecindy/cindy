@@ -1587,6 +1587,12 @@ interface ElectronAPI {
       filePath: string,
       opts?: { hasSessionId?: boolean },
     ) => Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null>;
+    onFileOpenerChanged: (
+      callback: (
+        payload: import('../shared/ghost').PluginFileOpenerChangedPayload,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
     /** 系统文件选择框(.cindy 过滤),只选不装;取消返回 { canceled: true }。 */
     githubRelease: (action: 'check' | 'update' | 'sign-in', instanceId: string, assetId?: number) =>
       Promise<import('../shared/githubPluginRelease').GithubPluginReleaseResult | boolean>;

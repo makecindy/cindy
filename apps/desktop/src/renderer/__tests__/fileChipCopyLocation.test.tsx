@@ -28,7 +28,10 @@ vi.mock('@/lib/chatAttachmentSave', () => ({
   isSafetyDowngradedAttachment: () => true,
   saveChatAttachmentWithToasts: mocks.saveAttachment,
 }));
-vi.mock('@/lib/filePreview', () => ({ shouldOpenTextLightboxForOrigin: vi.fn() }));
+vi.mock('@/lib/filePreview', () => ({
+  shouldOpenTextLightboxForOrigin: vi.fn(),
+  tryOpenSharedPluginFilePreview: vi.fn(async () => 'fallback'),
+}));
 vi.mock('@/components/chat/ChatSessionFileContext', () => ({
   useChatSessionFile: () => mocks.context,
 }));

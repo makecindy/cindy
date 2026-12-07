@@ -487,7 +487,11 @@ import {
   type GhostFileOpenOutcome,
   type PluginSidebarFilePreviewDeps,
 } from './fileOpenerSlot.js';
-import { isPluginFileOpenerEnabled, setPluginFileOpenerEnabled } from './fileOpenerPrefs.js';
+import {
+  getPluginFileOpenerRevision,
+  isPluginFileOpenerEnabled,
+  setPluginFileOpenerEnabled,
+} from './fileOpenerPrefs.js';
 import {
   electronSandboxAdapter,
   ensureGhostProtocolRegistered,
@@ -1635,6 +1639,7 @@ export function resolvePluginFileOpenerSidebarPreview(
     listGhosts: availableGhosts,
     instanceId: installedGhostStoragePart,
     isEnabledByUser: isPluginFileOpenerEnabled,
+    prefRevision: getPluginFileOpenerRevision,
     ownerStamp: getActiveDataOwnerPushStamp,
     ...guards,
   });
@@ -12282,7 +12287,13 @@ export function registerGhostIpc(
     try {
       const ghost = findGhostForInstanceId(ghostId);
       if (!ghost?.approvedFileOpenerExtensions?.length) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
-      setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+      const instanceId = installedGhostStoragePart(ghost);
+      const revision = setPluginFileOpenerEnabled(instanceId, enabled);
+      broadcastGhostWindowPush(
+        'ghosts:file-opener-changed',
+        { instanceId, enabled, revision },
+        getGhostOwnerPushStamp(),
+      );
       return { declared: true, enabled };
     } finally {
       release();

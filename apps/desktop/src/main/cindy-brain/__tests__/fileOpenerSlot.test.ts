@@ -145,14 +145,18 @@ describe('resolvePluginSidebarFilePreview', () => {
   function sidebarPlugin(id: string, opts: {
     extensions?: string[];
     view?: string;
+    approvedView?: string | null;
     scope?: 'global' | 'task';
     revision?: string;
   } = {}): InstalledGhost {
     const viewId = opts.view ?? 'studio';
+    const approvedFileOpenerView =
+      opts.approvedView === null ? undefined : (opts.approvedView ?? viewId);
     return {
       enabled: true,
       approval: { state: 'approved', revision: opts.revision ?? 'rev-1' },
       approvedFileOpenerExtensions: opts.extensions ?? ['.docx'],
+      ...(approvedFileOpenerView !== undefined ? { approvedFileOpenerView } : {}),
       manifest: {
         id,
         name: `Plugin ${id}`,
@@ -176,6 +180,7 @@ describe('resolvePluginSidebarFilePreview', () => {
       listGhosts: () => ghosts,
       instanceId: (ghost) => ghost.manifest.id,
       isEnabledByUser: () => true,
+      prefRevision: () => 4,
       ownerStamp: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 3 }),
       isRequestCurrent: () => true,
       resolveTarget: (p) => p,
@@ -196,10 +201,19 @@ describe('resolvePluginSidebarFilePreview', () => {
     expect(result).toEqual({
       filePath: '/real/repo/report.docx',
       ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+      prefRevision: 4,
       candidates: [
         { instanceId: 'office', viewId: 'studio', scope: 'task', approvalToken: 'approved:rev-7' },
       ],
     });
+  });
+
+  it('rejects historical manifests whose fileOpener.view was never explicitly approved in receipt', async () => {
+    const unapprovedView = sidebarPlugin('legacy-office', { approvedView: null });
+    const mismatchedView = sidebarPlugin('mismatched-office', { view: 'studio', approvedView: 'old-view' });
+    expect(
+      await resolvePluginSidebarFilePreview('/repo/report.docx', true, makeDeps([unapprovedView, mismatchedView])),
+    ).toBeNull();
   });
 
   it('rejects blocked paths, cache copies, symlink extension mismatches, and stale owner sessions', async () => {

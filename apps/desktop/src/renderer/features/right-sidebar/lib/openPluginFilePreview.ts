@@ -92,8 +92,8 @@ export function findPluginFilePreviewCandidates(
   for (const ghost of ghosts) {
     if (!ghost.enabled || ghost.approval.state !== 'approved') continue;
     if (ghost.manifest.node === undefined) continue;
-    const viewId = ghost.manifest.fileOpener?.view;
-    if (typeof viewId !== 'string' || viewId.length === 0) continue;
+    const viewId = ghost.approvedFileOpenerView;
+    if (typeof viewId !== 'string' || viewId.length === 0 || ghost.manifest.fileOpener?.view !== viewId) continue;
     const approvedExts = ghost.approvedFileOpenerExtensions ?? [];
     if (!ghostFileOpenerMatches({ extensions: approvedExts }, request.filePath)) continue;
     const view = getApprovedGhostHostUi(ghost)?.views?.find((v) => v.id === viewId);
@@ -135,7 +135,7 @@ function isLiveCandidateStillAuthorized(
   if (!ghost || !ghost.enabled || ghost.approval.state !== 'approved') return false;
   if (ghost.manifest.node === undefined) return false;
   if (ghostInstallApprovalToken(ghost.approval) !== expected.approvalToken) return false;
-  if (ghost.manifest.fileOpener?.view !== expected.viewId) return false;
+  if (ghost.approvedFileOpenerView !== expected.viewId || ghost.manifest.fileOpener?.view !== expected.viewId) return false;
   const approvedExts = ghost.approvedFileOpenerExtensions ?? [];
   if (!ghostFileOpenerMatches({ extensions: approvedExts }, resolvedFilePath)) return false;
   const view = getApprovedGhostHostUi(ghost)?.views?.find((v) => v.id === expected.viewId);
@@ -146,14 +146,7 @@ function isLiveCandidateStillAuthorized(
   return true;
 }
 
-/**
- * Revalidate a queued/routed `fileOpener.view` sidebar command immediately before
- * delivery in the receiving renderer host (detached sidebar replay boundary).
- * Re-runs Main/Host path + `fileOpener` toggle + owner + approval checks, rejects any
- * `resourceInput` whose path diverges from the revalidated `filePath`, and returns a
- * freshly rebuilt `{ path, filePath }` derived solely from the revalidated path.
- */
-export async function revalidateQueuedPluginFilePreviewCommand(params: {
+async function revalidatePluginFilePreviewDetailed(params: {
   instanceId: string;
   resourceViewId: string;
   scope: 'global' | 'task';
@@ -161,7 +154,7 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
   fileOpenerAuth: RsbPluginFileOpenerAuth;
   resourceInput?: Record<string, unknown>;
   workingDir?: string | null;
-}): Promise<AuthorizedPluginFilePreviewInput | null> {
+}): Promise<{ input: AuthorizedPluginFilePreviewInput; prefRevision?: number } | null> {
   const {
     instanceId,
     resourceViewId,
@@ -193,6 +186,13 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
   ) {
     return null;
   }
+  if (
+    fileOpenerAuth.prefRevision !== undefined &&
+    resolved.prefRevision !== undefined &&
+    resolved.prefRevision < fileOpenerAuth.prefRevision
+  ) {
+    return null;
+  }
   if (scope === 'task' && isSessionRegisteredRemote(sessionId)) return null;
   const matched = resolved.candidates.find(
     (candidate) =>
@@ -211,7 +211,30 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
   if (!matchesAuthorizedPluginFilePreviewInput(resourceInput, resolved.filePath, effectiveWorkingDir)) {
     return null;
   }
-  return buildAuthorizedPluginFilePreviewInput(resolved.filePath, effectiveWorkingDir);
+  return {
+    input: buildAuthorizedPluginFilePreviewInput(resolved.filePath, effectiveWorkingDir),
+    ...(resolved.prefRevision !== undefined ? { prefRevision: resolved.prefRevision } : {}),
+  };
+}
+
+/**
+ * Revalidate a queued/routed `fileOpener.view` sidebar command immediately before
+ * delivery in the receiving renderer host (detached sidebar replay boundary).
+ * Re-runs Main/Host path + `fileOpener` toggle + owner + approval checks, rejects any
+ * `resourceInput` whose path diverges from the revalidated `filePath`, and returns a
+ * freshly rebuilt `{ path, filePath }` derived solely from the revalidated path.
+ */
+export async function revalidateQueuedPluginFilePreviewCommand(params: {
+  instanceId: string;
+  resourceViewId: string;
+  scope: 'global' | 'task';
+  sessionId?: string | null;
+  fileOpenerAuth: RsbPluginFileOpenerAuth;
+  resourceInput?: Record<string, unknown>;
+  workingDir?: string | null;
+}): Promise<AuthorizedPluginFilePreviewInput | null> {
+  const result = await revalidatePluginFilePreviewDetailed(params);
+  return result?.input ?? null;
 }
 
 const poppedOutPreviewGen = new Map<string, number>();
@@ -237,7 +260,7 @@ export async function applyPoppedOutPluginFilePreview(params: {
       : globalPluginResourceKey(payload.instanceId, payload.resourceViewId);
   const gen = (poppedOutPreviewGen.get(tabId) ?? 0) + 1;
   poppedOutPreviewGen.set(tabId, gen);
-  const rebuiltInput = await revalidateQueuedPluginFilePreviewCommand({
+  const revalidated = await revalidatePluginFilePreviewDetailed({
     instanceId: payload.instanceId,
     resourceViewId: payload.resourceViewId,
     scope: payload.scope,
@@ -249,16 +272,19 @@ export async function applyPoppedOutPluginFilePreview(params: {
   if (isCancelled?.() || poppedOutPreviewGen.get(tabId) !== gen) {
     return false;
   }
-  if (!rebuiltInput) {
+  if (!revalidated) {
     clearEphemeralPluginResourceInput(ephemeralKey);
     return false;
   }
   setEphemeralPluginResourceInput(
     ephemeralKey,
     payload.instanceId,
-    rebuiltInput,
+    revalidated.input,
     payload.fileOpenerAuth.approvalToken,
-    payload.fileOpenerAuth,
+    {
+      ...payload.fileOpenerAuth,
+      ...(revalidated.prefRevision !== undefined ? { prefRevision: revalidated.prefRevision } : {}),
+    },
   );
   return true;
 }
@@ -305,6 +331,7 @@ export async function tryOpenLocalFileInPluginSidebar(
       ...(workingDir ? { workingDir } : {}),
       ownerStamp: resolved.ownerStamp,
       approvalToken: candidate.approvalToken,
+      ...(resolved.prefRevision !== undefined ? { prefRevision: resolved.prefRevision } : {}),
     };
     const candidateSessionId = candidate.scope === 'task' ? (request.sessionId ?? null) : null;
     try {

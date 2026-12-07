@@ -107,7 +107,10 @@ import { useChatSessionFile } from './ChatSessionFileContext';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
-import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import {
+  shouldOpenTextLightboxForOrigin,
+  tryOpenSharedPluginFilePreview,
+} from '@/lib/filePreview';
 import { isRemoteFileOrigin, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import {
   fetchChatFileWithToasts,
@@ -1144,6 +1147,8 @@ function FileTargetChip({
     setImagePreviewOpen(false);
     ctxMenu.onActivate(event, async () => {
       if (htmlWithSession && sidebarTargetSessionId) {
+        const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, resolvedAbsPath);
+        if (pluginVerdict !== 'fallback') return;
         await openHtmlFileByPreference(sidebarTargetSessionId, resolvedAbsPath, t, fileCtx);
       } else {
         await onOpen();
@@ -1258,6 +1263,8 @@ function ResolvedLocalLink({
 
   const activate = (event: React.MouseEvent<HTMLElement>) => ctxMenu.onActivate(event, async () => {
     if (htmlWithSession && sidebarTargetSessionId) {
+      const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, resolvedAbsPath);
+      if (pluginVerdict !== 'fallback') return;
       await openHtmlFileByPreference(sidebarTargetSessionId, resolvedAbsPath, t, fileCtx);
       return;
     }
@@ -1502,6 +1509,10 @@ async function activateResolvedLocalTarget(
     toast.error(i18n.t(ctx.disableFileSidebar ? 'chat.markdownRenderer.fileUnavailable' : 'chat.remoteFile.dirOutsideWorkdir'));
     return;
   }
+  // Priority routing: approved `fileOpener.view` plugins intercept matching confirmed-local
+  // files before specialized native previews (image, 3D model, text) unless explicitly bypassed.
+  const pluginVerdict = await tryOpenSharedPluginFilePreview(ctx, target.absPath, options);
+  if (pluginVerdict !== 'fallback') return;
   if (target.localKind === 'image') {
     const localUrl = toLocalFileUrl(target.absPath);
     if (!remoteOrigin) {
@@ -1541,7 +1552,7 @@ async function activateResolvedLocalTarget(
     setModelLightboxPath(target.absPath);
     return;
   }
-  if (!(await shouldOpenTextLightboxForOrigin(ctx, target.absPath, options))) return;
+  if (!(await shouldOpenTextLightboxForOrigin(ctx, target.absPath, { skipPluginOpener: true }))) return;
   setTextLightboxFile({
     path: target.absPath,
     name: basename(target.absPath),
@@ -1702,6 +1713,10 @@ function MarkdownTargetLink({
           return;
         }
         if (resolved.localKind !== 'directory' && isHtmlFilePath(resolved.absPath) && fileSidebarTargetSessionId) {
+          if (browserTarget !== 'external') {
+            const pluginVerdict = await tryOpenSharedPluginFilePreview(fileCtx, resolved.absPath);
+            if (pluginVerdict !== 'fallback') return;
+          }
           await openHtmlFileByPreference(
             fileSidebarTargetSessionId, resolved.absPath, t, fileCtx, browserTarget,
           );

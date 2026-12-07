@@ -315,6 +315,7 @@
       "previewDetail": "Hanya situs yang tercantum di bawah yang dapat dibuka; setiap halaman yang dibuka mencantumkan Plugin mana yang membukanya.",
       "fileOpener": "Dapat membuka jenis berkas di bawah saat kamu membukanya dari Cindy",
       "fileOpenerDetail": "Plugin menerima jalur lengkap berkas dan membukanya menggantikan aplikasi default-mu; jika gagal, aplikasi default yang membuka. Kamu bisa mematikannya di detail plugin.",
+      "fileOpenerViewDetail": "Plugin menerima jalur lengkap berkas, membukanya menggantikan aplikasi default-mu, dan membuka tautan atau kartu berkas yang cocok di obrolan pada tampilan bilah sisi \"{{view}}\"; jika gagal, perilaku default digunakan. Kamu bisa mematikannya di detail plugin.",
       "nodeChildSpawn": "Program Node-nya bisa meminta host menjalankan subproses yang dideklarasikan di dalam paketnya",
       "nodeChildSpawnDetail": "Hanya berkas JS yang dideklarasikan di paketnya sendiri yang bisa dijalankan (dengan izin lokal yang sama seperti program utama); perintah sembarang tidak bisa dieksekusi. Subproses ikut ditutup saat Plugin dinonaktifkan atau keluar.",
       "skill": "Menambahkan Skill “{{name}}” ke asisten AI-mu",

@@ -47,6 +47,7 @@ import {
 } from '../../../desktop/src/shared/pluginTasks.js';
 import { prepareGhostCardHeightUpdate } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import {
+  getPluginFileOpenerRevision,
   isPluginFileOpenerEnabled,
   setPluginFileOpenerEnabled,
 } from '../../../desktop/src/main/cindy-brain/fileOpenerPrefs.js';
@@ -595,6 +596,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         listGhosts: () => runtime.availableGhostsReadOnly(),
         instanceId: installedGhostStoragePart,
         isEnabledByUser: isPluginFileOpenerEnabled,
+        prefRevision: getPluginFileOpenerRevision,
         ownerStamp: () => ({
           dataOwnerId: owner.dataOwnerId,
           ownerGeneration: owner.ownerGeneration,
@@ -622,7 +624,9 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         if (!ghost?.approvedFileOpenerExtensions?.length) {
           throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
         }
-        setPluginFileOpenerEnabled(installedGhostStoragePart(ghost), enabled);
+        const instanceId = installedGhostStoragePart(ghost);
+        const revision = setPluginFileOpenerEnabled(instanceId, enabled);
+        publishPush('ghosts:file-opener-changed', { instanceId, enabled, revision }, owner);
         return { declared: true, enabled };
       } finally {
         release();

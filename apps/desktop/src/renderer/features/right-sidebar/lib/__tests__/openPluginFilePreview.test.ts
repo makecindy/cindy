@@ -21,7 +21,10 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import {
+  shouldOpenTextLightboxForOrigin,
+  tryOpenSharedPluginFilePreview,
+} from '@/lib/filePreview';
 import {
   applyPoppedOutPluginFilePreview,
   findPluginFilePreviewCandidates,
@@ -30,7 +33,10 @@ import {
 } from '../openPluginFilePreview';
 import {
   __testing as ephemeralInputTesting,
+  applyPluginFileOpenerPreferenceChange,
+  readEphemeralPluginFilePreviewPayload,
   readEphemeralPluginResourceInput,
+  setEphemeralPluginResourceInput,
   taskPluginResourceKey,
 } from '../ephemeralPluginResourceInput';
 
@@ -40,6 +46,7 @@ function makeGhost(overrides: Record<string, unknown> = {}) {
     namespace: 'local',
     approval: { state: 'approved', revision: 'rev-1' },
     approvedFileOpenerExtensions: ['.docx'],
+    approvedFileOpenerView: 'studio',
     manifest: {
       id: 'doc-editor',
       name: 'Doc Editor',
@@ -626,5 +633,132 @@ describe('openPluginFilePreview', () => {
 
     expect(await promise).toBe(false);
     expect(observedAfterCancel).toBe(true);
+  });
+
+  it('ignores historical plugins whose fileOpener.view is not explicitly approved in receipt', () => {
+    const legacy = makeGhost({ approvedFileOpenerView: undefined });
+    const mismatched = makeGhost({ approvedFileOpenerView: 'other-view' });
+    expect(
+      findPluginFilePreviewCandidates(
+        {
+          filePath: '/repo/docs/report.docx',
+          sessionId: 'sess-1',
+          workingDir: '/repo',
+          origin: { kind: 'local' },
+          localConfirmed: true,
+        },
+        [legacy, mismatched] as never,
+      ),
+    ).toEqual([]);
+  });
+
+  it('revokes popped-out ephemeral inputs across windows via onFileOpenerChanged push and blocks stale pref revisions', async () => {
+    type PushHandler = (
+      payload: { instanceId: string; enabled: boolean; revision: number },
+      ownerStamp?: { dataOwnerId: string | null; ownerGeneration: number },
+    ) => void;
+    const pushRef: { current: PushHandler | null } = { current: null };
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ghosts: {
+        resolveFileOpenerPreview: mocks.resolveFileOpenerPreview,
+        onFileOpenerChanged: (cb: PushHandler) => {
+          pushRef.current = cb;
+          return () => { pushRef.current = null; };
+        },
+      },
+    };
+    const ghost = makeGhost();
+    const key = taskPluginResourceKey('sess-1', '_ns__local__doc-editor', 'studio');
+    setEphemeralPluginResourceInput(
+      key,
+      '_ns__local__doc-editor',
+      { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      'approved:rev-1',
+      {
+        filePath: '/repo/docs/report.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+        prefRevision: 2,
+      },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toEqual({
+      path: 'docs/report.docx',
+      filePath: '/repo/docs/report.docx',
+    });
+
+    // Wrong ownerStamp must be ignored.
+    pushRef.current?.(
+      { instanceId: '_ns__local__doc-editor', enabled: false, revision: 3 },
+      { dataOwnerId: 'other-owner', ownerGeneration: 99 },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toBeDefined();
+
+    // Matching ownerStamp disable broadcast clears this window's ephemeral entry immediately.
+    pushRef.current?.(
+      { instanceId: '_ns__local__doc-editor', enabled: false, revision: 3 },
+      { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toBeUndefined();
+    expect(
+      readEphemeralPluginFilePreviewPayload({
+        sessionId: 'sess-1',
+        instanceId: '_ns__local__doc-editor',
+        resourceViewId: 'studio',
+      }),
+    ).toBeNull();
+
+    // A stale write with older prefRevision (2 < 3) is rejected even if re-enabled later.
+    applyPluginFileOpenerPreferenceChange(
+      { instanceId: '_ns__local__doc-editor', enabled: true, revision: 4 },
+      { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+    );
+    setEphemeralPluginResourceInput(
+      key,
+      '_ns__local__doc-editor',
+      { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      'approved:rev-1',
+      {
+        filePath: '/repo/docs/report.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+        prefRevision: 2,
+      },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toBeUndefined();
+  });
+
+  it('routes specialized extensions (.png, .glb, .html) to an approved plugin before native fallback unless bypassed', async () => {
+    const mediaGhost = makeGhost({
+      approvedFileOpenerExtensions: ['.png', '.glb', '.html'],
+      manifest: {
+        id: 'doc-editor',
+        name: 'Doc Editor',
+        node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' },
+        fileOpener: { extensions: ['.png', '.glb', '.html'], view: 'studio' },
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://doc-editor/v1', file: 'ui/index.html' }], tools: {} },
+          host: {
+            views: [{ id: 'studio', title: 'Editor', resourceUri: 'ui://doc-editor/v1', scope: 'task' }],
+          },
+        },
+      },
+    });
+    mocks.ghosts = [mediaGhost];
+    const ctx = {
+      origin: { kind: 'local' as const },
+      workingDir: '/repo',
+      sessionId: 'sess-1',
+      localConfirmed: true,
+    };
+
+    for (const filePath of ['/repo/assets/hero.png', '/repo/models/car.glb', '/repo/index.html']) {
+      mocks.resolveFileOpenerPreview.mockResolvedValueOnce(makeMainResolution({ filePath }));
+      expect(await tryOpenSharedPluginFilePreview(ctx, filePath)).toBe('handled');
+    }
+
+    // Explicit View Source bypass skips plugin routing and falls back to native viewer.
+    expect(await tryOpenSharedPluginFilePreview(ctx, '/repo/index.html', { skipPluginOpener: true })).toBe('fallback');
   });
 });

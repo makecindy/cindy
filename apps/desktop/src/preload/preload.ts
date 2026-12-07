@@ -863,6 +863,7 @@ const fanOutGithubPluginReleaseProgress = createIpcFanOut('ghosts:github-release
 const fanOutGhostsChanged = createIpcFanOut('ghosts:changed');
 const fanOutGhostUiPromptsChanged = createIpcFanOut('ghosts:ui-prompts-changed');
 const fanOutGhostWorkdirPrefsChanged = createIpcFanOut('ghosts:workdir-prefs-changed');
+const fanOutGhostFileOpenerChanged = createIpcFanOut('ghosts:file-opener-changed');
 // Client mode: the Host mirror's errand slice became authoritative (or one plugin changed).
 const fanOutGhostErrandPrefsChanged = createIpcFanOut('ghosts:errand-prefs-changed');
 const fanOutPluginPublisherProgress = createIpcFanOut('plugin-publisher:progress');
@@ -1771,6 +1772,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
       opts?: { hasSessionId?: boolean },
     ): Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null> =>
       ipcRenderer.invoke('ghosts:file-opener:resolve-preview', filePath, opts),
+    onFileOpenerChanged: (
+      cb: (
+        payload: import('../shared/ghost').PluginFileOpenerChangedPayload,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ): (() => void) =>
+      fanOutGhostFileOpenerChanged((data, ownerStamp) =>
+        cb(
+          data as import('../shared/ghost').PluginFileOpenerChangedPayload,
+          ownerStamp as import('../shared/dataOwnerPush').DataOwnerPushStamp | undefined,
+        ),
+      ),
     githubRelease: (action: 'check' | 'update' | 'sign-in', instanceId: string, assetId?: number):
       Promise<import('../shared/githubPluginRelease').GithubPluginReleaseResult | boolean> =>
       ipcRenderer.invoke('ghosts:github-release', action, instanceId, assetId),

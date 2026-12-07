@@ -10192,6 +10192,7 @@
         "previewDetail": "Only the sites listed below can be opened; every page it opens is attributed to this plugin.",
         "fileOpener": "Can open the file types below when you open them from Cindy",
         "fileOpenerDetail": "The plugin receives the file's full path and opens it in place of your default app; if it can't, your default app opens it. You can turn this off in the plugin's details.",
+        "fileOpenerViewDetail": "The plugin receives the file's full path, opens it in place of your default app, and opens matching chat file links or cards in its sidebar view \"{{view}}\"; if it can't, Cindy falls back to default behavior. You can turn this off in the plugin's details.",
         "browserExtension": "Lets its bundled browser extension connect to Cindy",
         "browserNativeHost": "Can register browser connection “{{name}}”",
         "browserNativeHostDetail": "Registers a program outside the sandbox. Its local access follows your user account and system permissions.",

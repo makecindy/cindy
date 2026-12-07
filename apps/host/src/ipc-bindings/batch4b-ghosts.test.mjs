@@ -72,6 +72,9 @@ function makeGhost(overrides = {}) {
     uiCapabilityApproved: overrides.uiCapabilityApproved ?? false,
     approvedControlPoints: overrides.approvedControlPoints ?? ['will-start-task'],
     approvedFileOpenerExtensions: overrides.approvedFileOpenerExtensions ?? ['.pdf'],
+    ...(overrides.approvedFileOpenerView !== undefined
+      ? { approvedFileOpenerView: overrides.approvedFileOpenerView }
+      : {}),
     manifest: {
       schemaVersion: 3,
       id: overrides.id ?? 'helper',
@@ -126,6 +129,9 @@ function createFixture(t, options = {}) {
 
   const ghost = makeGhost({
     dir: pluginDir,
+    ...(options.approvedFileOpenerView !== undefined
+      ? { approvedFileOpenerView: options.approvedFileOpenerView }
+      : {}),
     manifest: {
       readme: { en: 'README.md' },
       tools: [{ name: 'ping', description: 'Ping tool' }],
@@ -984,6 +990,7 @@ test('card height SQL executes with its original owner and profile admission', a
 
 test('ghosts:file-opener:resolve-preview validates local files, honors user toggle, and excludes cache roots', async (t) => {
   const fx = createFixture(t, {
+    approvedFileOpenerView: 'viewer',
     manifest: {
       node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' },
       fileOpener: { extensions: ['.pdf'], view: 'viewer' },
@@ -1023,9 +1030,19 @@ test('ghosts:file-opener:resolve-preview validates local files, honors user togg
   assert.equal(cachedRes.status, 200);
   assert.equal(cachedRes.body.result, null);
 
-  // 4. Toggling off fileOpener immediately causes resolve-preview to return null.
+  // 4. Toggling off fileOpener immediately broadcasts revocation and causes resolve-preview to return null.
   const off = await fx.invoke('ghosts:file-opener:set', ['helper', false]);
   assert.equal(off.status, 200);
+  assert.ok(
+    fx.pushes.some(
+      (p) =>
+        p.channel === 'ghosts:file-opener-changed' &&
+        p.payload.instanceId === 'helper' &&
+        p.payload.enabled === false &&
+        typeof p.payload.revision === 'number' &&
+        p.payload.revision > 0,
+    ),
+  );
   const afterOff = await fx.invoke('ghosts:file-opener:resolve-preview', [localPdf, { hasSessionId: true }]);
   assert.equal(afterOff.status, 200);
   assert.equal(afterOff.body.result, null);

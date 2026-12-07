@@ -243,6 +243,8 @@ export interface GhostInstallReceipt {
   /** 同意过 `subscribe.defaultOn`;旧 receipt 缺字段 = 未同意。 */
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
+  /** 安装/更新确认明确批准过的 `fileOpener.view` 视图 ID；旧 receipt 缺字段 = 未批准。 */
+  approvedFileOpenerView?: string;
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
   id: string;
@@ -1500,10 +1502,22 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
   return approved?.length ? { approvedFileOpenerExtensions: approved } : {};
 }
 
+/**
+ * 仅在清单仍声明相同 `fileOpener.view` 且安装/更新确认明确批准过该视图时保留。
+ * 旧版 receipt 缺字段 = 未批准，升级后不会静默激活历史 manifest 中未解释过的 `fileOpener.view`。
+ */
+export function approvedFileOpenerViewField(raw: unknown, manifest: GhostManifest): {
+  approvedFileOpenerView?: string;
+} {
+  if (typeof raw !== 'string' || raw.length === 0) return {};
+  return manifest.fileOpener?.view === raw ? { approvedFileOpenerView: raw } : {};
+}
+
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
+  approvedFileOpenerView?: string;
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -1561,6 +1575,7 @@ export function createGhostInstallReceipt(input: {
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
+    ...approvedFileOpenerViewField(input.approvedFileOpenerView, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
     ...(input.iconDataUrl ? { iconDataUrl: input.iconDataUrl } : {}),
@@ -1786,6 +1801,7 @@ function validateReceipt(
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
+      ...approvedFileOpenerViewField(value.approvedFileOpenerView, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),
       ...(typeof value.iconDataUrl === 'string' ? { iconDataUrl: value.iconDataUrl } : {}),

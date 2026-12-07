@@ -679,6 +679,56 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedRuntimeDefaultOn: true, revision: old.receipt.revision } });
   });
 
+  // 测试价值：真实 receipt 写读只保留用户明确确认过的 `fileOpener.view`；历史升级前写入、
+  // 缺该字段的旧 receipt 照常是已批准安装且保留已批准扩展名，但绝不静默激活 `fileOpener.view`（P0 存量兼容）。
+  it('round trips approvedFileOpenerView and keeps older receipts approved without enabling historical fileOpener.view', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({
+      schemaVersion: 3,
+      minCindyVersion: '0.1.145',
+      id: 'hello',
+      name: 'Hello',
+      version: '1.0.0',
+      entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio' },
+      mcpApps: {
+        ui: { resources: [{ uri: 'ui://hello/studio', file: 'studio.html' }], tools: {} },
+        host: { views: [{ id: 'studio', title: 'Studio', resourceUri: 'ui://hello/studio', scope: 'task' }] },
+      },
+      fileOpener: { extensions: ['.docx'], view: 'studio' },
+    });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    await store.write(
+      createGhostInstallReceipt({
+        ...base,
+        manifest: parsed.manifest,
+        localeResources: {},
+        skillContentSha256: {},
+        approvedFileOpenerExtensions: ['.docx'],
+      }),
+    );
+    const old = store.read('hello');
+    if (old.state !== 'approved') throw new Error('fixture not approved');
+    expect(old.receipt.approvedFileOpenerExtensions).toEqual(['.docx']);
+    expect(old.receipt.approvedFileOpenerView).toBeUndefined();
+
+    // Mismatched view id is dropped on read; matching approved view id is preserved.
+    await store.write({ ...old.receipt, approvedFileOpenerView: 'other-view' });
+    const mismatched = store.read('hello');
+    expect(mismatched).toMatchObject({ state: 'approved' });
+    if (mismatched.state === 'approved') expect(mismatched.receipt.approvedFileOpenerView).toBeUndefined();
+
+    await store.write({ ...old.receipt, approvedFileOpenerView: 'studio' });
+    expect(store.read('hello')).toMatchObject({
+      state: 'approved',
+      receipt: {
+        approvedFileOpenerExtensions: ['.docx'],
+        approvedFileOpenerView: 'studio',
+        revision: old.receipt.revision,
+      },
+    });
+  });
+
   it('round trips independent observe approval without inferring it from tasks or targets grants', async () => {
     const receipt = createSetupReceipt();
     receipt.manifest.agent = { tasks: true, targets: true, observe: true };
