@@ -54,6 +54,12 @@ test('semantic colours, PR prose, URL and comments are not literals; numeric hex
   }
 });
 
+test('markdown link labels after multiline template literals remain excluded', () => {
+  const source = 'const note = `first line\nsecond line`;\nconst label = "[#4022](pr.md)";';
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
 test('markdown labels are the innermost brackets, not the surrounding statement', () => {
   for (const [source, values] of [
     ["const rows = [{ color: '#fff', help: '[Guide](https://example.org)' }];", ['#fff']],
