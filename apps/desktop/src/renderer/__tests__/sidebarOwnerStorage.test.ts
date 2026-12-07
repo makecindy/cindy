@@ -8,6 +8,7 @@ import {
   __testing,
   clearClaimedLegacySidebarStorage,
   readClaimedLegacySidebarStorage,
+  readScopedSidebarOwnerStorage,
   readSidebarOwnerStorage,
   sidebarOwnerStorageKey,
   writeSidebarOwnerStorage,
@@ -114,7 +115,10 @@ describe('sidebar owner-scoped renderer storage', () => {
 
   it('keeps scoped values authoritative without materializing envelope fallbacks on read', () => {
     localStorage.setItem(PROJECTS_KEY, '["legacy"]');
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toEqual({ status: 'ready', value: null });
+    expect(readEnvelope()).toBeNull();
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBe('["legacy"]');
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toEqual({ status: 'ready', value: null });
 
     localStorage.setItem(sidebarOwnerStorageKey(PROJECTS_KEY, 'owner-a'), '');
     localStorage.setItem(PROJECTS_KEY, '["changed-by-parent-release"]');
@@ -428,6 +432,8 @@ describe('sidebar owner-scoped renderer storage', () => {
     localStorage.setItem(PROJECTS_KEY, '["legacy"]');
     __testing.setOwnerAuthorityReader(() => null);
 
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, null)).toEqual({ status: 'unavailable', value: null });
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toEqual({ status: 'error', value: null });
     expect(readSidebarOwnerStorage(PROJECTS_KEY, null)).toBeNull();
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBeNull();
     expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-a', '["new"]')).toBe(false);
@@ -463,26 +469,29 @@ describe('sidebar owner-scoped renderer storage', () => {
     expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-a', '["scoped-a"]')).toBe(true);
     await Promise.resolve();
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBe('["scoped-a"]');
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toEqual({ status: 'ready', value: '["scoped-a"]' });
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(1);
 
     // Same-owner generation bump invalidates the settled cache immediately.
     currentClaim = { ...OWNER_A, ownerGeneration: 2 };
     setDataOwnerGeneration('owner-a', 2);
-    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toBe('["scoped-a"]');
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toEqual({ status: 'ready', value: '["scoped-a"]' });
     expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(2);
 
     // Switching to another owner (foreign envelope) invalidates and then settles for owner-b.
     currentClaim = { ...OWNER_B, ownerGeneration: 3 };
     setDataOwnerGeneration('owner-b', 3);
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-a')).toEqual({ status: 'error', value: null });
     expect(writeSidebarOwnerStorage(PROJECTS_KEY, 'owner-b', '["scoped-b"]')).toBe(true);
     await Promise.resolve();
     expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toBe('["scoped-b"]');
-    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(3);
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toEqual({ status: 'ready', value: '["scoped-b"]' });
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);
 
     // Pre-commit auth boundary (null owner) invalidates immediately.
     setDataOwnerGeneration(null, 3);
-    expect(readSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toBe('["scoped-b"]');
-    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(4);
+    expect(readScopedSidebarOwnerStorage(PROJECTS_KEY, 'owner-b')).toEqual({ status: 'ready', value: '["scoped-b"]' });
+    expect(claimLegacyRendererOwner).toHaveBeenCalledTimes(5);
   });
 
   it('never reuses settled session authority before envelope publication, while unclaimed, or before pinned legacy is consumed', async () => {

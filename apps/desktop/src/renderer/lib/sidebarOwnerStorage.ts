@@ -193,7 +193,7 @@ function readClaimStateSafely(storage: Storage): ClaimState | null {
 
 function tryReuseSettledSessionAuthority(
   ownerId: string,
-  state: ClaimState | null | undefined,
+  state: ClaimState | null,
   requireFreshPinnedConsumed: boolean,
 ): OwnerAuthority | null {
   if (!settledSessionAuthority || settledSessionAuthority.ownerId !== ownerId) {
@@ -231,11 +231,9 @@ function tryReuseSettledSessionAuthority(
 
 function readOwnerAuthority(
   ownerId: string,
-  options: {
-    fresh?: boolean;
-    state?: ClaimState | null;
-    requireFreshPinnedConsumed?: boolean;
-  } = {},
+  options:
+    | { fresh: true }
+    | { fresh?: false; state: ClaimState | null; requireFreshPinnedConsumed?: boolean },
 ): OwnerAuthority | null {
   const fresh = options.fresh === true;
   if (fresh) clearMainAuthorityCache();
@@ -461,8 +459,9 @@ export function readScopedSidebarOwnerStorage(
 ): SidebarOwnerStorageReadResult {
   if (!ownerId) return { status: 'unavailable', value: null };
   const storage = safeStorage();
-  const authority = readOwnerAuthority(ownerId);
-  if (!storage || !authority) return { status: 'error', value: null };
+  if (!storage) return { status: 'error', value: null };
+  const authority = readOwnerAuthority(ownerId, { state: readClaimStateSafely(storage) });
+  if (!authority) return { status: 'error', value: null };
   try {
     return { status: 'ready', value: storage.getItem(sidebarOwnerStorageKey(baseKey, ownerId)) };
   } catch {
