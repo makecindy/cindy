@@ -1522,6 +1522,176 @@ describe('turnRunner: connection handed to a companion bot', () => {
       expect(mocks.im.sendText).not.toHaveBeenCalled();
     });
 
+    it('CAS-clears pendingBotProfileVersion on fallback switch so follow-up reconcile does not bounce back, while preserving a newer concurrent profile save', async () => {
+      mocks.dbSelect.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              const row = botRows.get('mimi-main');
+              return row ? [{ ...row, status: 'active' }] : [];
+            },
+          }),
+        }),
+      }));
+      let currentRoute = {
+        agentKind: 'claude-code' as const,
+        model: 'claude-opus-4-7',
+        providerId: 'xd' as string | null,
+        effort: null as 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null,
+        fastMode: false as boolean | 'ultrafast',
+      };
+      const configuredChain = [{
+        harness: 'claude' as const,
+        model: 'bot-model',
+        providerId: 'xd',
+        effort: '',
+        fastMode: false,
+      }];
+      const savedV2 = JSON.stringify({
+        scopeId: 'mimi-main:profile:2',
+        pendingBotProfileVersion: 2,
+        agentKind: 'claude-code',
+        model: 'claude-opus-4-7',
+        providerId: 'xd',
+        effort: null,
+        fastMode: false,
+      });
+      let persistedBaseline: string | null = savedV2;
+      const updateScheduledPreference = vi.fn(async (_sid: string, patch: null, expected?: string | null) => {
+        if (expected !== undefined && persistedBaseline !== expected) return false;
+        persistedBaseline = patch;
+        return true;
+      });
+      const apply = vi.fn(async (_id: string, route: { agentKind: string; model: string; providerId: string | null; effort: string | null; fastMode: boolean | 'ultrafast' }) => {
+        if (route.model === 'bot-model') throw quotaError();
+        currentRoute = {
+          agentKind: 'claude-code',
+          model: route.model,
+          providerId: route.providerId,
+          effort: null,
+          fastMode: route.fastMode,
+        };
+      });
+      const reconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => captureSessionRuntimeControlOwnerEpoch(),
+        read: async () => {
+          const control = getSessionRuntimeControlSnapshot('mimi-main');
+          return {
+            chain: configuredChain,
+            current: currentRoute,
+            hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null,
+            scheduledModelBaseline: persistedBaseline,
+          };
+        },
+        apply,
+      });
+
+      const runFallback = createChannelModelGroupOverloadFallback({
+        canUseModelGroupOverloadFallback: async () => true,
+        canUseBotFallback: async () => false,
+        isSessionBusy: () => false,
+        readPreSwitchToken: async () => {
+          if (!persistedBaseline) return null;
+          return JSON.parse(persistedBaseline).pendingBotProfileVersion ? persistedBaseline : null;
+        },
+        maybeApplySessionRuntimeFallback: async () => {
+          const replacement = {
+            agentKind: 'claude-code' as const,
+            model: 'claude-opus-4-7',
+            providerId: 'xd',
+            effort: null,
+            fastMode: false,
+          };
+          acceptSessionRuntimeMutation({
+            sessionId: 'mimi-main',
+            source: 'fallback',
+            profile: replacement,
+            previousProfile: currentRoute,
+            deferred: false,
+          });
+          currentRoute = replacement;
+          botRows.set('mimi-main', rowFor('mimi-main', { model: 'claude-opus-4-7', permissionMode: 'ask' }));
+          return { session: null, outcome: 'switched', sourceSwitch: { from: 'bot-model', to: 'claude-opus-4-7' } };
+        },
+        pendingSessionRuntimeFallbackRebuilds: new Map(),
+        onSwitched: async (sid, expectedPendingBaseline) => {
+          if (expectedPendingBaseline) {
+            const cleared = await updateScheduledPreference(sid, null, expectedPendingBaseline);
+            if (cleared === false) return;
+          }
+          await reconcile.acceptTaskChoice(sid);
+        },
+        log: { warn: vi.fn() },
+      });
+
+      companion.prepareSend.mockImplementation(async (sid: string) => {
+        await reconcile(sid);
+        return null;
+      });
+      acquirePendingAgentSwitch.mockImplementation(async (sid: string) => {
+        await reconcile(sid, true);
+        return () => undefined;
+      });
+      runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        companion: companion as unknown as ImCompanionRouteDeps,
+        acquirePendingAgentSwitch: (...args: unknown[]) => acquirePendingAgentSwitch(...args),
+        prepareUnhealthySession: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseBotRuntimeFallback: vi.fn(async () => false),
+        tryModelGroupOverloadFallback: (sid, opts) => runFallback(sid, opts),
+      });
+
+      await runner.runAgentTurn({
+        botContextId: BOT_CONTEXT,
+        userId: OWNER,
+        userMessageId: 'msg-16251-pending-profile-cas',
+        text: 'keep fallback after profile save',
+        attachments: [],
+        requesterIsOwner: true,
+      });
+
+      expect(updateScheduledPreference).toHaveBeenCalledExactlyOnceWith('mimi-main', null, savedV2);
+      expect(persistedBaseline).toBeNull();
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(harnesses.get('mimi-main')!.send).toHaveBeenCalledTimes(1);
+
+      // Concurrent newer profile save (v3) during fallback must NOT be clobbered by CAS.
+      const savedV3 = JSON.stringify({
+        scopeId: 'mimi-main:profile:3',
+        pendingBotProfileVersion: 3,
+        agentKind: 'claude-code',
+        model: 'claude-opus-4-7',
+        providerId: 'xd',
+        effort: null,
+        fastMode: false,
+      });
+      persistedBaseline = savedV2;
+      const acceptSpy = vi.spyOn(reconcile, 'acceptTaskChoice');
+      const runConcurrentFallback = createChannelModelGroupOverloadFallback({
+        canUseModelGroupOverloadFallback: async () => true,
+        canUseBotFallback: async () => false,
+        isSessionBusy: () => false,
+        readPreSwitchToken: async () => persistedBaseline,
+        maybeApplySessionRuntimeFallback: async () => {
+          // Newer profile save lands while fallback is switching.
+          persistedBaseline = savedV3;
+          return { session: null, outcome: 'switched', sourceSwitch: { from: 'bot-model', to: 'claude-opus-4-7' } };
+        },
+        pendingSessionRuntimeFallbackRebuilds: new Map(),
+        onSwitched: async (sid, expectedPendingBaseline) => {
+          if (expectedPendingBaseline) {
+            const cleared = await updateScheduledPreference(sid, null, expectedPendingBaseline);
+            if (cleared === false) return;
+          }
+          await reconcile.acceptTaskChoice(sid);
+        },
+        log: { warn: vi.fn() },
+      });
+      await expect(runConcurrentFallback('mimi-main', { hasImages: false })).resolves.toMatchObject({ outcome: 'switched' });
+      expect(persistedBaseline).toBe(savedV3);
+      expect(acceptSpy).not.toHaveBeenCalled();
+    });
+
     it('fails over once on warm companion prepareSend subscription quota error via authorized same-pool switch', async () => {
       mocks.dbSelect.mockImplementation(() => ({
         from: () => ({

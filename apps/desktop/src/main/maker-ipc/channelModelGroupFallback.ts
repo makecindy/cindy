@@ -44,11 +44,18 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
   /**
-   * Called once after a fallback switch commits (`outcome === 'switched'`) so the host can
-   * acknowledge the current companion route configuration and clear any stale config-staged
-   * switch intent before the immediate follow-up send guard / lock runs.
+   * Optional pre-switch snapshot hook captured immediately before applying fallback so
+   * `onSwitched` can compare-and-set durable markers (such as `pendingBotProfileVersion`)
+   * without clobbering a newer concurrent profile save or automation baseline.
    */
-  onSwitched?(sessionId: string): Promise<void>;
+  readPreSwitchToken?(sessionId: string): Promise<string | null>;
+  /**
+   * Called once after a fallback switch commits (`outcome === 'switched'`) so the host can
+   * acknowledge the current companion route configuration, CAS-clear any matching pending
+   * profile marker, and clear any stale config-staged switch intent before the immediate
+   * follow-up send guard / lock runs.
+   */
+  onSwitched?(sessionId: string, preSwitchToken?: string | null): Promise<void>;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
   /**
    * 终态 error 事件可能比底层 `Session` 的 drain grace（250ms）早到一步：
@@ -115,6 +122,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
     const attemptToken = nextFallbackAttemptToken++;
     let fallbackSession: RuntimeSession | null = null;
     try {
+      const preSwitchToken = await ports.readPreSwitchToken?.(sessionId).catch(() => null) ?? null;
       const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible
         ? {
             retrySameSource: false,
@@ -136,7 +144,7 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
       );
       fallbackSession = fallback.session;
       if (fallback.outcome === 'switched') {
-        await ports.onSwitched?.(sessionId).catch(() => undefined);
+        await ports.onSwitched?.(sessionId, preSwitchToken).catch(() => undefined);
       }
       return {
         outcome: fallback.outcome,
