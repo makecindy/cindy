@@ -795,13 +795,15 @@ function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.
       )}
     </span>
   ));
+  // 分隔线必须与后随段组成不可拆分的 flex item：展开标签容器是 flex-wrap，
+  // 分隔线若为独立 item，窄容器下会独占一行（与 PluginEngineUsageChip 同一模式）。
   return segments.map((seg, i) => (
-    <React.Fragment key={i}>
+    <span key={i} className="inline-flex min-h-5 shrink-0 items-center whitespace-nowrap">
       {i > 0 && (
         <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
       )}
       <span className="tabular-nums">{seg}</span>
-    </React.Fragment>
+    </span>
   ));
 }
 

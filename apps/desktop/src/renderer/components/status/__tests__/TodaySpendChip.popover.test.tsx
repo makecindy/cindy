@@ -761,6 +761,37 @@ it('收起态告警排序忽略重置中的旧短周期水位', () => {
   expect(trigger.textContent).not.toContain('重置中');
 });
 
+// #14774 Codex follow-up / unit: the expanded label is a flex-wrap container; a
+// divider left as its own flex item can occupy a line alone when the status bar is
+// narrow. The divider must live inside the same atomic span as its following
+// segment (the pattern PluginEngineUsageChip already uses). Smallest failing
+// input = expanded non-Claude chip with a window segment plus the task segment.
+it('展开标签的分隔线与后随段同属一个不可拆分项', () => {
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: true, kind: 'value-estimate' },
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 84%');
+  expect(trigger.textContent).toContain('本任务');
+  // 展开态 UsageChipLabel：[Gauge 图标, flex-wrap 标签 span]；先守住选择器假设。
+  const label = screen.getByTestId('task-usage-label');
+  const wrap = label.children[1] as HTMLElement;
+  expect(wrap.className).toContain('flex-wrap');
+  // 分隔线若是容器的直接子元素，就是独立 flex item，窄容器下会独占一行。
+  const loose = Array.from(wrap.children).filter((el) => el.getAttribute('aria-hidden') === 'true');
+  expect(loose).toHaveLength(0);
+  const dividers = wrap.querySelectorAll('span[aria-hidden="true"]');
+  expect(dividers.length).toBeGreaterThanOrEqual(1);
+  dividers.forEach((divider) => {
+    expect(divider.parentElement?.getAttribute('aria-hidden')).toBeNull();
+    expect(divider.parentElement?.textContent?.trim()).not.toBe('');
+  });
+});
+
 // #14774 Codex follow-up / unit: collapsed Claude status must retain the compact
 // 20px row contract; only the expanded wrapping label is allowed to grow to 28px.
 it('Claude 收起态保持紧凑行高', () => {

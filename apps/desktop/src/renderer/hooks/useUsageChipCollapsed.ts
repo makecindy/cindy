@@ -196,6 +196,16 @@ function consumeExternalStorageEvent(event: StorageEvent): boolean {
 // while chips are unmounted so a failed-write fallback can still be cleared.
 let preferenceChannel: BroadcastChannel | null = null;
 if (typeof window !== 'undefined') {
+  // 全新渲染进程从共享存储播种 durable 基线：OS 时钟回拨后，未播种的首次本地
+  // revision 会早于已发出的 persisted revision，其他窗口按门禁拒绝它、共享存储
+  // 里的序也被回退（#14774 Codex follow-up）。播种后 nextLocalRevision 沿用
+  // 既有回拨逻辑保持单调。
+  try {
+    const seeded = parseRevision(localStorage.getItem(STORAGE_REV_KEY));
+    if (seeded !== null) latestChoice = seeded;
+  } catch {
+    // Storage unavailable: start without a baseline, as before.
+  }
   try {
     if (typeof window.BroadcastChannel === 'function') {
       preferenceChannel = new window.BroadcastChannel('usage-chip-collapsed');

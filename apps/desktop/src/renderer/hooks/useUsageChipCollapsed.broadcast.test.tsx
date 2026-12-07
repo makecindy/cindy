@@ -142,3 +142,35 @@ it('keeps local revisions monotonic when the OS clock moves backward', async () 
     vi.unstubAllGlobals();
   }
 });
+
+// #14774 Codex follow-up（"Seed new renderers from the persisted revision"）
+// / unit：全新渲染进程的模块初始化必须从共享存储的 durable revision 建立基线。
+// 最小失败输入 = 时钟已回拨到 durable revision 之前才打开的窗口做出首次选择：
+// 不播种时本地 revision 取当前（更早的）时间，其他窗口按门禁拒绝该信号、
+// 共享存储里的序也被回退。
+it('seeds a new renderer from the persisted revision so a rolled-back clock stays newer', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  const future = Date.now() + 60_000;
+  localStorage.setItem('usageChip.collapsed', 'false');
+  localStorage.setItem('usageChip.collapsed.rev', `${future}-peer1-7`);
+  // reset-modules: 模拟时钟回拨后才打开的全新渲染进程，验证模块初始化读到 durable revision。
+  vi.resetModules();
+  const mod = await import('./useUsageChipCollapsed');
+  const view = renderHook(() => mod.useUsageChipCollapsed());
+  expect(view.result.current.collapsed).toBe(false);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(future - 1_000); // OS 时钟已回拨到 durable revision 之前
+    act(() => view.result.current.setCollapsed(true));
+    const parts = (localStorage.getItem('usageChip.collapsed.rev') ?? '').split('-');
+    // 首次本地 revision 必须严格晚于已发出的 durable revision。
+    expect(Number(parts[0])).toBeGreaterThan(future);
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem('usageChip.collapsed');
+    localStorage.removeItem('usageChip.collapsed.rev');
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
