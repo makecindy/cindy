@@ -77,7 +77,8 @@ export async function listSchedulesOnDevice(
   const raw = await invokeRemote<unknown>(
     deviceId,
     'maker:schedule:list',
-    options ? [options] : [],
+    // maker:schedule:list 的签名为 (filter?, options?)，Device Link 隧道投影读 args[1]。
+    options ? [null, options] : [],
   );
   return Array.isArray(raw) ? (raw as Schedule[]) : [];
 }

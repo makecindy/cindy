@@ -156,7 +156,7 @@ describe('schedulerTransport', () => {
     expect(await listScheduleRunsOnDevice('dev-a', 'rs2', 30)).toEqual([{ id: 'rr1' }]);
 
     expect(localScheduleApi.list).not.toHaveBeenCalled();
-    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:list', [{ summaryOnly: true }]);
+    expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:list', [null, { summaryOnly: true }]);
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:create', [{ name: 'Remote' }]);
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:update', [
       'rs2',
