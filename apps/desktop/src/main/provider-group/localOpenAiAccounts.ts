@@ -105,7 +105,7 @@ function makeScope(id: string, agent: AgentKind) {
 
 type CredentialScope = ReturnType<typeof makeScope>;
 
-function matchingHolds(scope: CredentialScope, health: Health): [string, Hold][] {
+function matchingHolds(scope: CredentialScope, health: Health, requireVerifiedCredential = false): [string, Hold][] {
   return agents.flatMap<[string, Hold]>(agent => {
     const key = `${scope.id}:${agent}`;
     const hold = health.blocked[key];
@@ -115,7 +115,7 @@ function matchingHolds(scope: CredentialScope, health: Health): [string, Hold][]
         return safeStorage.decryptString(Buffer.from(hold.credential, 'base64')) === scope.fingerprint ? [[key, hold]] : [];
       } catch { /* Same-slot hold remains in effect if the encrypted identity cannot be read. */ }
     }
-    return scope.keys.includes(key) ? [[key, hold]] : [];
+    return !requireVerifiedCredential && scope.keys.includes(key) ? [[key, hold]] : [];
   });
 }
 
@@ -180,7 +180,7 @@ export function localOpenAiKeyChecks(): LocalProviderKeyChecks[] {
       if (!scope.fingerprint || !scope.isCurrent() || route?.authStrategy !== 'api-key-header'
         || !isOpenAiApiEndpoint(route.upstream)
         || row.models[agent]?.some(model => model.route && !isOpenAiApiEndpoint(model.route.baseUrl))) return { agent };
-      const hold = effectiveHold(matchingHolds(scope, health));
+      const hold = effectiveHold(matchingHolds(scope, health, true));
       return hold ? { agent, hold: hold.code } : { agent };
     });
     return checks.some(check => check.hold) ? [{ providerId: row.id, checks }] : [];

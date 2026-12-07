@@ -10,6 +10,7 @@
  * 不先显示「未设置」再跳成组(2026-10-11 用户反馈)。
  */
 import { useEffect, useState } from 'react';
+import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 
 import {
   getDataOwnerGeneration,
@@ -46,6 +47,7 @@ interface GroupsState {
 }
 
 const state: GroupsState = { owner: null, snapshot: EMPTY, ready: false, failed: false, loading: false, loaded: null, revision: 0 };
+let scheduleRead = createCoalescedRefresh<void>();
 let offProviders: (() => void) | null = null;
 let offChanged: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -63,6 +65,7 @@ function stateFor(owner: DataOwnerGeneration): GroupsState {
       state.failed = false;
     }
     state.keyChecks = undefined;
+    scheduleRead = createCoalescedRefresh<void>();
     state.owner = owner;
     state.loaded = null;
     state.loading = true;
@@ -107,19 +110,18 @@ function reload(owner: DataOwnerGeneration, catalogChanged = false): Promise<voi
     if (groups === null) state.loaded = null;
     notify();
   };
-  state.loaded = Promise.resolve()
-    .then(() => api.command({ action: 'list', includeKeyChecks: true }))
-    .then(
-      (result) => {
-        // An older host returns just the group dictionary, even with the optional flag.
-        if (result && Array.isArray(result.keyChecks)) {
-          const { groups, keyChecks } = result as LocalProviderGroupList;
-          settle(groups, keyChecks);
-        } else settle((result ?? EMPTY) as LocalGroups);
-      },
-      () => settle(null),
-    )
-    .catch(() => undefined);
+  state.loaded = scheduleRead(async () => {
+    try {
+      const result = await api.command({ action: 'list', includeKeyChecks: true });
+      // An older host returns just the group dictionary, even with the optional flag.
+      if (result && Array.isArray(result.keyChecks)) {
+        const { groups, keyChecks } = result as LocalProviderGroupList;
+        settle(groups, keyChecks);
+      } else settle((result ?? EMPTY) as LocalGroups);
+    } catch {
+      settle(null);
+    }
+  });
   if (!checksOnly) notify();
   return state.loaded;
 }
