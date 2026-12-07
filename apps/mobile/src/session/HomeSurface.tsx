@@ -306,7 +306,7 @@ import {
   indexActiveOrcaWorkersByLead,
   orcaLeadSessionKey,
 } from '@cindy/maker-shared/orca-team';
-import { collectOrcaLeadsWithRunningWorkers } from '@/session/orcaLeadRunning';
+import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
 import {
   createProjectOrderFetchFence,
   isHostProjectOrderReachable,
@@ -2818,14 +2818,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
-  // Worker 不在首页列表里，须用完整 sessions 判断；按 Worker 所在设备读运行态。
   const orcaLeadRunningIdsRaw = useMemo(
-    () => collectOrcaLeadsWithRunningWorkers(sessions, ({ sessionId, deviceId }) => {
-      const device = deviceId ?? undefined;
-      return remoteSessionStore.isSessionRunning(sessionId, device)
-        || remoteSessionStore.getSessionLiveActivity(sessionId, device)?.phase === 'running'
-        || scheduleIndex.get(sessionId)?.running === true;
-    }),
+    () => collectOrcaLeadsWithRunningWorkers(sessions, createOrcaWorkerRunningReader(
+      remoteSessionStore,
+      (sessionId) => scheduleIndex.get(sessionId)?.running === true,
+    )),
     [sessions, homeStatusVersion, scheduleIndex],
   );
   const orcaLeadRunningIds = useStableValue(

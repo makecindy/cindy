@@ -18,3 +18,22 @@ export function collectOrcaLeadsWithRunningWorkers(
   }
   return leadIds;
 }
+
+export interface OrcaWorkerRunStateReader {
+  hasOrcaWorkerActivity(deviceId: string | null | undefined): boolean;
+  isSessionRunning(sessionId: string, deviceId?: string): boolean;
+  getSessionLiveActivity(sessionId: string, deviceId?: string): { phase: string } | null;
+}
+
+export function createOrcaWorkerRunningReader(
+  store: OrcaWorkerRunStateReader,
+  isScheduleRunning: (sessionId: string) => boolean,
+): (worker: OrcaBoundSessionRef) => boolean {
+  return ({ sessionId, deviceId }) => {
+    if (!store.hasOrcaWorkerActivity(deviceId)) return false;
+    const device = deviceId ?? undefined;
+    return store.isSessionRunning(sessionId, device)
+      || store.getSessionLiveActivity(sessionId, device)?.phase === 'running'
+      || isScheduleRunning(sessionId);
+  };
+}
