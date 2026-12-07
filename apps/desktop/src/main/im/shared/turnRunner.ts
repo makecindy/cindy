@@ -2230,6 +2230,7 @@ export function createTurnRunner(
       // makerSendTransaction 的注入同语义(未收口旧计划让 agent 顺手交代)。
       // IM 消息天然无斜杠控制/合成触发形态,来源即真人,免白名单分类;
       // 读库失败静默跳过,不挡发送。
+      let planSealedTurnId: string | null = null;
       const planReconcileNote = await (async () => {
         try {
           // 与 register.ts 同口径:唯一入口(门控→快照→扫描兜底),读排在持久化
@@ -2237,14 +2238,9 @@ export function createTurnRunner(
           const decision = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
             resolveSessionPlanReconcileDecision(rowId),
           );
-          // 与 register.ts 同口径:sealed 章一次性消费——注释注入即消费,下一轮
-          // 同一份「已全部完成」不再重复注入(review P2:完成说明每轮重发)。
-          const sealedTurnId = decision?.sealedTurnId;
-          if (sealedTurnId) {
-            void enqueueDurableWrite(rowId, `plan-seal-consume:${rowId}:${sealedTurnId}`, () =>
-              clearSealedCodexPlanState(rowId, sealedTurnId),
-            ).catch(() => undefined);
-          }
+          // sealed 章在此只捕获不消费:消费点在派发被接受之后,取消/拒绝的
+          // 发送保留下次提醒(review P2:准备阶段就消费会吞掉取消轮的提醒)。
+          planSealedTurnId = decision?.sealedTurnId ?? null;
           return decision?.note ?? null;
         } catch {
           return null;
@@ -2517,6 +2513,13 @@ export function createTurnRunner(
       }
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
+      }
+      // sealed 章必须在派发被接受之后消费:发送取消/拒绝时保留,下一轮仍提醒(review P2)。
+      if (planSealedTurnId && sendResult.accepted) {
+        const sealedTurnId = planSealedTurnId;
+        await enqueueDurableWrite(rowId, `plan-seal-consume:${rowId}:${sealedTurnId}`, () =>
+          clearSealedCodexPlanState(rowId, sealedTurnId),
+        ).catch(() => undefined);
       }
       const outcome = toDesktopSessionDispatchOutcome(sendResult, {
         source: `${channel}-runner`,

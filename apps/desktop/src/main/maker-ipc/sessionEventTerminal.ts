@@ -18,12 +18,14 @@ import {
   flushAssistantBlock,
   flushOrphanToolResults,
   isSuccessfulCodexDoneEventData,
+  isSuccessfulClaudeDoneEventData,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   persistSessionPlanOnDone,
+  persistSessionPlanOnTurnEnd,
   persistSessionPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
   onTurnErrorEvent,
@@ -516,6 +518,21 @@ export function finishSessionTerminalEvent(
     }
     if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'pi' && event.type === 'done') {
       persistSessionPlanOnDone(session.id, event.data);
+    }
+    // Claude 快照的轮终收敛:done 无显式状态,按与 turn seal 同口径判成功
+    // (排除静默停止/配对失败/error),全完成快照才 seal;任何失败形态走
+    // interrupted,收口提醒不被「已完成并收口」改写。后台轮终不碰前台快照。
+    if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'claude-code' && event.type === 'done') {
+      const claudePlanDoneSuccess =
+        isSuccessfulAssistantReplyDoneData(event.data) &&
+        !isPairedFailedTurnDone &&
+        !isTerminalTurnErrorEvent(event) &&
+        isSuccessfulClaudeDoneEventData(event.data);
+      if (claudePlanDoneSuccess) {
+        persistSessionPlanOnTurnEnd(session.id, true);
+      } else {
+        persistSessionPlanOnTerminalError(session.id);
+      }
     }
     if (!isContinuationBoundary) {
       deps.markTurnEndedAfterPersistDrain(session.id, event);

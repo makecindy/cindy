@@ -732,6 +732,18 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   /**
+   * Claude 的 done 没有显式状态字段:非静默停止、且结果不是 error 即成功。
+   * 只有成功变体才能给 canonical 快照盖完成章;否则历史计划恢复会把
+   * 半截工作当成已收口。
+   */
+  function isSuccessfulClaudeDoneEventData(data: unknown): boolean {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    const done = data as { silentStop?: unknown; is_error?: unknown };
+    if (done.silentStop === true) return false;
+    return done.is_error !== true;
+  }
+
+  /**
    * 给一条自动续跑（中断自愈）的 user 消息补上**结果**。
    *
    * 为什么必须有这一步:那条消息在「续跑指令发出去」的瞬间就落库了,而那时还完全不知道
@@ -1874,6 +1886,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const doneStatus = (data as { status?: string } | null)?.status;
     enqueueWrite(`session_plan_terminal:${sessionId}:done`, () =>
       persistSessionPlanTerminal(sessionId, doneStatus === 'completed' ? 'sealed' : 'interrupted'),
+    );
+  }
+
+  /**
+   * Claude 的 done 无 status 字段:成败判定在 sessionEventTerminal 完成
+   * (isSuccessfulClaudeDoneEventData + error/paired 检查),这里只接收结论。
+   */
+  function persistSessionPlanOnTurnEnd(sessionId: string, success: boolean): void {
+    enqueueWrite(`session_plan_terminal:${sessionId}:done`, () =>
+      persistSessionPlanTerminal(sessionId, success ? 'sealed' : 'interrupted'),
     );
   }
 
@@ -3762,6 +3784,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
     isSuccessfulCodexDoneEventData,
+    isSuccessfulClaudeDoneEventData,
     markAutoResumeOutcome,
     enqueueDurableWrite,
     drainPersistQueue,
@@ -3772,6 +3795,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     persistCodexPlanOnDone,
     persistCodexPlanOnTerminalError,
     persistSessionPlanOnDone,
+    persistSessionPlanOnTurnEnd,
     persistSessionPlanOnTerminalError,
     prepareSyntheticToolEventForBroadcast,
     onThinkingEvent,
