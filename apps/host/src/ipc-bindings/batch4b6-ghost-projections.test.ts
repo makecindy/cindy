@@ -1,8 +1,3 @@
-/**
- * Integration. Real proxy, Host HTTP and manifest binding with a temporary owner
- * profile. A document that closes during focus discovery must never reach plugin
- * delivery. A reply paused after the route returns must not cross an owner boundary.
- */
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
@@ -77,8 +72,6 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
   setCurrentDbClient(client, ownerId);
   t.after(() => clearCurrentDbClient(client));
 
-  // The existing 4B-5 tests exercise persisted models, realistic installed
-  // plugins, and the subscription gateway. This fixture controls I/O boundaries.
   const runtime = {
     ownerId,
     current: () => true,
@@ -378,6 +371,19 @@ test('Host rejects a confirmed old generation when it has already accepted a new
   gate.release();
   await old;
   assert.deepEqual(f.published, []);
+});
+
+test('a fresh report of the same focus can confirm while the old discovery is pending', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.pauseDiscovery('task-a');
+  const old = f.focusRequest('task-a', '1');
+  await gate.started;
+  const ticket = await f.focusRequest('task-a', '2');
+  assert.equal(typeof ticket, 'string');
+  await f.focusRequest('task-a', '2:' + ticket);
+  gate.release();
+  assert.equal(await old, undefined);
+  assert.deepEqual(f.published, ['task-a']);
 });
 
 for (const boundary of ['hold', 'db', 'owner'] as const) test('focus discovery drops a report across ' + boundary,

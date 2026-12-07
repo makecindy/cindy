@@ -7,6 +7,5 @@ export const ghostsFamily: HostFamilyAssembly = {
   resultFields: GHOSTS_RESULT_FIELDS,
   bind: ctx => ghostsIpcBindings(ctx),
   replyChannels: ['ghosts:session-focused', 'ghosts:ui-prompts', 'ghosts:models:list'],
-  // The route checks owner identity. Profile hold only gates dispatch.
   replyScope: () => captureReplyIdentity(),
 };

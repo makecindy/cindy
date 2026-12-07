@@ -976,7 +976,7 @@ export function createGhostPrimarySessionFocusTracker(
 
   return {
     async note(sessionId, signal, deferDelivery) {
-      if (signal?.aborted || (sessionId === lastRawSessionId && !lastSignal?.aborted)) return;
+      if (signal?.aborted || (!deferDelivery && sessionId === lastRawSessionId && !lastSignal?.aborted)) return;
       lastRawSessionId = sessionId;
       lastSignal = signal;
       const currentGeneration = ++generation;

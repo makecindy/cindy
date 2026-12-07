@@ -204,8 +204,6 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       },
     );
     const state = { runtime, current, tracker, generation: 0 };
-    // Documents are ephemeral. Bound retained trackers and one-shot callbacks
-    // for clients that close or decline a proposal without another report.
     if (!existing && focus.size >= 128) focus.delete(focus.keys().next().value!);
     focus.set(document, state);
     return state;
