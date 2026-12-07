@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -51,9 +52,11 @@ function samplePayload(overrides = {}) {
 }
 
 describe('resolveSetupToken', () => {
-  it('requires operator-provisioned SETUP_TOKEN or SETUP_TOKEN_FILE (>= 16 chars)', async () => {
+  it('requires operator-provisioned SETUP_TOKEN or SETUP_TOKEN_FILE (>= 16 chars) and rejects placeholders', async () => {
     await assert.rejects(() => resolveSetupToken({}), /SETUP_TOKEN_REQUIRED/);
     await assert.rejects(() => resolveSetupToken({ SETUP_TOKEN: 'too-short-123' }), /INVALID_SETUP_TOKEN/);
+    await assert.rejects(() => resolveSetupToken({ SETUP_TOKEN: 'replace-with-random-token-16-chars' }), /INVALID_SETUP_TOKEN/);
+    await assert.rejects(() => resolveSetupToken({ SETUP_TOKEN: '${SETUP_TOKEN:?required}' }), /INVALID_SETUP_TOKEN/);
 
     const fromEnv = await resolveSetupToken({ SETUP_TOKEN: '  valid-env-setup-token-1234  ' });
     assert.deepEqual(fromEnv, { token: 'valid-env-setup-token-1234', source: 'env' });
@@ -242,6 +245,56 @@ describe('startSetupServer', () => {
         body: JSON.stringify(samplePayload()),
       });
       assert.equal(ownerOk.status, 200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('still resolves claimed lifecycle if the client disconnects before the 200 response finishes', async () => {
+    let releaseClaim;
+    const claimStarted = new Promise((resolve) => {
+      releaseClaim = resolve;
+    });
+    let continueClaim;
+    const claimGate = new Promise((resolve) => {
+      continueClaim = resolve;
+    });
+    const server = await startSetupServer({
+      host: '127.0.0.1',
+      port: 0,
+      setupToken: 'valid-token-abcdefgh',
+      onClaim: async () => {
+        releaseClaim();
+        await claimGate;
+      },
+    });
+    try {
+      const body = JSON.stringify(samplePayload());
+      const req = http.request({
+        host: '127.0.0.1',
+        port: server.port,
+        path: SETUP_PATH,
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          authorization: 'Bearer valid-token-abcdefgh',
+        },
+      });
+      req.on('error', () => undefined);
+      req.end(body);
+
+      await claimStarted;
+      // Simulate client timeout/disconnect while onClaim is committing.
+      req.destroy();
+      await new Promise((r) => setTimeout(r, 50));
+      continueClaim();
+
+      const claimed = await Promise.race([
+        server.claimed,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('claimed did not resolve after disconnect')), 3_000)),
+      ]);
+      assert.equal(claimed.init.relayId, samplePayload().init.relayId);
     } finally {
       await server.close();
     }

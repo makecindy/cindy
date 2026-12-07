@@ -103,15 +103,20 @@ export function resolveClientIp(req, isTrustedProxy) {
   return client;
 }
 
+function isPlaceholderSetupToken(token) {
+  return /^\$\{.*\}$/.test(token)
+    || /^(?:replace[-_]?with|change[-_]?me|your[-_]?setup[-_]?token|example[-_]?token)/i.test(token);
+}
+
 /**
  * Load the operator-provisioned setup token from SETUP_TOKEN_FILE or SETUP_TOKEN.
- * Tokens are never generated into container logs.
+ * Tokens are never generated into container logs; obvious unreplaced placeholders are rejected.
  */
 export async function resolveSetupToken(env = process.env) {
   const tokenFile = env.SETUP_TOKEN_FILE?.trim();
   if (tokenFile) {
     const raw = (await readFile(tokenFile, 'utf8')).trim();
-    if (raw.length < MIN_SETUP_TOKEN_LENGTH || raw.length > MAX_SETUP_TOKEN_LENGTH) {
+    if (raw.length < MIN_SETUP_TOKEN_LENGTH || raw.length > MAX_SETUP_TOKEN_LENGTH || isPlaceholderSetupToken(raw)) {
       throw new Error('INVALID_SETUP_TOKEN');
     }
     return { token: raw, source: 'file' };
@@ -120,7 +125,7 @@ export async function resolveSetupToken(env = process.env) {
   if (!envToken) {
     throw new Error('SETUP_TOKEN_REQUIRED');
   }
-  if (envToken.length < MIN_SETUP_TOKEN_LENGTH || envToken.length > MAX_SETUP_TOKEN_LENGTH) {
+  if (envToken.length < MIN_SETUP_TOKEN_LENGTH || envToken.length > MAX_SETUP_TOKEN_LENGTH || isPlaceholderSetupToken(envToken)) {
     throw new Error('INVALID_SETUP_TOKEN');
   }
   return { token: envToken, source: 'env' };
@@ -464,8 +469,23 @@ export async function startSetupServer(options) {
       }
       await onClaim(checked.value);
       completed = true;
-      sendJson(res, 200, { event: 'initialized', relayId: checked.value.init.relayId });
-      res.once('finish', () => resolveClaimed(checked.value));
+      let resolved = false;
+      const finalizeClaim = () => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(fallbackTimer);
+        resolveClaimed(checked.value);
+      };
+      const fallbackTimer = setTimeout(finalizeClaim, 2_000);
+      fallbackTimer.unref?.();
+      res.once('finish', finalizeClaim);
+      res.once('close', finalizeClaim);
+      if (!res.destroyed && !res.writableEnded) {
+        sendJson(res, 200, { event: 'initialized', relayId: checked.value.init.relayId });
+      }
+      if (res.destroyed || res.writableFinished) {
+        finalizeClaim();
+      }
     } catch (error) {
       const status = typeof error?.status === 'number' ? error.status : 500;
       const code = status === 413 ? 'PAYLOAD_TOO_LARGE'
