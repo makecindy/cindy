@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveRegionUserDataDirName } from '../regionUserData';
 
-/**
- * 同机双装的核心不变量:保持已发布的 cn=Cindy、global=CindyGlobal 映射，数据库 /
- * 登录态 / 单实例锁 / sessionData 随 userData 目录天然隔离。此模块跑在 main 入口
- * 最早期，回归 = 两个区域的包共库串台(P0)，所以把所有象限全部锁死。
- */
 describe('resolveRegionUserDataDirName', () => {
   const ARGV = ['Cindy.exe'] as const;
 

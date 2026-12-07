@@ -3,9 +3,6 @@ import { PluginAppearanceService } from '../pluginAppearanceService.js';
 import * as appearanceResources from '../pluginAppearanceResources.js';
 import { DEFAULT_APPEARANCE_SETTINGS, normalizeAppearanceSettings, type AppearanceSettings } from '../../../shared/appearanceSettings.js';
 
-/* C11: real service calls must enforce declarations, locked rechecks and honest
- * application receipts. Existing settings tests do not call from a plugin.
- * Minimal input: one field or a source change at publication. Tier: unit. */
 function fixture(fields = ['uiFont', 'reading', 'theme']) {
   let settings = normalizeAppearanceSettings({ uiFamily: 'Inter' });
   let instance: { id: string; token: string; key: string; dir: string; appearance: {fields: string[]} } | null =
@@ -28,8 +25,6 @@ function fixture(fields = ['uiFont', 'reading', 'theme']) {
     rendererApply, saveWallpaper };
 }
 describe('plugin appearance calls', () => {
-  // Opus F2：内部字体 IPC 应交接二进制，避免编码膨胀和 Renderer 逐字符解码。
-  // 真实 service，仅替换资源读取边界；已有用例未覆盖 font() 返回值。tier: unit。
   it('returns the selected font bytes without base64 encoding', async () => {
     const h = fixture(), hash = 'b'.repeat(64), family = `CindyPlugin_${hash}`;
     const bytes = Buffer.from([0, 1, 127, 255]);
@@ -53,8 +48,6 @@ describe('plugin appearance calls', () => {
     expect(await h.service.handle('example', { kind: 'set', patch })).toMatchObject({ ok: true, data: { values: patch } });
     expect(h.get()).toMatchObject({ bodyFont: patch.bodyFont, reading: patch.reading, contentStyle: patch.contentStyle, themeColors: patch.theme });
   });
-  // PR #8909: a user's wallpaper choice while a plugin is acquiring the
-  // existing wallpaper lock must survive an older compare-and-set request.
   it('checks the expected revision before publishing a prepared wallpaper', async () => {
     const h = fixture(['wallpaper']);
     const url = (hash: string) => `cindy-media://client-wallpaper/${hash.repeat(64)}.webp`;
@@ -111,7 +104,6 @@ describe('plugin appearance calls', () => {
     const h = fixture(), completions: Array<() => void> = [];
     h.setApply(() => new Promise(resolve => { completions.push(() => resolve({ status: 'applied' })); }));
     const first = h.service.handle('example', { kind: 'set', patch: { uiFont: { size: 16 } } });
-    // Keep both receipts in flight; an already superseded write need not reach a renderer.
     await vi.waitFor(() => expect(completions).toHaveLength(1));
     const second = h.service.handle('example', { kind: 'set', patch: { reading: { maxWidth: 720 } } });
     expect(await h.service.handle('example', { kind: 'set', patch: { uiFont: { size: 22 } } }))
@@ -122,7 +114,6 @@ describe('plugin appearance calls', () => {
   });
   it('exposes only declared fields and rejects private or undeclared writes', async () => {
     const h = fixture(['uiFont']);
-    // The default size belongs to appearance tokens, not this capability test.
     expect(h.service.read('example').values).toEqual({ uiFont: { family: 'Inter', size: DEFAULT_APPEARANCE_SETTINGS.uiSize } });
     expect(await h.service.handle('example', { kind: 'set', patch: { theme: { light: { text: '#123456' } } } })).toMatchObject({ ok: false, error: { code: 'FIELD_NOT_DECLARED' } });
     expect(await h.service.handle('example', { kind: 'set', patch: { windowZoom: 3 } })).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });

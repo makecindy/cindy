@@ -36,21 +36,11 @@ export interface WorktreeRestoreBannerProps {
   deviceId: string;
   sessionId: string;
   online: boolean;
-  /** Skip probing on sessions that have never been bound to a managed worktree. */
   hasWorktree: boolean;
-  /** Optional callback invoked after worktree is successfully restored. */
   onRestored?: () => void;
-  /** Changes when a send was refused for a missing working directory, so the state is read again. */
   recheckKey?: string | null;
 }
 
-/**
- * Self-contained banner shown above the session composer when a session's managed worktree
- * could not be rebuilt automatically when a message was sent (`missing`), or still has an
- * unapplied change snapshot (`pending`). A recycled worktree alone is not shown: sending a
- * message rebuilds it. Matches desktop `WorktreeRestoreBanner` semantics and Cindy mobile
- * `ErrorNotice` grammar.
- */
 export function WorktreeRestoreBanner({
   deviceId,
   sessionId,
@@ -98,7 +88,6 @@ export function WorktreeRestoreBanner({
           return;
         }
         const signature = worktreeRestoreBannerSignature(resolved.variant, resolved.worktreePath);
-        // A failed automatic rebuild is new information; an earlier dismissal does not hide it.
         const dismissed = !resolved.autoRestoreFailed
           && await isWorktreeRestoreBannerDismissed(deviceId, sessionId, signature);
         if (cancelled || generation !== generationRef.current || dismissed) return;
@@ -108,7 +97,6 @@ export function WorktreeRestoreBanner({
         setPhase('restorable');
       } catch (error) {
         if (isWorktreeChannelNotAllowedError(error)) return;
-        // Older host or transient error: remain hidden silently.
       }
     })();
 
@@ -172,7 +160,6 @@ export function WorktreeRestoreBanner({
 
   const handleDismiss = useCallback(() => {
     setPhase('hidden');
-    // A failed automatic rebuild is only hidden for now; it returns until the worktree is restored.
     if (deviceId && sessionId && worktreePath && !autoRestoreFailed) {
       void dismissWorktreeRestoreBanner(
         deviceId,

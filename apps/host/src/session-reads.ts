@@ -9,7 +9,6 @@ import {
   selectSessionWithCount,
 } from '../../desktop/src/main/localDb/sessionQueries.js';
 
-/** The authenticated Host entry supplies the current owner's database. */
 export async function readHostSessionList(db: DbClient['drizzle'], body?: Record<string, unknown> | null) {
   const status = body?.status;
   const statusFilter = status === 'active' || status === 'archived' ? status : null;
@@ -19,7 +18,6 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   const options = body?.options;
   const includePinned = !!(options && typeof options === 'object'
     && (options as { includePinned?: unknown }).includePinned === true);
-  // Do not forward desktop-only privileged cursor / ID / usage-history reads.
   const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned });
   return rows.map(row => projectSessionReadResult(flattenSessionReadRow(row)));
 }

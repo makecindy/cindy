@@ -14,10 +14,8 @@ import { browserViewportScrollScript, type BrowserInsets } from './htmlBrowserVi
 
 export interface WebsiteVisit { url: string; snapshotClosed: Promise<void> }
 
-/** 「已复制网址」提示停留时长,与文件预览 / 文件浏览的复制提示一致。 */
 const COPY_NOTICE_DISMISS_MS = 2500;
 
-/** Separate native lifetime and ephemeral cookie store from the file preview. */
 export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   visit: WebsiteVisit;
   insets: BrowserInsets;
@@ -32,7 +30,6 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   const [navigation, setNavigation] = useState<WebViewNavigation | null>(null);
   const [source, setSource] = useState({ uri: visit.url });
   const [rendererEpoch, setRendererEpoch] = useState(0);
-  // WKWebView paints white until its first load ends; each renderer starts hidden over the themed page.
   const [paintedEpoch, setPaintedEpoch] = useState<number | null>(null);
   const rendererGone = useRef(false);
   const pendingAddress = useRef<{ url: string; previous: string[] } | null>(null);
@@ -105,7 +102,6 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
             if (pending && state.url !== pending.url && pending.previous.includes(state.url)) return;
             pendingAddress.current = null;
             setNavigation(state);
-            // Both native platforms skip loading when this is already the WebView's URL.
             setSource(old => old.uri === state.url ? old : { uri: state.url });
           }}
           onError={() => { if (live.current) setFailed(true); }}
@@ -143,6 +139,5 @@ const styles = StyleSheet.create({
   viewport: { flex: 1, overflow: 'hidden' },
   unpainted: { opacity: 0 },
   center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
-  // 报错说明(成句的话):footnote 13/18 400;字色 errorText 在调用处按主题注入。
   failedText: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
 });

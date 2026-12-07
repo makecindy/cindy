@@ -1,7 +1,6 @@
 import ExpoModulesCore
 import UIKit
 
-/// Weak discovery only. React owns the hosts and the five-entry eviction policy.
 private enum ResidentHistories {
   static let hosts = NSMapTable<NSString, CindyResidentHistoryHost>(keyOptions: .strongMemory, valueOptions: .weakMemory)
   static let slots = NSHashTable<CindyResidentHistorySlot>.weakObjects()
@@ -27,8 +26,6 @@ private enum ResidentHistories {
   }
 }
 
-/// Fabric continues to own this host at the app root. Only its plain UIKit
-/// content container moves, so Fabric's parent/child mounting contract stays intact.
 class CindyResidentHistoryHost: ExpoView {
   let content = UIView()
   var surfaceId = "" {
@@ -58,9 +55,6 @@ class CindyResidentHistoryHost: ExpoView {
   }
 }
 
-/// A drawer crosses native view-controller boundaries (screen <-> Modal).
-/// Give its SwiftUI controls one stable parent; moving only their UIViews leaves
-/// UIHostingControllers attached to the old Modal and UIKit rejects the move.
 final class CindyTaskDrawerHost: CindyResidentHistoryHost {
   private lazy var contentController: UIViewController = {
     let controller = UIViewController()
@@ -77,8 +71,6 @@ final class CindyTaskDrawerHost: CindyResidentHistoryHost {
   func scheduleDock() {
     guard !dockScheduled else { return }
     dockScheduled = true
-    // Geometry can arrive while UIKit enumerates child controllers. Coalesce
-    // on the main queue, then resolve the current slot, never a stale capture.
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.dockScheduled = false
@@ -88,8 +80,6 @@ final class CindyTaskDrawerHost: CindyResidentHistoryHost {
 
   private func dock() {
     let slot = ResidentHistories.selectedSlot(surfaceId)
-    // Keep the previous visible window until its successor has real geometry.
-    // The JS handoff leaves that window transparent and alive until onDock.
     if slot == nil && content.window != nil { return }
     if let slot, slot.bounds.isEmpty { return }
     var responder: UIResponder? = slot
@@ -128,8 +118,6 @@ final class CindyTaskDrawerHost: CindyResidentHistoryHost {
   }
 }
 
-/// Lives inside the actual native navigation screen, preserving system back
-/// gestures, transitions, native glass underlap and route-owned overlays.
 final class CindyResidentHistorySlot: ExpoView {
   let onDock = EventDispatcher()
   var surfaceId = "" { didSet { reconnect() } }
@@ -167,7 +155,6 @@ final class CindyResidentHistorySlot: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     for child in subviews { child.frame = bounds }
-    // A newly mounted slot may have entered its window before its first layout.
     if let drawer = ResidentHistories.hosts.object(forKey: surfaceId as NSString) as? CindyTaskDrawerHost {
       drawer.scheduleDock()
     }

@@ -44,25 +44,14 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
 }
 type Authority = ReturnType<typeof historyDiskAuthority>;
 
-// Leaving a task used to serialize its whole snapshot synchronously on the JS thread (size walk,
-// row copies, JSON.stringify), twice: on blur and again on unmount. With a few hundred messages
-// that held the back navigation for seconds. A left task keeps its in-memory controller for
-// reentry, so its disk copy only serves a cold start: park the latest snapshot and write it when
-// the app goes to the background. Any later write for the same task (read-ahead, outbox handoff)
-// is newer and replaces the parked one.
 const PARKED_HISTORY_WRITES_MAX = 16;
 const parkedHistoryWrites = new Map<string, { authority: Authority; snapshot: HistoryViewSnapshot<RemoteMessage>; seq: number }>();
-// Monotonic sequence per key fences overflow-evicted async writes against newer parks,
-// direct writes, or clears for the same key.
 const keyWriteSeq = new Map<string, number>();
 const nextKeyWriteSeq = (key: string) => {
   const next = (keyWriteSeq.get(key) ?? 0) + 1;
   keyWriteSeq.set(key, next);
   return next;
 };
-// Weakly keyed by snapshot.items so evicted/superseded tasks are immediately eligible for GC
-// (respecting the 5-task in-memory retention cap) while setActive(false) wrapper snapshots that
-// reuse the exact same items/details/expanded references still short-circuit in O(1).
 type WrittenSnapshotStamp = {
   key: string;
   generation: string;
@@ -76,7 +65,6 @@ type WrittenSnapshotStamp = {
 const writtenHistoryStamps = new WeakMap<readonly HistoryViewItem<RemoteMessage>[], WrittenSnapshotStamp>();
 const diskGeneration = (key: string) => `${key}\u0000${epoch}\u0000${keyEpochs.get(key) ?? 0}`;
 
-/** True when this snapshot's persistable content references are already committed on disk. */
 export function isHistorySnapshotWritten(
   authority: Authority,
   snapshot: HistoryViewSnapshot<RemoteMessage>,
@@ -109,13 +97,11 @@ function recordWrittenSnapshot(
   });
 }
 
-/** Write later, when the app goes to the background; see flushParkedHistoryDiskWrites. */
 export function parkHistoryDiskWrite(authority: Authority, snapshot: HistoryViewSnapshot<RemoteMessage>): void {
   if (!authority.current() || isHistorySnapshotWritten(authority, snapshot)) return;
   const seq = nextKeyWriteSeq(authority.key);
   parkedHistoryWrites.delete(authority.key);
   parkedHistoryWrites.set(authority.key, { authority, snapshot, seq });
-  // On overflow, schedule an off-frame async write instead of silently losing a viewed task's snapshot.
   while (parkedHistoryWrites.size > PARKED_HISTORY_WRITES_MAX) {
     const oldestKey = parkedHistoryWrites.keys().next().value!;
     const evicted = parkedHistoryWrites.get(oldestKey);
@@ -130,10 +116,6 @@ export function parkHistoryDiskWrite(authority: Authority, snapshot: HistoryView
   }
 }
 
-/**
- * Write parked snapshots one after another: all of them when the app goes to the background,
- * or one task's when its in-memory controller is evicted and disk becomes its only copy.
- */
 export async function flushParkedHistoryDiskWrites(deviceId?: string, sessionId?: string): Promise<void> {
   const keys = [...parkedHistoryWrites.keys()].filter((key) => {
     if (deviceId === undefined) return true;
@@ -143,14 +125,11 @@ export async function flushParkedHistoryDiskWrites(deviceId?: string, sessionId?
     } catch { return false; }
   });
   for (const key of keys) {
-    // Read each entry only when its turn comes: while an earlier task was writing, this one may
-    // have been written directly (removing it) or parked again with a newer snapshot.
     const parked = parkedHistoryWrites.get(key);
     if (parked) await writeHistoryDisk(parked.authority, parked.snapshot);
   }
 }
 
-/** Chat Server pages share the same account-scoped disk and logout/delete fences. */
 export async function readConversationDisk<T>(authority: Authority, validate: (value: unknown) => value is T): Promise<T | null> {
   if (!authority.current()) return null;
   try {
@@ -201,14 +180,12 @@ export function prefetchHistoryDiskIndex(): void {
   void disk().then(cache => cache.warm()).catch(() => undefined);
 }
 
-/** Synchronous cache-hit check when a snapshot is parked or index.json is already warm. */
 export function peekHistoryDiskCached(authority: Authority): boolean {
   if (!authority.current()) return false;
   if (parkedHistoryWrites.has(authority.key)) return true;
   return loadedStore?.peek(authority.key) === true;
 }
 
-/** Lightweight index-only check for whether this task has a cached history snapshot on disk. */
 export async function hasHistoryDisk(authority: Authority): Promise<boolean> {
   if (!authority.current()) return false;
   if (parkedHistoryWrites.has(authority.key)) return true;
@@ -254,11 +231,6 @@ type ShrinkResult =
   | { snapshot: HistoryViewSnapshot<RemoteMessage>; stage: 'none' | 'drop-collapsed' | 'drop-details' | 'trim-items'; droppedDetails: number }
   | null;
 
-/**
- * Progressively shrink an oversized snapshot before writing to disk so the latest messages
- * always stay fresh on device instead of silently failing and leaving an ancient cache behind.
- * Item trimming walks once backwards from newest to oldest, accumulating bytes against the cap.
- */
 function shrinkHistorySnapshotForDisk(snapshot: HistoryViewSnapshot<RemoteMessage>): ShrinkResult {
   if (fitsHistoryDisk(snapshot)) return { snapshot, stage: 'none', droppedDetails: 0 };
   if (snapshot.details.size > 0) {
@@ -333,7 +305,6 @@ export async function writeHistoryDisk(
   snapshot: HistoryViewSnapshot<RemoteMessage>,
   options?: { preFitted?: boolean },
 ): Promise<boolean> {
-  // Any write for this task is at least as new as a parked one.
   nextKeyWriteSeq(authority.key);
   parkedHistoryWrites.delete(authority.key);
   if (!authority.current() || !snapshot.ready || snapshot.loading || snapshot.error) return false;
@@ -389,11 +360,10 @@ export async function writeHistoryDisk(
     const committed = () => authority.current() && cache.isResident(authority.key, file);
     if (rawAuthority && readReceipt) await retireCoveredSessionMessages(rawAuthority, readReceipt, committed);
     return committed();
-  } catch { return false; /* Retain outbox ownership when caching fails. */ }
+  } catch { return false; }
 }
 
 export function clearHistoryDisk(deviceId?: string, sessionId?: string): Promise<void> {
-  // Fence late reads, pending debounce callbacks and unmount writes synchronously.
   const matches = (key: string) => {
     try {
       const [, , device, session] = JSON.parse(key);

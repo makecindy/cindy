@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import * as ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
-// Execute the actual shared composer callback without mounting the editor/model tree.
 const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirname,
   '../../../components/new-chat/ChatInput.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callback = '';

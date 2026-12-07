@@ -9,7 +9,6 @@ import type { CollectResult } from './log-upload/types';
 import { isFatalCrashReason } from './log-upload/crashTriggers';
 import { consumeStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 
-/** Reuse the startup verdict; expected shutdowns and live sibling processes never prompt. */
 export function createCrashDiagnosisService(deps: {
   reports(): readonly PreviousRunReport[];
   currentRunStartedAt: number;
@@ -29,12 +28,10 @@ export function createCrashDiagnosisService(deps: {
     if (dismissed || !rows.length) return null;
     return {
       count: rows.length,
-      // Do not return marker paths, PIDs, or arbitrary additional marker fields.
       details: rows.slice(-10).map(({ kind, marker: m, aliveAtLeastSec }) => redactSensitiveText(JSON.stringify({
         kind, version: m?.version, startedAt: m?.startedAt,
         lastHeartbeatAt: m?.heartbeatAt, shutdownAt: m?.shutdownAt,
         exitedAt: m?.exitedAt, reason: m?.shutdownReason, exitCode: m?.exitCode,
-        // 末次心跳只证明那一刻还活着:给出存活下界与心跳间隔,不臆断退出时刻。
         aliveAtLeastSec,
         heartbeatIntervalSec: m?.heartbeatIntervalMs ? Math.round(m.heartbeatIntervalMs / 1000) : null,
       }))).join('\n'),
@@ -52,10 +49,8 @@ export function createCrashDiagnosisService(deps: {
         return Number.isFinite(at) ? [at] : [];
       });
       preparation = (async () => {
-        // Unknown time: don't substitute unrelated recent logs for crash evidence.
         if (!anchors.length) return { ...info, logs: '', logsUnavailable: true };
         try {
-          // Manual source allowlist: no agent stream or raw dumps, no upload side effect.
           const result = await deps.collect({ reason: 'manual', anchors });
           const distance = (ts: string) => Math.min(...anchors.map((at) => Math.abs(Date.parse(ts) - at)));
           const nearby = result.records.filter((r) =>

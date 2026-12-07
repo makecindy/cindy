@@ -22,7 +22,6 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** Reversible stand-in for safeStorage that is visibly not plaintext. */
 function fakeCipher(available = true): SpeakerProfileCipher {
   return {
     isAvailable: () => available,

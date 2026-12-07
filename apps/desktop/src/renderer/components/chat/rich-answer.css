@@ -1,4 +1,3 @@
-/* Answer primitives inherit the host theme and typography. No generated CSS or HTML. */
 .rich-answer {
   display: flex;
   flex-direction: column;
@@ -34,11 +33,6 @@
   flex: 1;
   min-width: 0;
 }
-/* Side-by-side send actions have captions of different lengths: the last one
-   * in a (stretched) column takes the spare height and keeps its button on the
-   * column's bottom edge; earlier actions in the same column stay compact.
-   * Wrapping stacks, groups and send forms on that last-child path pass the
-   * spare height down, so a column like [heading, stack[send]] aligns too. */
 .rich-answer-send:last-child,
 :is(.rich-answer-stack, .rich-answer-group):last-child:has(.rich-answer-send) {
   flex-grow: 1;
@@ -70,8 +64,6 @@
 .rich-answer-choice-details:empty {
   display: none;
 }
-/* Model-authored action labels may exceed a narrow column; wrap and grow vertically
- * inside the pill frame instead of overflowing neighboring columns (DESIGN.md §4). */
 .rich-answer .rich-answer-button {
   height: auto;
   min-height: var(--space-8);
@@ -94,10 +86,7 @@
 .rich-answer-aside {
   grid-template-columns: var(--rich-ratio, minmax(100px, 0.7fr) minmax(0, 1.8fr));
 }
-/* Let the label choose its column before wrapping the words. A long send
-   preview can fold and must not force an otherwise short choice onto a new row. */
 @container (width > 600px) {
-  /* Every cell spans the same title and detail tracks, including expandable choices. */
   .rich-answer-grid[data-choice-layout="fixed"] > *,
   .rich-answer-grid[data-choice-layout="fixed"] > .rich-answer-expandable > .rich-answer-send {
     display: grid;
@@ -222,7 +211,6 @@
   height: 100%;
   background: var(--text-secondary);
 }
-/* Two readable chart columns need more room than a phone-sized answer. */
 @container (max-width:600px) {
   .rich-answer-row {
     flex-direction: column;
@@ -271,7 +259,6 @@
   fill: var(--text-primary);
   font-size: var(--text-xs);
 }
-/* Model styles are inherited by the text inside compound primitives. */
 .rich-answer-caption {
   color: var(--rich-color, var(--text-secondary));
   font-size: var(--rich-fontSize, var(--text-xs));
@@ -289,8 +276,6 @@
   line-height: var(--rich-lineHeight, 1.5);
 }
 
-/* Apply media dimensions to the image itself; limiting only its wrapper makes
-   a tall image overlap subsequent text. Host preview defaults remain fallbacks. */
 .rich-answer-media img,
 .rich-answer-media video {
   width: var(--rich-width, auto) !important;
@@ -302,7 +287,6 @@
   object-fit: contain;
 }
 
-/* Inside a teammate's reply bubble (already the elevated surface), tracks and fields step down a level. */
 [data-bot-reply-bubble] .rich-answer-track {
   background: var(--surface);
 }
@@ -310,7 +294,6 @@
   background: var(--surface);
 }
 
-/* Tables: plain rows on the answer surface, numbers right-aligned in tabular figures. */
 .rich-answer-table-block {
   display: flex;
   flex-direction: column;
@@ -353,7 +336,6 @@
   align-self: flex-start;
   gap: var(--space-1);
 }
-/* A phone-width answer cannot fit many columns: each row becomes a labelled block. */
 @container (max-width: 480px) {
   .rich-answer-table thead {
     display: none;
@@ -398,7 +380,6 @@
   }
 }
 
-/* Progress steps: neutral marks; only a failed step uses the error color. */
 .rich-answer-steps-figure {
   margin: 0;
   display: flex;
@@ -485,7 +466,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Horizontal steps: marks on one line joined by a rule; labels sit under each mark. */
 .rich-answer-steps[data-direction='row'] {
   flex-direction: row;
   align-items: flex-start;
@@ -516,7 +496,6 @@
   }
 }
 
-/* A repeat draws one block per list item; the answer chooses its own separators. */
 .rich-answer-repeat {
   gap: var(--space-4);
 }
@@ -528,7 +507,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Full-window view of a part marked `expand`. */
 .rich-answer-expandable {
   position: relative;
 }
@@ -560,7 +538,6 @@
   overflow: auto;
 }
 
-/* Image annotation. Marks use the text color over a surface halo so they read on any photo. */
 .rich-annotate {
   display: flex;
   flex-direction: column;
@@ -638,7 +615,6 @@
   stroke: var(--text-primary);
   stroke-width: 2px;
 }
-/* Drawn first under each mark, so lines stay visible on any photo (no shadow effects). */
 .rich-annotate-halo,
 .rich-annotate-halo line,
 .rich-annotate-halo polyline {
@@ -677,7 +653,6 @@ circle.rich-annotate-mark {
   border-color: var(--text-primary);
 }
 
-/* Send previews keep their line breaks; long ones fold until the user asks for all. */
 .rich-answer-send-preview {
   display: flex;
   flex-direction: column;

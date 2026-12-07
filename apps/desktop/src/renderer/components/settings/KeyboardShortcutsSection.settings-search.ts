@@ -5,7 +5,6 @@ import {
 } from '../../../shared/appShortcuts';
 import { defineSettings, type SettingsSearchContext, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const keyboardShortcutsSettings = defineSettings({
   shortcuts: {
     id: 'shortcuts',

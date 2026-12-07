@@ -16,7 +16,6 @@ import { i18n } from '../../../src/renderer/i18n';
 import { getToastSnapshot, toast } from '../../../src/renderer/lib/toast';
 import { useDisableContextMenu } from '../../../src/renderer/hooks/useDisableContextMenu';
 
-// Synthetic labels, preserving HTML line breaks, Unicode and entity escaping.
 const source =
   'flowchart TB\n A["入口一、入口二<br/>第一行 & 第二行"] <--> B["中间节点<br/>带换行的标签"]\n B <--> C["处理节点"]\n C <--> D["输出一"]\n C <--> E["输出二"]';
 const copies: Array<{ png: number[]; plainText?: string }> = [];

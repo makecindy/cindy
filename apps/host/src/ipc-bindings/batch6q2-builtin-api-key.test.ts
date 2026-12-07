@@ -1,9 +1,3 @@
-/*
- * Production IPC proxy -> loopback server -> owner-scoped provider configuration
- * -> the real encrypted credential store. Controlled synchronous faults separate
- * admission from encryption, publication, and deletion. The fixture uses a
- * synthetic codec key and a temporary profile. Tier: integration, no UI.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -118,7 +112,6 @@ async function fixture(t: TestContext) {
   const token = 'fixture-loopback-token';
   const route = createHostIpcRoute({
     ...admission, instanceId, entries: HOST_IPC_FAMILIES['builtin-api-key'],
-    // The ctx main.ts builds also forwards the route's hold admission.
     captureReplyScope: createHostReplyScopes(testAssemblyContext({ assertWritable: admission.assertWritable })),
     bindings: {
       ...builtinApiKeyIpcBindings({ getBuiltinApiKeyPresence: () => config.hasBuiltinApiKey }),
@@ -211,7 +204,6 @@ for (const boundary of ['hold', 'hold-cycle', 'owner', 'database']) {
     f.credentials.write(slot(ownerA), 'previous-fake-value');
     f.credentials.write(slot(ownerB), 'other-fake-value');
     const before = fingerprint(f.profile);
-    // Exercise the guard after codec work and before the first profile mutation.
     f.beforeEncrypt(() => {
       if (boundary === 'hold') f.hold(true);
       if (boundary === 'hold-cycle') { f.hold(true); f.hold(false); }
@@ -266,9 +258,6 @@ test('remove checks owner again after unlink before reporting a change', async t
 });
 
 for (const channel of [store, remove]) {
-  // The credential is committed before the presentation lock: a hold that begins (remove) or runs a
-  // full cycle (store) while that lock waits only skips the best-effort presentation write.
-  // Minimal failure: a hold check after the commit refuses the receipt (409) and drops the refresh.
   test(`${channel} delivers a committed write when hold changes during the presentation lock`, async t => {
     const f = await fixture(t);
     if (channel === remove) f.credentials.write(slot(ownerA), synthetic);
@@ -298,9 +287,6 @@ for (const channel of [store, remove]) {
     assert.deepEqual(f.routeLogs, []);
   });
 
-  // The receipt still checks the owner: a same-owner generation change or a pending account
-  // boundary while the presentation lock waits refuses the receipt and the refresh, though the
-  // credential is already committed. Minimal failure: the receipt keeps only the database check.
   for (const boundary of ['owner generation', 'account boundary'] as const) {
     test(`${channel} refuses its receipt when the ${boundary} changes during the presentation lock`, async t => {
       const f = await fixture(t);
@@ -333,8 +319,6 @@ for (const channel of [store, remove]) {
     });
   }
 
-  // A full hold cycle after the temporary ciphertext is written but before it replaces the file (store),
-  // or before the unlink (remove), still refuses the write: nothing changes and nothing is published.
   test(`${channel} refuses a hold cycle right before its commit`, async t => {
     const f = await fixture(t);
     f.credentials.write(slot(ownerA), 'existing-fixture');
@@ -357,8 +341,6 @@ for (const channel of [store, remove]) {
     assert.deepEqual(f.events, []);
   });
 
-  // The hold blocks new writes before their commit; it does not take back a committed receipt.
-  // Minimal failure: the reply scope also captures the hold generation (the 409 this replaced).
   for (const boundary of ['hold', 'hold cycle', 'database'] as const) {
     test(`${channel} answers a ${boundary} that begins after the commit and before HTTP sends the reply`, async t => {
       const f = await fixture(t);
@@ -406,9 +388,6 @@ test('hold during encryption leaves a previously absent safe-storage directory a
 });
 
 
-// A completed Host mutation must be confirmed by that same store, even if a
-// stale local key would give the opposite answer. Exercise the real management
-// action and registration rather than replacing its write/verification calls.
 for (const mode of ['client', 'embedded']) {
   test(`management credential actions confirm the ${mode} store after writing`, async t => {
     const f = await fixture(t);
@@ -454,7 +433,6 @@ for (const mode of ['client', 'embedded']) {
     if (proxy) {
       assert.equal(f.credentials.read(slot(ownerA)), synthetic);
       assert.equal(local.has('gemini'), false);
-      // A stale local presence would also return the wrong answer after the deletion.
       local.set('gemini', 'stale-fixture-value');
     }
 

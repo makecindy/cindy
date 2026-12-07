@@ -1,26 +1,3 @@
-/**
- * Every module the Host loads that opens network connections itself, and why its traffic to other machines goes
- * through the Host's outbound proxy resolver or does not need to (release table row 28).
- *
- * "Opens network connections itself": a value import of node:http, https, net, tls, http2 or dgram, of undici or
- * ws (or a require / dynamic import of them), references to global fetch, direct calls to a local fetch
- * parameter, or WebSocket construction. Counts cover fetch uses, WebSocket constructions and calls through
- * statically imported network APIs and static eval Worker source so adding a call in an already classified module also needs review.
- *
- * Guard: hostDesktopSourceContracts.guard.test.ts ("network modules the Host loads") collects them over the Host's
- * import graph (the entries of scripts/build.mjs and the acceptance scripts) and fails on a module missing here, an
- * entry whose module no longer does it, or a different `uses`: a new outbound call that bypasses the resolver
- * cannot land unnoticed.
- *
- * route:
- * - resolver: its requests to other machines take the resolver's verdict (hostOutbound, resolveHostOutboundProxy,
- *   or an agent built from them);
- * - injected: the transport is a port, and the Host passes hostOutbound (where says where);
- * - loopback: it talks to this machine only (a local server, a local control plane, the Host's own endpoint);
- * - no-connection: it imports the module for addresses or types and opens nothing;
- * - same-as-desktop: it goes to other machines without the resolver, as the desktop does too (recorded in the
- *   release table, row 28).
- */
 export type HostNetworkRoute = 'resolver' | 'injected' | 'loopback' | 'no-connection' | 'same-as-desktop';
 
 export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly string[]; route: HostNetworkRoute; reason: string }>> = {
@@ -40,7 +17,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/desktop/src/main/maker-host/cli-proxy-bridge.ts': { uses: ['imports http', 'imports net', 'network API calls ×7'], route: 'resolver', reason: 'The CLI CONNECT Worker uses resolveHostOutboundProxy, injected by provider-config.ts and agent/runtime.ts; without a route on cold lookup timeout it rejects the tunnel rather than dialing direct.' },
   'apps/desktop/src/main/maker-host/generic-oauth.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The OAuth redirect listener on loopback; token requests use the injected fetch (provider-config.ts passes hostOutbound)' },
   'apps/desktop/src/main/maker-host/grok-oauth-login.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The Grok sign-in redirect listener on loopback; token requests use the injected outboundFetch (provider-config.ts passes hostOutbound)' },
-  'apps/desktop/src/main/maker-host/outbound-fetch.ts': { uses: ['fetch ×2', 'imports undici', 'network API calls ×8'], route: 'resolver', reason: 'The outbound transport itself: it goes direct only where the resolver says direct' },
+  'apps/desktop/src/main/maker-host/outbound-fetch.ts': { uses: ['fetch ×2', 'imports undici', 'network API calls ×9'], route: 'resolver', reason: 'The outbound transport itself: it goes direct only where the resolver says direct' },
   'apps/desktop/src/main/maker-host/pluginHarnessModelProxy.ts': { uses: ['imports http', 'network API calls ×1'], route: 'loopback', reason: 'The per-session plugin harness model proxy listens on 127.0.0.1 only; upstream model requests use the injected outboundFetch (agent/runtime.ts passes hostOutbound.outboundFetch)' },
   'apps/desktop/src/main/maker-ipc/botSkillFiles.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Fetches a companion Skill file through the injected room media callback. agent/companion-media.ts supplies hostOutbound for the private media transfer.' },
   'apps/desktop/src/main/mcp-apps/connection.ts': { uses: ['fetch ×1'], route: 'same-as-desktop', reason: 'A remote (URL) MCP app connects with Node\'s fetch, without the resolver, as in the desktop main process; plugin MCP apps use the plugin transport' },
@@ -101,6 +78,10 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'packages/browser-control-runtime/src/shim/ssrf-runtime.ts': { uses: ['fetch ×1', 'imports undici', 'network API calls ×2'], route: 'loopback', reason: 'The guarded fetch of the control client and DevTools helper, which target loopback control planes' },
   'packages/device-link-relay/src/turnIngress.ts': { uses: ['imports net', 'imports tls', 'network API calls ×2'], route: 'no-connection', reason: 'The Agent-Net gateway imports this TLS listener. Only the deployed relay starts it and connects to its local TURN Unix socket.' },
   'packages/embedding-client/src/client.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'The shared embedding implementation is imported; only the desktop starts the embedding host and supplies its outbound fetch' },
+  'packages/github-client/src/client.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'The Host PR reader uses GithubReadTransport through the owner-scoped Host outbound adapter.' },
+  'packages/github-client/src/http-safety.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'GithubClient passes the Host PR reader transport to the redirect helper.' },
+  'packages/gitlab-client/src/client.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded by the package export; the Host MR reader uses only the shared request helpers.' },
+  'packages/gitlab-client/src/http-safety.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'The Host MR reader uses the owner-scoped Host transport with exact-origin checks on each hop.' },
   'packages/lizi-im/src/bluebubbles/api.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded by the IM package barrel, but only Telegram starts on the Host.' },
   'packages/lizi-im/src/dingtalk/api.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded by the IM package barrel, but only Telegram starts on the Host.' },
   'packages/lizi-im/src/discord/index.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'discord.ts supplies hostOutbound to download attachments. The global fetch is the default for desktop and unconfigured callers.' },

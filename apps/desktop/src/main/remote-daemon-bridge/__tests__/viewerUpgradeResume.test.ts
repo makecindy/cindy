@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 saveViewerUpgradeResumeHint 与 consumeViewerUpgradeResumeHint 的
- *   同账号一次性恢复、跨账号隔离拒绝、5 分钟 TTL 过期丢弃、以及非法设备 ID 拒绝。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（控制端升级重启后自动恢复远桌窗口，不跨账号、不落密文）。
- * - 现有覆盖缺口：新增控制端升级恢复提示持久化模块，无既有单测。
- * - 最小失败输入：用另一账号的 ownerKey 或超过 5 分钟的时间戳读取提示。
- * - tier：unit（隔离 os.tmpdir 文件 I/O，无真实等待）。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,7 +44,6 @@ describe('viewerUpgradeResume', () => {
       savedAt: 100_000,
     });
 
-    // One-shot consumption: second read returns null.
     const second = await consumeViewerUpgradeResumeHint(file, {
       ownerKey: 'owner-abc',
       nowMs: 120_500,
@@ -74,7 +64,6 @@ describe('viewerUpgradeResume', () => {
       nowMs: 505_000,
     });
     expect(wrongOwner).toBeNull();
-    // File must be removed even on mismatch so it cannot linger.
     await expect(fs.stat(file)).rejects.toThrow();
 
     await saveViewerUpgradeResumeHint(file, {

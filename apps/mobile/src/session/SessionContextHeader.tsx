@@ -1,11 +1,3 @@
-/**
- * SessionContextHeader —— 任务长按 / 左滑操作面板顶部的身份卡（移动端无悬停方案）。
- * iOS（RNHostView）与 Android（SessionActionSheet）共用同一渲染实现。
- *
- * 三层信息、三档文字:标题(主)→ 所属项目 · Harness(次)→ 设备、用量、自动化、伙伴、
- * 派生来源等事实(弱,图标 + 文字并排,不加底色)。左侧一枚身份图块定住整张卡。
- */
-
 import { StyleSheet, View } from 'react-native';
 import { CornerDownRight, MessageSquare, Timer, User } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -65,7 +57,6 @@ export function SessionContextHeader({
     pluginEngineName: pluginEngine ? pluginEngineHarnessName(pluginEngine) : null,
   });
 
-  // 第二行只放「它是什么」:所属项目与运行它的 Harness。
   const sourceLine = [model.projectName, model.harnessLabel]
     .filter((part): part is string => Boolean(part))
     .join(' · ');
@@ -183,7 +174,6 @@ export function SessionContextHeader({
   );
 }
 
-/** 身份图块:约等于「标题 + 来源」两行的高度,项目图标与对话字形共用同一外形。 */
 const CONTEXT_TILE_SIZE = iconSize.hero;
 
 const makeStyles = (colors: ThemeColors) =>
@@ -197,7 +187,6 @@ const makeStyles = (colors: ThemeColors) =>
       paddingBottom: spacing.md,
     },
     containerCompact: {
-      // 原生分组自带左右内边距:图块左缘与下方操作行的图标左缘对齐。
       paddingHorizontal: 0,
       paddingTop: spacing.sm,
       paddingBottom: spacing.xs,
@@ -217,7 +206,6 @@ const makeStyles = (colors: ThemeColors) =>
     },
     heading: {
       gap: 2,
-      // 单行标题时与图块垂直居中;两行标题时自然向下生长。
       justifyContent: 'center',
       minHeight: CONTEXT_TILE_SIZE,
     },

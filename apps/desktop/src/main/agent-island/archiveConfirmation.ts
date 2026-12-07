@@ -28,7 +28,6 @@ async function listRemoteWorkersByLead(deviceId: string, leadSessionId: string) 
   return result.ok ? parseOrcaTeamWorkers(result.result) : [];
 }
 
-/** Match desktop archive preflights, with the confirmation on the initiating computer. */
 export async function confirmIslandArchive(sessionId: string, deviceId: string | null): Promise<boolean> {
   const preview = (async () => {
     if (deviceId) {

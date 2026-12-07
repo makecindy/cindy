@@ -1,7 +1,3 @@
-/**
- * 全响应(ambient)群消息的「该不该插话」判定: 辅助模型答 REPLY / SKIP, 其它一律
- * unknown(调用方按原路径起轮次, 判定器只省钱不吞话)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import {

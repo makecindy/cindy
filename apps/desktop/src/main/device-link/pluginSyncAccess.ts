@@ -1,16 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
 interface Deps {
-  /** Same-account, online desktop, not locally revoked. Independent of control links. */
   eligible(peer: string): boolean;
   revokedByRemote(peer: string): boolean;
   send(peer: string, frame: unknown): void;
   invalidate(peer: string): void;
 }
 
-/** Sync-only grants over the authenticated same-account relay. Never restores remote control.
- * A fresh challenge must be answered by the peer after its local deny check.
- */
 export class PluginSyncAccess {
   private readonly grants = new Set<string>();
   private readonly probes = new Map<string, { nonce: string; expires: number }>();
@@ -47,9 +43,7 @@ export class PluginSyncAccess {
     this.grants.clear();
     this.probes.clear();
     this.replies.clear();
-    // An outstanding disk write still denies admission after a relay reconnect.
   }
-  /** Called by the existing plugin status polling; no additional background timer. */
   probe(peer: string): void {
     if (!this.eligible(peer) || !this.deps.revokedByRemote(peer) || this.grants.has(peer)) return;
     const now = Date.now();
@@ -60,7 +54,6 @@ export class PluginSyncAccess {
     try { this.deps.send(peer, { version: 1, kind: 'authorize', nonce }); }
     catch { this.probes.delete(peer); }
   }
-  /** Consume only metadata handshakes. Data/key frames must still pass allowed(). */
   receive(peer: string, raw: unknown): boolean {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     const frame = raw as Record<string, unknown>;
@@ -73,7 +66,7 @@ export class PluginSyncAccess {
       if (this.replies.has(peer) || this.replies.size >= 64) return true;
       this.replies.set(peer, now);
       try { this.deps.send(peer, { version: 1, kind: 'authorized', nonce: frame.nonce }); }
-      catch { /* A later bounded probe can retry. */ }
+      catch { }
     } else {
       const pending = this.probes.get(peer);
       if (!pending || pending.nonce !== frame.nonce || pending.expires <= Date.now()) return true;

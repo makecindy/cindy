@@ -1,8 +1,3 @@
-/**
- * Integration. Real Desktop proxy, Host HTTP route and Hub adapter. A dropped
- * reply must leave one outbound command, no new journal and an unknown result.
- * Settlement controls use explicit HTTP and reply latches, not wall-clock waits.
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -29,7 +24,6 @@ import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.ts';
 import { holdError } from '../agent/profile-hold.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { skillhubIpcBindings } from './skillhub.ts';
-import { createHostImBindingReads } from './im-bindings.ts';
 import { createHostReplyScopes } from '../assembly/manifest.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
@@ -244,7 +238,6 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const row = { authorId, version: '1.0.0', folderHash: 'a'.repeat(64), installedAt: 1, updatedAt: 1, origin: 'published' as const };
 
-/** Receipt shape emitted by pre-4D-5 Host (no previousVisibility or dispatch timestamp). */
 function oldVisibilityReceipt(f: Fixture, { ownerId = authorId, suffix = 'legacy' } = {}) {
   const dir = path.join(f.work, 'publish-' + suffix);
   fs.mkdirSync(dir, { recursive: true });
@@ -565,14 +558,13 @@ test('IM read and SkillHub write replies keep their own scope checks', async t =
   const f = await fixture(t);
   let publishAllowed = true;
   let imOwnerGeneration = f.owner.ownerGeneration;
-  const imBindingReads = createHostImBindingReads({
-    readOwner: () => ({ ...f.owner, ownerGeneration: imOwnerGeneration }),
-    readDb: () => null,
-    readDisplayName: () => null,
-  });
   const captureScope = createHostReplyScopes(testAssemblyContext({
     canPublishSkillhub: () => publishAllowed,
-    imBindings: { getImBindingReads: () => imBindingReads },
+    imBindings: {
+      readOwner: () => ({ ...f.owner, ownerGeneration: imOwnerGeneration }),
+      readDb: () => null,
+      readDisplayName: () => null,
+    },
   }));
   const im = captureScope(IM_BINDING_LIST);
   const skillhub = captureScope(visibilityChannel);

@@ -20,14 +20,6 @@ export function resolveMessageStreamIndicatorBottomOffset({
   return Math.max(resolvedBottomPadding - LEGACY_STATUS_ROW_OFFSET_PX, MIN_BOTTOM_OFFSET_PX);
 }
 
-/**
- * Measure the topmost occupied layer in the composer's bottom-center lane.
- *
- * The running-status row deliberately does not move message navigation: its
- * left/right text leaves the center lane free. Pinned plans and the expanded
- * controlled banner do occupy that lane, so the jump/new-message pill must
- * stack above them instead of sharing their 32px band.
- */
 export function measureMessageStreamIndicatorClearanceOffset(
   overlayEl: HTMLElement,
 ): number | undefined {
@@ -49,11 +41,6 @@ export function measureMessageStreamIndicatorClearanceOffset(
   return overlayEl.getBoundingClientRect().bottom - clearanceTop;
 }
 
-/**
- * The center group can gain or lose a plan while the outer overlay keeps the
- * same height (the running-status row already owns that grid row). The plan
- * flyout is absolutely positioned, so observe it directly after it mounts.
- */
 export function getMessageStreamIndicatorResizeTargets(overlayEl: HTMLElement): HTMLElement[] {
   const targets = [overlayEl];
   const composerStack = overlayEl.querySelector<HTMLElement>(COMPOSER_STACK_SELECTOR);
