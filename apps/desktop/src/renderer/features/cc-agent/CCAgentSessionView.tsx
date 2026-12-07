@@ -245,7 +245,8 @@ import { TaskLiveScreenNotices } from '@/features/remote-desktop/TaskLiveScreenB
 import { useReadFailedScheduleRuns } from '@/features/scheduler/hooks/useReadFailedScheduleRuns';
 import { useAutomationScheduleSessionInfo } from './hooks/useAutomationScheduleSessionIndex';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
-import { countWorkingBashTasks, useBackgroundBashTasks } from '@/hooks/useBackgroundBashTasks';
+import { countWorkingBashTasks, useBackgroundBashTasks, type RunningBashTask } from '@/hooks/useBackgroundBashTasks';
+import { BackgroundCommandsPopover } from './BackgroundCommandsPopover';
 import { useSessionBackgroundActivity } from '@/hooks/useSessionBackgroundActivity';
 import { useBackgroundCommandWorkSessionIds } from '@/lib/sessionBackgroundActivityStore';
 import { useRemoteSessionBackgroundTasks } from '@/hooks/useRemoteSessionBackgroundTasks';
@@ -7856,6 +7857,11 @@ function CCAgentSessionContent({
                   }
                   suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
+                  backgroundCommands={
+                    sessionId && !backgroundModelActive && backgroundBashTasks.length > 0
+                      ? { sessionId, tasks: backgroundBashTasks }
+                      : undefined
+                  }
                   onStopBackgroundTasks={() => {
                     if (remoteDeviceId) void remoteBackground.stopAll();
                     // cindy_exec 后台命令没有逐个停止的本机任务:与插件引擎一样关闭任务进程,执行器随之
@@ -8750,6 +8756,7 @@ export function RunningStatusBar({
   backgroundBashWorkCount = backgroundBashOnlyCount,
   backgroundStopping = false,
   onStopBackgroundTasks,
+  backgroundCommands,
   rightLeadingSlot = null,
   centeredSlot,
   composerHeaderRef,
@@ -8819,6 +8826,11 @@ export function RunningStatusBar({
   backgroundStopping?: boolean;
   /** 「全部停止」入口(关闭常驻 CC 子进程,会话可续)。 */
   onStopBackgroundTasks?: () => void;
+  /**
+   * 仍在运行的后台命令(只有后台命令在跑、没有模型调用时由调用方给出)。给出时状态文字可点,
+   * 弹出「后台命令」浮层查看每条命令的说明、输出与单独停止。
+   */
+  backgroundCommands?: { sessionId: string; tasks: readonly RunningBashTask[] };
   /** 独立于运行态淡出的右侧前置槽位；折叠后的被控呼吸灯固定在 token 统计左侧。 */
   rightLeadingSlot?: ReactNode;
   centeredSlot?: ReactNode;
@@ -9028,6 +9040,50 @@ export function RunningStatusBar({
         !sideTaskRunning &&
         !backgroundTasksRunning &&
         (elapsedText !== null || displayTokens > 0) && usageMeta.kind === 'rate'));
+  // 状态动画 + 状态文案。只剩后台命令在跑时整段包成浮层触发器,其余情况原样渲染。
+  const statusLabelContent = (
+    <>
+      {reconnecting ? (
+        <Spinner size={14} />
+      ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
+      // 一个在等,一个在干活(#11299)。等待时不放状态动画。
+      queuedWaiting && !isDone ? (
+        <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
+      ) : (
+        // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
+        // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
+        // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
+        <RunningIndicator
+          variant={indicatorStyle}
+          phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
+          reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
+        />
+      )}
+      <span
+        // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
+        // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
+        key={shimmerCycle}
+        onAnimationEnd={handleShimmerEnd}
+        data-running-status-text
+        className={cn(
+          'truncate text-13 font-medium',
+          statusActive && shimmerText && 'status-bar-shimmer',
+          textState && runningTextClass(indicatorStyle, textState),
+        )}
+      >
+        <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
+      </span>
+    </>
+  );
+  const backgroundCommandsTrigger =
+    backgroundCommands &&
+    backgroundCommands.tasks.length > 0 &&
+    backgroundTasksRunning &&
+    backgroundBashOnlyCount > 0 &&
+    !reconnecting &&
+    !isHidden
+      ? backgroundCommands
+      : null;
   // Keep the composer anchor and the plan mounted across turns, while an idle
   // row with no controls takes up no space. A pinned rate panel retains its anchor.
   const showRuntime = Boolean(rightLeadingSlot) || (!suppressContent && (!isHidden || ratePanelPinned));
@@ -9062,36 +9118,15 @@ export function RunningStatusBar({
         aria-hidden={isHidden}
         data-running-status-label
       >
-        {reconnecting ? (
-          <Spinner size={14} />
-        ) : // 队列里还有没派发的消息:静止虚线环,与「正在处理」区分开 ——
-        // 一个在等,一个在干活(#11299)。等待时不放状态动画。
-        queuedWaiting && !isDone ? (
-          <CircleDashed size={14} className="shrink-0 -translate-y-px" strokeWidth={1.75} />
-        ) : (
-          // 状态动画:图标回答「现在在干嘛」,后台子任务优先于残留的 compact 文案(见
-          // resolveRunningIndicatorPhase);完成时由同一个动画收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
-          // 只剩长驻服务时停在静态画面(任务已做完,不再像在干活)。
-          <RunningIndicator
-            variant={indicatorStyle}
-            phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
-            reducedMotion={reducedMotion || isHidden || !viewVisible || (!isDone && backgroundServiceOnly)}
-          />
-        )}
-        <span
-          // cadenced shimmer 只挂在文字上:key 重挂载 = 重播一次呼吸(见上方 shimmerCycle 说明)。
-          // 图标自己在动,不跟着重挂载,否则星星 / canvas / 猫每次产出都会从头开始。
-          key={shimmerCycle}
-          onAnimationEnd={handleShimmerEnd}
-          data-running-status-text
-          className={cn(
-            'truncate text-13 font-medium',
-            statusActive && shimmerText && 'status-bar-shimmer',
-            textState && runningTextClass(indicatorStyle, textState),
-          )}
-        >
-          <RunningText style={indicatorStyle} state={textState} text={displayStatus} />
-        </span>
+        {backgroundCommandsTrigger ? (
+          // 只有后台命令在跑时,状态文字本身就是「查看后台命令」入口(浮层见 BackgroundCommandsPopover)。
+          <BackgroundCommandsPopover
+            sessionId={backgroundCommandsTrigger.sessionId}
+            tasks={backgroundCommandsTrigger.tasks}
+          >
+            {statusLabelContent}
+          </BackgroundCommandsPopover>
+        ) : statusLabelContent}
       </div>}
       {centeredSlot && <ComposerCenterGroup>{centeredSlot}</ComposerCenterGroup>}
       {composerHeaderRef && <div ref={composerHeaderRef}
