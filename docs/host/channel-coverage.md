@@ -13,7 +13,7 @@
 
 | 分类 | 含义 |
 |---|---|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host |
+| contract | 按通道名及调用类型匹配 Host 合同、通用路由或预取登记；客户端窗口转发给 Host，或从 Host 预取后同步回答 |
 | client | 客户端模式自己的通道（连接状态、重连） |
 | **A** | 必须由后台处理：读写后台持有的数据或运行状态 |
 | **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 |
@@ -47,6 +47,7 @@
 
 | 归属 | 原因 | 通道名 | 注册模块 |
 |---|---|---|---|
+| B | 插件 UI 提示的稍后状态随桌面进程退出清空 | `^ghosts:defer-ui-prompt$` | — |
 | B | 窗口外壳、窗口布局与多窗口 | <code>^(window[-:]&#124;window$&#124;win:&#124;titlebar&#124;fullscreen&#124;toggle-fullscreen&#124;get-fullscreen-state&#124;get-window-maximized-state&#124;find-in-page&#124;page-zoom&#124;theme:&#124;app-menu:&#124;app-locale:&#124;startup-gate&#124;maker:secondary-window:&#124;maker:open-session-in-new-window&#124;maker:session-drag-preview&#124;maker:sidebar-tab-drag-preview&#124;maker:sidebar-tab-window&#124;sidebar-tab-window&#124;maker:rsb-window&#124;rsb-window&#124;resource-usage-window&#124;agent-island&#124;menubar)</code> | <code>^(sidebar-tab-window&#124;sidebarWindowExpansionIpc&#124;right-sidebar-window&#124;resource-usage-window&#124;agent-island&#124;menubar&#124;windowMaximizedStateIpc)&#92;b</code> |
 | B | 窗口快捷键的本机注册、设置与通知 | <code>^app-shortcuts:(set-override&#124;clear-override&#124;reset-all)$</code> | — |
 | B | 窗口登录前读取统计同意和协议状态 | `^analytics:settings-get$` | — |
@@ -230,8 +231,8 @@
 | `billing:retry-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:reveal-purchased-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `binding:list-attached` | invoke | A（伙伴与 IM） | — | 4 | `im/index.ts` |
-| `binding:resolve-session` | invoke | A（伙伴与 IM） | — | 15 | `im/index.ts` |
+| `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
+| `binding:resolve-session` | invoke | contract | — | 15 | `im/index.ts` |
 | `binding:revoke` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `botImConnection:add` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
 | `botImConnection:adopt` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImPersonalAdoption.ts` |
@@ -278,9 +279,9 @@
 | `cindy-media:legacy-images-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:report-draft-urls` | event | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:storage-cleanup` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
-| `cindy-media:storage-reconcile` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:storage-reconcile` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:storage-scan` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
-| `cindy-media:storage-stats` | invoke | A（附件与媒体库） | — | 1 | `bootstrap-electron.ts` |
+| `cindy-media:storage-stats` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `client-endpoints:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 1 | `clientEndpointsService.ts` |
 | `clipboard:copy-text` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `cloud-login-window:close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
@@ -355,6 +356,8 @@
 | `device-link:mirror-cache:clear` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:mirror-cache:messages:get` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:mirror-cache:messages:put` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
+| `device-link:mirror-cache:plugin-icons:get` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
+| `device-link:mirror-cache:plugin-icons:put` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
 | `device-link:mirror-cache:session-list:get` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:mirror-cache:session-list:put` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:offline-inbox-intents:clear-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
@@ -451,7 +454,7 @@
 | `ghost-pipe:ping` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghost-pipe:send` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:acknowledge-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:activate-browser` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:activate-browser` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:background-tasks:list` | invoke | A（插件、技能与 MCP） | — | 0 | `maker-ipc/register.ts` |
 | `ghosts:background-tasks:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `maker-ipc/register.ts` |
 | `ghosts:builtin-status` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
@@ -460,20 +463,20 @@
 | `ghosts:card:get-remote` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:card:list-by-session` | invoke | contract | — | 13 | `cindy-brain/index.ts` |
 | `ghosts:card:remote-mail-attachment` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:card:report-height` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:clear-unread` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:card:report-height` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:clear-unread` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:composer-list` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:confirm:resolve` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:control-points:candidates` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:control-points:get` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:defer-ui-prompt` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:control-points:candidates` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:control-points:get` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:defer-ui-prompt` | invoke | B（插件 UI 提示的稍后状态随桌面进程退出清空） | 窗口本地照常处理 | 0 | `cindy-brain/index.ts` |
 | `ghosts:dev-runtime` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:errand-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:errand-prefs:set` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:event-sources` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:errand-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:event-sources` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:export` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:file-opener:get` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:file-opener:set` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:file-opener:get` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:file-opener:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:form:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:github-release` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:handoff-delete` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -494,16 +497,16 @@
 | `ghosts:library-unbind` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:list` | event | contract | — | 5 | `cindy-brain/index.ts` |
 | `ghosts:mail-preview` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:mark-used` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:mark-used` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:model-picker:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:models:list` | invoke | A（插件、技能与 MCP） | — | 4 | `cindy-brain/index.ts` |
+| `ghosts:models:list` | invoke | contract | — | 4 | `cindy-brain/index.ts` |
 | `ghosts:open-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:pick-file` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:readme` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:readme` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:recent-usage` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 2 | `cindy-brain/index.ts` |
 | `ghosts:recommendations` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 8 | `cindy-brain/index.ts` |
 | `ghosts:record-view-activation` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:reload` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:reload` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:request-task-approval` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:request-ui-approval` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:resolve-panel-media` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -512,36 +515,36 @@
 | `ghosts:reusable-accounts` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:reuse-account` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:runtime-states` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:session-focused` | event | A（插件、技能与 MCP） | — | 32 | `cindy-brain/index.ts` |
+| `ghosts:session-focused` | event | contract | — | 32 | `cindy-brain/sessionFocusIpc.ts` |
 | `ghosts:set-enabled` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:setup-status` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:setup-status` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:start-task:route` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:take-pending-install` | invoke | A（插件、技能与 MCP） | — | 1 | `cindy-brain/index.ts` |
 | `ghosts:task-archive-status` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:ui-prompts` | invoke | A（插件、技能与 MCP） | — | 19 | `cindy-brain/index.ts` |
+| `ghosts:ui-prompts` | invoke | contract | — | 19 | `cindy-brain/index.ts` |
 | `ghosts:uninstall` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` |
 | `ghosts:update` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:workdir-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:workdir-prefs` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:workdir-prefs:set` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:workdir-prefs` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:workdir-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `git-context:find-linked-worktree` | invoke | contract | — | 17 | `git-context/ipc.ts` |
 | `git-context:get` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:get-for-session` | invoke | contract | — | 19 | `git-context/ipc.ts` |
 | `git-context:get-for-ssh-draft` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:github-app:access` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:connect` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:disconnect` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:install` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-app:status` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:access` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:connect` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:disconnect` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:install` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-app:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:github-item:resolve` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:github-read` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-context:github-setup:cancel` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:connection` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:start` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-setup:status` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-star:add` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
-| `git-context:github-star:check` | invoke | A（git 与工作树） | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:cancel` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:connection` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:start` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-setup:status` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-star:add` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
+| `git-context:github-star:check` | invoke | contract | — | 0 | `git-context/githubSetupIpc.ts` |
 | `git-context:mr-status` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list` | invoke | contract | — | 14 | `git-context/ipc.ts` |
 | `git-context:pr-refs:list-all` | invoke | contract | — | 3 | `git-context/ipc.ts` |
@@ -740,8 +743,8 @@
 | `maker:agent-resource-settings:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:agent-task:stop` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
 | `maker:agent:binary-version` | invoke | contract | — | 3 | `maker-ipc/binary-version.ts` |
-| `maker:agent:pi-kernel-install` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/pi-kernel.ts` |
-| `maker:agent:pi-kernel-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `maker-ipc/pi-kernel.ts` |
+| `maker:agent:pi-kernel-install` | invoke | contract | — | 0 | `maker-ipc/pi-kernel.ts` |
+| `maker:agent:pi-kernel-state` | invoke | contract | — | 2 | `maker-ipc/pi-kernel.ts` |
 | `maker:agent:status` | invoke | contract | — | 13 | `maker-ipc/statusHandlers.ts` |
 | `maker:android:get-config` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/androidHandlers.ts` |
 | `maker:android:prepare-adb` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |
@@ -1064,10 +1067,10 @@
 | `maker:provider-share:received-catalogs` | invoke | A（供应商与模型） | — | 0 | `device-link/providerShareRuntime.ts` |
 | `maker:provider:account-usage` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:bailian-quota-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:create` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:delete` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:disconnect` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:custom:update` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:create` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:delete` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:disconnect` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:custom:update` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:detect` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:import:cancel` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:import:confirm` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
@@ -1340,6 +1343,7 @@
 | `plugin-contributions:submit` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:author-usage` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:delete-my-review` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
@@ -1532,6 +1536,8 @@
 | `sidebar-settings:get-project-icon-image` | invoke | contract | — | 0 | `localDb/ipc/projectAliases.ts` |
 | `sidebar-settings:get-project-order` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 窗口本地照常处理 | 8 | `projectOrderStore.ts` |
 | `sidebar-settings:load-snapshot-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 21 | `sidebarSettingsStore.desktop.ts` |
+| `sidebar-settings:resolve-cached-project-auto-icon` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `localDb/ipc/projectAliases.ts` |
+| `sidebar-settings:resolve-cached-project-icon-image` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `localDb/ipc/projectAliases.ts` |
 | `sidebar-settings:save-pinned-order` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 窗口本地照常处理 | 0 | `sidebarSettingsStore.desktop.ts` |
 | `sidebar-settings:set-main-view-hidden` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 窗口本地照常处理 | 0 | `sidebarSettingsStore.desktop.ts` |
 | `sidebar-settings:set-project-hidden` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 窗口本地照常处理 | 0 | `sidebarSettingsStore.desktop.ts` |

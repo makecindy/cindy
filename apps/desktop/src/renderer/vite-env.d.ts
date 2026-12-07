@@ -1614,6 +1614,7 @@ interface ElectronAPI {
     setEnabled: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
     uiPrompts: () => Promise<Array<{id: string; name: string; version: string}>>;
     deferUiPrompt: (id: string, version: string) => Promise<void>;
+    onUiPromptsChanged: (callback: () => void) => () => void;
     requestUiApproval: (id: string) => Promise<{ granted: boolean }>;
     requestTaskApproval: (id: string, capability?: 'observe' | 'companions' | 'checks') => Promise<{ granted: boolean }>;
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
@@ -1966,7 +1967,6 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
-    authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
     localShareDetail: (snapshotId: string) => Promise<import('@cindy/plugin-protocol').LocalPluginShareSnapshot>;
@@ -3062,6 +3062,8 @@ interface ElectronAPI {
       thinking?: boolean;
       /** 本机自定义路由新建默认同步；null = 清除当前自定义路由。 */
       modelGroup?: { type: 'route'; id: string } | null;
+      /** 跨电脑插件引擎所在设备 ID（agent === 'acp' 时可选）。 */
+      deviceId?: string;
     }) => void,
   ) => () => void;
 
@@ -3117,7 +3119,7 @@ interface ElectronAPI {
   binding: {
     resolveSession: (sessionId: string) => Promise<{
       attached: boolean;
-      identity?: { channel: string; botContextId: string; userId: string } | null;
+      identity?: { channel: string; botContextId: string; userId: string; scopeKey?: string } | null;
       displayName?: string | null;
     }>;
     revoke: (sessionId: string) => Promise<{
@@ -3126,12 +3128,12 @@ interface ElectronAPI {
     }>;
     listAttached: () => Promise<{ sessionIds: string[] }>;
     onChanged: (
-      callback: (payload: {
+      callback: (payload?: {
         sessionId: string | null;
         attached: boolean;
         channel: string | null;
         userId: string | null;
-      }) => void,
+      } | { unavailable: true }) => void,
     ) => () => void;
   };
 
@@ -4578,6 +4580,7 @@ interface ElectronAPI {
       error?: string;
       orphanCount: number;
       orphanBytes: number;
+      orphanScanIncomplete?: boolean;
       missingCount: number;
       strayCount: number;
       tmpFileCount: number;
@@ -5170,7 +5173,13 @@ interface ElectronAPI {
   ) => Promise<
     | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
     | { state: 'no-worktree' }
-    | { state: 'restorable'; worktreePath: string; hasSnapshot: boolean }
+    | {
+        state: 'restorable';
+        worktreePath: string;
+        hasSnapshot: boolean;
+        /** 发消息时的自动重建失败过；旧被控端没有此字段（按旧行为提示）。 */
+        autoRestoreFailed?: boolean;
+      }
     | { state: 'gone'; worktreePath: string }
   >;
   worktreeRestoreForSession: (sessionId: string) => Promise<{

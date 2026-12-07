@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { BotGroupMemberView } from '../../../../shared/botGroupChat';
-import { botGroupMentionMember } from '../BotGroupMentionCard';
+import { BOT_GROUP_BOT_BROADCAST_LABELS, botGroupMentionMember } from '../BotGroupMentionCard';
+import { BOT_GROUP_RENDERED_BROADCAST_LABELS, prependBotGroupMention, splitBotGroupMentionSegments } from '../botGroupMentions';
 import en from '../../../i18n/locales/en/common.json';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import zhTW from '../../../i18n/locales/zh-TW/common.json';
 import ja from '../../../i18n/locales/ja/common.json';
 import ko from '../../../i18n/locales/ko/common.json';
+import de from '../../../i18n/locales/de/common.json';
+import es from '../../../i18n/locales/es/common.json';
+import fr from '../../../i18n/locales/fr/common.json';
+import id from '../../../i18n/locales/id/common.json';
+import ptBR from '../../../i18n/locales/pt-BR/common.json';
+import ptPT from '../../../i18n/locales/pt-PT/common.json';
+import lzhCN from '../../../i18n/locales/zh-Hans-x-lzh/common.json';
+import lzhTW from '../../../i18n/locales/zh-Hant-x-lzh/common.json';
 
 const member = (botId: string, name: string): BotGroupMemberView =>
   ({ botId, name, avatar: '', avatarColor: 'gray', status: 'active' });
@@ -16,6 +25,24 @@ describe('botGroupMentionMember', () => {
 
   it('opens the card of the member the message mentioned when two share a name', () => {
     expect(botGroupMentionMember('@Nova', members, { all: false, botIds: ['b'] }, '所有人')?.botId).toBe('b');
+  });
+
+  it('shares the broadcast vocabulary used by the timeline with task-result prefix matching', () => {
+    const locales = [en, zhCN, zhTW, ja, ko, de, es, fr, id, ptBR, ptPT, lzhCN, lzhTW];
+    const rendered = [...locales.flatMap(locale => [locale.bots.groupChat.mention.all, locale.bots.groupChat.mention.allBots]),
+      ...BOT_GROUP_BOT_BROADCAST_LABELS];
+    expect(BOT_GROUP_RENDERED_BROADCAST_LABELS).toEqual(expect.arrayContaining(rendered));
+  });
+
+  it.each(['All buddies', 'All teammates'])('keeps a distinct requester card before @%s', (broadcast) => {
+    const roster = [member('a', 'All')];
+    const mentions = { all: false, botIds: ['a'] };
+    const text = prependBotGroupMention(`@${broadcast} done`, 'All', BOT_GROUP_RENDERED_BROADCAST_LABELS);
+    const tokens = splitBotGroupMentionSegments(text, ['All', 'Everyone', ...BOT_GROUP_BOT_BROADCAST_LABELS])
+      .filter(segment => segment.mention).map(segment => segment.text);
+    expect(tokens).toEqual(['@All', `@${broadcast}`]);
+    expect(botGroupMentionMember(tokens[0]!, roster, mentions, 'Everyone', true)?.botId).toBe('a');
+    expect(botGroupMentionMember(tokens[1]!, roster, mentions, 'Everyone', true)).toBeUndefined();
   });
 
   it('opens no card for the broadcast, even with a member named like it', () => {

@@ -60,7 +60,12 @@ it("shares image downloads and never displays bytes belonging to the previous ow
     h.read.mockResolvedValue(image);
     await render();
     expect(h.read).toHaveBeenCalledTimes(1);
-    expect(element.querySelectorAll("img")).toHaveLength(2);
+    expect(h.read).toHaveBeenCalledWith("pc", "sidebar-settings:get-project-icon-image", [
+      { projectKey: "local:/repo" },
+    ]);
+    const imgs = element.querySelectorAll("img");
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0]?.getAttribute("src")).toBe(image);
     let resolve!: (data: string) => void;
     h.read.mockImplementation(
       () =>

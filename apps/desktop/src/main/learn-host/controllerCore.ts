@@ -46,6 +46,7 @@ import type { ProposalFile } from './stagingValidation.pure';
 import {
   MAX_PROPOSAL_TOTAL_BYTES,
   computeProposalFingerprint,
+  computeLegacyProposalFingerprint,
   isExcludedProposalPath,
   validateProposal,
 } from './stagingValidation.pure';
@@ -93,9 +94,37 @@ export interface LearnSessionLike {
     message: { type: 'user'; content: string },
     opts?: { onAccepted?: (signal?: AbortSignal) => Promise<void> | void },
   ): Promise<LearnSessionSendResult>;
-  onEvent(listener: (ev: { type: string; data?: unknown; turnContinuationId?: number }) => void): () => void;
+  onEvent(listener: (ev: LearnTurnEvent & { turnContinuationId?: number }) => void): () => void;
   abort(): Promise<void>;
 }
+
+type LearnTurnEvent = {
+  type: string;
+  data?: unknown;
+  sessionInstanceId?: string;
+  sessionTurnGeneration?: number;
+  turnScope?: string;
+  hostProjection?: unknown;
+};
+
+export interface LearnTurnDriver {
+  start(session: LearnSessionLike, options: {
+    message: { type: 'user'; content: string };
+    persist(check: () => void): Promise<void>;
+    observe(event: LearnTurnEvent): void;
+  }): { done: Promise<LearnTurnEvent>; stop(): Promise<void> };
+  revisionActive(session: LearnSessionLike, event: LearnTurnEvent): boolean;
+  revisionSettled(session: LearnSessionLike, event: LearnTurnEvent): Promise<boolean>;
+  discardRevision(session: LearnSessionLike, discard: () => Promise<void>): Promise<void>;
+}
+
+export interface LearnApplyContext {
+  lease: SkillMutationRelease;
+  reviewedProposalFingerprint: string;
+  recheckTarget(): Promise<void>;
+}
+
+class LearnTurnNotDrained extends Error {}
 
 export interface LearnControllerDeps {
   /** 新建蒸馏 session(learn-host/index.ts 里桥接 maker.createSession + wireSessionToIpc)。
@@ -123,7 +152,7 @@ export interface LearnControllerDeps {
     /** hub 参考文件写入 staging/_reference/<slug>/,返回相对 staging 的目录标识。 */
     writeReferenceFiles(runId: string, slug: string, files: Array<{ path: string; content: string }>): Promise<string>;
   };
-  applyProposal(params: ApplyProposalParams): Promise<ApplyProposalResult>;
+  applyProposal(params: ApplyProposalParams, context: LearnApplyContext): Promise<ApplyProposalResult>;
   computeDiff(
     oldDir: string | null,
     newDir: string,
@@ -142,7 +171,7 @@ export interface LearnControllerDeps {
   dirExists(dir: string): Promise<boolean>;
   readFileText(filePath: string): Promise<string | null>;
   /** 蒸馏 session 落一条干净的 user 消息(对话起点;完整 prompt 不落库,同 goal-host)。 */
-  persistUserMessage(sessionId: string, content: string): Promise<void>;
+  persistUserMessage(sessionId: string, content: string, check?: () => void): Promise<void>;
   /** 修正 sessions 行(source='learn' + acceptEdits + 继承的 providerId),失败仅 warn。 */
   backfillSessionMeta(sessionId: string): Promise<void>;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
@@ -187,6 +216,8 @@ export interface LearnSkillMutationPorts {
 interface ActiveTurn {
   runId: string;
   session: LearnSessionLike;
+  stopAndDrain?: () => Promise<void>;
+  stopRequested?: boolean;
   stopListening?: () => void;
   timeoutHandle?: ReturnType<typeof setTimeout>;
   /** cancel 时 reject 掉 turnFinished,让 pipeline 立即收口(否则悬挂 pending)。 */
@@ -215,16 +246,19 @@ export class LearnController {
   /** awaiting-review 期间修订回合是否进行中(watcher 只把真实 turn 事件视为
    *  开始,done/终态错误 = 回合结束)。回合进行中拒绝 apply —— 模型可能已改写
    *  staging 而 diff 还是旧的。 */
-  private readonly revisionTurnActive = new Set<string>();
+  private readonly revisionTurnActive = new Map<string, number | undefined>();
   /** watcher 触发的异步重扫:apply 会先等待已启动的 rescan 完成,避免并发 rename。 */
   private readonly revisionRescans = new Map<string, Promise<void>>();
   /** dispose 后拒绝新动作:切账号时 collecting 阶段的管线还挂在 await 上,
    *  没有这个门会用旧账号的 deps 继续建蒸馏会话(Codex review)。 */
   private disposed = false;
+  private readonly creatingSessions = new Map<string, Promise<LearnSessionLike | null>>();
+  private readonly writingReferences = new Map<string, Promise<string>>();
 
   constructor(
     private readonly deps: LearnControllerDeps,
     private readonly skillMutation: LearnSkillMutationPorts,
+    private readonly turnDriver: LearnTurnDriver | null,
   ) {}
 
   private now(): number {
@@ -371,8 +405,9 @@ export class LearnController {
           this.ownedByCurrentDataOwner(r) &&
           (r.status === 'collecting' || r.status === 'distilling'),
       );
-    if (inFlight) {
-      throw new LearnError('LEARN_BUSY', `learn run ${inFlight.runId} is already in progress`);
+    const activeRunId = this.active?.stopAndDrain ? this.active.runId : inFlight?.runId;
+    if (activeRunId) {
+      throw new LearnError('LEARN_BUSY', `learn run ${activeRunId} is already in progress`);
     }
 
     const runId = randomUUID();
@@ -397,10 +432,12 @@ export class LearnController {
     void this.runPipeline(runId).catch(async (err) => {
       this.deps.logger.error('[learn] pipeline failed', { runId, error: String(err) });
       const current = this.deps.store.get(runId);
-      if (current && current.status !== 'failed' && current.status !== 'cancelled') {
+      if (err instanceof LearnTurnNotDrained) {
+        if (current?.status === 'distilling') await this.update(current, { error: err.message });
+      } else if (current && current.status !== 'failed' && current.status !== 'cancelled') {
         await this.fail(current, err instanceof Error ? err : String(err));
       }
-    });
+    }).catch(err => this.deps.logger.warn('[learn] pipeline settlement unavailable', { runId, error: String(err) }));
 
     return { runId };
   }
@@ -431,7 +468,10 @@ export class LearnController {
       }
       referenceSkillContent = hub.content;
       if (hub.files && hub.files.length > 0) {
-        await this.deps.staging.writeReferenceFiles(run.runId, run.hubSlug, hub.files);
+        const write = this.deps.staging.writeReferenceFiles(runId, run.hubSlug, hub.files);
+        if (this.turnDriver) this.writingReferences.set(runId, write);
+        try { await write; }
+        finally { this.writingReferences.delete(runId); }
         referenceFilesDir = `./_reference/${run.hubSlug}/`;
       }
       referenceFilesOmissions = hub.omittedFiles;
@@ -513,19 +553,46 @@ export class LearnController {
       return;
     }
     const title = `[Learn] ${(run.input || run.hubSlug || '').slice(0, 40)}`;
+    const create = this.createDistillSession(run, stagingDir, title);
+    if (this.turnDriver) this.creatingSessions.set(runId, create);
+    let session: LearnSessionLike | null;
+    try { session = await create; }
+    finally { this.creatingSessions.delete(runId); }
+    if (!session) return;
+    if (this.turnDriver && (this.disposed || this.mustGet(runId).status !== 'distilling')) return;
+
+    const cleanMessage =
+      run.sourceKind === 'hub'
+        ? `/learn hub:${run.hubCatalogScope ?? 'market'}:${run.hubSlug}`
+        : run.sourceKind === 'session'
+          ? '/learn (distill current conversation)'
+          : `/learn ${run.input}`;
+    await this.runDistillTurn(runId, session, prompt, cleanMessage);
+  }
+
+  private async createDistillSession(run: LearnRunPublic, workingDir: string, title: string) {
     const session = await this.deps.createSession({
-      id: randomUUID(),
-      workingDir: stagingDir,
-      title,
+      id: randomUUID(), workingDir, title,
       ...(run.originSessionId ? { originSessionId: run.originSessionId } : {}),
     });
-    await this.deps.backfillSessionMeta(session.id);
-    const afterCreate = await this.update(run, { status: 'distilling', sessionId: session.id });
+    if (this.turnDriver && (this.disposed || this.mustGet(run.runId).status !== 'collecting')) {
+      await this.drainUndispatchedSession(session);
+      return null;
+    }
+    let afterCreate: LearnRunPublic;
+    try {
+      await this.deps.backfillSessionMeta(session.id);
+      afterCreate = await this.update(run, { status: 'distilling', sessionId: session.id });
+    } catch (error) {
+      if (this.turnDriver) await this.drainUndispatchedSession(session);
+      throw error;
+    }
     // createSession/backfill 的 await 窗口内仍可能被 cancel(Codex fresh evidence):
     // update 的终态保护会拒绝 cancelled → distilling,此处按返回值收口,把刚建的
     // 会话中止掉,不再白跑一轮模型调用。
     if (afterCreate.status !== 'distilling' || this.disposed) {
-      void session.abort().catch(() => undefined);
+      if (this.turnDriver) await this.drainUndispatchedSession(session);
+      else void session.abort().catch(() => undefined);
       // dispose 窗口里 'distilling' 已被持久化 —— 必须收口成终态,否则 runs.json
       // 留着非终态 run,重启前 startLearn 永远 LEARN_BUSY(Codex review)。cancel
       // 路径(afterCreate 非 distilling)本身已是终态,不动。
@@ -535,16 +602,14 @@ export class LearnController {
           error: 'learn host disposed (account switch)',
         }).catch(() => undefined);
       }
-      return;
+      return null;
     }
+    return session;
+  }
 
-    const cleanMessage =
-      run.sourceKind === 'hub'
-        ? `/learn hub:${run.hubCatalogScope ?? 'market'}:${run.hubSlug}`
-        : run.sourceKind === 'session'
-          ? '/learn (distill current conversation)'
-          : `/learn ${run.input}`;
-    await this.runDistillTurn(runId, session, prompt, cleanMessage);
+  private async drainUndispatchedSession(session: LearnSessionLike): Promise<void> {
+    try { await session.abort(); }
+    catch { throw new LearnTurnNotDrained('Learn session could not be drained'); }
   }
 
   /**
@@ -558,16 +623,56 @@ export class LearnController {
     prompt: string,
     cleanMessage: string,
   ): Promise<void> {
+    const assistantText = this.turnDriver
+      ? await this.runHostDistillTurn(this.turnDriver, runId, session, prompt, cleanMessage)
+      : await this.runEmbeddedDistillTurn(runId, session, prompt, cleanMessage);
+    if (assistantText !== undefined) await this.reviewDistilledProposal(runId, session, assistantText);
+  }
+
+  private async runHostDistillTurn(
+    driver: LearnTurnDriver, runId: string, session: LearnSessionLike, prompt: string, cleanMessage: string,
+  ): Promise<string | undefined> {
+    let assistantText = '';
+    const turn = driver.start(session, {
+      message: { type: 'user', content: prompt },
+      persist: check => this.deps.persistUserMessage(session.id, cleanMessage, check),
+      observe: event => { assistantText = collectAssistantText(assistantText, event); },
+    });
+    const timeoutMs = this.deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+    const timeout = Promise.withResolvers<never>();
+    const timeoutHandle = setTimeout(() => {
+      timeout.reject(new Error(`distillation timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+    const active: ActiveTurn = { runId, session, stopAndDrain: turn.stop, timeoutHandle };
+    this.active = active;
+    let terminal: LearnTurnEvent;
+    try {
+      terminal = await Promise.race([turn.done, timeout.promise]);
+    } catch (error) {
+      if (active.stopRequested) return;
+      try { await turn.stop(); }
+      catch { throw new LearnTurnNotDrained('Learn turn could not be drained'); }
+      if (active.stopRequested) return;
+      this.clearActive(runId);
+      throw error;
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
+    if (active.stopRequested) return;
+    this.clearActive(runId);
+    if (this.deps.isTerminalErrorEvent(terminal)) throw extractTerminalError(terminal.data);
+    return assistantText;
+  }
+
+  private async runEmbeddedDistillTurn(
+    runId: string, session: LearnSessionLike, prompt: string, cleanMessage: string,
+  ): Promise<string> {
     let assistantText = '';
     const turnFinished = new Promise<void>((resolve, reject) => {
       let off: () => void = () => undefined;
       off = session.onEvent((ev) => {
         if (ev.type === 'text') {
-          const data = ev.data as { text?: string; isFinal?: boolean } | null;
-          if (data && typeof data.text === 'string') {
-            if (data.isFinal) assistantText = data.text;
-            else assistantText += data.text;
-          }
+          assistantText = collectAssistantText(assistantText, ev);
           return;
         }
         if (ev.type === 'done') {
@@ -634,7 +739,10 @@ export class LearnController {
     } finally {
       this.clearActive(runId);
     }
+    return assistantText;
+  }
 
+  private async reviewDistilledProposal(runId: string, session: LearnSessionLike, assistantText: string) {
     // cancel 可能已把状态改掉 —— 只有仍在 distilling 时才继续收口
     const run = this.mustGet(runId);
     if (run.status !== 'distilling') return;
@@ -645,6 +753,7 @@ export class LearnController {
 
     // 扫描 + 校验 → awaiting-review
     const scan = await this.deps.staging.scan(runId);
+    if (this.turnDriver && this.mustGet(runId).status !== 'distilling') return;
     if (scan.candidates.length === 0) {
       await settleProblem('the agent produced no skill directory');
       return;
@@ -732,20 +841,35 @@ export class LearnController {
       this.revisionRescans.set(runId, rescan);
       void rescan;
     };
+    const settled = (ev: LearnTurnEvent, observed: () => void) => {
+      if (!this.turnDriver) {
+        observed();
+        return;
+      }
+      void this.turnDriver.revisionSettled(session, ev).then(current => {
+        const active = this.revisionTurnActive.get(runId);
+        if (current && this.watchers.get(runId)?.stopListening === off
+          && (active === undefined || active === ev.sessionTurnGeneration)) observed();
+      }).catch(error => this.deps.logger.warn('[learn] revision settlement unavailable', { runId, error: String(error) }));
+    };
     const off = session.onEvent((ev) => {
       // 回合活跃跟踪只认真实 turn 事件:account_usage / interaction_dismissed
       // 这类全局通知不能把 apply 永久卡在 LEARN_BUSY。
       if (this.deps.isTerminalErrorEvent(ev)) {
-        this.revisionTurnActive.delete(runId);
+        settled(ev, () => { this.revisionTurnActive.delete(runId); });
         return;
       }
       if (ev.type !== 'done') {
-        if (isRevisionTurnActivityEvent(ev)) this.revisionTurnActive.add(runId);
+        if (isRevisionTurnActivityEvent(ev) && (!this.turnDriver || this.turnDriver.revisionActive(session, ev))) {
+          this.revisionTurnActive.set(runId, ev.sessionTurnGeneration);
+        }
         return;
       }
       if (isTurnContinuationBoundaryEvent(ev)) return;
-      this.revisionTurnActive.delete(runId);
-      scheduleRescan();
+      settled(ev, () => {
+        this.revisionTurnActive.delete(runId);
+        scheduleRescan();
+      });
     });
     this.watchers.set(runId, { session, stopListening: off });
   }
@@ -849,6 +973,8 @@ export class LearnController {
     if (!proposalDir || !(await this.deps.dirExists(proposalDir))) {
       throw new LearnError('LEARN_INVALID_STATE', 'proposal directory is gone');
     }
+    const legacy = /^[0-9a-f]{64}$/.test(run.proposalFingerprint ?? '');
+    const upgraded = legacy ? await this.verifyLegacyReview(run, proposalDir) : undefined;
     const installedDir = await this.findInstalledSkillDir(run.skillName);
     const targetExists = installedDir != null;
     const targetFingerprint = await this.computeCombinedTargetFingerprint(run.skillName);
@@ -890,11 +1016,26 @@ export class LearnController {
     // 静默登记(不 bump updatedAt、不广播):update 的广播会让打开着的面板按
     // updatedAt 重拉 diff → 又触发登记 → 自触发循环,每圈都重 hash 提案与目标
     // (Codex review ×2)。审查登记是纯 bookkeeping,不是用户可见的状态变化。
-    await this.updateSilent(run.runId, {
-      reviewedProposalFingerprint: run.proposalFingerprint,
+    if (upgraded && upgraded !== await this.verifyLegacyReview(run, proposalDir)) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    }
+    await this.updateSilent(run, {
+      ...(upgraded ? { proposalFingerprint: upgraded } : {}),
+      reviewedProposalFingerprint: upgraded ?? run.proposalFingerprint,
       reviewTargetFingerprint: targetFingerprint,
     });
     return { targetExists, ...(installedDir ? { targetPath: installedDir } : {}), changes };
+  }
+
+  // Verify the old baseline before accepting a new one. Repeat after building
+  // the diff so a change during that read cannot silently enter the v2 review.
+  private async verifyLegacyReview(run: LearnRunPublic, directory: string): Promise<string> {
+    const collected = await this.deps.staging.collectProposal(directory);
+    this.assertNotDisposedForReview(run.runId);
+    if (collected.violations.length || computeLegacyProposalFingerprint(collected.files) !== run.proposalFingerprint) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed since the last scan — revise it before reviewing');
+    }
+    return computeProposalFingerprint(collected.files);
   }
 
   async apply(runId: string): Promise<ApplyProposalResult> {
@@ -968,15 +1109,19 @@ export class LearnController {
       // 必须先经 getProposalDiff 审查(reviewed 指纹已登记)且与当前提案一致。
       // 只查"已定义且不等"会留一个窗:重扫刚把 reviewed 清空、面板还没刷新完,
       // 这时点 apply 装的是没人看过的新内容(收严 Codex 的初版)。
-      if (!run.reviewedProposalFingerprint || run.reviewedProposalFingerprint !== run.proposalFingerprint) {
+      const reviewedProposalFingerprint = run.reviewedProposalFingerprint;
+      if (!reviewedProposalFingerprint || reviewedProposalFingerprint !== run.proposalFingerprint) {
         throw new LearnError('LEARN_INVALID_STATE', 'proposal changed after the last review — reopen the proposal to see the latest content');
       }
-      if (run.reviewTargetFingerprint !== undefined) {
+      const reviewedTarget = run.reviewTargetFingerprint;
+      const recheckTarget = async () => {
+        if (reviewedTarget === undefined) return;
         const currentTargetFingerprint = await this.computeCombinedTargetFingerprint(verdict.skillName);
-        if (currentTargetFingerprint !== run.reviewTargetFingerprint) {
+        if (currentTargetFingerprint !== reviewedTarget) {
           throw new LearnError('LEARN_INVALID_STATE', 'target skill changed after the last review — reopen the proposal to review the latest diff');
         }
-      }
+      };
+      await recheckTarget();
       // 最终名命中本地已装 skill ⇒ 个人上下文(与首扫/rescan 同责;点击前最后
       // 一轮修订可能改了名而 watcher 尚未跑到,这里以冻结副本的最终名兜底)。
       if (!run.usedSessionEvidence) {
@@ -995,13 +1140,14 @@ export class LearnController {
       };
       this.assertNotDisposedForReview(runId);
       const proposalDir = frozenDir;
-      const result = await releaseShared.run(() => this.deps.applyProposal({
+      const lease = releaseShared;
+      const result = await lease.run(() => this.deps.applyProposal({
         proposalDir,
         // 用重校验后的 verdict 名(string 且为冻结副本的真实值;run.skillName 经
         // update 重赋值后类型收窄丢失,语义上两者已一致)
         skillName: verdict.skillName,
         provenance,
-      }));
+      }, { lease, reviewedProposalFingerprint, recheckTarget }));
       applied = true;
       this.detachWatcher(runId);
       await this.deps.staging.cleanup(runId);
@@ -1025,11 +1171,20 @@ export class LearnController {
       if (run.status !== 'awaiting-review') {
         throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not awaiting review (${run.status})`);
       }
-      const watcher = this.detachWatcher(runId);
-      await watcher?.session.abort().catch(() => undefined);
-      await this.revisionRescans.get(runId)?.catch(() => undefined);
-      await this.deps.staging.cleanup(runId);
-      await this.update(this.mustGet(runId), { status: 'discarded' });
+      const watcher = this.watchers.get(runId);
+      const discard = async () => {
+        this.detachWatcher(runId);
+        await this.revisionRescans.get(runId)?.catch(() => undefined);
+        await this.deps.staging.cleanup(runId);
+        await this.update(this.mustGet(runId), { status: 'discarded' });
+      };
+      if (watcher && this.turnDriver) {
+        await this.turnDriver.discardRevision(watcher.session, discard);
+      } else {
+        this.detachWatcher(runId);
+        await watcher?.session.abort().catch(() => undefined);
+        await discard();
+      }
     });
   }
 
@@ -1080,20 +1235,33 @@ export class LearnController {
   async cancel(runId: string): Promise<void> {
     await this.deps.store.load();
     const run = this.mustGet(runId);
-    if (run.status !== 'collecting' && run.status !== 'distilling') {
+    const active = this.active?.runId === runId ? this.active : null;
+    if (run.status !== 'collecting' && run.status !== 'distilling' &&
+        !(run.status === 'cancelled' && active?.stopAndDrain)) {
       throw new LearnError('LEARN_INVALID_STATE', `run ${runId} is not cancellable (${run.status})`);
     }
     let rejectTurn: ((err: Error) => void) | undefined;
-    if (this.active?.runId === runId) {
-      void this.active.session.abort().catch(() => undefined);
-      rejectTurn = this.active.rejectTurn;
+    let draining: Promise<void> | undefined;
+    if (active) {
+      if (active.stopAndDrain) {
+        active.stopRequested = true;
+        draining = active.stopAndDrain();
+        void draining.catch(() => undefined);
+      } else {
+        void active.session.abort().catch(() => undefined);
+      }
+      rejectTurn = active.rejectTurn;
     }
-    this.clearActive(runId);
+    if (!draining) this.clearActive(runId);
     this.detachWatcher(runId);
     // 先置 cancelled 再 reject —— pipeline 的 catch 按当前状态决定是否转 failed,
     // 反序会出现瞬时 failed 广播 + 双重 cleanup 的竞态。
-    await this.update(run, { status: 'cancelled' });
+    if (run.status !== 'cancelled') await this.update(run, { status: 'cancelled' });
     rejectTurn?.(new Error('cancelled by user'));
+    await draining;
+    this.clearActive(runId);
+    await this.creatingSessions.get(runId);
+    await this.writingReferences.get(runId)?.catch(() => undefined);
     await this.deps.staging.cleanup(runId);
   }
 
@@ -1101,15 +1269,16 @@ export class LearnController {
     this.disposed = true;
     const aborts: Array<Promise<void>> = [];
     let rejectActiveTurn: ((err: Error) => void) | undefined;
-    if (this.active) {
+    const active = this.active;
+    if (active) {
       // 登出/切账号时活跃蒸馏必须真正中止(Codex review):只摘监听不 abort 的话,
       // bypassPermissions 的模型进程会带着旧账号状态继续跑、烧 token;pipeline
       // promise 也会永久 pending。abort + rejectTurn 与 cancel() 同语义。
-      aborts.push(this.active.session.abort().catch(() => undefined));
-      rejectActiveTurn = this.active.rejectTurn;
-      this.active.stopListening?.();
-      if (this.active.timeoutHandle) clearTimeout(this.active.timeoutHandle);
-      this.active = null;
+      if (active.stopAndDrain) active.stopRequested = true;
+      const stop = active.stopAndDrain?.() ?? active.session.abort();
+      aborts.push(this.turnDriver ? stop : stop.catch(() => undefined));
+      rejectActiveTurn = active.rejectTurn;
+      if (!active.stopAndDrain) this.clearActive(active.runId);
     }
     for (const watcher of this.watchers.values()) {
       // awaiting-review 后的修订 turn 只由 watcher 观察,不在 this.active 里。
@@ -1123,7 +1292,22 @@ export class LearnController {
       ...this.revisionRescans.values(),
       ...this.reviewActionPromises.values(),
     ];
-    await Promise.allSettled([this.cancelInFlightRunsForDispose(), ...aborts, ...pendingReviewWork]);
+    if (this.turnDriver) {
+      const closed = await Promise.allSettled([
+        ...this.creatingSessions.values(), ...this.writingReferences.values(), ...aborts, ...pendingReviewWork,
+      ]);
+      if (closed.every(result => result.status === 'fulfilled')) {
+        if (active?.stopAndDrain) {
+          this.clearActive(active.runId);
+          if (this.deps.store.get(active.runId)?.status === 'cancelled') {
+            await this.deps.staging.cleanup(active.runId);
+          }
+        }
+        await this.cancelInFlightRunsForDispose();
+      }
+    } else {
+      await Promise.allSettled([this.cancelInFlightRunsForDispose(), ...aborts, ...pendingReviewWork]);
+    }
     rejectActiveTurn?.(new Error('learn controller disposed'));
   }
 
@@ -1192,13 +1376,24 @@ export class LearnController {
    *  广播会让面板的 updatedAt 依赖自触发重拉,见 getProposalDiff)。终态
    *  run 不写(与 update 的终态保护同界)。 */
   private async updateSilent(
-    runId: string,
-    patch: Partial<Pick<LearnRunPublic, 'reviewedProposalFingerprint' | 'reviewTargetFingerprint'>>,
+    reviewed: LearnRunPublic,
+    patch: Partial<Pick<LearnRunPublic, 'proposalFingerprint' | 'reviewedProposalFingerprint' | 'reviewTargetFingerprint'>>,
   ): Promise<void> {
-    const current = this.deps.store.get(runId);
+    const current = this.deps.store.get(reviewed.runId);
     if (!current || LEARN_TERMINAL_STATUSES.includes(current.status)) return;
+    if (patch.proposalFingerprint && current.proposalFingerprint !== reviewed.proposalFingerprint
+      && current.proposalFingerprint !== patch.proposalFingerprint) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    }
     await this.deps.store.put({ ...current, ...patch });
   }
+}
+
+function collectAssistantText(text: string, event: LearnTurnEvent): string {
+  if (event.type !== 'text') return text;
+  const data = event.data as { text?: string; isFinal?: boolean } | null;
+  if (typeof data?.text !== 'string') return text;
+  return data.isFinal ? data.text : text + data.text;
 }
 
 function extractTerminalError(data: unknown): LearnTerminalError {

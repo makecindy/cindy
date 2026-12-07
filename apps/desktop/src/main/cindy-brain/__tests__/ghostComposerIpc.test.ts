@@ -192,9 +192,17 @@ describe('remote composer catalog boundary', () => {
       [fresh.iconDataUrl, composerIconRef(fresh.iconDataUrl)],
     ]);
     expect(ghostComposerListSchema.safeParse(remote).success).toBe(true);
+
+    // Send-time command expansion opts into omitIcons: true and skips every icon inline.
+    const metadataOnly = handler(event, '', { iconRefs: 1, omitIcons: true });
+    expect(metadataOnly.map((entry) => [entry.iconDataUrl, entry.iconRef, entry.manifest.tools?.length])).toEqual([
+      [undefined, heldRef, 1],
+      [undefined, composerIconRef(fresh.iconDataUrl), 1],
+    ]);
+    expect(ghostComposerListSchema.safeParse(metadataOnly).success).toBe(true);
   });
 
-  it.each([null, 'x', { iconRefs: 2 }, { iconRefs: 1, knownIcons: ['short'] }])(
+  it.each([null, 'x', { iconRefs: 2 }, { iconRefs: 1, knownIcons: ['short'] }, { iconRefs: 1, omitIcons: 'yes' }])(
     'rejects malformed catalog options from a controller',
     (options) => {
       mocks.context.mockReturnValue({ channel: 'ghosts:composer-list' });

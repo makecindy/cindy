@@ -10,6 +10,7 @@ import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { readBindingActionState } from '../lib/sessionBindingAction';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import {
   canQueueOfflineSessionArchive,
@@ -56,25 +57,13 @@ export function useBulkSessionArchive({
     const preflightCandidates = selectedSessions.filter(
       (session) => session.status === 'active' && !runningSessionIds.has(session.id),
     );
-    const attachedIds = new Set(
-      (
-        await Promise.all(
-          preflightCandidates.map(async (session) => {
-            try {
-              const binding = await window.electronAPI.binding.resolveSession(session.id);
-              return binding.attached ? session.id : null;
-            } catch {
-              // resolveSession 失败时与单条归档一致:不阻断归档。
-              return null;
-            }
-          }),
-        )
-      ).filter((id): id is string => id != null),
-    );
-    const candidates = preflightCandidates.filter((session) => !attachedIds.has(session.id));
+    const bindings = await Promise.all(preflightCandidates.map(session => readBindingActionState(session.id, session)));
+    const candidates = preflightCandidates.filter((_session, index) => bindings[index] === 'unbound');
+    const skippedAttached = bindings.filter(state => state === 'attached').length;
+    const skippedUnavailable = bindings.includes('unavailable');
 
     if (candidates.length === 0) {
-      toast.warning(t('ccAgent.sidebar.bulkSelection.archiveNone'));
+      toast.warning(t(skippedUnavailable ? 'newChat.takeoverMask.bindingUnavailable' : 'ccAgent.sidebar.bulkSelection.archiveNone'));
       return;
     }
 
@@ -87,8 +76,9 @@ export function useBulkSessionArchive({
     const skipNotes: string[] = [];
     if (skippedRunning > 0)
       skipNotes.push(t('ccAgent.sidebar.bulkSelection.skipRunning', { count: skippedRunning }));
-    if (attachedIds.size > 0)
-      skipNotes.push(t('ccAgent.sidebar.bulkSelection.skipAttached', { count: attachedIds.size }));
+    if (skippedAttached > 0)
+      skipNotes.push(t('ccAgent.sidebar.bulkSelection.skipAttached', { count: skippedAttached }));
+    if (skippedUnavailable) skipNotes.push(t('newChat.takeoverMask.bindingUnavailable'));
     if (skippedNotActive > 0)
       skipNotes.push(t('ccAgent.sidebar.bulkSelection.skipNotActive', { count: skippedNotActive }));
     const baseDescription =

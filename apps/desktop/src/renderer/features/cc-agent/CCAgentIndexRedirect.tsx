@@ -31,6 +31,7 @@ import {
 import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { orcaWorkflowsFor } from '@/lib/makerTransport';
 import { loadLastChatView } from './lib/lastViewStore';
+import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
 import { mergeSessionSources } from './lib/mergeSessionSources';
 
 export function CCAgentIndexRedirect() {
@@ -71,7 +72,7 @@ export function CCAgentIndexRedirect() {
       hasRedirected.current = true;
       navigate(route, {
         replace: true,
-        ...(genericNew ? { state: { workspacePrompt: 'generic' } } : {}),
+        ...(genericNew ? { state: makeEntryNewMakerRouteState() } : {}),
       });
     };
     void (async () => {

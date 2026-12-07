@@ -101,6 +101,18 @@ describe('orca remote worker host', () => {
     expect(insertSession).toHaveBeenCalledWith(row);
     expect(bootstrapSession).toHaveBeenCalledWith(row, expect.any(Function));
   });
+  it('returns the model computer refusal to the Lead before opening the remote Worker', async () => {
+    const openSession = vi.fn();
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession, insertSession: vi.fn(), bootstrapSession: vi.fn(), broadcastSessionCreated: vi.fn(),
+      resolveAgentSelection: async () => { throw Object.assign(new Error('denied'), { code: 'ACCESS_REVOKED' }); },
+    });
+    await expect(opener({ ...request, agentKind: 'codex', permissionMode: 'auto', agentDeviceId: 'provider-pc' },
+      { leadDeviceId: 'lead-pc', leadDeviceName: 'Lead', leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'test' }))
+      .rejects.toThrow('[DEVICE_LINK_ACCESS_REVOKED]');
+    expect(openSession).not.toHaveBeenCalled();
+  });
+
   // Unit: an account switch during remote catalog admission cannot create a
   // task in the next owner's database. Older coverage had no asynchronous route.
   it('rejects an owner switch while resolving the model computer', async () => {
@@ -369,6 +381,19 @@ describe('orca remote worker host', () => {
     await expect(restarted.archive(old)).resolves.toEqual({ runtimeClosed: true });
     expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'second');
     expect(stopped).toEqual(lostReply ? ['first', 'second'] : ['second']);
+  });
+
+  // The current provider's run failed at startup (e.g. not authenticated): its startup receipt confirms the archive.
+  it('archives a Worker whose current provider run ended at startup', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn(async (_device, sessionId) => ({ sessionId, runId: 'failed', startupEnded: true }));
+    const prepared = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(prepared)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.providerArchive).toHaveBeenLastCalledWith('dev-xdpc', request.sessionId, 'failed');
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'failed');
   });
 
   it('explicitly archives the selected local runtime even with an active turn, and rejects replacement instances', async () => {

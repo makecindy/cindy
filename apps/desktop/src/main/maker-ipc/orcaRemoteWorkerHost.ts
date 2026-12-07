@@ -26,6 +26,7 @@ import {
   type OrcaRemoteWorkerModelsResult,
 } from '@cindy/device-link';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -139,7 +140,13 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     }
     if (request.agentDeviceId || request.agentKind === 'acp') {
       if (!deps.resolveAgentSelection) fail('UNSUPPORTED_CAPABILITY', 'remote Worker Agent selection is unavailable');
-      request = await deps.resolveAgentSelection(request);
+      try {
+        request = await deps.resolveAgentSelection(request);
+      } catch (error) {
+        const revoked = request.agentDeviceId && revokedWorkerModelAccess(error);
+        if (revoked) fail(revoked.errorCode, revoked.message);
+        throw error;
+      }
       assertOwner();
     }
     const { row } = await deps.openSession({
@@ -403,7 +410,8 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
           const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId);
           assertOwner?.();
           if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
-            || !('runId' in receipt) || receipt.runId !== target.runId || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
+            || !('runId' in receipt) || receipt.runId !== target.runId
+            || !(('runtimeClosed' in receipt && receipt.runtimeClosed === true) || ('startupEnded' in receipt && receipt.startupEnded === true))) {
             fail('PRECONDITION_FAILED', 'Worker provider stop is unconfirmed');
           }
           await deps.closeRuntime(sessionId, target.runId);

@@ -627,6 +627,30 @@ describe('idle reclaim by the provider', () => {
     } finally { resume.resolve(); await host.dispose(); }
   });
 
+  // The executor archives with the prepared runId; a delayed open replay must not restart that Worker afterwards.
+  it('confirms the archive of a denied open and seals it against a replayed open', async () => {
+    let first = true, starts = 0;
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      providerAccess: { resolve: async () => {
+        if (!first) return 'provider';
+        first = false;
+        return null;
+      }, isAllowed: () => true },
+      startHosted: async input => { starts++; return busyHandle(input, { turn: true, wake: 0, background: 0 }); },
+    });
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const open = () => host.handle('controller', { op: 'open', agentKind: 'claude-code', runId: RUN_1, payload: { json: openPayload(probe.sessionId) } });
+    try {
+      await expect(open()).rejects.toThrow(/provider/);
+      await expect(host.handle('controller', { ...probe, runId: RUN_1 })).resolves.toEqual({ sessionId: probe.sessionId, runId: RUN_1, startupEnded: true });
+      await expect(open()).resolves.toEqual({});
+      await expect(host.handle('controller', probe)).resolves.toEqual({ sessionId: probe.sessionId, runId: RUN_1, startupEnded: true });
+      expect(starts).toBe(0);
+    } finally { await host.dispose(); }
+  });
+
   it.each(['success', 'failure', 'active', 'race'])('settles native EOF through the instance close (%s)', async outcome => {
     const consuming = whenStarted(), eof = whenStarted(), closing = whenStarted(), release = whenStarted();
     const close = vi.fn(async () => {

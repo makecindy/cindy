@@ -8,12 +8,19 @@ interface RunsFileShape {
   runs: LearnRunPublic[];
 }
 
+type EmbeddedRunFile = {
+  read(): Promise<string>;
+  warn(...args: unknown[]): void;
+  write(payload: RunsFileShape): Promise<void>;
+};
+type HostRunFile = {
+  read(): Promise<string | null>;
+  assertReadable(): void;
+  update(transform: (committed: string | null) => RunsFileShape): void;
+};
+
 export class LearnRunStore {
-  constructor(private readonly file: {
-    read(): Promise<string>;
-    write(payload: RunsFileShape): Promise<void>;
-    warn(...args: unknown[]): void;
-  }) {}
+  constructor(private readonly file: EmbeddedRunFile | HostRunFile) {}
 
   private runs = new Map<string, LearnRunPublic>();
   /** 加载单飞:所有调用共享同一个 promise,await 返回时文件必已读完。
@@ -24,15 +31,32 @@ export class LearnRunStore {
    *  tmp 文件互相 rename 覆盖(review 修正)。 */
   private writeChain: Promise<void> = Promise.resolve();
 
-  /** 启动时载入;文件缺失/损坏按空处理(run 不是关键数据,损坏不阻断)。幂等。 */
   load(): Promise<void> {
-    if (!this.loadPromise) this.loadPromise = this.doLoad();
+    const file = this.file;
+    if ('update' in file) return this.loadCommitted(file);
+    if (!this.loadPromise) this.loadPromise = this.loadEmbedded(file);
     return this.loadPromise;
   }
 
-  private async doLoad(): Promise<void> {
+  private async loadCommitted(file: HostRunFile): Promise<void> {
+    file.assertReadable();
+    if (!this.loadPromise) {
+      this.loadPromise = file.read().then(raw => {
+        file.assertReadable();
+        this.runs = parseCommittedRuns(raw);
+      }).catch(error => {
+        this.loadPromise = null;
+        throw error;
+      });
+    }
+    await this.loadPromise;
+    file.assertReadable();
+  }
+
+  /** Embedded startup keeps its historical treatment of absent and unreadable files. */
+  private async loadEmbedded(file: EmbeddedRunFile): Promise<void> {
     try {
-      const raw = await this.file.read();
+      const raw = await file.read();
       const parsed = JSON.parse(raw) as RunsFileShape;
       if (parsed?.schemaVersion === 1 && Array.isArray(parsed.runs)) {
         for (const run of parsed.runs) {
@@ -41,43 +65,73 @@ export class LearnRunStore {
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.file.warn('load runs.json failed (starting empty):', err);
+        file.warn('load runs.json failed (starting empty):', err);
       }
     }
   }
 
   list(): LearnRunPublic[] {
-    return [...this.runs.values()].sort((a, b) => b.createdAt - a.createdAt);
+    const file = this.file;
+    if ('update' in file) file.assertReadable();
+    const runs = [...this.runs.values()].sort(byNewest);
+    return 'update' in file ? structuredClone(runs) : runs;
   }
 
   get(runId: string): LearnRunPublic | undefined {
-    return this.runs.get(runId);
+    const file = this.file;
+    if ('update' in file) file.assertReadable();
+    const run = this.runs.get(runId);
+    return 'update' in file && run ? structuredClone(run) : run;
   }
 
   /** upsert + 落盘(原子写)。淘汰超量的最旧终态 run。 */
   async put(run: LearnRunPublic): Promise<void> {
+    const file = this.file;
+    if ('update' in file) {
+      if (this.loadPromise) await this.loadPromise;
+      let next = this.runs;
+      file.update(raw => {
+        next = parseCommittedRuns(raw).set(run.runId, structuredClone(run));
+        this.evict(next);
+        return { schemaVersion: 1, runs: [...next.values()].sort(byNewest) };
+      });
+      this.runs = next;
+      return;
+    }
     this.runs.set(run.runId, run);
-    this.evict();
-    await this.persist();
+    this.evict(this.runs);
+    const payload: RunsFileShape = { schemaVersion: 1, runs: this.list() };
+    this.writeChain = this.writeChain.then(() => file.write(payload));
+    await this.writeChain;
   }
 
-  private evict(): void {
-    if (this.runs.size <= MAX_STORED_RUNS) return;
+  private evict(runs: Map<string, LearnRunPublic>): void {
+    if (runs.size <= MAX_STORED_RUNS) return;
     const terminal = ['applied', 'discarded', 'failed', 'cancelled', 'expired'];
-    const evictable = [...this.runs.values()]
+    const evictable = [...runs.values()]
       .filter((r) => terminal.includes(r.status))
       .sort((a, b) => a.createdAt - b.createdAt);
     for (const r of evictable) {
-      if (this.runs.size <= MAX_STORED_RUNS) break;
-      this.runs.delete(r.runId);
+      if (runs.size <= MAX_STORED_RUNS) break;
+      runs.delete(r.runId);
     }
   }
+}
 
-  private persist(): Promise<void> {
-    // 快照在入队时取(this.list() 反映当前内存);串行链保证任意时刻只有一个
-    // 写盘在跑,后写覆盖先写,最终状态 = 最新内存。
-    const payload: RunsFileShape = { schemaVersion: 1, runs: this.list() };
-    this.writeChain = this.writeChain.then(() => this.file.write(payload));
-    return this.writeChain;
+function parseCommittedRuns(raw: string | null): Map<string, LearnRunPublic> {
+  const runs = new Map<string, LearnRunPublic>();
+  if (raw === null) return runs;
+  const parsed = JSON.parse(raw) as RunsFileShape;
+  if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.runs)) throw new Error('Invalid Learn history');
+  for (const run of parsed.runs) {
+    if (!run || typeof run.runId !== 'string' || !run.runId || runs.has(run.runId)) {
+      throw new Error('Invalid Learn run record');
+    }
+    runs.set(run.runId, run);
   }
+  return runs;
+}
+
+function byNewest(a: LearnRunPublic, b: LearnRunPublic): number {
+  return b.createdAt - a.createdAt;
 }

@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import {
+  classifyOutboxCreationFailure,
   connectionRecoverySyncRetryDelayMs,
   connectionIssueHint,
   connectionIssueTitle,
@@ -10,12 +11,14 @@ import {
   describeRemoteError,
   describeOutboxEnqueueRefusal,
   formatRemoteError,
+  humanizeOutboxFailureError,
   humanizeRemoteError,
   isAutoRecoveringRemoteError,
   isSessionRunningRemoteError,
   newSessionErrorFromOutbox,
   newSessionErrorFromRoute,
   newSessionErrorFromSubmit,
+  OutboxCreationError,
   relayStatusHint,
   relayStatusLabel,
 } from '@/device-link/remoteStatus';
@@ -288,4 +291,43 @@ it('localizes busy-archive precondition refusals distinctly from generic precond
   } finally {
     await i18n.changeLanguage(previousLanguage);
   }
+});
+
+describe('outbox retryability, creation failure classification, and error humanization', () => {
+  it('treats retryable upload errors, FILE_PEER_* codes, and wrapped causes as auto-recovering', () => {
+    const retryableUpload = Object.assign(new Error('附件上传超时'), { retryable: true });
+    expect(isAutoRecoveringRemoteError(retryableUpload)).toBe(true);
+    expect(isAutoRecoveringRemoteError(new Error('outer', { cause: retryableUpload }))).toBe(true);
+    expect(isAutoRecoveringRemoteError(Object.assign(new Error('peer timeout'), { code: 'FILE_PEER_TIMEOUT' }))).toBe(true);
+    expect(isAutoRecoveringRemoteError('[FILE_PEER_UNAVAILABLE] peer offline')).toBe(true);
+    expect(isAutoRecoveringRemoteError(new Error('HTTP 403 Forbidden'))).toBe(false);
+  });
+
+  it('classifies OutboxCreationError and host creation failure strings accurately', () => {
+    expect(classifyOutboxCreationFailure(new OutboxCreationError('worktree', 'branch exists'))).toBe('worktree');
+    expect(classifyOutboxCreationFailure(new OutboxCreationError('auth', 'no credentials'))).toBe('auth');
+    expect(classifyOutboxCreationFailure(new OutboxCreationError('model', 'model disabled'))).toBe('model');
+    expect(classifyOutboxCreationFailure('codex not authenticated: no_oauth')).toBe('auth');
+    expect(classifyOutboxCreationFailure('[MODEL_UNAVAILABLE] gpt-x')).toBe('model');
+    expect(classifyOutboxCreationFailure('ENOENT: workingDir missing')).toBe('workspace');
+    expect(classifyOutboxCreationFailure('unexpected error')).toBe('other');
+  });
+
+  it('humanizes raw DEVICE_UNRESPONSIVE and BACKPRESSURE strings without leaking codes or device hashes', async () => {
+    const previousLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage('en');
+      const unresponsive = '[DEVICE_UNRESPONSIVE] target device 11f475869c086c258c678a30a57c2a4c75c7e2d3a8c3e264e03e37fdc817c8dc is unresponsive (circuit open)';
+      const backpressure = '[BACKPRESSURE] request expired before socket write within 10000ms';
+      const humanizedUnresponsive = humanizeOutboxFailureError(unresponsive);
+      const humanizedBackpressure = humanizeOutboxFailureError(backpressure);
+      expect(humanizedUnresponsive).toBe(i18n.t('deviceLink.deviceUnresponsiveHint'));
+      expect(humanizedUnresponsive).not.toContain('DEVICE_UNRESPONSIVE');
+      expect(humanizedUnresponsive).not.toContain('11f475869');
+      expect(humanizedBackpressure).toBe(i18n.t('deviceLink.remoteError.transient'));
+      expect(humanizedBackpressure).not.toContain('BACKPRESSURE');
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
 });

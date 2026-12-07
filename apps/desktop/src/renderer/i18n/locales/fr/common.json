@@ -268,9 +268,12 @@
     "retry": "Chargement impossible. Réessayer",
     "moved": "Tâche déplacée",
     "failed": "Impossible de déplacer la tâche. Arrêtez-la, vérifiez le répertoire de destination et réessayez.",
-    "menuItem": "Continuer sur un autre ordinateur…",
     "otherComputers": "Continuer sur un autre ordinateur",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Déplacer à la fin de ce tour",
+      "description": "La tâche pourra être déplacée vers {{name}} à la fin de ce tour. Vous pouvez attendre ou l’arrêter maintenant."
+    },
     "dialog": {
       "title": "Continuer sur un autre ordinateur",
       "description": "La tâche est déplacée vers cet ordinateur avec sa conversation et les fichiers du projet, puis s’y poursuit. Sur cet ordinateur, elle passe en lecture seule.",
@@ -1843,6 +1846,8 @@
     },
     "detail": {
       "balanceCaption": "Solde",
+      "allowanceCredits": "{{remaining}} / {{total}} crédits",
+      "allowanceTokens": "{{remaining}} / {{total}} jetons",
       "quotaCaption": "Quota restant",
       "apiKey": "Clé API",
       "subscription": "Abonnement",
@@ -3262,7 +3267,7 @@
       "autoUpdateDisabledToast": "Installation des mises à jour en période d'inactivité désactivée",
       "autoUpdateSaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
       "analyticsLabel": "Statistiques d'utilisation",
-      "analyticsDescription": "Si vous activez cette option, nous remplaçons les identifiants de votre compte et de votre appareil par des pseudonymes afin de comprendre les visites récurrentes et les totaux d’utilisation des modèles pour améliorer le produit. Vos conversations, fichiers et instructions sont exclus, et les noms de modèles, de fournisseurs ainsi que les adresses de service non publics ne sont jamais envoyés.",
+      "analyticsDescription": "Si vous activez cette option, nous remplaçons les identifiants de votre compte et de votre appareil par des pseudonymes afin de comprendre les visites récurrentes et les totaux d’utilisation des modèles pour améliorer le produit. Nous agrégeons aussi les sources d’installation des plugins, les désinstallations, les désactivations, les plugins activés, leur utilisation et les échecs d’appel. Des pseudonymes de compte de courte durée évitent les doubles comptages. Nous n’envoyons ni vos conversations, fichiers, instructions, termes de recherche et détails des erreurs, ni les noms de modèles, de fournisseurs et les adresses de service non publics.",
       "analyticsEnabledToast": "Statistiques d'utilisation activées",
       "analyticsDisabledToast": "Statistiques d'utilisation désactivées",
       "analyticsSaveFailed": "Impossible d'enregistrer les paramètres des statistiques d'utilisation",
@@ -3321,6 +3326,9 @@
         "databaseSectionTitle": "Base de données",
         "overviewTitle": "Aperçu du stockage local",
         "overviewDescription": "Votre base de données et votre cache multimédia restent sur cet ordinateur. Cindy ne supprime pas votre historique automatiquement.",
+        "locationsSectionTitle": "Emplacements de stockage",
+        "locationsSectionHint": "Les modifications ne s’appliquent qu’aux nouveaux éléments",
+        "databaseThresholdStatus": "Base de données à {{percent}} % du seuil de rappel ({{threshold}} G)",
         "mediaSectionHint": "À gérer séparément ; vérifiez les éléments avant de les effacer",
         "databaseUsage": "{{size}} utilisés",
         "databaseWarningNote": "Lancez d'abord une analyse, puis choisissez ce qu'il faut nettoyer. L'analyse ne supprime aucun fichier immédiatement.",
@@ -3469,7 +3477,13 @@
         "busy": "Une autre mise à jour de Pi est en cours.",
         "installFailed": "Échec de l'installation de Pi. La version précédente reste sélectionnée. Vérifiez votre connexion et l'espace disque disponible, puis réessayez.",
         "openFailed": "Impossible d'ouvrir les notes de version.",
-        "restartRequired": "Pi {{version}} est installé. Redémarrez Cindy pour activer Pi."
+        "restartRequired": "Pi {{version}} est installé. Redémarrez Cindy pour activer Pi.",
+        "verifying": "Vérification du résultat…",
+        "selectedRestart": "{{version}} sélectionnée. Redémarrez Cindy pour l'utiliser",
+        "notApplied": "Pi {{version}} n'a pas été installé. La version précédente reste sélectionnée. Vous pouvez réessayer.",
+        "notNewer": "Cette version de Pi ou une plus récente est déjà utilisée.",
+        "versionUnknown": "Impossible de confirmer la version actuelle de Pi pour le moment. Réessayez dans un instant.",
+        "selectionInvalid": "La version sélectionnée est indisponible. Installez une version pour récupérer."
       },
       "autoUpdateWindowLabel": "Plage de mise à jour automatique",
       "autoUpdateWindowDescription": "Redémarre pour appliquer les mises à jour uniquement pendant cette plage lorsque l'ordinateur est inactif et sans tâche en cours.",
@@ -4174,6 +4188,7 @@
       }
     },
     "providers": {
+      "imagesOnly": "Images uniquement",
       "tasksInUse": {
         "count": {
           "running_many": "{{count}} en cours",
@@ -4631,7 +4646,8 @@
           "updated": "Fournisseur mis à jour",
           "saveFailed": "Échec de l'enregistrement",
           "deleted": "Fournisseur supprimé",
-          "deleteFailed": "Échec de la suppression"
+          "deleteFailed": "Échec de la suppression",
+          "credentialsNotWritten": "L’app de bureau Cindy utilise les réglages : cette connexion n’a pas été entièrement enregistrée et sa clé manque peut-être. Rouvrez-la dans un instant, vérifiez-la et saisissez à nouveau la clé."
         },
         "deleteConfirm": {
           "title": "Supprimer le fournisseur ?",
@@ -5096,6 +5112,13 @@
         "deviceOAuthDesc": "Autorisez l'accès sur la page de vérification du fournisseur avec un code d'appareil à usage unique",
         "authorizeInBrowser": "Autoriser dans le navigateur",
         "authorizeWithDeviceCode": "Utiliser un code d'appareil",
+        "copilot": {
+          "hostLabel": "Type de compte GitHub",
+          "enterpriseDomain": "Domaine GitHub Enterprise de l’entreprise",
+          "enterpriseDomainHint": "L’adresse GitHub de votre entreprise, par exemple company.ghe.com.",
+          "enterpriseDomainInvalid": "Saisissez un domaine GitHub Enterprise, par exemple company.ghe.com.",
+          "notEntitled": "Ce compte GitHub n’a pas Copilot. Abonnez-vous à Copilot ou demandez à votre organisation de vous attribuer une licence."
+        },
         "preparingDeviceCode": "Préparation d'un code d'appareil…",
         "deviceCodePrompt": "Saisissez ce code d'appareil à usage unique sur la page de vérification :",
         "deviceCodeWaiting": "Gardez cette fenêtre ouverte pendant que vous terminez l'autorisation.",
@@ -6166,6 +6189,7 @@
       },
       "emptySlot": "Non sélectionné",
       "customHint": "Les modèles sont essayés dans l'ordre choisi et servent aussi de secours à la revue automatique lorsque ses modèles intégrés sont indisponibles. Les fournisseurs sélectionnés reçoivent le contexte de la revue : messages et références, texte public de l'Agent (à titre indicatif), détails des tâches et des actions (y compris les actions bloquées), identité et autorisations, chemins de fichiers et système d'exploitation.",
+      "compatibilityHint": "Seuls les modèles de texte compatibles sont affichés. Les sources réservées aux images et les protocoles non pris en charge, dont le protocole natif Google, sont omis. Pour le texte Gemini, ajoutez une connexion Google Gemini API avec OpenAI Chat.",
       "claudeSubscriptionHint": "Les abonnements Claude fonctionnent avec le moteur Claude Code intégré. Pour utiliser un modèle Claude ici, choisissez un fournisseur compatible configuré avec une clé API. L’utilisation de l’API est facturée séparément de votre abonnement.",
       "signInHint": "Connectez-vous à Cindy pour utiliser les recommandations automatiques. Sans connexion, choisissez un modèle configuré d'un autre fournisseur sous Personnalisé.",
       "chooseAgent": "Choisir un Agent",
@@ -9599,7 +9623,8 @@
         "composer": "Zone de saisie et modèle",
         "workspace": "Espace de travail et panneaux",
         "document": "Documents et édition",
-        "browser": "Navigateur intégré"
+        "browser": "Navigateur intégré",
+        "companions": "Amis"
       },
       "conflictBar": {
         "message": "« {{combo}} » est déjà attribué à « {{name}} ».",
@@ -9639,6 +9664,30 @@
           "label": "Raccourci d’envoi de message",
           "description": "Choisir entre Entrée et Mod+Entrée dans les paramètres généraux"
         }
+      },
+      "cheatsheetButton": "Aide-mémoire",
+      "clearBinding": "Effacer le raccourci",
+      "customizedBadge": "Personnalisé",
+      "recordingHint": "Échap annuler · ⌫ effacer",
+      "recordingHintUnset": "Échap annuler",
+      "recordingWaitKey": "Touche…",
+      "emptyFilterReset": "Effacer les filtres",
+      "captureSearch": {
+        "enable": "Filtrer en appuyant sur un raccourci",
+        "active": "Écoute du raccourci (Échap pour annuler)",
+        "placeholder": "Appuyez sur un raccourci pour filtrer (Échap pour annuler)…"
+      },
+      "unsetGroup": {
+        "expand": "{{count}} commandes non attribuées",
+        "collapse": "Masquer les commandes non attribuées",
+        "optionalTag": "Facultatif"
+      },
+      "jumpNav": {
+        "aria": "Aller au groupe de raccourcis"
+      },
+      "resetAllConfirm": {
+        "heading": "Rétablir tous les raccourcis par défaut ?",
+        "message": "Cela restaure {{count}} raccourcis personnalisés à leur combinaison par défaut."
       }
     },
     "ghosts": {
@@ -9668,6 +9717,18 @@
         "recommendedSection": "Recommandés",
         "allPlugins": "Tous les plugins",
         "searchResults": "Résultats de recherche",
+        "categories": {
+          "label": "Filtrer les extensions par catégorie",
+          "all": "Toutes les catégories",
+          "productivity": "Productivité",
+          "communication": "Communication",
+          "creative": "Création",
+          "knowledge": "Recherche et savoir",
+          "development": "Développement",
+          "assistant": "Assistants IA",
+          "lifestyle": "Loisirs",
+          "other": "Autres"
+        },
         "marketSort": {
           "label": "Tri"
         },
@@ -10877,27 +10938,7 @@
         "downloadExplanation": "Nombre cumulé de demandes d'URL de téléchargement. Chaque URL de paquet émise avec succès compte une fois, y compris pour les mises à jour, réinstallations et nouvelles tentatives qui demandent une nouvelle URL. Il ne s'agit pas du nombre d'installations réussies.",
         "downloadsValue": "{{value}} téléchargements",
         "usesValue": "{{value}} utilisations",
-        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée.",
-        "author": {
-          "title": "Appareils actifs",
-          "average": "Moyenne quotidienne sur 7 jours",
-          "caption": "Les dates sont en UTC. Un appareil peut figurer dans plusieurs catégories. Le total compte chaque appareil une seule fois par jour.",
-          "kind": "Catégorie",
-          "below_minimum": "Moins de 5",
-          "suppressed": "Masqué",
-          "unavailable": "Aucune donnée",
-          "kinds": {
-            "total": "Total",
-            "tool": "Appels d’outils",
-            "execution": "Exécutions",
-            "main-view": "Pages du plug-in",
-            "panel": "Panneaux latéraux",
-            "task-view": "Pages de tâche",
-            "card-action": "Actions sur les cartes",
-            "control-point": "Points de contrôle",
-            "engine-turn": "Tours du moteur"
-          }
-        }
+        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée."
       },
       "contribution": {
         "unreadReview": "Nouveau résultat du plugin",
@@ -11396,11 +11437,17 @@
     "worktreeRecycle": {
       "title": "Nettoyage des worktrees",
       "refresh": "Actualiser",
-      "empty": "Aucun worktree en attente de nettoyage",
       "loadFailed": "Impossible de charger l'état du nettoyage",
       "actionFailed": "Impossible de mettre à jour le nettoyage. Actualisez et réessayez.",
       "retry": "Relancer le nettoyage",
       "keep": "Conserver le répertoire",
+      "attentionTitle": "Éléments en attente de recyclage",
+      "attentionSummary": "{{count}} élément(s) n’ont pas pu être recyclés automatiquement. Tout réessayer ou afficher les détails.",
+      "attentionKeptSummary": "{{count}} dossier(s) conservé(s). Affichez les détails pour relancer le recyclage.",
+      "retryAll": "Tout réessayer",
+      "showDetails": "Afficher les détails",
+      "hideDetails": "Masquer les détails",
+      "openDirectory": "Ouvrir le dossier",
       "state": {
         "retrying": "En attente de nettoyage",
         "waiting": "En attente de libération",
@@ -11546,7 +11593,8 @@
       "lastRun": "Dernière exécution {{time}}",
       "expired": "Expirée",
       "resumed": "« {{name}} » repris",
-      "paused": "« {{name}} » mis en pause"
+      "paused": "« {{name}} » mis en pause",
+      "manageInAutomations": "Ouvrir dans Automatisations"
     },
     "menu": {
       "devicesStatus": "Devices & Status"
@@ -13066,7 +13114,32 @@
       "back": "Retour",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} jetons",
-      "noProgress": "Aucun détail de progression"
+      "noProgress": "Aucun détail de progression",
+      "serviceRunning": "Service · en cours d'exécution",
+      "exitCode": "Code de sortie {{code}}",
+      "duration": "Durée {{duration}}",
+      "startedAt": "Début",
+      "endedAt": "Fin",
+      "lastOutput": "Dernière sortie",
+      "ago": "il y a {{time}}",
+      "outputSize": "Taille de la sortie",
+      "runsOn": "En cours d'exécution sur {{name}}",
+      "serviceUrlHint": "Adresse locale trouvée dans la sortie",
+      "openInSidebar": "Ouvrir dans la barre latérale",
+      "command": "Commande",
+      "output": "Sortie",
+      "outputUpdated": "mise à jour il y a {{time}}",
+      "finalOutput": "résultat final",
+      "wrap": "Retour à la ligne",
+      "revealOutput": "Afficher la sortie complète dans le dossier",
+      "truncated": "Seuls les derniers {{limit}} · sortie complète {{size}}",
+      "jumpToLatest": "Aller au plus récent",
+      "locateInChat": "Afficher dans la conversation",
+      "viewInChat": "Voir dans la conversation",
+      "hintWork": "Une fois terminé, {{appName}} poursuivra la tâche automatiquement",
+      "hintService": "Les services restent en cours d'exécution et ne s’arrêtent pas d’eux-mêmes",
+      "hintEnded": "{{appName}} a reçu ce résultat",
+      "outputUnavailableTitle": "Sortie indisponible"
     },
     "resourceUsage": {
       "sections": {
@@ -14306,6 +14379,9 @@
           "indexEmptySearch": "Aucun fil correspondant",
           "viewAllThreads": "Voir tous les fils",
           "syncingHistory": "Chargement des fils précédents…",
+          "loadMore": "Charger plus de fils",
+          "loadingMore": "Chargement d’autres fils…",
+          "loadFailed": "Échec du chargement, réessayer",
           "rootKind": {
             "task": "Tâche",
             "image": "Image",
@@ -15893,6 +15969,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Tâche"
         },
+        "remoteAgent": {
+          "offlineNamed": "L’ordinateur où l’Agent s’exécute (« {{device}} ») est hors ligne, cette tâche ne peut donc pas continuer pour le moment.",
+          "accessDeniedNamed": "L’accès à distance à « {{device}} » a été refusé, cette tâche ne peut donc pas continuer pour le moment.",
+          "unresponsiveNamed": "L’ordinateur où l’Agent s’exécute (« {{device}} ») n’a pas répondu à plusieurs reprises, les appels ont donc été temporairement suspendus.",
+          "recoveryModelCommand": "Envoyez /model pour changer le modèle de cette tâche, puis renvoyez ce message.",
+          "recoveryOpenTaskOrNew": "Ouvrez cette tâche dans Cindy pour changer de modèle, ou envoyez /new pour démarrer une nouvelle tâche.",
+          "recoveryOpenTask": "Ouvrez cette tâche dans Cindy pour changer de modèle, puis revenez ici renvoyer ce message."
+        },
         "outputLimit": {
           "usage": "Cette requête au modèle a produit {{outputTokens}} tokens.",
           "usageWithReasoning": "Cette requête au modèle a produit {{outputTokens}} tokens, dont {{reasoningTokens}} pour la réflexion.",
@@ -17124,6 +17208,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "La reprise du contrôle est indisponible dans cette fenêtre.",
+      "desktopOnly": "La prise et la reprise de contrôle sont disponibles en mode bureau.",
+      "bindingUnavailable": "Le statut de la prise de contrôle est temporairement indisponible.",
       "remoteUser": "Utilisateur distant",
       "channels": {
         "feishu": "FeiShu"
@@ -18366,6 +18453,37 @@
       "bashWorkStatus_many": "Travail en arrière-plan en cours ({{count}} commandes)…",
       "bashServiceStatus_many": "{{count}} services en arrière-plan en cours d'exécution"
     },
+    "backgroundCommands": {
+      "title": "Commandes en arrière-plan",
+      "viewTooltip": "Voir les commandes en arrière-plan",
+      "workingCount_one": "{{count}} en cours",
+      "workingCount_other": "{{count}} en cours",
+      "workingCount_many": "{{count}} en cours",
+      "serviceCount_one": "{{count}} service",
+      "serviceCount_other": "{{count}} services",
+      "serviceCount_many": "{{count}} services",
+      "openInPanel": "Voir dans le panneau",
+      "groupWork": "En cours",
+      "groupService": "Services",
+      "service": "Service",
+      "outputAgo": "Sortie il y a {{time}}",
+      "stalled": "Aucune nouvelle sortie depuis {{time}}",
+      "expand": "Afficher les détails",
+      "collapse": "Masquer les détails",
+      "stop": "Arrêter cette commande",
+      "copyCommand": "Copier la commande",
+      "copyOutput": "Copier la sortie",
+      "copied": "Copié",
+      "openService": "Ouvrir {{url}} dans le navigateur latéral",
+      "serviceOnOtherComputer": "Cette adresse se trouve sur l’ordinateur où la commande est en cours d'exécution et ne peut pas être ouverte ici",
+      "footerWork": "Une fois la commande terminée, {{appName}} reprendra cette tâche automatiquement",
+      "footerMixed": "{{appName}} reprend automatiquement quand les commandes de travail se terminent ; les services restent en cours d'exécution jusqu’à ce que vous les arrêtiez",
+      "footerService": "La tâche est terminée, mais le service est toujours en cours d'exécution. Arrêtez-le quand vous n’en avez plus besoin pour libérer le port et les ressources",
+      "outputUnavailable": "Impossible de lire la sortie de cette commande pour le moment",
+      "outputUnavailableRemote": "La sortie de l’autre ordinateur n’est pas disponible. Son {{appName}} est peut-être obsolète ; mettez-le à jour pour la voir ici",
+      "outputUnavailableEnded": "La commande est terminée et sa sortie ne peut plus être lue",
+      "outputCleaned": "Le fichier de sortie a été supprimé"
+    },
     "interruptedBanner": {
       "text": "Cette tâche a été interrompue car l'application s'est fermée pendant son exécution.",
       "continueAction": "Continuer la tâche",
@@ -18422,6 +18540,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette session a été nettoyé (répertoire manquant).",
+      "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
       "textPendingSnapshot": "Le worktree « {{name}} » de cette session contient un instantané de modifications non appliqué.",
       "restoreAction": "Restaurer le worktree",
       "applySnapshotAction": "Appliquer les modifications",
@@ -19739,6 +19858,11 @@
       "markedAsRead_one": "{{count}} exécution marquée comme lue",
       "markedAsRead_other": "{{count}} exécutions marquées comme lues",
       "markAllReadFailed": "Impossible de tout marquer comme lu : {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "L’état de la connexion distante a changé ; réessayez",
+        "gaveUp": "L’ordinateur distant est temporairement inaccessible ; vérifiez la connexion et réessayez",
+        "revoked": "L’accès à cet ordinateur a été révoqué"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI requis",
         "description": "Connectez Cindy AI dans Fournisseurs de modèles avant d'envoyer des messages. Cliquez ci-dessous pour ouvrir les paramètres",
@@ -20298,7 +20422,6 @@
         "moveToProjectFailed": "Échec du déplacement vers le projet",
         "moveToDialogueDone": "Déplacée vers Conversations",
         "moveToDialogueFailed": "Échec du déplacement vers Conversations",
-        "moveToProjectRunningBlocked": "Cette session est en cours d'exécution. Déplacez-la une fois terminée.",
         "moveToProjectAttachedBlocked": "Cette session est contrôlée à distance. Déplacez-la une fois le contrôle terminé.",
         "moveToProjectRemoteUnsupported": "Le déplacement des sessions distantes n'est pas encore pris en charge",
         "moveToProjectWorktreeBlocked": "Le répertoire de travail de cette session est un worktree : elle ne peut pas encore être déplacée vers un autre projet",
@@ -21021,6 +21144,13 @@
           "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        },
+        "outline": {
+          "title": "Plan",
+          "ariaLabel": "Plan du document",
+          "toggleAria": "Afficher ou masquer le plan du document",
+          "showTooltip": "Afficher le plan",
+          "hideTooltip": "Masquer le plan"
         }
       },
       "sessionTabs": {
@@ -21230,7 +21360,8 @@
     },
     "empty": {
       "promptHeading": "Aucune automatisation",
-      "promptDescription": "Créez une automatisation cron pour exécuter votre prompt selon une planification."
+      "promptDescription": "Créez une automatisation cron pour exécuter votre prompt selon une planification.",
+      "remoteHeading": "Aucune automatisation sur {{device}} pour le moment"
     },
     "template": {
       "useTemplate": "Premiers pas",
@@ -21247,7 +21378,8 @@
         "pr": "Automatisation des PR",
         "web": "Recherche web",
         "params": "Personnalisable"
-      }
+      },
+      "dialogTitle": "Créer à partir d'un modèle"
     },
     "projectAutomation": {
       "import": {
@@ -21276,7 +21408,10 @@
       "edit": "Modifier",
       "enable": "Activer",
       "disable": "Désactiver",
-      "delete": "Supprimer"
+      "delete": "Supprimer",
+      "moreCreateOptionsAria": "Plus d'options de création",
+      "newBlankAutomation": "Nouvelle automatisation vierge",
+      "createFromTemplate": "Créer à partir d'un modèle…"
     },
     "list": {
       "filterAria": "Filtrer (statut : {{status}})",
@@ -21295,7 +21430,9 @@
         "openConfigFailed": "Impossible d'ouvrir le fichier",
         "reload": "Recharger",
         "reloadAria": "Recharger les automatisations du projet",
-        "teammate": "{{name}} · Ami"
+        "teammate": "{{name}} · Ami",
+        "copyConfigPath": "Copier le chemin de configuration",
+        "copyConfigPathAria": "Copier le chemin de configuration de l’automatisation"
       },
       "promote": {
         "menu": "Convertir en automatisation de projet",
@@ -21319,7 +21456,15 @@
         "demote": "Retirer et conserver une copie personnelle",
         "demoteSuccess": "Retirée du projet, conservée en version personnelle"
       },
-      "resizeAria": "Redimensionner le volet de la liste des tâches"
+      "resizeAria": "Redimensionner le volet de la liste des tâches",
+      "deviceOfflineCached": "{{device}} hors ligne · affichage du cache (lecture seule)",
+      "searchPlaceholder": "Rechercher des automatisations…",
+      "searchAria": "Rechercher des automatisations",
+      "clearSearchAria": "Effacer la recherche",
+      "clearSearch": "Effacer la recherche",
+      "noSearchResults": "Aucune automatisation correspondante",
+      "markAllRead": "Lu",
+      "markAllReadTitle": "Marquer toutes les exécutions non lues de cette liste comme lues"
     },
     "cell": {
       "subtitlePaused": "En pause",
@@ -21337,7 +21482,8 @@
         "rename": "Renommer",
         "resume": "Reprendre",
         "pause": "Mettre en pause",
-        "deleteAutomation": "Supprimer l'automatisation"
+        "deleteAutomation": "Supprimer l'automatisation",
+        "duplicate": "Dupliquer / Copier vers un appareil…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "Événement de plugin"
@@ -21354,7 +21500,22 @@
         "pause": "Mettre en pause",
         "deleteAutomation": "Supprimer l'automatisation"
       },
-      "openWorkdirFailed": "Impossible d'ouvrir le dossier"
+      "openWorkdirFailed": "Impossible d'ouvrir le dossier",
+      "deviceOfflineBanner": "{{device}} est hors ligne. Exécuter, modifier, mettre en pause et supprimer sont indisponibles jusqu’à la reconnexion.",
+      "copyRemotePathTitle": "Copier le chemin distant : {{path}}",
+      "remotePathCopied": "Chemin copié",
+      "remotePathCopyFailed": "Impossible de copier le chemin",
+      "selectPrompt": "Sélectionnez une automatisation pour voir les détails et l'historique",
+      "moreActionsAria": "Plus d'actions",
+      "brief": {
+        "promptLabel": "Instruction",
+        "scriptLabel": "Script",
+        "precheckOnly": "Vérification préalable configurée",
+        "hasPrecheck": "Pré-vérification",
+        "modelLabel": "Modèle :",
+        "precheckCommandLabel": "Script préalable :",
+        "workdirLabel": "Répertoire :"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "L’automatisation n’a pas pu s’exécuter avec le moteur de plugin. Ouvrez les détails de l’erreur pour en connaître la cause.",
@@ -21424,7 +21585,21 @@
         "stderr": "stderr",
         "truncated": "sortie tronquée",
         "noOutput": "Aucune sortie"
-      }
+      },
+      "sparkbarAria": "Résultats récents",
+      "filterAria": "Filtrer l'historique",
+      "filter": {
+        "all": "Toutes",
+        "actionable": "Effectives",
+        "actionableCount": "Effectives ({{count}})",
+        "failed": "Échecs",
+        "failedCount": "Échecs ({{count}})",
+        "showAll": "Tout afficher"
+      },
+      "filterEmpty": "Aucune exécution ne correspond à ce filtre",
+      "skippedGroupSummary": "Ignorée {{count}} fois de suite ({{start}} – {{end}})",
+      "expandSkippedGroup": "Déplier",
+      "collapseSkippedGroup": "Replier"
     },
     "editor": {
       "reviewModelReadFailed": "Impossible de lire le modèle de l’automatisation. Fermez puis rouvrez l’éditeur pour réessayer.",
@@ -21502,7 +21677,8 @@
         "configFeishu": "Configurer FeishuBot",
         "finishSendToGroup": "Envoyer au groupe Cindy",
         "groupPickerPlaceholder": "Choisir un groupe",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "Ordinateur"
       },
       "runSession": {
         "label": "Session d'exécution",
@@ -21569,7 +21745,8 @@
             "requestFailed": "échec de la requête"
           }
         },
-        "browse": "Choisir un fichier de script (ou le faire glisser sur le champ)"
+        "browse": "Choisir un fichier de script (ou le faire glisser sur le champ)",
+        "remoteTestDisabled": "Le test et la génération par IA des vérifications préalables ne sont disponibles que sur l’ordinateur cible."
       },
       "preRunPlugin": {
         "sourceLabel": "Vérifier avec",
@@ -21818,7 +21995,9 @@
         "timed": "Planifié",
         "event": "Événement"
       },
-      "runSettings": "Paramètres d’exécution"
+      "runSettings": "Paramètres d’exécution",
+      "deviceOfflineWarning": "{{device}} est hors ligne. Votre brouillon est conservé et pourra être enregistré dès sa reconnexion.",
+      "remoteWorkingDirPlaceholder": "Saisir un chemin de dossier sur l’ordinateur cible"
     },
     "chips": {
       "selectProject": "Sélectionner un projet",
@@ -21910,7 +22089,11 @@
       "renameFailed": "Échec du renommage : {{error}}",
       "deleteFailed": "Échec de la suppression : {{error}}",
       "restartFailed": "Échec du redémarrage : {{error}}",
-      "pluginDraftIgnoredFormOpen": "« {{name}} » a demandé à créer une automatisation, mais un formulaire est déjà ouvert. Vos modifications ont été conservées : enregistrez-le ou fermez-le, puis relancez la demande."
+      "pluginDraftIgnoredFormOpen": "« {{name}} » a demandé à créer une automatisation, mais un formulaire est déjà ouvert. Vos modifications ont été conservées : enregistrez-le ou fermez-le, puis relancez la demande.",
+      "markedAllRead": "Exécutions non lues marquées comme lues",
+      "markAllReadFailed": "Échec du marquage comme lu",
+      "markAllReadPartial": "{{processed}} marquées comme lues, {{failed}} ont échoué",
+      "hydrateFailed": "Impossible de charger les détails de l’automatisation : {{error}}"
     },
     "deleteDialog": {
       "title": "Supprimer l'automatisation « {{name}} » ?",
@@ -22109,7 +22292,8 @@
         "reconnectConfirmHint": "Cela utilise une place et crée une nouvelle adresse de réception. Mettez à jour l’adresse et le secret chez l’expéditeur.",
         "reconnectFailed": "Reconnexion impossible. Vérifiez les places disponibles avant de réessayer."
       },
-      "pluginTitle": "Déclenchement par événement de plugin"
+      "pluginTitle": "Déclenchement par événement de plugin",
+      "remoteManageHint": "La gestion des secrets webhook et la rotation d’URL doivent être effectuées sur l’ordinateur cible."
     },
     "pause": {
       "prBarTitle": "{{count}} suivis de PR en pause",
@@ -22160,6 +22344,31 @@
       "RATE_LIMITED": "Trop d’envois rapprochés.",
       "UNKNOWN": "Impossible de confirmer l’envoi.",
       "FAILED": "Le service de groupe a refusé le message."
+    },
+    "devicePicker": {
+      "heading": "Ordinateur",
+      "ariaLabel": "Portée de l’ordinateur : {{device}}",
+      "allDevices": "Tous les ordinateurs",
+      "thisComputer": "Cet ordinateur",
+      "thisComputerNamed": "Cet ordinateur ({{name}})",
+      "offline": "Hors ligne",
+      "revoked": "Accès révoqué",
+      "revokedHint": "Le contrôle à distance pour {{name}} est désactivé.",
+      "loadFailedShort": "Échec du chargement",
+      "deviceLoadFailed": "Impossible de charger les automatisations de cet ordinateur.",
+      "deviceEmptyInFilter": "Aucune automatisation correspondante",
+      "retry": "Réessayer",
+      "offlineActionHint": "Cet ordinateur est hors ligne. Reconnectez-le pour effectuer des modifications.",
+      "offlineStateTitle": "{{device}} est hors ligne",
+      "offlineStateDesc": "Les automatisations de cet ordinateur se synchroniseront automatiquement dès sa reconnexion.",
+      "errorStateTitle": "Impossible de charger les automatisations sur {{device}}",
+      "loadingDevice": "Chargement des automatisations de {{device}}…",
+      "backToThisComputer": "Revenir à cet ordinateur",
+      "onlineSection": "En ligne",
+      "offlineSection": "Hors ligne"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (Copie)"
     }
   },
   "issueTracker": {
@@ -22939,6 +23148,7 @@
       "managementApiUnavailable": "L'API de gestion du Hub n'est pas prête. Veuillez réessayer plus tard",
       "invalidVisibility": "Cette organisation ne prend pas en charge cette visibilité. Choisissez Public",
       "unsupportedCapability": "Cette action n'est pas disponible lorsque vous êtes connecté à cet ordinateur.",
+      "resultUnknown": "Le résultat n’est pas confirmé. Actualisez pour vérifier avant de réessayer.",
       "default": "Échec de l'opération. Veuillez réessayer plus tard"
     },
     "installPicker": {
@@ -23564,6 +23774,7 @@
       "moreSettings": "Autres paramètres",
       "executionDeviceLabel": "Exécuter sur",
       "thisComputer": "Local",
+      "leadComputer": "Ordinateur du Lead",
       "deviceOnline": "En ligne",
       "deviceNeedsUpdate": "Mise à jour requise",
       "executionDeviceHint": "Seuls les ordinateurs de ce compte qui sont en ligne et dont le contrôle à distance est activé sont listés.",
@@ -23669,7 +23880,10 @@
       "emptyRepo": "Ce dépôt n'a encore aucun commit, il est donc impossible de créer un worktree. Le Worker travaillera dans {{directory}}.",
       "detachedHead": "HEAD détachée · {{sha}}",
       "directDetached": "Les modifications seront apportées directement dans {{project}} à {{branch}}",
-      "loadFailed": "Impossible de lire le répertoire du projet."
+      "loadFailed": "Impossible de lire le répertoire du projet.",
+      "remoteUnsupported": "Impossible de confirmer la prise en charge des projets Worker sur l’ordinateur distant. Aucun Worker n’a été créé.",
+      "fallbackDefault": "Vous pouvez toujours créer le Worker dans le dossier par défaut du Lead.",
+      "useDefault": "Utiliser le dossier par défaut du Lead"
     },
     "editWorker": {
       "title": "Modifier le Worker",
@@ -24124,9 +24338,42 @@
         "emailSubject": "Demande de remboursement Cindy - {{orderId}}",
         "sendAction": "Envoyer la demande de remboursement",
         "gmailFallbackDescription": "Votre demande de remboursement contient les détails de la commande. Ouvrir Gmail partagera ces informations avec Google. Continuer ?",
-        "emailBody": "Bonjour, je souhaite demander le remboursement de la commande ci-dessous. Pourriez-vous m’aider à traiter cette demande ?\n\nID de commande : {{orderId}}\nIdentifiant de transaction du prestataire : {{providerTransactionId}}\nApplication : {{application}}\nMoyen de paiement : {{paymentMethod}}\nMontant payé : {{amount}}\n\nProblème rencontré :\n(Décrivez brièvement la situation)\n\nMerci.",
+        "emailBody": "Bonjour, je souhaite demander le remboursement de la commande ci-dessous. Pourriez-vous m’aider à traiter cette demande ?\n\nID de commande : {{orderId}}\nIdentifiant de transaction du prestataire : {{providerTransactionId}}\nApplication : {{application}}\nMoyen de paiement : {{paymentMethod}}\nMontant payé : {{amount}}\n\nProblème rencontré :\n{{reason}}\n\nMerci.",
         "fields": {
           "amount": "Montant payé"
+        }
+      },
+      "refundRequest": {
+        "title": "Demander un remboursement",
+        "progressTitle": "Suivi du remboursement",
+        "viewAction": "Voir le suivi",
+        "description": "Indiquez brièvement pourquoi vous souhaitez un remboursement. Une fois accepté, l'argent est reversé sur votre moyen de paiement d'origine et nous vous informons par e-mail.",
+        "reasonLabel": "Motif",
+        "reasonPlaceholder": "Par exemple : achat par erreur, paiement en double, ne correspond pas à mes attentes",
+        "submit": "Envoyer la demande",
+        "submitted": "Demande de remboursement envoyée",
+        "submitFailed": "Envoi impossible. Réessayez plus tard.",
+        "notAvailable": "Cette commande ne peut pas être remboursée pour le moment",
+        "cancelAction": "Retirer la demande",
+        "canceled": "Demande de remboursement retirée",
+        "cancelFailed": "Retrait impossible. Réessayez plus tard.",
+        "status": {
+          "SUBMITTED": "Remboursement en cours d'examen",
+          "WAITING_INVOICE_VOID": "Annulation de facture en attente",
+          "REFUNDING": "Remboursement en cours",
+          "REFUNDED": "Remboursée",
+          "REJECTED": "Remboursement refusé",
+          "ESCALATED": "Examen manuel",
+          "CANCELED": "Retirée"
+        },
+        "statusHint": {
+          "SUBMITTED": "Nous avons reçu votre demande et l'examinons. Nous vous enverrons le résultat par e-mail.",
+          "WAITING_INVOICE_VOID": "Une facture a été émise pour cette commande. Elle doit d'abord être annulée, puis le remboursement se fera automatiquement.",
+          "REFUNDING": "Le remboursement a été lancé et est en cours de traitement par le prestataire de paiement.",
+          "REFUNDED": "L'argent a été reversé sur votre moyen de paiement d'origine.",
+          "REJECTED": "Cette demande n'a pas été acceptée. En cas de question, vous pouvez refaire une demande avec plus de détails.",
+          "ESCALATED": "Un membre de l'équipe doit l'examiner de plus près. Nous vous enverrons le résultat par e-mail.",
+          "CANCELED": "Vous avez retiré cette demande."
         }
       },
       "invoice": {

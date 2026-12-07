@@ -3717,6 +3717,19 @@ describe('Scheduler', () => {
       .resolves.toMatchObject(route);
   });
 
+  it.each([
+    { modelAgentKind: 'acp', providerId: 'acp-plugin:test:engine', model: 'plugin-model' },
+    { modelAgentKind: 'codex', providerId: 'openai', model: 'gpt-5' },
+  ] as const)('keeps an explicit $modelAgentKind route when unbinding an ACP schedule', async route => {
+    const { id } = await h.scheduler.create({ ...baseInput, agentKind: 'acp', targetSessionId: 'buddy', ...route });
+    await h.scheduler.update(id, { targetSessionId: undefined });
+    const reloaded = makeHarness({ storage: h.storage });
+    const fresh = { ...route, agentKind: route.modelAgentKind, targetSessionId: undefined };
+    expect(await reloaded.scheduler.get(id)).toMatchObject(fresh);
+    await reloaded.scheduler.runNow(id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([fresh]);
+  });
+
   // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19; bound switch & remote 2026-11-26):
   // unit through Scheduler.create / update. A plugin engine runs as a fresh task (with optional
   // worktree and/or another computer) or bound to an ordinary task; persistent/script shapes,
@@ -7949,6 +7962,304 @@ describe('Scheduler concurrency gate(并发闸门)', () => {
 
     runnerCtl.resolveNext();
     await tick;
+  });
+
+  // 回归: 并发闸门状态不变时应抑制每 30s 的全量 INFO 刷屏并按 5min 心跳输出；状态变更或解除重入仍及时可观测。
+  it('并发闸门状态不变持续拥塞 10 分钟仅输出首次与 5 分钟心跳（含 suppressedCount 且忽略进度/耗时漂移与行序重排）', async () => {
+    const activeCtxs: FireContext[] = [];
+    const resolvers: Array<() => void> = [];
+    const pendingTicks: Array<Promise<void>> = [];
+    // 使用依赖 this 的 logger 实例，同时验证调用方保留接收者绑定。
+    const infoCalls: Array<[string, unknown]> = [];
+    const receiverBoundLogger: Logger = {
+      info(this: Logger, msg: string, meta?: unknown) {
+        if (this !== receiverBoundLogger) throw new TypeError('logger.info lost receiver');
+        infoCalls.push([msg, meta]);
+      },
+    };
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      logger: receiverBoundLogger,
+      runnerImpl: (s, ctx) =>
+        new Promise<FireResult>((resolve) => {
+          activeCtxs.push(ctx);
+          resolvers.push(() => resolve({ sessionId: `sess-${s.id}` }));
+        }),
+    });
+
+    try {
+      // 先让 A 占满唯一槽位并稳定进入 running，再让 B/C 到点进入拥塞队列，
+      // 排除首拍 claiming → running 的正常阶段变迁，专注验证稳态拥塞 10 分钟的抑制效果。
+      const a = await h.scheduler.create({ ...baseInput, name: 'A' });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
+      pendingTicks.push(h.scheduler.tick());
+      await vi.waitFor(() => expect(activeCtxs).toHaveLength(1));
+
+      const b = await h.scheduler.create({ ...baseInput, name: 'B' });
+      const c = await h.scheduler.create({ ...baseInput, name: 'C' });
+      const congestionStart = Date.UTC(2026, 0, 1, 0, 2, 0);
+      h.clock.setTo(congestionStart);
+
+      // 10 分钟内每 30s 推进一次并触发进度更新，在第 1 个抑制窗后穿插 +1s/+2s 秒级 tick，
+      // 并在第 2 步反转 DB sync 返回行序，验证 lastProgressAt/durationMs/waitingMs 漂移与
+      // 同到期时间 gatedSchedules 行序重排都不会打破去重，且同 30s 窗内多次 tick 不重复累加 suppressedCount。
+      const origListActive = h.storage.listActive.bind(h.storage);
+      let reversedRowSyncExecuted = false;
+      await h.scheduler.tick();
+      for (let step = 1; step <= 20; step += 1) {
+        const t = congestionStart + step * 30_000;
+        h.clock.setTo(t);
+        if (step === 2) {
+          vi.spyOn(h.storage, 'listActive').mockImplementationOnce(async () => {
+            reversedRowSyncExecuted = true;
+            return (await origListActive()).reverse();
+          });
+        }
+        activeCtxs[0]!.onProgress?.();
+        await h.scheduler.tick();
+        if (step === 1) {
+          h.clock.setTo(t + 1_000);
+          await h.scheduler.tick();
+          h.clock.setTo(t + 2_000);
+          await h.scheduler.tick();
+        }
+      }
+
+      expect(reversedRowSyncExecuted).toBe(true);
+      const gateLogs = infoCalls.filter(
+        ([message]) => message === 'scheduler: concurrency gate holding due fires',
+      );
+      // 修复前 10 分钟内每 30s 输出 1 条（共 21 条）；修复后仅 t=0、t=5min、t=10min 共 3 条（下降 ~86%）。
+      expect(gateLogs).toHaveLength(3);
+      expect(gateLogs[0]![1]).toMatchObject({
+        schedulerInstanceId: 'test-scheduler',
+        processId: 1234,
+        inFlight: 1,
+        slotsInUse: 1,
+        maxConcurrentRuns: 1,
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [
+          expect.objectContaining({ scheduleId: b.id, scheduleName: 'B' }),
+          expect.objectContaining({ scheduleId: c.id, scheduleName: 'C' }),
+        ],
+      });
+      expect(gateLogs[0]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs[1]![1]).toMatchObject({
+        suppressedCount: 9,
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [
+          expect.objectContaining({ scheduleId: b.id, scheduleName: 'B' }),
+          expect.objectContaining({ scheduleId: c.id, scheduleName: 'C' }),
+        ],
+      });
+      expect(gateLogs[2]![1]).toMatchObject({ suppressedCount: 9 });
+    } finally {
+      await h.scheduler.stop();
+      while (resolvers.length > 0) resolvers.shift()?.();
+      await Promise.allSettled(pendingTicks);
+    }
+  });
+
+  it('拥塞期间阶段变化、新任务入队或旧任务顶替在 30s 节流窗后立即输出', async () => {
+    const runnerCtl = makePendingRunner();
+    const pendingTicks: Array<Promise<void>> = [];
+    const info = vi.fn();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      runnerImpl: runnerCtl.impl,
+      logger: { info },
+    });
+    const gateLogs = () =>
+      info.mock.calls.filter(
+        ([message]) => message === 'scheduler: concurrency gate holding due fires',
+      );
+
+    try {
+      const a = await h.scheduler.create({ ...baseInput, name: 'A' });
+      const b = await h.scheduler.create({ ...baseInput, name: 'B' });
+      const t0 = Date.UTC(2026, 0, 1, 0, 1, 0);
+      h.clock.setTo(t0);
+
+      // t=0: A 在 claiming 阶段被同步登记、B 被扣住 → 立即输出首条日志。
+      const tick1 = h.scheduler.tick();
+      pendingTicks.push(tick1);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(1));
+      expect(gateLogs()).toHaveLength(1);
+      expect(gateLogs()[0]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'claiming' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: b.id })],
+      });
+
+      // t=15s: A 已进入 running，但仍在 30s 节流窗内 → 不提前刷屏。
+      h.clock.setTo(t0 + 15_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(1);
+
+      // t=30s: 节流窗到期且阶段已变为 running → 立即输出（不等 5 分钟心跳）。
+      h.clock.setTo(t0 + 30_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+      expect(gateLogs()[1]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: b.id })],
+      });
+
+      // t=60s: 状态与 t=30s 一致 → 被抑制。
+      h.clock.setTo(t0 + 60_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+
+      // t=90s: 新任务 C 到点加入排队集合 → 立即感知队列增员并附带本周期 suppressedCount=1。
+      const c = await h.scheduler.create({ ...baseInput, name: 'C', intervalMs: 1_000 });
+      h.clock.setTo(t0 + 90_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(3);
+      expect(gateLogs()[2]![1]).toMatchObject({
+        suppressedCount: 1,
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [
+          expect.objectContaining({ scheduleId: b.id }),
+          expect.objectContaining({ scheduleId: c.id }),
+        ],
+      });
+
+      // t=120s: A 结束释放槽位，B 顶替入槽、仅剩 C 排队 → 立即输出。
+      h.clock.setTo(t0 + 120_000);
+      runnerCtl.resolveNext();
+      await tick1;
+      const tick2 = h.scheduler.tick();
+      pendingTicks.push(tick2);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(2));
+      expect(gateLogs()).toHaveLength(4);
+      expect(gateLogs()[3]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: b.id })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: c.id })],
+      });
+    } finally {
+      await h.scheduler.stop();
+      while (runnerCtl.pendingCount() > 0) runnerCtl.resolveNext();
+      await Promise.allSettled(pendingTicks);
+    }
+  });
+
+  it('拥塞解除后重入、stop 重启与时钟回拨均正确复位门控日志状态且保留 30s 防抖动保护', async () => {
+    const runnerCtl = makePendingRunner();
+    const pendingTicks: Array<Promise<void>> = [];
+    const info = vi.fn();
+    const h = makeHarness({
+      maxConcurrentRuns: 1,
+      runnerImpl: runnerCtl.impl,
+      logger: { info },
+    });
+    const gateLogs = () =>
+      info.mock.calls.filter(
+        ([message]) => message === 'scheduler: concurrency gate holding due fires',
+      );
+
+    try {
+      await h.scheduler.start();
+      const a = await h.scheduler.create({ ...baseInput, name: 'A' });
+      h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 0));
+      const aTick = h.scheduler.tick();
+      pendingTicks.push(aTick);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(1));
+
+      const b = await h.scheduler.create({ ...baseInput, name: 'B', intervalMs: 1_000 });
+      const t0 = Date.UTC(2026, 0, 1, 0, 1, 10);
+      h.clock.setTo(t0);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(1);
+
+      // t=30s: 暂停 B 使 due=0（拥塞解除），复位签名与抑制计数。
+      h.clock.setTo(t0 + 30_000);
+      await h.scheduler.pause(b.id);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(1);
+
+      // t=60s: 恢复 B 并立即再次到点，此时同一条 A 仍在途、签名与 t=0 完全一致且距 t=0 仅 60s (< 5min)；
+      // 因拥塞已解除过，必须立即输出新拥塞首条日志，不能被历史签名误抑制到 5min。
+      h.clock.setTo(t0 + 55_000);
+      await h.scheduler.resume(b.id);
+      h.clock.setTo(t0 + 60_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+      expect(gateLogs()[1]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs()[1]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: a.id, phase: 'running' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: b.id })],
+      });
+
+      // t=65s..70s: 30s 窗口内快速解除再重入（抖动）仍受 30s 节流保护，不放大日志量。
+      h.clock.setTo(t0 + 65_000);
+      await h.scheduler.pause(b.id);
+      await h.scheduler.tick();
+      h.clock.setTo(t0 + 68_000);
+      await h.scheduler.resume(b.id);
+      h.clock.setTo(t0 + 70_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(2);
+
+      // 验证 gated === 0（槽位释放且 due.length > 0 全量放行）同样复位抑制计数，不会把历史计数带入下一次拥塞。
+      h.clock.setTo(t0 + 90_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(3);
+      h.clock.setTo(t0 + 120_000);
+      await h.scheduler.tick(); // 状态不变，累计 suppressedCount = 1
+      expect(gateLogs()).toHaveLength(3);
+      runnerCtl.resolveNext();
+      await aTick;
+      h.clock.setTo(t0 + 125_000);
+      const bTick = h.scheduler.tick(); // due=[b], slots=1 → gated=0，清空历史 suppressedCount
+      pendingTicks.push(bTick);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(2));
+      const c = await h.scheduler.create({ ...baseInput, name: 'C', intervalMs: 1_000 });
+      h.clock.setTo(t0 + 130_000);
+      await h.scheduler.tick(); // 距上次日志(t0+90s)已 40s >= 30s，立即输出且无残留 suppressedCount
+      expect(gateLogs()).toHaveLength(4);
+      expect(gateLogs()[3]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs()[3]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: b.id, phase: 'running' })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: c.id })],
+      });
+
+      // stop() + start() 开启新生命周期：即使距上次日志不足 30s（仅 6s），首次拥塞也立即输出。
+      await h.scheduler.stop();
+      runnerCtl.resolveNext();
+      await bTick;
+      await h.scheduler.pause(a.id);
+      await h.scheduler.pause(b.id);
+      await h.scheduler.pause(c.id);
+      h.clock.setTo(t0 + 135_000);
+      await h.scheduler.start();
+      const d = await h.scheduler.create({ ...baseInput, name: 'D', intervalMs: 1_000 });
+      const e = await h.scheduler.create({ ...baseInput, name: 'E', intervalMs: 1_000 });
+      h.clock.setTo(t0 + 136_000);
+      const restartTick = h.scheduler.tick();
+      pendingTicks.push(restartTick);
+      await vi.waitFor(() => expect(h.runner.fire).toHaveBeenCalledTimes(3));
+      expect(gateLogs()).toHaveLength(5);
+      expect(gateLogs()[4]![1]).not.toHaveProperty('suppressedCount');
+      expect(gateLogs()[4]![1]).toMatchObject({
+        inFlightRuns: [expect.objectContaining({ scheduleId: d.id })],
+        gatedSchedules: [expect.objectContaining({ scheduleId: e.id })],
+      });
+
+      // 时钟回拨（now < lastGateLogAt）：先在 +30s 让 d(claiming→running) 刷新 lastGateLogAt=t0+166s，
+      // 再回拨至 t0+150s（仍晚于 e.nextFireAt=t0+136s 保持拥塞），验证不会因负差值静默卡死且能按新基线恢复 30s 节流。
+      h.clock.setTo(t0 + 166_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(6);
+      h.clock.setTo(t0 + 150_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(7);
+      h.clock.setTo(t0 + 160_000);
+      await h.scheduler.tick();
+      expect(gateLogs()).toHaveLength(7);
+    } finally {
+      await h.scheduler.stop();
+      while (runnerCtl.pendingCount() > 0) runnerCtl.resolveNext();
+      await Promise.allSettled(pendingTicks);
+    }
   });
 
   it('runNow 合法超额时标明来源，完成终态仍配对释放', async () => {

@@ -1149,12 +1149,13 @@ describe('automation-generated sessions', () => {
       new URL('../features/scheduler/components/RunHistoryCard.tsx', import.meta.url),
       'utf8',
     );
-    expect(schedulerPageSource).toContain('useScheduleUnreadRunCounts(sorted)');
-    expect(taskListPaneSource).toContain('unreadRunCounts.get(s.id) ?? 0');
+    expect(schedulerPageSource).toContain('useMultiDeviceScheduleUnreadRunCounts(items)');
+    expect(taskListPaneSource).toContain('unreadRunCounts.get(item.key) ?? 0');
     expect(taskListCellSource).toContain('<AttentionDot');
     expect(schedulerPageSource).not.toContain('markScheduleRunsRead(selectedId)');
+    expect(schedulerPageSource).not.toContain('markScheduleRunsRead(selectedKey)');
     // 标已读走 …AndSync 包装(IPC settle 后无条件本地刷新,main no-op 不广播时红点也能自愈)
-    expect(runHistoryCardSource).toContain('markScheduleRunReadAndSync(run.id)');
+    expect(runHistoryCardSource).toContain('markScheduleRunReadAndSync(run.id');
   });
 
   it('uses the sidebar run index instead of a fixed per-schedule history limit', () => {
@@ -1276,9 +1277,10 @@ describe('automation-generated sessions', () => {
     expect(sidebarSource).not.toContain(
       "t('ccAgent.layout.markedAsRead', { count: unreadRunIds.length })",
     );
-    expect(schedulerPageSource).toContain('getFocusedScheduleStatusFilter(schedules, focusId)');
-    expect(schedulerPageSource).toContain('setEditing(focused)');
-    expect(schedulerPageSource).toContain('setFormOpen(true)');
+    expect(schedulerPageSource).toContain('export function getFocusedScheduleStatusFilter');
+    expect(schedulerPageSource).toContain('matchFocusedItem(items)');
+    expect(schedulerPageSource).toContain('openEditDialog(focused)');
+    expect(schedulerPageSource).toContain('openForm(');
     expect(schedulerPageSource).toContain('requestDeleteSchedule({');
   });
 
@@ -1291,11 +1293,11 @@ describe('automation-generated sessions', () => {
     expect(deleteHookSource).toContain(
       "export type ScheduleGeneratedSessionDisposition = 'keep' | 'archive' | 'delete'",
     );
-    expect(deleteHookSource).toContain('window.electronAPI.maker.schedule.listRuns(');
+    expect(deleteHookSource).toContain('listScheduleRunsOnDevice(');
     expect(deleteHookSource).toContain('RUNS_PER_DELETE_PREVIEW_LIMIT');
     expect(deleteHookSource).toContain('target.knownSessionIds ?? []');
-    expect(deleteHookSource).toContain('window.electronAPI.maker.projectAutomation.removeSchedule');
-    expect(deleteHookSource).toContain('window.electronAPI.maker.schedule.delete(target.id)');
+    expect(deleteHookSource).toContain('removeProjectAutomationOnDevice(');
+    expect(deleteHookSource).toContain('deleteScheduleOnDevice(target.deviceId, target.id)');
     expect(deleteHookSource).toContain("if (disposition === 'keep') return []");
     expect(deleteHookSource).toContain(
       "sessionService.update(sessionId, { status: 'archived', pinnedAt: null })",

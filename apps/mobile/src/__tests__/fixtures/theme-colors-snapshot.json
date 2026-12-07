@@ -80,6 +80,9 @@
     "swipeActionNeutral": "#8e8e93",
     "swipeActionArchive": "#3b82f6",
     "swipeActionText": "#fbfbfa",
+    "avatarMonochromeDesaturate": "#808080",
+    "avatarMonochromePhotoVeil": "rgba(15, 15, 14, 0.14)",
+    "avatarMonochromeMonogramVeil": "rgba(15, 15, 15, 0.06)",
     "login": {
       "bgBase": "#EDEDED",
       "brandAccent": "#DF0C27",
@@ -219,6 +222,9 @@
     "swipeActionNeutral": "#636366",
     "swipeActionArchive": "#3b82f6",
     "swipeActionText": "#fbfbfa",
+    "avatarMonochromeDesaturate": "#808080",
+    "avatarMonochromePhotoVeil": "rgba(6, 6, 6, 0.24)",
+    "avatarMonochromeMonogramVeil": "rgba(255, 255, 255, 0.05)",
     "login": {
       "bgBase": "#1F1F1E",
       "brandAccent": "#DF0C27",

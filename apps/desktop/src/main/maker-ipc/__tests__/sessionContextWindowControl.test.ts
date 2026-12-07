@@ -60,6 +60,27 @@ describe('projectSessionContextWindow', () => {
   it('is unavailable without bounds', () => {
     expect(projectSessionContextWindow(source(null))).toMatchObject({ available: false, options: [], currentWindow: null });
   });
+
+  // #15984: the route lives only on the computer running the engine, which settles the budget.
+  // The window it actually runs with wins over the saved value; the saved value stays in `budget`.
+  it('reports the running window when this computer cannot resolve the route', () => {
+    const remote: SessionContextWindowBounds = {
+      providerId: null, defaultWindow: null, maxWindow: null, modelLimit: null, budget: 1_000_000, budgetCustomized: true,
+      defaultEffectiveWindow: null, maxEffectiveWindow: null, effectiveWindowsReported: true,
+    };
+    expect(projectSessionContextWindow({ ...source(remote), runtimeWindow: 800_000 }))
+      .toMatchObject({ available: false, currentWindow: 800_000, budget: 1_000_000, customized: true });
+    // No live engine (or none reported yet): the saved value is what the next start requests.
+    expect(projectSessionContextWindow(source(remote)).currentWindow).toBe(1_000_000);
+    expect(projectSessionContextWindow({ ...source(remote), runtimeWindow: 0 }).currentWindow).toBe(1_000_000);
+  });
+
+  it('keeps the selected tier when this computer resolves the route', () => {
+    const view = projectSessionContextWindow({
+      ...source(bounds(400_000, 1_000_000, { budget: 700_000, budgetCustomized: true })), runtimeWindow: 400_000,
+    });
+    expect(view.currentWindow).toBe(700_000);
+  });
 });
 
 describe('resolveSessionContextWindowBudget', () => {
@@ -146,6 +167,19 @@ describe('session control service: context window', () => {
     const beforeMutation = vi.fn(async () => { throw new Error('revoked'); });
     await expect(svc.setSessionContextWindow({ targetSessionId: 't', window: 700_000, beforeMutation })).rejects.toThrow('revoked');
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('reads the live engine window for the view', async () => {
+    const remote: SessionContextWindowBounds = {
+      providerId: null, defaultWindow: null, maxWindow: null, modelLimit: null, budget: 1_000_000, budgetCustomized: true,
+      defaultEffectiveWindow: null, maxEffectiveWindow: null, effectiveWindowsReported: true,
+    };
+    const { svc } = service({
+      readSessionContextWindow: async () => source(remote),
+      getLiveSession: (() => ({ getUsageSnapshot: () => ({ contextWindow: 1_000_000 }) })) as never,
+    });
+    expect(await svc.getSessionContextWindow({ targetSessionId: 't' }))
+      .toMatchObject({ ok: true, contextWindow: { available: false, currentWindow: 1_000_000 } });
   });
 
   it('rejects out-of-range values, plugin-engine tasks, missing tasks and routes without a window', async () => {

@@ -283,7 +283,7 @@ export interface RemoteHandleDeps {
   /** 本机 MCP 身份引用的 vendorOptions 同步更新。 */
   onVendorOptions?: (patch: Record<string, unknown>) => void;
   /** 模型 / 推理强度 / 快速模式 / 思考开关变化(连回对方时按最新值打开)。 */
-  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort }) => void;
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
   onEffort?: (effort: Effort) => void;
   onFastMode?: (enabled: boolean | 'ultrafast') => void;
   onThinkingEnabled?: (enabled: boolean) => void;
@@ -298,6 +298,8 @@ export interface RemoteHandleDeps {
   listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
   /** 停止本机执行器管理的一条后台命令；不属于本执行器时返回 false。 */
   stopLocalBackgroundTask?(taskId: string): boolean;
+  /** 本机执行器后台命令(运行中或已结束、尚未清理)的输出文件；不属于本执行器时返回 undefined。 */
+  findLocalBackgroundTaskOutputFile?(taskId: string): string | undefined;
   /** 远端重连成功后读取一次性本机后台命令说明；仅在 send 被确认受理后调用 consume() 消费。 */
   peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
 }
@@ -846,6 +848,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       if (remote.length === 0) return local;
       const seen = new Set(remote.map((task) => task.taskId));
       return [...remote, ...local.filter((task) => !seen.has(task.taskId))];
+    },
+    findBackgroundTaskOutputFile: (taskId: string) => {
+      const local = deps.findLocalBackgroundTaskOutputFile?.(taskId);
+      if (local) return local;
+      const remote = Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : [];
+      return remote.find((task) => task.taskId === taskId)?.outputFile;
     },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
     requiresRuntimeRecycleForExtraDirs: () => {

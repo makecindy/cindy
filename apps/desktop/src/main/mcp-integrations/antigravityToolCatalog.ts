@@ -61,8 +61,11 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   orca_worker_bridge: [['send_to_lead', 'Report to the Lead.'], ['read_lead'], ['lead_status']],
   cindy_helper: [
     ['list_tools', 'Find Cindy controls and capabilities; returns the next call.'],
-    ['call_tool', 'Call a tool that list_tools returned.'],
+    // The question tools live outside the gateway registry, so list_tools/call_tool never
+    // surface them. Under a tight shared budget they must outrank call_tool, which (with
+    // everything else here) run_tool can still reach.
     ['ask_user_question_async'],
+    ['call_tool', 'Call a tool that list_tools returned.'],
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],

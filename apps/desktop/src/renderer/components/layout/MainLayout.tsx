@@ -1005,7 +1005,9 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'plugin') {
-        navigate(`/plugins?market=${encodeURIComponent(payload.pluginId)}`);
+        navigate(`/plugins?market=${encodeURIComponent(payload.pluginId)}`, {
+          state: { pluginInstallEntry: { pluginId: payload.pluginId, source: 'market_share', dataOwnerId, dataOwnerGeneration } },
+        });
         return;
       }
       if (payload.type === 'gift-card') {
@@ -1196,6 +1198,7 @@ export function MainLayout() {
   // 面板自身的关闭按钮继续只负责收起内嵌面板。
   const handleCloseRightSidebar = useStableCallback(() => {
     if (rsbDetached || isRightSidebarCollapsed) return;
+    onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
     writeCollapsedFor(rightSidebarSessionId, true);
     setIsRightSidebarCollapsed(true);
@@ -1341,6 +1344,7 @@ export function MainLayout() {
   // - true:`<main>` 加 hidden(display:none),RSB 走 flex-1 占满整个非左栏区
   // - 全局 Esc 拦截退出 maximize(只在 maximize 态绑监听,避免抢占其它 Esc 行为)
   // - 折叠 RSB 时自动退出(否则 maximize 状态下点折叠会导致主区 hidden + RSB 也 0 宽 → 全黑)
+  // - Review 折叠后重开同一页签时恢复最大化，仅在当前窗口记忆。
   // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致;
   //   例外是插件页签:用户亲手最大化过的插件,其页签再成为当前页签时自动最大化
   //   (useRememberedPluginMaximize,记忆存在插件放置记忆里)
@@ -1376,18 +1380,19 @@ export function MainLayout() {
     });
   const {
     onActiveTabChange: rememberRightSidebarActiveTab,
+    onUserCollapse: onUserCollapseRightSidebar,
     toggleMaximize: handleMaximizeRightSidebar,
     exitMaximize: exitRightSidebarMaximize,
   } = useRememberedPluginMaximize({
     sessionId: rightSidebarSessionId,
     maximized: isRightSidebarMaximized,
     setMaximized: setIsRightSidebarMaximized,
-    canMaximize:
+    sidebarPresent:
       rightSidebarMounted &&
       rightSidebarPaneAvailable &&
       !rightSidebarForceCollapsed &&
-      !isRightSidebarCollapsed &&
       !rsbDetached,
+    collapsed: isRightSidebarCollapsed,
   });
   useRightSidebarMaximizeEscape(isRightSidebarMaximized, exitRightSidebarMaximize);
   // 折叠 RSB / session 切换 / 主路由切走聊天视图 → 自动退出 maximize。

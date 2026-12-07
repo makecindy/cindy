@@ -123,3 +123,13 @@ describe('sidebar multi-selection archive', () => {
     expect(mocks.confirm.mock.calls[0][0].description).not.toContain('dirtyWorktreeWarning');
   });
 });
+
+it('unsupported binding status does not dispatch archive for the local task', async () => {
+  Object.assign(window.electronAPI, { hostClientMode: true });
+  vi.mocked(window.electronAPI.binding.resolveSession).mockRejectedValueOnce(
+    Object.assign(new Error('unsupported'), { code: 'UNSUPPORTED_CAPABILITY' }),
+  );
+  const { result } = mount();
+  await act(async () => { await result.current.archive(); });
+  expect(sessionService.setStatus).not.toHaveBeenCalled();
+});
