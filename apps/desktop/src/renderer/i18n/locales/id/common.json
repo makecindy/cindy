@@ -23482,7 +23482,8 @@
       "remoteDirLabel": "Direktori kerja di {{device}}",
       "remoteDirChat": "Obrolan",
       "remoteDirPath": "Tentukan direktori",
-      "remoteDirChatHint": "Buat sesi obrolan di {{device}} tanpa menautkannya ke proyek.",
+      "remoteDirChatHint": "Worker akan bekerja di direktori baru miliknya sendiri di {{device}}, tanpa mengubah proyek apa pun.",
+      "remoteDirProjectHint": "Worker akan membuat perubahan langsung di {{project}} pada {{device}}. Pembuatan worktree baru untuk Worker di komputer lain belum didukung.",
       "remoteDirPathHint": "Diperiksa di {{device}}. Jika tidak ada, pembuatan gagal; direktori di komputer ini tidak pernah dipakai sebagai gantinya.",
       "remoteDirInvalid": "Masukkan path absolut di {{device}}.",
       "errors": {

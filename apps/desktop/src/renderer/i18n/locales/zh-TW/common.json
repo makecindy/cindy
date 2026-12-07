@@ -23389,7 +23389,8 @@
       "remoteDirLabel": "{{device}} 上的工作目錄",
       "remoteDirChat": "對話",
       "remoteDirPath": "指定目錄",
-      "remoteDirChatHint": "在 {{device}} 上建立對話任務，不連結專案。",
+      "remoteDirChatHint": "Worker 會在 {{device}} 上使用自己的新目錄工作，不更動任何專案。",
+      "remoteDirProjectHint": "將直接在 {{device}} 的 {{project}} 中修改。其他電腦上暫不支援為 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上檢查；不存在時報錯，不會換成這台電腦的目錄。",
       "remoteDirInvalid": "請輸入 {{device}} 上的絕對路徑。",
       "errors": {

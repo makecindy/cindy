@@ -190,6 +190,9 @@ interface FolderPickerPopoverProps {
   projectOptions?: readonly FolderPickerOption[];
   allowDialogue?: boolean;
   allowRemove?: boolean;
+  /** Generate project monograms locally without reading project settings or icons. */
+  staticProjectIcons?: boolean;
+  alwaysShowProjectSearch?: boolean;
   /**
    * 非空 = 项目区列的是这台对端设备的项目(本机时不传)。只用于空态文案与「浏览文件夹」
    * 的目标设备,行本身的归属仍看每个 option 的 remoteDevice。
@@ -217,6 +220,8 @@ export function FolderPickerPopover({
   projectOptions,
   allowDialogue = true,
   allowRemove = true,
+  staticProjectIcons = false,
+  alwaysShowProjectSearch = false,
   deviceScope,
   onRemoveRemoteProject,
   onAddRemoteProject,
@@ -254,7 +259,7 @@ export function FolderPickerPopover({
   const [projectScrollEl, setProjectScrollEl] = useState<HTMLDivElement | null>(null);
   const [scrollFade, setScrollFade] = useState({ top: false, bottom: false });
   const showProjectSearch =
-    isProjectPicker && effectiveProjectOptions.length >= PROJECT_SEARCH_MIN_COUNT;
+    isProjectPicker && (alwaysShowProjectSearch || effectiveProjectOptions.length >= PROJECT_SEARCH_MIN_COUNT);
   const activeProjectQuery = showProjectSearch ? projectQuery.trim() : '';
   const visibleProjectOptions = useMemo(
     () => filterFolderPickerOptions(effectiveProjectOptions, activeProjectQuery),
@@ -392,7 +397,7 @@ export function FolderPickerPopover({
           )}
         >
           <span aria-hidden="true" className={cn('shrink-0', project.missing && 'opacity-50')}>
-            <PickerProjectIcon project={project} />
+            {staticProjectIcons ? <ProjectIcon value={null} projectKey={project.path} projectName={project.name} automaticEnabled={false} size={24} /> : <PickerProjectIcon project={project} />}
           </span>
           <div className="flex min-w-0 flex-1 flex-col items-start">
             <span
@@ -477,6 +482,52 @@ export function FolderPickerPopover({
     // If canceled, popover stays open per spec
   };
 
+  const projectSearch = showProjectSearch ? (
+    <div className="sticky top-0 z-10 bg-[var(--folder-picker-bg)] px-1 pb-1">
+      <SearchInput
+        surface="panel"
+        inputRef={projectSearchRef}
+        value={projectQuery}
+        onChange={(value) => {
+          setProjectQuery(value);
+          resetHighlight();
+          if (projectScrollEl) projectScrollEl.scrollTop = 0;
+        }}
+        onKeyDown={(e) => {
+          // 弹层经 portal 渲染,React 事件仍会冒泡到所在的输入区;搜索框的按键只归它自己。
+          e.stopPropagation();
+          // 输入法组字时的回车与方向键属于候选词,不动列表。
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            const last = visibleProjectOptions.length - 1;
+            if (last < 0) return;
+            e.preventDefault();
+            // 首尾停住不循环;尚无高亮时 ↓ 进首项、↑ 进末项。
+            const next =
+              e.key === 'ArrowDown'
+                ? Math.min(highlightIndex + 1, last)
+                : highlightIndex < 0
+                  ? last
+                  : Math.max(highlightIndex - 1, 0);
+            setHighlightIndex(next);
+            // 焦点留在搜索框,只把高亮行滚进可视区(行已在 DOM,无需等重渲染)。
+            projectScrollEl
+              ?.querySelector<HTMLElement>(`[data-folder-picker-index="${next}"]`)
+              ?.scrollIntoView?.({ block: 'nearest' });
+            return;
+          }
+          if (e.key !== 'Enter') return;
+          const target = visibleProjectOptions[highlightIndex];
+          if (!target) return;
+          e.preventDefault();
+          void handleSelectPath(target.path, 'project', target);
+        }}
+        placeholder={t('newChat.folderPicker.searchProjects')}
+        aria-label={t('newChat.folderPicker.searchProjects')}
+      />
+    </div>
+  ) : null;
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
@@ -524,6 +575,7 @@ export function FolderPickerPopover({
         >
           {isProjectPicker && (
             <>
+              {alwaysShowProjectSearch && projectSearch}
               {allowDialogue && (
                 <>
                   <div className="px-3 py-2">
@@ -553,51 +605,7 @@ export function FolderPickerPopover({
                   {t('newChat.folderPicker.projects')}
                 </span>
               </div>
-              {showProjectSearch && (
-                <div className="sticky top-0 z-10 bg-[var(--folder-picker-bg)] px-1 pb-1">
-                  <SearchInput
-                    surface="panel"
-                    inputRef={projectSearchRef}
-                    value={projectQuery}
-                    onChange={(value) => {
-                      setProjectQuery(value);
-                      resetHighlight();
-                      if (projectScrollEl) projectScrollEl.scrollTop = 0;
-                    }}
-                    onKeyDown={(e) => {
-                      // 弹层经 portal 渲染,React 事件仍会冒泡到所在的输入区;搜索框的按键只归它自己。
-                      e.stopPropagation();
-                      // 输入法组字时的回车与方向键属于候选词,不动列表。
-                      if (e.nativeEvent.isComposing) return;
-                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                        const last = visibleProjectOptions.length - 1;
-                        if (last < 0) return;
-                        e.preventDefault();
-                        // 首尾停住不循环;尚无高亮时 ↓ 进首项、↑ 进末项。
-                        const next =
-                          e.key === 'ArrowDown'
-                            ? Math.min(highlightIndex + 1, last)
-                            : highlightIndex < 0
-                              ? last
-                              : Math.max(highlightIndex - 1, 0);
-                        setHighlightIndex(next);
-                        // 焦点留在搜索框,只把高亮行滚进可视区(行已在 DOM,无需等重渲染)。
-                        projectScrollEl
-                          ?.querySelector<HTMLElement>(`[data-folder-picker-index="${next}"]`)
-                          ?.scrollIntoView?.({ block: 'nearest' });
-                        return;
-                      }
-                      if (e.key !== 'Enter') return;
-                      const target = visibleProjectOptions[highlightIndex];
-                      if (!target) return;
-                      e.preventDefault();
-                      void handleSelectPath(target.path, 'project', target);
-                    }}
-                    placeholder={t('newChat.folderPicker.searchProjects')}
-                    aria-label={t('newChat.folderPicker.searchProjects')}
-                  />
-                </div>
-              )}
+              {!alwaysShowProjectSearch && projectSearch}
               <div
                 ref={setProjectScrollEl}
                 data-folder-picker-scroll="true"

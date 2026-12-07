@@ -23389,7 +23389,8 @@
       "remoteDirLabel": "{{device}} 之工作目錄",
       "remoteDirChat": "言談",
       "remoteDirPath": "擇目錄",
-      "remoteDirChatHint": "於 {{device}} 立言談差事，不繫於案。",
+      "remoteDirChatHint": "Worker 於 {{device}} 自用新目錄，不改諸案。",
+      "remoteDirProjectHint": "徑改 {{device}} 之 {{project}}。他機暫不支援為 Worker 新立 worktree。",
       "remoteDirPathHint": "於 {{device}} 查驗；不存則報謬，不以此機之目錄代之。",
       "remoteDirInvalid": "請書 {{device}} 上之絕對路徑。",
       "errors": {
