@@ -177,9 +177,12 @@ it('re-verifies cold-start legacy statements once Agent-Net directory loads, fla
   const offAccepted = onAgentNetAttestationAccepted((peer) => { acceptedPeers.push(peer); });
   // Before Agent-Net finishes starting (`current === null`), all three peers pass cold-start verification:
   // 1) broken-mac: known in Agent-Net directory, but sent NO proof (403 fallback)
-  // 2) legit-off-mac: known in Agent-Net directory, sent a valid signed "off" proof
+  // 2) legit-off-mac: sent a valid signed "off" proof with a clock 80 seconds behind
   // 3) v1-only-phone: never enrolled in Agent-Net
+  const receivedAt = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(receivedAt - 80_000);
   const legitOffProof = createTransportModeProof(legitOffPeer, 'device-a', 'req-off', false);
+  clock.mockReturnValue(receivedAt);
   expect(verifyAgentNetTransportAttestation('broken-mac', 'req-broken', undefined)).toBe(true);
   expect(verifyAgentNetTransportAttestation('legit-off-mac', 'req-off', legitOffProof)).toBe(true);
   expect(verifyAgentNetTransportAttestation('v1-only-phone', 'req-v1', undefined)).toBe(true);
@@ -204,6 +207,8 @@ it('re-verifies cold-start legacy statements once Agent-Net directory loads, fla
   const openSpy = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValueOnce(sock as unknown as AgentNetWorkerSocket);
 
   try {
+    // Startup must not age a proof that was fresh when the handshake arrived.
+    clock.mockReturnValue(receivedAt + 20_000);
     await createAgentNetAppSocket();
     expect(failedPeers).toEqual([{ peer: 'broken-mac', reason: 'missing-proof' }]);
     expect(acceptedPeers).toEqual(['legit-off-mac']);

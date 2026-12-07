@@ -26,16 +26,21 @@ export type TransportStatementEvaluation =
   | { accepted: true }
   | { accepted: false; reason: TransportStatementRejectReason };
 
+interface TransportStatementOptions {
+  offOnly?: boolean;
+  proofReceivedAt?: number;
+}
+
 /**
  * `offOnly`: the device is no longer in the signed directory (revoked on Agent-Net, e.g. after a Device Link deletion) and
  * `certificate` is the one it last had there. Its own "off" still lets its Device Link links through, as for any device not on
  * Agent-Net (it must be in the Device Link list, `accepted`); "on" is refused.
  */
 export function evaluateTransportStatement(rootPublicKey: string, certificate: DeviceCertificate | undefined, to: string,
-  requestId: string, proof: unknown, accepted = true, options: { offOnly?: boolean } = {}): TransportStatementEvaluation {
+  requestId: string, proof: unknown, accepted = true, options: TransportStatementOptions = {}): TransportStatementEvaluation {
   if (!certificate) return { accepted: false, reason: 'no-certificate' };
   if (proof === undefined || proof === null) return { accepted: false, reason: 'missing-proof' };
-  if (!verifyTransportModeProof(certificate, to, requestId, proof)) return { accepted: false, reason: 'invalid-proof' };
+  if (!verifyTransportModeProof(certificate, to, requestId, proof, options.proofReceivedAt)) return { accepted: false, reason: 'invalid-proof' };
   const issuedAt = certificate.issuedAt;
   if (!options.offOnly && verifyCertificate(rootPublicKey, certificate)) return { accepted: true };
   if (proof.enabled !== false) return { accepted: false, reason: 'expired-or-revoked-enabled' };
@@ -45,6 +50,6 @@ export function evaluateTransportStatement(rootPublicKey: string, certificate: D
 }
 
 export function acceptTransportStatement(rootPublicKey: string, certificate: DeviceCertificate | undefined, to: string,
-  requestId: string, proof: unknown, accepted = true, options: { offOnly?: boolean } = {}): boolean {
+  requestId: string, proof: unknown, accepted = true, options: TransportStatementOptions = {}): boolean {
   return evaluateTransportStatement(rootPublicKey, certificate, to, requestId, proof, accepted, options).accepted;
 }

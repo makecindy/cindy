@@ -3910,7 +3910,7 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
   const { root, bootstrap } = createPrivateNetwork('Test Host network', generateIdentity('root-agent-net-on'));
   const secrets = new Map(), rejoins = [], enrollments = [];
   let directory = async () => new Response(JSON.stringify({ rootPublicKey: bootstrap.rootPublicKey, devices: [] }), { status: 200 });
-  let directoryReads = 0, listed = null;
+  let directoryReads = 0, listed = null, enrollmentNeedsApproval = false;
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', getWsUrl: () => 'ws://127.0.0.1:9',
     getToken: async () => null, canRegister: () => true, profileHold: () => null,
@@ -3922,6 +3922,7 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
       writeSecret: async (key, value) => { secrets.set(key, value); },
       enroll: async (_base, body) => {
         enrollments.push(body.rejoin === true ? 'rejoin' : 'enroll');
+        if (enrollmentNeedsApproval) throw new ServerApiError('DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 403, 'Approval required');
         return { rootPublicKey: bootstrap.rootPublicKey,
           certificate: issueCertificate(root, { networkId: 'account:test', subject: 'agent-net-on-owner', identity: body, role: 'member' }) };
       },
@@ -3969,6 +3970,13 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
     assert.equal(host.state().agentNet.enabled, true);
   }
   assert.deepEqual([rejoins, enrollments], [['/api/device-link/rejoin'], ['rejoin']]);
+
+  enrollmentNeedsApproval = true;
+  assert.deepEqual((await host.rejoin()).rejoin, {
+    result: 'rejoined',
+    agentNet: 'requires-approval',
+    hint: 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.',
+  });
 });
 
 // Test value (engineering-conventions §3.2)

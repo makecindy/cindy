@@ -754,9 +754,8 @@ function reverifyColdStartAttestations(socket: AgentNetAppSocket, directoryConfi
       continue;
     }
     coldStartPendingStatements.delete(peer);
-    // Do not fault a signed proof that simply aged past the 90s proof window while Agent-Net was offline.
-    if (saved.proof != null && Date.now() - saved.at > 60_000) continue;
-    if (!verifyAgentNetTransportAttestation(peer, saved.requestId, saved.proof)) {
+    // Check freshness at receipt, and the directory, certificate and authorization at recheck.
+    if (!verifyAgentNetTransportAttestation(peer, saved.requestId, saved.proof, saved.at)) {
       const detail = lastAgentNetAttestationRejection(peer);
       for (const listener of coldStartAttestationFailedListeners) {
         try { listener(peer, detail); } catch (error) { agentNetLog.warn('agent-net cold-start attestation listener failed', error); }
@@ -764,7 +763,7 @@ function reverifyColdStartAttestations(socket: AgentNetAppSocket, directoryConfi
     }
   }
 }
-export function verifyAgentNetTransportAttestation(peer: string, requestId: string, proof: unknown): boolean {
+export function verifyAgentNetTransportAttestation(peer: string, requestId: string, proof: unknown, proofReceivedAt?: number): boolean {
   if (!current) {
     if (isAgentNetActive()) {
       if (coldStartPendingStatements.size >= 256 && !coldStartPendingStatements.has(peer)) {
@@ -791,7 +790,7 @@ export function verifyAgentNetTransportAttestation(peer: string, requestId: stri
     const offOnly = !certificate;
     const cert = certificate ?? current.lastKnownCertificateFor?.(peer);
     const result = evaluateTransportStatement(api.rootPublicKey, cert, current.deviceId, requestId, proof,
-      agentNetDeviceAccepted(peer), offOnly ? { offOnly: true } : undefined);
+      agentNetDeviceAccepted(peer), { offOnly, proofReceivedAt });
     if (result.accepted) {
       lastAttestationRejections.delete(peer);
       notifyAttestationAccepted(peer);
