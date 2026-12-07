@@ -5694,7 +5694,7 @@ export function createTurnRunner(
       const existing = sessionStates.get(session.id);
       if (existing) {
         const changesDestination = existing.userId !== userId ||
-          ((route?.attached || route?.replyInputBound || route?.nativeChannel) && existing.scopeKey !== route.scopeKey);
+          ((route?.attached || route?.replyInputBound || route?.nativeChannel || route?.companionChannel) && existing.scopeKey !== route.scopeKey);
         if (changesDestination && (existing.scheduledTranspond || existing.pendingTranspondFinals > 0 ||
             existing.queue.length > 0 || existing.makerSession.isTurnRunning({ excludePreparingSend: true }))) {
           throw new ChannelReplyUnavailableError();
@@ -5714,6 +5714,9 @@ export function createTurnRunner(
           existing.scopeKey = route.scopeKey;
         }
         if (route?.companionChannel) {
+          existing.attached = false;
+          existing.userId = userId;
+          existing.scopeKey = route.scopeKey;
           existing.botLane = 'channel';
           existing.preserveSessionConfig = true;
         }

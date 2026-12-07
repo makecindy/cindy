@@ -121,7 +121,7 @@ export class FileDeliveryLedger {
     this.tail = run.catch(() => undefined);
     return run;
   }
-  deliver(key: string, assertCurrent: () => void, send: () => Promise<FileDeliveryReceipt>, payload?: FileDeliveryPayload): Promise<FileDeliveryReceipt> {
+  deliver(key: string, assertCurrent: () => void, send: () => Promise<FileDeliveryReceipt>, payload?: FileDeliveryPayload, assertStorageCurrent: () => void = assertCurrent): Promise<FileDeliveryReceipt> {
     const run = this.tail.then(async () => {
       assertCurrent();
       const ledger = this.read();
@@ -162,7 +162,8 @@ export class FileDeliveryLedger {
         entry.reason = safeToRetry ? receipt.reason : 'DELIVERY_UNKNOWN';
         receipt = { ok: false, reason: entry.reason };
       }
-      save();
+      assertStorageCurrent();
+      this.storage.write(JSON.stringify(ledger));
       return receipt;
     });
     this.tail = run.catch(() => undefined);

@@ -184,7 +184,7 @@ describe('Feishu parent-chat file reuse', () => {
         let active = true;
         mocks.createFile.mockImplementationOnce(async () => { active = false; return { file_key: 'late' }; });
         await expect(outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'second-task', undefined, () => active))
-          .rejects.toThrow('NO_ACTIVE_FEISHU_SCOPE');
+          .resolves.toMatchObject({ ok: false, reason: 'UPLOAD_FAIL' });
         expect(mocks.createMessage).toHaveBeenCalledTimes(1);
       } finally { outbound.unbindClient(); }
     });
@@ -294,6 +294,50 @@ describe('Feishu parent-chat file reuse', () => {
     expect(mocks.createMessage).toHaveBeenCalledTimes(1);
     expect(mocks.createFile).toHaveBeenCalledTimes(1);
     expect(mocks.getMessage).toHaveBeenCalledTimes(4);
+  }, 30_000);
+
+  it.each(['cancel', 'disconnect', 'replace', 'post-cancel'].flatMap(event => ['md', 'png'].map(ext => ({ event, ext }))))('settles attachment authority changes without unsafe replay (%j)', async ({ event, ext }) => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('authority.' + ext, 'attachment');
+    await runInScope(createFeishuScope({ host }), async () => {
+      const credentials = { appId: 'cli_authority', appSecret: 'test', service: 'feishu' as const };
+      outbound.bindClient(credentials);
+      let active = true;
+      const revoke = () => {
+        active = false;
+        if (event === 'disconnect') outbound.unbindClient();
+        if (event === 'replace') outbound.bindClient({ ...credentials, appId: 'cli_replaced' });
+      };
+      const upload = ext === 'png' ? mocks.createImage : mocks.createFile;
+      upload.mockImplementationOnce(async () => {
+        if (event !== 'post-cancel') revoke();
+        return ext === 'png' ? { image_key: 'image-key' } : { file_key: 'file-key' };
+      });
+      if (event === 'post-cancel') mocks.createMessage.mockImplementationOnce(async () => {
+        revoke();
+        return { data: { message_id: 'om_sent' } };
+      });
+      try {
+        const send = outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => active);
+        if (event === 'replace') await expect(send).rejects.toThrow('DELIVERY_AUTHORIZATION_CHANGED');
+        else expect(await send).toMatchObject({ ok: false });
+        const entry = JSON.parse([...secrets.values()][0]!).entries[0];
+        expect(entry.state).toBe(event === 'replace' ? 'sending' : event === 'post-cancel' ? 'uncertain' : 'pending');
+        expect(mocks.createMessage).toHaveBeenCalledTimes(event === 'post-cancel' ? 1 : 0);
+        if (event === 'replace') return;
+        outbound.bindClient(credentials);
+        upload.mockResolvedValue(ext === 'png' ? { image_key: 'image-key' } : { file_key: 'file-key' });
+        active = true;
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledTimes(event === 'post-cancel' ? 1 : 2);
+        expect(JSON.parse([...secrets.values()][0]!).entries[0].state).toBe('sent');
+      } finally { outbound.unbindClient(); }
+    });
   });
 
   it('recovers a renewed explicit resend after its old pending snapshot expired', async () => {

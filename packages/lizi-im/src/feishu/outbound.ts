@@ -1200,6 +1200,14 @@ function unknownTopicReceipts(): UnknownTopicReceipts {
 function replyFileIdentity(): string {
   return JSON.stringify([getBoundCreds()?.appId, getBoundCreds()?.service, ownerGuard.firstAllowed()]);
 }
+function replyFileStorageAuthority(): () => void {
+  const epoch = S().accountEpoch;
+  const owner = ownerGuard.firstAllowed();
+  return () => {
+    if (S().accountEpoch !== epoch || ownerGuard.firstAllowed() !== owner)
+      throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
+  };
+}
 function replyFileLedger(): FileDeliveryLedger {
   return scopeSlot(replyFileLedgerSlot, () => {
     const secrets = getHost().secrets;
@@ -1248,8 +1256,7 @@ async function confirmReplyFileReceipt(lane: string, receipt: FileDeliveryReceip
   if (!receipt.ok || !receipt.messageId) return receipt;
   if (!decodeLaneUserId(lane) && !lane.startsWith('feishu-topic:')) return receipt;
   let verified = false;
-  try { assertCurrent(); verified = await verifyReplyFileReceipt(lane, receipt.messageId); } catch { }
-  assertCurrent();
+  try { assertCurrent(); verified = await verifyReplyFileReceipt(lane, receipt.messageId); assertCurrent(); } catch { verified = false; }
   return verified ? receipt : { ok: false, reason: 'DELIVERY_UNKNOWN', messageId: receipt.messageId };
 }
 
@@ -1258,10 +1265,11 @@ export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload
   const epoch = S().accountEpoch;
   const identity = replyFileIdentity();
   const assertCurrent = () => {
-    if (ensureClient() !== client || S().accountEpoch !== epoch || replyFileIdentity() !== identity)
+    if (S().client !== client || ensureClient() !== client || S().accountEpoch !== epoch || replyFileIdentity() !== identity)
       throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
   };
   const ledger = replyFileLedger();
+  const assertStorageCurrent = replyFileStorageAuthority();
   let pending = false;
   for (const entry of await ledger.recoveryEntries()) {
     assertCurrent();
@@ -1295,10 +1303,11 @@ export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload
             absPath: payload.filePath, size: bytes.length, createReadStream: () => bytes,
             assertCurrent: async () => { assertCurrent(); if (!await authorize(payload)) throw new Error('DELIVERY_AUTHORIZATION_CHANGED'); },
           }, payload.name, entry.key.slice(0, 32));
+          if (!result.ok) return result;
           const confirmed = await confirmReplyFileReceipt(payload.lane, result, assertCurrent);
           if (!await authorize(payload)) return { ok: false, reason: 'DELIVERY_UNKNOWN', messageId: result.messageId };
           return confirmed;
-        });
+        }, undefined, assertStorageCurrent);
       });
       if (!receipt.ok) { getLog().warn('Feishu attachment delivery pending: ' + receipt.reason); pending ||= receipt.reason === 'UPLOAD_FAIL'; }
     } catch {
@@ -1319,9 +1328,11 @@ export async function sendReplyFile(
   return withSendTarget(userId, undefined, async target => {
     const client = ensureClient();
     const owner = ownerGuard.firstAllowed();
+    const assertStorageCurrent = replyFileStorageAuthority();
     const assertCurrent = () => {
+      assertStorageCurrent();
       ensureClient();
-      if (!isActive() || ownerGuard.firstAllowed() !== owner) throw new Error('NO_ACTIVE_FEISHU_SCOPE');
+      if (S().client !== client || !isActive() || ownerGuard.firstAllowed() !== owner) throw new Error('NO_ACTIVE_FEISHU_SCOPE');
     };
     assertCurrent();
     const [realRoot, realFile] = await Promise.all([fs.promises.realpath(root), fs.promises.realpath(absPath)]);
@@ -1365,7 +1376,7 @@ export async function sendReplyFile(
           return confirmReplyFileReceipt(userId, result, assertCurrent);
         }, { sessionId: deliveryNamespace, lane: userId, root: realRoot, name, filePath: realFile,
           identity: replyFileIdentity(), digest: createHash('sha256').update(bytes).digest('hex'),
-          base64: bytes.toString('base64'), createdAt: Date.now() });
+          base64: bytes.toString('base64'), createdAt: Date.now() }, assertStorageCurrent);
       } finally { await file.close(); }
     } finally { await directory.close(); }
   });
@@ -1774,8 +1785,9 @@ async function sendFileSourceToTarget(
     return { ok: false, reason: 'UPLOAD_FAIL' };
   }
 
+  try { await source.assertCurrent?.(); }
+  catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
   try {
-    await source.assertCurrent?.();
     const content = JSON.stringify({ file_key: fileKey });
     const res = await createMessage(target, 'file', content, uuid);
     return {
@@ -2192,7 +2204,8 @@ async function sendImageMessage(
     const imageKey = (upRes as { image_key?: string }).image_key;
     if (!imageKey) return { ok: false, reason: 'UPLOAD_FAIL' };
 
-    await assertCurrent?.();
+    try { await assertCurrent?.(); }
+    catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
     const content = JSON.stringify({ image_key: imageKey });
     posting = true;
     const res = await createMessage(target, 'image', content, uuid);

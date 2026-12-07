@@ -950,6 +950,13 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }, 'other-task')).toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   });
 
+  it('refuses same-user companion scope restoration while output is active', () => {
+    const h = makeSessionHarness('busy-companion');
+    runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true }, 'other-task');
+    vi.mocked(h.session.isTurnRunning).mockReturnValue(true);
+    expect(() => runner.attachSessionOutput(h.session, 'U1', { attached: false, companionChannel: true }, 'scheduled-followup')).toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  });
+
   it('rejects topic rebinding while the previous callback output is active', () => {
     const h = makeSessionHarness('two-topics');
     runner.attachSessionOutput(h.session, 'U1', { attached: true, scopeKey: 'topic-A', replyInputBound: true }, 'other-task');
@@ -1097,7 +1104,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
-  it.each([false, true])('restores native output after an input-bound callback (replace runtime: %s)', async replace => {
+  it.each([{ replace: false, companion: false }, { replace: true, companion: false }, { replace: false, companion: true }, { replace: true, companion: true }])('restores channel output after an input-bound callback (%j)', async ({ replace, companion }) => {
     activateImAccountBoundary();
     const old = makeSessionHarness('native-topic-transition');
     const transport = { getBotAppId: () => 'bot', getOwnerOpenId: () => 'owner',
@@ -1113,17 +1120,18 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       expect(readFeishuReplyFileScope({ sessionId: old.session.id, sessionInstanceId: old.session.instanceId })).not.toBeNull();
       fileRunner.noteChannelTurnSource(old.session, undefined);
       const h = replace ? makeSessionHarness(old.session.id) : old;
-      fileRunner.attachSessionOutput(h.session, topic, { attached: false, nativeChannel: true }, 'scheduled-followup');
+      const destination = companion ? 'g/original' : topic;
+      fileRunner.attachSessionOutput(h.session, destination, { attached: false, nativeChannel: !companion, companionChannel: companion }, 'scheduled-followup');
       const lease = readFeishuReplyFileScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId });
       expect(lease).not.toBeNull();
       expect(await lease!.sendFile('/report.md')).toMatchObject({ ok: true });
-      expect(transport.sendReplyFile).toHaveBeenCalledWith(topic, expect.anything(), expect.anything(), expect.anything(), undefined, expect.anything(), undefined);
+      expect(transport.sendReplyFile).toHaveBeenCalledWith(destination, expect.anything(), expect.anything(), expect.anything(), undefined, expect.anything(), undefined);
       const stub = streamingHandleStub();
       mocks.slackIm.startStreamingText.mockResolvedValue(stub);
       h.emit({ type: 'text', data: { text: 'legacy result', isFinal: true } });
       h.emit({ type: 'done', data: {} });
       await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledWith('legacy result'));
-      expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith(topic, undefined, { threadTs: undefined });
+      expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith(destination, undefined, { threadTs: undefined });
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
