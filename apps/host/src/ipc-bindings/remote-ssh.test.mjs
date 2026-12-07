@@ -1670,7 +1670,7 @@ test('Host explicit daemon preparation rechecks the target before delivering a p
     assert.equal(remote.starts, 1);
   });
 
-async function isolatedDaemonShell(t) {
+async function isolatedDaemonShell(t, { linux = false } = {}) {
   const bash = resolvePosixShell('bash');
   assert.ok(bash);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-prepare-process-'));
@@ -1678,6 +1678,28 @@ async function isolatedDaemonShell(t) {
   const install = path.join(root, '.xdt-server', REMOTE_SERVER_SCHEMA_VERSION);
   const current = path.join(install, 'codex-home', 'packages', 'standalone', 'current');
   const starts = path.join(root, 'starts');
+  const simulateLinux = linux && process.platform === 'darwin';
+  let linuxPreamble = '';
+  if (simulateLinux) {
+    // Substitute the Linux process table on macOS, keeping real shell execution
+    // and the local kernel lock. Linux runs the same assertions with native /proc.
+    const boot = path.join(root, 'proc', 'sys', 'kernel', 'random');
+    const namespace = path.join(root, 'proc', 'self', 'ns');
+    const liveProcess = path.join(root, 'proc', String(process.pid));
+    for (const dir of [boot, namespace, liveProcess]) await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(boot, 'boot_id'), '25c56640-26f9-48ea-9938-4a81c946b6f6\n');
+    await fs.symlink('pid:[123]', path.join(namespace, 'pid'));
+    const stat = '(fixture) S ' + '0 '.repeat(18) + '123';
+    await fs.writeFile(path.join(liveProcess, 'stat'), process.pid + ' ' + stat + '\n');
+    linuxPreamble = [
+      'uname() { printf "Linux\\n"; }',
+      'flock() { lockf -s -t 0 "$2"; }',
+      'ln() { shift; command ln -h "$@"; }',
+      'mkdir "./proc/$$"',
+      'printf "%s %s\\n" "$$" ' + "'" + stat + "'" + ' > "./proc/$$/stat"',
+      '',
+    ].join('\n');
+  }
   await fs.mkdir(current, { recursive: true });
   await fs.writeFile(path.join(current, 'codex'), `#!/bin/sh
 case "$*" in
@@ -1728,7 +1750,7 @@ esac
           proc.once('close', (exitCode, signal) => resolve({
             exitCode, signal, stdout: Buffer.concat(output).toString(), stderr: '',
           }));
-          proc.stdin.end(options.input);
+          proc.stdin.end(simulateLinux ? linuxPreamble + options.input.replaceAll('/proc/', './proc/') : options.input);
         });
       },
     });
@@ -1849,6 +1871,33 @@ test('Host explicit daemon preparation preserves a malformed start identity in i
     assert.equal((await f.start().receipt).exitCode, 0);
     assert.equal(await f.startCount(), 1);
   });
+
+for (const { tick, valid } of [
+  { tick: '18446744073709551616', valid: false },
+  { tick: '18446744073709551615', valid: true },
+  { tick: '0123', valid: false },
+]) {
+  test('Host explicit daemon preparation checks the Linux start tick ' + tick,
+    { timeout: 20_000, skip: !['darwin', 'linux'].includes(process.platform) }, async t => {
+      const reference = await isolatedDaemonShell(t, { linux: true });
+      const f = await isolatedDaemonShell(t, { linux: true });
+      assert.equal((await reference.start().receipt).exitCode, 0);
+      const reservation = path.join('.codex-daemon-prepare', 'owner');
+      const [, start, domain] = (await fs.readFile(path.join(reference.install, reservation), 'utf8')).split('\n');
+      const boot = start.slice(0, start.lastIndexOf(':'));
+      assert.ok(boot && domain);
+      const owner = path.join(f.install, reservation);
+      await fs.mkdir(path.dirname(owner));
+      const saved = [process.pid, boot + ':' + tick, domain, ''].join('\n');
+      await fs.writeFile(owner, saved);
+      const result = await f.start().receipt;
+      assert.deepEqual({
+        status: result.exitCode,
+        starts: await f.startCount(),
+        preserved: (await fs.readFile(owner, 'utf8')) === saved,
+      }, valid ? { status: 0, starts: 1, preserved: false } : { status: 73, starts: 0, preserved: true });
+    });
+}
 
 // A fake Codex executable at the managed path lets the actual guarded shell
 // action observe a daemon that came up, or a version that changed, after the

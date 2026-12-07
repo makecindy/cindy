@@ -279,7 +279,12 @@ process_start() {
 
 parse_process_start() {
   if [ "$PLATFORM" = Linux ]; then
+    local LC_ALL=C TICK
     [[ "$1" =~ ^"$BOOT_ID":(0|[1-9][0-9]{0,19})$ ]] || return 1
+    TICK="${'$'}{BASH_REMATCH[1]}"
+    # /proc reports an unsigned 64-bit tick. Compare equal-length decimal
+    # strings to avoid Bash's signed arithmetic limit.
+    if [[ ${'$'}{#TICK} -eq 20 && "$TICK" > 18446744073709551615 ]]; then return 1; fi
     printf '%s' "$1"
   else
     # macOS ps pads lstart with spaces. Compare its canonical C/UTC timestamp.
