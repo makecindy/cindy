@@ -252,14 +252,10 @@ export function BotModelChainEditor({
   };
   const pickSeq = useRef(0);
   /**
-   * 选择合并供应商里的模型时，面板先交来具体模型，再在同一次点击里补记路由(onAttach)。
+   * 选择合并供应商里的内置模型时，面板先交来具体模型，再在同一次点击里补记路由(onAttach)。
    * 链还没重新渲染时，把刚才选中的模型一起存下，免得补记路由用旧链盖掉选中的模型。
    */
-  const lastPickerSelection = useRef<{ index: number; patch: Partial<BotModelRoute> } | null>(null);
-  const replacePickerSelection = (index: number, patch: Partial<BotModelRoute>) => {
-    lastPickerSelection.current = { index, patch };
-    replace(index, patch);
-  };
+  const lastUnified = useRef<{ index: number; patch: Partial<BotModelRoute> } | null>(null);
   /**
    * 选中一个模型组：立刻记下(按钮马上显示组名，紧接着提交也带上组)，这一项暂以原来的模型作存下的具体模型；
    * 再按组的规则预览一次(不推进轮流)，把组此刻会选的来源换进来，旧版本和组被删掉时都按它运行。
@@ -325,6 +321,17 @@ export function BotModelChainEditor({
     const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
+    const selectPluginModel = (selection: PluginEngineSelection, modelGroup?: string) => {
+      replace(index, {
+        harness: 'acp',
+        ...(route.agentDeviceId || selection.deviceId ? { agentDeviceId: selection.deviceId ?? null } : {}),
+        providerId: selection.providerId,
+        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+        effort: selection.effort ?? '',
+        fastMode: false,
+        modelGroup,
+      });
+    };
     return (
       <div className={wrapperClassName}>
         <ModelRouteSelector
@@ -363,21 +370,12 @@ export function BotModelChainEditor({
                 }
               : null,
             readCatalogue: readPluginEngineCatalogues,
-            onSelect: (selection: PluginEngineSelection) => {
-              replacePickerSelection(index, {
-                harness: 'acp',
-                ...(route.agentDeviceId || selection.deviceId ? { agentDeviceId: selection.deviceId ?? null } : {}),
-                providerId: selection.providerId,
-                model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                effort: selection.effort ?? '',
-                fastMode: false,
-                modelGroup: undefined,
-              });
-            },
+            onSelect: (selection) => selectPluginModel(selection),
+            onSelectMerged: selectPluginModel,
           } : undefined}
           onUnifiedSelect={(selection) => {
             if (!visibleVendors.includes(selection.engine)) return false;
-            replacePickerSelection(index, {
+            const patch: Partial<BotModelRoute> = {
               harness: harnessFor(selection.engine),
               ...(route.agentDeviceId || selection.agentDevice ? { agentDeviceId: selection.agentDevice?.deviceId ?? null } : {}),
               providerId: selection.providerId,
@@ -385,7 +383,9 @@ export function BotModelChainEditor({
               effort: selection.effort ?? '',
               fastMode: selection.fast,
               modelGroup: undefined,
-            });
+            };
+            lastUnified.current = { index, patch };
+            replace(index, patch);
             return true;
           }}
           {...(groupsAllowed ? {
@@ -400,8 +400,8 @@ export function BotModelChainEditor({
               // 合并整个供应商的路由像一个供应商列出来，选其中的模型 = 记下这个模型，由路由决定每次用哪个成员(SSH 不合并跨机供应商路由)。
               ...(!remote ? {
                 onAttach: (selection: ModelGroupSelection) => {
-                  const last = lastPickerSelection.current;
-                  lastPickerSelection.current = null;
+                  const last = lastUnified.current;
+                  lastUnified.current = null;
                   if (last?.index !== index) return;
                   replace(index, { ...last.patch, modelGroup: selection.id });
                 },
