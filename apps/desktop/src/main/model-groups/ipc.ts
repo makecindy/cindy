@@ -19,6 +19,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import { desktopModelGroupRuntime, warmDesktopAutoUsageProfile } from './desktopResolver.js';
 import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
+import { importMagpieRoutes, scanMagpieRoutes } from './magpieImport.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
 let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick' | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'> = {};
@@ -119,15 +120,15 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
 });
 
 export function registerModelGroupsIpc(): void {
-  ipcMain.handle('model-groups:magpie-scan', async (event, draftId) => {
+  ipcMain.handle('model-groups:magpie-scan', (event, draftId) => {
     assertTrustedAppRendererEvent(event);
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local settings only');
-    return (await import('./magpieImport.js')).scanMagpieRoutes(draftId);
+    return scanMagpieRoutes(draftId);
   });
-  ipcMain.handle('model-groups:magpie-import', async (event, token, ids, draftId) => {
+  ipcMain.handle('model-groups:magpie-import', (event, token, ids, draftId) => {
     assertTrustedAppRendererEvent(event);
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local settings only');
-    return (await import('./magpieImport.js')).importMagpieRoutes(token, ids, draftId);
+    return importMagpieRoutes(token, ids, draftId);
   });
   // 启动后先读一次目录：重启前就在用供应商路由的任务，第一条消息之前就要认得它的路由。
   void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();

@@ -51,9 +51,9 @@ export function MagpieRouteImport({ draftId, onDone }: { draftId: string; onDone
     {busy && <SettingsBlock role="status">{t('ccAgent.common.loading')}</SettingsBlock>}
     {listing?.groups.length === 0 && <SettingsBlock>{t('modelGroups.magpie.empty')}</SettingsBlock>}
     {listing?.groups.map(group => <SettingsRow key={group.id} title={group.name} hint={group.id}
-      trailing={<Checkbox aria-label={`${group.name} · ${group.id}`} disabled={busy} checked={selected.includes(group.id)}
+      trailing={<Checkbox data-settings-search-action="Selects a discovered Magpie group for this import" aria-label={`${group.name} · ${group.id}`} disabled={busy} checked={selected.includes(group.id)}
         onChange={event => setSelected(event.target.checked ? [...selected, group.id] : selected.filter(id => id !== group.id))} />} />)}
-    {!!listing?.groups.length && <SettingsBlock><Button variant="secondary" size="md" disabled={busy || !selected.length}
+    {!!listing?.groups.length && <SettingsBlock><Button data-settings-search-action="Imports the selected Magpie groups as smart routes" variant="secondary" size="md" disabled={busy || !selected.length}
       onClick={() => void run(true)}>{t('modelGroups.magpie.apply')}</Button></SettingsBlock>}
   </SettingsCard>;
 }
