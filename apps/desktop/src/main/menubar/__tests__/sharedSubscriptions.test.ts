@@ -260,6 +260,59 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
     ['Gemini', '95%'],
     ['Claude & GPT', '20%'],
   ]);
+
+  // Multi-account Antigravity share: prefer an account with a live Gemini weekly window (50%)
+  // over an account whose Gemini week expired and only has a higher Claude/GPT fallback (90%).
+  const mixedAccountsInsights: ProviderShareInsights = {
+    ...insights,
+    quota: {
+      group: true,
+      partial: false,
+      accounts: [
+        {
+          state: 'ready',
+          updatedAt: now - 60_000,
+          balance: null,
+          windows: [
+            { kind: 'week', remainingPercent: 95, resetsAt: now - 60_000, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+            { kind: 'week', remainingPercent: 90, resetsAt: now + 3 * day, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+          ],
+        },
+        {
+          state: 'ready',
+          updatedAt: now - 30_000,
+          balance: null,
+          windows: [
+            { kind: 'week', remainingPercent: 50, resetsAt: now + 4 * day, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+            { kind: 'week', remainingPercent: 10, resetsAt: now + 2 * day, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+          ],
+        },
+      ],
+    },
+  };
+  const mixedSource = sharedSubscription(agyShare, mixedAccountsInsights, now);
+  expect(mixedSource).not.toBeNull();
+  const mixedView = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [mixedSource!],
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(mixedView.sources[0]).toMatchObject({ value: '50', fill: 0.5, resetsAtMs: now + 4 * day });
+  expect(buildUsageWidgetSnapshot(mixedView, now, () => null)?.sources[0]).toMatchObject({ value: '50', fill: 0.5, resetsAtMs: now + 4 * day });
 });
 
 function harness() {

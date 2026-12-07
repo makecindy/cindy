@@ -16,13 +16,16 @@ export function sharedSubscription(share: ProviderShareReceived, raw: unknown, n
     const liveWeeks = account.windows.filter(
       window => window.kind === 'week' && (window.resetsAt === null || window.resetsAt > nowMs),
     );
-    const week = (isAntigravity
+    const geminiWeek = isAntigravity
       ? liveWeeks.find(window => /\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? ''))
-      : undefined) ?? liveWeeks[0];
+      : undefined;
+    const week = geminiWeek ?? liveWeeks[0];
     if (!week) return [];
-    return [{ account, remaining: week.remainingPercent }];
+    return [{ account, remaining: week.remainingPercent, hasGemini: Boolean(geminiWeek) }];
   });
-  const best = candidates.reduce<(typeof candidates)[number] | null>((best, candidate) =>
+  const geminiCandidates = isAntigravity ? candidates.filter(candidate => candidate.hasGemini) : [];
+  const pool = geminiCandidates.length > 0 ? geminiCandidates : candidates;
+  const best = pool.reduce<(typeof candidates)[number] | null>((best, candidate) =>
     !best || candidate.remaining > best.remaining ? candidate : best, null);
   if (!best) return null;
   const { account } = best;
