@@ -35,7 +35,7 @@ export interface RemoteMediaDiskCache {
   prune(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
   remove(sourceUrl: string): Promise<void>;
   store(sourceUrl: string, downloadUrl: string, mimeType: string, expectedSize?: number, version?: string): Promise<boolean>;
-  storeBytes(sourceUrl: string, base64: string, mimeType: string): Promise<boolean>;
+  storeBytes(sourceUrl: string, base64: string, mimeType: string, version?: string): Promise<boolean>;
 }
 
 const DEFAULT_MAX_BYTES = Infinity;
@@ -234,16 +234,16 @@ export function createRemoteMediaDiskCache(
       return entry.task;
     },
 
-    async storeBytes(sourceUrl, base64, mimeType) {
-      if (!io.writeFileBase64 || !base64) return false;
+    async storeBytes(sourceUrl, base64, mimeType, version) {
+      if (!io.writeFileBase64 || !base64 || (version !== undefined && !validFileVersion(version))) return false;
       if (!await tryInit()) return false;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
-        const name = `${key}.${extOfMime(mimeType)}`;
+        const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await Promise.resolve(io.writeFileBase64!(name, base64)).catch(() => null);
-        return commitWrittenFile(key, name, prev, size, mimeType);
+        return commitWrittenFile(key, name, prev, size, mimeType, version);
       };
       const pending = downloading.get(key);
       const base: Promise<boolean> = pending

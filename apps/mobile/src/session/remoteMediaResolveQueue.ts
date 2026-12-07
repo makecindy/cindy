@@ -33,6 +33,7 @@ export interface RemoteMediaResolveQueueDeps {
   sourceKey?(url: string): string;
   lookupDiskImage?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
+  shouldRevalidate?(request: RemoteMediaRequest): boolean;
   now?(): number;
   onOrphanResolved?(media: MobileResolvedRemoteMedia): void;
 }
@@ -301,7 +302,8 @@ export function createRemoteMediaResolveQueue(
     const key = keyOf(media);
     const { imageOpen } = opts;
     const cached = cache.get(key);
-    if (cached && !opts.forceRefresh && isFresh(cached, now())) {
+    if (cached && !opts.forceRefresh && isFresh(cached, now()) &&
+      (opts.cachedOnly || !deps.shouldRevalidate?.(media))) {
       touchCacheEntry(key, cached);
       if (imageOpen) imageOpen.details.cache = 'memory';
       return Promise.resolve(cached);

@@ -1077,7 +1077,7 @@ export function createMobileMakerTransport({
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       const mediaStart = prepareOnly && metadataOnly && !cacheValidation && !peerPreview && !thumbnail && !isScopedPeer(deviceId)
         && peerStreamTransport(deviceId)
-        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache ? 'image' : undefined
+        ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache && !opts.revalidate ? 'image' : undefined
         : undefined;
       return call<MobileRemoteMediaFetchResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
         {
@@ -1215,7 +1215,9 @@ export function createMobileMakerTransport({
           },
           signal: opts?.signal,
           prepare: cacheValidation =>
-            stage("prepare", () => fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, cacheValidation), describeResult),
+            stage("prepare", () => !stream && opts?.thumbnail && opts?.revalidate && !isSharedTaskPeer(deviceId)
+              ? fetch(true, true, false, cacheValidation)
+              : fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, cacheValidation), describeResult),
           peer: (metadata) =>
             !isSharedTaskPeer(deviceId) && metadata.size <= FILE_PEER_MAX_BYTES
               ? stage(

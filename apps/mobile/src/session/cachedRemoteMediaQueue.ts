@@ -18,6 +18,16 @@ import {
   type RemoteMediaResolveQueueOptions,
 } from './remoteMediaResolveQueue';
 
+function isMutableImage(media: { kind: string; url: string }): boolean {
+  return media.kind === 'image' && media.url.startsWith('xdt-file://');
+}
+
+async function localImageRevision(identity: string): Promise<string> {
+  const { CryptoDigestAlgorithm, digestStringAsync } = await import('expo-crypto');
+  return digestStringAsync(CryptoDigestAlgorithm.SHA256, identity);
+}
+
+
 let sharedDiskCache: Promise<RemoteMediaDiskCache> | null = null;
 
 export function sharedRemoteMediaDiskCache(): Promise<RemoteMediaDiskCache> {
@@ -79,8 +89,10 @@ export function createCachedRemoteMediaQueue(
   };
 
   const queue = createRemoteMediaResolveQueue({
+    shouldRevalidate: isMutableImage,
     sourceKey: url => String(getMobileAuthOwner().generation) + '\u0000' + current().diskSource(url),
     lookupDiskImage: async media => {
+      if (isMutableImage(media)) return null;
       const source = current().diskSource(media.url);
       const disk = await sharedRemoteMediaDiskCache();
       const hit = await lookupImage(disk, media.thumbnail ? 'thumb\u0000' + source : source);
@@ -98,7 +110,8 @@ export function createCachedRemoteMediaQueue(
       const videoDiskSource = media.videoCompat ? `compat=${media.videoCompat}\u0000${bareDiskSource}` : bareDiskSource;
       const diskSource = (media.thumbnail ? 'thumb\u0000' : '') + bareDiskSource;
       const diskCache = await sharedRemoteMediaDiskCache().catch(() => null);
-      if (media.kind === 'image' && !opts?.skipCache && diskCache) {
+      const mutable = isMutableImage(media);
+      if (media.kind === 'image' && !mutable && !opts?.skipCache && diskCache) {
         const hit = hooks?.diskChecked
           ? media.thumbnail ? await lookupImage(diskCache, bareDiskSource) : null
           : await lookupImage(diskCache, diskSource, media.thumbnail ? bareDiskSource : undefined);
@@ -107,6 +120,14 @@ export function createCachedRemoteMediaQueue(
       }
       const imageOpen = hooks?.imageOpen;
       let retainedImage = false;
+      const retainImage = diskCache && (async (image: MobileResolvedRemoteMedia, source: string) => {
+        const revision = mutable ? await localImageRevision(image.url) : undefined;
+        const stored = await diskCache.store(source, image.url, image.mimeType, image.size, revision);
+        const copy = stored ? await diskCache.lookup(source, revision) : null;
+        if (!copy) throw new Error('IMAGE_CACHE_FAILED');
+        retainedImage = true;
+        return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
+      });
       const resolved = await resolveMobileRemoteMedia(media, {
         fetchRemoteMedia: (url, options) => {
           assertCurrent();
@@ -114,22 +135,14 @@ export function createCachedRemoteMediaQueue(
             ? { ...options, onFileTrace: trace => { imageOpen.details.trace = trace; } }
             : options);
         },
-        ...(diskCache ? { retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
-          if (image.preview) throw new Error('IMAGE_PREVIEW_REJECTED_AS_ORIGINAL');
-          const stored = await diskCache.store(bareDiskSource, image.url, image.mimeType, image.size);
-          const copy = stored ? await diskCache.lookup(bareDiskSource) : null;
-          if (!copy) throw new Error('IMAGE_CACHE_FAILED');
-          retainedImage = true;
-          return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
-        } } : {}),
-        ...(diskCache ? { retainLocalPreview: async (image: MobileResolvedRemoteMedia) => {
-          const targetSource = image.preview ? diskSource : bareDiskSource;
-          const stored = await diskCache.store(targetSource, image.url, image.mimeType, image.size);
-          const copy = stored ? await diskCache.lookup(targetSource) : null;
-          if (!copy) throw new Error('IMAGE_CACHE_FAILED');
-          retainedImage = true;
-          return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
-        } } : {}),
+        ...(retainImage ? {
+          retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
+            if (image.preview) throw new Error('IMAGE_PREVIEW_REJECTED_AS_ORIGINAL');
+            return retainImage(image, bareDiskSource);
+          },
+          retainLocalPreview: (image: MobileResolvedRemoteMedia) =>
+            retainImage(image, image.preview ? diskSource : bareDiskSource),
+        } : {}),
         ...(diskCache ? { retainLocalVideo: async (video: MobileResolvedRemoteMedia) => {
           const stored = await diskCache.store(videoDiskSource, video.url, video.mimeType, video.size);
           const copy = stored ? await diskCache.lookup(videoDiskSource) : null;
@@ -144,11 +157,20 @@ export function createCachedRemoteMediaQueue(
       }, {
         ...opts,
         ...(media.thumbnail ? { thumbnail: true } : {}),
+        ...(mutable ? { revalidate: true } : {}),
         ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
       });
       try { assertCurrent(); }
       catch (error) { resolved.closeUnusedStream?.(); throw error; }
-      if (resolved.inlineBase64 && diskCache) {
+      const inline = resolved.inlineBase64;
+      if (inline && diskCache) {
+        if (mutable && resolved.previewable) {
+          const revision = await localImageRevision(inline).catch(() => undefined);
+          if (!revision) return resolved;
+          const stored = await diskCache.storeBytes(diskSource, inline, resolved.mimeType, revision).catch(() => false);
+          const copy = stored ? await diskCache.lookup(diskSource, revision).catch(() => null) : null;
+          return localCopyResolvedMedia(resolved, copy) ?? resolved;
+        }
         return cacheInlineRemoteMedia(
           media.kind,
           resolved,
@@ -158,11 +180,10 @@ export function createCachedRemoteMediaQueue(
       }
       if (media.kind === 'image' && resolved.previewable && diskCache && !retainedImage) {
         const targetDiskSource = resolved.preview ? diskSource : bareDiskSource;
-        const store = (
-          resolved.preview
-            ? diskCache.store(diskSource, resolved.url, resolved.mimeType, resolved.size)
-            : diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)
-        ).catch(() => false);
+        const revision = mutable ? await localImageRevision(resolved.url).catch(() => undefined) : undefined;
+        if (mutable && !revision) return resolved;
+        const store = diskCache.store(targetDiskSource, resolved.url, resolved.mimeType, resolved.size, revision)
+          .catch(() => false);
         if (resolved.ossKey) {
           const key = resolved.ossKey;
           pendingDiskStores.set(key, store.finally(() => {
@@ -172,7 +193,7 @@ export function createCachedRemoteMediaQueue(
         void store
           .then(async (stored) => {
             if (!stored) return;
-            const hit = await diskCache.lookup(targetDiskSource).catch(() => null);
+            const hit = await diskCache.lookup(targetDiskSource, revision).catch(() => null);
             const local = localCopyResolvedMedia(resolved, hit);
             if (local) hooks?.onLocalCopy(local);
           })
