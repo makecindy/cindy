@@ -745,7 +745,7 @@ function DetailHeader({
    */
   assetModule?: ReactNode;
 }) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const taskContext = useContext(ProviderTaskCatalogContext);
   const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
@@ -836,7 +836,8 @@ function DetailHeader({
       onOpenDashboard={cardDashboard?.onOpen}
     >
       {resetEnabled ? (
-        <CodexResetCredits providerId={provider?.id} onChanged={refreshResets} key={provider?.id} variant="embedded" snapshot={resetSnapshot} busy={manualReset.busy} canReset={manualReset.canReset} canRetry={manualReset.canRetry} onReset={(credit) => void manualReset.reset(credit)} />
+        // The auto-use rule is saved on this computer; another device's page shows its credits only.
+        <CodexResetCredits providerId={provider?.id} onChanged={target.kind === 'local' ? refreshResets : undefined} key={provider?.id} variant="embedded" snapshot={resetSnapshot} busy={manualReset.busy} canReset={manualReset.canReset} canRetry={manualReset.canRetry} onReset={(credit) => void manualReset.reset(credit)} />
       ) : null}
     </QuotaHoverCard>
   ) : null;
@@ -1047,7 +1048,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [pool, setPool] = useState<SubscriptionPoolView>();
-  const [connected, setConnected] = useState(provider?.connected === true);
+  const [readConnected, setConnected] = useState(provider?.connected === true);
   const [readUnknown, setReadUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
   const login = useRef<string | null>(null);
@@ -1084,6 +1085,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       if (login.current) void pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
     };
   }, [providerId, onPoolConnectionChange, readsAccounts]);
+  const connected = readsAccounts ? readConnected : provider?.connected === true;
   // The catalog already identifies saved pools. Match that layout while refreshing its accounts.
   const pooled = pool?.configured ?? (provider?.subscriptionAccountPool === providerId);
   if (!pooled) return providerId === 'anthropic'
@@ -1145,10 +1147,11 @@ function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
   const { api: pageApi, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [connected, setConnected] = useState(provider.connected);
+  const [readConnected, setConnected] = useState(provider.connected);
   const [unknown, setUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
   const readsAccounts = can('subscriptionAccounts');
+  const connected = readsAccounts ? readConnected : provider.connected;
   useEffect(() => {
     if (!readsAccounts) return;
     let current = true;

@@ -224,6 +224,8 @@ const anthropic = {
 
 let electronCalls: string[];
 let requests: string[];
+// Values the instance answers for reads beyond the defaults below.
+let instanceValues: Record<string, unknown>;
 let deviceLinkTargets: string[];
 
 function recordingApi(calls: string[], answers: Record<string, (...args: unknown[]) => unknown>): unknown {
@@ -251,7 +253,8 @@ function instance(providers: ProviderView[], supportedOps: string[] = allOps) {
     switch (name) {
       case 'list':
         return {
-          version: 1, ownerGeneration: 1, providers, providerOrder: providers.map((p) => p.id),
+          // A fresh copy per read, as the device link delivers it.
+          version: 1, ownerGeneration: 1, providers: [...providers], providerOrder: providers.map((p) => p.id),
           visibility: { status: 'ready', revision: 'r1', overrides: {} }, supportedOps,
           shareActions: ['received', 'get-credential-consent', 'set-credential-consent', 'leave', 'insights'],
         };
@@ -263,7 +266,7 @@ function instance(providers: ProviderView[], supportedOps: string[] = allOps) {
       case 'share:received':
         return { ok: true, ownerGeneration: 1, catalogChanged: false, value: [] };
       default:
-        return { ok: true, ownerGeneration: 1, catalogChanged: false, value: null };
+        return { ok: true, ownerGeneration: 1, catalogChanged: false, value: instanceValues[name] ?? null };
     }
   };
   return {
@@ -311,6 +314,7 @@ beforeEach(() => {
   electronCalls = [];
   requests = [];
   deviceLinkTargets = [];
+  instanceValues = {};
 });
 
 afterEach(() => {
@@ -454,6 +458,46 @@ describe('remote providers page', () => {
     } finally {
       card.mockReset();
     }
+  });
+
+  it("shows a subscription's reset credits without this computer's auto-use rule", async () => {
+    const card = vi.mocked(subscriptionCardModule.useDeviceProviderSubscriptionCard);
+    card.mockImplementation((provider) => (provider?.id === 'openai' ? { windows: [], emptyText: 'Usage on Cloud' } : null));
+    instanceValues['codex-limits'] = {
+      providerId: 'openai', rateLimitResetCredits: null, resetOffer: null,
+      autoUse: { accountKey: 'account-1', customized: false, lastUsedAt: null,
+        settings: { enabled: true, lowQuota: true, minimumDays: 2, expiring: false, expiryMinutes: 60 } },
+    };
+    try {
+      renderPage([xd, { ...openai, subscriptionAccountPool: 'openai' } as ProviderView], 'openai');
+      await screen.findByTestId('provider-detail-scroll');
+      await waitFor(() => expect(requests).toContain('codex-limits'));
+      await settle();
+      const usage = screen.getByTestId('provider-usage-module');
+      expect(within(usage).getByText('codexResets.title')).toBeTruthy();
+      // The rule's switch saves on this computer, not on the device shown.
+      expect(within(usage).queryByText('codexResets.autoUse.label')).toBeNull();
+      expect(screen.queryAllByRole('switch')).toEqual([]);
+    } finally {
+      card.mockReset();
+    }
+  });
+
+  it("follows the instance list's connection in a subscription header", async () => {
+    const providers = [xd, { ...openai, connected: false, removed: false, subscriptionAccountPool: 'openai' } as ProviderView];
+    (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance(providers));
+    const view = render(shownPage('openai', true, true));
+    await screen.findByTestId('provider-detail-scroll');
+    await settle();
+    expect(screen.getByText('settings.providers.pill.disconnected')).toBeTruthy();
+
+    // Signed in on that device; the list is read again when the section is shown again.
+    providers[1] = { ...providers[1], connected: true } as ProviderView;
+    view.rerender(shownPage('openai', true, false));
+    view.rerender(shownPage('openai', true, true));
+    await settle();
+    expect(screen.getByText('settings.providers.pill.connected')).toBeTruthy();
+    expect(screen.queryByText('settings.providers.pill.disconnected')).toBeNull();
   });
 
   it('shows the instance list and Cindy AI state', async () => {
