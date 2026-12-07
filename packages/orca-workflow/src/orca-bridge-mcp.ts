@@ -226,6 +226,26 @@ export interface OrcaWorkerReportReceipt {
   queuedMessageId?: string;
 }
 
+/** 完成声明里的一项用户可见效果；`observed` 是实际看到的证据，没验证到就必须为 null。 */
+export interface OrcaWorkerReportEffect {
+  /** What a user can see once this is really done (e.g. "level 2 unlocks"). */
+  outcome: string;
+  /** Evidence actually observed: command and output, record, or screenshot. Null when unverified. */
+  observed: string | null;
+}
+
+/**
+ * 完成声明的结构化部分。消息正文本身就是结论摘要；这里补的是逐项效果与观测证据，
+ * 让 Lead 在合并前看得见哪些下游效果没有被验证过。
+ */
+export interface OrcaStructuredWorkerReport {
+  effects: OrcaWorkerReportEffect[];
+  /** Optional: what was run and what it returned. */
+  verification?: string;
+  /** Optional: what could still break. */
+  risk?: string;
+}
+
 /** 经 resolveWorkerLink 核实的 Worker 身份。 */
 export interface OrcaWorkerReportQueueIdentity {
   workerId: string;
@@ -335,6 +355,30 @@ const ROOT_ONLY_WORKER_TOOLS: ReadonlySet<string> = new Set([
 const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const SAFE_SEND_ERROR_CODES = new Set(['SESSION_RUNNING']);
 
+const NOT_VERIFIED_LABEL = 'not verified';
+
+function normalizeReportLine(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Worker 完成声明的效果清单，追加在消息正文之后。Lead 只读文本也能看到哪些效果
+ * 没有被验证过；推断出来的结果不算观测，只能写 null。
+ */
+export function formatWorkerReportForLead(report: OrcaStructuredWorkerReport): string {
+  const lines = ['[Completion effects]'];
+  for (const effect of report.effects) {
+    const outcome = normalizeReportLine(effect.outcome);
+    const observed = effect.observed === null ? '' : normalizeReportLine(effect.observed);
+    lines.push(observed ? `- ${outcome} — observed: ${observed}` : `- ${outcome} — ${NOT_VERIFIED_LABEL}`);
+  }
+  const verification = report.verification ? normalizeReportLine(report.verification) : '';
+  if (verification) lines.push(`Verification: ${verification}`);
+  const risk = report.risk ? normalizeReportLine(report.risk) : '';
+  if (risk) lines.push(`Risk: ${risk}`);
+  return lines.join('\n');
+}
+
 export const SEND_TO_LEAD_TOOL_DESCRIPTION = [
   'Pass the worker_id from the latest Lead message.',
   'This tool is the assigned Orca Worker\'s direct reporting channel to the Lead.',
@@ -342,7 +386,8 @@ export const SEND_TO_LEAD_TOOL_DESCRIPTION = [
   'Call once per turn, only with the final report or one blocking question.',
   'After a question, stop and wait for send_to_worker.',
   'Combine all results; do not send progress, partial findings, or same-turn corrections.',
-  'If the Lead is blocked waiting on this report, delivery=steer delivers it into the Lead\'s current turn; otherwise keep the default.',
+  'If the Lead is blocked on this report, delivery=steer delivers into its current turn; otherwise keep the default.',
+  'For a completion claim, pass report.effects: one entry per user-visible outcome with the evidence observed, or null when unverified.',
 ].join(' ');
 
 // 这四段说明会进入每个 Codex / Pi 任务的工具列表(bridge 对它们全局可见),保持简短。
@@ -983,8 +1028,29 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .boolean()
             .optional()
             .describe('Optional, default false. Set true for routine/background reports whose Lead turn should stay silent (no completion alert, sound, unread dot, list bump, or Task Inbox Pending promotion) unless the Lead explicitly calls notify_current_turn or fails.'),
+          report: z
+            .object({
+              effects: z
+                .array(
+                  z.object({
+                    outcome: z.string().min(1).describe('A user-visible result this task must produce, e.g. "level 2 unlocks".'),
+                    observed: z
+                      .string()
+                      .min(1)
+                      .nullable()
+                      .describe('The evidence you actually observed for this effect: command and output, record, or screenshot. Use null when you did not verify it; inferring it from the code is not an observation.'),
+                  }),
+                )
+                .min(1)
+                .describe('One entry per user-visible outcome of the task.'),
+              verification: z.string().min(1).optional().describe('Optional: what you ran and what it returned.'),
+              risk: z.string().min(1).optional().describe('Optional: what could still break.'),
+            })
+            .optional()
+            .describe('Required when this message claims the task is done. Listing every user-visible effect with its observed evidence, or null where unverified, lets the Lead see unverified effects before acting on the claim.'),
         },
-        async ({ message, worker_id, delivery, silent }) => {
+        async ({ message, worker_id, delivery, silent, report }) => {
+          const deliveredText = report ? `${message}\n\n${formatWorkerReportForLead(report)}` : message;
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return text(authorization.error, true);
           // The host owns delivery and persistence. Resolving a recipient must
@@ -1009,7 +1075,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             let reportReceipt: OrcaWorkerReportReceipt = { delivered: false };
             try {
               const result = await deps.dispatchInterAgentMessage({
-                targetSessionId: link.leadSessionId, rawContent: message, source: 'worker',
+                targetSessionId: link.leadSessionId, rawContent: deliveredText, source: 'worker',
                 senderLabel: link.workerId, workerId: link.workerId,
                 ...(options.reportClientId ? { reportClientId: options.reportClientId } : {}),
                 ...(options.senderMessageClientId ? { senderMessageClientId: options.senderMessageClientId } : {}),
@@ -1082,9 +1148,9 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               session: liveEntry.session,
               // 宿主派发路径(dispatchInterAgentMessage)会按 workerId 反查 role 再包前缀;
               // 这里是无宿主派发时的直发兜底,link 上没有 role,只带 worker_id。
-              message: { type: 'user', content: formatAgentMessage('worker', message, link.workerId) },
+              message: { type: 'user', content: formatAgentMessage('worker', deliveredText, link.workerId) },
               deps,
-              rawContent: message,
+              rawContent: deliveredText,
               source: 'worker',
               senderLabel: link.workerId,
               ...(delivery ? { delivery } : {}),

@@ -281,6 +281,15 @@ describe('renderOrcaWorkerSystemPrompt', () => {
     expect(workerPrompt).not.toContain('/review');
   });
 
+  it('requires per-effect completion evidence and surfaces unverified effects to the Lead', () => {
+    const workerPrompt = renderOrcaWorkerSystemPrompt(workerMeta);
+    expect(workerPrompt).toContain('report.effects');
+    expect(workerPrompt).toContain('Inferring an effect from the code is not an observation');
+
+    const leadPrompt = renderOrcaLeadSystemPrompt(null);
+    expect(leadPrompt).toContain('For every effect marked "not verified"');
+  });
+
   it('keeps the Worker rule concise without the unreachable fallback', () => {
     const prompt = renderOrcaWorkerSystemPrompt(workerMeta);
 

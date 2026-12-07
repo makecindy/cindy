@@ -15,6 +15,7 @@ import {
   authorizeSendToLeadCaller,
   createOrcaWorkerBridgeMcpProvider,
   formatAgentMessage,
+  formatWorkerReportForLead,
   SEND_TO_LEAD_TOOL_DESCRIPTION,
   type OrcaBridgeMcpDeps,
   type OrcaWorkerLink,
@@ -1954,6 +1955,96 @@ describe('orca_worker_bridge MCP helpers', () => {
       rawContent: 'routine heartbeat',
       silent: true,
     }));
+  });
+
+  it('appends the completion effects block so the Lead sees every unverified effect', async () => {
+    const { maker } = makeProvider();
+    const dispatchInterAgentMessage = vi.fn(async () => ({
+      ok: true as const,
+      mode: 'queued' as const,
+      clientId: 'effects-report-1',
+    }));
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => maker as unknown as Maker,
+      logger: makeLogger() as never,
+      persistUserMessage: async () => undefined,
+      wireSession: () => undefined,
+      orcaTeamStore: {
+        async getWorkerLink() {
+          return {
+            workerId: 'worker-1',
+            workflowId: 'wf-1',
+            workerSessionId: 'worker-sess-1',
+            leadSessionId: 'lead-1',
+            leadSession: {
+              sessionId: 'lead-1',
+              agentKind: 'codex',
+              workingDir: '/repo',
+              model: 'gpt-5',
+            },
+          };
+        },
+        async updateWorkerStatus() {
+          return undefined;
+        },
+      },
+      dispatchInterAgentMessage,
+    });
+    const server = getServer(provider, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'worker-sess-1',
+      mcpCallerAttested: true,
+      mcpCallerKind: 'root',
+      vendorOptions: {
+        orcaRole: 'worker',
+        orcaWorkerId: 'worker-1',
+        orcaLeadSessionId: 'lead-1',
+        orcaWorkerSessionId: 'worker-sess-1',
+      },
+    });
+
+    await server._registeredTools.send_to_lead.handler({
+      worker_id: 'worker-1',
+      message: '教学关链路做完了。',
+      report: {
+        effects: [
+          { outcome: '点完成后回到入口', observed: '截图三帧' },
+          { outcome: '关卡结算写入存档', observed: null },
+          { outcome: '第二关解锁', observed: null },
+        ],
+        verification: 'smoke 356/0',
+      },
+    });
+    const dispatched = dispatchInterAgentMessage.mock.calls[0]?.[0] as unknown as {
+      rawContent: string;
+    };
+    expect(dispatched.rawContent).toContain('教学关链路做完了。');
+    expect(dispatched.rawContent).toContain('- 点完成后回到入口 — observed: 截图三帧');
+    expect(dispatched.rawContent).toContain('- 关卡结算写入存档 — not verified');
+    expect(dispatched.rawContent).toContain('- 第二关解锁 — not verified');
+    expect(dispatched.rawContent).toContain('Verification: smoke 356/0');
+  });
+});
+
+describe('formatWorkerReportForLead', () => {
+  it('keeps one line per effect and never hides an unverified effect', () => {
+    expect(formatWorkerReportForLead({
+      effects: [
+        { outcome: 'level 2 unlocks', observed: 'entered level 2\nscore kept' },
+        { outcome: 'clear record written', observed: null },
+      ],
+    })).toBe(
+      '[Completion effects]\n'
+      + '- level 2 unlocks — observed: entered level 2 score kept\n'
+      + '- clear record written — not verified',
+    );
+  });
+
+  it('omits optional lines that were not provided', () => {
+    expect(formatWorkerReportForLead({ effects: [{ outcome: 'a', observed: null }] })).toBe(
+      '[Completion effects]\n- a — not verified',
+    );
   });
 });
 

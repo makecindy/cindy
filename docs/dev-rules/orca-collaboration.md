@@ -12,6 +12,7 @@
 - **忙时排队，接收才接管运行态**：`orcaInterAgentDispatcher.ts` 遇目标忙默认排队，只有显式 `delivery=steer` 才尝试插话；确定拒绝不改走排队，结果未知且原项仍在队列时不另投一份。入队不算运行；新轮的 `running` 与待回报身份绑定真实 `accepted`，底层派发成功才提交，失败按原归属回滚，不覆盖已成立的终态。
 - **队列修改走宿主操作，不拼多步流程**：中断先保留替代输入再停旧轮，合并由宿主校验并交换队列；插话、改序、撤回走各自的队列入口，停点由用户掌控。Worker 经 `orcaWorkerReportQueue.ts` 只读写自己仍在 Lead 队列的回报，本轮归属不可从正文或队首猜测。
 - **送达回报不等于 Worker 完成**：`captureLocalWorkerReport` 只在回报被接收（排队时须已持久化）后，按捕获的派单身份结清自动回报义务，不凭回报写 `done`；`handleWorkerTerminalTurn` 再按实际轮次终态更新，未交且仍欠回报才由宿主兜底转交，手动停止不自动回报。旧轮或迟到回执不能改新轮；重派错误 Worker 时已过期的失败通知不再唤醒 Lead。
+- **完成声明逐项列用户可见效果**：Worker 在 `send_to_lead` 的 `report.effects` 里逐项给出结果与实际观测到的证据；没验证到就写 `null`，从代码推断不算观测。效果清单随消息正文送达，Lead 对每项 `not verified` 必须自己核实，或在给用户的结论里明确标为未验证。
 - **完成确认与派新活互斥，回收不丢数据**：`orcaTeamService.ts` 串行处理确认与派发；`orcaIdleReleaseWatcher.ts` 只释放符合条件的空闲运行实例，保留任务和工作目录。有执行设备的 Worker 只在登记的电脑执行，代理行不启动本地 Agent（`orcaRemoteWorkers.ts`）。
 - **跨电脑按接收端能力降级**：桥接只转发 `ORCA_REMOTE_WORKER_BRIDGE_TOOLS` 白名单；旧端不支持主动桥接时保留历史回读兜底，结果未知不得自动重发。增量字段遵循[跨端协议兼容](protocol-compatibility.md)，不能把旧端可能忽略的新字段当作已交付的信息。
 
