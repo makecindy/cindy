@@ -3619,7 +3619,7 @@
       "shortcut": {
         "label": "Scorciatoia",
         "hint": "Usa una combinazione di tasti, un singolo tasto F1-F24 oppure tieni premuto Command, Option, Control sinistro/destro o Fn.",
-        "linuxUnsupported": "La prima versione per Linux non supporta ancora la scorciatoia globale per l’input vocale. Usa invece il pulsante per l’input vocale nell’app.",
+        "linuxUnsupported": "Le scorciatoie globali per l’input vocale non sono ancora supportate nelle sessioni Wayland. Scegli una sessione X11 (Xorg) all’accesso oppure usa il pulsante per l’input vocale nell’app.",
         "ariaLabel": "Imposta scorciatoia",
         "recording": "Premi una nuova combinazione di tasti",
         "none": "Non impostato",
