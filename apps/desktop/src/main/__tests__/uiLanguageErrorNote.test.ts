@@ -12,8 +12,6 @@ import {
 } from '../maker-ipc/uiLanguageErrorNote';
 
 describe('ui language error note', () => {
-  // User decision: default replies add no language/style prompt. Retained modern
-  // preferences and IM must not activate it either (production note builder, unit).
   it('emits nothing for ordinary replies, including retained modern styles and IM', () => {
     for (const locale of SUPPORTED_LOCALES) {
       expect(buildUiLanguageErrorNote(locale, { classicalStyle: 'plain' })).toBe('');
@@ -45,8 +43,6 @@ describe('ui language error note', () => {
     const base = { remote: true, claimed: 'zh-Hans-x-lzh' as const, fallback: 'zh-CN' as const, fallbackClassicalStyle: 'historian' as const };
     expect(stampTurnUiLanguage(item, { ...base, claimedClassicalStyle: 'yuan-qu' }))
       .toEqual({ clientId: 'a', uiLanguage: 'zh-Hans-x-lzh', classicalStyle: 'yuan-qu' });
-    // An older phone names its language but no style: that language's default, not this
-    // computer's choice.
     expect(stampTurnUiLanguage(item, base).classicalStyle).toBe('prose');
     expect(stampTurnUiLanguage(item, { ...base, claimed: 'zh-CN' }).classicalStyle).toBe('plain');
     expect(stampTurnUiLanguage(item, { ...base, remote: false }).classicalStyle).toBe('historian');

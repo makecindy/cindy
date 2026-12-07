@@ -10,7 +10,6 @@ import { localizedModelDescription, modelDescriptionKey } from '../modelDescript
 import { matchesModelName } from '../modelDisplayNames';
 
 const locales = { en, 'zh-CN': cn, 'zh-TW': tw, ja, ko };
-// These exact Ark routes add tariffs without an editorial description family.
 const arkPriceOnlyIds = new Set([
   'volcengine-api/doubao-seed-evolving',
   'volcengine-api/doubao-seed-character-260628',
@@ -72,7 +71,6 @@ describe('local model descriptions', () => {
     expect(localizedModelDescription({ id: 'gpt-new', mode: 'image_generation' }, t)).toBe(cn.modelDescriptions.image);
     expect(localizedModelDescription({ id: 'gpt-new', mode: 'audio_transcription' }, t)).toBe(cn.modelDescriptions.transcription);
     expect(localizedModelDescription({ id: 'gpt-new', mode: 'future_unknown_mode' }, t)).toBeUndefined();
-    // A new non-chat category must not fall through to a vendor's coding description.
     expect(localizedModelDescription({ id: 'gpt-new', mode: 'evaluation' }, t)).toBeUndefined();
     expect(localizedModelDescription({ id: 'new-company/new-video', mode: 'video_generation' }, t)).toBe(cn.modelDescriptions.video);
   });

@@ -50,7 +50,6 @@ function boundedStatusGit(budget: ReadOnlyGitBudget, checkoutFor: (dir: string) 
     const checkout = checkoutFor(cwd);
     if (!checkout) throw new Error('Worktree status requires an admitted checkout');
     const status = await readOnlyWorktreeStatusArgs(checkout, budget);
-    // Cleanup requests submodule recursion on Desktop. Keep the shared Host policy instead.
     const flags = args.slice(1).filter(arg => !arg.startsWith('--ignore-submodules'));
     return exec([...status, ...flags], cwd, opts);
   };
@@ -110,10 +109,10 @@ export function createWorktreeBrowseReads(profileDir: string) {
   }
 
   return {
-    checkoutAdmission({ scope, owner }: BrowseScope) {
+    checkoutAdmission({ scope, owner }: BrowseScope, registrySnapshot?: readonly WorktreeMeta[]) {
       let blockedRoots: Promise<(string | null)[]> | undefined;
       return async (physical: string) => {
-        blockedRoots ??= Promise.all(readWorktreesForRead(profileDir)
+        blockedRoots ??= Promise.all((registrySnapshot ?? readWorktreesForRead(profileDir))
           .filter(meta => !ownsWorktreeMeta(meta, scope, owner))
           .flatMap(meta => [meta?.path, meta?.quarantinePath])
           .filter((candidate): candidate is string => typeof candidate === 'string' && path.isAbsolute(candidate))

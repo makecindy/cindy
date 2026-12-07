@@ -41,8 +41,6 @@ public final class CindyIncomingShareModule: Module {
         }
       }
     }
-    // Foreground receipt and fallback acknowledgements can wait on the writer off
-    // the JS/UI thread. Synchronous entries remain for atomic fences and old JS bundles.
     Function("readSnapshot") { () throws -> String? in try read(false) }
     AsyncFunction("readSnapshotAsync") { () throws -> String? in try read(true) }
       .runOnQueue(ioQueue)
@@ -50,7 +48,6 @@ public final class CindyIncomingShareModule: Module {
     AsyncFunction("clearSnapshotAsync") { (expected: String) throws -> Bool in try clear(expected, true, 0) }
       .runOnQueue(ioQueue)
     Function("rejectUnreadableSnapshot") { () throws -> Void in
-      // Deliberately independent of self.group / App Group locks and I/O.
       try IncomingShareSlot.rejectUnreadable()
     }
     Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }

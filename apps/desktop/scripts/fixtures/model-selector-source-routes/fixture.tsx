@@ -15,13 +15,11 @@ const provider = (id: string, name: string, modelIds: string[], extra: Record<st
   ...extra,
 }) as unknown as ProviderView;
 
-// A subscription, an organization connection of the same brand, and an unrelated gateway.
 const local = [
   provider('xd', 'Cindy AI', ['gpt-5.5'], { logoKind: 'xd' }),
   provider('openai', 'OpenAI', ['gpt-6-luna', 'gpt-5.5']),
   provider('byok-1', 'OpenAI-Codex', ['byok-codex/gpt-6-luna'], { source: 'organization', logoKind: 'openai-spectrum' }),
 ];
-// What the main process hands to pickers: the provider route and the route it expands into per model.
 const config = (hidden: boolean): ModelGroupsConfig => ({
   sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, ...(hidden ? { hidden: true as const } : {}),
     sources: [{ providerId: 'openai' }, { providerId: 'byok-1' }] }],
@@ -36,7 +34,6 @@ const config = (hidden: boolean): ModelGroupsConfig => ({
   ],
 });
 
-// Two people share a provider of one brand: every member of the merged entry lives somewhere else.
 const SHARES = ['share:11111111-1111-4111-8111-111111111111', 'share:22222222-2222-4222-8222-222222222222'];
 const shared = () => ({ ...provider('anthropic', 'Anthropic', ['claude-opus', 'claude-sonnet']), agents: ['claude-code'],
   routing: { 'claude-code': {} }, models: { 'claude-code': provider('anthropic', 'Anthropic', ['claude-opus', 'claude-sonnet']).models!.codex },
@@ -50,7 +47,6 @@ const sharedConfig: ModelGroupsConfig = {
   })),
 };
 
-// Merged plugin engine route (Antigravity across local + remote computer), matching the running-task Smart Routing flow.
 const AGY_PROVIDER = 'acp-plugin:agy:agy';
 const AGY_MODELS = [
   { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const, 'xhigh' as const], defaultEffort: 'high' as const },
@@ -97,11 +93,9 @@ Object.assign(window, { sourceRoutesFixture: {
   empty: { providers: [], providerOrder: [], loading: false, error: null, unsupported: false, refetch: async () => {}, ownerGeneration: 1 },
 } });
 
-// Stands in for the new-task draft: it keeps the chosen model, effort and Fast, and separately which route decides the member.
 function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
   hidden: boolean; sharedMembers: boolean; running: boolean; pluginRoute: boolean; customRoute?: ModelGroupRoute;
 }) {
-  // `pinned`：在某个供应商自己那一格里选的(「只用这一家」)，与真实草稿的 sourcePinned 同一件事。
   const [draft, setDraft] = useState({ providerId: 'xd', modelId: 'gpt-5.5', effort: 'medium', route: null as ModelGroupSelection | null,
     deferredEffort: undefined as string | undefined, agentDeviceId: null as string | null, pinned: false });
   const runningTask = running || pluginRoute;
@@ -122,7 +116,6 @@ function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
         }}
         useMorphPopover
         showEffortShortcut={!!customRoute}
-        // As the composer does: the engines registered where the draft's Agent runs. A share only offers Claude Code.
         {...(draft.agentDeviceId ? { unifiedAgents: ['claude-code' as const] } : {})}
         remoteAgent={sharedMembers ? { devices: SHARES.map((deviceId, index) => ({ deviceId, name: `Anthropic · ${index + 1}` })),
           selectedDeviceId: draft.agentDeviceId } : undefined}
@@ -137,7 +130,6 @@ function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
         onUnifiedSelect={(selection) => {
           calls.unified.push({ providerId: selection.providerId, modelId: selection.modelId, effort: selection.effort ?? null,
             ...(selection.agentDevice ? { agentDeviceId: selection.agentDevice.deviceId } : {}) });
-          // The draft drops a route whenever an ordinary model is chosen, as the real draft does.
           calls.cleared += draft.route ? 1 : 0;
           choosing = true;
           queueMicrotask(() => { choosing = false; });
@@ -152,7 +144,6 @@ function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
             setTaskEffort(null);
             setDraft((current) => ({ ...current, route, pinned: false }));
           },
-          // A running task: the route picks the member where the task runs; the picker does not switch to a member first.
           ...(runningTask ? {
             managedMeta: draft.route ? { selection: draft.route, routeName: pluginRoute ? 'Antigravity' : 'OpenAI', isSourceRoute: true,
               autoSwitch: true, pendingSwitch: true, ...(draft.deferredEffort ? { deferredEffort: draft.deferredEffort } : {}) } : null,

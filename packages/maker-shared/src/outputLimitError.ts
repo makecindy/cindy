@@ -1,11 +1,8 @@
-/** Usage of the final, output-limited model request, not the whole tool loop. */
 export interface OutputLimitDetails {
   outputTokens: number;
-  /** A subset of outputTokens; absent when the provider did not report it. */
   reasoningTokens?: number;
 }
 
-/** Whitelist numeric details at event, persistence and projection boundaries. */
 export function parseOutputLimitDetails(value: unknown): OutputLimitDetails | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as { outputTokens?: unknown; reasoningTokens?: unknown };

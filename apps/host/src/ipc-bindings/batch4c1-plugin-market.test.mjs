@@ -1,13 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：Host 通用 IPC route → 生产 plugin-market 绑定 → Host 市场读核心 → 共享
- *   PluginMarketApi → createServerApiClient（生产 logger 配置），上游是真实回环 HTTP 替身。
- * - 依据／缺口：4C-1 只发布 author-usage 与 git-preflight。既有 route 测试没有市场读通道，
- *   也没有「读路径零业务写」「hold 期间 401 不写凭据」「切号统一 owner_scope_changed」
- *   「断连后不再发上游请求」「允许列表业务码穿透」这些反例。
- * - 最小失败输入：上游 401/403/500、读途中换 owner、boundary pending、capabilities 挂起后 abort。
- * - tier：进程内联调，隔离 HOME、临时 profile 与临时 Host 日志目录，零真实市场、零 Electron。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -35,7 +25,6 @@ function tree(root) {
   });
 }
 
-/** Seven UTC days ending today, every count unavailable: a valid aggregate the authors can publish. */
 function authorUsageFixture() {
   const asOf = new Date().toISOString();
   const today = Date.parse(`${asOf.slice(0, 10)}T00:00:00.000Z`);
@@ -60,8 +49,6 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   const profile = path.join(root, 'profile');
   const hostLogDir = path.join(root, 'host-logs');
   fs.mkdirSync(profile, { recursive: true });
-  // The Host profile is its own directory (CindyHost/<region>), separate from the desktop
-  // profile; its diagnostics go to this Host log directory and nowhere else.
   initLogger({ logDir: hostLogDir, level: 'debug', isPackaged: true, version: 'batch4c1-fixture' });
 
   const requests = [];
@@ -173,15 +160,12 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   assert.deepEqual(tree(profile), before, 'market reads must not write the profile');
   assert.deepEqual(before, [], 'the fixture profile has no state to begin with');
 
-  // Every market request goes through the shared redacted fetcher.
   assert.ok(fetchOptions.length > 0);
   for (const options of fetchOptions) {
     assert.equal(options.redactErrorDetails, true);
     assert.equal(options.baseUrl(), baseUrl);
   }
 
-  // A read that straddles an account switch answers the wire code the desktop proxy refreshes on,
-  // never the previous owner's result or business code.
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   beforeRead = async () => { entered.resolve(); await release.promise; };
@@ -197,7 +181,6 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   beforeRead = async () => {};
   owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 
-  // Boundary pending refuses before any upstream request.
   boundaryPending = true;
   const beforeBoundary = requests.length;
   const boundary = await invoke('author-usage', [PLUGIN_ID]);
@@ -206,8 +189,6 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   boundaryPending = false;
   assert.equal(requests.length, beforeBoundary);
 
-  // A 401 is a read result (null), never a credential refresh or session invalidation, and its
-  // only diagnostic is a redacted line in the Host log directory.
   usageStatus = 401;
   const beforeAggregate401 = count(`/api/plugins/${PLUGIN_ID}/author-usage`);
   assert.equal(await call('author-usage', PLUGIN_ID), null);
@@ -226,8 +207,6 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   assert.deepEqual(tree(profile), before, 'diagnostics live outside the business profile');
   usageStatus = 200;
 
-  // An allowlisted market business code survives the Host transport (desktop registerIpc parity).
-  // A new owner scope forces a fresh capabilities probe.
   owner = { dataOwnerId: 'owner-d', ownerGeneration: 4 };
   capabilitiesFailure = { status: 403, body: { error: { code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE' } } };
   const passthrough = await invoke('author-usage', [PLUGIN_ID]);
@@ -236,14 +215,12 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   capabilitiesFailure = null;
   owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 
-  // An unknown failure stays INTERNAL and never carries upstream text.
   usageStatus = 500;
   const internal = await invoke('author-usage', [PLUGIN_ID]);
   assert.equal(internal.body.ok, false);
   assert.deepEqual(internal.body.error, { code: 'INTERNAL', message: 'Host handler failed' });
   usageStatus = 200;
 
-  // Disconnecting a read stops the upstream work: the capabilities probe is the only request.
   owner = { dataOwnerId: 'owner-e', ownerGeneration: 5 };
   delayCapabilities = true;
   const beforeAbort = count('/api/plugins/usage/capabilities');
@@ -273,7 +250,6 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   assert.equal(refreshCalls, 0);
   assert.equal(invalidateCalls, 0);
 
-  // Both channels answered against their declared shape: the route logs result_mismatch as an outcome.
   assert.ok(logs.length > 0);
   assert.ok(logs.every(event => typeof event.outcome === 'string'), JSON.stringify(logs));
   assert.equal(logs.some(event => event.outcome === 'result_mismatch'), false, JSON.stringify(logs));
@@ -281,11 +257,6 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
     assert.equal(exercised.has(`plugin-market:${name}`), true, name);
 });
 
-/*
- * 复审反例：共享 capabilities 探针此前直接使用第一个窗口的 ctx.signal。
- * 取消第一笔会连带取消第二笔正在等待的探针（第二笔 500 INTERNAL）；取消第二笔则要等
- * 第一笔的探针跑完才返回。下面两个方向都经过真实 Host 路由与共享 PluginMarketApi。
- */
 test('concurrent author-usage callers cancel independently', { timeout: 30_000 }, async context => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-plugin-market-usage-cancel-')));
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -366,7 +337,6 @@ test('concurrent author-usage callers cancel independently', { timeout: 30_000 }
     body: { args: [PLUGIN_ID], owner },
   });
 
-  // Direction 1: cancelling the first caller must not cancel the probe the second caller still waits on.
   gate = makeGate();
   const first = new AbortController();
   const second = new AbortController();
@@ -386,7 +356,6 @@ test('concurrent author-usage callers cancel independently', { timeout: 30_000 }
   assert.equal(count('/api/plugins/usage/capabilities'), 1, 'same owner still shares one probe');
   assert.equal(count(`/api/plugins/${PLUGIN_ID}/author-usage`), 1);
 
-  // Direction 2: cancelling the second caller returns 499 at once, without waiting for the probe.
   owner = { dataOwnerId: 'owner-cancel-b', ownerGeneration: 2 };
   gate = makeGate();
   const third = new AbortController();

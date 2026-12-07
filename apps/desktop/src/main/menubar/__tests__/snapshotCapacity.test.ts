@@ -1,8 +1,3 @@
-/**
- * Tests for local subscription capacity presentation in the menu bar / tray snapshot builder:
- * - Surface 1: Single-pool & multi-pool Detail FactCards (ready + warming + provenance detail)
- * - Surface 4A: Usage page `plans` cross-vendor ranking (local-only, multi-pool expansion, sorting)
- */
 import { describe, expect, it } from 'vitest';
 import {
   CAPACITY_FIVE_HOUR_POOL_KEY,
@@ -177,8 +172,6 @@ describe('menubar snapshot capacity presentation', () => {
   });
 
   it('counts in the pie exactly the quota the use-freely list shows', () => {
-    // Review 2026-12-05: the list keeps each account once, by its soonest refill, while the pie
-    // also added that account's other model pool: one entry listed, two counted (26 here).
     const claude = { id: 'claude', name: 'Claude' };
     const gemini = { id: 'gemini', name: 'Gemini' };
     const engine: MenubarSubscriptionInput = {
@@ -206,8 +199,6 @@ describe('menubar snapshot capacity presentation', () => {
         ] },
       ],
     }] });
-    // Both pools refill within the day; the account is listed once, by the one that refills first:
-    // 80% of the Claude pool, a tenth of the route.
     const invitation = {
       headlineExpiringPercent: 8,
       headlineExpiringBadge: 'routing.expiringBadge(count=1,n=1)',
@@ -215,13 +206,10 @@ describe('menubar snapshot capacity presentation', () => {
     };
     expect(view.routing?.nodes['r:daily']).toMatchObject({ ...invitation, cell: { expiringPercent: 8 } });
     expect(view.routing?.scopes.find((scope) => scope.id === 'routes')).toMatchObject(invitation);
-    // The other pool is not lost: the account's own page invites to each pool on its own.
     expect(view.details.engine?.groups?.map((group) => [group.id, group.expiringPercent])).toEqual([['claude', 80], ['gemini', 60]]);
   });
 
   it.each(['a model row', 'the whole account'])('reads the one estimate of an account whose windows name one group (%s)', (shape) => {
-    // Review 2026-12-05: such an account is estimated as one pool (`weekly`), but the reading
-    // looked for `pool:claude`, found nothing and weighed the account like its neighbour (60 here).
     const claude = { id: 'claude', name: 'Claude' };
     const engine: MenubarSubscriptionInput = {
       kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',
@@ -250,7 +238,6 @@ describe('menubar snapshot capacity presentation', () => {
         { providerId: 'other', name: 'Other', logoSvg: '' },
       ],
     }] });
-    // 20% of 400 and 100% of 100, over 500.
     expect(view.routing?.nodes[shape === 'a model row' ? 'r:daily' : 'm:daily']?.cell.value).toBe('36');
   });
 
@@ -438,8 +425,6 @@ describe('menubar snapshot capacity presentation', () => {
 
     const view = buildMenubarView(makeInput(sources));
     const plans = view.usage.plans ?? [];
-    // Remote account is excluded; ready accounts sorted desc, warming at bottom.
-    // Brand names stay distinguishable even when both accounts share the same email handle.
     expect(plans.map((p) => p.sourceId)).toEqual(['anthropic', 'openai', 'xai']);
     expect(plans.map((p) => p.name)).toEqual(['Claude', 'Codex', 'Grok']);
     expect(plans[0]!.valueLabel).toBe('~$260');
@@ -479,7 +464,6 @@ describe('menubar snapshot capacity presentation', () => {
     expect(recovery!.value).toContain('percent=70');
     expect(recovery!.sub).toContain(calibrated ? 'tokens=100M' : 'fact.nextRecoverySubPlain');
 
-    // Healthy 5h (10% left) stays on weekly 70% with no cycleFill and no nextRecovery fact.
     const healthy = {
       ...throttled,
       windows: [
@@ -513,7 +497,6 @@ describe('menubar snapshot capacity presentation', () => {
       windows: [{ kind: 'week', usedPercent: 50, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 }],
       capacity: [readyEstimate({ fullUsd: null, remainingUsd: null, currentWindowUsd: 0 })],
     };
-    // A model's own weekly limit about to reset is not the account recovering.
     const scoped: MenubarSubscriptionInput = {
       ...base,
       id: 'anthropic',

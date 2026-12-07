@@ -1,7 +1,4 @@
 import { createPlatformClientBridge } from '../src/platform/client-bridge.ts';
-// Real native Agent process + production Host assembly + real HTTP proxy.
-// Defaults to Codex; CINDY_TEST_AGENT=claude-code|pi selects the other native engines.
-// The upstream is a local fixture, not a model or an OAuth provider.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -16,7 +13,6 @@ import { createEventHub } from "../src/events.mjs";
 import { browserContinuity } from "./fixtures/browser-continuity.mjs";
 import { assertHandoffBrowserAllowed, assertHandoffGuiAllowed } from "../../../scripts/shared/desktop-handoff-test.mjs";
 
-// Full Desktop requires an authorized isolated graphical session.
 if (process.env.CINDY_TEST_DESKTOP === "1") assertHandoffGuiAllowed();
 if (process.env.CINDY_TEST_BROWSER === "1") assertHandoffBrowserAllowed();
 
@@ -28,16 +24,12 @@ if (!binary || !path.isAbsolute(binary))
   throw new Error(
     "Set CINDY_TEST_AGENT_BINARY to the selected native engine binary",
   );
-// The production logger installs an uncaught-exception listener. An assertion
-// in this executable must still make CI fail, rather than merely log a fatal.
 process.on("uncaughtExceptionMonitor", () => {
   process.exitCode = 1;
 });
 const root = await fs.realpath(
   await fs.mkdtemp(path.join(os.tmpdir(), "cindy-host-codex-e2e-")),
 );
-// Reuse package-manager binaries, never account/configuration state. An isolated
-// HOME otherwise prompts interactively before the full desktop even starts.
 process.env.COREPACK_HOME ??= path.join(
   os.homedir(),
   ".cache",
@@ -45,7 +37,7 @@ process.env.COREPACK_HOME ??= path.join(
   "corepack",
 );
 process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
-process.env.HOME = path.join(root, "home"); // Isolated process, never the user's CLI home.
+process.env.HOME = path.join(root, "home");
 process.env.USERPROFILE = process.env.HOME;
 process.env.CLAUDE_CONFIG_DIR = path.join(process.env.HOME, ".claude");
 await fs.mkdir(process.env.HOME);
@@ -60,7 +52,7 @@ for (const key of [
   "CLAUDE_CODE_OAUTH_TOKEN",
 ])
   delete process.env[key];
-const requests = []; // Requests for the fixture's task turns.
+const requests = [];
 let memoryRequests = 0;
 const credentialsBySource = {
   "original-gateway": "synthetic-gateway-key",
@@ -179,7 +171,6 @@ const upstream = createServer(async (req, res) => {
     return;
   }
   const body = JSON.parse(raw);
-  // Codex 0.166.0 sends this background request through the gateway during key rotation.
   if (
     kind === "codex" &&
     req.method === "POST" &&
@@ -247,7 +238,6 @@ const upstream = createServer(async (req, res) => {
 });
 await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const endpoint = `http://127.0.0.1:${upstream.address().port}`;
-// Any optional native network probe is kept within the fixture too.
 process.env.HTTP_PROXY =
   process.env.HTTPS_PROXY =
   process.env.ALL_PROXY =
@@ -308,7 +298,6 @@ const { pinExclusiveSessionProviderWithProviders, verdictForModelRouteWithProvid
 const { hostManagedLocalModelNotReady } = await import("../src/agent/pi-native-providers.ts");
 const listProviders = async () => {
   const providers = await config.publicViews(Boolean(modelAccess.gateway.credential));
-  // The loopback gateway serves this same synthetic model as the custom fixture.
   const model = providers.find((provider) => provider.id === "cprov-fixture")
     ?.models[kind]?.find((entry) => entry.id === "fixture-model");
   assert.ok(model, "Missing the synthetic model in the fixture catalog");
@@ -389,7 +378,6 @@ const clientConfig = {
 async function attachClient() {
   if (desktop) {
     const client = await desktop.attachDesktop(clientConfig);
-    // Exercise the signed Electron executor after every actual window replacement.
     const deadline = Date.now() + 15_000;
     while (!platformClient.status().attached && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(platformClient.status().attached, true, 'New signed client must attach its platform executor');
@@ -524,7 +512,6 @@ let browserFixture;
 function assertQueueSurvived(before, after) {
   const { sequence: beforeSequence, ...beforeSnapshot } = before.queueSnapshot;
   const { sequence: afterSequence, ...afterSnapshot } = after.queueSnapshot;
-  // Reading the same queue can advance the Host's projection sequence.
   assert.ok(
     afterSequence >= beforeSequence,
     `Queue projection must not go backwards (${beforeSequence} → ${afterSequence})`,
@@ -538,7 +525,6 @@ function assertQueueSurvived(before, after) {
 try {
   await fs.mkdir(profile, { recursive: true });
   configureHostOwner({ userDataDir: profile, ownerId });
-  // Host main injects the machine app-data root at startup (main.ts configureAppDataDir).
   configureAppDataDir(path.join(root, "app-data"));
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({
@@ -696,8 +682,6 @@ try {
         onNextResponse = async () => {
           gatewayKey = credentialsBySource["rotated-gateway"];
           await modelAccess.sync.sync();
-          // Native Codex is waiting on this response. Terminate the entire client,
-          // keep the backend and native turn alive, then attach a fresh client.
           await browserFixture?.begin();
           const oldPid = client.child.pid;
           client.child.kill("SIGTERM");
@@ -711,9 +695,6 @@ try {
           client = await attachClient();
           assert.notEqual(client.child.pid, oldPid);
           if (process.env.CINDY_TEST_DESKTOP_APP) {
-            // Also exercise loss of the replacement packaged window while the
-            // native task is still awaiting its response. Recovery reattaches a
-            // third real window; the Host/queue/approval are not reconstructed.
             const replacementPid = client.child.pid;
             client.child.kill("SIGTERM");
             await client.exited;
@@ -792,7 +773,7 @@ try {
           }
           throw new Error("Native event stream ended without completion");
         })();
-    void completed.catch(() => {}); // Observe early failures while send() is still settling.
+    void completed.catch(() => {});
     let timer;
     try {
       await Promise.race([
@@ -911,7 +892,6 @@ try {
   configureHostOwner({ userDataDir: profile, ownerId: null });
   upstream.closeAllConnections();
   await new Promise((resolve) => upstream.close(resolve));
-  // Preserve evidence/profile when an actual desktop could still be using it.
   if (desktopCleanupError) throw desktopCleanupError;
   if (process.env.CINDY_TEST_ARTIFACT_DIR) {
     await fs.mkdir(process.env.CINDY_TEST_ARTIFACT_DIR, { recursive: true });

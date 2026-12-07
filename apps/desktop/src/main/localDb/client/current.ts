@@ -10,7 +10,6 @@ let clientEpoch = 0;
 let current: CurrentDbClientSnapshot | null = null;
 const installListeners = new Set<() => void>();
 
-/** Receive a readiness edge after installing a new connection. */
 export function onCurrentDbClientInstalled(listener: () => void): () => void {
   installListeners.add(listener);
   return () => { installListeners.delete(listener); };
@@ -36,11 +35,6 @@ export function getDbClient(): DbClient {
   return current.client;
 }
 
-/**
- * Database ownership can be temporarily absent during startup, logout, and
- * account switches. Keep every public boundary on one retryable classification
- * while accepting the legacy localDb wording used by older call sites.
- */
 export function isDbClientNotReadyError(error: unknown): boolean {
   if (
     typeof error === 'object' &&
@@ -63,7 +57,6 @@ export function getCurrentDbClientUserId(): string | null {
   return current?.userId ?? null;
 }
 
-/** 同一引用上读出 client、userId 与 clientEpoch，避免分两次读赶上账号切换。 */
 export function getCurrentDbClientSnapshot(): CurrentDbClientSnapshot | null {
   return current;
 }

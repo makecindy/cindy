@@ -24,7 +24,6 @@ import {
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { serializeComposerDocument } from '@/session/composerDocument';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -119,7 +118,6 @@ describe('hasActiveOutboxHandoff', () => {
     expect(hasActiveOutboxHandoff([record({ suspended: true }), later], target, online, none)).toBe(false);
     expect(hasActiveOutboxHandoff([record({ cancelRequested: true }), later], target, online, none)).toBe(false);
     expect(hasActiveOutboxHandoff([record({ state: 'confirming', error: '待确认' }), later], target, online, none)).toBe(false);
-    // 已移交被控端的记录不挡队首,下一条正常推进照样算。
     expect(hasActiveOutboxHandoff([
       record({ state: 'host-owned', retrySafe: true, cancelRequested: true }),
       later,
@@ -133,7 +131,6 @@ describe('hasActiveOutboxHandoff', () => {
 
   it('已进被控端队列或已回流进历史的条目不算交接', () => {
     expect(hasActiveOutboxHandoff([record({ state: 'host-owned', retrySafe: true })], target, online, new Set(['client-1']))).toBe(false);
-    // 历史已确认的 clientId 同样走这个集合:快速 turn 结束后不必等 outbox 对账。
     expect(hasActiveOutboxHandoff([
       record({ state: 'host-owned', retrySafe: true }),
       record({ state: 'host-owned', retrySafe: true, item: { sessionId: 'session-1', clientId: 'client-2' } as ReturnType<typeof record>['item'] }),
@@ -386,7 +383,6 @@ describe('outboxItemWithUpload / outboxItemWithUploadFailure', () => {
       ],
     });
     expect(outboxItemReady(item)).toBe(false);
-    // 后入队的先完成:槽序不受完成顺序影响。
     const late = attachmentFor('late.jpg');
     const early = attachmentFor('early.jpg');
     item = outboxItemWithUpload(item, 'u-2', late);
@@ -476,7 +472,6 @@ describe('outboxDisplayItem', () => {
   });
 
   it('发件箱整条失败时只在投递记下的那张图上标失败,其余图不再转圈;入队失败不标图片', () => {
-    // 与 durableOutboxDisplayItem 的真实输出同形:失败只记在 phase / failedUploadSlot 上,failedIds 为空。
     const base = buildOutboxItem({
       clientId: 'c-1', sessionId: 's-1', text: 'hi', permissionModeAtSend: 'ask', readyAttachments: [],
       claimedUploads: [
@@ -507,7 +502,6 @@ describe('outboxDisplayItem', () => {
       ],
     });
     let display = outboxDisplayItem(item);
-    // 就绪图:本地预览 + ossRef 双源;上传中图:仅本地预览,uploading 真;pdf 不进缩略条。
     expect(display.thumbnails).toEqual([
       {
         key: 'c-1-slot-0',
@@ -519,7 +513,6 @@ describe('outboxDisplayItem', () => {
     ]);
     expect(display.fileCount).toBe(1);
     expect(display.fileNames).toEqual(['scan.pdf']);
-    // 上传落定后:uploading 归零,ossRef 补上,本地预览保留(第一帧到落定零跳变)。
     item = outboxItemWithUpload(item, 'u-img', attachmentFor('landed.jpg'));
     display = outboxDisplayItem(item);
     expect(display.thumbnails[1]).toEqual({

@@ -8,9 +8,6 @@ import type { MobileAgentNetMembership } from './agentNetMembership';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 import { mobileRelayAuthCrypto } from './relayAuthCrypto';
 
-/** Native-capable phones submit the same additional CSR as Desktop. The
- * public certificate can be fetched later; the one-shot V1 credential is saved
- * without waiting for an additional network request after owner approval. */
 export async function prepareMobileAgentNetPairing(input: {
   owner: MobileAuthOwnerGeneration; link: RelayJoinLink; relayId: string; deviceId: string;
   seed: string; signingKey: string; name: string; signal: AbortSignal;
@@ -72,11 +69,6 @@ function errorCode(value: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
-/**
- * 加入只走 V2 的网络(别人分享给本账号、由本账号电脑建的那个,self-hosted-relay-plan.md §5.5):
- * 没有旧版凭证,只提交 V2 申请;等那台电脑放行后直接拿到证书。证书必须出自链接里的根公钥、签给本账号
- * 和本机这两把密钥,否则中转可能被人替换,不加入。
- */
 export async function joinMobileAgentNetNetwork(input: {
   owner: MobileAuthOwnerGeneration; link: RelayJoinLink; deviceId: string; seed: string; name: string; signal: AbortSignal;
   onWaiting(verifyCode: string): void;
@@ -119,7 +111,7 @@ export async function joinMobileAgentNetNetwork(input: {
       guard();
       let polled: { status: number; value: unknown } | null = null;
       try { polled = await postAgentNet(link.baseUrl, '/join/status', { networkId, requestId: plain.requestId, pollToken }, signal); }
-      catch { /* 暂时连不上:接着等。 */ }
+      catch { }
       guard();
       if (polled?.status === 403) throw new RelayJoinError('EXPIRED', 'request expired');
       const result = polled?.status === 200 ? polled.value as { status?: unknown; rootPublicKey?: unknown; certificate?: DeviceCertificate } : null;

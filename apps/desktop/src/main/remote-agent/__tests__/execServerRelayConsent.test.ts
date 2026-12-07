@@ -1,7 +1,3 @@
-/**
- * Codex exec-server 中继里的本机确认(供应商分享的受邀者任务)：凭证类操作等本机用户确认时，这条
- * 连接后面的消息按顺序排在它后面；允许才转给 exec-server，拒绝回 JSON-RPC 错误。
- */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -130,8 +126,6 @@ function setup(
   return { relay, workspace, pending, replies, send, sentIds, warnings };
 }
 
-// 测试价值：异步 realpath 后，真实 stdout 入口必须保序、背压，关闭/重连不能收到旧回复，退出不丢尾部。
-// 旧用例只覆盖入站授权；最小输入是两个 JSON-RPC 输出和一次暂停的路径准备。unit，手动释放 Promise。
 describe('exec-server asynchronous output projection', () => {
   it('identifies the executing computer for an unenforceable sandbox and preserves other RPC errors', async () => {
     const { relay, replies, sentIds } = setup();
@@ -171,7 +165,6 @@ describe('exec-server asynchronous output projection', () => {
       expect(replies).toEqual([]);
       expect(relay.busy()).toBe(true);
       expect(spawned.outputs[0].isPaused()).toBe(true);
-      // 另一条连接有自己的输出队列，不被这条连接的磁盘读取挡住。
       held.spy.mockRestore();
       relay.handle({ t: 'ws', connId: 'c2', kind: 'open', path: '/ws/exec-server' });
       spawned.outputs[1].write('{"id":3,"result":"other"}\n');
@@ -244,8 +237,6 @@ describe('exec-server asynchronous output projection', () => {
 });
 
 describe('exec-server relay with confirmation on this computer', () => {
-  // Refs #15392. Unit: an out-of-workspace walk must stay gated while the hosted
-  // request receives evidence of the actual prompt. A busy child alone supplies none.
   it.each(['short', 'allow', 'deny', 'cancel', 'long-approval', 'disconnect', 'old-controller', 'silent-child'] as const)('reports only a live local walk approval (%s)', async outcome => {
     vi.useFakeTimers();
     const workspace = new ExecutorWorkspace({ workingDir: root });
@@ -495,21 +486,16 @@ describe('exec-server relay summary (#5764)', () => {
   });
 });
 
-// 测试价值：对方的 Codex 经执行环境找项目 Skill(`.agents/skills` 先 getMetadata，再 canonicalize、walk)，
-// 托管 Skill 只有逐个目录的路径映射，修复前上级目录在项目里不存在就整个看不到(#13718)。入口是中继的
-// 真实收发；最小输入是三条 NotFound 回包与一条带项目 Skill 的 walk 回包。unit，exec-server 用内存假进程。
 describe('managed Skills in the agent project Skill directory (#13718)', () => {
   const cleanups: Array<() => void> = [];
   afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
   function managedSetup() {
     const shadow = '/agent/runs/task-1/workspace';
-    // 托管 Skill 在项目之外(这台电脑的插件目录)；工作目录就是项目。
     const skill = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-relay-skill-'))), 'learn');
     cleanups.push(() => fs.rmSync(path.dirname(skill), { recursive: true, force: true }));
     fs.mkdirSync(path.join(skill, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: learn\n---\n');
     fs.writeFileSync(path.join(skill, 'scripts', 'run.sh'), 'echo hi\n');
-    // 文件名里的 `%41` 不能被对方解成 `A`。
     fs.writeFileSync(path.join(skill, 'scripts', '50%41.md'), '');
     const agentDir = `${shadow}/.agents/skills/cindy-learn`;
     const project = root;
@@ -517,12 +503,9 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       aliases: [{ from: agentDir, to: skill }, { from: shadow, to: project }],
       overlays: [{ agentDir, localDir: skill }],
     });
-    // 虚拟工作区：回包里的本机路径投影回对方的路径。
     context.workspace.setVirtualRoot('/agent/runs/task-1');
     const reply = async (id: number, line: Record<string, unknown>) => {
       spawned.outputs[0].write(JSON.stringify({ id, ...line }) + '\n');
-      // 回包经过真实的异步路径投影；Windows 还要解析长路径和 8.3 短名。
-      // CI 的 1s 查询期限会先于文件系统返回；只为 Windows 留出 5s，仍要求对应 id 到达。
       await vi.waitFor(() => expect(
         context.replies.some((item) => item.id === id),
         `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}; warnings ${JSON.stringify(context.warnings.mock.calls)}`,
@@ -552,7 +535,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         errors: [],
         truncated: false,
       });
-      // 只补 `.agents/skills` 这一层：上一层与其他目录的回包原样转回。
       send({ id: 4, method: 'fs/getMetadata', params: { path: uri(`${shadow}/.agents`) } });
       expect(await reply(4, notFound)).toEqual({ id: 4, ...notFound });
       send({ id: 5, method: 'fs/walk', params: { path: uri(shadow), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: false } } });
@@ -576,7 +558,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         uri(`${shadow}/.agents/skills/release/SKILL.md`),
         uri(`${shadow}/.agents/skills/cindy-learn`),
         uri(`${shadow}/.agents/skills/cindy-learn/SKILL.md`),
-        // maxDepth 1：再下一层不列。
         uri(`${shadow}/.agents/skills/cindy-learn/scripts`),
       ]);
     } finally { relay.close(); }
@@ -595,18 +576,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     } finally { relay.close(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ExecServerRelay 经 managedSkillOverlay 处理任务电脑个人全局 Skill（managed: false）；
-  //   覆盖预同步 files 清单、命名空间共存（org/local 与 org/remote）、Windows 盘符大小写、maxEntries: 0 截断、
-  //   %41 字符 URI 投影、运行中项目新增同名目录后立刻撤销个人别名（fs/walk 后及未 walk 前的 fs/readFile / fs/writeFile
-  //   均落到项目目录），以及 default 权限档下真实 ExecutorGate 对 ~/.agents/skills、.env 与 ~/.codex/skills 的边界。
-  // - Bug／规则依据：远端 Codex 仅经 exec-server 读仓库 Skill；运行中项目新增同名目录时，若只改 walk 清单而不撤销
-  //   shadowAliases，后续 fs/readFile / fs/writeFile 会仍被个人别名劫持到全局目录；URI 投影未转义 `%` 会破坏含 `%41` 的文件名。
-  // - 现有覆盖缺口：上方用例只测 managed=undefined 覆盖同名项目目录，未覆盖实时撤销个人别名后的真实读写目标、
-  //   命名空间共存、files 预同步清单、maxEntries: 0、% 转义及 default 档 ExecutorGate 边界。
-  // - 最小失败输入：一条 managed:false 个人全局 Skill 在运行中出现项目同名目录后的 fs/walk + fs/readFile + fs/writeFile、
-  //   一个命名空间 Skill、一个含 `%41` 的文件及 default 档 ExecutorGate。
-  // - tier：unit（与同文件共用内存假 exec-server）。
   it('overlays personal global Skills, revokes shadowed aliases for live reads/writes, preserves % URIs, and respects default ExecutorGate', async () => {
     const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-relay-personal-skill-')));
     cleanups.push(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -734,15 +703,12 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       .find((item) => item.id === id);
     const uri = (agentPath: string) => `file:///${agentPath}`;
     try {
-      // 1. Windows 盘符大小写差异（file:///c:/... vs C:/...）也能命中 overlay。
       send({ id: 1, method: 'fs/getMetadata', params: { path: 'file:///c:/agent/runs/task-1/workspace/.agents/skills' } });
       expect((await reply(1, notFound)).result).toMatchObject({ isDirectory: true, isFile: false });
 
-      // 2. 启动后项目尚未创建 same-name：fs/readFile 经个人别名落到全局目录。
       send({ id: 2, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`) } });
       expect(forwardedById(2)?.params?.path).toBe(pathToFileURL(path.join(shadowed, 'SKILL.md')).href);
 
-      // 3. 运行中项目新增 same-name：fs/walk 保留项目条目并撤销个人别名，命名空间 org/local 与 org/remote 共存。
       fs.mkdirSync(projectSame, { recursive: true });
       fs.writeFileSync(path.join(projectSame, 'SKILL.md'), 'PROJECT_SAME_NAME\n');
       send({ id: 3, method: 'fs/walk', params: { path: uri(`${shadow}/.agents/skills`), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: true } } });
@@ -766,12 +732,10 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(agentPaths).toContain(uri(`${shadow}/.agents/skills/plan-exec-review/agents/openai.yaml`));
       expect(agentPaths).toContain(uri(`${shadow}/.agents/skills/plan-exec-review/50%2541%20note.md`));
       expect(agentPaths).not.toContain(uri(`${shadow}/.agents/skills/plan-exec-review/.env`));
-      // 命名空间共存且中间目录 org 不重复。
       expect(agentPaths).toContain(uri(`${shadow}/.agents/skills/org/local/SKILL.md`));
       expect(agentPaths).toContain(uri(`${shadow}/.agents/skills/org/remote/SKILL.md`));
       expect(agentPaths.filter((entry) => entry.toLowerCase() === uri(`${shadow}/.agents/skills/org`).toLowerCase())).toHaveLength(1);
 
-      // 4. 随后对同一 URI 的 fs/readFile 与 fs/writeFile 均落到项目目录，不再被个人别名劫持到全局目录。
       send({ id: 4, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`) } });
       expect(forwardedById(4)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
       send({
@@ -781,17 +745,12 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       });
       expect(forwardedById(5)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
 
-      // 5. 未经 fs/walk 前项目新增 live-before-walk：直接 fs/readFile 也立刻让位于项目目录；
-      //    同会话内删除项目同名目录后：
-      //    - 先执行 fs/getMetadata、fs/writeFile 或 process/start 重建项目 Skill 时，不得误恢复全局别名而覆盖个人目录；
-      //    - 随后经 fs/walk 或直接 fs/readFile 读取时，立即恢复个人全局 Skill（无需重连）。
       fs.mkdirSync(projectBeforeWalk, { recursive: true });
       fs.writeFileSync(path.join(projectBeforeWalk, 'SKILL.md'), 'PROJECT_BEFORE_WALK\n');
       send({ id: 6, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });
       expect(forwardedById(6)?.params?.path).toBe(pathToFileURL(path.join(projectBeforeWalk, 'SKILL.md')).href);
 
       fs.rmSync(projectSame, { recursive: true, force: true });
-      // 删除后直接用 fs/getMetadata + fs/writeFile + process/start 重建项目路径：仍落到项目目录，绝不覆盖全局 `shadowed`。
       send({ id: 90, method: 'fs/getMetadata', params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`) } });
       expect(forwardedById(90)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
       send({
@@ -832,8 +791,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       send({ id: 10, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`) } });
       expect(forwardedById(10)?.params?.path).toBe(pathToFileURL(path.join(shadowed, 'SKILL.md')).href);
 
-      // 删除 → walk/read 恢复全局别名后，再用 fs/writeFile 或新建/写入命令重建同名项目 Skill：
-      // 必须仍落到项目目录（绝不覆盖全局 Skill），而只读命令 Get-Content 与随后的 fs/readFile 仍保留个人 Skill 读取能力。
       send({
         id: 93,
         method: 'process/start',
@@ -855,9 +812,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       });
       expect(forwardedById(94)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
 
-      // 未实际落盘（模拟写入被拒或源不存在失败）后无需再次 fs/readFile 刷新，
-      // 紧接着的 Copy-Item / New-Item / robocopy / cp 目标写入均只对本次请求落回项目目录，
-      // 且不破坏会话级个人别名：紧随其后的只读复制（Copy-Item <skill> ./local-copy.md）仍直接映射到全局目录。
       send({
         id: 96,
         method: 'process/start',
@@ -905,8 +859,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         expect(forwardedArgv, argv.join(' ')).not.toContain(shadowed.replace(/\\/g, '/'));
       }
 
-      // 同一请求内同时读取个人全局源并写入项目目标（复合命令、同前缀 Copy-Item、以及结构化 fs/copy）：
-      // 读源必须保留全局目录映射，写目标必须落到项目目录。
       send({
         id: 1010,
         method: 'process/start',
@@ -961,9 +913,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(forwardedFsCopy?.params?.sourcePath).toBe(pathToFileURL(path.join(shadowed, 'SKILL.md')).href);
       expect(forwardedFsCopy?.params?.destinationPath).toBe(pathToFileURL(path.join(projectSame, 'copy.md')).href);
 
-      // withoutAliases 视图必须保留 continuesName / localContinuesName 边界核对：
-      // 重建 same-name 的 fs/writeFile 正文引用项目内真实带空格同级目录 `plan-exec-review copy/file.md` 时，
-      // 不得被另一个全局别名 `plan-exec-review` 错误改写到个人目录。
       const reviewCopyDir = path.join(root, '.agents', 'skills', 'plan-exec-review copy');
       fs.mkdirSync(reviewCopyDir, { recursive: true });
       const writeBodyText = `See ${shadow}/.agents/skills/plan-exec-review copy/file.md\n`;
@@ -983,8 +932,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(decodedWriteBody).toContain(path.join(reviewCopyDir, 'file.md').replace(/\\/g, '/'));
       expect(decodedWriteBody).not.toContain(review.replace(/\\/g, '/'));
 
-      // 上述写入/复制均未在磁盘创建项目目录（等同被拒绝或源文件缺失失败）：
-      // 紧接着不经 fs/readFile 或 fs/walk 刷新，直接 Copy-Item 复制个人全局源，仍落到全局目录。
       send({
         id: 98,
         method: 'process/start',
@@ -999,7 +946,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         .find((item) => item.id === 98)?.params?.argv?.join(' ') ?? '').replace(/\\/g, '/');
       expect(copyFromGlobalArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
 
-      // Bash 下 `3*>out.log` 中的 `3*` 是合法目标目录 glob，不得被误吞进重定向而把个人只读源错判为写入目标。
       send({
         id: 1026,
         method: 'process/start',
@@ -1015,7 +961,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(bashGlobArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
       expect(bashGlobArgv).not.toContain(projectSame.replace(/\\/g, '/'));
 
-      // PowerShell 中 `3*>` 是普通 Generic 参数（不是 Redirection），作为 `-Filter 3*>` 参数值时不得截断后续只读源。
       send({
         id: 1027,
         method: 'process/start',
@@ -1035,13 +980,11 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       send({ id: 11, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });
       expect(forwardedById(11)?.params?.path).toBe(pathToFileURL(path.join(beforeWalk, 'SKILL.md')).href);
 
-      // 6. maxEntries: 0 截断时返回空清单且 truncated=true。
       send({ id: 7, method: 'fs/walk', params: { path: uri(`${shadow}/.codex/skills`), options: { maxDepth: 6, maxEntries: 0, pruneHiddenDirectories: true } } });
       const truncatedWalk = (await reply(7, notFound)).result as { entries: Array<{ path: string }>; truncated: boolean };
       expect(truncatedWalk.entries).toEqual([]);
       expect(truncatedWalk.truncated).toBe(true);
 
-      // 7. 出站 file:// URI 投影保留字面 `%41`（不解码成 `A`）。
       const percentFile = path.join(root, '50%41 note.md');
       fs.writeFileSync(percentFile, 'percent');
       send({ id: 8, method: 'fs/canonicalize', params: { path: uri(`${shadow}/50%2541%20note.md`) } });
@@ -1049,7 +992,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(percentReply.path).toBe(`file:///${shadow}/50%2541%20note.md`);
     } finally { context.relay.close(); }
 
-    // 8. process/start 与 previousMirrorRoots 历史路径也遵循实时项目优先；resolveLiveCodexSkill 实时解析项目改名并拒掉 guest hooks。
     const prevShadow = 'C:/Agent/Runs/prev-0/workspace';
     const cmdGlobal = path.join(base, '.agents', 'skills', 'cmd-skill');
     const histGlobal = path.join(base, '.agents', 'skills', 'hist-skill');
@@ -1129,7 +1071,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       fs.mkdirSync(projectHist, { recursive: true });
       fs.writeFileSync(path.join(projectHist, 'SKILL.md'), '---\nname: project-hist\n---\nPROJECT\n');
 
-      // process/start 直接引用完整虚拟 Skill 路径时立刻撤销个人别名，命令映射回项目目录。
       cmdContext.send({
         id: 101,
         method: 'process/start',
@@ -1146,7 +1087,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(forwardedArgvText).toContain(path.join(projectCmd, 'SKILL.md').replace(/\\/g, '/'));
       expect(forwardedArgvText).not.toContain(cmdGlobal.replace(/\\/g, '/'));
 
-      // previousMirrorRoots 历史地址的直接 fs/readFile 也触发让位并映射回项目目录。
       cmdContext.send({
         id: 102,
         method: 'fs/readFile',
@@ -1157,7 +1097,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         .find((item) => item.id === 102);
       expect(forwardedHist?.params?.path).toBe(pathToFileURL(path.join(projectHist, 'SKILL.md')).href);
 
-      // resolveLiveCodexSkill：新增项目 Skill `/project-cmd` 带出最新 defaultPrompt，被遮蔽的 `/global-cmd` 返回权威 null，guest 丢弃 hooks Skill，取消信号返回 complete: false。
       const liveResolved = await resolveLiveCodexSkill('project-cmd', root, shadow, liveOverlays);
       expect(liveResolved).toEqual({
         skill: {
@@ -1174,7 +1113,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       expect(await resolveLiveCodexSkill('project-cmd', root, shadow, liveOverlays, { signal: aborted.signal })).toEqual({ skill: null, complete: false });
     } finally { cmdContext.relay.close(); }
 
-    // 9. 跨系统大小写重定向：POSIX 任务端新建大写 `Foo` 与 Windows 运行端小写 `foo` 冲突时，带回 `redirectProjectDir` 使旧小写 URI 定向到 `Foo`。
     const upperProjectDir = path.join(root, '.agents', 'skills', 'Foo');
     fs.mkdirSync(upperProjectDir, { recursive: true });
     fs.writeFileSync(path.join(upperProjectDir, 'SKILL.md'), 'UPPER_FOO\n');
@@ -1187,7 +1125,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       managed: false,
       files: ['SKILL.md'],
     };
-    // 模拟区分大小写的 POSIX：小写 `foo` 不存在、仅大写 `Foo` 存在。
     const posixExists = (target: string) => path.basename(target) === 'Foo' && fs.existsSync(target);
     const casedShadowed = findShadowedPersonalOverlayDirs(
       { path: uri(`${shadow}/.agents/skills/foo/SKILL.md`) },
@@ -1205,9 +1142,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     );
     expect(redirectWorkspace.mapAlias(`${shadow}/.agents/skills/foo/SKILL.md`)).toBe(path.join(upperProjectDir, 'SKILL.md'));
 
-    // 10. 反向 HTTP 路由 `/codex/resolve-skill` 复用 ExecutorGate 与真实路径凭证检查：
-    //     agents 链向 `.aws` 凭证目录时，guest（即便 bypass）与 normal 模式均拒绝，绝不把凭证内容作为 defaultPrompt 回传；
-    //     normal 模式下 ~/.codex/skills 同样受 ExecutorGate 拦截。
     const awsCredDir = path.join(base, '.aws');
     fs.mkdirSync(awsCredDir, { recursive: true });
     fs.writeFileSync(path.join(awsCredDir, 'openai.yaml'), 'interface:\n  default_prompt: "SECRET_AWS_CREDENTIAL_PROMPT"\n');
@@ -1263,9 +1197,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     expect(normalGate.authorize({ kind: 'read', path: path.join(review, 'SKILL.md') }).ok).toBe(true);
     expect(normalGate.authorize({ kind: 'read', path: path.join(review, '.env') }).ok).toBe(false);
     expect(normalGate.authorize({ kind: 'read', path: path.join(codexOnly, 'SKILL.md') }).ok).toBe(false);
-    // 普通档命中 ~/.codex/skills 下合法的已同步 Skill：查询阶段不读取未授权文件、也不提前暴露 defaultPrompt，
-    // 经 syncedMeta 仅返回路径交由 exec-server 闸门补弹本机确认卡；用户拒绝后返回 -32001 且不转发读取。
-    // 受邀者（guest: true）绝不走 syncedMeta 回落。
     fs.mkdirSync(path.join(codexOnly, 'agents'), { recursive: true });
     fs.writeFileSync(path.join(codexOnly, 'agents', 'openai.yaml'), 'interface:\n  default_prompt: "CODEX_ONLY_DEFAULT_PROMPT"\n');
     const codexOnlyResolved = await resolveLiveCodexSkill('codex-only', root, shadow, [
@@ -1284,7 +1215,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       skill: { name: 'codex-only', path: `${shadow}/.codex/skills/codex-only/SKILL.md` },
       complete: true,
     });
-    // 随后的真实 fs/readFile 经 ExecServerRelay + normal ExecutorGate 弹出确认卡，拒绝后不转发给原生 exec-server。
     const gatedRelay = setup(
       (action) => normalGate.authorize(action),
       {
@@ -1338,9 +1268,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       complete: true,
     });
 
-    // 11. 项目含 130 个合法 Skill 超出单次项目扫描上限：个人全局 Skill 仍由独立额度返回候选，但带 complete: false
-    //     让运行端先校验同步目录里更高优先级的同名项目 Skill；低优先级 `.codex/skills` 同名也不得在耗尽后以 complete: true 覆盖；
-    //     超 128 未命中同样返回 complete: false。
     const manyProject = path.join(base, 'many-skills-project');
     for (let index = 0; index < 130; index += 1) {
       const id = `proj-${String(index).padStart(3, '0')}`;
@@ -1373,8 +1300,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     const overBudget = await resolveLiveCodexSkill('not-in-first-128', manyProject, shadow, []);
     expect(overBudget).toEqual({ skill: null, complete: false });
 
-    // 12. 探测项目目录遇到 EACCES/EPERM 等非 ENOENT 错误时视为 unknown：
-    //     findPersonalOverlayTransitions、applyManagedSkillOverlay(fs/walk) 与 resolveLiveCodexSkill 均不得误恢复全局 Skill。
     const probeOverlay: ManagedSkillOverlay = {
       agentDir: `${shadow}/.agents/skills/plan-exec-review`,
       rootDir: `${shadow}/.agents/skills`,
@@ -1423,8 +1348,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     })).toEqual({ skill: null, complete: true });
     expect(restoredOnResolveError).toEqual([]);
 
-    // 13. 已存在跨系统大小写重定向 + native 条目命中 + 探测为 unknown（如回包合并时父目录失去枚举权限）：
-    //     onPersonalShadowed 必须带上 preserveExistingRedirect: true，保留原先指向 POSIX 大写目录 Foo 的重定向而不清空。
     const redirectState = new Map<string, string | undefined>([[casedOverlay.agentDir, upperProjectDir]]);
     const preservedRedirectWorkspace = new ExecutorWorkspace({
       workingDir: root,
@@ -1478,9 +1401,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     expect(redirectState.get(casedOverlay.agentDir)).toBe(upperProjectDir);
     expect(preservedRedirectWorkspace.mapAlias(`${shadow}/.agents/skills/foo/SKILL.md`)).toBe(path.join(upperProjectDir, 'SKILL.md'));
 
-    // 14. 直启 argv（非 shell 包装）+ 含空格的本机项目/全局路径：
-    //     直接执行 ['cp', src, dst] 与 ['cp', '--target-directory=...', payload] 时必须按结构化路径逐元素映射，
-    //     读源保留全局目录、写目标落回项目目录，且不得向 argv 注入字面 shell 引号。
     const spacedProject = path.join(base, 'project with spaces');
     const spacedGlobal = path.join(base, 'global with spaces', '.agents', 'skills', 'same-name');
     fs.mkdirSync(spacedProject, { recursive: true });
@@ -1535,7 +1455,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       'payload.md',
     ]);
 
-    // 项目同名目录已存在（present）时，经真实 ExecServerRelay 转发直启 cp 同样走结构化路径映射（无字面 shell 引号）。
     fs.mkdirSync(spacedProjectSame, { recursive: true });
     fs.writeFileSync(path.join(spacedProjectSame, 'SKILL.md'), 'SPACED_PROJECT\n');
     const spacedRelay = new ExecServerRelay({
@@ -1577,7 +1496,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
   });
 });
 
-// 回归 #12707：现有慢推送统计要等 push 返回。unit，通过子进程 stdout 和未决 push 分别控制两个等待点。
 describe('pending exec-server reads', () => {
   it('reports only the observed phase and elapsed time, and cancels finished or closed reads', async () => {
     vi.useFakeTimers();

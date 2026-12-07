@@ -63,8 +63,8 @@ describe('parseWindowsProcessTable', () => {
       pid: 4321,
       ppid: 100,
       state: null,
-      memoryKb: 102400, // 100MB → KB
-      cpuTimeMs: 150, // 1_500_000 * 100ns = 150ms
+      memoryKb: 102400,
+      cpuTimeMs: 150,
       cpuPercent: null,
       startIdentity: '638901092960000000',
     });
@@ -102,15 +102,12 @@ describe('classifyMonitoredAgentCommandLine', () => {
   it('识别 pi 静态品牌 marker,不影响 claude/codex 委托', () => {
     const piMarkers = buildPiPathMarkers(['cindy']);
     expect(piMarkers).toContain('appdata\\roaming\\cindy\\pi\\');
-    // 品牌目录名随构建配置变化(如 Cindy / CindyGlobal / 历史 xdt-maker),测试从真实
-    // 品牌清单派生 probe,不写死品牌名。
     const brandDir = allUserDataDirNames(CURRENT_CINDY_REGION)[0].toLowerCase();
     expect(
       classifyMonitoredAgentCommandLine(
         `c:\\users\\u\\appdata\\roaming\\${brandDir}\\pi\\1.0\\pi.exe`,
       ),
     ).toBe('pi');
-    // 外部安装的同名二进制不带产品 marker → 不认领。
     expect(classifyMonitoredAgentCommandLine('/usr/local/bin/pi serve')).toBeNull();
   });
 
@@ -130,7 +127,6 @@ describe('classifyMonitoredAgentCommandLine', () => {
     expect(
       classifyMonitoredAgentCommandLine('/custom/data-home/cindybrand/pi/2.0/pi --rpc'),
     ).toBe('pi');
-    // 空路径显式清空，不能退化成会命中所有 `/pi/` 路径的宽泛 marker。
     registerPiUserDataMarkers('');
     expect(classifyMonitoredAgentCommandLine('/opt/pi/2.0/pi --rpc')).toBeNull();
   });
@@ -142,7 +138,7 @@ describe('buildChildrenByParent / collectDescendantPids', () => {
       { pid: 1, ppid: 0 },
       { pid: 2, ppid: 1 },
       { pid: 3, ppid: 2 },
-      { pid: 4, ppid: 9 }, // 无关分支
+      { pid: 4, ppid: 9 },
     ].map((r) => ({
       ...r,
       state: null,
@@ -153,7 +149,6 @@ describe('buildChildrenByParent / collectDescendantPids', () => {
       startIdentity: null,
     }));
     const map = buildChildrenByParent(rows);
-    // 人为制造环:3 → 1
     map.set(3, [1]);
     const pids = collectDescendantPids(1, map);
     expect([...pids].sort((a, b) => a - b)).toEqual([1, 2, 3]);

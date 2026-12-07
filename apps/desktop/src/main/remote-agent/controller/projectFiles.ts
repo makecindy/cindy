@@ -1,25 +1,3 @@
-/**
- * 同步到对方影子目录的项目说明类文件(控制端读取)。
- *
- * 只同步 Agent 启动时需要从工作目录加载的东西：项目说明(CLAUDE.md / AGENTS.md)、规则、Skill、
- * 子代理、命令模板，以及 Claude Code 项目设置里的权限规则。不同步会在对方电脑上执行代码的
- * 配置(hooks、扩展、MCP 启动命令、环境变量)，也不同步任何项目源码。
- *
- * 另外三类(都只读你这台的文件，不执行任何东西)：
- *  - 项目上级目录里的说明文件：本机任务里 Agent 会沿目录向上加载它们；
- *  - 你这台的个人配置(用户级说明、规则、Skill、子代理、命令与权限规则；Codex / Pi 的个人 Skill)：
- *    个人配置以你这台为准，那台电脑只提供登录、供应商与网络；
- *  - Claude Code 说明文件里 `@路径` 导入的文件(collectInstructionImports)。
- *
- * 额度先给入口文件(Agent 启动时自己从磁盘加载的 SKILL.md、子代理、命令、规则、提示词模板)，剩下的
- * 额度再给附属文件(脚本、参考资料等)：一个大 Skill 不会把其它 Skill 挤掉；没带过去的附属文件，
- * Agent 用到时经工具回到这台读取。
- *
- * 符号链接一律跟随，与本机 Agent 加载时一致(CLAUDE.md -> AGENTS.md、链到 dotfiles 的个人 Skill 等)。
- * 供应商分享的受邀者任务(skipCredentials)：内容会经过分享者的电脑，凭证类文件(按链接目标的真实路径
- * 再判一次)不在启动时带过去；Agent 用到时经工具回到这台读取，由受邀者在确认卡上允许
- * (docs/product-rules/provider-sharing.md §9 第 7 条)。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,13 +36,10 @@ const MAX_FILES = 512;
 const MAX_FILE_BYTES = REMOTE_AGENT_SYNC_FILE_BYTES;
 const MAX_TOTAL_BYTES = REMOTE_AGENT_SYNC_TOTAL_BYTES;
 const MAX_DEPTH = 6;
-/** 扫描时最多看这么多个文件：链接指向很大的目录时不一直扫下去。 */
 const MAX_CANDIDATES = 8 * MAX_FILES;
-/** `@` 导入最多嵌套这么多层(与 Claude Code 一致)。 */
 const MAX_IMPORT_HOPS = 5;
 
 export interface CollectOptions {
-  /** 供应商分享的受邀者任务：凭证类文件不在启动时带过去。 */
   skipCredentials?: boolean;
 }
 
@@ -81,10 +56,6 @@ function newBudget(options: CollectOptions = {}, maxFiles = MAX_FILES, maxBytes 
 }
 
 
-/**
- * 读一个文件(跟随链接)。超出数量与大小上限、不是普通文件，或受邀者任务里的凭证类文件返回 null。
- * `sanitized`：内容随后只保留权限规则(项目设置)，不按凭证类跳过。
- */
 async function readLimited(file: string, budget: Budget, sanitized = false): Promise<Buffer | null> {
   if (budget.files >= budget.maxFiles) return null;
   try {
@@ -101,7 +72,6 @@ async function readLimited(file: string, budget: Budget, sanitized = false): Pro
   }
 }
 
-/** 目录链接不能把整个磁盘或用户目录带进来：指向文件系统根、用户目录或其上级时不走。 */
 function isTooBroad(realDir: string, home?: string): boolean {
   if (path.dirname(realDir) === realDir) return true;
   for (const candidate of home ? [os.homedir(), home] : [os.homedir()]) {
@@ -112,34 +82,29 @@ function isTooBroad(realDir: string, home?: string): boolean {
   return false;
 }
 
-/** 检测目录内是否直接存在 Skill 入口文件(`SKILL.md` / `skill.md`)。 */
 async function directSkillEntryFile(dir: string): Promise<string | null> {
   for (const name of ['SKILL.md', 'skill.md']) {
     const candidate = path.join(dir, name);
     try {
       if ((await fs.stat(candidate)).isFile()) return candidate;
     } catch {
-      // 不存在则尝试下一个写法。
     }
   }
   return null;
 }
 
-/** 一个要扫描的目录：本机位置、在影子目录里的位置，以及是不是 Skill 目录(决定哪些是入口文件)。 */
 interface ScanRoot {
   local: string;
   wire: string;
   skills: boolean;
 }
 
-/** 扫描到的待同步文件；entry = Agent 启动时自己从磁盘加载的入口文件，先占额度。 */
 interface Candidate {
   path: string;
   local: string;
   entry: boolean;
 }
 
-/** Skill 目录里 `SKILL.md`/`skill.md`、`agents/openai.yaml`（含命名空间子目录）以及单文件 `<名字>.md` 是入口；其它目录里的 Markdown 都是入口。 */
 function isEntry(skills: boolean, within: string): boolean {
   const parts = within.split('/');
   const last = parts[parts.length - 1];
@@ -171,7 +136,6 @@ async function scan(
   } catch {
     return;
   }
-  // 链接绕回自己的上级目录会无限展开；只看这条路径上的上级，同一个目录被两个链接引用时都照常带上。
   if (ancestors.has(realDir) || isTooBroad(realDir, broadHome)) return;
   const inside = new Set(ancestors).add(realDir);
   for (const entry of entries) {
@@ -182,7 +146,6 @@ async function scan(
     let isDir = entry.isDirectory();
     let isFile = entry.isFile();
     if (entry.isSymbolicLink()) {
-      // 链接按指向的目标处理(与本机 Agent 加载时一致)；目标不存在的跳过。
       try {
         const target = await fs.stat(local);
         isDir = target.isDirectory();
@@ -199,19 +162,16 @@ async function scan(
   }
 }
 
-/** 提取 Skill 入口文件所属的 Skill 目录相对路径（如 `.agents/skills/foo` 或 `.agents/skills/org/foo`）。 */
 function skillEntryDir(wirePath: string): string | null {
   const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/skill\.md$/i.exec(wirePath);
   return match ? match[1] : null;
 }
 
-/** 提取 `agents/openai.yaml` 所属的 Skill 目录相对路径。 */
 function skillPolicyDir(wirePath: string): string | null {
   const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/agents\/openai\.yaml$/i.exec(wirePath);
   return match ? match[1] : null;
 }
 
-/** 原子读取一组文件：全部符合单文件/总额度与凭证规则并成功读出后才占用额度，否则整组跳过。 */
 async function readAtomicGroup(
   items: readonly Array<{ path: string; local: string }>[number][],
   budget: Budget,
@@ -240,11 +200,6 @@ async function readAtomicGroup(
   return items.map((item, index) => ({ path: item.path, data: buffers[index].toString('base64') }));
 }
 
-/**
- * 先读入口文件，再用剩下的额度读附属文件。
- * 带有 `agents/openai.yaml` 的 Skill 将入口与策略作为一个原子组一起分配额度：策略读不到或超额时
- * 整个 Skill（含附属文件）跳过，避免 `allow_implicit_invocation: false` 退化成隐式 Skill。
- */
 async function readCandidates(candidates: readonly Candidate[], budget: Budget, out: RemoteAgentWireFile[]): Promise<void> {
   const policiesByDir = new Map<string, Candidate>();
   for (const candidate of candidates) {
@@ -271,8 +226,6 @@ async function readCandidates(candidates: readonly Candidate[], budget: Budget, 
         else rejectedSkillDirs.add(skillDir);
         continue;
       }
-      // 策略文件若存在于磁盘却未进入 scan 候选（如 agents 目录链到过宽根目录、循环链接、超深度或被候选上限截断），
-      // 不能绕过 scan 直接读取，也不得丢掉策略单独暴露入口：直接整组跳过该 Skill。
       let policyFilteredOut = false;
       try {
         await fs.lstat(path.join(path.dirname(candidate.local), 'agents', 'openai.yaml'));
@@ -310,7 +263,6 @@ async function readCandidates(candidates: readonly Candidate[], budget: Budget, 
   }
 }
 
-/** Claude Code 项目设置只保留权限规则：hooks、环境变量、状态栏命令等会在对方电脑上执行。 */
 function sanitizeClaudeSettings(raw: Buffer): Buffer | null {
   try {
     const parsed = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
@@ -333,7 +285,6 @@ export async function collectProjectInstructionFiles(
     if (data) out.push({ path: name, data: data.toString('base64') });
   }
   for (const name of SETTINGS_FILES) {
-    // 项目设置只带权限规则，受邀者任务也照常同步。
     const data = await readLimited(path.join(workingDir, ...name.split('/')), budget, true);
     const sanitized = data ? sanitizeClaudeSettings(data) : null;
     if (sanitized) out.push({ path: name, data: sanitized.toString('base64') });
@@ -344,10 +295,6 @@ export async function collectProjectInstructionFiles(
   return out;
 }
 
-/**
- * 项目上级目录里的说明文件(不含文件系统根)：本机任务里 Claude Code 与 Pi 会沿目录向上加载。
- * Codex 经执行环境在你这台直接读取，不需要同步。
- */
 export async function collectAncestorInstructionFiles(
   workingDir: string,
   options: CollectOptions = {},
@@ -367,10 +314,6 @@ export async function collectAncestorInstructionFiles(
   return out;
 }
 
-/**
- * 项目各级上级目录(一直到根目录，与对方逐级映射的范围一致)里，Codex 要找的那几个名字有没有。只看名字在不在，
- * 不读内容；查不准(没有权限等)的按「有」报，对方照常来问，不会把存在的答成不存在。
- */
 export async function collectAncestorMarkers(workingDir: string): Promise<RemoteAgentWireAncestorMarkers> {
   const levels: RemoteAgentWireAncestorMarkers['levels'] = [];
   let dir = path.resolve(workingDir);
@@ -392,22 +335,16 @@ export async function collectAncestorMarkers(workingDir: string): Promise<Remote
   return { names: [...ANCESTOR_MARKER_NAMES], levels };
 }
 
-/** 本机 Claude Code 的配置目录(与 Cindy 启动本机 Claude Code 时一致：默认 ~/.claude)。 */
 export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   return env.CLAUDE_CONFIG_DIR && path.isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : path.join(home, '.claude');
 }
 
-/** 本机 Codex 的主目录(CODEX_HOME，默认 ~/.codex)。判据集中在 shared/codexHome.ts。 */
 export function codexHomeDir(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   return resolveCodexHomeDir(env, home);
 }
 
 const PERSONAL_CLAUDE_DIRECTORIES = ['skills', 'agents', 'commands', 'rules'] as const;
 
-/**
- * Codex / Cindy 自己管理的 Skill 目录项：Codex 自带的 `.system`，Cindy 投影进 Codex 的 `xdt-*` / `cindy-*`
- * 链接。那台电脑上的 Codex 与 Cindy 自己会准备这些，不随个人配置同步。
- */
 function isManagedSkillEntry(name: string): boolean {
   return name.startsWith('.') || name.startsWith('xdt-') || name.startsWith('cindy-');
 }
@@ -418,40 +355,22 @@ function permissionRules(value: unknown): string[] {
 
 export interface CollectedPersonalConfig {
   personal: RemoteAgentWirePersonal;
-  /**
-   * 同步过去的个人 Skill / 子代理 / 命令 / 规则：影子目录里的相对路径 → 你这台的真实位置。
-   * `managed`：Cindy 托管 Skill，重连时映射以新的为准(见 ExecutorWorkspace.addAliases)。
-   */
   roots: Array<{ relative: string; local: string; managed?: true }>;
 }
 
-/** 本次要带过去的 Cindy 托管 Skill(已按本机启用状态与伙伴授权过滤)。 */
 export interface LocalManagedSkill {
-  /** Claude 命令名 `<插件>:<Skill>`。 */
   command: string;
-  /** 本机 Skill 目录(SKILL.md 所在目录)。 */
   dir: string;
 }
 
 export interface CollectPersonalOptions extends CollectOptions {
   env?: NodeJS.ProcessEnv;
   home?: string;
-  /** 本机停用的 Skill：个人 Skill 里停用的不带过去。 */
   disabledSkillPaths?: readonly string[];
-  /** 提供时(含空数组)由本机决定托管 Skill，对方不再加载它自己的；缺省时对方沿用原规则。 */
   managedSkills?: readonly LocalManagedSkill[];
-  /**
-   * 对方声明的 `caps.managedSkills.digests`(新运行端)：托管 Skill 用单独额度放进 `managedFiles`，与对方指纹
-   * 相同的只报名字。缺省(旧运行端)时与个人配置共用额度、放进 `files`。
-   */
   agentDigests?: Readonly<Record<string, string>>;
 }
 
-/**
- * 一个托管 Skill 要么整个带过去，要么不带：文件清单与指纹用同一份(`listManagedSkillFiles`)，所以带过去的
- * 与指纹复用时对方那份范围一致。清单超出上限、有单个超过 512 KB 的文件、受邀者任务里的凭证类文件、读不到的
- * 文件、放不下额度，都整个跳过，不留半个 Skill。
- */
 async function addManagedSkill(
   skill: LocalManagedSkill,
   relative: string,
@@ -481,12 +400,6 @@ async function addManagedSkill(
   return true;
 }
 
-/**
- * 你这台的个人配置。项目里已有同名的 Skill / 子代理 / 命令 / 规则时以项目为准(与本机加载顺序一致)。
- * Claude Code：~/.claude 里的说明、规则、Skill、子代理、命令与权限规则；Codex：个人说明与 ~/.agents/skills、
- * CODEX_HOME/skills 里的 Skill；Pi：~/.agents/skills 里的 Skill。个人 Skill 放进影子目录里 Agent 会找
- * 项目 Skill 的位置(`.claude/skills`、`.agents/skills`、`.codex/skills`)。
- */
 export async function collectPersonalConfig(
   kind: RemoteAgentKind,
   projectFiles: readonly RemoteAgentWireFile[],
@@ -504,7 +417,6 @@ export async function collectPersonalConfig(
     const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/skill\.md$/i.exec(filePath);
     if (match) projectSkillDirsLower.add(match[1]);
   }
-  // 跨系统影子目录（如 POSIX 任务端连 Windows/macOS 运行端）下目录名大小写不敏感，启动冲突统一按小写判定。
   const hasProjectSkillCollision = (relative: string): boolean => {
     const lower = relative.toLowerCase();
     if (projectFilePathsLower.some((filePath) => filePath === lower || filePath.startsWith(`${lower}/`))) return true;
@@ -534,13 +446,11 @@ export async function collectPersonalConfig(
     const directSkill = await directSkillEntryFile(localDir);
     if (directSkill) {
       if (hasProjectSkillCollision(relative)) return;
-      // 本机停用的个人 Skill 不带过去(与本机任务一致，含命名空间嵌套目录)。
       if (options.disabledSkillPaths?.length && isSkillDisabled(directSkill, options.disabledSkillPaths)) return;
       await scan(root, within, depth, candidates, ancestors, broadHome);
       entries.push({ relative, local: localDir });
       return;
     }
-    // 命名空间容器目录(如 `<ns>/<skill>/SKILL.md`)：按实际 Skill 目录逐个做同名与停用判定，避免与项目同命名空间下其它 Skill 互相遮蔽。
     const inside = new Set(ancestors).add(realDir);
     let children: import('node:fs').Dirent[];
     try {
@@ -616,11 +526,9 @@ export async function collectPersonalConfig(
       const ask = permissionRules(settings.permissions?.ask);
       if (allow.length || deny.length || ask.length) personal.permissions = { allow, deny, ask };
     } catch {
-      // 没有个人设置或格式不对：不同步。
     }
   } else if (kind === 'codex') {
     const codexHome = codexHomeDir(env, home);
-    // 与 Codex 的读取顺序一致：AGENTS.override.md 优先于 AGENTS.md。
     for (const name of ['AGENTS.override.md', 'AGENTS.md']) {
       const data = await readLimited(path.join(codexHome, name), budget);
       if (data && data.toString('utf8').trim()) {
@@ -640,22 +548,17 @@ export async function collectPersonalConfig(
   if (options.managedSkills) {
     personal.managedSkills = [];
     const agentDigests = options.agentDigests;
-    // 新运行端：托管 Skill 单独额度。旧运行端：个人配置先占，托管 Skill 用剩下的(收到超过上限的文件会拒绝打开)。
     const managedBudget = agentDigests ? newBudget(options, MAX_MANAGED_SKILL_FILES, MAX_MANAGED_SKILL_BYTES) : budget;
     const managedFiles: RemoteAgentWireFile[] = agentDigests ? [] : personal.files;
     const taken = new Set(roots.map(({ relative }) => relative));
     for (const skill of options.managedSkills) {
-      // 条目数不能超过线上上限，否则接收方拒绝整个打开。
       if (personal.managedSkills.length >= MAX_MANAGED_SKILLS) break;
-      // 托管 Skill 在本机是插件命名空间里的 `cindy:pr`，与项目或个人的 `cindy-pr` 是两个不同的命令：暂存目录被占用时
-      // 换成带哈希的目录共存，不丢掉任何一边。
       let relative = managedSkillDir(kind, skill.command);
       if (relative && (taken.has(relative) || projectEntries.has(relative))) relative = managedSkillDir(kind, skill.command, true);
       if (!relative || taken.has(relative) || projectEntries.has(relative)) continue;
       let entry: RemoteAgentWireManagedSkill;
       const digest = agentDigests ? await managedSkillDigest(skill.dir) : null;
       if (digest && agentDigests?.[skill.command] === digest) {
-        // 对方有一模一样的一份：只报名字，对方复制自己那份。
         entry = { command: skill.command, dir: relative, digest, reuse: true };
       } else if (await addManagedSkill(skill, relative, managedBudget, managedFiles)) {
         entry = { command: skill.command, dir: relative, ...(digest ? { digest } : {}) };
@@ -665,7 +568,6 @@ export async function collectPersonalConfig(
       taken.add(relative);
       personal.managedSkills.push(entry);
       roots.push({ relative, local: skill.dir, managed: true });
-      // 新运行端把 Claude Code 的托管 Skill 挪到插件目录：那里的路径同样对应回你这台的 Skill 目录。
       const plugin = kind === 'claude-code' ? managedSkillPluginLayout(skill.command) : null;
       if (plugin) roots.push({ relative: plugin.dir, local: skill.dir, managed: true });
     }
@@ -674,12 +576,8 @@ export async function collectPersonalConfig(
   return { personal, roots };
 }
 
-// ─── Claude Code 的 `@` 导入 ─────────────────────────────────────
-
-/** 与 Claude Code 一致：`@` 前是行首、空白或左括号；代码块与行内代码里的不算。 */
 const IMPORT_TOKEN = /(^|[\s(])@([^\s`'"()<>[\]{}]+)/g;
 
-/** 逐个处理文本里代码之外的片段(代码块与行内代码原样保留)。 */
 function mapOutsideCode(text: string, map: (part: string) => string): string {
   let fence: string | null = null;
   return text.split(/(\r?\n)/).map((line) => {
@@ -718,7 +616,6 @@ function toPosix(value: string): string {
   return value.split(path.sep).join('/');
 }
 
-/** 两个相对位置(可带 `..`)之间的相对路径；锚在一个足够深的假根上算，不依赖当前目录。 */
 function relativeBetween(fromDir: string, to: string): string {
   const anchor = `/${Array.from({ length: 64 }, () => 'a').join('/')}`;
   const relative = path.posix.relative(path.posix.join(anchor, fromDir), path.posix.join(anchor, to));
@@ -727,7 +624,6 @@ function relativeBetween(fromDir: string, to: string): string {
 
 type ImportBase = RemoteAgentWireImportFile['base'];
 
-/** 一个会处理 `@` 导入的说明文件：在你这台的目录，以及在那台电脑上的位置(相对 base 根)。 */
 interface Importer {
   text: string;
   localDir: string;
@@ -744,15 +640,6 @@ export interface InstructionImportInput {
   personal: RemoteAgentWirePersonal;
 }
 
-/**
- * Claude Code 说明文件里的 `@路径` 导入(只对 Claude Code)：项目说明、`.claude/rules` 里的规则、上级目录
- * 里的说明与个人说明导入的文件一起带过去，放到那台电脑上对应的位置，引用改写成在那里也能找到的相对
- * 路径(就地改写传入的说明文件内容)。导入的 Markdown 里的导入继续跟随，最多 5 层(与 Claude Code 一致)。
- *
- * 能带的位置：工作目录与它的各级上级目录下(那台电脑按同样的层级放)，个人说明里 ~/.claude 下的文件
- * (放在个人说明旁边)。其它位置(另一个盘、个人说明导入 ~/.claude 之外)的导入原样保留，在那台电脑上
- * 找不到。
- */
 export async function collectInstructionImports(
   input: InstructionImportInput,
   options: CollectOptions & { env?: NodeJS.ProcessEnv; home?: string } = {},
@@ -800,7 +687,6 @@ export async function collectInstructionImports(
       },
     });
   }
-  // 个人规则放在影子目录的 .claude/rules 里，但导入按它在 ~/.claude/rules 的位置解析。
   for (const file of input.personal.files) {
     if (!file.path.startsWith('.claude/rules/') || !/\.md$/i.test(file.path)) continue;
     const local = path.join(configDir, ...file.path.split('/').slice(1));
@@ -820,7 +706,6 @@ export async function collectInstructionImports(
     });
   }
 
-  /** 导入目标在那台电脑上的位置；带不过去时返回 null。 */
   const placementOf = (base: ImportBase, target: string): string | null => {
     const from = base === 'workspace' ? workingDir : configDir;
     const relative = path.relative(from, target);
@@ -839,7 +724,6 @@ export async function collectInstructionImports(
       try {
         if ((await fs.stat(target)).isFile()) return { target, consumed: candidate };
       } catch {
-        // 不是文件(或是 @提到的人名之类)：试下一个写法。
       }
     }
     return null;
@@ -847,7 +731,6 @@ export async function collectInstructionImports(
 
   while (queue.length) {
     const importer = queue.shift()!;
-    // 第 5 层导入的文件照样带过去，但它里面的导入不再跟随。
     if (importer.hops >= MAX_IMPORT_HOPS) continue;
     const replacements = new Map<string, string>();
     for (const token of new Set(importTokens(importer.text))) {
@@ -861,7 +744,6 @@ export async function collectInstructionImports(
         seen.add(key);
         const md = /\.md$/i.test(placed);
         if (existing) {
-          // 已经随项目文件同步(如 CLAUDE.md 里的 @AGENTS.md)：不再重复带，里面的导入照样跟随。
           if (md) queue.push(fileImporter(existing, path.dirname(resolved.target), importer.hops + 1));
         } else {
           const data = await readLimited(resolved.target, budget);
@@ -882,7 +764,6 @@ export async function collectInstructionImports(
           }
         }
       }
-      // 相对写法在那台电脑上也落在同一个位置时保持原样；`~/`、绝对路径等改写成相对路径。
       const rewritten = relativeBetween(importer.placedDir, placed);
       const original = resolved.consumed.replace(/\\/g, '/');
       const sameRelative = !path.isAbsolute(resolved.consumed) && !resolved.consumed.startsWith('~')

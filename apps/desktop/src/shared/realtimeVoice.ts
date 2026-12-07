@@ -87,9 +87,7 @@ export const COMPATIBLE_REALTIME_PROTOCOLS = ['openai-realtime', 'qwen-audio-rea
 const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime', 'gemini-live'] as const;
 export type RealtimeProtocol = (typeof REALTIME_PROTOCOLS)[number];
 export type GeminiLiveThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
-/** OpenAI Realtime GA native `audio.output.speed` bounds (0.25–1.5). */
 export const OPENAI_REALTIME_SPEED_RANGE = { min: 0.25, max: 1.5 } as const;
-/** Slightly brisk default output speed for OpenAI Realtime conversational calls. */
 export const DEFAULT_OPENAI_REALTIME_SPEED = 1.1;
 
 export function realtimeSpeedRange(
@@ -117,10 +115,6 @@ export function guidedRealtimeOutput(
   const voiceCustomized = voice.trim().length > 0;
   return {
     voice: voiceSupported ? voice : guide.defaultVoiceId,
-    // A non-empty but unsupported voice means the tier now points at a different
-    // vendor's model, so the saved speed belongs to the old model and must not
-    // follow. An empty voice means the user never customized it, and a
-    // speed-only preference still applies.
     ...(range
       ? {
           speed: voiceCustomized && !voiceSupported
@@ -138,7 +132,6 @@ export type RealtimeVoiceSelection = {
   modelId: string;
   voice: string;
   protocol: RealtimeProtocol;
-  /** Optional OpenAI Realtime native `audio.output.speed` (0.25–1.5). */
   speed?: number;
 };
 export type RealtimeVoiceModel = {
@@ -150,12 +143,10 @@ export type RealtimeVoiceModel = {
   protocol?: RealtimeProtocol;
   protocolLocked: boolean;
   pickerVisible?: boolean;
-  /** Server-recommended tier (`standard` / `pro`) when backed by Cindy AI Gateway. */
   recommendedTier?: RealtimeVoiceTier;
   systemVoices?: SpeechVoice[];
   realtimeVoice?: RealtimeVoiceGuide;
   hasCustomVoiceCatalog?: boolean;
-  /** Live per-minute cost estimate derived from Gateway pricing when available. */
   estimatedPerMinute?: CindyRealtimePerMinuteEstimate;
 };
 export type RealtimePlaybackPosition = { itemId: string; playedMs: number };
@@ -224,7 +215,6 @@ export function normalizeRealtimeVoicePreferences(
   );
 }
 
-/** Find the Cindy AI model currently designated for a recommended tier (`standard` / `pro`). */
 export function findRecommendedRealtimeTierModel(
   models: readonly RealtimeVoiceModel[],
   tier: RealtimeVoiceTier,
@@ -247,10 +237,6 @@ export function findRecommendedRealtimeTierModel(
   );
 }
 
-/**
- * Resolve the effective default realtime model for a recommended tier, falling back
- * gracefully if Pro is temporarily absent or if only BYOK models are configured.
- */
 export function resolveDefaultRealtimeModel(
   models: readonly RealtimeVoiceModel[],
   tier: RealtimeVoiceTier = DEFAULT_REALTIME_VOICE_TIER,
@@ -267,10 +253,6 @@ export function resolveDefaultRealtimeModel(
   );
 }
 
-/** Public presets only. Both 3.1 realtime models accept the union of 3.1 Plus
- * and Flash TTS voices (the Flash catalog includes the four Plus voices).
- * https://help.aliyun.com/zh/model-studio/qwen-audio-realtime-user-guides
- */
 export function realtimeSystemVoices(protocol: RealtimeProtocol, modelId: string, baseUrl?: string): SpeechVoice[] {
   if (protocol === 'openai-realtime') {
     return ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse']
@@ -297,7 +279,6 @@ export function isQwenRealtimeModel(id: string): boolean {
   return /^qwen-audio-3\.[01]-realtime-(plus|flash)$/.test(id);
 }
 
-// The dedicated translation and transcription services use different sessions.
 const OPENAI_CONVERSATIONAL_REALTIME_RE =
   /^gpt-realtime(?:-(?:mini|\d+(?:\.\d+)*(?:-mini)?))?(?:-\d{4}-\d{2}-\d{2})?$|^gpt-4o(?:-mini)?-realtime-preview(?:-\d{4}-\d{2}-\d{2})?$/;
 
@@ -325,12 +306,6 @@ export function isGeminiConversationalLiveModel(
   );
 }
 
-/**
- * Default thinking level for Gemini Live models.
- * `gemini-4-live` and `gemini-3.1-flash-live-preview` support `MINIMAL` (best latency/cost
- * balance while retaining full tool-orchestration accuracy), whereas `gemini-3.8-live`
- * rejects `thinkingLevel` (`1007: Thinking level is not supported for this model.`).
- */
 export function defaultGeminiLiveThinkingLevel(
   modelId: string,
 ): GeminiLiveThinkingLevel | undefined {
@@ -340,7 +315,6 @@ export function defaultGeminiLiveThinkingLevel(
   return 'MINIMAL';
 }
 
-/** An official route fixes the protocol. The Token Plan scope is independent. */
 export function officialRealtimeProtocol(base: URL, modelId: string): RealtimeProtocol | undefined {
   if (base.protocol !== 'https:' || base.port) return;
   if (base.hostname === 'api.openai.com') {

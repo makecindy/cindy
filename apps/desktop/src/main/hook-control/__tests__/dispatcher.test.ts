@@ -1,10 +1,5 @@
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../localDb/sessionRouteLock';
-/**
- * dispatcher 单测: 注入假 runner / bindings / store, 覆盖协议语义的全部分支 ——
- * 幂等回放、别名白名单、binding 复用(同 key 同 session)、接管(sessionId 路径
- * 及其两种拒绝)、排队 FIFO、turn.end 回推与离线缓存补发。
- */
 
 import path from 'node:path';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
@@ -94,7 +89,6 @@ function dialogueDep() {
   };
 }
 
-/** 内存 binding(与文件实现同语义: 只存 externalKey -> sessionId)。 */
 function memoryBindings(): HookBindingStore {
   const map = new Map<string, string>();
   const k = (c: string, e: string): string => `${c}|${e}`;
@@ -142,10 +136,6 @@ function memoryTerminalLedger(): HookRequestLedger & { records: HookTerminalReco
   };
 }
 
-/**
- * 可控假 runner: run 挂起直到测试显式 resolve —— 用于验证排队;
- * sessions 表模拟 inspect。
- */
 function fakeRunner(opts?: { sessions?: Record<string, { workingDir: string; usable: boolean; companionOwned?: boolean }> }) {
   const sessions = opts?.sessions ?? {};
   const calls: HookRunRequest[] = [];
@@ -163,7 +153,6 @@ function fakeRunner(opts?: { sessions?: Record<string, { workingDir: string; usa
     runner,
     calls,
     busy,
-    /** 结束最早一个挂起的 run。 */
     finish(outcome?: Partial<HookRunOutcome>) {
       const r = resolvers.shift();
       if (!r) throw new Error('no pending run');
@@ -173,7 +162,6 @@ function fakeRunner(opts?: { sessions?: Record<string, { workingDir: string; usa
   };
 }
 
-/** 收集出帧的 send。 */
 function collector(online = true) {
   const sent: HookMessage[] = [];
   let up = online;
@@ -185,7 +173,6 @@ function collector(online = true) {
       sent.push(m);
       return true;
     },
-    /** 最后一帧某类型的 payload。 */
     last<T extends HookMessage['type']>(type: T) {
       const hits = sent.filter((m) => m.type === type);
       return hits.length ? (hits[hits.length - 1] as Extract<HookMessage, { type: T }>) : null;
@@ -207,11 +194,6 @@ function dispatch(overrides: Partial<TaskDispatchPayload> = {}): TaskDispatchPay
   };
 }
 
-/**
- * 官方 bot 的 ack 表情走 msg.op。用 Telegram 的 lane key + 触发消息 id 构造
- * 一条会真的产生表情的派发(Slack 的固件不带 source.triggerMessageId, 表情整体
- * 跳过)。
- */
 function telegramDispatch(overrides: Partial<TaskDispatchPayload> = {}): TaskDispatchPayload {
   return dispatch({
     externalKey: 'telegram:group:bot:-100200:user-7:g1',
@@ -288,7 +270,6 @@ function makeDispatcher(overrides?: {
 }
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => { setMainLocale('en'); setSessionRouteLockImplementation(null); });
 
@@ -333,9 +314,6 @@ describe('任务失败原因进主日志(issue #5912)', () => {
     d.dispose();
   });
 
-  // Hook main logs must classify known structured maker-core failure reasons (such as
-  // codex_reconnect_stalled and upstream-overload) instead of logging reason=unclassified,
-  // while still blocking arbitrary paths or unknown strings from leaking into logs (unit tier).
   it.each([
     {
       requestId: 'req-stall',
@@ -393,6 +371,25 @@ describe('任务失败原因进主日志(issue #5912)', () => {
         errorMessage: 'Session closed before the current turn delivered a terminal event',
       },
       expectedReason: 'session_closed_mid_turn',
+    },
+    {
+      requestId: 'req-remote-offline-reason',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: '运行 Agent 的电脑「Cindy’s Mac mini」当前离线，这个任务暂时无法继续。',
+        errorReason: 'remote_agent_offline',
+      },
+      expectedReason: 'remote_agent_offline',
+    },
+    {
+      requestId: 'req-remote-share-paused-raw',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: '[REMOTE_AGENT_SHARE_PAUSED] owner paused share',
+      },
+      expectedReason: 'remote_agent_share_paused',
     },
     {
       requestId: 'req-unknown-reason',
@@ -488,7 +485,6 @@ describe('background results during normal turn delivery', () => {
 });
 
 describe('harness wake-ups of an IM-bound task (real Session)', () => {
-  /** Claude-like handle: the test pushes provider events, including turns no send started. */
   function wakeableSession(id: string) {
     const queue: Array<AgentEvent | null> = [];
     let waiter: ((event: AgentEvent | null) => void) | null = null;
@@ -523,7 +519,6 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
     const logger = { ...noopLog, debug() {}, trace() {}, error() {}, fatal() {}, child() { return this; } };
     const session = new Session({ id, agentKind: 'claude-code', workDir: WS_DIR,
       handle, capabilities: {} as Capabilities, logger, turnStallMs: 0 });
-    // Production wiring: maker-ipc/sessionTurnObserver.ts.
     session.setTurnLifecycleObserver({
       ...createChannelTurnObserver(session),
       onTerminal: () => undefined,
@@ -532,7 +527,6 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       session,
       handle,
       continuations,
-      /** One provider event; a terminal `done` without keepRunning flips the handle idle. */
       async emit(event: Partial<AgentEvent>, opts: { keepRunning?: boolean } = {}) {
         if (event.type !== 'done' || opts.keepRunning) running = true;
         else running = false;
@@ -560,7 +554,6 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       await observer.finished;
       return { status: 'ok', finalText: observer.finalText(), errorMessage: null, durationMs: 1 };
     });
-    // Same shape as session-runner's watchContinuation: observe from the claim, settle on the turn end.
     const watchContinuation = vi.fn((req: HookContinuationWatchRequest) => {
       const observer = hookSessionObserver(live!.session, () => req.onSettling?.());
       req.onClaim();
@@ -577,7 +570,6 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
     const { d } = makeDispatcher({
       runner: { isBusy: () => false, inspect: async () => null, run, watchContinuation },
       bindings,
-      // Production wiring: hook-control/ipc.ts.
       subscribeChannelTurn: (listener) => {
         signal = listener;
         return onChannelTurn((session, phase, source) => listener(session.id, session.workDir, phase, source));
@@ -591,8 +583,6 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       d.handleDispatch('conn-1', dispatch({ externalKey }), c.send);
       await vi.waitFor(() => expect(live).toBeDefined());
       const h = live!;
-      // The hook turn launches background agents and replies; the wake task claim keeps it open,
-      // so the first wake-up belongs to the hook turn and is not sent a second time.
       await h.emit({ type: 'text', data: { text: 'Still working.', isFinal: true } }, { keepRunning: true });
       h.continuations.set(1, 'awaiting');
       await h.emit({ type: 'done', turnContinuationId: 1 }, { keepRunning: true });
@@ -603,11 +593,9 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       expect(turnEnds()[0]![0]).toBe(false);
       expect(turnEnds()[0]![1]).toContain('Agent A finished.');
 
-      // Background subagent output while the task is idle is not a turn.
       await h.emit({ type: 'text', data: { text: 'subagent notes' }, agentMeta: { parentUuid: 'toolu_b' } });
       expect(watchContinuation).not.toHaveBeenCalled();
 
-      // Claude wakes the session itself for each later task notification: no send, no hook request.
       for (const report of ['Agent B finished.', 'Final report.']) {
         await h.emit({ type: 'thinking', data: { text: 'task notification' } }, { keepRunning: true });
         await h.emit({ type: 'text', data: { text: report, isFinal: true } }, { keepRunning: true });
@@ -615,20 +603,16 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
         await vi.waitFor(() => expect(turnEnds().at(-1)).toEqual([true, report]));
       }
 
-      // Typed on the desktop: Session.send without other-task stamp stays in the app.
       await h.session.send('desktop question');
       await h.emit({ type: 'text', data: { text: 'desktop answer', isFinal: true } }, { keepRunning: true });
       await h.emit({ type: 'done' });
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(turnEnds()).toHaveLength(3);
-      // Regression: a task created in Slack later runs tests from Cindy. Their completion
-      // wakes the provider without Session.send; it must inherit the desktop destination.
       for (const report of ['Desktop test results.', 'Desktop final report.']) {
         await h.emit({ type: 'text', data: { text: report, isFinal: true } });
         await h.emit({ type: 'done' });
         expect(turnEnds()).toHaveLength(3);
       }
-      // A failed channel send must not turn the previous desktop work into channel output.
       vi.mocked(h.handle.send).mockRejectedValueOnce(new TurnDispatchRejectedError('rejected'));
       await expect(h.session.send('rejected channel request', { origin: { kind: 'user', surface: 'im' } }))
         .resolves.toEqual({ accepted: false, reason: 'provider-rejected-before-dispatch' });
@@ -640,7 +624,6 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       await h.emit({ type: 'done' });
       expect(turnEnds()).toHaveLength(3);
 
-      // An actual new other-task request changes the destination again, including later wakes.
       await h.session.send('other task request', { onTurnReserved: channelTurnReservation(h.session, 'other-task') });
       await h.emit({ type: 'text', data: { text: 'Other task result.', isFinal: true } });
       await h.emit({ type: 'done' });
@@ -657,11 +640,6 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
     }
   });
 
-  // Regression (2026-12-05, official Telegram group): the turn asked the owner to sign in through an
-  // input handoff and ended; the continuation Cindy sent after sign-in produced the result, which
-  // stayed in Cindy. The route is captured as the handoff starts and outlives the runtime (the
-  // continuation may cold-resume the task). It holds only while no app turn was dispatched since,
-  // and only the host's own dispatch carries it: the same clientId typed elsewhere is an app turn.
   it('returns an input handoff continuation to the chat whose turn asked for it, and nothing else', async () => {
     const externalKey = 'telegram:group:bot:-100200:user-7:g1';
     let live: ReturnType<typeof wakeableSession> | undefined;
@@ -694,14 +672,11 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
     const c = collector();
     d.onConnected('conn-1', c.send, [HOOK_FEATURE_SESSION_RESULT]);
     const turnEnds = () => c.ofType('turn.end').map((frame) => [frame.payload.background ?? false, frame.payload.finalText]);
-    // Production send boundary (idle direct send in register.ts; the queued path resolves the
-    // same route from the item's receipt in makerSendTransaction).
     const send = (clientId: string, text: string, opts?: { origin: { kind: 'user'; surface: 'im' } }) =>
       live!.session.send(text, {
         ...opts,
         onTurnReserved: channelTurnReservation(live!.session, hostWakeRouteFor(live!.session.id, clientId)),
       });
-    // register.ts inputHandoffContinuation: the host dispatch of the handoff's own input.
     const continueHandoff = (route: HostWakeRoute | undefined, requestId: string) => {
       const clientId = `input-handoff-result:${requestId}`;
       return runHostWake(route, live!.session.id, clientId, () => send(clientId, '[Input handoff ended] status=succeeded'));
@@ -714,29 +689,24 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       d.handleDispatch('conn-1', dispatch({ externalKey }), c.send);
       await vi.waitFor(() => expect(live).toBeDefined());
       const sessionId = live!.session.id;
-      // The agent asks for the handoff during the chat's turn (input-handoff service launch).
       await live!.emit({ type: 'text', data: { text: 'Sign-in handoff started; I will continue once you are in.', isFinal: true } },
         { keepRunning: true });
       const asked = captureHostWakeRoute(sessionId);
       await live!.emit({ type: 'done' });
       await vi.waitFor(() => expect(turnEnds()).toEqual([[false, 'Sign-in handoff started; I will continue once you are in.']]));
 
-      // The task's runtime was closed while the owner signed in; the continuation cold-resumes it.
       await live!.session.close();
       live = wakeableSession(sessionId);
       await continueHandoff(asked, 'r1');
       await answer('Juice-1 results.');
       await vi.waitFor(() => expect(turnEnds().at(-1)).toEqual([true, 'Juice-1 results.']));
 
-      // The same id typed in the app is not the host's dispatch: it stays in Cindy, and as an
-      // app turn it also keeps a later continuation there.
       const beforeAppTurn = captureHostWakeRoute(sessionId);
       await send('input-handoff-result:r2', 'typed in the app');
       await answer('app answer');
       await continueHandoff(beforeAppTurn, 'r2');
       await answer('after app turn');
 
-      // A handoff asked for in an app turn stays there even if a chat turn came in meanwhile.
       const askedInApp = captureHostWakeRoute(sessionId);
       await send('chat-input', 'meanwhile in the chat', { origin: { kind: 'user', surface: 'im' } });
       await answer('chat answer');
@@ -821,7 +791,7 @@ describe('post-terminal runtime recovery delivery', () => {
         action: { kind: 'send', text: expected } });
       expect(JSON.stringify(notices)).not.toContain('restart-cindy-to-refresh-packages');
       expect(notices[0]?.payload.requestId).toBeUndefined();
-      expect(noticeResult).not.toHaveBeenCalled(); // Socket send is not channel delivery.
+      expect(noticeResult).not.toHaveBeenCalled();
       d.onMessageOpResult({ opId: notices[0]!.payload.opId, ok: true, messageId: 'notice-1' });
       await expect(delivery).resolves.toBe(true);
       d.onMessageOpResult({ opId: notices[0]!.payload.opId, ok: true, messageId: 'notice-1' });
@@ -867,7 +837,6 @@ describe('isPathWithin', () => {
     expect(isPathWithin(WS_DIR, WS_DIR)).toBe(true);
     expect(isPathWithin(WS_DIR, path.join(WS_DIR, 'sub'))).toBe(true);
     expect(isPathWithin(WS_DIR, path.resolve('/repos/other'))).toBe(false);
-    // 前缀相似但非子目录(/repos/xdmaker-evil)不放行
     expect(isPathWithin(WS_DIR, `${WS_DIR}-evil`)).toBe(false);
   });
 });
@@ -959,7 +928,6 @@ describe('normalizeTaskSource', () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
-    // A 51-ancestor X chain ending in the current request: display keeps the newest 50.
     const threadContext = [
       ...Array.from({ length: 51 }, (_, index) => ({ messageId: `m${index}`, author: `@a${index}`, text: `ancestor ${index}` })),
       { messageId: 'current', author: '@user', text: '@bot is this true?' },
@@ -975,8 +943,6 @@ describe('normalizeTaskSource', () => {
     fr.finish();
   });
 
-  // laneKind 的唯一消费者是群轮次的 turn lease(见 session-runner);派生判据必须
-  // 在正常派发与续跑观察两条路径上一致, 否则续跑轮会丢掉那层独占。
   it('laneKind 派生: telegram group/topic、飞书话题与 Discord 频道 externalKey → group, DM 与 Slack → dm', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
@@ -987,10 +953,8 @@ describe('normalizeTaskSource', () => {
       'telegram:topic:bot:-900:77:9:g0',
       'telegram:dm:bot:user:g0',
       'team-slack:C1:1.1',
-      // 官方飞书 / Lark: 群里一律在话题回复, 话题 lane 是多人可见的群轮次。
       'feishu:topic:cli_app:oc_chat:om_root:ou_user:g0',
       'feishu:dm:cli_app:ou_user:g0',
-      // 官方 Discord: 服务器频道 / 子区的回复多人可见, 与群轮次同样需要 turn lease。
       'discord:ch:100000000000000001:300000000000000003:200000000000000002:g0',
       'discord:dm:100000000000000001:200000000000000002:g0',
     ];
@@ -1183,8 +1147,6 @@ describe('dispatcher 核心语义', () => {
       isNew: true,
       workingDir: WS_DIR,
       prompt: '干活',
-      // 标题带 provider 名(externalKey 前缀), 不用 desktop 侧连接名;
-      // 后半段用首条消息摘要(可读), 不再用"频道 ID:时间戳"
       title: 'Team-slack · 干活',
     });
 
@@ -1243,10 +1205,6 @@ describe('dispatcher 核心语义', () => {
   });
 
   it('标题用 source.userText, 不吃 prompt 里 server 挂的 thread 上下文块', async () => {
-    // server 会把 thread 上下文拼进 prompt(Slack 的 injectThreadContext 一直
-    // 如此, X 也已接上)。按 prompt 前 24 字取标题的话, 整条 thread 派出来的
-    // 会话标题全是 `[Team-slack] <thread_context> [@alice…`, 既看不出任务是
-    // 什么, 同一 thread 里还条条雷同。
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -1263,7 +1221,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
 
     expect(fr.calls[0]).toMatchObject({ title: 'X · 你来解释下这个问题' });
-    // prompt 本身照旧整份交给 agent —— 上下文不能因为标题的取舍被砍掉
     expect(fr.calls[0]?.prompt).toContain('<thread_context>');
   });
 
@@ -1288,7 +1245,6 @@ describe('dispatcher 核心语义', () => {
     d.handleDispatch('conn-1', dispatch(), c.send);
     await tick();
     const first = c.last('task.ack')!.payload.sessionId!;
-    // 让 inspect 能看到这个 session(模拟已落库)
     sessions[first] = { workingDir: WS_DIR, usable: true };
     fr.finish();
     await tick();
@@ -1316,14 +1272,12 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
     await tick();
 
-    // 用户在桌面端把这条会话「移动到项目」, 目标目录不在工作目录映射里
     const MOVED_DIR = path.resolve('/repos/another-project');
     sessions[first] = { workingDir: MOVED_DIR, usable: true };
 
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
     await tick();
     const second = c.last('task.ack')!.payload.sessionId!;
-    // 映射是唯一边界: 移出去就不再驱动它, 这条消息换新对话在映射内跑
     expect(second).not.toBe(first);
     expect(fr.calls[1]).toMatchObject({ isNew: true, workingDir: WS_DIR });
     expect(bindings.get('conn-1', 'team-slack:C1:1.1')).toBe(second);
@@ -1343,13 +1297,10 @@ describe('dispatcher 核心语义', () => {
     d.handleDispatch('conn-1', dispatch(), c.send);
     await tick();
     const first = c.last('task.ack')!.payload.sessionId!;
-    // 第一轮仍在执行(没有 fr.finish): session 落库并被用户移出映射
     sessions[first] = { workingDir: path.resolve('/repos/another-project'), usable: true };
 
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
     await tick();
-    // 免检快路径只保「尚未落库」的窗口 —— 已落库的会话在跑也要过映射校验,
-    // 否则这条消息会排进旧会话, 由 session meta 的 workDir 带到映射外执行
     const second = c.last('task.ack')!.payload.sessionId!;
     expect(second).not.toBe(first);
     expect(c.last('task.ack')!.payload.result).toBe('accepted');
@@ -1376,14 +1327,10 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
     await tick();
 
-    // 第二轮开着不收口, 让 first 留在 running 里
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
     await tick();
     expect(c.last('task.ack')!.payload.sessionId).toBe(first);
 
-    // 模拟 meta / DB 读取瞬时失败: inspect 也返回 null, 与"不存在"不可区分。
-    // 免检窗口只认 awaitingPersist(本 dispatcher 新建且未落库), first 早已出局,
-    // 所以这里必须 fail closed 而不是把消息排进 first。
     delete sessions[first];
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-3' }), c.send);
     await tick();
@@ -1397,7 +1344,7 @@ describe('dispatcher 核心语义', () => {
 
   it('免检窗口内别名被改指: 未落库的会话也要重过映射校验, 不再免检', async () => {
     const bindings = memoryBindings();
-    const fr = fakeRunner(); // sessions 恒空 -> inspect 一直返回 null(未落库)
+    const fr = fakeRunner();
     const config: HookConnectionConfig = { ...CONFIG, workspaces: { xdmaker: WS_DIR } };
     const { d } = makeDispatcher({ runner: fr.runner, bindings, config });
     const c = collector();
@@ -1407,12 +1354,10 @@ describe('dispatcher 核心语义', () => {
     const first = c.last('task.ack')!.payload.sessionId!;
     expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
 
-    // 第一轮还在 agent.startSession 里(没落库、没收口), 此时用户把别名改指走
     config.workspaces = { xdmaker: path.resolve('/repos/elsewhere') };
 
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
     await tick();
-    // 只认 sessionId 的话这条会排进 first —— 而 first 建在已撤权的目录里
     expect(c.last('task.ack')!.payload.sessionId).not.toBe(first);
 
     fr.finish();
@@ -1434,13 +1379,10 @@ describe('dispatcher 核心语义', () => {
     const first = c.last('task.ack')!.payload.sessionId!;
     sessions[first] = { workingDir: WS_DIR, usable: true };
 
-    // 第一轮没收口时第二条进队列(此刻目录还在映射内, 校验通过)
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
     await tick();
     expect(c.last('task.ack')!.payload).toMatchObject({ result: 'queued' });
 
-    // 排队期间用户把这个目录从映射里删掉 —— 会话目录和 expectedWorkingDir 都
-    // 没变, 只有"映射还认不认它"变了, 所以必须在开跑前重新查映射
     config.workspaces = {};
     fr.finish({ finalText: '第一条跑完了' });
     await tick();
@@ -1449,7 +1391,6 @@ describe('dispatcher 核心语义', () => {
     const queued = ends.find((e) => e.requestId === 'req-2')!;
     expect(queued.status).toBe('error');
     expect(queued.errorMessage).toContain('已不属于任何项目');
-    // 关键: 排队那条根本没进 runner
     expect(fr.calls).toHaveLength(1);
   });
 
@@ -1469,12 +1410,10 @@ describe('dispatcher 核心语义', () => {
 
     d.handleDispatch('conn-1', dispatch(), c.send);
     await tick();
-    // 定位还卡在 worktree 预建上, 此时用户把这个目录从映射里删掉
     config.workspaces = {};
     release({ ok: false, message: 'no worktree' });
     await tick();
 
-    // 新建路径没有 expectedWorkingDir, 但 workingDir 就是要跑的目录, 照样拦下
     expect(fr.calls).toHaveLength(0);
     const end = c.last('turn.end')!.payload;
     expect(end.status).toBe('error');
@@ -1493,7 +1432,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
     expect(c.last('task.ack')!.payload.result).toBe('queued');
 
-    // 用户关掉了这条连接 —— 通道已切断, 排着的远端任务不能因为"目录还在映射里"就跑
     config.enabled = false;
     fr.finish();
     await tick();
@@ -1528,7 +1466,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
 
     expect(fr.calls).toHaveLength(0);
-    // worktree 已经建出来了却没有会话认领 —— 必须就地回收
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
@@ -1545,16 +1482,12 @@ describe('dispatcher 核心语义', () => {
     expect(ask(path.join(WS_DIR, 'sub'))).toBe(true);
     expect(ask(path.resolve('/repos/elsewhere'))).toBe(false);
 
-    // 映射被改后同一个回调立刻反映新状态(runner 是在 await 之后才问的)
     config.workspaces = { xdmaker: path.resolve('/repos/elsewhere') };
     expect(ask(WS_DIR)).toBe(false);
     expect(ask(path.resolve('/repos/elsewhere'))).toBe(true);
     fr.finish();
   });
 
-  // 2026-11-13 起复用要求任务就在这次点名的项目里(见下一条用例)。原先这里断言的是
-  // 「inspect 期间把任务所在目录加回清单 -> 照旧复用」: 那时只要求任务在清单内任一目录里。
-  // 现在即便它所在的目录此刻是清单里的另一个项目, 也不复用 —— 这次点名的是 xdmaker。
   it('inspect 期间任务所在目录成了清单里的另一个项目: 仍按点名的项目新建, 不接回旧任务', async () => {
     const bindings = memoryBindings();
     const OUTSIDE = path.resolve('/repos/another-project');
@@ -1593,9 +1526,6 @@ describe('dispatcher 核心语义', () => {
     expect(bindings.get('conn-1', 'team-slack:C1:1.1')).toBe(created);
   });
 
-  // 回归(2026-11-13): 在 IM 里把会话从项目 A 切到项目 B 后, 服务端带同一个 externalKey
-  // 派发(工作区改成 B), 旧任务还在 A 里、A 也还在清单内, 消息照旧进了 A 的旧任务 ——
-  // 而机器人刚回过「已切换到 B」。最小失败输入: 两个项目 + 同 key 两次派发、第二次点名 B。
   it('IM 里切到另一个项目 -> 不复用旧项目里的任务, 在新项目新建', async () => {
     const bindings = memoryBindings();
     const OTHER = path.resolve('/repos/other-project');
@@ -1621,7 +1551,6 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
     await tick();
 
-    // 切回原项目同理: 绑定已经指向 B 里的任务, 不会凭「A 也在清单内」被接回去。
     sessions[second] = { workingDir: OTHER, usable: true };
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-3' }), c.send);
     await tick();
@@ -1629,9 +1558,6 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
   });
 
-  // 项目改名后(侧栏改名 / 升级前手填的别名), 服务端仍按旧名称派发。清单把旧名称补在现用
-  // 名称之后(见 projectWorkspaces.lookupWorkspaces): 旧名称要能找到目录、复用同一个任务,
-  // 且偏好按现用名称读 —— 否则改个名字就丢了这个项目的模型与权限设置。
   it('按改名前的旧名称派发 -> 找到同一个项目, 新任务与复用都报现用名称', async () => {
     const bindings = memoryBindings();
     const sessions: Record<string, { workingDir: string; usable: boolean }> = {};
@@ -1654,7 +1580,6 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
   });
 
-  // PR #10291 review: 纯数字的旧名称在对象里恒排最前, 按目录反查名称不能靠键序。
   it('旧名称是纯数字时: 仍能按它派发, 报出的是现用名称', async () => {
     const fr = fakeRunner();
     const config: HookConnectionConfig = {
@@ -1686,7 +1611,6 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
     await tick();
 
-    // 移到映射根下的子目录: 仍在边界内, 判定无状态所以直接复用
     const INSIDE = path.join(WS_DIR, 'packages', 'sub-project');
     sessions[first] = { workingDir: INSIDE, usable: true };
 
@@ -1699,7 +1623,6 @@ describe('dispatcher 核心语义', () => {
 
     fr.finish({ finalText: '在子目录里跑完了' });
     await tick();
-    // 边界内的移动不打扰用户
     expect(c.last('turn.end')!.payload.finalText).toBe('在子目录里跑完了');
   });
 
@@ -1714,7 +1637,6 @@ describe('dispatcher 核心语义', () => {
     d.handleDispatch('conn-1', dispatch(), c.send);
     await tick();
     const first = c.last('task.ack')!.payload.sessionId!;
-    // 第一条消息后它就被移出映射: 绑定改指新对话
     sessions[first] = { workingDir: OUTSIDE, usable: true };
     fr.finish();
     await tick();
@@ -1727,7 +1649,6 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
     await tick();
 
-    // 新对话在映射内, 此后照常复用
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-3' }), c.send);
     await tick();
     expect(c.last('task.ack')!.payload).toMatchObject({ result: 'accepted', sessionId: second });
@@ -1749,7 +1670,6 @@ describe('dispatcher 核心语义', () => {
     fr.finish();
     await tick();
 
-    // 用户把别名改指到别的目录 = 撤销旧目录的 IM 访问, 旧会话不得继续被驱动
     config.workspaces = { xdmaker: path.resolve('/repos/elsewhere') };
 
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
@@ -1778,7 +1698,6 @@ describe('dispatcher 核心语义', () => {
     expect(c1.last('task.ack')!.payload.sessionId).toBe('old-session');
     fr1.finish({ finalText: '继续' });
     await tick();
-    // 正常复用不打扰用户
     expect(c1.last('turn.end')!.payload.finalText).toBe('继续');
 
     const rebuild = memoryBindings();
@@ -1865,8 +1784,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
   });
 
-  // Unit regression: Done owns the existing route lock while cleanup removes the directory.
-  // The next Telegram message must bind a fresh task, without reactivating the removed directory.
   it('Done 回收与新消息同时到达时，在恢复锁内重新检查目录', async () => {
     setSessionRouteLockImplementation(withSendToSessionLock);
     const bindings = memoryBindings();
@@ -2101,8 +2018,6 @@ describe('dispatcher 核心语义', () => {
     });
   });
 
-  // PR #12405 (unit): a permitted directory may hold a teammate's private session.
-  // The directory-only tests have no private session, so explicit takeover is exercised here.
   it('rejects an explicit takeover of a private teammate session inside an allowed project', async () => {
     const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable: true, companionOwned: true } } });
     const { d } = makeDispatcher({ runner: fr.runner, bindings: memoryBindings() });
@@ -2113,10 +2028,6 @@ describe('dispatcher 核心语义', () => {
     expect(fr.calls).toHaveLength(0);
   });
 
-  // 回归 2026-12-03 (unit): 连接从伙伴收回后, 群会话线的绑定仍指着伙伴任务。旧实现拒单,
-  // 而绑定不会自己消失, 该群此后每条 @ 都被拒。上一条只覆盖显式接管; 最小失败输入是
-  // 「绑定指向 companionOwned 会话 + 不带 sessionId 的派发」。伙伴任务可用与已归档两种
-  // 状态都不得被复用, 也不得成为新任务的交接来源。
   it.each([true, false])('a stale binding to a teammate session starts a new task instead of rejecting (usable=%s)', async usable => {
     const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable, companionOwned: true } } });
     const bindings = memoryBindings();
@@ -2227,8 +2138,6 @@ describe('dispatcher 核心语义', () => {
     expect(replacementSessionId).toEqual(expect.any(String));
     expect(fr.calls).toHaveLength(1);
 
-    // server 已接受首条 ACK，随后把 replacement id 当作显式目标带回；首轮仍在
-    // agent.startSession、尚未落库，所以 inspect 会返回 null。
     d.handleDispatch(
       'conn-1',
       dispatch({
@@ -2732,7 +2641,7 @@ describe('dispatcher 核心语义', () => {
 
     fr.finish({ finalText: 'A' });
     await tick();
-    expect(fr.calls).toHaveLength(2); // b 自动开跑
+    expect(fr.calls).toHaveLength(2);
     fr.finish({ finalText: 'B' });
     await tick();
     expect(fr.calls).toHaveLength(3);
@@ -3029,21 +2938,19 @@ describe('dispatcher 核心语义', () => {
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
 
-    // 同一同步 tick 内连发(ws 同步 emit 场景) —— 修复前会各开一个新 session
     d.handleDispatch('conn-1', dispatch({ requestId: 'r1' }), c.send);
     d.handleDispatch('conn-1', dispatch({ requestId: 'r2' }), c.send);
-    // 会话定位与受理链含多个微任务；多给几轮，不改变 FIFO 语义。
     await tick(30);
 
     const acks = c.ofType('task.ack').map((m) => m.payload);
     expect(acks).toHaveLength(2);
     expect(acks[0]).toMatchObject({ requestId: 'r1', result: 'accepted' });
     expect(acks[1]).toMatchObject({ requestId: 'r2', result: 'queued' });
-    expect(acks[1].sessionId).toBe(acks[0].sessionId); // 同一个 session
+    expect(acks[1].sessionId).toBe(acks[0].sessionId);
     expect(fr.calls).toHaveLength(1);
     fr.finish();
     await tick();
-    expect(fr.calls).toHaveLength(2); // r2 drain 后仍在同一 session
+    expect(fr.calls).toHaveLength(2);
     expect(fr.calls[1].sessionId).toBe(fr.calls[0].sessionId);
     fr.finish();
   });
@@ -3054,11 +2961,11 @@ describe('dispatcher 核心语义', () => {
     const c = collector();
 
     d.handleDispatch('conn-1', dispatch(), c.send);
-    d.handleDispatch('conn-1', dispatch(), c.send); // ack 尚未回, 修复前会重跑
+    d.handleDispatch('conn-1', dispatch(), c.send);
     await tick(6);
 
     expect(fr.calls).toHaveLength(1);
-    expect(c.ofType('task.ack')).toHaveLength(1); // 重投被忽略, 首条 ack 即应答
+    expect(c.ofType('task.ack')).toHaveLength(1);
     fr.finish();
   });
 
@@ -3137,9 +3044,6 @@ describe('dispatcher 核心语义', () => {
       set: stored.set,
       markSent: () => false,
     };
-    // 本例测的是「回放时账目回退」, 这要求记录**还在投递时效内** —— 原先的 123_456
-    // (≈1970)只是个占位值, 而 completedAt 现在是时效判据的输入, 过线的记录按设计
-    // 只回放 ack、不发终稿(见「显式重投一份过线终稿」用例)。
     const completedAt = Date.now();
     stored.set({
       connectionId: 'conn-1',
@@ -3204,7 +3108,6 @@ describe('dispatcher 核心语义', () => {
           usage: { durationMs: 1 },
         },
         delivery: 'sent',
-        // 「重连补发」按定义要求记录仍在投递时效内; 过线记录不进补发路径。
         completedAt: Date.now(),
       });
 
@@ -3341,7 +3244,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
     for (let i = 0; i < 21; i++) {
       d.handleDispatch('conn-1', dispatch({ requestId: `q${i}` }), c.send);
-      // 会话定位与受理链含多个微任务；多给几轮，不改变 FIFO 语义。
       await tick(30);
     }
     const acks = c.ofType('task.ack').map((m) => m.payload);
@@ -3359,7 +3261,7 @@ describe('dispatcher 核心语义', () => {
 
     d.handleDispatch('conn-1', dispatch(), c.send);
     await tick();
-    d.onDisconnected('conn-1'); // 收口前 transport 断线，旧 send 本身仍会返回 true
+    d.onDisconnected('conn-1');
     fr.finish({ finalText: '离线结果' });
     await tick();
     expect(c.ofType('turn.end')).toHaveLength(0);
@@ -3471,8 +3373,6 @@ describe('dispatcher 核心语义', () => {
     expect(stored.records[0]?.delivery).toBe('sent');
   });
 
-  // 分块转传只给声明能力的 X 连接: 发给旧 server 的新帧会被丢弃, 上传只能等到超时。
-  // unit, 入口 handleDispatch。最小失败输入: 带能力的 welcome。
   it.each([
     ['x', [HOOK_FEATURE_X_MEDIA_RELAY], true],
     ['x', [], false],
@@ -3487,8 +3387,6 @@ describe('dispatcher 核心语义', () => {
     expect(typeof fr.calls[0]?.relayXVideo === 'function').toBe(expected);
   });
 
-  // IM 轮次流程 §9：明确停止包含 Agent 结束后的上传；此前只 abort Agent，回执仍可能等 35 分钟。
-  // 生产入口 cancel；最小失败输入：init 在途时 task.cancel。其他连接不能取消，取消后也不能重新开始上传。
   it('task.cancel immediately stops its video upload and prevents a late upload', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
@@ -3519,7 +3417,6 @@ describe('dispatcher 核心语义', () => {
     }
   });
 
-  // 断线只结束已开始的上传。Agent 还在生成时短暂断连，恢复后的首个上传必须仍可开始。
   it.each([true, false])('uses the current relay capability after reconnecting while the Agent was generating (%s)', async (supportsRelay) => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
@@ -3561,7 +3458,6 @@ describe('dispatcher 核心语义', () => {
     }
   });
 
-  // media id 必须随终稿发回, 否则视频已上传但回帖不带它。
   it('turn.end 带上已转传的 media id, 断线时结束等待中的上传', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
@@ -3635,14 +3531,11 @@ describe('dispatcher 核心语义', () => {
       await tick();
       expect(c.ofType('turn.end')).toHaveLength(1);
 
-      // 一直不回 turn.delivery: 退避重发只有延迟上限、没有次数上限, 所以时效是
-      // 唯一的收口条件。
       await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 + 60_000);
       const afterHorizon = c.ofType('turn.end').length;
       expect(afterHorizon).toBeGreaterThan(1);
       expect(warnings.some((m) => m.includes('turn.end ACK retry abandoned'))).toBe(true);
 
-      // 过线后彻底停手。
       await vi.advanceTimersByTimeAsync(6 * 60 * 60_000);
       expect(c.ofType('turn.end')).toHaveLength(afterHorizon);
     } finally {
@@ -3661,7 +3554,6 @@ describe('dispatcher 核心语义', () => {
     });
     const c = collector();
     try {
-      // 先在 ACK 世界里攒一条我方主动的待回执帧。
       d.onConnected('conn-1', c.send, [HOOK_FEATURE_TURN_DELIVERY]);
       d.handleDispatch('conn-1', dispatch(), c.send);
       await tick();
@@ -3670,15 +3562,12 @@ describe('dispatcher 核心语义', () => {
       const beforeOutage = c.ofType('turn.end').length;
       expect(beforeOutage).toBeGreaterThanOrEqual(1);
 
-      // 断线跨过时效, 重连后落到**不再宣告 ACK 能力**的老实例上(滚动发布降级)。
       d.onDisconnected('conn-1');
       await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 + 60_000);
       const beforeReconnect = c.ofType('turn.end').length;
       d.onConnected('conn-1', c.send, []);
       await tick();
 
-      // 降级分支是直接 send() 的, 不经过 sendPendingDelivery 的守卫 —— 所以时效
-      // 必须在取帧入口就把它清掉。
       expect(c.ofType('turn.end')).toHaveLength(beforeReconnect);
       expect(warnings.some((m) => m.includes('ACK buffer entry dropped'))).toBe(true);
     } finally {
@@ -3714,7 +3603,7 @@ describe('dispatcher 核心语义', () => {
           usage: { durationMs: 1 },
         },
         delivery: 'sent',
-        completedAt: 123_456, // ≈1970: 远超时效
+        completedAt: 123_456,
       });
       const fr = fakeRunner();
       const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
@@ -3724,12 +3613,9 @@ describe('dispatcher 核心语义', () => {
         d.handleDispatch('conn-1', dispatch(), c.send);
         await tick();
 
-        // ack 照回放: server 由此知道这个 requestId 受理并处理过, 不会再叫 Agent。
         expect(c.ofType('task.ack')).toHaveLength(1);
         expect(fr.calls).toHaveLength(0);
-        // 终稿过线, 一律不发 —— 规则对 server 的索取同样成立, 没有豁免。
         expect(c.ofType('turn.end')).toHaveLength(0);
-        // 也不能把它改回 pending: 那会让下次重连的持久出箱再判一次过期, 白留垃圾。
         expect(terminalLedger.records[0]?.delivery).toBe('sent');
       } finally {
         d.dispose();
@@ -3750,7 +3636,7 @@ describe('dispatcher 核心语义', () => {
       d.onConnected('conn-1', c.send);
       d.handleDispatch('conn-1', dispatch(), c.send);
       await tick();
-      c.setOnline(false); // 连接掉了, 但进程没重启 —— 帧留在内存缓冲里
+      c.setOnline(false);
       fr.finish({ finalText: '隔日回复' });
       await tick();
       expect(c.ofType('turn.end')).toHaveLength(0);
@@ -3760,7 +3646,6 @@ describe('dispatcher 核心语义', () => {
       d.onConnected('conn-1', c.send);
       await tick();
 
-      // 重启过的进程会走持久出箱、被时效挡住; 没重启的这条内存路径必须同样挡住。
       expect(c.ofType('turn.end')).toHaveLength(0);
       expect(warnings.some((m) => m.includes('buffered turn.end dropped'))).toBe(true);
     } finally {
@@ -3863,8 +3748,6 @@ describe('dispatcher 核心语义', () => {
     }
   });
 
-  // #6447: direct ledger tests missed dispatcher stripping media before persistence.
-  // Unit with a temporary ledger: offline X completion -> fresh dispatcher -> exact bytes + ACK.
   it.each([['x', 'image/png'], ['x', 'video/mp4'], ['telegram', 'image/png']] as const)(
     '%s 离线 %s 回复恢复遵循渠道附件约定, 回执后停止补发', async (provider, mimeType) => {
       vi.useFakeTimers();
@@ -3919,7 +3802,6 @@ describe('dispatcher 核心语义', () => {
         } else {
           expect(restoredAttachments).toBeUndefined();
         }
-        // 回执到达前账本保持 pending; 回执后收口, 停止重放。
         expect(restoredLedger.get('conn-1', 'req-1')?.delivery).toBe('pending');
         second.d.handleTurnDelivery('conn-1', {
           requestId: 'req-1',
@@ -3934,7 +3816,7 @@ describe('dispatcher 核心语义', () => {
           expect(mediaStore.release).toHaveBeenCalledTimes(1);
           second.d.handleDispatch('conn-1', dispatch({ source: { im: provider } }), secondCollector.send);
           await tick();
-          expect(secondCollector.ofType('turn.end')).toHaveLength(1); // no text-only duplicate
+          expect(secondCollector.ofType('turn.end')).toHaveLength(1);
         }
         await vi.advanceTimersByTimeAsync(120_000);
         expect(secondCollector.ofType('turn.end')).toHaveLength(1);
@@ -3959,10 +3841,8 @@ describe('dispatcher 核心语义', () => {
       await tick();
       fr.finish({ finalText: '降级前完成' });
       await tick();
-      expect(c.ofType('turn.end')).toHaveLength(1); // ACK 世代已发送并武装退避 timer
+      expect(c.ofType('turn.end')).toHaveLength(1);
 
-      // 同一 socket 上 welcome 重新协商为无 ACK(refreshHello), 不经过
-      // onDisconnected; 回落补发这一次恰好发送失败。
       let sendable = false;
       const downgraded: HookMessage[] = [];
       d.onConnected('conn-1', (message) => {
@@ -3971,12 +3851,10 @@ describe('dispatcher 核心语义', () => {
         return true;
       });
 
-      // 旧 timer 若未被缴械, 到点会经 sendFns 向老 server 重放 turn.end。
       sendable = true;
       await vi.advanceTimersByTimeAsync(600_000);
       expect(downgraded).toHaveLength(0);
 
-      // 条目仍保留, 下次重连按当次协商结果正常收口。
       const recovered = collector();
       d.onConnected('conn-1', recovered.send);
       expect(recovered.ofType('turn.end')).toHaveLength(1);
@@ -4011,7 +3889,6 @@ describe('dispatcher 核心语义', () => {
         usage: { durationMs: 1 },
       },
       delivery: 'sent',
-      // 本例测的是「回放帧走 ACK 缓冲并按退避重发」, 需要记录仍在时效内。
       completedAt: Date.now(),
     });
     const fr = fakeRunner();
@@ -4024,7 +3901,6 @@ describe('dispatcher 核心语义', () => {
       expect(fr.calls).toHaveLength(0);
       expect(c.ofType('task.ack')).toHaveLength(1);
       expect(c.ofType('turn.end')).toHaveLength(1);
-      // server 重投说明它没有持久收据: 即使旧记录是 sent 也降回 pending。
       expect(terminalLedger.records[0]?.delivery).toBe('pending');
 
       await vi.advanceTimersByTimeAsync(10_000);
@@ -4101,7 +3977,7 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     d.handleDispatch('conn-1', dispatch(), c.send);
     await tick();
 
-    expect(calls).toEqual([WS_DIR]); // 以别名目录为 base 解析
+    expect(calls).toEqual([WS_DIR]);
     const ack = c.last('task.ack')!.payload;
     expect(ack.result).toBe('accepted');
     expect(ack.sessionId).toBe('wt-session-1');
@@ -4162,14 +4038,12 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
       },
     });
     const c = collector();
-    // thread A 开场
     d.handleDispatch(
       'conn-1',
       dispatch({ requestId: 'r1', externalKey: 'team-slack:C1:a' }),
       c.send,
     );
     await tick();
-    // thread B 开场(A 还在跑)—— 并发, 各自 worktree
     d.handleDispatch(
       'conn-1',
       dispatch({ requestId: 'r2', externalKey: 'team-slack:C1:b' }),
@@ -4185,17 +4059,15 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
       sessionId: 'wt-s-2',
       workingDir: path.join(WS_DIR, '.xdt-worktrees', 'wt-2'),
     });
-    // 两个都 accepted(不同 session 真并发, 不互相排队)
     expect(c.ofType('task.ack').map((a) => a.payload.result)).toEqual(['accepted', 'accepted']);
 
-    // thread A 续写: 复用绑定 session, 不再预建
     d.handleDispatch(
       'conn-1',
       dispatch({ requestId: 'r3', externalKey: 'team-slack:C1:a' }),
       c.send,
     );
     await tick();
-    expect(n).toBe(2); // 未新增预建
+    expect(n).toBe(2);
     expect(c.last('task.ack')!.payload).toMatchObject({ result: 'queued', sessionId: 'wt-s-1' });
     fr.finish();
     fr.finish();
@@ -4236,11 +4108,9 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     expect(firstSignal).toBeDefined();
     expect(firstSignal?.aborted).toBe(false);
 
-    // 服务端 40s 超时发来 task.cancel
     d.cancel('conn-1', 'r-hung');
     expect(firstSignal?.aborted).toBe(true);
 
-    // 模拟底层 git-multibox 在被 kill 后晚到返回（哪怕误返回成功也不能复活或泄漏 worktree）
     resolveFirst({
       ok: true,
       sessionId: 'wt-late',
@@ -4264,7 +4134,6 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     expect(c.ofType('task.ack')).toEqual([]);
     expect(fr.calls).toHaveLength(0);
 
-    // 后续新任务不被 worktreeChain 堵死，可正常拿到新 worktree
     d.handleDispatch(
       'conn-1',
       dispatch({ requestId: 'r-next', externalKey: 'feishu:chat-2:msg-2' }),
@@ -4304,7 +4173,6 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     d.handleDispatch('conn-1', dispatch({ requestId: 'r-2', externalKey: 'feishu:k2' }), c.send);
     await tick();
 
-    // r-2 还在等 r-1 释放 worktreeChain 时被取消
     d.cancel('conn-1', 'r-2');
     releaseFirst();
     await tick();
@@ -4330,7 +4198,6 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
           calls += 1;
           if (calls === 1) {
             firstSignal = options?.signal;
-            // 刻意不响应 signal，验证兜底 detachGrace 也能释放链并回收晚到结果
             return new Promise<PrepareWorktreeResult>((resolve) => {
               resolveLate = resolve;
             });
@@ -4352,12 +4219,10 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
       expect(c.ofType('task.ack')).toHaveLength(1);
       expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
 
-      // 后续任务可正常建 worktree，不再被永久堵死
       d.handleDispatch('conn-1', dispatch({ requestId: 'r-ok', externalKey: 'feishu:t2' }), c.send);
       await vi.advanceTimersByTimeAsync(0);
       expect(c.last('task.ack')!.payload).toMatchObject({ result: 'accepted', sessionId: 'wt-after-timeout' });
 
-      // 超时脱离后的晚到结果会被自动回收
       resolveLate({
         ok: true,
         sessionId: 'wt-orphan',
@@ -4408,7 +4273,6 @@ describe('task.cancel(/stop)', () => {
     const c = collector();
     d.handleDispatch('conn-1', dispatch({ requestId: 'r1', externalKey: 'slack:C1:a' }), c.send);
     await tick();
-    // 同 key 第二条排队
     d.handleDispatch('conn-1', dispatch({ requestId: 'r2', externalKey: 'slack:C1:a' }), c.send);
     await tick();
     expect(c.last('task.ack')!.payload).toMatchObject({ requestId: 'r2', result: 'queued' });
@@ -4423,7 +4287,6 @@ describe('task.cancel(/stop)', () => {
       errorMessage: null,
     });
 
-    // r1 正常收口, 且不受 r2 取消影响
     fr.finish();
     await tick();
     expect(c.ofType('turn.end').map((e) => e.payload.requestId)).toEqual(['r2', 'r1']);
@@ -4440,7 +4303,6 @@ describe('task.cancel(/stop)', () => {
       runner: fr.runner,
       abortSession: async (sessionId) => {
         aborted.push(sessionId);
-        // 模拟 abort 后 runner 以 error 收口(SDK 中断常见形态)
         fr.finish({ status: 'error', errorMessage: 'interrupted', finalText: '部分产出' });
       },
       log: noopLog,
@@ -4454,7 +4316,6 @@ describe('task.cancel(/stop)', () => {
     await tick();
     expect(aborted).toEqual([sessionId]);
     const end = c.last('turn.end')!.payload;
-    // 对上游统一报 cancelled(abort 导致的 error 不是真错误), errorMessage 必须为 null
     expect(end).toMatchObject({
       requestId: 'r1',
       status: 'cancelled',
@@ -4517,9 +4378,9 @@ describe('task.cancel(/stop)', () => {
     await tick();
     fr.finish();
     await tick();
-    expect(() => d.cancel('conn-1', 'r1')).not.toThrow(); // 已收口
-    expect(() => d.cancel('conn-1', 'nope')).not.toThrow(); // 未知
-    expect(c.ofType('turn.end')).toHaveLength(1); // 没有额外帧
+    expect(() => d.cancel('conn-1', 'r1')).not.toThrow();
+    expect(() => d.cancel('conn-1', 'nope')).not.toThrow();
+    expect(c.ofType('turn.end')).toHaveLength(1);
   });
 });
 
@@ -4690,8 +4551,6 @@ describe('session.archive(/new 换代归档旧代会话)', () => {
     );
     await tick();
     const sessionId = c.last('task.ack')!.payload.sessionId as string;
-    // 关键: turn 没收口, 所以 awaitingPersist 里还留着它 —— 但它已经落库, 且
-    // 已被移出映射。捷径必须只在"真查不到"时才用。
     sessions[sessionId] = { workingDir: path.resolve('/repos/elsewhere'), usable: true };
 
     d.handleSessionArchive('conn-1', 'slack:dm:U1:g1');
@@ -4723,14 +4582,11 @@ describe('session.archive(/new 换代归档旧代会话)', () => {
     const sessionId = c.last('task.ack')!.payload.sessionId as string;
     fr.finish();
     await tick();
-    // 用户把它移到映射外 —— 远端已经无权驱动它, 也就无权归档它 / 触发它的
-    // worktree 清理
     sessions[sessionId] = { workingDir: path.resolve('/repos/elsewhere'), usable: true };
 
     d.handleSessionArchive('conn-1', 'slack:dm:U1:g1');
     await tick();
     expect(archived).toEqual([]);
-    // 绑定还是要清: 下条消息本就该开新会话
     expect(bindings.get('conn-1', 'slack:dm:U1:g1')).toBeNull();
   });
 
@@ -4749,12 +4605,9 @@ describe('session.archive(/new 换代归档旧代会话)', () => {
       },
       log: noopLog,
     });
-    // 无绑定 key: 不触发归档
     d.handleSessionArchive('conn-1', 'slack:dm:U1:g1');
     await tick();
     expect(archiveCalls).toEqual([]);
-    // 有绑定但会话查不到(行已不存在): 无从确认它还在映射内, 就不对它动手 ——
-    // 反正 archiveSessionRow 也只会 NOT_FOUND。绑定照清, 幂等目的达到。
     d.handleSessionArchive('conn-1', 'slack:dm:U1:g2');
     await tick();
     expect(archiveCalls).toEqual([]);
@@ -4773,8 +4626,6 @@ describe('session.archive(/new 换代归档旧代会话)', () => {
       log: noopLog,
     });
     const c = collector();
-    // 同 tick 连发: dispatch(会新建会话落绑定)后紧跟 archive —— serializeByKey
-    // 保证 archive 排在定位之后, 不会因绑定尚未落下而漏归档
     d.handleDispatch(
       'conn-1',
       dispatch({ requestId: 'r1', externalKey: 'slack:dm:U1:g1' }),
@@ -4823,7 +4674,6 @@ describe('turn.progress 进度快照', () => {
     fr.calls[0].onProgress!('进行中…');
     expect(c.ofType('turn.progress')).toHaveLength(0);
 
-    // 收口后重连: 只补发 turn.end, 不出现任何积压的 progress
     fr.finish();
     await tick();
     c.setOnline(true);
@@ -4853,7 +4703,6 @@ describe('interaction.decision 路由', () => {
     d.handleDispatch('conn-1', dispatch(), c.send);
     await tick();
 
-    // 执行中的任务: 决策放行
     d.handleInteractionDecision('conn-1', {
       requestId: 'req-1',
       interactionId: 'int-1',
@@ -4861,7 +4710,6 @@ describe('interaction.decision 路由', () => {
     });
     expect(resolved).toEqual([{ interactionId: 'int-1', buttonId: 'ask:0' }]);
 
-    // 其它连接冒充 / 未知任务: 忽略
     d.handleInteractionDecision('conn-evil', {
       requestId: 'req-1',
       interactionId: 'int-1',
@@ -4874,7 +4722,6 @@ describe('interaction.decision 路由', () => {
     });
     expect(resolved).toHaveLength(1);
 
-    // 收口后: runningByRequest 已清, 迟到决策忽略
     fr.finish();
     await tick();
     d.handleInteractionDecision('conn-1', {
@@ -4944,7 +4791,6 @@ describe('内置「对话」伪目录(chat 保留别名)', () => {
     const first = fr.calls[0];
     fr.finish();
     await tick();
-    // 会话已落库(inspect 可查), workingDir 在对话根内
     sessions[first.sessionId] = { workingDir: first.workingDir, usable: true };
     d.handleDispatch('conn-1', dispatch({ requestId: 'r2', workspace: 'chat' }), c.send);
     await tick();
@@ -5017,11 +4863,6 @@ describe('内置「对话」伪目录(chat 保留别名)', () => {
 });
 
 describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () => {
-  /**
-   * 可控续跑观察器: 记录 watch 请求, 由测试驱动 claim / progress / end。
-   * sessions 是可变的 —— 测试可在首轮之后把会话登记进去, 让后续 dispatch 走
-   * 「binding 复用同一个 session」而不是查不到重建。
-   */
   function continuationRunner() {
     const sessions: Record<string, { workingDir: string; usable: boolean }> = {};
     const fr = fakeRunner({ sessions });
@@ -5032,9 +4873,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
       watchContinuation: (req) => {
         watches.push(req);
         const index = watches.length - 1;
-        // 真实 runner 现在**立即认领**: 归属已由 clientId 在 dispatch 前确认, 不再等
-        // 首个事件来猜这一轮是不是目标轮(见 uiContinuationSignal)。fixture 照此模拟,
-        // 否则用例会测一个生产上不存在的"已挂未认领"中间态。
         req.onClaim();
         return () => cancels.push(index);
       },
@@ -5049,12 +4887,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     };
   }
 
-  /**
-   * 信号源: 模拟 coordinator 侧那四条通道。
-   *
-   * 归属键是 clientId —— 续跑意图(fire)与"那条消息即将 dispatch"(dispatchTurn)必须带
-   * 同一个 clientId 才算同一轮, 这正是本 PR 用来替掉"首个事件 + isBusy 快照"的东西。
-   */
   function signalSource() {
     const retryListeners = new Set<(sessionId: string, clientId: string) => void>();
     const dispatchListeners = new Set<(sessionId: string, clientId: string) => void>();
@@ -5077,41 +4909,30 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
         undispatchListeners.add(listener);
         return () => undispatchListeners.delete(listener);
       }) as NonNullable<HookDispatcherDeps['subscribeUiTurnUndispatched']>,
-      /** 模拟"桌面端在这个任务里做了与续跑无关的事"。 */
       intervene: (sessionId: string) => {
         for (const l of [...interveners]) l(sessionId);
       },
-      /** 用户点了重试 —— 只是意图, 还没确定是哪一轮。 */
       fire: (sessionId: string, clientId = DEFAULT_RETRY_CLIENT_ID) => {
         for (const l of [...retryListeners]) l(sessionId, clientId);
       },
-      /** 那条消息即将 vendor dispatch —— 归属在这一刻成立。 */
       dispatchTurn: (sessionId: string, clientId = DEFAULT_RETRY_CLIENT_ID) => {
         for (const l of [...dispatchListeners]) l(sessionId, clientId);
       },
-      /** 那条消息落库了却没能 dispatch。 */
       undispatchTurn: (sessionId: string, clientId = DEFAULT_RETRY_CLIENT_ID) => {
         for (const l of [...undispatchListeners]) l(sessionId, clientId);
       },
-      /**
-       * 走完整一轮续跑: 意图 + 归属确认。绝大多数用例只关心"续跑接上了没有",
-       * 用它即可; 只有专门验证两阶段语义的用例才分开调 fire / dispatchTurn。
-       */
       retry: (sessionId: string, clientId = DEFAULT_RETRY_CLIENT_ID) => {
         for (const l of [...retryListeners]) l(sessionId, clientId);
         for (const l of [...dispatchListeners]) l(sessionId, clientId);
       },
-      /** 当前订阅数 —— 用于直接断言 dispose 真的退订了。 */
       listenerCount: () => retryListeners.size,
     };
   }
 
-  /** 绝大多数用例只关心"同一轮", 用同一个 clientId 即可。 */
   const DEFAULT_RETRY_CLIENT_ID = 'retry-client-id';
 
   const REOPEN_FEATURES = [HOOK_FEATURE_TURN_REOPEN];
 
-  /** 跑一个 hook 任务并让它以失败收口, 返回环境与那一轮的 sessionId。 */
   async function failOneTask(opts?: { features?: readonly string[] }) {
     const cr = continuationRunner();
     const sig = signalSource();
@@ -5136,13 +4957,11 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   it('续跑信号 -> turn.reopen(新 requestId + reopenOf) -> 进度与结果都走新 id', async () => {
     const { cr, sig, c, sessionId } = await failOneTask();
 
-    // 意图到达时**还不**挂观察、不发帧: 归属要等那条消息真的要 dispatch 才成立。
     sig.fire(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(0);
     expect(c.ofType('turn.reopen')).toHaveLength(0);
 
-    // 归属确认(clientId 对得上)-> 挂观察 + 立即认领 + 发 reopen。
     sig.dispatchTurn(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(1);
@@ -5172,7 +4991,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(end.requestId).toBe(reopen.requestId);
     expect(end.status).toBe('ok');
     expect(end.finalText).toBe('这次成了');
-    // 原 requestId 的那条 turn.end 仍然只有一条(server 侧幂等语义不变)。
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === 'req-1')).toHaveLength(1);
   });
 
@@ -5187,7 +5005,7 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   it('只有 error 收口才记账: ok 与 cancelled 都不接回', async () => {
     for (const outcome of [
       { status: 'ok' as const, finalText: 'done', errorMessage: null },
-      { status: 'error' as const, finalText: '', errorMessage: 'x' }, // cancelled 走 cancel() 改写
+      { status: 'error' as const, finalText: '', errorMessage: 'x' },
     ]) {
       const cr = continuationRunner();
       const sig = signalSource();
@@ -5198,7 +5016,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
       await tick();
       const sessionId = c.last('task.ack')!.payload.sessionId!;
       if (outcome.status === 'error') {
-        // 用户按了停止 -> 上游看到的是 cancelled, 不该被当成"失败等续跑"。
         d.cancel('conn-1', 'req-1');
       }
       cr.finish({ ...outcome, durationMs: 1 });
@@ -5212,24 +5029,19 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
 
   it('同 session 又来了新的 hook 任务 -> 撤销在观察的续跑并作废记账', async () => {
     const { cr, sig, c, d, sessionId } = await failOneTask();
-    // 让后续 dispatch 沿 binding 落回同一个任务(否则 inspect 查不到会重建)。
     cr.sessions[sessionId] = { workingDir: WS_DIR, usable: true };
     sig.retry(sessionId);
     await tick();
     expect(c.ofType('turn.reopen')).toHaveLength(1);
 
-    // 新任务接管这条消息线: 旧观察器必须被撤销, 否则新 turn 的事件会被当成
-    // 续跑的继续, 把上一条渠道消息改写成不相干的内容。
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
     await tick();
     expect(cr.cancels).toEqual([0]);
 
-    // 记账也作废: 再来一次续跑信号不会重开旧消息。
     cr.finish({ status: 'error', finalText: '', errorMessage: 'again' });
     await tick();
     sig.retry(sessionId);
     await tick();
-    // 新一轮(req-2)自己失败后重新记账, 于是这次接回的是 req-2 那条消息。
     expect(cr.watches).toHaveLength(2);
     expect(c.ofType('turn.reopen').at(-1)!.payload.reopenOf).toBe('req-2');
   });
@@ -5240,12 +5052,10 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     sig.retry(sessionId);
     await tick();
 
-    // 新任务接管 -> 撤销续跑。撤销的收口是 error, 但这条消息线已经归新任务了。
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-2' }), c.send);
     await tick();
     expect(cr.cancels).toEqual([0]);
 
-    // 新任务成功收口 -> 全程没有任何"等着被续跑"的东西。
     cr.finish({ status: 'ok', finalText: '这次好了', errorMessage: null });
     await tick();
     sig.retry(sessionId);
@@ -5255,10 +5065,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('目标那条消息始终没能 dispatch -> 不发任何帧, 记账还回去让下次重试还能接上', async () => {
-    // 取消 / 派发失败(凭证切换被放弃、队列被清等)。渠道那条消息**没被改写过**, 所以
-    // 记账仍然有效 —— 不还回去, 回流就永久丢了, 而这正是本能力要修的症状。
-    // 这里也是"慢启动"的收口方式: 意图可以等任意长时间(远端 SSH 重连、凭证切换都在
-    // dispatch 之前), 不再有任何固定窗口会把它提前判死。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.fire(sessionId);
     await tick();
@@ -5269,7 +5075,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(c.ofType('turn.reopen')).toHaveLength(0);
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId !== 'req-1')).toHaveLength(0);
 
-    // 记账已还回去: 用户再点一次重试, 照样能接上。
     sig.retry(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(1);
@@ -5277,9 +5082,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('新任务接管导致的撤销不还记账(那条消息线已交给别人)', async () => {
-    // 与"目标轮没能 dispatch"那条的区别: 那条该还记账(用户马上会再点重试), 这条不该
-    // (消息线已经交给新任务, 还了会让之后的续跑信号把用户带回一条过期消息)。
-    // 撤销后 runner 按契约收口 —— 已认领的走 onEnd, 而它不得据此重新登记。
     const { cr, sig, c, d, sessionId } = await failOneTask();
     cr.sessions[sessionId] = { workingDir: WS_DIR, usable: true };
     sig.retry(sessionId);
@@ -5297,7 +5099,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     });
     await tick();
 
-    // 新任务成功收口后再来一次续跑信号: 不该有任何"等着被续跑"的记账复活。
     cr.finish({ status: 'ok', finalText: '这次好了', errorMessage: null });
     await tick();
     sig.retry(sessionId);
@@ -5333,19 +5134,15 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     const reopened = c.last('turn.reopen')!.payload.requestId;
     const endsBefore = c.ofType('turn.end').length;
 
-    // 映射已装上、渠道消息已改成进行中, 此时断连: server 侧会做孤儿收口并解绑
-    // 这一轮的 requestId, 所以迟到的 turn.end 只会被当未知 id 丢弃。
     d.onDisconnected('conn-1');
     cr.latest().onEnd({ status: 'error', finalText: '', errorMessage: '又崩了', durationMs: 3 });
     await tick();
     expect(c.ofType('turn.end')).toHaveLength(endsBefore);
 
-    // 重连不得把它补发出来(普通任务才走 sendOrBuffer 的断线补发)。
     d.onConnected('conn-1', c.send, REOPEN_FEATURES);
     await tick();
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === reopened)).toHaveLength(0);
 
-    // 也不得再登记可续跑: 那条记账的 reopenOf 已被 server 解绑, 再发只会被忽略。
     const reopensBefore = c.ofType('turn.reopen').length;
     sig.retry(sessionId);
     await tick();
@@ -5417,24 +5214,15 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('别的 turn 先跑起来也不会被误认(clientId 对不上就不认领)', async () => {
-    // 这条锁的是本 PR 最核心的保证。观察器是会话级的、分不清事件属于哪条用户消息,
-    // 所以归属**不能**靠"首个事件"或 isBusy 快照去猜 —— 绕过 coordinator 的路径
-    // (silent-stop 自动续跑)照样能直接 session.send, 任何快照都拦不住它。
-    // 现在归属键是 clientId: 对不上就连观察器都不挂, 于是结构上不可能被误认。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.fire(sessionId);
     await tick();
 
-    // 会话里先跑起来的是**另一条**消息(clientId 不同)。
     sig.dispatchTurn(sessionId, 'some-unrelated-client-id');
     await tick();
     expect(cr.watches).toHaveLength(0);
     expect(c.ofType('turn.reopen')).toHaveLength(0);
 
-    // 而且它同时作废了意图与记账: 与 enqueue 侧同一条规则 —— 这个任务被无关内容推进过,
-    // 就不再把任何结果接回那条旧消息。哪怕目标那条随后真的 dispatch 也不接。
-    // 取舍是明确的: 这里判错的代价是"渠道消息停在失败上"(本能力之前的状态), 反过来
-    // 放行则是"把无关输出写进用户那条消息", 后者是真的错。
     sig.dispatchTurn(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(0);
@@ -5442,8 +5230,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('会话正忙也不再是拒绝理由(归属由 clientId 保证, 不靠忙闲快照)', async () => {
-    // 旧实现用 isBusy 拒绝, 那既拦不住绕过 coordinator 的 turn, 又会把"排队后才跑"
-    // 的合法续跑误杀。远端慢启动尤其常见: 点重试时会话可能仍在收尾上一轮。
     const { cr, sig, c, sessionId } = await failOneTask();
     cr.busy.add(sessionId);
     sig.retry(sessionId);
@@ -5453,9 +5239,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('断连后能力快照即失效 -> 不再为这条连接白挂观察器', async () => {
-    // serverFeatures 只在握手时权威。断连后不清, supportsReopen 会拿上一次的快照
-    // 继续放行: 观察器照挂、记账照消耗, 而 sendFns 早已删掉 —— 帧根本发不出去,
-    // 白挂一个要空转 2 分钟才退场的监听, 且这条消息线的续跑机会被无谓吃掉。
     const { cr, sig, d, sessionId } = await failOneTask();
     d.onDisconnected('conn-1');
     sig.retry(sessionId);
@@ -5464,10 +5247,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('已认领的续跑轮在其连接断开时被撤掉 -> 重连后不再用 stale id 发帧', async () => {
-    // 断连是续跑回流的终局: server 此刻收口那条消息并解绑这一轮的 requestId。
-    // 观察器若活到重连后, progress / turn.end 会带着已解绑的 id 发到新 socket
-    // (dispatchId 在重连间稳定, 所以真发得出去), 更糟的是 error 收口还会把这个
-    // stale id 登记成下一轮的 reopenOf。
     const { cr, sig, c, d, sessionId } = await failOneTask();
     sig.retry(sessionId);
     await tick();
@@ -5475,10 +5254,8 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(cr.cancels).toHaveLength(0);
 
     d.onDisconnected('conn-1');
-    // 撤销即收口 -> 观察器被取消(cancels 记录了它)。
     expect(cr.cancels).toHaveLength(1);
 
-    // 重连后即使那一轮还想发东西, 也不该再有帧带着 stale id 出去。
     d.onConnected('conn-1', c.send, REOPEN_FEATURES);
     cr.latest().onProgress('迟到的进度');
     cr.latest().onEnd({ status: 'error', finalText: '', errorMessage: '又崩了', durationMs: 3 });
@@ -5488,7 +5265,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     );
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === reopened)).toHaveLength(0);
 
-    // 也不该把这个已被 server 解绑的 id 记成下一轮的 reopenOf。
     const reopensBefore = c.ofType('turn.reopen').length;
     sig.retry(sessionId);
     await tick();
@@ -5496,9 +5272,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('中间跑过无关的桌面 turn -> 记账作废, 之后的重试不再改写渠道原消息', async () => {
-    // 记账只按 sessionId 记, 而普通桌面 turn 不经本模块。没有这条作废, 用户在跑过
-    // 别的 turn 之后点重试, 观察器会把那个无关 turn 的输出写进渠道那条旧消息。
-    // isBusy 守卫挡不住它: 点重试时会话并不忙。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.intervene(sessionId);
     sig.retry(sessionId);
@@ -5508,14 +5281,11 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('续跑本身的原文重发不会自我作废(信号先于发送事务)', async () => {
-    // coordinator 是在 drain **之前**同步发重试信号的, 所以真正的续跑先认领(记账
-    // 已消耗), 随后那条原文消息落到"无关介入"通道时只是 no-op。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.retry(sessionId);
     await tick();
     expect(c.ofType('turn.reopen')).toHaveLength(1);
 
-    // 模拟零产出重试重发的原文走到发送事务。
     sig.intervene(sessionId);
     cr.latest().onProgress('干活中');
     await tick();
@@ -5523,15 +5293,12 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('还在等 dispatch 时来了无关消息 -> 意图作废, 之后那条 dispatch 也不再接上', async () => {
-    // "重试哪一轮"与"渠道消息对应哪一轮"是两件事: 用户跑过无关 turn 之后点重试,
-    // 重试的是那个无关 turn, 不该把它的输出写进渠道那条旧消息。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.fire(sessionId);
     await tick();
 
     sig.intervene(sessionId);
     await tick();
-    // 意图已作废: 即使那条消息随后真的 dispatch 了, 也不该挂观察、不该发帧。
     sig.dispatchTurn(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(0);
@@ -5539,16 +5306,12 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('意图死在落库之前 -> 记账留着, 用户再点一次仍然接得上', async () => {
-    // 被意识钩挡掉 / 落库失败 / 排队被丢的那条消息, 既走不到 dispatching 也不会发
-    // undispatched(它压根没跨过持久化边界)。记账若在记意图时就被转移走, 这类静默失败
-    // 会把它吃掉, 之后谁也接不回来 —— 所以记账要留到 claim 帧真的发出才作废。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.fire(sessionId, 'client-blocked');
     await tick();
     expect(cr.watches).toHaveLength(0);
     expect(c.ofType('turn.reopen')).toHaveLength(0);
 
-    // 用户再点一次(是条新消息, 于是新 clientId)。
     sig.retry(sessionId, 'client-second');
     await tick();
     expect(cr.watches).toHaveLength(1);
@@ -5556,9 +5319,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('失败登记之前就进队的无关消息 -> 它 dispatch 时作废记账', async () => {
-    // 那条消息在 hook turn 还没收口时就 enqueue 了, 介入信号在"记账还不存在"时发过一次
-    // 就不再发第二次。只靠 enqueue 侧作废会漏掉它, 于是它跑完之后用户点重试, 会把这个
-    // 无关 turn 的输出写进渠道那条旧消息。dispatch 侧同样观测"会话被推进"即可关掉。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.dispatchTurn(sessionId, 'unrelated-client');
     await tick();
@@ -5570,11 +5330,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('已认领的那一轮被别的 dispatch 顶掉 -> 就地收口, 不挂到硬超时', async () => {
-    // coordinator 的派发边界(activeTurn 非空或 isTurnRunning)不放行任何并发 dispatch,
-    // 插话走 steer 也不发这条信号 —— 所以"另一条用户轮居然 dispatch 了"等价于"我们这一轮
-    // 已经不是活跃轮"。正常收口的话观察器早在终态事件上 settle 并出表了, 还在表里就说明它
-    // 是被 Stop 之类抢在 vendor dispatch 与收口检查之间顶掉的, 而 coordinator 那条路径不发
-    // undispatched。不就地收口, 渠道消息会停在"进行中"直到 1 小时硬超时。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.retry(sessionId);
     await tick();
@@ -5585,7 +5340,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     await tick();
     expect(cr.cancels).toHaveLength(1);
 
-    // 撤销让 runner 以"已取消"收口, 那条 turn.end 必须真的发出去(连接还在)。
     cr.latest().onEnd({
       status: 'error',
       finalText: '',
@@ -5597,20 +5351,12 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(ends).toHaveLength(1);
     expect(ends[0]?.payload.status).toBe('error');
 
-    // 这条消息线已经交给别人了 -> 不再记待续跑, 之后的重试不该再改写它。
     sig.retry(sessionId);
     await tick();
     expect(c.ofType('turn.reopen')).toHaveLength(1);
   });
 
   it('claim 帧发不出去 -> 撤观察、留记账, 且一帧都不带这个未认领的 requestId 出去', async () => {
-    // WS 已进 CLOSING 但 onDisconnected 还没到时, send 返回 false。此时:
-    //   - 不能"只是不认领": runner 那边按契约认为认领发生过, 不会再给第二次机会,
-    //     观察器留着就要挂到 1 小时硬超时 —— 所以要撤;
-    //   - 记账必须留着: 渠道那条消息此刻仍是原来的失败态, 没被改写过;
-    //   - 一帧都不能带这个 requestId 出去: server 从没把消息挂到它上面。
-    // 用户那一轮**照常跑**: 回流是增强, 不是关键路径(信号 fan-out 吞掉监听方异常,
-    // 结构上就不可能让它 abort 掉 pre-vendor dispatch)。
     const { cr, sig, c, sessionId } = await failOneTask();
     c.setOnline(false);
     sig.retry(sessionId);
@@ -5618,7 +5364,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(c.ofType('turn.reopen')).toHaveLength(0);
     expect(cr.cancels).toContain(0);
 
-    // 记账还在: 连接恢复后再点一次重试就能接上。
     c.setOnline(true);
     sig.retry(sessionId, 'retry-client-2');
     await tick();
@@ -5626,25 +5371,17 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('附件收集期间排在后面的桌面消息 dispatch -> 不算顶替, 成功结果照样如实收口', async () => {
-    // 成功那一路要先异步收集出站附件, onEnd 因此晚于"停止观察"。这段时间里若还把这一轮
-    // 算作"在观察", 排在后面的桌面消息一 dispatch 就会命中顶替判定 —— 而它其实已经跑完了。
-    // runner 在 settle 的同步段就发 onSettling, dispatcher 据此摘账, 于是「表里还有这一轮」
-    // 严格等价于「它仍在观察」, 顶替判定的前提才成立。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.retry(sessionId);
     await tick();
     expect(c.ofType('turn.reopen')).toHaveLength(1);
     const reopened = c.last('turn.reopen')!.payload.requestId;
 
-    // 观察结束(附件还在收集中), 随后排在后面的那条桌面消息 dispatch。
     cr.watches[0]!.onSettling?.();
     sig.dispatchTurn(sessionId, 'queued-after-client');
     await tick();
-    // 关键断言: 它没被当成"被顶掉"而撤销。少了 onSettling 这一步, 这里会记下一次撤销
-    // (log 里也会留一条 superseded), 即对一轮**已经跑完**的续跑做无谓的撤销记账。
     expect(cr.cancels).toHaveLength(0);
 
-    // 迟到的成功收口如实发出去 —— 不是 cancelled, 也没被撤掉。
     cr.watches[0]!.onEnd({
       status: 'ok',
       finalText: '续跑的结果',
@@ -5659,9 +5396,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('turn 跑到一半断连 -> 失败收口仍记待续跑(重连后点重试接得上)', async () => {
-    // 失败的 turn.end 走 sendOrBuffer, 重连后补发, 渠道里确实会显示失败。但收口那一刻
-    // 连接已断、能力快照已被 onDisconnected 清掉, 若在那时才查能力就不会记待续跑 ——
-    // 用户点重试便接不回来。能力要在**接活时**取快照。
     const cr = continuationRunner();
     const sig = signalSource();
     const c = collector();
@@ -5677,17 +5411,14 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     await tick();
     const sessionId = c.last('task.ack')!.payload.sessionId!;
 
-    // turn 跑到一半 socket 断了, 然后它以失败收口(turn.end 进缓存)。
     d.onDisconnected('conn-1');
     cr.finish({ status: 'error', finalText: '', errorMessage: 'boom' });
     await tick();
 
-    // 重连(dispatchId 稳定, 同一个 connectionId): 缓存的失败被补发。
     d.onConnected('conn-1', c.send, REOPEN_FEATURES);
     await tick();
     expect(c.last('turn.end')!.payload.status).toBe('error');
 
-    // 现在点重试 —— 记账在, 能接上。
     sig.retry(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(1);
@@ -5695,15 +5426,11 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('迟到的收口只删自己那一轮, 不把后来注册的那一轮从表里抹掉', async () => {
-    // 成功收口要先异步收集出站附件, 所以 onEnd 可能落在"本轮已被接管、用户又续了一次、
-    // 新一轮已注册"之后。按 sessionId 无条件删就会把**新**那一轮抹掉 —— 它的观察器于是
-    // 躲过断连与后续接管的撤销, 拿已被 server 解绑的 requestId 继续发帧。
     const { cr, sig, c, d, sessionId } = await failOneTask();
     sig.retry(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(1);
 
-    // 新 hook 任务接管(第一轮的 onEnd 还压在附件收集里没发出来)。
     cr.sessions[sessionId] = { workingDir: WS_DIR, usable: true };
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-take-over', prompt: '新任务' }), c.send);
     await tick();
@@ -5711,12 +5438,10 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     cr.finish({ status: 'error', finalText: '', errorMessage: '又失败了' });
     await tick();
 
-    // 用户又续了一次 -> 第二轮注册。
     sig.retry(sessionId, 'retry-client-2');
     await tick();
     expect(cr.watches).toHaveLength(2);
 
-    // 第一轮那条迟到的成功收口现在才到。
     cr.watches[0]!.onEnd({
       status: 'ok',
       finalText: '早先那轮的结果',
@@ -5725,29 +5450,21 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     });
     await tick();
 
-    // 第二轮必须还在表里 —— 断连时它得能被撤掉。
     d.onDisconnected('conn-1');
     expect(cr.cancels).toContain(1);
   });
 
   it('新 hook 任务接管时清掉在等的意图(迟到的重试不能改写已过期的消息)', async () => {
-    // 意图记下后还没 dispatch(远端冷启动 / 凭证切换都在 dispatch 之前), 这时同一会话来了
-    // 新 hook 任务。它接管了消息线, 那条意图自带的 entry 已经过期 —— 不清掉的话, 新任务失败
-    // 登记自己的记账之后, 那条迟到的重试会匹配上陈旧意图, 拿已被 server 解绑的旧 reopenOf
-    // 去认领, 还顺带把新记账删掉。
     const { cr, sig, c, d, sessionId } = await failOneTask();
     sig.fire(sessionId);
     await tick();
 
-    // 同一 externalKey 的新 hook 任务跑起来, 并同样以失败收口 -> 记账换成它的 requestId。
-    // (让 inspect 看见这个 session, 第二条派发才会落到同一个任务上。)
     cr.sessions[sessionId] = { workingDir: WS_DIR, usable: true };
     d.handleDispatch('conn-1', dispatch({ requestId: 'req-take-over', prompt: '新任务' }), c.send);
     await tick();
     cr.finish({ status: 'error', finalText: '', errorMessage: '又失败了' });
     await tick();
 
-    // 那条迟到的重试终于 dispatch —— 不该认领任何东西。
     const reopensBefore = c.ofType('turn.reopen').length;
     sig.dispatchTurn(sessionId);
     await tick();
@@ -5769,9 +5486,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('认领后才发现没能 dispatch -> 撤掉观察并按失败收口(不挂到硬超时)', async () => {
-    // dispatching 信号发在 vendor dispatch **之前**, 之后仍有会失败的环节(Stop 抢在
-    // 持久化之后、pre-vendor hook 抛错)。那一轮压根没跑起来, 但渠道消息已被改成
-    // "进行中" —— 必须撤掉观察让它按失败收口。
     const { cr, sig, c, sessionId } = await failOneTask();
     sig.retry(sessionId);
     await tick();
@@ -5783,8 +5497,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     await tick();
     expect(cr.cancels).toHaveLength(1);
 
-    // 连接还在 -> 撤销后的收口帧**必须发得出去**, 否则渠道那条消息停在假的"进行中"
-    // 直到 1 小时硬超时。(只有连接已断才静默, 那时 server 已做过孤儿收口。)
     cr.latest().onEnd({
       status: 'error',
       finalText: '',
@@ -5794,7 +5506,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     await tick();
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === reopened)).toHaveLength(1);
 
-    // 且记账还回去了: 这一轮压根没跑起来, 用户马上会再点一次重试。
     sig.retry(sessionId);
     await tick();
     expect(cr.watches).toHaveLength(2);
@@ -5812,8 +5523,6 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
   });
 
   it('dispose() 退订信号源(不只是清记账)', async () => {
-    // 直接断言订阅数, 不看下游行为: dispose 同时清了 pendingReopens, 只看
-    // "有没有起观察" 的话, 即使退订漏了也照样为 0 —— 那样这条锁就是假的。
     const cr = continuationRunner();
     const sig = signalSource();
     const c = collector();
@@ -5831,7 +5540,6 @@ describe('官方 bot ack 表情(msg.op)', () => {
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
     d.onConnected('conn-1', c.send, [HOOK_FEATURE_MESSAGE_OPS]);
-    // 生产上由 manager 在连接/绑定确认后 hydrate; 未就绪时一帧不发(见下面的用例)。
     d.setEmojiReactionsMode('minimal');
 
     d.handleDispatch('conn-1', telegramDispatch({ requestId: 'first' }), c.send);
@@ -5840,12 +5548,9 @@ describe('官方 bot ack 表情(msg.op)', () => {
     await tick();
 
     expect(c.last('task.ack')?.payload).toMatchObject({ result: 'queued' });
-    // 第一条已经处理中，第二条仍显示排队。
     expect(reactionEmojis(c.sent)).toEqual(['👀', expect.stringMatching(/^(🤔|🤓|✍)$/), '👀']);
   });
 
-  // 线上飞书每轮日志都有 `:ack` / `:processing-fallback` / `:final failed: UNSUPPORTED_PARAMETERS`:
-  // 飞书服务端也宣告 msg-op-v1(用于电脑排版的进度与终稿), 但表情由它自己打、不接桌面端的 react。
   it('飞书任务不发表情操作 —— 只有官方 Telegram 服务端执行它们', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
@@ -5869,7 +5574,6 @@ describe('官方 bot ack 表情(msg.op)', () => {
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
     d.onConnected('conn-1', c.send, [HOOK_FEATURE_MESSAGE_OPS]);
-    // 生产上由 manager 在连接/绑定确认后 hydrate; 未就绪时一帧不发(见下面的用例)。
     d.setEmojiReactionsMode('minimal');
 
     d.handleDispatch('conn-1', telegramDispatch({ requestId: 'running' }), c.send);
@@ -5879,41 +5583,31 @@ describe('官方 bot ack 表情(msg.op)', () => {
     d.cancel('conn-1', 'to-cancel');
     await tick();
 
-    // 取消排队任务时清掉它的状态，不影响正在执行的任务。
     expect(reactionEmojis(c.sent)).toEqual(['👀', expect.stringMatching(/^(🤔|🤓|✍)$/), '👀', '']);
   });
 
   it('账号停用: 已打 👀 而终态没人发的任务, 停用时撤销那个 👀', async () => {
-    // 账号停用时普通队列不发终态是**既有** teardown 语义(本 PR 不动出站路径)。
-    // 但 👀 是本 PR 打上去的 —— 运行中的任务因代次失效跳过收口、排队任务被直接
-    // 清, 它们的消息会永远显示在处理中。停用时对这些欠账发**撤销**(空串),
-    // 不装终态(任务没跑完, 👍 是撒谎)。
-    // 旧断言钉的是「表情数 == turn.end 数」—— 那正是把欠账一笔勾销的错误不变量。
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
     d.onConnected('conn-1', c.send, [HOOK_FEATURE_MESSAGE_OPS]);
-    // 生产上由 manager 在连接/绑定确认后 hydrate; 未就绪时一帧不发(见下面的用例)。
     d.setEmojiReactionsMode('minimal');
     d.handleDispatch('conn-1', telegramDispatch({ requestId: 'running' }), c.send);
     await tick();
     d.handleDispatch('conn-1', telegramDispatch({ requestId: 'queued' }), c.send);
     await tick();
-    expect(reactionEmojis(c.sent)).toEqual(['👀', expect.stringMatching(/^(🤔|🤓|✍)$/), '👀']); // 两条各一个在册
+    expect(reactionEmojis(c.sent)).toEqual(['👀', expect.stringMatching(/^(🤔|🤓|✍)$/), '👀']);
 
     const draining = d.deactivateAccount();
     await tick();
-    // 两个 👀 都被撤销(空串), 没有任何一个被装成终态。
     const after = reactionEmojis(c.sent).slice(3);
     expect(after).toEqual(['', '']);
 
-    // HookRunOutcome 只有 ok / error 两态, 取消由 dispatcher 侧改写。
     fr.finish({ status: 'ok' });
     await draining;
   });
 
   it('断线时的终态表情进待补发队列, 重连后补上', async () => {
-    // 直接跳过的话那条消息会永远挂着 👀, 而重连补发拿不到任何东西可补。
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const online = collector();
@@ -5937,7 +5631,7 @@ describe('官方 bot ack 表情(msg.op)', () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
-    d.onConnected('conn-1', c.send); // 不带 features
+    d.onConnected('conn-1', c.send);
     d.handleDispatch('conn-1', telegramDispatch({ requestId: 'no-cap' }), c.send);
     await tick();
     expect(c.sent.filter((m) => m.type === 'msg.op')).toHaveLength(0);
@@ -5948,7 +5642,6 @@ describe('官方 bot ack 表情(msg.op)', () => {
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
     d.onConnected('conn-1', c.send, [HOOK_FEATURE_MESSAGE_OPS]);
-    // 生产上由 manager 在连接/绑定确认后 hydrate; 未就绪时一帧不发(见下面的用例)。
     d.setEmojiReactionsMode('minimal');
     d.handleDispatch('conn-1', dispatch({ requestId: 'no-trigger' }), c.send);
     await tick();
@@ -5956,8 +5649,6 @@ describe('官方 bot ack 表情(msg.op)', () => {
   });
 
   it('档位还没 hydrate → 一帧不发, 不拿基线先斩后奏', async () => {
-    // 连接就绪与「用户选的档位到达」之间有一段空窗。这段时间里按 minimal 发,
-    // 关掉表情的用户每次重启都会又被打一次 —— 那正是本 PR 要修的 bug。
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -5966,12 +5657,10 @@ describe('官方 bot ack 表情(msg.op)', () => {
     await tick();
     expect(c.sent.filter((m) => m.type === 'msg.op')).toHaveLength(0);
 
-    // 空窗期收口的任务也一帧不发 —— 没打过 👀 就没有要收的东西。
     fr.finish({ status: 'ok' });
     await tick();
     expect(c.sent.filter((m) => m.type === 'msg.op')).toHaveLength(0);
 
-    // 档位落定后, 后续任务照常。
     d.setEmojiReactionsMode('minimal');
     d.handleDispatch('conn-1', telegramDispatch({ requestId: 'hydrated' }), c.send);
     await tick();
@@ -5991,7 +5680,6 @@ describe('官方 bot ack 表情(msg.op)', () => {
     const draining = d.deactivateAccount();
     fr.finish({ status: 'ok' });
     await draining;
-    // manager 在停用时 reset 成未知(null); 新用户的值到达前一帧不发。
     d.setEmojiReactionsMode(null);
     d.activateAccount();
     const next = collector();
@@ -6053,7 +5741,6 @@ describe('官方 Telegram 进度消息由客户端渲染(telegram-progress-ops-v
       d.onMessageOpResult({ opId: first.payload.opId, ok: true, messageId: '700' });
       await tick();
 
-      // 最后一帧还在 1.5s 尾沿窗口里就收口: 终稿栅栏同步冲刷, wire 上先于 turn.end。
       onProgress('**工作中**\n\n最后一帧');
       fr.finish();
       await tick();
@@ -6068,7 +5755,6 @@ describe('官方 Telegram 进度消息由客户端渲染(telegram-progress-ops-v
         messageId: '700',
       });
 
-      // 收口后迟到的进度帧 / 节流定时器不再产出任何进度 op。
       const count = progressOps(c.sent).length;
       onProgress('迟到');
       await vi.advanceTimersByTimeAsync(5_000);
@@ -6102,7 +5788,6 @@ describe('官方 Telegram 进度消息由客户端渲染(telegram-progress-ops-v
       expect(b).toHaveLength(1);
       expect(b[0].payload.action.kind).toBe('send');
       expect(b[0].payload.opId.startsWith('r-b:')).toBe(true);
-      // 上一轮的迟到回执不会被这一轮认领。
       d.onMessageOpResult({ opId: a.payload.opId, ok: true, messageId: '1' });
       fr.calls[1].onProgress!('第二轮继续');
       await vi.advanceTimersByTimeAsync(1_500);
@@ -6187,10 +5872,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
   const ops = (sent: readonly HookMessage[], purpose?: string) =>
     sent.filter((m): m is OpMessage => m.type === 'msg.op' && (purpose === undefined || m.payload.purpose === purpose));
 
-  /**
-   * 带自动回执的连接: 每发一帧 msg.op 就在下一个微任务里按 responder 回执(模拟服务端)。
-   * responder 返回 null = 不回执。onSend 在帧交出时同步回调(用来抓"那一刻"的账本)。
-   */
   function respondingCollector(
     d: ReturnType<typeof makeDispatcher>['d'],
     responder: (payload: OpMessage['payload']) => Record<string, unknown> | null,
@@ -6214,7 +5895,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     return { ...c, send };
   }
 
-  // Real dispatcher lifecycle: buttons remain routed after turn.end.
   it('keeps question buttons usable after draining and turn.end', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
@@ -6297,7 +5977,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     fr.finish({ finalText: '**答案**' });
     await tick(40);
 
-    // 发布前出箱里已经有一份「交回服务端」版本的 turn.end(不带 clientFinal)。
     expect(ledgerAtFirstFinal?.delivery).toBe('pending');
     expect(ledgerAtFirstFinal?.turnEnd?.clientFinal).toBeUndefined();
     const finals = ops(c.sent, 'turn-final');
@@ -6309,9 +5988,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     expect(ledger.get('conn-1', 'req-1')?.turnEnd?.clientFinal).toEqual({ complete: true });
   });
 
-  // 规则: 官方飞书 / Lark 与官方 Telegram 走同一套协商与收口(im-turn-flow.md「官方飞书 / Lark」),
-  // 排版用个人飞书 bot 的卡片。入口: 真实 dispatcher 的 handleDispatch → turn.end; 此前飞书任务
-  // 不建载体, 这条分支没有覆盖。最小输入: 一轮带过程记录的成功任务; unit。
   it.each([
     ['协商了电脑排版', ['msg-op-v1', 'feishu-progress-ops-v1', 'feishu-final-ops-v1'], true],
     ['服务端没有宣告电脑排版', [], false],
@@ -6353,8 +6029,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     expect(end.clientFinal).toEqual({ complete: true });
   });
 
-  // 规则: 共享官方 Bot 群聊由客户端经 msg.op 直发时附带所属用户署名（私聊不加），且交回服务端的
-  // turn.end.finalText 保持无署名原文防双署名。入口: createHookDispatcher → handleDispatch；unit。
   it.each([
     ['telegram-group', 'telegram:group:bot:-100:42:g1', 'telegram', true],
     ['telegram-dm', 'telegram:dm:bot:42:g1', 'telegram', false],
@@ -6381,7 +6055,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     fr.finish({ finalText: '任务已完成' });
     await tick(40);
 
-    // turn.end.finalText 始终保持无署名原文（避免交回服务端时双署名）
     const end = c.last('turn.end')!.payload;
     expect(end.finalText).toBe('任务已完成');
     expect(end.clientFinal).toEqual({ complete: true });
@@ -6420,7 +6093,7 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       d.handleDispatch('conn-1', telegramDispatch(), c.send);
       await tick();
       fr.finish({ finalText: '答案' });
-      await vi.advanceTimersByTimeAsync(3 * 31_000) // 首发 + 2 次原样重发各等满回执超时;
+      await vi.advanceTimersByTimeAsync(3 * 31_000)
       await tick(20);
       const end = c.last('turn.end')!.payload;
       expect(end.clientFinal).toEqual({ complete: false });
@@ -6429,9 +6102,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     }
   });
 
-  // 2026-10-27 长期 pending 回归：经真实 dispatcher 验证小时级 429 后完整正文
-  // 进入既有出箱交接，且下一轮能执行；已有未知回执用例不覆盖长退避。unit 假时钟。
-  // 2026-12-03：退避本身越过 120 秒交接期限时不再把期限等满，收口后立即交回。
   it('终稿退避越过交接期限时立即交回完整正文、释放同任务队列，不重跑已完成轮次', async () => {
     vi.useFakeTimers();
     const ledger = memoryTerminalLedger();
@@ -6450,7 +6120,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       await tick();
       expect(c.last('task.ack')?.payload.result).toBe('queued');
       fr.finish({ finalText: '已经生成的完整答案' });
-      // 不推进时钟: 交回不得等满 120 秒期限。
       await tick(40);
       expect(c.last('turn.end')?.payload).toMatchObject({
         requestId: 'req-1',
@@ -6474,7 +6143,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
   it('持久出箱写不进兜底帧: 不走客户端终稿, turn.end 交给服务端照旧发布', async () => {
     const ledger = memoryTerminalLedger();
     const set = ledger.set.bind(ledger);
-    // 发布前那次 pending 写入失败(磁盘满 / 锁冲突), 之后的写入照常。
     let failNext = true;
     ledger.set = (record) => {
       if (failNext && record.delivery === 'pending') {
@@ -6535,7 +6203,7 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       await tick(20);
       expect(reconnected.sent.filter((m) => m.type === 'turn.end')).toHaveLength(0);
 
-      await vi.advanceTimersByTimeAsync(3 * 31_000) // 首发 + 2 次原样重发各等满回执超时;
+      await vi.advanceTimersByTimeAsync(3 * 31_000)
       await tick(20);
       const ends = reconnected.sent.filter((m) => m.type === 'turn.end');
       expect(ends).toHaveLength(1);
@@ -6592,7 +6260,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       kind: 'send',
       tier: 'html',
       text: '<b>🔐 权限请求: Bash</b>\n\n工具: <code>Bash</code>',
-      // 与个人 bot 同一排布: label ≤12 字的两两并排。
       buttons: [
         [
           { token: 'perm:allow', label: '允许一次' },
@@ -6627,7 +6294,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       expect(ledger.get('conn-1', 'req-1')?.delivery).toBe('pending');
       const acksBefore = c.ofType('task.ack').length;
 
-      // 服务端没收到最初的 ack, 重投同一个 requestId。
       d.handleDispatch('conn-1', telegramDispatch(), c.send);
       await tick(20);
       expect(c.ofType('task.ack').length).toBe(acksBefore + 1);
@@ -6650,7 +6316,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       const ledger = memoryTerminalLedger();
       const fr = fakeRunner();
       const { d } = makeDispatcher({ runner: fr.runner, terminalLedger: ledger });
-      // 卡片收口编辑不回执 → drain 要等满上限; 终稿段正常确认。
       const responder = (p: OpMessage['payload']) =>
         p.purpose === 'interaction-card' && p.interactionClosed ? null : {};
       const c = respondingCollector(d, responder);
@@ -6692,7 +6357,6 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     try {
       const fr = fakeRunner();
       const { d } = makeDispatcher({ runner: fr.runner });
-      // 发卡撞 429, 要退避 20s: 这一轮收口时 drain(5s)等不到它。
       const c = respondingCollector(d, (p) =>
         p.purpose === 'interaction-card'
           ? { ok: false, channelErrorCode: 429, retryAfterMs: 20_000, error: 'Too Many Requests' }
@@ -6816,9 +6480,6 @@ describe('渠道 /stop 走统一明确停止', () => {
   });
 });
 
-// Official X companion routing: an authenticated dispatch uses only the host's
-// public lane, never the supplied private session. Revocation also stops queued
-// work. Ordinary workspace tests have no companion binding (unit).
 describe('official X companion assignment', () => {
   it('routes to the companion lane and rejects queued work after unbinding', async () => {
     const config = { ...CONFIG, id: 'account:x', workspaces: {}, companionBotId: 'bot-one' as string | null };
@@ -6857,8 +6518,6 @@ describe('official X companion assignment', () => {
     expect(out.last('task.ack')?.payload.result).toBe('rejected');
     dispatcher.dispose();
   });
-  // 2026-11-24: 其它官方渠道也能交给伙伴。落点按连接所属的渠道取(resolver 收到 provider),
-  // 来源渠道与连接不符的派发拒收, 不落进伙伴的专线(unit)。
   it.each(['telegram', 'feishu', 'discord', 'slack'] as const)(
     'routes a %s dispatch to the companion lane of that channel',
     async (provider) => {

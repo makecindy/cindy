@@ -8,9 +8,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface OpenInSystemActionsProps {
-  /** Absolute filesystem path of the file to open or reveal. */
   absPath: string;
-  /** Extra classes applied to the outer button row. */
   className?: string;
   systemPreview?: boolean;
   primaryOnly?: boolean;
@@ -25,7 +23,6 @@ export async function openSystemPreview(absPath: string, errorMessage: string) {
   if (!(await window.electronAPI.openSystemPreview(absPath).catch(() => false))) toast.error(errorMessage);
 }
 
-// 在访达 / 资源管理器里选中这个文件。
 export async function revealFileInFolder(absPath: string, t: TFunction) {
   try {
     const result = await window.electronAPI.showItemInFolder({ filePath: absPath });

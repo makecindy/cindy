@@ -49,7 +49,6 @@ describe('selected machine owner state', () => {
     expect(store.getSelectedMachineId()).toEqual(['device-b']);
   });
 
-  // Unit: an external owner-scoped device change should refresh this window without switching accounts.
   it('applies external selection writes only for the current owner', async () => {
     const windowEvents = new EventTarget();
     vi.stubGlobal('window', windowEvents);

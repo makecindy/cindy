@@ -4,7 +4,6 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isSendToSessionLockHeldByCurrentCall } from './sendToSessionLock.js';
 
-/** Account-local revisions bridge async persistence and the final synchronous provider call. */
 interface PermissionRevision {
   revision: number;
   pending: number;
@@ -13,7 +12,6 @@ interface PermissionRevision {
 }
 const revisions = new WeakMap<object, Map<string, PermissionRevision>>();
 
-/** Admission runs before runtime preparation and before acquiring a send fence. */
 export async function awaitBotPermissionDispatch(sessionId: string, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   const owner = getCurrentDbClientSnapshot();
@@ -28,8 +26,6 @@ export async function awaitBotPermissionDispatch(sessionId: string, signal?: Abo
   const state = revisionFor(owner, link.botId);
   if (!state.pending) return;
   const error = createIpcError('PRECONDITION_FAILED', 'Bot permissions are changing before dispatch');
-  // Some internal callers already hold a restart fence. Never block the writer
-  // they are waiting for, and never replay their runtime/plugin preparation.
   if (isSendToSessionLockHeldByCurrentCall(sessionId)) throw error;
   const failures = state.failures;
   const deadline = Date.now() + 5_000;
@@ -57,11 +53,7 @@ export async function awaitBotPermissionDispatch(sessionId: string, signal?: Abo
     AND s.source = 'bot' AND s.status = 'active' AND p.status = 'active'`, [sessionId, link.botId]);
   if (!active || signal?.aborted || owner !== getCurrentDbClientSnapshot()
     || state.failures !== failures || state.pending) throw error;
-  // The caller now reads current permissions and prepares once. A later race is
-  // still rejected by prepareBotPermissionDispatch and its final synchronous guard.
 }
-// Only an error emitted by the local pre-provider guard is retryable. Neither
-// IPC error text nor a provider's PRECONDITION_FAILED is evidence of non-dispatch.
 const undispatched = new WeakMap<object, {
   owner: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
   state: PermissionRevision;
@@ -79,7 +71,6 @@ function rejectChangingPermission(
   throw error;
 }
 
-/** Welcome-only recovery; the caller must release its send fence before retrying. */
 export async function retryBotWelcomePermissionDispatch<T>(
   sessionId: string,
   signal: AbortSignal | undefined,
@@ -95,12 +86,7 @@ export async function retryBotWelcomePermissionDispatch<T>(
       || isSendToSessionLockHeldByCurrentCall(sessionId) || !canRetry()) throw error;
     undispatched.delete(error as object);
     onUndispatchedRetry?.();
-    // Resetting preparation can synchronously trigger Stop. Do not install a
-    // waiter after its abort event has already fired.
     if (signal.aborted) throw error;
-    // The failed send has released its fence and reservation. A writer may now
-    // restart the runtime. Stop/clear cancels this wait; a stuck writer or repeated
-    // edits must eventually return the original, traceable failure to the queue.
     await new Promise<void>((resolve, reject) => {
       const done = (failure?: unknown) => {
         clearTimeout(timer);
@@ -122,9 +108,6 @@ export async function retryBotWelcomePermissionDispatch<T>(
       AND s.source = 'bot' AND s.status = 'active' AND p.status = 'active'`, [sessionId, receipt.botId]);
     if (!active || signal.aborted || receipt.state.failures !== receipt.failures
       || receipt.owner !== getCurrentDbClientSnapshot() || !canRetry()) throw error;
-    // Re-enter the ordinary send entry (including permission reconciliation and
-    // a fresh final guard), retaining the same queue item, UUID and tool policy.
-    // Deliberately outside the catch: a second race is not retried indefinitely.
     return send();
   }
 }
@@ -153,8 +136,6 @@ export async function withBotPermissionChangeForBot<T>(
     if (owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed during permission update');
     return change();
   };
-  // Explicit edits from different lanes must share one commit order. Automatic
-  // repairs keep canonical/Profile authority unchanged and do not enter this queue.
   const operation = state.changes.then(run);
   state.changes = operation.then(() => undefined, () => undefined);
   try { return await operation; }
@@ -174,7 +155,6 @@ export async function withBotPermissionChange<T>(
   return link ? withBotPermissionChangeForBot(link.botId, change) : change();
 }
 
-/** Reject overlapping edits without waiting under a send fence; recheck again after preparation. */
 export async function prepareBotPermissionDispatch(session: Session): Promise<() => void> {
   const owner = getCurrentDbClientSnapshot();
   if (!owner) return () => {};
@@ -188,13 +168,8 @@ export async function prepareBotPermissionDispatch(session: Session): Promise<()
   const receipt = { owner, state, sessionId: session.id, botId: link.botId, failures: state.failures };
   for (;;) {
     if (owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before dispatch');
-    // Dispatch may already own the send fence that a permission writer needs
-    // for a runtime restart. Waiting for that writer here would deadlock.
     if (state.pending) rejectChangingPermission(receipt, 'Bot permissions are changing before dispatch');
     const revision = state.revision;
-    // A saved lane may itself be the stale snapshot under repair. Read the
-    // authoritative canonical/Profile value, so repairs need no dispatch fence
-    // and concurrent ordinary sends do not invalidate one another.
     const [row] = await owner.client.query<{ mode: string }>(`SELECT CASE
       WHEN c.permission_mode IN ('ask', 'auto', 'bypassPermissions') THEN c.permission_mode
       WHEN l.role = 'canonical' THEN s.permission_mode

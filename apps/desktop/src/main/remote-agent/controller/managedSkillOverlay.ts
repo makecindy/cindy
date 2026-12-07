@@ -1,20 +1,3 @@
-/**
- * 托管与个人全局 Skill 在执行环境里的目录视图与实时解析(控制端，只用于 Codex)。
- *
- * 任务在这台电脑、模型在另一台时，对方的 Codex 经执行环境在这台电脑上找项目 Skill：`<影子目录>/.agents/skills`
- * 与 `<影子目录>/.codex/skills` 先 `fs/getMetadata`，是目录才 `fs/canonicalize` 与 `fs/walk`，再按清单读各个
- * SKILL.md(Codex ext/skills/src/host_roots.rs；仓库 Skill 只经执行环境读，不读对方自己的磁盘)。这台电脑带过去的
- * 托管 Skill 与个人全局 Skill 只有逐个 Skill 目录的路径映射(`<影子目录>/.agents/skills/<名字>` → 这台的 Skill 目录)，
- * 上级目录映射到项目里的 `.agents/skills` / `.codex/skills`：项目里没有这个目录时 Codex 判为不存在，有的话 walk
- * 也只列出项目自己的 Skill，托管 Skill 与任务所在电脑的全局 Skill 一个都看不到(#13718)。
- *
- * 这里在 Skill 根目录(`<影子目录>/.agents/skills`、`<影子目录>/.codex/skills`)及其命名空间中间目录补齐：项目里
- * 没有这个目录时按空目录回答，walk 的结果里加上本任务托管 Skill 与个人全局 Skill 的目录与文件。个人全局 Skill
- * 直接复用启动同步时已通过配额、安全路径、停用过滤与凭证/受邀者规则的 `files` 清单，不再重扫磁盘；托管 Skill
- * 沿用 `listManagedSkillFiles`。同名冲突时，个人全局 Skill 让位于实时项目 Skill 并通知上层撤销个人别名（含
- * `fs/*`、`process/start`、`previousMirrorRoots` 与跨系统大小写重定向），确保发现、读写、命令与显式斜杠解析
- * 使用同一来源；托管 Skill 保持与路径映射一致。项目共用 .claude/skills 时也沿用该虚拟根。
- */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -28,52 +11,28 @@ import { listManagedSkillFiles } from '../managedSkillDigest';
 import { REMOTE_AGENT_SYNC_FILE_BYTES } from '../wire';
 
 export interface ManagedSkillOverlay {
-  /** Skill 目录在对方电脑上的路径(影子目录下，对方的路径写法)。 */
   agentDir: string;
-  /** 该 Skill 对应的全部有效虚拟目录前缀(含 `previousMirrorRoots` 历史路径)，用于统一实时让位判定。 */
   aliasDirs?: readonly string[];
-  /** 所属 Skill 根目录在对方电脑上的路径(如 `<影子目录>/.agents/skills`)；缺省时取 `agentDir` 的直接父目录。 */
   rootDir?: string;
-  /** 这台电脑上的 Skill 目录。 */
   localDir: string;
-  /** 对应项目里同路径的本地目录(仅个人全局 Skill)：用于读取/写入/命令前实时检测项目同名目录。 */
   projectDir?: string;
-  /** 对应项目里的 Skill 根目录(如 `<workingDir>/.agents/skills`)：用于跨系统大小写不敏感目录碰撞检测。 */
   projectRootDir?: string;
-  /**
-   * true 或省略：Cindy 托管 Skill（保持与路径映射一致，同名时覆盖项目条目，且要求根下存在 SKILL.md）；
-   * false：任务电脑的个人全局 Skill（同名时以实时项目 Skill 为准）。
-   */
   managed?: boolean;
-  /**
-   * 启动同步时已通过配额、安全路径、停用过滤与凭证/受邀者规则的相对文件清单(相对于 `agentDir`)。
-   * 提供时直接按该清单构造 walk 条目与显式斜杠解析，不再重扫本机磁盘。
-   */
   files?: readonly string[];
-  /**
-   * 启动同步时从已放行的 `personal.files` 解析的入口元数据（仅名称与入口文件名，不含默认提示）：
-   * 同账号非全权档命中受限目录（如 `~/.codex/skills/*`）时，查询阶段不读取未授权磁盘文件、也不提前暴露
-   * defaultPrompt，仅返回路径交由后续 `turn/start` 经 exec-server 闸门补弹确认卡。
-   */
   syncedMeta?: { name: string; entryFile: string };
-  /** 供应商分享的受邀者任务：无预同步清单时，扫描磁盘也跳过凭证类文件。 */
   skipCredentials?: boolean;
 }
 
-/** 被实时项目目录遮蔽的个人全局 Skill；跨系统大小写不同时带上项目真实目录用于定向旧虚拟路径。 */
 export interface ShadowedPersonalOverlay {
   agentDir: string;
   redirectProjectDir?: string;
-  /** 本次未能探测到磁盘真实拼写（如 EACCES/unknown）但已有原生碰撞证据：上层若已记录有效重定向则予以保留，不清空。 */
   preserveExistingRedirect?: boolean;
 }
 
-/** 要补齐结果的一条请求(按对方路径记，回包投影成对方路径后处理)。 */
 export type ManagedSkillOverlayRequest =
   | { method: 'fs/getMetadata' | 'fs/canonicalize'; uri: string; path: string; linkTarget?: string }
   | { method: 'fs/walk'; uri: string; path: string; options: WalkOptions; overlays: ManagedSkillOverlay[] };
 
-/** 探测项目目录是否存在的三态结果：明确存在、明确不存在（ENOENT/ENOTDIR）、未知（如 EACCES/EPERM 等权限或 I/O 错误）。 */
 export type PathProbeStatus = 'present' | 'absent' | 'unknown';
 export type PathProbe = (localPath: string) => PathProbeStatus;
 export type ProjectDirProbeResult =
@@ -92,11 +51,8 @@ export function probeLocalPathSync(localPath: string): PathProbeStatus {
 }
 
 export interface ApplyManagedSkillOverlayOptions {
-  /** 实时发现项目里已存在同名目录的个人全局 Skill，上层据此先撤销个人别名（必要时重定向到项目真实大小写）再回包。 */
   onPersonalShadowed?(shadowed: ShadowedPersonalOverlay[]): void;
-  /** 实时确认项目同名目录已明确不存在（ENOENT/ENOTDIR）的个人全局 Skill，上层据此恢复个人别名，避免同会话内永久失效。 */
   onPersonalRestored?(agentDirs: string[]): void;
-  /** 可选磁盘探测注入（默认使用 `probeLocalPathSync` / `fs.readdirSync`，便于单测覆盖 EACCES 等错误态）。 */
   probePath?: PathProbe;
   readDir?: (dir: string) => string[];
 }
@@ -109,14 +65,12 @@ export interface ResolvedLiveCodexSkill {
 
 export interface ResolveLiveCodexSkillResult {
   skill: ResolvedLiveCodexSkill | null;
-  /** 扫描是否完整覆盖（未因预算耗尽或信号取消中断）；命中权限/凭证拒绝时仍为 true，防止盲回退。 */
   complete: boolean;
 }
 
 export interface ResolveLiveCodexSkillOptions {
   guest?: boolean;
   signal?: AbortSignal;
-  /** 复用现有执行器权限闸门（如 `executor.check({ kind: 'read', path }).ok`），同时校验入口与策略文件的路径与真实目标。 */
   authorizeRead?(localPath: string): boolean;
   onPersonalShadowed?(shadowed: ShadowedPersonalOverlay[]): void;
   onPersonalRestored?(agentDirs: string[]): void;
@@ -139,7 +93,6 @@ const MAX_LIVE_OVERLAY_READS = 128;
 const MAX_SKILL_METADATA_BYTES = REMOTE_AGENT_SYNC_FILE_BYTES;
 const LIVE_PROJECT_SKILL_ROOTS = ['.agents/skills', '.codex/skills'] as const;
 
-/** 对方路径统一成 `/` 分隔、盘符前带 `/` 的写法(与 file URI 的 pathname 一致)，去掉结尾分隔符。 */
 function toUriPath(agentPath: string): string {
   const slashed = agentPath.replace(/\\/g, '/').replace(/\/+$/, '');
   return /^[A-Za-z]:/.test(slashed) ? `/${slashed}` : slashed;
@@ -158,7 +111,6 @@ function uriPath(uri: string): string | null {
 
 function toUri(pathname: string): string {
   const url = new URL('file:///');
-  // pathname 的设置不转义 `%`：`50%41.md` 会被对方解成 `50A.md`。
   url.pathname = pathname.replace(/%/g, '%25');
   return url.href;
 }
@@ -248,13 +200,6 @@ function stripWrappingQuotes(value: string): string {
   return value;
 }
 
-/**
- * 在复制命令的参数数组中识别写入目标所在下标集合：
- * - 显式命名目标（`-Destination`/`-Dest`/`-t`/`--target-directory`）压制位置回退；
- * - 已知 PowerShell 开关贴值（如 `-Confirm:$false`）按非目标消费；
- * - 未知冒号贴值（如 `-D:<path>`）按 fail-closed 纳入候选，但绝不压制真实位置目标；
- * - `robocopy` / `xcopy` 取第 2 位置参数作为目标目录（忽略尾部文件筛选如 `SKILL.md`）。
- */
 function findCopyDestinationArgIndices(verb: string, rawTokens: readonly string[]): Set<number> {
   const isRobocopy = verb === 'robocopy';
   const isXcopy = verb === 'xcopy';
@@ -339,7 +284,6 @@ function tokenizeCommandSpans(text: string, baseOffset: number): CommandTokenSpa
   return spans;
 }
 
-/** 按 shell 引号（单/双引号）与反斜杠/反引号转义语义切分命令子语句，避免引号内 `;`/`|`/`&` 破坏命令动词归属。 */
 function splitShellCommandSegments(raw: string): Array<{ text: string; isSeparator: boolean }> {
   const result: Array<{ text: string; isSeparator: boolean }> = [];
   let quote: "'" | '"' | null = null;
@@ -362,7 +306,6 @@ function splitShellCommandSegments(raw: string): Array<{ text: string; isSeparat
       continue;
     }
     if ((ch === '\\' || ch === '`') && index + 1 < raw.length) {
-      // 保留 shell 续行语义（`\<LF>` / `\<CRLF>` / `` `<LF> `` / `` `<CRLF> `` 不切分子语句）。
       if (raw[index + 1] === '\r' && raw[index + 2] === '\n') index += 2;
       else index += 1;
       continue;
@@ -401,7 +344,6 @@ function splitShellCommandSegments(raw: string): Array<{ text: string; isSeparat
   return result;
 }
 
-/** 查找未处于引号/转义内的首个输出重定向符的起止偏移（POSIX 认数字 fd 与 `&>`/`&>>`；PowerShell 仅认独立 `>`/`>>` 或前接边界的 `*`/`1`-`6` 流前缀，把 `3*>` 等按 Generic 参数跳过）。 */
 function findUnquotedRedirectionRange(
   segment: string,
   options: { allowStarPrefix: boolean },
@@ -487,12 +429,6 @@ function excludeFromSetForOverlays(overlays: readonly ManagedSkillOverlay[]): Se
   return out;
 }
 
-/**
- * 按子语句与操作数位置映射一条 shell 命令字符串：
- * - 仅对实际执行写/建/删、输出重定向目标或复制写入目标的子语句/操作数去除对应 `absent` 个人全局别名（落回项目路径）；
- * - 同一请求中其余只读子语句或只读复制源（如先 `Copy-Item <skill> ./bak; New-Item <skill>` 或 `Copy-Item <skill>/a <skill>/b`）
- *   仍沿用正常 `mapRead`（保留个人全局 Skill 读取映射）。
- */
 export function mapShellCommandForAbsentPersonalOverlays(
   rawCommand: string,
   absentPersonal: readonly ManagedSkillOverlay[],
@@ -510,13 +446,11 @@ export function mapShellCommandForAbsentPersonalOverlays(
     const trimmedStart = bodyStart + leadingWs;
     const trimmed = part.slice(trimmedStart);
 
-    // 1. 显式创建/写入/删除动词：该子语句中提及的 absent 个人 Skill 均走项目路径。
     if (MUTATING_SHELL_VERBS.test(trimmed)) {
       const mentioned = absentOverlaysMentionedIn(part, absentPersonal);
       return mentioned.length ? mapWithout(part, excludeFromSetForOverlays(mentioned)) : mapRead(part);
     }
 
-    // 2. 复制动词（cp / copy / Copy-Item / cpi / xcopy / robocopy）：仅对写入目标操作数去除个人别名，源操作数保留全局读取。
     const copyVerbMatch = COPY_SHELL_VERBS.exec(trimmed);
     if (copyVerbMatch) {
       const verb = copyVerbMatch[0].replace(/^["']/, '').toLowerCase();
@@ -550,8 +484,6 @@ export function mapShellCommandForAbsentPersonalOverlays(
   const parts = splitShellCommandSegments(rawCommand);
   return parts.map(({ text: part, isSeparator }) => {
     if (isSeparator || !part) return part;
-    // 先剥离未加引号的输出重定向（`>` / `>>` 等），避免重定向目标混入复制命令的位置操作数，
-    // 同时重定向右侧指向 absent 个人 Skill 时也独立映射回项目路径；仅 PowerShell 认独立 `*>`。
     const allowStarPrefix = options?.isPowerShell === true || POWERSHELL_SEGMENT_HINT.test(part);
     const redir = findUnquotedRedirectionRange(part, { allowStarPrefix });
     if (redir) {
@@ -569,13 +501,6 @@ export function mapShellCommandForAbsentPersonalOverlays(
   }).join('');
 }
 
-/**
- * 映射 `process/start` 的完整 `argv`：
- * - 直启命令（如 `['cp', src, dst]`、`['mkdir', '-p', dir]`、`['robocopy', src, dst, 'SKILL.md']`）无论项目目录
- *   是否已存在，均使用结构化路径映射 `mapArg` / `mapArgWithout`（绝不向直启 argv 注入字面 shell 引号）；
- * - Shell 包装命令（如 `['powershell', '-Command', '...']`、`['/bin/sh', '-lc', '...']`）按子语句与操作数位置
- *   使用 `mapShellRead` / `mapShellWithout`。
- */
 export function mapArgvForAbsentPersonalOverlays(
   argv: readonly unknown[],
   absentPersonal: readonly ManagedSkillOverlay[],
@@ -589,7 +514,6 @@ export function mapArgvForAbsentPersonalOverlays(
   const baseVerb = path.basename(first).replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
   const isPowerShell = baseVerb === 'powershell' || baseVerb === 'pwsh';
 
-  // 直接以写/建/删命令启动（不经 shell 包装）：按结构化路径映射，不注入 shell 引号。
   if (MUTATING_SHELL_VERBS.test(baseVerb)) {
     return argv.map((part, index) => {
       if (typeof part !== 'string') return part;
@@ -601,7 +525,6 @@ export function mapArgvForAbsentPersonalOverlays(
     });
   }
 
-  // 直接以复制命令启动（不经 shell 包装）：仅对目标操作数下标去除 absent 个人别名，全部按结构化路径映射（无 shell 引号）。
   if (COPY_SHELL_VERBS.test(baseVerb)) {
     const rawArgs = argv.slice(1).map((item) => (typeof item === 'string' ? item : ''));
     const destIndices = absentPersonal.length ? findCopyDestinationArgIndices(baseVerb, rawArgs) : new Set<number>();
@@ -618,7 +541,6 @@ export function mapArgvForAbsentPersonalOverlays(
     });
   }
 
-  // Shell 包装或通用命令：逐参数按子语句与操作数位置映射。
   return argv.map((part, index) => {
     if (typeof part !== 'string') return part;
     if (index === 0) return mapArg(part);
@@ -628,12 +550,6 @@ export function mapArgvForAbsentPersonalOverlays(
   });
 }
 
-/**
- * 探测项目里实际存在的同名目录路径，严格区分三态：
- * - `present`：目标存在（Windows 虚拟路径 + POSIX 控制端时会逐级大小写不敏感解析出真实拼写，如 `Foo`）；
- * - `absent`：明确不存在（仅 `ENOENT` / `ENOTDIR`）；
- * - `unknown`：探测因权限/I/O 错误（如 `EACCES` / `EPERM`）无法确认，上层必须保留当前映射，绝不误判为已删除并恢复全局 Skill。
- */
 function probeShadowingProjectDir(
   overlay: ManagedSkillOverlay,
   pathProbe: PathProbe = probeLocalPathSync,
@@ -670,13 +586,6 @@ function buildShadowedEntry(overlay: ManagedSkillOverlay, actualProjectDir: stri
     : { agentDir: overlay.agentDir };
 }
 
-/**
- * 转发 `fs/*` 与 `process/start` 请求前，检查参数（URI、路径、命令 argv、历史 `previousMirrorRoots`）是否
- * 指向某个个人全局 Skill：
- * - 项目同名目录明确存在（`present`）→ 放入 `shadowed` 立即让位（跨系统大小写不同时带回真实目录）；
- * - 项目同名目录明确不存在（`absent`）→ 放入 `restored`（仅读操作才恢复全局别名，写/命令不误恢复）；
- * - 探测出错（`unknown`，如父目录 EACCES）→ 两者均不触发，保留当前映射状态。
- */
 export function findPersonalOverlayTransitions(
   params: unknown,
   overlays: readonly ManagedSkillOverlay[],
@@ -709,10 +618,6 @@ export function findShadowedPersonalOverlayDirs(
   return findPersonalOverlayTransitions(params, overlays, (localPath) => pathExists(localPath) ? 'present' : 'absent').shadowed;
 }
 
-/**
- * 这条请求要不要补齐：路径正是某个托管或个人全局 Skill 所在的根目录或其命名空间中间目录
- * (Skill 目录本身及其内部由路径映射读真实文件)。
- */
 export function managedSkillOverlayRequest(
   method: unknown,
   params: unknown,
@@ -751,7 +656,6 @@ export function managedSkillOverlayRequest(
   };
 }
 
-/** walk 会不会列出这一项：所在层数不超过上限，且(要求时)不在隐藏目录里面。 */
 function walkReaches(relative: string[], options: WalkOptions): boolean {
   if (relative.length - 1 > options.maxDepth) return false;
   return !options.pruneHiddenDirectories || relative.slice(0, -1).every((part) => !part.startsWith('.'));
@@ -780,7 +684,6 @@ async function resolveOverlayFiles(overlay: ManagedSkillOverlay): Promise<readon
   const hasSkillEntry = overlay.managed === false
     ? files.some((file) => /(?:^|\/)SKILL\.md$/i.test(file.relative))
     : files.some((file) => file.relative === 'SKILL.md');
-  // 读不全的 Skill 不列(与带过去时一致：要么整个，要么没有)。
   if (!hasSkillEntry) return null;
   return files.map((file) => file.relative);
 }
@@ -829,11 +732,6 @@ async function overlayWalkEntries(
   return { entries, truncated: false };
 }
 
-/**
- * 补齐一条回包(已投影成对方的路径)：上级目录在项目里不存在时按目录回答；walk 的结果里合入托管与个人全局
- * Skill 的清单(个人全局 Skill 遇同名项目目录时以项目为准并通知上层撤销个人别名，托管 Skill 保持与路径映射一致)。
- * 其余错误原样返回。
- */
 export async function applyManagedSkillOverlay(
   request: ManagedSkillOverlayRequest,
   reply: Record<string, unknown>,
@@ -845,9 +743,6 @@ export async function applyManagedSkillOverlay(
   delete rest.error;
   if (request.method !== 'fs/walk') {
     if (!error) {
-      // A hosted skill root is a virtual union. Keep its logical name when the
-      // project shares the Claude directory so Codex scans the existing mount.
-      // The scan still reaches the native exec-server through its usual gate.
       const result = reply.result as { path?: unknown } | undefined;
       return request.linkTarget && typeof result?.path === 'string'
         && (() => { const resolved = uriPath(result.path); return resolved !== null && sameUriPath(resolved, request.linkTarget); })()
@@ -876,8 +771,6 @@ export async function applyManagedSkillOverlay(
   });
   const nativePathList = native.map(entryPath).filter((pathname): pathname is string => pathname !== null);
   const nativeKeys = new Set(nativePathList.map(normalizeUriPathForCompare));
-  // 个人全局 Skill 不覆盖实时项目里已存在的同名目录；发现被覆盖时同步通知上层撤销个人别名并保留项目大小写重定向；
-  // 仅当项目同名目录明确不存在（ENOENT/ENOTDIR）时才合入并恢复个人别名，探测错误（如 EACCES）保留当前状态。
   const effectiveOverlays: ManagedSkillOverlay[] = [];
   const shadowedPersonal: ShadowedPersonalOverlay[] = [];
   const restoredPersonal: string[] = [];
@@ -937,7 +830,6 @@ async function directSkillEntryName(dir: string): Promise<string | null> {
     try {
       if ((await fsp.stat(path.join(dir, name))).isFile()) return name;
     } catch {
-      // 不存在则尝试下一个写法。
     }
   }
   return null;
@@ -959,7 +851,6 @@ function parseSkillNameFromMarkdown(text: string, fallbackDirName: string): stri
         if (trimmed) return trimmed;
       }
     } catch {
-      // frontmatter 无法解析时退回目录名。
     }
   }
   return fallbackDirName;
@@ -975,12 +866,10 @@ function parseDefaultPromptFromYaml(rawYaml: string): string | undefined {
       if (typeof prompt === 'string' && prompt.trim()) return prompt.trim();
     }
   } catch {
-    // 非法 YAML 不提取 defaultPrompt。
   }
   return undefined;
 }
 
-/** 从已放行的同步文件内容中提取 Skill 名称与入口文件名（纯内存解析，不触盘，不提前暴露策略正文）。 */
 export function parseSyncedSkillMeta(
   entryFile: string,
   skillMdUtf8: string,
@@ -990,7 +879,6 @@ export function parseSyncedSkillMeta(
   return { name, entryFile };
 }
 
-/** 校验并读取单个 Skill 元数据文件（入口或策略）：同时过过宽目录、凭证路径（含 realpath）与执行器权限上限。 */
 async function readAuthorizedSkillFile(
   file: string,
   options: { guest: boolean; authorizeRead?: (localPath: string) => boolean },
@@ -1032,7 +920,6 @@ async function matchLiveSkillDir(
   const skillName = parseSkillNameFromMarkdown(raw.toString('utf8'), path.basename(localDir));
   if (skillName.toLowerCase() !== requestedName.toLowerCase()) return { kind: 'miss' };
 
-  // 若存在 `agents/openai.yaml`，同样必须经过真实路径凭证检查与 ExecutorGate 授权；任一不通过则权威拒绝（fail-closed，不回退快照）。
   const policyFile = path.join(localDir, 'agents', 'openai.yaml');
   let hasPolicy = false;
   try {
@@ -1058,12 +945,6 @@ async function matchLiveSkillDir(
   };
 }
 
-/**
- * 面向远端 Codex 显式 `/skill` 的实时解析（控制端）：直接读取任务电脑上的实时项目 Skill 目录与当前有效
- * 个人全局 / 托管 Skill overlay，避免运行中项目新增或改名 Skill 后仍命中启动快照里的旧路径或旧 defaultPrompt。
- * 所有入口与策略文件均受 `authorizeRead`（ExecutorGate）与真实路径凭证规则约束，且受取消信号与独立扫描上限保护；
- * 若扫描因上限或取消中断而未覆盖全部候选，返回 `complete: false` 避免将预算耗尽误判为权威“无匹配”。
- */
 export async function resolveLiveCodexSkill(
   name: string,
   workingDir: string,
@@ -1119,7 +1000,6 @@ export async function resolveLiveCodexSkill(
   let projectReadsUsed = 0;
   let projectExhausted = false;
 
-  // 1. 流式扫描实时项目 Skill（受目录数、stat 数、读取数与 signal 限制，命中或权限明确拒绝后立即返回）。
   const scanAndMatchProjectRoot = async (
     rootRelative: string,
     localDir: string,
@@ -1213,8 +1093,6 @@ export async function resolveLiveCodexSkill(
     }
   }
 
-  // 检查剩余个人 overlay 是否有跨系统大小写或空目录碰撞，并立刻通知撤销；
-  // 仅当项目目录明确不存在（ENOENT/ENOTDIR）时才恢复个人别名，探测出错（如 EACCES）保留当前状态。
   const activePersonal: ManagedSkillOverlay[] = [];
   const restoredPersonal: string[] = [];
   for (const item of personalOverlayRelMap) {
@@ -1231,7 +1109,6 @@ export async function resolveLiveCodexSkill(
   flushShadowed();
   if (restoredPersonal.length) options?.onPersonalRestored?.(restoredPersonal);
 
-  // 2. 个人全局与托管 Skill 使用独立额度，即使项目包含 128+ Skill 仍能正常解析全局/托管 Skill。
   let overlayReadsUsed = 0;
   let overlayExhausted = false;
   for (const overlay of activePersonal) {
@@ -1244,8 +1121,6 @@ export async function resolveLiveCodexSkill(
       ? overlay.files.find((file) => /^skill\.md$/i.test(file))
       : await directSkillEntryName(overlay.localDir);
     if (!entryFile) continue;
-    // 同账号非全权档命中受限目录（如 ~/.codex/skills/*）：查询阶段不触盘读取未授权文件、也不提前带出 defaultPrompt，
-    // 若与已同步元数据按名字匹配，仅返回虚拟路径交由后续 turn/start 经 exec-server 闸门补弹确认卡。
     const entryLocal = path.join(overlay.localDir, entryFile);
     if (!readOptions.guest && readOptions.authorizeRead && !readOptions.authorizeRead(entryLocal)) {
       if (overlay.syncedMeta && overlay.syncedMeta.name.toLowerCase() === requested.toLowerCase()) {
@@ -1265,7 +1140,6 @@ export async function resolveLiveCodexSkill(
     if (outcome.kind === 'blocked') return { skill: null, complete: !projectExhausted };
   }
 
-  // 3. 托管 Skill（命中即返回；若项目扫描未完，带 complete: false 让运行端先校验同步目录里更高优先级的项目候选）。
   for (const overlay of overlays) {
     if (overlay.managed === false) continue;
     if (signal?.aborted) return { skill: null, complete: false };

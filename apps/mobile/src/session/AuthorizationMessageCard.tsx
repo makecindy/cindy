@@ -11,7 +11,6 @@ import { PluginSetupMessageContent } from './InteractionPanel';
 import type { NormalizedRemoteMessage } from './messageNormalize';
 import { remoteSessionStore } from './remoteSessionStore';
 
-/** Remote transcript projection; credentials and browser login remain on the trusted Host. */
 export function AuthorizationMessageCard({ message }: { message: NormalizedRemoteMessage }) {
   const { t } = useTranslation();
   const params = useLocalSearchParams<{ deviceId?: string | string[]; sessionId?: string | string[] }>();

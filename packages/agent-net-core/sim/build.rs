@@ -1,4 +1,3 @@
-//! 打开 `kcp` 特性时编译 fetch-kcp.sh 下载的真实 KCP，以及设置 KCP 内部字段的 kcp-tune.c。默认构建什么都不做。
 use std::path::PathBuf;
 use std::process::Command;
 

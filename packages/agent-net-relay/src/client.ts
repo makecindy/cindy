@@ -19,10 +19,6 @@ export { sealNotification } from './notification.js';
 export { UDP_RELAY_HEADER, UDP_RELAY_REGISTER_ACK, UDP_RELAY_DOWN, UDP_RELAY_PROBE, UDP_RELAY_PROBE_ACK, UDP_RELAY_PROBE_BYTES, UDP_RELAY_PROBE_FEATURE,
   UDP_RELAY_UP_OVERHEAD, encodeUdpProbe, encodeUdpRegister, encodeUdpUp, isUdpRelayPacket, udpRelayPeerHash,
   verifyUdpDown, verifyUdpProbeAck, verifyUdpRegisterAck, type UdpRelayCredentials } from './udpRelay.js';
-/**
- * Whether this relay WebSocket URL may carry UDP credentials: they are a reusable secret, so only over TLS or on this
- * machine. Owner-pinned private relays on plain http stay on the WebSocket (2026-11-17 review: the key travelled in clear).
- */
 export function udpCredentialsAllowed(wsUrl: string): boolean {
   const url = new URL(wsUrl);
   return url.protocol === 'wss:' || (url.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
@@ -41,7 +37,6 @@ function retryDeadline(headers?: Headers): number | undefined {
     : Date.parse(value) - (Number.isFinite(serverTime) ? serverTime : now);
   if (Number.isFinite(delay) && delay >= 0) return now + delay;
 }
-// This Node client is also type-checked by React Native consumers of its types.
 function unrefTimer(timer: number | { unref(): void }): void {
   if (typeof timer !== 'number') timer.unref();
 }
@@ -59,7 +54,7 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
     const timer = setTimeout(() => {
       if (settled) return;
       finish();
-      try { ws.terminate(); } catch { /* ignore */ }
+      try { ws.terminate(); } catch { }
     }, timeoutMs);
     unrefTimer(timer);
     ws.once?.('close', finish);
@@ -74,13 +69,11 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
   ws.terminate();
 }
 export interface AgentNetClientTransport {
-  /** Private relay selected by the owner: signed controls + pinned device certificates, encrypted business payloads. */
   ownerPinnedHttp?: boolean;
   fetch?: typeof globalThis.fetch;
   createWebSocket?: (url: string, options: WebSocket.ClientOptions) => WebSocket | Promise<WebSocket>;
   directReadTimeoutMs?: number;
 }
-/** The host supplies its existing account-authenticated HTTP client for enrollment/renewal. */
 export function createEnrollmentRequest(identity: Identity, name: string): EnrollmentRequest {
   if (!name.trim() || name.length > 64) throw new Error('INVALID_DEVICE_NAME');
   const request = { deviceId: identity.deviceId, signingKey: identity.signingKey, transportKey: identity.transportKey, name };
@@ -99,11 +92,11 @@ export function createTransportModeProof(identity: Identity, to: string, request
   const plain = { v: 2 as const, deviceId: identity.deviceId, to, requestId, enabled, at: Date.now() };
   return { ...plain, signature: signature(identity.signingPrivateKey, transportModePayload(plain)) };
 }
-export function verifyTransportModeProof(certificate: DeviceCertificate, to: string, requestId: string, value: unknown): value is TransportModeProof {
+export function verifyTransportModeProof(certificate: DeviceCertificate, to: string, requestId: string, value: unknown, receivedAt = Date.now()): value is TransportModeProof {
   if (!value || typeof value !== 'object') return false;
   const p = value as TransportModeProof;
   return Object.keys(p).length === 7 && p.v === 2 && p.deviceId === certificate.deviceId && p.to === to && p.requestId === requestId
-    && typeof p.enabled === 'boolean' && Number.isSafeInteger(p.at) && Math.abs(p.at - Date.now()) <= 90_000
+    && typeof p.enabled === 'boolean' && Number.isSafeInteger(p.at) && Math.abs(p.at - receivedAt) <= 90_000
     && typeof p.signature === 'string' && verifySignature(certificate.signingKey, transportModePayload(p), p.signature);
 }
 function checkBase(base: string, transport: AgentNetClientTransport = {}): string {
@@ -131,8 +124,6 @@ export async function pollJoin(base: string, rootPublicKey: string, networkId: s
   if (result.status === 'approved' && (result.rootPublicKey !== rootPublicKey || !verifyCertificate(rootPublicKey, result.certificate) || result.certificate.networkId !== networkId)) throw new Error('UNTRUSTED_NETWORK_CERTIFICATE');
   return result;
 }
-/** Another account asks a shared self-hosted relay for its own network (§5.5); no certificate is returned,
- * the guest already holds its own root and owner certificate. */
 export async function submitTenantJoin(base: string, request: TenantJoinRequest, transport: AgentNetClientTransport = {}): Promise<{ requestId: string; pollToken: string }> {
   return responseBody(await (transport.fetch ?? fetch)(checkBase(base, transport) + API + '/tenant-join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request), redirect: 'error', signal: AbortSignal.timeout(10_000) })) as Promise<{ requestId: string; pollToken: string }>;
 }
@@ -140,16 +131,12 @@ export async function pollTenantJoin(base: string, requestId: string, pollToken:
   const result = await responseBody(await (transport.fetch ?? fetch)(checkBase(base, transport) + API + '/tenant-join/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId, pollToken }), redirect: 'error', signal: AbortSignal.timeout(10_000) })) as { status?: unknown };
   return { status: typeof result.status === 'string' ? result.status : 'pending' };
 }
-/** How long a client whose network could not reach the attachment storage keeps using the relay for media. */
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
 export const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
 export class AgentNetClient {
   readonly base: string;
-  /** Uploads the relay granted direct transfer for (until complete). */
   private readonly directUploads = new Set<string>();
-  /** Presigned storage reads, reused until shortly before they expire. */
   private readonly directReads = new Map<string, { request: DirectMediaRequest; until: number }>();
-  /** Until then this client's network could not reach the storage, so media goes through the relay. */
   private directUnreachableUntil = 0;
   constructor(base: string, readonly identity: Identity, readonly certificate: DeviceCertificate, readonly rootPublicKey: string, readonly delegation?: Delegation, readonly transport: AgentNetClientTransport = {}) {
     this.base = checkBase(base, transport);
@@ -194,22 +181,12 @@ export class AgentNetClient {
       return result as T;
     } finally { clearTimeout(timer); options?.signal?.removeEventListener('abort', abort); }
   }
-  /**
-   * Read the encrypted directory. `signal` carries the caller's own deadline so a
-   * bounded read does not leave this request running past it: the next retry would
-   * otherwise start a second physical directory read while this one is still in
-   * flight (Codex review #9360).
-   */
   async directory(signal?: AbortSignal): Promise<DeviceView[]> {
     const result = await this.request<{ rootPublicKey: string; devices: DeviceView[] }>('GET', '/directory', undefined, signal ? { signal } : undefined);
     if (result.rootPublicKey !== this.rootPublicKey || !Array.isArray(result.devices)
       || result.devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
     return result.devices;
   }
-  /**
-   * Read the encrypted directory together with any delegations visible to this principal.
-   * Older relays that omit `delegations` still return `{ devices }` without failing.
-   */
   async directorySnapshot(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }> {
     const result = await this.request<{ rootPublicKey: string; devices: DeviceView[]; delegations?: Delegation[] }>(
       'GET', '/directory', undefined, signal ? { signal } : undefined);
@@ -227,8 +204,6 @@ export class AgentNetClient {
   }
   private trustedDirectoryEntry(device: DeviceView): boolean {
     const c = device?.certificate;
-    // An offline device remains visible after expiry. Its historical binding is verifiable,
-    // but an expired certificate must never authenticate a session or admit a transport peer.
     return !!c && c.issuedAt <= Date.now() + 30_000 && verifyCertificate(this.rootPublicKey, c, c.issuedAt)
       && c.networkId === this.certificate.networkId && c.subject === this.certificate.subject;
   }
@@ -241,8 +216,6 @@ export class AgentNetClient {
       if (requests.length > MAX_ACCEPTED_DELEGATION_REQUESTS || requests.some(r => this.delegation || !delegationRequestPolicyValid(r, this.certificate))) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
     }, this.transport.createWebSocket);
   }
-  /** Only call for requests received from this pinned network's authenticated
-   * directory. The kernel rechecks the live business membership at commit. */
   async acceptDelegationRequest(request: DelegationRequest, assertCurrent: () => void,
     signal?: AbortSignal): Promise<Delegation> {
     assertCurrent();
@@ -275,10 +248,6 @@ export class AgentNetClient {
   async downloadMedia(id: string): Promise<Uint8Array> {
     return new Uint8Array(await (await this.mediaResponse(id)).arrayBuffer());
   }
-  /**
-   * Starts an encrypted upload and offers direct transfer. A relay whose storage clients can reach grants it, and
-   * the chunks then go to the storage itself; any other relay ignores the offer and receives them as before.
-   */
   async createMedia(recipient: string, size: number, signal?: AbortSignal): Promise<{ id: string; chunkBytes: number }> {
     const created = await this.request<{ id: string; chunkBytes: number; transfer?: unknown }>('POST', '/media',
       { recipient, size, chunkFormat: 'binary-v1', ...(this.directReachable() ? { transfer: MEDIA_TRANSFER_DIRECT } : {}) }, { signal });
@@ -289,10 +258,7 @@ export class AgentNetClient {
     return { id: created.id, chunkBytes: created.chunkBytes };
   }
   private directReachable(): boolean { return Date.now() >= this.directUnreachableUntil; }
-  /** A network that reaches the relay but not the storage (a firewall that allows only the relay, say) keeps
-   * working through the relay, which reads and writes the same storage. */
   private directUnreachable(): void { this.directUnreachableUntil = Date.now() + DIRECT_STORAGE_RETRY_MS; this.directReads.clear(); }
-  /** A storage request from the relay; plain HTTP only when the relay itself is reached over plain HTTP (local/test). */
   private directRequest(value: unknown): DirectMediaRequest {
     if (!directMediaRequestValid(value)) throw new Error('INVALID_DIRECT_MEDIA_REQUEST');
     if (new URL(value.url).protocol !== 'https:' && new URL(this.base).protocol !== 'http:') throw new Error('INSECURE_DIRECT_MEDIA_REQUEST');
@@ -302,8 +268,6 @@ export class AgentNetClient {
     const resource = '/media/' + encodeURIComponent(id);
     const md5 = createHash('md5').update(body).digest('base64');
     const target = this.directRequest((await this.request<{ request: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal })).request);
-    // A lost reply does not mean a lost write: whether the chunk landed is asked from the relay, which reads the
-    // stored length from the storage.
     let rejected: number | undefined, unreachable = false;
     try {
       const response = await (this.transport.fetch ?? fetch)(target.url, { method: target.method, headers: target.headers, body: new Uint8Array(body),
@@ -313,7 +277,6 @@ export class AgentNetClient {
     } catch (error) { if (signal?.aborted) throw error; unreachable = true; }
     const result = await this.request<{ received: number; complete: boolean }>('POST', resource + '/commit', undefined, { signal });
     if (unreachable && result.received === offset) {
-      // Nothing landed: the rest of this upload goes through the relay.
       this.directUploads.delete(id); this.directUnreachable();
       return this.putMediaChunk(id, offset, body, signal);
     }
@@ -330,13 +293,11 @@ export class AgentNetClient {
       body: new Uint8Array(body), redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(600_000)]) : AbortSignal.timeout(600_000),
     })) as Promise<{ received: number; complete: boolean }>;
   }
-  /** Stream encrypted bytes (or a byte range) without buffering a multi-gigabyte object. */
   async mediaResponse(id: string, range?: string, signal?: AbortSignal): Promise<Response> {
     const cached = this.directReachable() ? this.directReads.get(id) : undefined;
     if (cached && cached.until > Date.now()) {
       const response = await this.directRead(cached.request, range, signal);
       if (response && response.status !== 403) return response;
-      // Revoked or expired early: ask the relay again, which re-checks access.
       await response?.body?.cancel().catch(() => undefined); this.directReads.delete(id);
     }
     const direct = this.directReachable();
@@ -353,10 +314,8 @@ export class AgentNetClient {
         this.directReads.set(id, { request: target, until: Math.min(target.expiresAt - 30_000, Date.now() + 10 * 60_000) });
         clearTimeout(timer);
         const read = await this.directRead(target, range, signal);
-        // Unreachable storage: the relay serves this read (and the next ones for a while) itself.
         if (!read) return await this.mediaResponse(id, range, signal);
         if (read.status === 403) {
-          // Refused although just granted: an error, never media (only a cached grant is retried).
           await read.body?.cancel().catch(() => undefined); this.directReads.delete(id);
           throw new AgentNetClientError(403, 'MEDIA_STORAGE_READ_FAILED');
         }
@@ -385,7 +344,6 @@ export class AgentNetClient {
       return response;
     } finally { clearTimeout(timer); }
   }
-  /** Native media reads retain an idle deadline through body consumption. */
   async withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), 60_000); unrefTimer(timer);
@@ -399,8 +357,6 @@ export class AgentNetClient {
     } finally { clearTimeout(timer); controller.abort(); }
   }
 }
-/** Coalesced host-side grant issuance. Directory hints carry public CSRs only;
- * signatures stay on the host and never enter the relay or a worker broker. */
 export function createDelegationApprover(client: AgentNetClient, assertCurrent: () => void,
   authorize: (request: DelegationRequest) => Promise<boolean>,
   onError: (code: string, request: DelegationRequest, error: unknown, phase: 'authorize' | 'issue') => void = () => undefined,
@@ -459,7 +415,6 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
     },
   };
 }
-/** A malformed credential only disables UDP for this session; it never fails the WebSocket handshake. */
 function udpCredentials(value: unknown): UdpRelayCredentials | null {
   if (!value || typeof value !== 'object') return null;
   const { session, key, probe } = value as { session?: unknown; key?: unknown; probe?: unknown };
@@ -476,7 +431,6 @@ export class AgentNetUplink extends EventEmitter {
   notifications = false;
   delegations: Delegation[] = [];
   delegationRequests: DelegationRequest[] = [];
-  /** UDP credentials for this session when the relay supports UDP forwarding (udpRelay.ts); null keeps the WebSocket path. */
   udp: UdpRelayCredentials | null = null;
   private receiver: ((deviceId: string, packet: Uint8Array) => void) | null = null;
   private pending: Array<[string, Uint8Array]> = [];
@@ -487,8 +441,6 @@ export class AgentNetUplink extends EventEmitter {
   private closing = false;
   private constructor(private readonly ws: WebSocket) { super(); }
   static async open(url: string, header: string, verifyDirectory: (devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[]) => void, factory?: AgentNetClientTransport['createWebSocket']): Promise<AgentNetUplink> {
-    // Asking for UDP credentials is harmless on an older relay: it ignores the header and the session stays on WebSocket.
-    // Never asked over plain http to another machine (udpCredentialsAllowed).
     const askUdp = udpCredentialsAllowed(url);
     const socketOptions = { headers: { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) },
       maxPayload: MAX_CONTROL_BYTES };
@@ -498,7 +450,6 @@ export class AgentNetUplink extends EventEmitter {
       const timer = setTimeout(() => { ws.terminate(); reject(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')); }, 10_000);
       unrefTimer(timer);
       let established = false;
-      // Why this side ended an established connection (a frame it refused); goes with 'close' so the host log can say so.
       let ended: string | undefined;
       const fail = (error: Error) => {
         clearTimeout(timer);
@@ -561,7 +512,7 @@ export class AgentNetUplink extends EventEmitter {
         let batch: Uint8Array[] = []; let size = 2 + Buffer.byteLength(target);
         const flush = () => {
           if (batch.length && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount <= 1024 * 1024) {
-            try { this.ws.send(encodeDatagrams(target, batch)); this.sent += batch.length; } catch { /* Datagram semantics: retransmission is owned by the encrypted core. */ }
+            try { this.ws.send(encodeDatagrams(target, batch)); this.sent += batch.length; } catch { }
           }
           batch = []; size = 2 + Buffer.byteLength(target);
         };
@@ -591,7 +542,6 @@ export class AgentNetUplink extends EventEmitter {
     closeWebSocketGracefully(this.ws);
   }
 }
-/** Media is encrypted before upload. A relay stores only an ephemeral X25519 key, nonce and ciphertext. */
 export function encryptMedia(recipientTransportKey: string, plaintext: Uint8Array): Uint8Array {
   const ephemeral = generateKeyPairSync('x25519');
   const remote = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: recipientTransportKey }, format: 'jwk' });

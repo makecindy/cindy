@@ -1,11 +1,3 @@
-/**
- * The port bag the Host hands to the shared memory manager factory (maker-core
- * `createMakerMemoryManagerForHost`, desktop counterpart `maker-host/maker-memory-host.ts`).
- *
- * It lives in a .ts file so `explicitPorts` is checked: every optional port of the factory is
- * written out below, bound for real or `undefined` with the reason. memory.mjs only calls it.
- */
-
 import type { MakerMemoryHostContext } from '@cindy/maker-core';
 
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
@@ -26,7 +18,6 @@ const sqliteFactory: MakerMemoryHostContext['sqliteFactory'] = (filePath) => {
 export interface HostMemoryManagerPortInput {
   userDataDir: string;
   ownerId: string;
-  /** Generation of the app session the manager was created in; a later one reads as no owner. */
   generation: number;
   readEnabled: MakerMemoryHostContext['readEnabled'];
   review?: Required<Pick<MakerMemoryHostContext, 'isOneShotRouteDisabled' | 'reviewOneShot'>>;
@@ -46,11 +37,7 @@ export function hostMemoryManagerPorts({ userDataDir, ownerId, generation, readE
     sqliteFactory,
     logger: LOGGER.child('maker-memory'),
     botMemoryDir: (botId, ownerRoot) => botProfileMemoryDir(ownerRoot, botId),
-    // Same function as the desktop (maker-host/maker-memory-host.ts:65). It maps a scope that is one
-    // of this owner's teammate projects to the project's own memory folder and every other scope to
-    // null (the historical place), so both processes sharing the profile put one scope in one place.
     projectMemoryDir: (scopeKey, ownerRoot) => teammateProjectMemoryStorageDir(scopeKey, ownerRoot),
-    // Before the runtime binds its auxiliary chain, never fall back to a default agent model.
     isOneShotRouteDisabled: review?.isOneShotRouteDisabled ?? (async () => true),
     reviewOneShot: review?.reviewOneShot,
     reviewAgentOneShot: undefined,

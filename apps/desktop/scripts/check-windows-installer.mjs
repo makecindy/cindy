@@ -1,6 +1,3 @@
-// Compile the production NSIS hooks and exercise their Win32 preflight in an
-// isolated native harness. Does not install Cindy, change registry keys, or open UAC.
-// Run explicitly on Windows: node apps/desktop/scripts/check-windows-installer.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -34,8 +31,6 @@ try {
       author: 'Test',
     }),
   );
-  // Exercise the real electron-builder installer AND uninstaller templates, with
-  // a tiny inert payload. The generated setup is deliberately never launched.
   await build({
     projectDir: root,
     prepackaged: payload,
@@ -119,8 +114,6 @@ try {
   assert.deepEqual(await fs.readdir(writable), ['uninstallerIcon.ico']);
   assert.equal(await fs.readFile(icon, 'utf8'), originalIcon);
 
-  // Deny writes only inside our unique fixture using the real current SID.
-  // This reproduces protected directories without changing system ACLs.
   const protectedDirectory = path.join(root, 'protected');
   await fs.mkdir(protectedDirectory);
   const acl = (args) => {
@@ -209,7 +202,6 @@ try {
     'PASS: directory access, locked/read-only files, cancellation, child exit and identity/scope preservation',
   );
 } finally {
-  // Delete only the unique test root allocated above, never an inferred workspace.
   assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
   assert.ok(path.basename(root).startsWith('cindy-installer-check-'));
   await fs.rm(root, { recursive: true, force: true });

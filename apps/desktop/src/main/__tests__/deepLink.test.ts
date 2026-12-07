@@ -1,25 +1,15 @@
-/**
- * deepLink: argv / URL 解析、pending handoff、窗口聚焦与 OS 协议注册边界单测。
- *
- * Electron 副作用使用内存替身，不改机器级 handler；实际 OS 焦点与端到端
- * “点链接 / 右键唤起”仍需 packaged build 平台实跑，本单测不涵盖。
- */
-
 import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import { app, BrowserWindow } from 'electron';
 import { previewProviderImport } from '../provider-import/providerImport';
 import { registerWindowsDeepLinkName } from '../deepLinkWindowsRegistration';
 import { DEEP_LINK_SCHEMES } from '../../shared/deepLinkSchemes';
 
-// vitest 跑测试时不会真的初始化 Electron app, 单 import 需要 mock electron。
-// 聚焦策略测试通过这些替身观察是否产生窗口激活副作用。
 vi.mock('electron', () => ({
   app: { get isPackaged() { return false; }, focus: vi.fn(), setAsDefaultProtocolClient: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn(() => null) },
 }));
 vi.mock('../deepLinkWindowsRegistration', () => ({ registerWindowsDeepLinkName: vi.fn() }));
 
-// logger 依赖 electron-log + app path, 在测试里要么 mock 要么吞日志。给个 noop logger。
 const logs = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => logs }));
 const owner = vi.hoisted(() => ({ generation: 1 }));
@@ -69,9 +59,6 @@ describe('OS deep-link registration', () => {
     else Reflect.deleteProperty(process, 'defaultApp');
   });
 
-  // Regression: starting an unpackaged checkout replaced the installed client's OS
-  // handler, even after dev exited. Existing parser/handoff tests never called this
-  // startup entry. The fake models persistent OS ownership without touching the host.
   it.each([true, undefined])('preserves installed handlers in dev (defaultApp=%s)', defaultApp => {
     Object.defineProperty(process, 'defaultApp', { value: defaultApp, configurable: true });
     const handlers = new Map(DEEP_LINK_SCHEMES.map(scheme => [scheme, 'installed-client']));
@@ -200,12 +187,10 @@ describe('chat invitation handoff', () => {
   it('recognizes the existing generated link and rejects ambiguous targets', () => {
     expect(parseDeepLink(link)).toEqual({ type: 'chat-invite', token });
     expect(parseDeepLink(link.replace('cindy:', 'xdt-maker:'))).toEqual({ type: 'chat-invite', token });
-    // A damaged invitation never yields a token, but the click is reported instead of ignored.
     for (const value of [link + '/extra', link + '?token=other', link + '#secret', link + 'a', link.slice(0, -1), 'cindy://chat-invite/']) {
       expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
     }
     expect(parseDeepLink('cindy://chat-invite')).toBeNull();
-    // A group's public address (server contract docs/chat-server-public-addresses.md) opens the same confirmation.
     expect(parseDeepLink('cindy://public-group/cindy-feedback')).toEqual({ type: 'public-group', address: 'cindy-feedback' });
     for (const value of ['cindy://public-group/Bad_Name', 'cindy://public-group/cindy/x', 'cindy://public-group/']) {
       expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
@@ -296,8 +281,6 @@ describe('user-initiated main-window focus', () => {
 });
 
 describe('internal main-window navigation', () => {
-  // MCP Apps owner boundary, unit: a settings link queued without the main
-  // window may only be consumed by the account that owned its View.
   it('drops a pending App settings link when the data owner changes', () => {
     const link = parseMcpAppCindyLink('cindy://settings-link/providers?device=test-device');
     expect(link).not.toBeNull();
@@ -314,10 +297,6 @@ describe('internal main-window navigation', () => {
       owner.generation = generation;
     }
   });
-  // #913 / #500: workspace focus:true must navigate without taking the OS foreground.
-  // Existing tests cover explicit clicks, not background navigation or a hidden/loading main window.
-  // Production entry: openMainWindowSession; minimal input: focus:'if-active', no focused app window.
-  // tier: unit; Electron effects are injected, with native Windows acceptance run separately.
   it.each([
     { visible: true, minimized: false, loading: false },
     { visible: false, minimized: false, loading: false },
@@ -345,11 +324,6 @@ describe('internal main-window navigation', () => {
     }
   });
 
-  // plugin-security-and-authoring.md「插件页面打开自己引擎的供应商设置」: a plugin page's request reaches the
-  // main window as a navigation event, and a request nobody can show is dropped instead of being replayed
-  // at the next start. Existing cases cover session and settings links, not this main-only intent.
-  // Production entry: openMainWindowPluginEngineSettings; minimal input: no window, or one still loading.
-  // tier: unit; the window is a stand-in.
   it('shows a plugin engine in the ready main window and drops the request when there is none', () => {
     const win = {
       isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
@@ -437,7 +411,6 @@ describe('parseDeepLink', () => {
     });
   });
 
-  // islandEntryId 只由主进程的灵动岛点击写入;外部链接不能冒充一次点击去处置提醒。
   it('never derives an Agent Island click id from an external link', () => {
     expect(parseDeepLink('cindy://session/abc-123?islandEntryId=1')).toEqual({
       type: 'session',
@@ -454,8 +427,6 @@ describe('parseDeepLink', () => {
   });
 
   it('builds project links with RFC 3986 strict encoding and round-trips (review P2)', () => {
-    // encodeURIComponent 放行 `!'()*`,含裸括号 / 引号的链接会被粘贴 /
-    // linkify 的文本白名单拒绝或截断——builder 必须把这五个字符也转 %XX。
     const link = buildProjectDeepLink("/tmp/foo (copy)'s*!");
     expect(link).not.toMatch(/[!'()*]/);
     expect(parseDeepLink(link)).toEqual({
@@ -511,12 +482,10 @@ describe('parseDeepLink', () => {
       type: 'session',
       id: 'abc-123',
     });
-    // 非法 % 序列:锚点作废,sessionId 不受拖累
     expect(parseDeepLink('xdt-maker://session/abc-123?message=%E4%ZZ')).toEqual({
       type: 'session',
       id: 'abc-123',
     });
-    // 其它 query 参数忽略(向前兼容)
     expect(parseDeepLink('xdt-maker://session/abc-123?foo=bar&message=m1')).toEqual({
       type: 'session',
       id: 'abc-123',
@@ -541,7 +510,6 @@ describe('parseDeepLink', () => {
   });
 
   it('parses plugins payload to the installed list or one plugin detail', () => {
-    // Bug/规则依据: 随包浏览器扩展的断连引导要把用户带回该插件的设置页。
     expect(parseDeepLink('cindy://plugins')).toEqual({ type: 'installed-plugin' });
     expect(parseDeepLink('cindy://plugins/')).toEqual({ type: 'installed-plugin' });
     expect(parseDeepLink('cindy://plugins/my-browser')).toEqual({ type: 'installed-plugin', ghostId: 'my-browser' });
@@ -550,8 +518,6 @@ describe('parseDeepLink', () => {
     expect(parseDeepLink('cindy://plugins/..%2Fetc')).toBeNull();
   });
 
-  // Agent guidance target when Computer Use is off (CU-013 follow-up): the page
-  // holds the switch and the macOS permission guide, so only the bare path opens.
   it('parses settings/builtin-tools as a bare tab and rejects parameters or sub-paths', () => {
     expect(parseDeepLink('cindy://settings/builtin-tools')).toEqual({ type: 'settings', tab: 'builtin-tools' });
     expect(parseDeepLink('cindy://settings/builtin-tools/')).toEqual({ type: 'settings', tab: 'builtin-tools' });
@@ -561,7 +527,6 @@ describe('parseDeepLink', () => {
   });
 
   it('parses settings/im-bot with an optional cindy/personal group and rejects anything else', () => {
-    // 官方 IM 机器人(飞书)的未关联引导卡点开后直达「设置 → IM 机器人」的官方分区。
     expect(parseDeepLink('cindy://settings/im-bot')).toEqual({ type: 'settings', tab: 'im-bot' });
     expect(parseDeepLink('cindy://settings/im-bot?group=cindy')).toEqual({ type: 'settings', tab: 'im-bot', imGroup: 'cindy' });
     expect(parseDeepLink('xdt-maker://settings/im-bot/?group=personal')).toEqual({ type: 'settings', tab: 'im-bot', imGroup: 'personal' });
@@ -583,13 +548,11 @@ describe('parseDeepLink', () => {
       tab: 'providers',
       connect: 'openrouter',
     });
-    // connect 同时覆盖 provider id 与 preset id 的字符契约;其它 query 参数忽略。
     expect(parseDeepLink('cindy://settings/providers?foo=bar&connect=Vendor_2')).toEqual({
       type: 'settings',
       tab: 'providers',
       connect: 'Vendor_2',
     });
-    // 历史 scheme 同样可用
     expect(parseDeepLink('xdt-maker://settings/providers?connect=deepseek')).toEqual({
       type: 'settings',
       tab: 'providers',
@@ -598,7 +561,6 @@ describe('parseDeepLink', () => {
   });
 
   it('rejects settings deep links outside the providers tab', () => {
-    // voice-input 仍是主进程内部专用 payload,不开放给外部 URL 注入
     expect(parseDeepLink('cindy://settings/voice-input')).toBeNull();
     expect(parseDeepLink('cindy://settings/anything-else')).toBeNull();
     expect(parseDeepLink('cindy://settings/providers/anything-else')).toBeNull();
@@ -606,7 +568,6 @@ describe('parseDeepLink', () => {
   });
 
   it('rejects settings deep links whose connect value fails the shared id whitelist', () => {
-    // 深链是不可信输入:非法 connect 整条拒绝,不做"半执行"。
     expect(parseDeepLink('cindy://settings/providers?connect=')).toBeNull();
     expect(parseDeepLink('cindy://settings/providers?connect=a.b')).toBeNull();
     expect(parseDeepLink('cindy://settings/providers?connect=a%20b')).toBeNull();
@@ -618,8 +579,6 @@ describe('parseDeepLink', () => {
   });
 });
 
-// 双 scheme 收敛(2026-07 品牌翻转):解析 cindy 主 + 历史 xdt-maker 都认,
-// 生成一律主 scheme cindy://。上面的 xdt-maker:// 用例即历史 scheme 回归。
 describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
   it('parses primary-scheme cindy:// links for every payload type', () => {
     expect(parseDeepLink('cindy://session/abc-123')).toEqual({
@@ -659,8 +618,6 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
     expect(takePendingDeepLink()).toBeNull();
   });
 
-  // Notification clicks can be buffered during reload, then pulled after another
-  // account logs in. The public main-window entry must reject that stale intent.
   it('drops an old owner notification from the pending queue without dropping later external links', () => {
     setDeepLinkMainWindow(null);
     openMainWindowSession('account-a-task', { deviceId: 'studio', messageClientId: 'reply' });
@@ -671,8 +628,6 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
     expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'external-task' });
   });
 
-  // Unit: a plugin package is account-owned, unlike an external file-open intent.
-  // The old share-file entry could not bind a buffered wizard to its owner.
   it('drops a buffered native package wizard after its owner changes', () => {
     setDeepLinkMainWindow(null);
     takePendingDeepLink();
@@ -709,7 +664,6 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
       const last = send.mock.calls[1]![1];
       expect(() => previewProviderImport(first.importId, { dataOwnerId: null, generation: 0 }, [])).toThrow();
       expect(takePendingDeepLink()).toEqual(last);
-      // Whichever wins (mount pull or push wake-up), the other sees no import.
       expect(takePendingDeepLink()).toBeNull();
       expect(JSON.stringify(send.mock.calls)).not.toContain('sk-must-stay-in-main');
     } finally {
@@ -952,13 +906,6 @@ describe('findOpenShareFileInArgv', () => {
     ).toBe('/tmp/team.cshare');
   });
 
-  // Production entry: findOpenShareFileInArgv called by bootstrap-electron cold-start and second-instance handlers.
-  // Basis: Linux .desktop file association (%U) passes double-clicked .cshare / .xdtshare as positional path or file:// URI.
-  // Gap: existing implementation only checked --open-share-file, silently dropping OS double-click launches on Linux.
-  // Minimal failing input: ['cindy', '/tmp/session.cshare'] or ['cindy', 'file:///tmp/my%20chat.cshare'].
-  // Tier: unit.
-  // POSIX positional paths and file:// URIs only come from Linux .desktop launches;
-  // Windows argv routing deliberately accepts only drive/UNC paths.
   it.runIf(process.platform !== 'win32').each([
     {
       label: 'positional POSIX .cshare path',
@@ -1019,8 +966,6 @@ describe('public plugin links are navigation only', () => {
   });
 });
 
-// A local share is a fixed package, never a market ID or an automatic install.
-// Unit: the real parser and pending handoff need no server or real Electron app.
 describe('fixed local plugin share navigation', () => {
   const snapshotId = 'a'.repeat(32);
   it('keeps the exact snapshot through the loaded login page', () => {
@@ -1038,7 +983,6 @@ describe('fixed local plugin share navigation', () => {
   });
 });
 
-// Unit: a device-qualified URL must never degrade to the old local-only settings path.
 it('preserves settings device identity and refuses ambiguous settings links', () => {
   expect(parseDeepLink('cindy://settings-link/general?device=computer-a&query=font')).toEqual({
     type: 'settings-navigation', target: { tab: 'general', deviceId: 'computer-a', query: 'font' },

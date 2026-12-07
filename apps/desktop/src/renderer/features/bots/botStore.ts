@@ -34,40 +34,25 @@ import {
 
 export interface BotCapabilities {
   model: string;
-  /** Only present when the user explicitly chose a model for this Bot. */
   modelOverride?: BotModelOverride | null;
   providerId?: string | null;
-  /** Mirror of the primary route; null/absence means the teammate's computer. */
   agentDeviceId?: string | null;
   effort: string;
   fastMode: boolean | 'ultrafast';
   harness: BotHarness;
-  /** Ordered, complete runtime routes. The first route is the normal choice. */
   modelChain: BotModelRoute[];
-  /** null follows the global Bot default; an array is this Bot's explicit chain. */
   modelChainOverride?: BotModelRoute[] | null;
   skillMode: 'inherit' | 'allowlist';
-  /**
-   * @deprecated 旧版“跟随全局”配置的兼容字段。Bot 已不继承全局 Skill，
-   * 运行时不会读取它；暂时保留形状，避免旧 Profile/跨端快照解析失败。
-   */
   skillsExcluded: string[];
   toolsetMode: 'inherit' | 'allowlist';
   toolsets: string[];
   mcpMode: 'inherit' | 'allowlist';
   mcpServers: string[];
-  /** Display names of MCP servers this computer may not have (ids alone mean nothing to a person). */
   mcpServerNames?: Record<string, string>;
   memory: boolean;
   permissions: 'ask' | 'auto' | 'trusted';
-  /** 代输入: may this companion ask the owner to finish an on-screen step. Missing = allowed. */
   inputHandoff?: boolean;
-  /**
-   * 它开的任务是否也交给「自动跟进所有任务」的伙伴跟（它暂停或不在时接手）。
-   * 缺省 = false：别的伙伴开的任务，负责所有任务的伙伴默认只看不跟（shared/botAutonomy.ts）。
-   */
   allowSchedulerFollow?: boolean;
-  /** Experimental: the teammate's workspace is a project (shared/botProjectMode.ts). Missing = off. */
   projectMode?: boolean;
 }
 
@@ -88,7 +73,6 @@ function vendorForHarness(harness: BotCapabilities['harness']): 'cc' | 'codex' |
 function normalizeBotModel(model: unknown, harness: BotCapabilities['harness']): string {
   if (typeof model === 'string' && model.trim()) return model.trim();
   if (harness === 'acp') return 'default';
-  // 旧记录缺 model 时走与新建同一条口径,不另读 lastByVendor 的种子快照。
   return defaultBotModel(vendorForHarness(harness));
 }
 
@@ -109,8 +93,6 @@ function normalizeBotModelOverride(
       };
     }
   }
-  // Legacy profiles had no source marker. Preserve the concrete value as an
-  // explicit choice instead of silently changing a user's established Bot.
   if (typeof capabilities.model === 'string' && capabilities.model.trim()) {
     return {
       model: capabilities.model.trim(),
@@ -126,15 +108,11 @@ function normalizeSkillMode(
   value: unknown,
   configuredSkills: unknown,
 ): BotCapabilities['skillMode'] {
-  // `inherit` is retained only as a compatible stored value. Runtime treats
-  // it as no external grants; it never means ambient Cindy Skill inheritance.
   if (value === 'inherit' || value === 'allowlist') return value;
   return Array.isArray(configuredSkills) && configuredSkills.length > 0 ? 'allowlist' : 'inherit';
 }
 
 function normalizeCapabilityMode(value: unknown): 'inherit' | 'allowlist' {
-  // Main already migrates legacy grants. Preserve its mode so the settings
-  // editor can distinguish inherited access from an explicit (even empty) list.
   return value === 'allowlist' ? 'allowlist' : 'inherit';
 }
 
@@ -154,18 +132,11 @@ function normalizeStringList(value: unknown): string[] {
 export interface BotSessionProjection {
   id: string;
   title: string;
-  /**
-   * `group` is a hidden group-chat lane, `channel` a hidden personal-IM lane (a
-   * Telegram / Feishu group handed to the Bot); see botGroupLane.ts before
-   * counting sessions.
-   */
   kind: 'chat' | 'worker' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
   updatedAt: number;
   status?: 'active' | 'archived' | 'deleted';
   role?: 'canonical' | 'delegation' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
-  /** Group-lane only: the group whose chat owns this hidden Session. */
   groupId?: string;
-  /** Private-chat topic only: the main-chat message the topic was opened on. */
   threadRoot?: { rootSessionId: string; rootClientId: string };
   profileVersion?: number;
   runtimeSnapshot?: {
@@ -187,53 +158,33 @@ export interface BotProfile {
   id: string;
   name: string;
   description: string;
-  /**
-   * 角色性别 —— 只影响界面文案里用「她」还是「他」(裁决:不用「TA」)。
-   * 老 profile 与用户自建伙伴没有这个字段,归一为 neutral,文案改用伙伴名字。
-   */
   gender?: BotGender;
   identitySource?: string;
   userContextSource?: string;
   avatar: string;
   avatarColor: string;
   enabled: boolean;
-  /** Roster-only visibility; hidden Bots keep running and remain mentionable. */
   hiddenAt?: number | null;
-  /** Roster pin; does not pin or replace the canonical Cindy Session. */
   pinnedAt?: number | null;
-  /** Latest durable Hermes-style failure projected by main. */
   failureReason?: BotFailureReason | null;
   needsAttention?: boolean;
   status?: import('../../../shared/botLifecycle').BotProfileLifecycleStatus;
   currentVersion?: number;
   skills: string[];
   capabilities: BotCapabilities;
-  /** The real Cindy Session that backs this Bot's canonical conversation. */
   canonicalSessionId?: string;
-  /**
-   * Plain-text preview of the latest visible message in the canonical chat,
-   * projected main-side (read-only). Null when the conversation is still empty.
-   */
-  /** 伙伴的家在磁盘上的位置(主进程投影)。远端会话没有本机路径时为空。 */
   homeDir?: string | null;
   lastMessagePreview?: string | null;
-  /** Timestamp of that message (unix ms), null when there is none. */
   lastMessageAt?: number | null;
-  /** Who sent that message — lets the list read like a chat list, not a log. */
   lastMessageRole?: 'user' | 'assistant' | null;
   createdAt: number;
   sessions: BotSessionProjection[];
 }
 
-/**
- * Resolve canonical ownership from the projected bot_session_links registry.
- * The top-level canonicalSessionId remains a migration/output mirror only.
- */
 export function canonicalBotSessionId(bot: BotProfile): string | undefined {
   return canonicalBotSession(bot)?.id;
 }
 
-/** Manual harness changes use the ordinary client model picker calibration. */
 function defaultBotModelSettings(vendor: ReturnType<typeof vendorForHarness>): BotModelOverride {
   const providers = getCachedProvidersSnapshot()?.providers ?? [];
   const agent = vendor === 'cc' ? 'claude-code' : vendor;
@@ -262,13 +213,9 @@ function getDefaultModelInputs() {
 
 let globalModelChainCache: {
   modelChain: BotModelRoute[];
-  /** null means an explicit override; derived results are leased to their inputs. */
   defaultInputs: ReturnType<typeof getDefaultModelInputs> | null;
 } | null = null;
-// Unknown until Main answers; a failed read must not hide the recovery action.
 let globalModelChainCustomized: boolean | null = null;
-// Serialize writes and legacy migration with settings reads. A late read must not
-// reapply an old override, and a migration must finish before a requested reset.
 let modelSettingsQueue: Promise<unknown> = Promise.resolve();
 
 function queueModelSettings<T>(operation: () => Promise<T>): Promise<T> {
@@ -393,11 +340,6 @@ function applyGlobalModelChain(
   emit();
 }
 
-/**
- * Re-reads and re-projections build fresh rows even when nothing changed. Keep
- * each unchanged row, and the whole array when every row is kept, by identity:
- * `useBotProfiles()` subscribers then skip re-rendering for a no-op refresh.
- */
 function keepUnchangedProfiles(previous: BotProfile[], next: BotProfile[]): BotProfile[] {
   const previousById = new Map(previous.map((bot) => [bot.id, bot]));
   let changed = next.length !== previous.length;
@@ -462,8 +404,6 @@ export function resetBotGlobalModelChain(): Promise<void> {
     const defaultInputs = getDefaultModelInputs();
     const state = await api.resetModelChainSettings();
     assertCurrentOwner(owner);
-    // A default resolver may return no available models. Do not turn that into
-    // a failed reset or save the derived chain as a new override.
     applyGlobalModelChain(state, defaultInputs);
   });
 }
@@ -483,7 +423,6 @@ function defaultCapabilities(
     harness: primary.harness,
     modelChain: globalChain,
     modelChainOverride: null,
-    // Share ordinary Agent tools; retain the companion’s own learned Skills.
     skillMode: 'allowlist',
     skillsExcluded: [],
     toolsetMode: 'inherit',
@@ -492,9 +431,6 @@ function defaultCapabilities(
     mcpServers: [],
     memory: true,
     inputHandoff: true,
-    // 新建伙伴默认放手做(产品裁决 2026-08-18)。**只作用于「新建」**:读取既有
-    // profile 的两条路径都显式跑 normalizeBotPermissions,缺字段的历史数据仍落
-    // 'ask',与 main 侧投影一致,不会因为默认值变了就把老伙伴悄悄升成信任。
     permissions: NEW_BOT_DEFAULT_PERMISSIONS,
   };
 }
@@ -502,45 +438,31 @@ function defaultCapabilities(
 export interface CreateBotProfileInput {
   creationDraftToken?: string;
   prepareInvitation?: boolean;
-  /** Unsaved image bytes, validated and ingested by main on creation only. */
   avatarImageBase64?: string;
   name: string;
   description: string;
   identitySource?: string;
   userContextSource?: string;
-  /**
-   * 角色性别,界面文案据它取「她 / 他」。自建伙伴不给 → 文案改用它自己的名字。
-   *
-   * 此前这个字段**不在类型里**,阵容页用对象展开传进来,TypeScript 对展开不做
-   * 多余属性检查,于是一路被静默丢弃、没有任何报错:卡片上写着「让她加入」,
-   * 点进去设置页却是「林律是谁」(2026-08-21 实机才发现)。
-   */
   gender?: BotGender;
   avatar?: string;
   avatarColor?: string;
   skills?: string[];
   capabilities?: Partial<BotCapabilities>;
-  /** Default Cindy identity marker; retired ids are accepted only for old-client compatibility. */
   templateId?: string;
-  /** Localized first message persisted by main together with the initial canonical task. */
   welcomeMessage?: string;
 }
 
-// SQLite owns profiles. Keep only a replaceable in-memory projection.
 let profiles: BotProfile[] = [];
 const listeners = new Set<() => void>();
 let hydrated = false;
 let profileListLoaded = false;
-/** Read outcome is separate from the last successful (possibly empty) snapshot. */
 let profileLoadState: 'pending' | 'ready' | 'error' = 'pending';
 let profileOwner = getDataOwnerGeneration();
 let hydrationGeneration = 0;
 const hydrationPromises = new Set<Promise<void>>();
 let activeHydration: { owner: ReturnType<typeof getDataOwnerGeneration>; refreshPending: boolean } | null = null;
-/** 每个伙伴各自的写入代际 —— 见 updateBotProfile 里的 isLatestWrite。 */
 const profileWriteGenerations = new Map<string, number>();
 
-/** Clear account-scoped projections before a new owner can read or mutate them. */
 function ensureProfileOwner(): void {
   if (isDataOwnerGenerationCurrent(profileOwner)) return;
   profileOwner = getDataOwnerGeneration();
@@ -571,9 +493,6 @@ function trackHydration(): void {
       do {
         flight.refreshPending = false;
         await hydrateFromDatabase();
-        // Notifications during a read only retain one successor. A failed read
-        // does not retry itself, and an old owner can neither restart nor clear
-        // the new owner's flight.
       } while (flight.refreshPending && isDataOwnerGenerationCurrent(flight.owner));
     } finally {
       if (activeHydration === flight) activeHydration = null;
@@ -646,7 +565,6 @@ export function normalizeDbProfile(value: unknown): BotProfile | null {
     description: typeof item.description === 'string' ? item.description : '',
     identitySource: typeof item.identitySource === 'string' ? item.identitySource : '',
     userContextSource: typeof item.userContextSource === 'string' ? item.userContextSource : '',
-    // 落库回读的性别。老档案没有 → 留空 → 界面按名字称呼(与升级前一致)。
     ...(item.gender === 'female' || item.gender === 'male' ? { gender: item.gender } : {}),
     templateId: typeof item.templateId === 'string' ? item.templateId : undefined,
     avatar: typeof item.avatar === 'string' ? item.avatar : '🤖',
@@ -747,12 +665,6 @@ export function normalizeDbProfile(value: unknown): BotProfile | null {
   };
 }
 
-/**
- * Unread replies per Bot, as counted main-side against this renderer's read
- * positions. Kept beside the profiles rather than inside them: single-Bot
- * refreshes (`get` / `update` / route mutations) carry no read state, so a
- * merged field would blink the badge off on every unrelated settings save.
- */
 let unreadCounts: Record<string, number> = {};
 
 function sameCounts(a: Record<string, number>, b: Record<string, number>): boolean {
@@ -780,23 +692,17 @@ export function getBotUnreadCounts(): Record<string, number> {
   return unreadCounts;
 }
 
-/** Unread badge source for the Bots sidebar; shares the profile listener set. */
 export function useBotUnreadCounts(): Record<string, number> {
   return useSyncExternalStore(subscribeBotProfiles, getBotUnreadCounts, getBotUnreadCounts);
 }
 
 async function hydrateFromDatabase(): Promise<void> {
   const api = botsApi();
-  // 副窗口(右侧栏 detached host)只桥接了 Bot 的只读交付物投影,没有 profile
-  // 列表 —— 有 `bots` 命名空间不等于有完整 API,按能力探测而不是按存在性判定。
   if (!api || typeof api.list !== 'function' || hydrated) return;
   hydrated = true;
   const owner = getDataOwnerGeneration();
   const generation = ++hydrationGeneration;
   const isCurrent = () => isDataOwnerGenerationCurrent(owner) && generation === hydrationGeneration;
-  // Stays a per-refresh 'pending': RemoteBotSessionView's local-recovery hand-off
-  // waits for it as "the roster caught up". keepUnchangedProfiles keeps this
-  // emit from re-rendering useBotProfiles() subscribers.
   profileLoadState = 'pending';
   emit();
   try {
@@ -815,8 +721,6 @@ async function hydrateFromDatabase(): Promise<void> {
           applyGlobalModelChain(state, defaultInputs);
         });
       } catch {
-        // Profile hydration remains usable if the settings file is temporarily
-        // unavailable. A later explicit refresh retries the Main-owned source.
       }
     }
     if (!isCurrent()) return;
@@ -830,42 +734,29 @@ async function hydrateFromDatabase(): Promise<void> {
     projectGlobalModelChain();
     profiles = keepUnchangedProfiles(previous, profiles);
     applyUnreadCounts(rows);
-    // Discovery is not an acknowledgement; absent/hidden rows never delete shared reads.
     seedMissingBotReadState(profiles.map((bot) => bot.id));
     emit();
   } catch {
-    // DB readiness can race the first renderer render during account/bootstrap.
-    // The Bots layout explicitly calls refreshBotProfiles when entered, so do
-    // not keep polling a signed-out renderer in the background.
     if (isCurrent()) {
       hydrated = false;
       profileLoadState = 'error';
-      // Keep the last successful snapshot; a failed first read proves no emptiness.
       emit();
     }
   }
 }
 
-// Do not read at module import: auth can precede LocalDbGate. AppWindowSync
-// mounts useBotUnreadSync after readiness; other consumers explicitly ensure.
 export function refreshBotProfiles(): void {
   ensureProfileOwner();
   emit();
   hydrated = false;
   if (activeHydration) {
     activeHydration.refreshPending = true;
-    // A pre-notification snapshot must not overwrite a just-accepted edit.
     hydrationGeneration += 1;
     return;
   }
   trackHydration();
 }
 
-/**
- * Wait for the current owner's profiles outside the Bots views. An owner change
- * clears the projection without reloading it; `refresh` also re-reads a projection
- * that is already loaded.
- */
 export async function ensureBotProfilesLoaded(refresh = false): Promise<BotProfile[]> {
   ensureProfileOwner();
   if (refresh) refreshBotProfiles();
@@ -874,7 +765,6 @@ export async function ensureBotProfilesLoaded(refresh = false): Promise<BotProfi
   return getBotProfiles();
 }
 
-/** Replaces an avatar using gallery bytes, or the host file chooser when omitted. */
 export async function chooseBotAvatar(botId: string, avatarImageBase64?: string): Promise<BotProfile | null> {
   const api = botsApi();
   if (!api) throw new Error('Bot storage is not ready');
@@ -893,7 +783,6 @@ export async function runBotLifecycleAction(
   request: import('../../../shared/botLifecycle').BotLifecycleActionRequest,
 ): Promise<import('../../../shared/botLifecycle').BotLifecycleActionResult> {
   const owner = getDataOwnerGeneration();
-  // Complete pending reads first so their snapshots cannot resurrect a deleted row.
   if (request.action === 'delete') await waitForHydration();
   assertCurrentOwner(owner);
   const result = await window.electronAPI.maker.runBotLifecycleAction(request);
@@ -915,7 +804,6 @@ export async function runBotLifecycleAction(
   return result;
 }
 
-/** Subscribe independently: a failed read need not replace the profile array. */
 export function useBotProfilesLoadState(): typeof profileLoadState {
   const snapshot = () => {
     ensureProfileOwner();
@@ -933,7 +821,6 @@ export function getBotProfiles(): BotProfile[] {
   ensureProfileOwner();
   return profiles;
 }
-// Route helpers in lib/ read the loaded projection through this registry (no store import).
 registerLoadedBotProfilesReader(() => (hasLoadedBotProfiles() ? getBotProfiles() : null));
 
 export function subscribeBotProfiles(listener: () => void): () => void {
@@ -983,8 +870,6 @@ export function addBotProfile(input: CreateBotProfileInput): BotProfile {
     description: input.description.trim(),
     identitySource: input.identitySource?.trim() || undefined,
     userContextSource: input.userContextSource?.trim() ?? '',
-    // 角色性别:阵容卡传进来,界面文案据它取「她 / 他」。这里漏掉的话后面每一层
-    // 都拿不到 —— 卡上写着「让她加入」,进去就变成按名字称呼(2026-08-21 实机)。
     ...(input.gender ? { gender: input.gender } : {}),
     avatar: input.avatar?.trim() || '🤖',
     avatarColor: input.avatarColor?.trim() || 'violet',
@@ -992,8 +877,6 @@ export function addBotProfile(input: CreateBotProfileInput): BotProfile {
     skills: normalizeStringList(input.skills),
     capabilities,
     createdAt: now,
-    // The real canonical Session is created by BotsHomeView after the profile
-    // exists. Never create a fake bot-chat-* projection.
     sessions: [],
   };
   profiles = [bot, ...profiles];
@@ -1003,10 +886,8 @@ export function addBotProfile(input: CreateBotProfileInput): BotProfile {
 
 export class BotModelSelectionRequiredError extends Error {}
 
-/** Create the local projection and wait until main/SQLite owns the profile. */
 export async function addBotProfileAndWait(input: CreateBotProfileInput): Promise<BotProfile> {
   const owner = getDataOwnerGeneration();
-  // Capture before async model preparation or creation broadcasts invalidate the caches.
   const welcomeContext = input.prepareInvitation || input.welcomeMessage ? readCachedBotWelcomeContext() : undefined;
   const locale = input.prepareInvitation || input.welcomeMessage ? getEffectiveLocale() : undefined;
   const harness = normalizeBotHarness(input.capabilities?.harness ?? NEW_BOT_DEFAULT_HARNESS);
@@ -1046,8 +927,6 @@ export async function addBotProfileAndWait(input: CreateBotProfileInput): Promis
         capabilities: bot.capabilities,
         identitySource: bot.identitySource ?? '',
         userContextSource: bot.userContextSource ?? '',
-        // 性别必须一起发过去,否则落库时丢掉,界面只能回落成「用名字称呼」——
-        // 阵容卡上明明写着「让她加入」,进去就变成「林律是谁」(2026-08-21 实机)。
         ...(bot.gender ? { gender: bot.gender } : {}),
         ...(input.templateId ? { templateId: input.templateId } : {}),
         ...(input.creationDraftToken ? { creationDraftToken: input.creationDraftToken } : {}),
@@ -1064,8 +943,6 @@ export async function addBotProfileAndWait(input: CreateBotProfileInput): Promis
     return created;
   } catch (error) {
     assertCurrentOwner(owner);
-    // The renderer projection is optimistic, but a failed main/SQLite create
-    // must not leave a ghost Bot that can never be opened or migrated.
     profiles = profiles.filter((item) => item.id !== bot.id);
     emit();
     throw error;
@@ -1088,7 +965,6 @@ export type BotProfileUpdatePatch = Partial<
   >
 > & {
   avatarUploadToken?: string;
-  /** Explicit picker action, including accepting an unchanged configured route. Never persisted. */
   acceptModelSelection?: boolean;
   capabilities?: Partial<BotCapabilities>;
   capabilityBaseline?: BotCapabilityBaseline;
@@ -1100,8 +976,6 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
   if (!before) return Promise.reject(new Error('Bot not found'));
   const { avatarUploadToken, capabilityBaseline, acceptModelSelection, ...profilePatch } = patch;
   if (acceptModelSelection && !before.currentVersion) return Promise.reject(new Error('Bot profile version is unavailable'));
-  // 这一行的写入代际。回填与回滚都要求「我仍然是这一行最新的那次写」——
-  // 落后的响应一律丢弃,不许覆盖更新的状态(见下面两处 isLatestWrite)。
   const generation = (profileWriteGenerations.get(id) ?? 0) + 1;
   profileWriteGenerations.set(id, generation);
   const owner = getDataOwnerGeneration();
@@ -1132,33 +1006,18 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
       assertCurrentOwner(owner);
       const next = normalizeDbProfile(value);
       if (!next) throw new Error('Bot profile update returned invalid data');
-      // 同一行已经有更新的写在飞:那次的乐观值更接近用户此刻的意图,
-      // 让它赢。调用方仍然拿到自己这次的服务端结果。
       if (!isLatestWrite()) return next;
       profiles = profiles.map((bot) => (bot.id === id ? next : bot));
       emit();
       return next;
     })
     .catch(async (error) => {
-      /*
-        只回滚**这一行**,而且只在自己仍是最新那次写的时候回滚。
-
-        原先这里是 `profiles = previous`,拿整张列表的旧快照覆盖回去 ——
-        从乐观写到失败之间落地的任何其它写入都被静默撤销。三个并发写入方
-        是真实存在的(生命周期设置、伙伴设置页、对话界面的模型回写),
-        其中模型回写是 `void … .catch(() => {})` 即发即忘、失败无声,
-        它的回滚会把用户刚在设置页保存的修改一起抹掉。
-
-        而且不会自愈:伙伴列表只在进入伙伴页时重新投影(hydrateFromDatabase
-        有 hydrated 闸),所以数据库里是对的,界面上却一直显示被还原的旧值。
-      */
       if (isLatestWrite()) {
         let rollback = before;
         if (acceptModelSelection && extractIpcError(error)?.code === 'PRECONDITION_FAILED') {
           const latest = normalizeDbProfile(await api.get(id).catch(() => null));
           if (latest) rollback = latest;
         }
-        // Reading can cross another write or an account switch.
         if (isLatestWrite()) {
           profiles = profiles.map((bot) => (bot.id === id ? rollback : bot));
           emit();
@@ -1184,12 +1043,10 @@ async function setBotRosterFlag(
   return next;
 }
 
-/** Hide only changes the Bots roster. Runtime, @ mentions, groups and channels stay live. */
 export function setBotHidden(id: string, hidden: boolean): Promise<BotProfile> {
   return setBotRosterFlag(id, 'hidden', hidden);
 }
 
-/** Pin only changes roster ordering; it never mutates the canonical Session pin. */
 export function setBotPinned(id: string, pinned: boolean): Promise<BotProfile> {
   return setBotRosterFlag(id, 'pinned', pinned);
 }
@@ -1204,16 +1061,11 @@ function duplicateBotName(sourceName: string): string {
   throw new Error('No free name for the duplicate Bot');
 }
 
-/**
- * Hermes duplicate semantics: copy the Profile and look, but not creation time,
- * roster flags, channel mounts, canonical ownership, or transcript.
- */
 export async function duplicateBotProfile(id: string): Promise<BotProfile> {
   const source = profiles.find((bot) => bot.id === id);
   if (!source) throw new Error('Bot not found');
   if (source.templateId === 'cindy') return source;
   const owner = getDataOwnerGeneration();
-  // Copy validated bytes through the existing image ingress, never trust a raw media URL.
   const avatarImage = isManagedBotAvatarUrl(source.avatar)
     ? await window.electronAPI.readCachedImageAsBase64({ url: source.avatar })
     : undefined;
@@ -1238,11 +1090,6 @@ export async function duplicateBotProfile(id: string): Promise<BotProfile> {
   });
 }
 
-/**
- * Move the previous canonical Session into the Bot history projection and make
- * the supplied Session the new canonical chat. The real transcript remains in
- * the shared sessions/messages tables; this projection only owns Bot navigation.
- */
 export function setCanonicalBotSession(
   botId: string,
   session: Pick<BotSessionProjection, 'id' | 'title' | 'updatedAt'>,

@@ -196,7 +196,6 @@ describe('prepareCodexGlobalSkillsLinks', () => {
     await fs.writeFile(path.join(source, '.git'), 'gitdir: separate-worktree');
     await fs.mkdir(path.dirname(link), { recursive: true });
     await fs.symlink(source, link, process.platform === 'win32' ? 'junction' : 'dir');
-    // #9548: recursive removal can fail or follow a Windows junction on affected runtimes.
     const rm = fs.rm;
     vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
       if (target === link && options?.recursive) {

@@ -3,7 +3,6 @@ import type { MobileMarkdownInline, MobileMarkdownTableRow } from '@/session/mes
 export interface MobileMarkdownTableColumnWidthInput {
   header: readonly MobileMarkdownInline[][];
   rows: readonly MobileMarkdownTableRow[];
-  /** 表格所在消息正文的可用宽度；短表会扩展到这里，宽表继续横向滚动。 */
   availableWidth?: number;
   minWidth: number;
   maxWidth?: number;
@@ -13,7 +12,6 @@ export interface MobileMarkdownTableColumnWidthInput {
 const DEFAULT_MAX_COLUMN_WIDTH = 220;
 const CELL_HORIZONTAL_PADDING = 20;
 const TEXT_UNIT_WIDTH = 7.4;
-// 图片 inline 没有声明 width 时按缩略图常见宽度估列宽(最终仍被 maxWidth clamp)。
 const DEFAULT_IMAGE_INLINE_WIDTH = 150;
 
 export function buildMobileMarkdownTableColumnWidths({
@@ -44,10 +42,6 @@ export function buildMobileMarkdownTableColumnWidths({
   return expandColumnWidthsToAvailableSpace(widths, availableWidth);
 }
 
-/**
- * 内容较短时把正文里的剩余空间平均分给仍可扩展的列，避免表格缩在左侧；
- * 内容已经更宽时保持估算宽度，由外层横向 ScrollView 承担溢出。
- */
 function expandColumnWidthsToAvailableSpace(
   widths: readonly number[],
   availableWidth: number | undefined,

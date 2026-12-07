@@ -1,6 +1,5 @@
 import { z } from 'zod';
 
-// Client projection of CIS's existing maintenance contract, not a Host protocol.
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u);
 const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
 export const cloudMaintenanceCalendarSchema = z
@@ -102,7 +101,6 @@ export const cloudMaintenanceViewSchema = z.object({
     .max(32),
 });
 export type CloudMaintenanceView = z.infer<typeof cloudMaintenanceViewSchema>;
-// CIS owner upgrade projection. Image references and backup details stay in Main/CIS.
 export const cloudUpgradeOperationSchema = z.object({
   operationId: z.string().min(1).max(128),
   phase: z.string().min(1).max(64),
@@ -124,7 +122,6 @@ export const cloudInstanceViewSchema = z
     deviceId: z.string().min(1).max(160),
     name: z.string().max(512).nullable(),
     nameSequence: z.number().int().nonnegative(),
-    // Place among the owner's current instances for the default name; null for a sole one.
     ordinal: z.number().int().positive().nullable(),
     desiredState: z.enum(['running', 'stopped', 'deleted']),
     runtimeState: z.string().max(64),
@@ -138,7 +135,6 @@ export const cloudInstanceViewSchema = z
     upgradeState: z.enum(['idle', 'verifying', 'rolled-back']),
     observedAtMs: z.number().nullable(),
     maintenance: cloudMaintenanceViewSchema.nullable(),
-    // Absent on older CIS: do not infer permission from a registry tag.
     manualUpgrade: z.boolean().optional(),
     upgradeOperation: cloudUpgradeOperationSchema.nullable().optional(),
     resourceChanging: z.boolean().optional(),

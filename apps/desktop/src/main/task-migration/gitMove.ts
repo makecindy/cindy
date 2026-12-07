@@ -1,10 +1,3 @@
-/**
- * Moving a task that works in a Git repository with a network remote sends only what that remote
- * does not already have: commits made on this computer, staged and unstaged edits, new files, and
- * the ignored files `.worktreeinclude` lists (such as `.env`). The target builds a worktree in its
- * own copy of the repository, cloning one when it has none, instead of receiving the whole folder.
- * Other ignored files (dependencies, build output) stay behind; the task rebuilds them there.
- */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -28,32 +21,21 @@ import {
   type PortableWorkspace,
 } from './workspace';
 
-/** What the target needs, beyond the bundle and archive, to rebuild the task's checkout. */
 export interface GitMove {
-  /** The remote's address, credentials removed. */
   url: string;
-  /** Commits the bundle builds on; the target gets any it lacks from `url`. */
   prerequisites: string[];
-  /** The working files, untracked (not ignored) files included. */
   tree: string;
-  /** The branch on `url` the source branch tracks, e.g. `cindy/fix-login`. */
   upstream?: string;
 }
 
 const OBJECT_ID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
-/** `[user@]host:path`, Git's SCP-like syntax. A single-letter host is a Windows drive. */
 const SCP_LIKE = /^(?:([^@/\s]+)@)?([^:/\s]{2,}):(?!\/\/)(.+)$/;
-/** Fetches and clones never wait for a password prompt; credential helpers still answer. */
 const NETWORK_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', LC_ALL: 'C' };
 const FETCH_TIMEOUT_MS = 10 * 60_000;
 const CLONE_TIMEOUT_MS = 20 * 60_000;
 const NETWORK_IDLE_MS = 2 * 60_000;
 
-/**
- * A remote address another computer can reach, without the credentials some URLs embed. Local
- * paths and `file://` name a folder on this computer only.
- */
 export function portableRemoteUrl(raw: string): string | null {
   if (HAS_SCHEME.test(raw)) {
     let url: URL;
@@ -63,9 +45,7 @@ export function portableRemoteUrl(raw: string): string | null {
       return null;
     }
     if (!url.hostname || !['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol)) return null;
-    // Signed URLs and tokens also ride in the query; such a remote stays on this computer.
     if (url.search || url.hash) return null;
-    // An HTTP user name is often a token; SSH keeps its login name (`git@`).
     if (url.protocol === 'https:' || url.protocol === 'http:') url.username = '';
     url.password = '';
     return url.toString();
@@ -73,7 +53,6 @@ export function portableRemoteUrl(raw: string): string | null {
   return SCP_LIKE.test(raw) ? raw : null;
 }
 
-/** Keep known GitHub aliases equivalent without conflating self-hosted repositories. */
 export function remoteIdentity(raw: string): string | null {
   const url = portableRemoteUrl(raw);
   if (!url) return null;
@@ -104,7 +83,6 @@ const lines = (text: string) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-/** The remote the current branch tracks, else `origin`, else the only remote. */
 async function sourceRemote(
   root: string,
 ): Promise<{ name: string; url: string; upstream?: string } | null> {
@@ -125,7 +103,6 @@ async function sourceRemote(
         ? remotes[0]
         : null;
   if (!name) return null;
-  // As configured: each computer applies its own `insteadOf` rewrites when it fetches.
   const url = portableRemoteUrl(await config(`remote.${name}.url`));
   if (!url) return null;
   const merge = tracked === name && branch ? await config(`branch.${branch}.merge`) : '';
@@ -136,7 +113,6 @@ async function sourceRemote(
   };
 }
 
-/** The `-<id>` lines of a bundle header: commits the bundle needs but does not carry. */
 export async function bundlePrerequisites(file: string): Promise<string[]> {
   const handle = await fs.open(file, 'r');
   try {
@@ -172,10 +148,6 @@ async function treeBytes(root: string, tree: string): Promise<number> {
 
 const listing = { maxBuffer: GIT_LISTING_MAX_BUFFER };
 
-/**
- * What a changes-only move sends: the commits the remote lacks, and the files that differ from the
- * newest commit it has (edits, new files, deletions).
- */
 async function localChanges(
   root: string,
   remote: string,
@@ -190,7 +162,6 @@ async function localChanges(
   check();
   const changed = new Set(
     [
-      // History the remote never had (no common commit) counts in full.
       ...(await gitExec(base ? ['diff', '--name-only', '-z', base] : ['ls-files', '-z'], root, listing))
         .stdout.split('\0'),
       ...(await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], root, listing)).stdout
@@ -200,11 +171,6 @@ async function localChanges(
   return { commits, changed };
 }
 
-/**
- * The repository and remote a changes-only move would use, or null when this folder needs the
- * whole-folder copy: not a repository root, a shallow clone, submodules or nested repositories,
- * no remote another computer can fetch from, or changed files Git stores through a filter.
- */
 async function changesOnlySource(root: string, check: () => void = () => {}) {
   root = await fs.realpath(root);
   const probe = await gitExec(['rev-parse', '--show-toplevel', '--is-shallow-repository'], root, {
@@ -215,7 +181,6 @@ async function changesOnlySource(root: string, check: () => void = () => {}) {
   if (shallow !== 'false' || (await fs.realpath(toplevel)) !== root) return null;
   const staged = await gitExec(['ls-files', '--stage', '-z'], root, listing);
   if (staged.stdout.split('\0').some((entry) => entry.startsWith('160000 '))) return null;
-  // Git lists an untracked nested repository as `dir/` and would leave its files out.
   const untracked = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], root, listing);
   if (untracked.stdout.split('\0').some((entry) => entry.endsWith('/'))) return null;
   const remote = await sourceRemote(root);
@@ -224,7 +189,6 @@ async function changesOnlySource(root: string, check: () => void = () => {}) {
     ['for-each-ref', '--count=1', '--format=%(refname)', `refs/remotes/${remote.name}/`],
     root,
   );
-  // Without remote-tracking branches there is nothing the target could already have.
   if (!known.stdout.trim()) return null;
   check();
   const changes = await localChanges(root, remote.name, check);
@@ -232,10 +196,6 @@ async function changesOnlySource(root: string, check: () => void = () => {}) {
   return { root, remote, ...changes };
 }
 
-/**
- * Whether Git stores any of `paths` through a filter (Git LFS, git-crypt): a stand-in whose
- * content stays on this computer.
- */
 async function anyFiltered(root: string, paths: Iterable<string>): Promise<boolean> {
   const input = [...paths].map((file) => file + '\0').join('');
   if (!input) return false;
@@ -246,11 +206,6 @@ async function anyFiltered(root: string, paths: Iterable<string>): Promise<boole
   return false;
 }
 
-/**
- * Roughly what a changes-only move sends: the files that differ from the newest commit the remote
- * has (edits, new files, deletions) and how many commits it lacks. Null when the move would send
- * the whole folder.
- */
 export async function estimateGitMove(
   folder: string,
   check: () => void,
@@ -262,7 +217,6 @@ export async function estimateGitMove(
   let bytes = 0;
   for (const file of changed) {
     check();
-    // Deleted files count as changes of no size.
     bytes += await fs.lstat(path.join(root, file), { bigint: true }).then(
       (stat) => (stat.isFile() ? Number(stat.size) : 0),
       () => 0,
@@ -271,7 +225,6 @@ export async function estimateGitMove(
   return { fileCount: changed.size, bytes, commits };
 }
 
-/** The changes-only snapshot, or null when this folder needs the whole-folder copy. */
 export async function snapshotGitMove(
   folder: string,
   directory: string,
@@ -295,7 +248,6 @@ export async function snapshotGitMove(
       throw error;
     });
     await gitExec(['bundle', 'create', bundle, ref, '--not', `--remotes=${remote.name}`], root);
-    // Everything the bundle carries, including staged versions, masked commits, and racing edits.
     const sent = await gitExec(
       [
         'log', '--format=', '--name-only', '--no-renames', '--no-show-signature',
@@ -307,13 +259,11 @@ export async function snapshotGitMove(
     if (await anyFiltered(root, new Set(sent.stdout.split('\0').filter(Boolean)))) return null;
     prerequisites = await bundlePrerequisites(bundle);
   } finally {
-    // The bundle owns these objects now; never retain recovery commits in the source.
     await gitExec(['update-ref', '-d', ref], root);
   }
   if (prerequisites.some((commit) => !OBJECT_ID.test(commit)))
     throw new Error('MIGRATION_INVALID_BUNDLE');
 
-  // Ignored files `.worktreeinclude` lists travel in the archive; untracked ones are in the tree.
   const staging = path.join(directory, 'include');
   await fs.rm(staging, { recursive: true, force: true });
   await fs.mkdir(staging, { mode: 0o700 });
@@ -358,7 +308,6 @@ type ChangesOnlySnapshot = PortableWorkspace & {
   git: NonNullable<PortableWorkspace['git']>;
 };
 
-/** Target-side checks on a received changes-only snapshot. */
 export function assertGitMove<T extends PortableWorkspace>(
   snapshot: T,
 ): asserts snapshot is T & ChangesOnlySnapshot {
@@ -382,10 +331,6 @@ export function assertGitMove<T extends PortableWorkspace>(
     throw new Error('MIGRATION_INVALID_MANIFEST');
 }
 
-/**
- * The first candidate folder that is (or is a worktree of) a repository with a remote for `url`.
- * Returns that repository's main folder and the name of the matching remote.
- */
 export async function findMoveRepository(
   candidates: readonly string[],
   url: string,
@@ -403,7 +348,6 @@ export async function findMoveRepository(
     ).catch(() => null);
     if (!common) continue;
     const gitDir = await fs.realpath(common.stdout.trim()).catch(() => null);
-    // Only a repository with a working folder (`<root>/.git`) can hold another worktree.
     if (!gitDir || path.basename(gitDir) !== '.git') continue;
     const root = path.dirname(gitDir);
     if (seen.has(root)) continue;
@@ -438,18 +382,12 @@ async function missingCommits(repo: string, commits: readonly string[]): Promise
   return missing;
 }
 
-/**
- * Makes sure `repo` has the commits the bundle builds on, fetching from `remote` (a remote name or
- * address) when it lacks some. Throws MIGRATION_REPOSITORY_UNAVAILABLE when they cannot be had:
- * the source then sends the whole folder instead.
- */
 async function ensureCommits(repo: string, remote: string, commits: readonly string[]) {
   let missing = await missingCommits(repo, commits);
   if (!missing.length) return;
   try {
     await gitExec(['fetch', '--progress', '--no-tags', remote], repo, networkOpts(FETCH_TIMEOUT_MS));
     missing = await missingCommits(repo, missing);
-    // A commit on a branch the remote has since deleted may still be fetched by its id.
     if (missing.length)
       await gitExec(
         ['fetch', '--progress', '--no-tags', '--no-write-fetch-head', remote, ...missing],
@@ -463,7 +401,6 @@ async function ensureCommits(repo: string, remote: string, commits: readonly str
     throw new Error('MIGRATION_REPOSITORY_UNAVAILABLE');
 }
 
-/** Adds the bundle's objects to `repo` under the migration ref; the caller deletes the ref. */
 async function fetchBundle(repo: string, directory: string, ref: string) {
   await gitExec(
     [
@@ -536,16 +473,11 @@ async function restoreIncludedFiles(snapshot: ChangesOnlySnapshot, staging: stri
   }
 }
 
-/**
- * Lays the moved files over a checkout of the source HEAD: the working files, then the staged
- * state, then the ignored files that came along. Untracked files stay untracked.
- */
 async function overlay(
   snapshot: ChangesOnlySnapshot,
   directory: string,
   checkout: string,
 ) {
-  // `--reset` with `-u` replaces working files without refusing over local differences.
   await gitExec(['read-tree', '-u', '--reset', snapshot.gitMove.tree], checkout);
   await gitExec(['read-tree', snapshot.git.indexTree], checkout);
   const staging = path.join(directory, 'include');
@@ -555,7 +487,6 @@ async function overlay(
       snapshot,
       directory,
       staging,
-      // The archive holds only the ignored files; the tree accounts for the rest.
       snapshot.unpackedBytes,
     );
     await restoreIncludedFiles(snapshot, staging, checkout);
@@ -564,7 +495,6 @@ async function overlay(
   }
 }
 
-/** Points the branch at the remote branch the source branch tracked, when this repository has it. */
 async function trackUpstream(checkout: string, branch: string, remote: string, upstream?: string) {
   if (!upstream) return;
   const tracking = `refs/remotes/${remote}/${upstream}`;
@@ -578,7 +508,6 @@ async function trackUpstream(checkout: string, branch: string, remote: string, u
     );
 }
 
-/** A worktree name from the source branch (`cindy/fix-login` → `fix-login`), or '' to generate one. */
 export function worktreeNameFor(headRef: string | null): string {
   const branch = headRef?.slice('refs/heads/'.length) ?? '';
   const [prefix, name, ...rest] = branch.split('/');
@@ -587,10 +516,6 @@ export function worktreeNameFor(headRef: string | null): string {
   return validateWorktreeName(name) ? '' : name;
 }
 
-/**
- * Deletes the branch of a move's worktree that was removed unused. Its commits are still on the source
- * computer. Git refuses while any worktree still has the branch checked out.
- */
 export async function deleteMoveBranch(root: string, branch: string): Promise<void> {
   await gitExec(['branch', '-D', branch], root);
 }
@@ -600,10 +525,6 @@ export interface ExistingRepositoryPlacement {
   remote: string;
 }
 
-/**
- * Restores into a new worktree of the user's existing repository. `createWorktree` is passed in so
- * tests (and the caller's ownership checks) control it; it returns the worktree folder and branch.
- */
 export async function restoreIntoRepository(
   snapshot: PortableWorkspace,
   directory: string,
@@ -620,15 +541,10 @@ export async function restoreIntoRepository(
     await trackUpstream(worktree.path, worktree.branch, repository.remote, snapshot.gitMove.upstream);
     return worktree;
   } finally {
-    // The worktree's index and branch keep what it needs; never leave migration refs behind.
     await gitExec(['update-ref', '-d', git.ref], repository.root).catch(() => undefined);
   }
 }
 
-/**
- * Clones the repository into `target` (a new empty folder) and restores the task there, on the
- * source branch. A failed attempt leaves the target empty for another restore.
- */
 export async function restoreByCloning(
   snapshot: PortableWorkspace,
   directory: string,
