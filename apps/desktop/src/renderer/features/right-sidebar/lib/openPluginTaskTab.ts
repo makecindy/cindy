@@ -100,6 +100,7 @@ export async function openPluginTaskTab(
           instanceId,
           effectiveResourceInput ?? {},
           fileOpenerAuth.approvalToken,
+          fileOpenerAuth,
         );
       } else {
         clearEphemeralPluginResourceInput(ephemeralKey);

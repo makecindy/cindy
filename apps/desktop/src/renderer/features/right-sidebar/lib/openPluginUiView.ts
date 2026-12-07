@@ -54,7 +54,11 @@ export async function openPluginUiView(
         resourceViewId: viewId,
         resourceInput: effectiveInput,
         ...(fileOpenerAuth
-          ? { ephemeralResourceInput: true, approvalToken: fileOpenerAuth.approvalToken }
+          ? {
+              ephemeralResourceInput: true,
+              approvalToken: fileOpenerAuth.approvalToken,
+              fileOpenerAuth,
+            }
           : {}),
       });
       if (!tab) throw new Error('MCP_APP_VIEW_LIMIT');

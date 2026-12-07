@@ -258,6 +258,7 @@ export async function applyPoppedOutPluginFilePreview(params: {
     payload.instanceId,
     rebuiltInput,
     payload.fileOpenerAuth.approvalToken,
+    payload.fileOpenerAuth,
   );
   return true;
 }

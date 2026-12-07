@@ -182,7 +182,10 @@ export class SidebarTabWindowsController {
   open(request: SidebarTabWindowOpenRequest): boolean {
     if (this.disposed) return false;
     if (this.tabToWindow.has(request.tabId)) {
-      this.focus(request.tabId);
+      this.focus(
+        request.tabId,
+        request.pluginFilePreview ? { pluginFilePreview: request.pluginFilePreview } : {},
+      );
       return true;
     }
     const target = request.targetWindowId ? this.slots.get(request.targetWindowId) : undefined;
@@ -191,7 +194,10 @@ export class SidebarTabWindowsController {
       // 先广播弹出状态让主窗卸载旧页签,再把指派发给独立窗,配合单活许可避免新旧 webview 并存。
       this.broadcast();
       this.deliverAssignment(target);
-      this.focus(request.tabId);
+      this.focus(
+        request.tabId,
+        request.pluginFilePreview ? { pluginFilePreview: request.pluginFilePreview } : {},
+      );
       this.deps.log.info('sidebar tab moved into window', {
         tabId: request.tabId,
         windowId: target.assignment.windowId,
@@ -213,13 +219,19 @@ export class SidebarTabWindowsController {
     slot.presentationReady = false;
     slot.pendingOpen = true;
     slot.pendingPosition = request.position ?? null;
-    slot.pendingReveal = null;
+    slot.pendingReveal = request.pluginFilePreview
+      ? { tabId: request.tabId, pluginFilePreview: request.pluginFilePreview }
+      : null;
     this.slots.set(windowId, slot);
     this.tabToWindow.set(request.tabId, windowId);
     if (request.topicKey) this.tabTopicKeys.set(request.tabId, request.topicKey);
     // 先广播状态让主窗尽快隐藏并卸载旧页签,再向预热窗口下发指派。
     this.broadcast();
-    if (slot.rendererReady) this.deliverAssignment(slot);
+    if (slot.rendererReady) {
+      const pending = slot.pendingReveal;
+      slot.pendingReveal = null;
+      this.deliverAssignment(slot, pending?.tabId, pending?.statePatch, pending?.pluginFilePreview);
+    }
     this.scheduleOpenFallback(slot);
     this.scheduleSpareReplenish();
     this.deps.log.info('sidebar tab window assigned', {
@@ -346,7 +358,12 @@ export class SidebarTabWindowsController {
   }
 
   /** 弹出窗口 renderer 请求把某个页签合并回侧边栏(按钮 / 右键菜单)。 */
-  mergeBack(sender: WebContents, tabId: string, snapshot: SidebarTabReturnSnapshot | null): void {
+  mergeBack(
+    sender: WebContents,
+    tabId: string,
+    snapshot: SidebarTabReturnSnapshot | null,
+    pluginFilePreview?: SidebarTabPluginFilePreviewPayload,
+  ): void {
     const slot = this.slotForSender(sender);
     if (!slot?.assignment) return;
     const ref = this.removeTabFromSlot(slot, tabId);
@@ -356,12 +373,18 @@ export class SidebarTabWindowsController {
     } else {
       this.deliverAssignment(slot);
     }
+    const boundPluginFilePreview =
+      pluginFilePreview &&
+      pluginFilePreview.scope === (ref.sessionId === null ? 'global' : 'task')
+        ? pluginFilePreview
+        : undefined;
     if (!this.deps.isQuitting()) {
       this.deps.notifyTabReturned({
         sessionId: ref.sessionId,
         tabId,
         snapshot: snapshotBoundTo(snapshot, tabId, ref.sessionId),
         reason: 'merge',
+        ...(boundPluginFilePreview ? { pluginFilePreview: boundPluginFilePreview } : {}),
       });
     }
     this.broadcast();
@@ -790,7 +813,6 @@ export class SidebarTabWindowsController {
 
   private scheduleOpenFallback(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
-    slot.pendingReveal = null;
     slot.openTimeout = setTimeout(() => {
       slot.openTimeout = null;
       if (slot.win.isDestroyed() || !slot.pendingOpen) return;
@@ -852,6 +874,7 @@ export class SidebarTabWindowsController {
     slot.rendererReady = false;
     slot.presentationReady = false;
     slot.assignmentDelivered = false;
+    slot.pendingReveal = null;
     // 可见窗口重载:等新 renderer 重新拿指派并提交首份内容;窗口本身不隐藏,
     // 避免闪烁。超时兜底与冷开一致。
     if (slot.assignment && (slot.visible || slot.pendingOpen)) {

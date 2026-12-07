@@ -113,6 +113,14 @@ import {
   setActiveGlobalTabId,
   type PluginViewTabState,
 } from '@/features/right-sidebar/globalTabs';
+import type { PluginTaskTabState } from '@/features/right-sidebar/plugins/plugin-task';
+import {
+  clearEphemeralPluginResourceInput,
+  globalPluginResourceKey,
+  readEphemeralPluginFilePreviewPayload,
+  taskPluginResourceKey,
+} from '@/features/right-sidebar/lib/ephemeralPluginResourceInput';
+import { applyPoppedOutPluginFilePreview } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import { TabGroupHostProvider, type TabGroupHostValue } from '@/features/right-sidebar/tabGroupHost';
 import { useTabGroupPanes } from '@/features/right-sidebar/tabGroupPanes';
 import { TabDragController } from '@/features/right-sidebar/TabDragController';
@@ -1558,11 +1566,35 @@ export function MainLayout() {
     const globalTab = findGlobalTab(tabId);
     if (globalTab) {
       // 插件视图弹过窗口:记住,下次从左侧栏入口点开直接进窗口(开成功后才记,开失败不留错误记忆)。
-      const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
+      const globalState = globalTab.state as PluginViewTabState | null;
+      const instanceId = globalState?.instanceId;
+      const pluginFilePreview =
+        instanceId && globalState?.resourceViewId
+          ? readEphemeralPluginFilePreviewPayload({
+              sessionId: null,
+              instanceId,
+              resourceViewId: globalState.resourceViewId,
+            })
+          : null;
       void api
-        .open({ tabId, sessionId: null, context, handoff: null, ...target })
+        .open({
+          tabId,
+          sessionId: null,
+          context,
+          handoff: null,
+          ...(pluginFilePreview ? { pluginFilePreview } : {}),
+          ...target,
+        })
         .then(() => {
           if (instanceId) rememberPluginWindowPlacement(instanceId, true);
+          if (pluginFilePreview) {
+            clearEphemeralPluginResourceInput(
+              globalPluginResourceKey(
+                pluginFilePreview.instanceId,
+                pluginFilePreview.resourceViewId,
+              ),
+            );
+          }
         })
         .catch((err) => {
           applicationMenuLog.warn('pop out global sidebar tab failed', { tabId, err });
@@ -1576,6 +1608,16 @@ export function MainLayout() {
     // 窗口真的建出来之后才释放主窗里的浏览器 webview / 标记终端已分离:
     // 开窗失败(main 抛错)时页面状态原样留在侧栏,不被销毁重载。
     const topicKey = topicKeyForTab(tab, sessionId);
+    const taskState =
+      tab.kind === 'plugin-task' ? (tab.state as PluginTaskTabState | null) : null;
+    const pluginFilePreview =
+      taskState?.instanceId && taskState?.resourceViewId
+        ? readEphemeralPluginFilePreviewPayload({
+            sessionId,
+            instanceId: taskState.instanceId,
+            resourceViewId: taskState.resourceViewId,
+          })
+        : null;
     void api
       .open({
         tabId,
@@ -1583,11 +1625,21 @@ export function MainLayout() {
         context,
         handoff: getTabSnapshot(sessionId),
         ...(topicKey ? { topicKey } : {}),
+        ...(pluginFilePreview ? { pluginFilePreview } : {}),
         ...target,
       })
       .then(() => {
         if (tab.kind === 'web-browser') browserWebviewPool.release(tabId);
         if (tab.kind === 'terminal') markPtyDetached(tabId);
+        if (pluginFilePreview) {
+          clearEphemeralPluginResourceInput(
+            taskPluginResourceKey(
+              sessionId,
+              pluginFilePreview.instanceId,
+              pluginFilePreview.resourceViewId,
+            ),
+          );
+        }
       })
       .catch((err) => {
         applicationMenuLog.warn('pop out sidebar tab failed', { sessionId, tabId, err });
@@ -1627,7 +1679,7 @@ export function MainLayout() {
     if (isSecondaryWindow()) return;
     const api = window.electronAPI.sidebarTabWindow;
     if (!api?.onTabReturned) return;
-    return api.onTabReturned(({ sessionId, tabId, snapshot, reason }) => {
+    return api.onTabReturned(({ sessionId, tabId, snapshot, reason, pluginFilePreview }) => {
       // 页签在弹出窗口里被关掉:不是交回。丢掉本窗口缓存里的副本,免得窗口归属一清它又出现。
       if (reason === 'closed') {
         if (sessionId !== null) removeTabLocally(sessionId, tabId);
@@ -1637,9 +1689,27 @@ export function MainLayout() {
       if (sessionId === null) {
         const globalTab = findGlobalTab(tabId);
         if (globalTab) {
+          const globalState = globalTab.state as PluginViewTabState | null;
+          if (
+            pluginFilePreview &&
+            pluginFilePreview.scope === 'global' &&
+            globalState?.instanceId === pluginFilePreview.instanceId &&
+            globalState?.resourceViewId === pluginFilePreview.resourceViewId
+          ) {
+            void applyPoppedOutPluginFilePreview({
+              tabId,
+              sessionId: null,
+              payload: pluginFilePreview,
+            }).catch((err) => {
+              applicationMenuLog.warn('apply returned global plugin file preview failed', {
+                tabId,
+                err,
+              });
+            });
+          }
           setActiveGlobalTabId(tabId);
           // 用户主动合并回来 = 不再记「在独立窗口里」;崩溃回来保留记忆。
-          const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
+          const instanceId = globalState?.instanceId;
           if (instanceId && reason === 'merge') rememberPluginWindowPlacement(instanceId, false);
         }
         if (isRightSidebarCollapsedRef.current && !rsbDetachedRef.current) {
@@ -1657,6 +1727,29 @@ export function MainLayout() {
           applicationMenuLog.warn('refresh returned sidebar tab failed', { sessionId, tabId, err });
         })
         .then(() => {
+          const returnedTab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
+          const taskState =
+            returnedTab?.kind === 'plugin-task'
+              ? (returnedTab.state as PluginTaskTabState | null)
+              : null;
+          if (
+            pluginFilePreview &&
+            pluginFilePreview.scope === 'task' &&
+            taskState?.instanceId === pluginFilePreview.instanceId &&
+            taskState?.resourceViewId === pluginFilePreview.resourceViewId
+          ) {
+            void applyPoppedOutPluginFilePreview({
+              tabId,
+              sessionId,
+              payload: pluginFilePreview,
+            }).catch((err) => {
+              applicationMenuLog.warn('apply returned task plugin file preview failed', {
+                sessionId,
+                tabId,
+                err,
+              });
+            });
+          }
           if (rightSidebarSessionIdRef.current !== sessionId) return;
           void setActiveTab(sessionId, tabId).catch((err) => {
             applicationMenuLog.warn('activate returned sidebar tab failed', {

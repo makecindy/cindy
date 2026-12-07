@@ -25,6 +25,7 @@ import { useSyncExternalStore } from 'react';
 import { ghostPanelKind, type InstalledGhost } from '../../../shared/ghost';
 import { paneEdgeRelativeToChat, type Layout } from '../../../shared/layoutTree';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import type { RsbPluginFileOpenerAuth } from '../../../shared/rightSidebarWindow';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
@@ -284,6 +285,7 @@ export function addGlobalPluginTab(
     /** Keep file-opener preview inputs ephemeral in memory so local file paths never persist to localStorage. */
     ephemeralResourceInput?: boolean;
     approvalToken?: string;
+    fileOpenerAuth?: RsbPluginFileOpenerAuth;
   },
 ): TabState | null {
   const current = freshSnapshot();
@@ -311,6 +313,7 @@ export function addGlobalPluginTab(
           instanceId,
           opts.resourceInput ?? {},
           opts.approvalToken,
+          opts.fileOpenerAuth,
         );
       } else {
         clearEphemeralPluginResourceInput(ephemeralKey);
@@ -351,6 +354,7 @@ export function addGlobalPluginTab(
         instanceId,
         opts.resourceInput ?? {},
         opts.approvalToken,
+        opts.fileOpenerAuth,
       );
     } else {
       clearEphemeralPluginResourceInput(ephemeralKey);

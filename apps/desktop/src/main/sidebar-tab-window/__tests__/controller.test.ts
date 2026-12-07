@@ -1031,4 +1031,109 @@ describe('SidebarTabWindowsController', () => {
     h.controller.mergeBack(h.wc(winS1), 'tab-s1-a', null);
     expect(h.controller.getReadOnlyTabHostsForSession('s1')).toEqual([]);
   });
+
+  it('forwards pluginFilePreview across initial cold/warm/move-in pop-out and merge-back', () => {
+    const taskPreview = {
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/spec.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:v1',
+      },
+    };
+    const globalPreview = {
+      instanceId: 'sim',
+      resourceViewId: 'viewer',
+      scope: 'global' as const,
+      resourceInput: { path: '/repo/docs/deck.pptx', filePath: '/repo/docs/deck.pptx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/deck.pptx',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:v1',
+      },
+    };
+
+    // 1) Cold open: pendingReveal survives scheduleOpenFallback and is delivered on rendererReady.
+    const cold = makeHarness();
+    expect(cold.controller.open({ ...request('tab-cold', 's1'), pluginFilePreview: taskPreview })).toBe(true);
+    const coldWin = cold.created[0];
+    cold.controller.markRendererReady(cold.wc(coldWin));
+    expect(cold.sends).toContainEqual({
+      winId: coldWin.webContents.id,
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: expect.objectContaining({
+        revealTabId: 'tab-cold',
+        revealPluginFilePreview: taskPreview,
+      }),
+    });
+
+    // 1b) Cold open via pull (getAssignment before markRendererReady): also receives revealPluginFilePreview.
+    const coldPull = makeHarness();
+    expect(coldPull.controller.open({ ...request('tab-pull', 's1'), pluginFilePreview: taskPreview })).toBe(true);
+    const pullWin = coldPull.created[0];
+    expect(coldPull.controller.getAssignment(coldPull.wc(pullWin))).toEqual(
+      expect.objectContaining({
+        revealTabId: 'tab-pull',
+        revealPluginFilePreview: taskPreview,
+      }),
+    );
+
+    // 2) Warm spare open: immediately delivers revealTabId + revealPluginFilePreview.
+    const warm = makeHarness();
+    warm.controller.prewarm();
+    const spareWin = warm.created[0];
+    warm.controller.markRendererReady(warm.wc(spareWin));
+    expect(warm.controller.open({ ...request('tab-warm', 's1'), pluginFilePreview: taskPreview })).toBe(true);
+    expect(warm.sends).toContainEqual({
+      winId: spareWin.webContents.id,
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: expect.objectContaining({
+        revealTabId: 'tab-warm',
+        revealPluginFilePreview: taskPreview,
+      }),
+    });
+
+    // 3) Move a global file-opener tab into the existing window: delivers its preview payload.
+    warm.controller.markPresentationReady(warm.wc(spareWin));
+    warm.sends.length = 0;
+    expect(
+      warm.controller.open({
+        ...request('g_sim_view_viewer', null),
+        targetWindowId: 'w1',
+        pluginFilePreview: globalPreview,
+      }),
+    ).toBe(true);
+    expect(warm.sends).toContainEqual({
+      winId: spareWin.webContents.id,
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: expect.objectContaining({
+        revealTabId: 'g_sim_view_viewer',
+        revealPluginFilePreview: globalPreview,
+      }),
+    });
+
+    // 4) Merge-back forwards matching-scope pluginFilePreview to notifyTabReturned and drops mismatched scope.
+    warm.returned.length = 0;
+    warm.controller.mergeBack(warm.wc(spareWin), 'tab-warm', null, taskPreview);
+    expect(warm.returned[0]).toEqual({
+      sessionId: 's1',
+      tabId: 'tab-warm',
+      snapshot: null,
+      reason: 'merge',
+      pluginFilePreview: taskPreview,
+    });
+
+    warm.returned.length = 0;
+    warm.controller.mergeBack(warm.wc(spareWin), 'g_sim_view_viewer', null, taskPreview);
+    expect(warm.returned[0]).toEqual({
+      sessionId: null,
+      tabId: 'g_sim_view_viewer',
+      snapshot: null,
+      reason: 'merge',
+    });
+  });
 });

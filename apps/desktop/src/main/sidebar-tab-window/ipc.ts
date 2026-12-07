@@ -253,18 +253,30 @@ function parseOptionalPluginFilePreview(
 
 function parseOpenRequest(raw: unknown): SidebarTabWindowOpenRequest {
   const obj = requireObject(raw, 'open request');
+  const sessionId = optionalNullableString(obj.sessionId, 'sessionId') ?? null;
   const topicKey = optionalNullableString(obj.topicKey, 'topicKey');
   const targetWindowId = optionalNullableString(obj.targetWindowId, 'targetWindowId');
   const position = parsePosition(obj.position);
+  const pluginFilePreview = parseOptionalPluginFilePreview(
+    obj.pluginFilePreview,
+    'pluginFilePreview',
+  );
+  if (pluginFilePreview) {
+    const expectedScope = sessionId === null ? 'global' : 'task';
+    if (pluginFilePreview.scope !== expectedScope) {
+      throwIpcError('INVALID_PARAMS', 'pluginFilePreview.scope must match sessionId');
+    }
+  }
   return {
     tabId: requireId(obj.tabId, 'tabId'),
     // 全局页签(插件视图)不属于任何任务:sessionId 为 null。
-    sessionId: optionalNullableString(obj.sessionId, 'sessionId') ?? null,
+    sessionId,
     context: parseContext(obj.context),
     handoff: parseHandoff(obj.handoff),
     ...(topicKey ? { topicKey } : {}),
     ...(targetWindowId ? { targetWindowId } : {}),
     ...(position ? { position } : {}),
+    ...(pluginFilePreview ? { pluginFilePreview } : {}),
   };
 }
 
@@ -364,12 +376,20 @@ export function registerSidebarTabWindowIpc(opts: {
     const obj = requireObject(rawRequest, 'merge-back request');
     const tabId = requireId(obj.tabId, 'tabId');
     const snapshot = parseReturnSnapshot(obj.snapshot);
+    const pluginFilePreview = parseOptionalPluginFilePreview(
+      obj.pluginFilePreview,
+      'pluginFilePreview',
+    );
     const slot = controller.slotForSender(event.sender);
     if (!slot || !controller.slotOwnsTab(slot, tabId)) {
       log.warn('SIDEBAR_TAB_WINDOW_MERGE_BACK from non-owner sender, ignored', { tabId });
       return;
     }
-    controller.mergeBack(event.sender, tabId, snapshot);
+    if (pluginFilePreview) {
+      controller.mergeBack(event.sender, tabId, snapshot, pluginFilePreview);
+    } else {
+      controller.mergeBack(event.sender, tabId, snapshot);
+    }
   });
 
   ipcMain.handle(SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL, (event, rawRequest: unknown) => {

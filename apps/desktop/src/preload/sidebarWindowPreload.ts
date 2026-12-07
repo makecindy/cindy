@@ -387,6 +387,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:acknowledge-retirement', id),
     setEnabled: (id: string, enabled: boolean, expectedInstalledApproval?: string): Promise<{ ok: true }> =>
       ipcRenderer.invoke('ghosts:set-enabled', id, enabled, expectedInstalledApproval),
+    resolveFileOpenerPreview: (
+      filePath: string,
+      opts?: { hasSessionId?: boolean },
+    ): Promise<import('../shared/ghost').PluginFileOpenerPreviewResolution | null> =>
+      ipcRenderer.invoke('ghosts:file-opener:resolve-preview', filePath, opts),
     resolvePanelMedia: (
       uri: string,
       purpose?: 'attach' | 'menu',

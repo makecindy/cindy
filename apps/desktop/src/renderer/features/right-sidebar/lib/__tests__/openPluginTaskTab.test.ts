@@ -16,6 +16,7 @@ import { openPluginUiView } from '../openPluginUiView';
 import {
   __testing as ephemeralInputTesting,
   globalPluginResourceKey,
+  readEphemeralPluginFilePreviewPayload,
   readEphemeralPluginResourceInput,
   taskPluginResourceKey,
 } from '../ephemeralPluginResourceInput';
@@ -427,5 +428,35 @@ describe('openPluginTaskTab', () => {
       }),
     ).toBe(false);
     expect(focus).not.toHaveBeenCalled();
+  });
+
+  it('retains a revalidatable fileOpenerAuth payload in the ephemeral store for subsequent initial pop-out', async () => {
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/spec.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      approvalToken: 'approved:v1',
+    };
+    expect(
+      await openPluginTaskTab('task-1', 'sim', {
+        resourceViewId: 'board',
+        resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+        resourceWorkingDir: '/repo',
+        fileOpenerAuth,
+      }),
+    ).toBe(true);
+    expect(
+      readEphemeralPluginFilePreviewPayload({
+        sessionId: 'task-1',
+        instanceId: 'sim',
+        resourceViewId: 'board',
+      }),
+    ).toEqual({
+      instanceId: 'sim',
+      resourceViewId: 'board',
+      scope: 'task',
+      resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      fileOpenerAuth,
+    });
   });
 });

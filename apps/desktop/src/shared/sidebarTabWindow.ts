@@ -84,6 +84,8 @@ export interface SidebarTabWindowOpenRequest {
   targetWindowId?: string;
   /** 拖出窗口松手的屏幕坐标(DIP):新窗口落在这附近;缺省沿用层叠位置。 */
   position?: { x: number; y: number };
+  /** 首次弹出插件文件预览页签时随窗转发的内存态入参及主进程授权信封（仅运行期，不落盘）。 */
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 /** 弹出窗口合并回侧边栏时交回的单页签内存态(仅不可持久化会话)。 */
@@ -96,6 +98,8 @@ export interface SidebarTabReturnSnapshot {
 export interface SidebarTabWindowMergeBackRequest {
   tabId: string;
   snapshot: SidebarTabReturnSnapshot | null;
+  /** 合并回主窗时交回的内存态插件文件预览入参及授权信封（主窗重验后恢复，不落盘）。 */
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 /** 弹出窗口 → main:在本窗口里新建的页签归本窗口承载。 */
@@ -139,6 +143,8 @@ export interface SidebarTabReturnedPayload {
    * 主窗据此丢掉自己缓存里的副本——不可持久化会话没有数据库广播可依赖)。
    */
   reason: 'merge' | 'crash' | 'closed';
+  /** 合并回主窗时随页签交回的内存态插件文件预览入参及授权信封（仅运行期，不落盘）。 */
+  pluginFilePreview?: SidebarTabPluginFilePreviewPayload;
 }
 
 /** main → 所有窗口:某会话的页签持久化数据被其它 renderer 改动。 */

@@ -2,26 +2,58 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  __testing as ephemeralTesting,
+  globalPluginResourceKey,
+  readEphemeralPluginFilePreviewPayload,
+  setEphemeralPluginResourceInput,
+  taskPluginResourceKey,
+} from '../ephemeralPluginResourceInput';
 import { mergeSidebarWindowBack } from '../mergeSidebarWindowBack';
 
 const mocks = vi.hoisted(() => ({
   getTabSnapshot: vi.fn(),
+  getSingleTabSnapshot: vi.fn(),
+  getBucket: vi.fn(),
+  findGlobalTab: vi.fn(),
+  isSidebarTabWindow: vi.fn(() => false),
 }));
 
-vi.mock('../../store', () => ({ getTabSnapshot: mocks.getTabSnapshot }));
+vi.mock('@/lib/sidebarTabWindow', () => ({
+  isSidebarTabWindow: mocks.isSidebarTabWindow,
+}));
+
+vi.mock('../../store', () => ({
+  getTabSnapshot: mocks.getTabSnapshot,
+  getSingleTabSnapshot: mocks.getSingleTabSnapshot,
+  getBucket: mocks.getBucket,
+}));
+
+vi.mock('../../globalTabs', () => ({
+  findGlobalTab: mocks.findGlobalTab,
+}));
 
 describe('mergeSidebarWindowBack', () => {
   let setDetached: ReturnType<typeof vi.fn>;
+  let mergeBack: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    ephemeralTesting.reset();
     mocks.getTabSnapshot.mockReset();
+    mocks.getSingleTabSnapshot.mockReset().mockReturnValue(null);
+    mocks.getBucket.mockReset().mockReturnValue({ tabs: [] });
+    mocks.findGlobalTab.mockReset().mockReturnValue(null);
+    mocks.isSidebarTabWindow.mockReset().mockReturnValue(false);
     setDetached = vi.fn().mockResolvedValue({ detached: false, lastOpen: true, open: false });
+    mergeBack = vi.fn().mockResolvedValue(undefined);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       rightSidebarWindow: { setDetached },
+      sidebarTabWindow: { mergeBack },
     };
   });
 
   afterEach(() => {
+    ephemeralTesting.reset();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
@@ -53,5 +85,90 @@ describe('mergeSidebarWindowBack', () => {
     setDetached.mockRejectedValueOnce(new Error('merge failed'));
 
     await expect(mergeSidebarWindowBack(null)).rejects.toThrow('merge failed');
+  });
+
+  it('forwards ephemeral pluginFilePreview and clears local entry when merging a popped-out task or global tab back', async () => {
+    mocks.isSidebarTabWindow.mockReturnValue(true);
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/spec.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      approvalToken: 'approved:v1',
+    };
+
+    // Task-scoped plugin file preview tab
+    mocks.getBucket.mockReturnValue({
+      tabs: [
+        {
+          id: 'tab-task-1',
+          kind: 'plugin-task',
+          state: { instanceId: 'sim', resourceViewId: 'board' },
+        },
+      ],
+    });
+    setEphemeralPluginResourceInput(
+      taskPluginResourceKey('session-1', 'sim', 'board'),
+      'sim',
+      { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      'approved:v1',
+      fileOpenerAuth,
+    );
+
+    await mergeSidebarWindowBack('session-1', 'tab-task-1');
+
+    expect(mergeBack).toHaveBeenCalledWith({
+      tabId: 'tab-task-1',
+      snapshot: null,
+      pluginFilePreview: {
+        instanceId: 'sim',
+        resourceViewId: 'board',
+        scope: 'task',
+        resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+        fileOpenerAuth,
+      },
+    });
+    expect(
+      readEphemeralPluginFilePreviewPayload({
+        sessionId: 'session-1',
+        instanceId: 'sim',
+        resourceViewId: 'board',
+      }),
+    ).toBeNull();
+
+    // Global-scoped plugin file preview tab
+    mergeBack.mockClear();
+    mocks.findGlobalTab.mockReturnValue({
+      id: 'g_sim_view_viewer',
+      kind: 'plugin-view',
+      state: { instanceId: 'sim', resourceViewId: 'viewer' },
+    });
+    setEphemeralPluginResourceInput(
+      globalPluginResourceKey('sim', 'viewer'),
+      'sim',
+      { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      'approved:v1',
+      fileOpenerAuth,
+    );
+
+    await mergeSidebarWindowBack(null, 'g_sim_view_viewer');
+
+    expect(mergeBack).toHaveBeenCalledWith({
+      tabId: 'g_sim_view_viewer',
+      snapshot: null,
+      pluginFilePreview: {
+        instanceId: 'sim',
+        resourceViewId: 'viewer',
+        scope: 'global',
+        resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+        fileOpenerAuth,
+      },
+    });
+    expect(
+      readEphemeralPluginFilePreviewPayload({
+        sessionId: null,
+        instanceId: 'sim',
+        resourceViewId: 'viewer',
+      }),
+    ).toBeNull();
   });
 });

@@ -7,6 +7,8 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../../shared/ghost';
+import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
+import type { SidebarTabPluginFilePreviewPayload } from '../../../../shared/sidebarTabWindow';
 import { absoluteToWorkdirRelative } from './lastTurnChangedFiles';
 
 export interface AuthorizedPluginFilePreviewInput extends Record<string, unknown> {
@@ -54,6 +56,7 @@ interface EphemeralPluginResourceEntry {
   input: Record<string, unknown>;
   ownerGeneration: DataOwnerGeneration;
   approvalToken: string;
+  fileOpenerAuth?: RsbPluginFileOpenerAuth;
 }
 
 /**
@@ -103,14 +106,58 @@ export function setEphemeralPluginResourceInput(
   instanceId: string,
   input: Record<string, unknown>,
   approvalToken: string,
+  fileOpenerAuth?: RsbPluginFileOpenerAuth,
 ): void {
   entries.set(key, {
     instanceId,
     input,
     ownerGeneration: getDataOwnerGeneration(),
     approvalToken,
+    ...(fileOpenerAuth ? { fileOpenerAuth } : {}),
   });
   notify();
+}
+
+/**
+ * Snapshot a live, revalidatable `SidebarTabPluginFilePreviewPayload` from this renderer's
+ * in-memory ephemeral store for cross-window pop-out / merge-back handoff. The receiving
+ * window still revalidates `fileOpenerAuth` via Main/Host before exposing the input.
+ */
+export function readEphemeralPluginFilePreviewPayload(params: {
+  sessionId: string | null;
+  instanceId: string;
+  resourceViewId: string;
+}): SidebarTabPluginFilePreviewPayload | null {
+  const { sessionId, instanceId, resourceViewId } = params;
+  if (!instanceId || !resourceViewId) return null;
+  const scope: 'global' | 'task' = sessionId === null ? 'global' : 'task';
+  const key =
+    scope === 'task'
+      ? taskPluginResourceKey(sessionId!, instanceId, resourceViewId)
+      : globalPluginResourceKey(instanceId, resourceViewId);
+  const entry = entries.get(key);
+  if (!entry || entry.instanceId !== instanceId || !entry.fileOpenerAuth) return null;
+  if (!isDataOwnerGenerationCurrent(entry.ownerGeneration)) return null;
+  if (entry.fileOpenerAuth.approvalToken !== entry.approvalToken) return null;
+  if (
+    !matchesAuthorizedPluginFilePreviewInput(
+      entry.input,
+      entry.fileOpenerAuth.filePath,
+      entry.fileOpenerAuth.workingDir,
+    )
+  ) {
+    return null;
+  }
+  return {
+    instanceId,
+    resourceViewId,
+    scope,
+    resourceInput: buildAuthorizedPluginFilePreviewInput(
+      entry.fileOpenerAuth.filePath,
+      entry.fileOpenerAuth.workingDir,
+    ),
+    fileOpenerAuth: entry.fileOpenerAuth,
+  };
 }
 
 export function clearEphemeralPluginResourceInput(key: string): void {
