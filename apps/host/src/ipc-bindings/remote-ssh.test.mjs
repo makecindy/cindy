@@ -13,6 +13,7 @@ import Database from 'better-sqlite3';
 import ssh2 from 'ssh2';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { MANAGED_CONFIG_MARKER, PINNED_CODEX_RELEASE_VERSION } from '@cindy/maker-remote-ssh';
 import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -48,7 +49,7 @@ async function profileFingerprint(dir) {
   return records.sort();
 }
 
-async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, ipcDiagnostics = false } = {}) {
+async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, ipcDiagnostics = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir);
@@ -194,6 +195,13 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
   const proxy = createHostIpcProxy({
     baseUrl: `http://${url}`, token: TOKEN, instanceId: INSTANCE,
     readOwner: () => OWNER, applyAuthState() {},
+    fetch: onInstallResponse && (async (input, init) => {
+      const response = await fetch(input, init);
+      if (new URL(input).pathname === hostIpcPath(INSTALL_ENTRY.channel)) {
+        onInstallResponse({ status: response.status, body: await response.clone().json() });
+      }
+      return response;
+    }),
   });
   return {
     clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config, managedConfig, keyPath, sshCodex,
@@ -1052,9 +1060,11 @@ for (const [change, expected] of [['hold', 'READY'], ['hold cycle', 'READY'], ['
     const remote = remoteInstaller();
     const received = Promise.withResolvers();
     const release = Promise.withResolvers();
+    const responses = [];
     t.after(() => release.resolve());
     const f = await fixture(t, {
       onRemoteExec: remote.exec,
+      onInstallResponse: response => responses.push(response),
       async afterRoute(channel, reply) {
         if (channel !== INSTALL_ENTRY.channel) return;
         received.resolve(reply.body);
@@ -1072,9 +1082,25 @@ for (const [change, expected] of [['hold', 'READY'], ['hold cycle', 'READY'], ['
     }
     release.resolve();
     assert.equal(await result, expected);
+    assert.equal(responses.length, 1);
+    if (change === 'owner switch') {
+      assert.equal(responses[0].status, 409);
+      assert.equal(responses[0].body.error.code, 'owner_scope_changed');
+    } else {
+      assert.deepEqual(responses[0], { status: 200, body: await received.promise });
+    }
     assert.equal(remote.installs.length, 1);
   });
 }
+
+test('Host explicit Codex install preserves the receipt when hold cycles after script input', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  remote.afterInstall(() => { f.hold(); f.releaseHold(); });
+  assert.equal(await installDisposition(f.installCodex()), 'READY');
+  assert.equal(remote.installs.length, 1);
+});
 
 /*
  * Integration regressions from the independent review. Each case uses the production

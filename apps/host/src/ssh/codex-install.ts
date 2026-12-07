@@ -4,6 +4,7 @@ import {
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { pathRevision, type createHostSshPool } from './pool.js';
 
 const installed = () => ({
@@ -80,6 +81,7 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
         connection.abort(createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed'));
       }
     });
+    let sent = false;
     try {
       const check = () => { checkConnection(); assertTarget(); };
       const reader: Pick<RemoteHost, 'exec'> = {
@@ -88,12 +90,11 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
         }),
       };
       const probe = await probeRemoteAgent(reader, 'codex', { missingCodexOnly: true });
-      check();
       if (probe.installed) return false;
+      check();
 
       const writer: Pick<RemoteHost, 'exec'> = {
         async exec(command, opts) {
-          let sent = false;
           let receipt;
           try {
             receipt = await host.exec(command, {
@@ -124,7 +125,7 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       // A same-owner hold can reject a dispatch, but cannot make an already
       // dispatched write safe to retry. The route separately fences the owner.
       if (isIpcError(error) && error.code === 'RESULT_UNKNOWN') throw error;
-      assertAdmitted();
+      if (!sent) assertAdmitted();
       if (error instanceof RemoteCodexInstallPreflightError) {
         if (error.reason === 'incompatible') {
           throw createIpcError('REMOTE_CODEX_INCOMPATIBLE', 'The existing managed Codex installation needs a separate upgrade');
@@ -166,24 +167,31 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
     assertAdmitted();
     assertTarget();
     const target = JSON.stringify([connectionIdentity(config), key.fingerprint]);
+    let receiptKey = key;
+    const isReceiptTargetCurrent = captureReplyIdentity(
+      () => pool.get(id), () => connectionIdentity(host.config), () => receiptKey.fingerprint,
+    );
     const dispatched = await waitForAction(installing, target, signal, shared =>
       run(host, assertAdmitted, assertTarget, shared));
-    assertAdmitted();
     signal?.throwIfAborted();
     let assertReceiptConfig = assertConfigured;
     const receiptError = (error: unknown) => dispatched ? unknownReceipt() : error;
+    const assertReceiptTarget = () => {
+      assertConnection();
+      if (!isReceiptTargetCurrent()) throw createIpcError('PRECONDITION_FAILED', 'SSH target or fingerprint changed');
+    };
     const check = () => {
-      try { assertConnection(); assertReceiptConfig(); } catch (error) { throw receiptError(error); }
+      try { assertReceiptTarget(); assertReceiptConfig(); } catch (error) { throw receiptError(error); }
     };
     const prepareReply = async () => {
       try {
-        assertConnection();
+        assertReceiptTarget();
         try { assertReceiptConfig(); } catch {
           const refreshed = await pool.captureInstallTarget(config);
           if (identityFile && pathRevision(identityFile) !== identityRevision) {
             throw createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
           }
-          try { await host.assertReadyHostKeyCurrent(); } catch {
+          try { receiptKey = await host.captureReadyHostKey(); } catch {
             assertConnection();
             throw createIpcError('SSH_HOST_UNVERIFIED', 'SSH host key was not confirmed');
           }
