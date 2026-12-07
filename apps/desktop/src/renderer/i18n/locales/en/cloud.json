@@ -92,9 +92,12 @@
     "authDisconnected": "Not connected",
     "cliDetect": {
       "groupLabel": "CLIs on Cloud Cindy",
+      "groupLabelDevice": "CLIs on this computer",
       "action": "Use its account",
       "hintLoggedIn": "{{cli}} is signed in on Cloud Cindy. You can connect with that account",
-      "hintInstalled": "{{cli}} is installed on Cloud Cindy"
+      "hintInstalled": "{{cli}} is installed on Cloud Cindy",
+      "hintLoggedInDevice": "{{cli}} is signed in on this computer. You can connect with that account",
+      "hintInstalledDevice": "{{cli}} is installed on this computer"
     },
     "mcpCredentials": "Authentication",
     "mcpCredentialsAfterSave": "After saving, add credentials under Authentication.",

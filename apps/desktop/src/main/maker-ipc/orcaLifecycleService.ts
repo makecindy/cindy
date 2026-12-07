@@ -1,3 +1,4 @@
+import { createId } from '@paralleldrive/cuid2';
 import type { OrcaWorkerCreateRequest } from './orcaWorkerDefaults';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 
@@ -19,6 +20,15 @@ import {
 
 export const ORCA_WORKER_READY_MESSAGE =
   '[系统] Orca Worker 已就绪，当前没有待执行任务。不要调用任何工具来等待、观察或轮询 Lead。只回复一句简短确认并立即结束本轮；Lead 后续会主动发送任务。';
+
+function canRetryInitialTask(result: DispatchWorkerTaskResult | undefined): boolean {
+  if (!result || result.dispatched || result.queued) return false;
+  const outcome = result.dispatchOutcome;
+  if (outcome.kind === 'session-dispatch') return outcome.reason === 'provider-rejected-before-dispatch';
+  // SEND_FAILED also covers exceptions without a receipt. Never replay those.
+  return outcome.code === 'HOST_NOT_READY' || outcome.code === 'SESSION_RUNNING'
+    || outcome.code === 'SESSION_NOT_FOUND' || outcome.code === 'LAZY_CREATE_FAILED';
+}
 
 /** 开启协同时的一次性入参；负责把 UI/MCP 的 worker 偏好归一到 worker 创建内核。 */
 export interface OrcaEnableTeamParams {
@@ -44,6 +54,10 @@ export interface OrcaEnableTeamParams {
   /** 显式工作目录；本机可选项目，指定运行设备时为那台电脑上的路径。 */
   workingDir?: string;
   worktree?: OrcaWorkerCreateParams['worktree'];
+  /** 首个 Worker 绑定的已有伙伴 id（可选）。 */
+  botId?: string;
+  /** 从伙伴主对话发起协同时携带的来源上下文摘要（可选，注入首个 Worker 派单提示）。 */
+  sourceContextHandoff?: string;
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
 }
@@ -114,9 +128,11 @@ export interface OrcaLifecycleDeps {
   setWorkerPermissionMode(workerPermissionMode: OrcaWorkerPermissionMode): void | Promise<void>;
   createWorkerInTeam(params: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>,
     onCreated?: (assertCreatedCurrent: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult>;
+  notifyBotJoinedCollab?(params: { botId: string; leadSessionId: string; workerSessionId: string }): Promise<void>;
   dispatchWorkerTask(params: {
     targetSessionId: string;
     message: string;
+    initialTaskClientId?: string;
     imagePaths?: string[];
     dispatchMeta: {
       source: string;
@@ -187,6 +203,7 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
       : {}),
     ...(params.workingDir !== undefined ? { workingDir: params.workingDir } : {}),
     ...(params.worktree ? { worktree: params.worktree } : {}),
+    ...(params.botId !== undefined ? { botId: params.botId } : {}),
     ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
   };
 }
@@ -261,6 +278,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
   async function dispatchInitialTask(params: {
     workerSessionId: string;
     message: string | undefined;
+    initialTaskClientId?: string;
     imagePaths?: string[];
     context: string;
   }, assertCurrent?: () => Promise<void>): Promise<DispatchWorkerTaskResult | undefined> {
@@ -281,6 +299,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       const result = await deps.dispatchWorkerTask({
         targetSessionId: params.workerSessionId,
         message: params.message,
+        ...(params.initialTaskClientId ? { initialTaskClientId: params.initialTaskClientId } : {}),
         ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
         dispatchMeta: {
           source: dispatchSource,
@@ -341,12 +360,29 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     let dispatchResult: DispatchWorkerTaskResult | undefined;
     try {
       if (initialTask) {
-        dispatchResult = await dispatchInitialTask({
+        const task = {
           workerSessionId: created.workerSessionId,
           message: initialTask,
+          ...(params.retryRejectedInitialTask ? { initialTaskClientId: createId() } : {}),
           ...(params.initialTaskImages ? { imagePaths: params.initialTaskImages } : {}),
           context: `create_worker/${created.workerSessionId}/initial_task`,
-        }, assertCreatedCurrent);
+        };
+        dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
+        // Only retry an explicit pre-dispatch rejection. An exception, remote
+        // acknowledgement loss, or queued input can all hide a successful send.
+        if (params.retryRejectedInitialTask && canRetryInitialTask(dispatchResult)) {
+          await assertCreatedCurrent?.();
+          dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
+        }
+        // SEND_FAILED is also used for exceptions after handing input to an
+        // adapter. A missing acknowledgement cannot prove the worker is idle.
+        if (params.retryRejectedInitialTask && dispatchResult?.dispatchOutcome.kind === 'host-send'
+          && dispatchResult.dispatchOutcome.code === 'SEND_FAILED' && !dispatchResult.dispatchOutcome.rejectedBeforeDispatch) {
+          dispatchResult = { dispatched: false, dispatchOutcome: {
+            ...dispatchResult.dispatchOutcome, code: 'DELIVERY_UNKNOWN',
+            message: 'Initial task delivery could not be confirmed.',
+          } };
+        }
       } else {
         await deps.sendWorkerReadyPlaceholder({
           workerSessionId: created.workerSessionId,
@@ -360,6 +396,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       return internalFailure(err);
     }
     await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
+    if (params.botId && !created.executionDeviceId) {
+      void deps.notifyBotJoinedCollab?.({
+        botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
+      }).catch(() => undefined);
+    }
     deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {
@@ -562,6 +603,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
             : buildUiAssignmentInitialTask({
                 leadSessionId: params.leadSessionId,
                 initialTask: normalized.initialTask,
+                ...(params.sourceContextHandoff ? { sourceContextHandoff: params.sourceContextHandoff } : {}),
               }),
           context: `enable_collab_mode/${created.workerSessionId}/delegate_task`,
         }, assertCreatedCurrent);
@@ -585,6 +627,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     }
 
     await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
+    if (params.botId && !created.executionDeviceId) {
+      void deps.notifyBotJoinedCollab?.({
+        botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
+      }).catch(() => undefined);
+    }
     deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {

@@ -1732,11 +1732,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       warn: (...args) => log.warn(...args),
       error: (...args) => log.error(...args),
     },
-    // 弱网收紧:默认 20s ping × (2+1) tick 要 ~60s 才判死半开连接,期间所有请求黑洞。
-    // 15s ping 把判死缩到 ~45s;不动 pongMissLimit——高延迟链路(实测响应性可达 ~10s)
-    // 下更激进的宽限会把「慢但活着」误判成死链,造成重连循环(mobile 用 10s×1 是因为
-    // 手机端 TCP 半开假活远比桌面常见,桌面不照搬)。
-    timing: { pingIntervalMs: 15_000 },
+    // 维持 15s 心跳。单独给 pong 留足一个请求的 30s 超时预算；实测约 10s
+    // 的弱网仍可继续工作，持续慢 pong 的重连则由逐步拉长的在线门槛限制。
+    timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 },
     // peer ACK 耗尽时，幂等的 local-db 读请求交给 linkRecovery 快速重开并只重试一次；
     // 写请求与长执行请求保持原有 in-flight 语义，避免重复副作用。
     peerResetReadRetry: true,
@@ -2441,13 +2439,15 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
       primaryPeerRestartObserver.onLinkClose(env.src, reason);
-      if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
+      if (reason !== 'transport-timeout') {
+        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
+        invalidateProviderMetadataContinuity(env.src);
+      }
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
         revokedByRemote.add(env.src);
         linkedShareUpgrade?.cancelPeer(env.src);
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         // That device's SSH host here stays listed but is marked unavailable.
         sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);
@@ -2472,6 +2472,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const sharePeer = parseProviderSharePeer(env.src);
     const activeShareHost = sharePeer?.role === 'host' && getReceivedShares().some(share => share.shareId === sharePeer.shareId
       && share.hostDeviceId === sharePeer.deviceId && share.status === 'active');
+    const activeSameRegionCatalogPush = activeShareHost && p?.channel === 'maker:provider:changed';
+    if (activeSameRegionCatalogPush) {
+      // Clear standby catalog backoff before tapping/broadcasting so immediate re-reads see fresh state.
+      notifyReceivedShareCatalogChanged(`share:${sharePeer.shareId}`);
+    }
     // An active same-region share's catalog change reaches controllers that read it
     // through this computer, like an ordinary source; the minute-by-minute received
     // poll no longer stands in for it.
@@ -2481,7 +2486,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       if (!activeShareHost) return;
       const shareDeviceId = `share:${sharePeer.shareId}`;
       broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
-      notifyReceivedShareCatalogChanged(shareDeviceId);
       return;
     }
     const sourceEpoch = sharedHostStreams.get(env.src)?.epoch;

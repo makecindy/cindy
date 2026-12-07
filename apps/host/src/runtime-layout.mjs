@@ -2,6 +2,20 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cp, stat } from 'node:fs/promises';
+
+const builtinGhostsResource = 'builtin-ghosts';
+
+export async function stageHostBuiltinGhostSeeds(desktopDir, releaseResources) {
+  const source = path.join(desktopDir, 'resources', builtinGhostsResource);
+  const entry = await stat(source).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!entry) return;
+  if (!entry.isDirectory()) throw new Error('Host built-in plugin seeds must be a directory');
+  await cp(source, path.join(releaseResources, builtinGhostsResource), { recursive: true, dereference: true });
+}
 
 // Replaced by the release builder in every entry, including child workers.
 // A release never guesses a checkout or reads a neighboring desktop install.
@@ -46,6 +60,7 @@ export function hostRuntimeLayout() {
     // The built-in Skill bundle the Host publishes (user decision: the personal Host ships its own
     // copy; release table row 25). From source: the desktop's own development bundle.
     systemSkillsDir: release ? resource('system-skills') : path.join(desktop, 'resources', 'system-skills'),
+    builtinGhostsDir: release ? resource(builtinGhostsResource) : path.join(desktop, 'resources', builtinGhostsResource),
     sqliteVecPath: release ? resource('native', vec) : path.join(desktop, 'native', 'sqlite-vec', `${process.platform}-${process.arch}`, vec),
     webDir: release ? resource('web') : path.join(desktop, '.vite', 'renderer', 'main_window'),
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),

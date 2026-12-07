@@ -29,6 +29,7 @@ it('includes device-bound settings guidance in Claude, Codex and Pi', () => {
   const configs = [
     buildDesktopClaudeRuntimeConfig(() => 'https://model.example'), desktopCodexRuntimeConfig,
     buildPiRuntimeConfig({ ripgrepPath: '/fixture/rg', userDataPath: '/fixture/data',
+      readMemorySettings: () => ({ maker: true, claudeCode: true, codex: true, pi: true }),
       endpoint: () => 'https://model.example', remoteEndpoint: () => 'https://model.example' }),
   ];
   for (const config of configs) {

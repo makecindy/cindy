@@ -6,7 +6,7 @@
 - 客户端与服务端独立发布、不共享代码仓。新增字段必须 append-only 且带旧端降级；不兼容变更须声明升级窗口并同步两端校验器与 fixture。
 - Ghost manifest（`packages/plugin-protocol/src/manifest.ts` 与 `apps/desktop/src/shared/ghost.ts`）必须保留未知扩展字段/能力动作不拒绝，仅校验已知结构与安全路径；客户端不含内置插件种子。
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
-- **绑定飞书对话的自动化**：官方通道发送前复核主人授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
+- **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
 ## 本机应用使用远程 ACP 插件引擎
 
@@ -23,7 +23,35 @@
 
 - `autoResumePending` 和 `autoResumeInfo` 可带 `recoveryAction`（`retry`、`retry-source`、`switch-source`）。旧控制端忽略该字段，新控制端在字段缺省或未知时沿用原提示。引擎继续用非终止 `maker:event` 错误的 `willRetry` 和可选的 `retryAttempt/maxRetries`。仅用于展示的 `retryProgressOnly` 不消耗渠道外层预算。自建中转经原通道透传。
 
+## 暂停队列恢复
+
+- `maker:input:resume` 沿用原通道，追加可选的 `options.resumeExecution`。Desktop 仅在显式传 `true` 且不属于共享任务协作者时解除任务暂停；Node Host 保留无参数的旧行为，传 `false` 时只恢复队列，不释放任务暂停或延迟交互。
+- 新客户端补交回答时，若入队回执已包含 `execution-pause`，不发送恢复请求，兼容忽略新选项的旧宿主；否则发送 `resumeExecution: false`，由支持该选项的宿主在提交时保留随后加上的任务暂停。不新增通道或往返。
+
 ## 跨电脑任务窗口与退出智能路由
 
 - `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
 - 控制端先探测能力位：旧端缺位时返回 `REMOTE_UNSUPPORTED`，不发送写入、不降级成别的操作。写入在途失败返回 `REMOTE_RESULT_UNKNOWN`，不自动重发。Desktop 与 Node Host 都接入两项能力。
+
+## 跨电脑 Agent 插件卸载
+
+- 插件资源的 `management:snapshot` 能力回包追加 `agentPluginUninstall: true`。能力缺失时，控制端返回 `REMOTE_UNSUPPORTED`，不会发送卸载。
+- 支持的宿主复用 `management:begin` 的 `agent-write`。请求的 `agentRequest` 带 `kind: 'uninstall'` 和逻辑目标。宿主解析安装实例并暂存确认时的实例快照，确认阶段随原 `writeConfirmationId` 提供 `uninstallTarget`。调用端用原 `management:answer` 应答。确认前和提交时都需有当前账号、目标电脑与调用任务的权限。
+- 提交沿用宿主的卸载锁和清理链路。失去可信回包时，用同一目标电脑和操作号经 `management:operation` 查询回执。手动卸载继续使用原 `uninstall` 操作。
+
+## filePeer 图片预览缩略图
+
+- `device-link:file-peer` 的 `open` 请求追加可选字段 `preview?: { maxWidth?: number; format?: 'webp' }`（`maxWidth` 限幅 `128..1600`，默认 `1024`；`format` 仅接受 `'webp'`）。未知或非法 `preview` 字段忽略并平滑降级为返回原文件，绝不拒绝请求；携带 `range` 时忽略 `preview`。
+- `open` 响应追加可选字段 `preview?: true`（仅在实际返回转码后的 WebP 预览字节时设置），其 `size` 与 `mimeType`（`image/webp`）严格匹配实际预览字节且省略原文件 `version`；静态光栅图以外（GIF / SVG / 音视频 / 普通文件）、小图（`≤ 16 KiB`）、`sharp` 不可用/失败/超时或转码结果不小于原图时自动回退原文件且不带 `preview: true`。
+- 旧被控端忽略 `open.preview` 照常返回原文件，新控制端正常解码渲染；旧控制端不发送 `preview`，新被控端行为不变。移动端仅在聊天内联图片预览路径传 `preview`，全屏原图/保存/分享/文件下载不传 `preview`，且本地预览缓存与原图缓存严格分键隔离。自建中转（`@cindy/device-link-relay`）经原通道透传，无需修改中转帧格式。
+
+## 新建任务自定义路由默认同步
+
+- `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedModelGroup?: { type: 'route'; id: string } | null`（仅本机自定义路由，排除 `src:` / `auto:` 与跨机路由；缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）。
+- `maker:apply-new-maker-draft-pref` 追加可选 `modelGroup?: { type: 'route'; id: string } | null`（仅 `active: true` 且无 `taskProviderId` 时有效，支持独立写入 `{ active: true, modelGroup }` 或随内置选模一并清除 `modelGroup: null`）。旧主机忽略未知字段或以 `INVALID_PARAMS` 拒绝独立写入，手机端保留本地按设备持久化兜底；自建中转经原通道透传，无需改动。
+
+## 远控 Lead 的 Worker 项目选择
+
+- Desktop 在 `maker:get-capabilities` 申报可选布尔位 `supportsOrcaWorkerProject: true`。新桌面控制端只有收到真值才提供现有 Lead 的 Worker 项目选择；SSH、共享任务访客、未解析归属、分离侧栏与草稿不提供。Node Host 不申报；旧桌面和手机忽略该字段，原有运行设备及目录设置照旧。
+- 同账号普通 device-link 通道开放 `maker:worker:project-context`，请求与本机相同（`leadSessionId`，可选 `directory`）；首读返回项目上下文，选目录返回该目录的探测结果。主机按当前 owner 验证 Lead、拒绝 SSH 与共享访客；跨账号 scoped peer 不进入普通 allowlist。`maker:worker:project-label` 仍只供本机。远控全局最近列表最多取 50 条，Worker 项目历史最多 10 条；分支/目录浏览沿用现有通道。
+- `maker:worker:create` 和 `maker:session:enable-orca` 沿用 `workingDir`、`projectPath`、`worktree` 字段。无 `executionDeviceId` 且带项目字段时，写入前必须再次确认上述能力，与已有模型组/开启协同的能力复核合并；缺位、读取失败或非真值均拒绝，不能删字段后在默认目录建 Worker。#6588 之前的旧宿主可能静默忽略字段、#6588 后至本功能前会拒绝远端项目字段；新控制端对这两种旧端均不显示项目选择、不发送项目字段。旧控制端连接新宿主仍沿用旧默认行为。指定另一台运行设备的 `workingDir` 仍按既有执行设备语义处理。项目与 worktree 由 Lead 所在电脑校验和创建，失败补偿由其现有生命周期负责，不依赖控制端连接；结果未知不自动重发。

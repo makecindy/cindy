@@ -90,6 +90,20 @@ export interface RunModelGroupBeforeSendPorts {
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   restoreScheduledBaseline?(sessionId: string): Promise<void>;
+  /**
+   * Retire an un-restored scheduled_model_baseline after pre-send smart routing has
+   * switched a non-scheduled turn onto another available candidate in the bound route.
+   */
+  retireScheduledBaseline?(
+    sessionId: string,
+    expectedBaseline: string,
+    target: {
+      agentKind: ModelGroupAgentKind;
+      providerId: string;
+      model: string;
+      agentDeviceId: string | null;
+    },
+  ): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
@@ -157,6 +171,10 @@ export async function runModelGroupBeforeSend(
     autoResume?: boolean;
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
+    /** 会话本身无绑定且未被主动解除托管时，用作兜底的路由选择（如绑定自动化的 modelGroup）。 */
+    fallbackSelection?: ModelGroupSelection;
+    /** 调用方已确认当前路线准入失败（如远端设备离线），强制按不可用触发选源恢复。 */
+    forceCurrentUnavailable?: boolean;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
@@ -165,13 +183,13 @@ export async function runModelGroupBeforeSend(
   let applyingDeferredChoice = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
-    const binding = ports.resolveDeferredSelection ? await readModelGroupBindingForDispatch(sessionId) : null;
+    const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
+      ? await readModelGroupBindingForDispatch(sessionId) : null;
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
-    // Active scheduled model override: skip pre-send model-group routing during scheduled turns
-    // or when no deferred user choice supersedes the baseline.
-    if (row?.scheduledModelBaseline && (options.scheduled || !stored)) {
+    // Scheduled runs with an active temporary model override must not be re-routed.
+    if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable) {
       applyingDeferredChoice = false;
       return { switched: false };
     }
@@ -187,11 +205,26 @@ export async function runModelGroupBeforeSend(
     const agentKind = asModelGroupAgentKind(row.agentKind);
     if (!agentKind) return { switched: false };
 
-    const overrideSelection = row.source === 'bot'
-      && ports.readBotProfileModelGroup
-      && !(await isModelGroupSessionDetachedForDispatch(sessionId))
-      ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
+    // On a non-scheduled send, restoreBeforeSend has already run. If scheduledModelBaseline
+    // is still present (e.g. its remote computer is offline), evaluate the task's bound smart
+    // route against that baseline instead of bailing out onto the temporary scheduled model.
+    const savedScheduledBaseline = !deferred && row.scheduledModelBaseline
+      ? parseScheduledModelBaseline(row.scheduledModelBaseline)
       : null;
+    if (!deferred && row.scheduledModelBaseline && (!savedScheduledBaseline || savedScheduledBaseline.pendingBotProfileVersion)) {
+      return { switched: false };
+    }
+    const recoveringScheduledBaseline = savedScheduledBaseline !== null;
+
+    const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
+    const baselineSelection = options.forceCurrentUnavailable && savedScheduledBaseline && binding
+      && targetMatchesPickedKey(binding.pickedKey, {
+        ...savedScheduledBaseline,
+        agentDeviceId: savedScheduledBaseline.agentDeviceId === undefined ? row.agentDeviceId : savedScheduledBaseline.agentDeviceId,
+      }) ? binding.selection : null;
+    const overrideSelection = detached ? null : baselineSelection ?? (
+      row.source === 'bot' ? await ports.readBotProfileModelGroup?.(sessionId).catch(() => null) : null
+    ) ?? options.fallbackSelection ?? null;
 
     const current: ModelGroupTurnCurrentRoute = {
       source: row.source,
@@ -206,6 +239,19 @@ export async function runModelGroupBeforeSend(
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
     };
+    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
+      ? {
+          ...current,
+          agentKind: makerToDbEngineKind(savedScheduledBaseline.agentKind),
+          providerId: savedScheduledBaseline.providerId ?? '',
+          model: savedScheduledBaseline.model,
+          agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
+            ? savedScheduledBaseline.agentDeviceId
+            : (row.agentDeviceId ?? null),
+          effort: savedScheduledBaseline.effort ?? null,
+          fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
+        }
+      : current;
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
     let deferredBindingOptions: { taskEffort: boolean; taskEffortLevel?: string } | undefined;
@@ -284,11 +330,12 @@ export async function runModelGroupBeforeSend(
           target.accountId !== currentAccountId ? { crossAccount: true } : {}),
       };
     } else {
-      decision = await ports.evaluateTurnRouting(sessionId, current, {
+      decision = await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         scheduled: options.scheduled === true,
         overrideSelection,
+        ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
       });
     }
 
@@ -301,11 +348,31 @@ export async function runModelGroupBeforeSend(
       let switched = false;
       let stopRetry = false;
       const selectedFastMode = deferred?.options.fastMode === false ? false : switchDecision.target.fastMode;
+      const fallbackFastMode = recoveringScheduledBaseline
+        ? (savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode)
+        : (row.fastMode ?? false);
       const nextFastMode = switchDecision.target.agentKind === 'acp'
         ? false
-        : (selectedFastMode ?? row.fastMode ?? false);
+        : (selectedFastMode ?? fallbackFastMode);
 
-      const useCrossPath = switchDecision.crossEngine || switchDecision.crossLocation || switchDecision.crossAccount === true || switchDecision.requiresHandoffForWindow === true;
+      // When recovering from an un-restored scheduledModelBaseline, switchDecision.crossEngine/crossLocation
+      // reflect the delta from the baseline, whereas actual runtime execution must compare against the live DB row.
+      const rowAccountId = recoveringScheduledBaseline && row.providerId
+        ? ports.readTaskAccount?.(sessionId, row.providerId)
+        : undefined;
+      const effectiveCrossEngine = recoveringScheduledBaseline
+        ? (switchDecision.target.agentKind !== agentKind
+          || (switchDecision.target.agentKind === 'acp' && switchDecision.target.providerId !== (row.providerId ?? '')))
+        : switchDecision.crossEngine;
+      const effectiveCrossLocation = recoveringScheduledBaseline
+        ? ((switchDecision.target.agentDeviceId ?? null) !== (row.agentDeviceId ?? null))
+        : switchDecision.crossLocation;
+      const effectiveCrossAccount = recoveringScheduledBaseline
+        ? (!effectiveCrossLocation && switchDecision.target.providerId === (row.providerId ?? '')
+          && (switchDecision.target.accountId ?? null) !== (rowAccountId ?? null)
+          && Boolean(switchDecision.target.accountId || rowAccountId))
+        : switchDecision.crossAccount === true;
+      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || switchDecision.requiresHandoffForWindow === true;
       const modelChoiceCommit = deferred && stored ? {
         expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
         binding: { selection: switchDecision.selection, pickedKey: modelGroupCandidateKey(switchDecision.target), options: deferredBindingOptions },
@@ -331,9 +398,17 @@ export async function runModelGroupBeforeSend(
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
-        ...(switchDecision.crossAccount ? { accountChanges: true } : {}),
+        ...(effectiveCrossAccount ? { accountChanges: true } : {}),
         ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
       };
+      const fallbackEffort = recoveringScheduledBaseline
+        ? (savedScheduledBaseline.effort ?? row.effort ?? null)
+        : (row.effort ?? null);
+      const nextEffort = switchDecision.target.effort ?? fallbackEffort;
+      const crossEffort = recoveringScheduledBaseline ? nextEffort ?? undefined : switchDecision.target.effort;
+      const crossFastMode = recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
+        ? nextFastMode
+        : selectedFastMode;
       if (!useCrossPath) {
         if (!switchDecision.target.agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, {
@@ -346,7 +421,7 @@ export async function runModelGroupBeforeSend(
           sessionId,
           model: switchDecision.target.model,
           providerId: switchDecision.target.providerId,
-          effort: switchDecision.target.effort ?? row.effort ?? null,
+          effort: nextEffort,
           fastMode: nextFastMode,
           effortExplicit: Boolean(switchDecision.target.effort),
           fastExplicit: selectedFastMode !== undefined,
@@ -361,8 +436,8 @@ export async function runModelGroupBeforeSend(
             agentDeviceId: switchDecision.target.agentDeviceId,
             model: switchDecision.target.model,
             providerId: switchDecision.target.providerId,
-            effort: switchDecision.target.effort,
-            fastMode: switchDecision.target.agentKind === 'acp' ? false : selectedFastMode,
+            effort: crossEffort,
+            fastMode: crossFastMode,
             skipBootstrap: !options.bootstrapAfterSwitch,
             routeChangeAttribution,
             ...localRoute,
@@ -383,8 +458,8 @@ export async function runModelGroupBeforeSend(
           agentDeviceId: switchDecision.target.agentDeviceId,
           model: switchDecision.target.model,
           providerId: switchDecision.target.providerId,
-          effort: switchDecision.target.effort,
-          fastMode: switchDecision.target.agentKind === 'acp' ? false : selectedFastMode,
+          effort: crossEffort,
+          fastMode: crossFastMode,
           skipBootstrap: !options.bootstrapAfterSwitch,
           routeChangeAttribution,
           ...localRoute,
@@ -398,6 +473,20 @@ export async function runModelGroupBeforeSend(
       }
 
       commitRoute();
+
+      if (recoveringScheduledBaseline && row.scheduledModelBaseline) {
+        await ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, {
+          agentKind: makerToDbEngineKind(targetMakerAgent),
+          providerId: committedProviderId,
+          model: committedModel,
+          agentDeviceId: switchDecision.target.agentDeviceId,
+        }).catch((error) => {
+          log.warn('model group failed to retire scheduled baseline after switch', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
 
       if (applyingDeferredChoice) {
         await ports.settleAppliedChoice?.(sessionId);
@@ -447,12 +536,13 @@ export async function runModelGroupBeforeSend(
       if (options.signal?.aborted) return { switched: false };
       const currentDecision = attempt === 0
         ? decision
-        : await ports.evaluateTurnRouting(sessionId, current, {
+        : await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
             hasImages: options.hasImages === true,
             autoResume: options.autoResume === true,
             scheduled: options.scheduled === true,
             overrideSelection,
             excludedCandidateKeys,
+            ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
           });
       if (currentDecision.action !== 'switch' || options.signal?.aborted) {
         return { switched: false };

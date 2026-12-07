@@ -472,7 +472,7 @@ it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'd
 // bot-group-chat.md「群里显示什么」/ unit: alone with the group Cindy, my own Cindy reads 「Cindy」
 // while a message (old, or a teammate naming it apart) says 「@Cindy (Me)」. That spelling must stay
 // one mention of my companion, not 「@Cindy」 plus loose text that opens no member.
-it('reads 「@伙伴名 (主人)」 in a sent message as my own companion', () => {
+it('reads 「@伙伴名 (所属用户)」 in a sent message as my own companion', () => {
   const mine = { botId: 'mine', actorKind: 'bot' as const, isOwned: true, ownerName: 'Me', name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
   const groupCindy = { botId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
   const context = { members: [mine, groupCindy], mentions: { all: false, botIds: ['mine'] }, serverBacked: true,

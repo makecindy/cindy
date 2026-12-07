@@ -150,7 +150,7 @@ export const WECHAT_UNSUPPORTED_PERMISSION_MODES: readonly ImDefaultPermissionMo
  *
  * 目前只有个人微信(WechatIM.turnPermissionPolicy)对每次 dispatch
  * 无条件挂 policy;Telegram / 钉钉的 turnPermissionPolicyFor 仅在群聊
- * (event.speaker 存在)时挂载,主人私聊不挂 → Pi 在私聊可用,设置 UI 不区分
+ * (event.speaker 存在)时挂载,本人私聊不挂 → Pi 在私聊可用,设置 UI 不区分
  * 群聊/私聊,不能整体警告。新增渠道时先确认其 policy 挂载是否无条件。
  */
 export const UNCONDITIONAL_TURN_POLICY_CHANNELS: readonly ImDefaultSettingsChannel[] = ['wechat'];

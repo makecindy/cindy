@@ -107,6 +107,18 @@ export function isDeviceProvidersUnsupportedError(error: unknown): boolean {
   return code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
 }
 
+const SUPERSEDED_PROVIDER_READ = Symbol.for('cindy.deviceProviders.superseded');
+
+export function createSupersededProviderReadError(message = 'Provider read superseded'): Error {
+  return Object.assign(new Error(message), { [SUPERSEDED_PROVIDER_READ]: true });
+}
+
+export function isDeviceProvidersSupersededError(error: unknown): boolean {
+  if (error && typeof error === 'object' && SUPERSEDED_PROVIDER_READ in error) return true;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message === 'Catalog refresh superseded' || message === 'Provider read superseded';
+}
+
 /**
  * Apply the host-owned display order (Desktop semantics): explicitly ordered ids first,
  * new ids append in catalog order. Payloads without an order are returned unchanged.
@@ -297,7 +309,7 @@ export async function fetchDeviceProviders(
     .catch((e) => {
       if (isCurrent()) {
         inflight.delete(deviceId);
-        notifyDeviceProvidersError(deviceId, e);
+        if (!isDeviceProvidersSupersededError(e)) notifyDeviceProvidersError(deviceId, e);
       }
       throw e;
     });
@@ -319,7 +331,7 @@ function joinProviderRead(
   const generation = getDeviceProvidersGen(deviceId);
   if (readGeneration.get(pending) === generation) return pending;
   return pending.catch(() => undefined).then(() => {
-    if (getDeviceProvidersGen(deviceId) !== generation) throw new Error('Provider read superseded');
+    if (getDeviceProvidersGen(deviceId) !== generation) throw createSupersededProviderReadError('Provider read superseded');
     return next();
   });
 }
@@ -403,7 +415,7 @@ export async function fetchDeviceProvidersFresh(
       return payload;
     })
     .catch((error: unknown) => {
-      if (isCurrent()) notifyDeviceProvidersError(deviceId, error);
+      if (isCurrent() && !isDeviceProvidersSupersededError(error)) notifyDeviceProvidersError(deviceId, error);
       throw error;
     });
   freshInflight.set(deviceId, p);
@@ -479,7 +491,7 @@ export function getDeviceProvidersGen(deviceId: string): number {
  * 捕获同一代际、较晚返回仍通过 isCurrent() 把 fresh 结果覆盖回旧目录);
  * stale 是**瞬时离线标旧**——保留有界展示快照与未就绪状态，不立即对离线设备发请求。
  */
-export type DeviceProvidersGenInvalidationReason = 'evict' | 'fresh-invalidate' | 'stale';
+export type DeviceProvidersGenInvalidationReason = 'evict' | 'clear' | 'fresh-invalidate' | 'stale';
 
 const genListeners = new Map<string, Set<(reason: DeviceProvidersGenInvalidationReason) => void>>();
 
@@ -532,9 +544,10 @@ export function clearAllDeviceProviders(): void {
   expiry.clear();
   inflight.clear();
   freshInflight.clear();
+  deviceFetchEpoch.clear();
   for (const id of ids) {
     deviceGen.set(id, (deviceGen.get(id) ?? 0) + 1);
-    notifyDeviceProvidersGen(id, 'evict');
+    notifyDeviceProvidersGen(id, 'clear');
     // 注意:不再推送空 payload(codex review P2:清空账号缓存时不要把空载荷标为
     // 就绪)——payload 订阅回调把任何 payload 视为已确认快照,会重新置位
     // readyFor/readyGen,最终暴露为 ready:true 的 loaded-empty 目录;且

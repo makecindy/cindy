@@ -1316,8 +1316,8 @@ export function UserMessage({
     if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
   }, [editing, isLastUserMessage, batchFollower]);
 
-  // 伙伴对话：其他任务转来的消息不占主人在右侧的位置，收成左侧一行来信，点开看全文
-  // （2026-11-10 主人裁决；普通任务页不变）。
+  // 伙伴对话：其他任务转来的消息不占用户在右侧的位置，收成左侧一行来信，点开看全文
+  // （2026-11-10 产品裁决；普通任务页不变）。
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
     && automationOrigin?.kind === 'session' && !automationOrigin.orca;
@@ -1329,7 +1329,7 @@ export function UserMessage({
   // 伙伴私聊：常用操作始终在气泡下方，保留群聊原图标与菜单。
   const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter
     && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
-  // 私聊话题：只有本机伙伴主对话里、主人自己发的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
+  // 私聊话题：只有本机伙伴主对话里、用户自己发的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(
     simplifiedBotConversation && !sharedGuest && !isBlocked && !isPendingPersist && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
     messageClientId,
@@ -1476,15 +1476,11 @@ export function UserMessage({
             ? 'w-full min-w-0 items-start'
             : orcaCommunication || hookSource
             ? 'w-full max-w-[560px] items-start'
-            : // 编辑态铺满可用宽度(上限 720px,Codex 同款"气泡展开成编辑器"观感);
-              // 附件 chips 行保持右对齐不动。
-              editing
-              ? 'w-full max-w-[720px] items-end'
-              : // 伙伴私聊与群聊同一气泡上限（bot-group-chat.md §5）。
-                // 左侧留出贴边操作栏的位置。
-                simplifiedBotConversation
-                ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'items-end')
-                : 'max-w-[488px] items-end',
+            : simplifiedBotConversation
+            ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'items-end', editing && 'w-full')
+            : editing
+            ? 'w-full max-w-[720px] items-end'
+            : 'max-w-[488px] items-end',
         )}
       >
         {dispatchRoute && messageDispatchRouteMismatch(dispatchRoute) && dispatchRoute.selected && (

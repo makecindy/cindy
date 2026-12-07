@@ -55,7 +55,7 @@ describe("file cache identity", () => {
     const make = (scope: string) => ({
       fileBrowser: {
         cacheScope: scope,
-        listAllFiles: vi.fn(async () => ({ files: [scope] })),
+        listAllFiles: vi.fn(async () => ({ files: [scope], truncated: scope === "a", elapsedMs: 1 })),
       },
     });
     const a = make("a"),
@@ -65,12 +65,25 @@ describe("file cache identity", () => {
         loadAllFilesIndex(
           maker as unknown as MobileMakerTransport,
           "/real",
-          10,
+          1,
         ),
       ),
     );
-    expect(results).toEqual([["a"], ["b"]]);
-    expect(a.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 10);
-    expect(b.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 10);
+    expect(results).toEqual([
+      { files: ["a"], truncated: true },
+      { files: ["b"], truncated: false },
+    ]);
+    expect(await loadAllFilesIndex(a as unknown as MobileMakerTransport, "/real", 1)).toEqual(results[0]);
+    expect(a.fileBrowser.listAllFiles).toHaveBeenCalledTimes(1);
+    expect(a.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 1);
+    expect(b.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 1);
+  });
+  it("retries after the host returns a scan error", async () => {
+    const listAllFiles = vi.fn()
+      .mockResolvedValueOnce({ files: [], truncated: false, error: "scan failed" })
+      .mockResolvedValueOnce({ files: ["found.txt"], truncated: false });
+    const maker = { fileBrowser: { cacheScope: "retry", listAllFiles } } as unknown as MobileMakerTransport;
+    await expect(loadAllFilesIndex(maker, "/retry", 1)).rejects.toThrow("scan failed");
+    await expect(loadAllFilesIndex(maker, "/retry", 1)).resolves.toEqual({ files: ["found.txt"], truncated: false });
   });
 });

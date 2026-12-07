@@ -12,7 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { readHostMemorySettings } from './memory-settings.js';
 import { ClaudeCodeAgent } from '@cindy/maker-core/agents/claude-code';
 import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
@@ -69,6 +73,7 @@ import { refreshCodexGatewayRuntime } from '../../../desktop/src/main/maker-host
 import { isLocalSessionBusy, prepareLocalCodexCredentialModeSwitch } from '../../../desktop/src/main/maker-host/codex-credential-switch.js';
 import type { createHostProviderConfig } from './provider-config.js';
 import type { createHostMcpRuntime } from './mcp-runtime.js';
+import type { createHostSshCodex } from '../ssh/codex.js';
 import type { createHostCodexRuntime } from './codex-runtime.js';
 import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
@@ -115,6 +120,7 @@ export interface HostAgentGraphOptions {
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
+  sshCodex?: ReturnType<typeof createHostSshCodex>;
   /** The Claude and Pi loopback proxy (claude-proxy-runtime.ts). Without it the engines reach the gateway directly. */
   claudeProxy?: ReturnType<typeof createHostClaudeProxyRuntime> | null;
   storage: MakerDeps['storage'];
@@ -158,6 +164,8 @@ export interface HostAgentGraphOptions {
    * writes nothing the desktop shares and starts no CLI: Codex skips its reconciliation with the
    * system login, Claude answers from the CLI status already read. */
   isProfileHeld?: () => boolean;
+  /** Advances when the profile enters a new hold. */
+  profileHoldGeneration?: () => number;
   /** Shared global Skill preparation (agent/shared-global-skills.ts, release table row 25): before
    * each Claude CLI start (the desktop's Claude getAuthEnv) and before local Pi (piNativeProviders). */
   sharedGlobalSkills?: Pick<HostSharedGlobalSkills, 'ensureSharedGlobalSkills' | 'beforeClaudeLaunch'> | null;
@@ -645,7 +653,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun'>,
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'>,
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: applyProjectDirectoriesForTurn,
@@ -655,6 +663,13 @@ export function createHostMakerLifecycleHooks(
         Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
+      // A stale window mirror cannot enable memory for an ordinary account task.
+      // Companions and owner-delegated scopes have their own authorization policy.
+      if (options.makerMemory && !opts.makerMemorySwitchOwned && !opts.botRuntimeProfile) {
+        const local = !opts.remoteHostId && !opts.agentDeviceId;
+        opts.makerMemoryEnabled = !opts.reviewMode && (local || opts.makerMemoryEnabled !== false)
+          && options.makerMemory.isEnabled();
+      }
     },
     onBeforeStart: startOptions.onBeforeStart,
     onStartFailed: startOptions.onStartFailed,
@@ -682,6 +697,7 @@ export function createHostMakerLifecycleHooks(
 }
 
 export function createHostAgentGraph(options: HostAgentGraphOptions) {
+  const owner = activeOwnerScopeKey();
   const mcpProviders = options.mcpProviders ?? [];
   const codexAuth = createCodexLocalCliAuth(options.gateway, options.resolveProviderRoute, path.join(options.userDataDir, 'codex-home'), options.providerConfig.codexAccounts, options.providerConfig,
     options.codexRuntime ? {
@@ -753,7 +769,18 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   // The desktop runtime configs (runtimeConfigsCore.ts): product system prompt, answer
   // delivery prompt, behavior flags, memory settings, compaction and subagent model.
   const harnessRoot = options.harnessRoot ?? hostRuntimeLayout().harnessRoot;
+  const memoryOwner = getActiveAppSession().dataOwnerId;
+  const memoryRoot = memoryOwner && ownerScopedPath(options.userDataDir, memoryOwner);
+  const readMemorySettings = () =>
+    (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() &&
+      memoryRoot && memoryOwner && readHostMemorySettings(memoryRoot, memoryOwner)) ||
+    { maker: false, claudeCode: false, codex: false, pi: false };
+  const nativeMemory = (kind: 'claudeCode' | 'codex' | 'pi') => () => {
+    const settings = readMemorySettings();
+    return settings[kind] && (kind === 'pi' || !settings.maker);
+  };
   const runtimeConfigs = createAgentRuntimeConfigs({
+    readMemorySettings,
     userDataPath: () => options.userDataDir,
     ripgrepCandidates: key => [path.join(harnessRoot, 'ripgrep-bin', key)],
     codexBinaryPath: () => codexBinaryPath,
@@ -795,7 +822,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative, options.claudeProxy, config.grok,
         options.isProfileHeld),
       options.sharedGlobalSkills),
-    runtimeConfig: runtimeConfigs.buildClaudeRuntimeConfig(engineEndpoint, claudeProxy ? () => claudeProxy.resolveAgentEndpoint() : undefined),
+    runtimeConfig: Object.assign(runtimeConfigs.buildClaudeRuntimeConfig(engineEndpoint, claudeProxy ? () => claudeProxy.resolveAgentEndpoint() : undefined),
+      { readNativeMemoryEnabled: nativeMemory('claudeCode') }),
     binaryPath: options.binaryPath,
     logger: LOGGER,
     getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
@@ -885,7 +913,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         capabilityAdditions: availableModels('codex'),
         nativeRecoveryObserver: undefined,
         getGhostRosterPrompt: options.getGhostRosterPrompt,
-        runtimeConfig: runtimeConfigs.buildCodexRuntimeConfig(),
+        runtimeConfig: Object.assign(runtimeConfigs.buildCodexRuntimeConfig(), { readNativeMemoryEnabled: nativeMemory('codex') }),
         binaryPath: codexBinaryPath,
         logger: LOGGER,
         // As the desktop: Host exit reaps the tool trees below these app-servers (main.ts stop).
@@ -919,9 +947,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           const origin = options.codexRuntime?.proxy.getCodexThreadUpstreamOrigin(threadId);
           return origin ? getHostOutboundPathSnapshotFor([origin]) : null;
         },
-        // Remote execution: send-preflight refuses tasks with a remote host or device (release table section 7, row 18).
-        getRemoteAgentFileOps: undefined,
-        getRemoteCodexTransport: undefined,
+        getRemoteAgentFileOps: options.sshCodex?.getRemoteAgentFileOps,
+        getRemoteCodexTransport: options.sshCodex?.getRemoteCodexTransport,
         // Only for the local-agent service's host-tools-only sessions, which the Host does not have (row 29).
         prepareCodexHostToolCatalog: undefined,
         // Cindy Skill projection into the Codex home is not on the Host yet (row 25).
@@ -966,12 +993,13 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           ? undefined
           : ensureCliProxyBridge(resolveHostOutboundProxy),
         ...options.mcpRuntime.piDeps,
-        runtimeConfig: buildPiRuntimeConfig({
+        runtimeConfig: Object.assign(buildPiRuntimeConfig({
+          readMemorySettings,
           ripgrepPath: runtimeConfigs.getRipgrepBinaryPath(),
           userDataPath: options.userDataDir,
           endpoint: () => claudeProxy ? (claudeProxy.isReady() ? claudeProxy.endpoint() : undefined) : hostEndpoint(),
           remoteEndpoint: () => claudeUpstreamEndpoint(),
-        }),
+        }), { readNativeMemoryEnabled: nativeMemory('pi') }),
         binaryPath: options.piBinaryPath,
         logger: LOGGER,
         getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
@@ -1180,7 +1208,6 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     logger: LOGGER,
   });
   setClaudeAutoClassifierUnavailableListener(signal => { void handleClassifierUnavailable(signal); });
-  const owner = activeOwnerScopeKey();
   const hostSessions = (key: string) => maker.listActiveSessions().filter(session => session.agentKind === 'codex'
     && !session.remoteHostId && (session.codexHostKey ?? 'local') === key);
   const gatewayRestart = new GatewayCodexRestartService({
@@ -1199,6 +1226,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     maker,
     codex,
     isCurrent: () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
+    assertWritable: options.assertWritable,
     isSessionInTurn: options.isSessionInTurn ?? (() => false),
     wakeSession: options.wakeSession ?? (() => {}),
     prepareCodexMcp: mcpProviders.length > 0
@@ -1253,7 +1281,38 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     if (kind !== 'acp') return Boolean(agents[kind]);
     try { maker.getCapabilities('acp'); return true; } catch { return false; }
   };
-  return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service,
+  const refreshNativeMemoryAfterHold = async () => {
+    if (!codex || owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending() || options.isProfileHeld?.()) return;
+    const holdGeneration = options.profileHoldGeneration?.();
+    const readNativeMemory = nativeMemory('codex');
+    const enabled = readNativeMemory();
+    const beforeDispatch = () => {
+      if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+        throwIpcError('OWNER_CHANGED', 'The Codex runtime account changed');
+      }
+      options.assertWritable?.();
+      if (options.isProfileHeld?.() || holdGeneration !== options.profileHoldGeneration?.()) {
+        throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed before applying Codex memory settings');
+      }
+      if (readNativeMemory() !== enabled) {
+        throwIpcError('PRECONDITION_FAILED', 'Codex memory settings changed before application');
+      }
+    };
+    // Claude and Pi read the policy when building the next session. Existing
+    // Codex app-servers also need the updated enablement before they are reused.
+    for (const retryDelay of [250, 1_000, null]) {
+      beforeDispatch();
+      try {
+        await codex.setMemory(enabled, { changedHostsOnly: true, beforeDispatch });
+        return;
+      } catch (error) {
+        if (retryDelay === null) throw error;
+        beforeDispatch();
+        await delay(retryDelay);
+      }
+    }
+  };
+  return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,

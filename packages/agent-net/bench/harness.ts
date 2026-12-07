@@ -229,7 +229,7 @@ async function startAgentNetNetwork(directory: string, network: BenchNetwork, mo
   const { root, bootstrap } = createPrivateNetwork('bench network', owner);
   const relay = await network.agentNetRelay(directory, bootstrap);
   const base = await network.proxyFor(Number(new URL(relay.url).port));
-  // 中转在另一台电脑上时走明文 http（压测专用的私有网络、用完即弃），按自建中转的「主人钉住的 http」放行；本机回环本来就放行。
+  // 中转在另一台电脑上时走明文 http（压测专用的私有网络、用完即弃），按自建中转的「用户钉住的 http」放行；本机回环本来就放行。
   const transport = argument('--remote-network') ? { ownerPinnedHttp: true } : {};
   const a = new AgentNetClient(base.host, owner, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, transport);
   const member = generateIdentity('b-controller');
@@ -264,7 +264,7 @@ async function startAgentNetNetwork(directory: string, network: BenchNetwork, mo
   return { host: connect(a, 'host'), controller: connect(b, 'controller') };
 }
 
-/** 与 `packages/device-link-relay/scripts/run-interop.ts` 相同的加入流程：加入码 → 申请 → 主人核对证明并同意。 */
+/** 与 `packages/device-link-relay/scripts/run-interop.ts` 相同的加入流程：加入码 → 申请 → 用户核对证明并同意。 */
 async function startV1Network(directory: string, network: BenchNetwork) {
   const owner = createDeviceCredential();
   const ownerKey = createRelaySigningKey(relayCrypto);

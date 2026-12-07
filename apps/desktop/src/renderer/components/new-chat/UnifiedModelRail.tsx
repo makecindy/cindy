@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { useProviderShareWeeklyQuota } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { History, LayoutGrid, Share2, Sparkles, Star } from 'lucide-react';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
@@ -441,13 +442,13 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
-  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
   const pluginShortThrottled =
-    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
+    weeklyRemaining !== null && weeklyRemaining > 0
+    && overview.shortWindow !== null && overview.shortWindow.remainingPercent <= 0;
   const quota = overview.primary
     ? pluginShortThrottled
       ? {
-          usedPercent: 100 - overview.shortWindow!.remainingPercent,
+          usedPercent: 100,
           resetsAt:
             typeof overview.shortWindow?.resetsAt === 'number' && overview.shortWindow.resetsAt > 0
               ? overview.shortWindow.resetsAt / 1000
@@ -530,7 +531,10 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
   const usage = useProviderUsageSnapshots(props.provider, { deviceId: props.usageDeviceId ?? null }, {
     allowBailianPersonal: !props.routeQuota,
   });
-  const quota = useWeeklyQuotaFromSnapshots(usage);
+  const ownQuota = useWeeklyQuotaFromSnapshots(usage);
+  const mixedCopilotRoutes = usage.source === 'copilot' && Object.entries(props.provider.routing).some(([agent, route]) =>
+    !!route?.upstream && !route.disabled && !isCopilotUsageProvider(props.provider, agent as keyof ProviderView['routing']));
+  const quota = mixedCopilotRoutes ? null : ownQuota;
   const pool = useModelPoolQuota(props.provider.id, props.usageDeviceId, usage);
   const identity = pool?.isPool
     ? t('providerGroup.member.accountCount', { count: pool.members.length })

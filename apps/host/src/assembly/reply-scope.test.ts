@@ -1,0 +1,90 @@
+/*
+ * Production entries: captureReplyIdentity, the rule every scoped reply shares, and
+ * createHostReplyScopes, the registry main.ts hands the IPC route as captureReplyScope.
+ * Coverage gap: before this the route took one hand-chained function in main.ts; nothing failed
+ * when two families claimed one channel or a claim compared only part of its identities.
+ * Minimal failures: a later claim silently replacing an earlier one, a claim outside its family,
+ * `every` weakened to `some`, a scope re-captured at reply time, or a scope declared without its
+ * channels (the 4G-5c-2 r6 manifest shape), which silently dropped the final reply check.
+ * Tier: runner, in-process.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import type { HostFamilyAssembly, HostReplyScopeClaim } from './context.ts';
+import { createHostReplyScopes, HOST_FAMILY_ASSEMBLY, HOST_INLINE_REPLY_SCOPES } from './manifest.ts';
+import { captureReplyIdentity } from './reply-scope.ts';
+
+test('a reply identity holds only while every source still returns what it returned at capture', () => {
+  const values = { database: 'db-1', authorization: 7 };
+  const current = captureReplyIdentity(() => values.database, () => values.authorization);
+  assert.equal(current(), true);
+  values.authorization = 8;
+  assert.equal(current(), false, 'one changed source refuses the reply');
+  values.authorization = 7;
+  values.database = 'db-2';
+  assert.equal(current(), false);
+  assert.equal(captureReplyIdentity()(), true, 'no family identity: only the route owner check applies');
+});
+
+test('the registry answers each claimed channel with its own captured scope and leaves others unscoped', () => {
+  const claimed = new Set([...HOST_INLINE_REPLY_SCOPES, ...HOST_FAMILY_ASSEMBLY].filter(c => c.replyChannels).map(c => c.family));
+  const [family, other] = Object.keys(HOST_IPC_FAMILIES).filter(name => !claimed.has(name));
+  const [first, second] = HOST_IPC_FAMILIES[family].map(entry => entry.channel);
+  let generation = 0;
+  const captured: [unknown, string][] = [];
+  const ctx = testAssemblyContext();
+  const claim: HostFamilyAssembly = {
+    family, resultFields: {}, bind: () => ({}), replyChannels: [first],
+    replyScope: (given, channel) => { captured.push([given, channel]); return captureReplyIdentity(() => generation); },
+  };
+  const scopes = createHostReplyScopes(ctx, [claim]);
+  const scope = scopes(first)!;
+  assert.deepEqual(captured, [[ctx, first]]);
+  generation += 1;
+  assert.equal(scope(), false, 'captured at admission, not again at reply time');
+  assert.equal(scopes(second), undefined);
+  assert.equal(scopes(HOST_IPC_FAMILIES[other][0].channel), undefined);
+  for (const inline of HOST_INLINE_REPLY_SCOPES) {
+    for (const channel of inline.replyChannels) assert.equal(typeof scopes(channel), 'function', channel);
+  }
+  assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
+    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store']);
+});
+
+test('every git-github channel is registered with the GitHub family scope', () => {
+  const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
+  assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
+  assert.equal(github.replyChannels?.length, 11);
+  assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
+    ['git-github', 'im-bindings']);
+});
+
+test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {
+  const ctx = testAssemblyContext();
+  const builtin = HOST_INLINE_REPLY_SCOPES.find(c => c.family === 'builtin-api-key')!;
+  const again: HostFamilyAssembly = { ...builtin, resultFields: {}, bind: () => ({}) };
+  assert.throws(() => createHostReplyScopes(ctx, [again]),
+    /builtin-api-key-has has two reply scopes \(builtin-api-key, builtin-api-key\)/);
+  const twice: HostReplyScopeClaim = { ...builtin, replyChannels: ['builtin-api-key-has', 'builtin-api-key-has'] };
+  assert.throws(() => createHostReplyScopes(ctx, HOST_FAMILY_ASSEMBLY, [twice]), /two reply scopes/);
+  const foreign = Object.keys(HOST_IPC_FAMILIES).find(name => name !== 'builtin-api-key')!;
+  assert.throws(() => createHostReplyScopes(ctx, HOST_FAMILY_ASSEMBLY, [{ ...builtin, family: foreign }]),
+    new RegExp(`${foreign} claims the reply scope of builtin-api-key-has, which is not its channel`));
+  const declare = /must declare a reply scope together with its reply channels/;
+  const unscoped = { family: 'builtin-api-key', resultFields: {}, bind: () => ({}), replyChannels: ['builtin-api-key-has'] };
+  assert.throws(() => createHostReplyScopes(ctx, [unscoped as unknown as HostFamilyAssembly], []), declare);
+  // The 4G-5c-2 r6 manifest shape: a scope and no channels. It used to build and leave every channel unchecked.
+  const scopeOnly = { family: 'maker-auxiliary-models', resultFields: {}, bind: () => ({}), replyScope: () => captureReplyIdentity() };
+  assert.throws(() => createHostReplyScopes(ctx, [scopeOnly as unknown as HostFamilyAssembly], []), declare);
+  assert.throws(() => createHostReplyScopes(ctx, [], [{ ...builtin, replyChannels: [] as unknown as HostReplyScopeClaim['replyChannels'] }]), declare);
+  // @ts-expect-error the types pair them too: a scope without its channels does not compile.
+  const typed: HostFamilyAssembly = { family: 'maker-auxiliary-models', resultFields: {}, bind: () => ({}), replyScope: () => captureReplyIdentity() };
+  assert.ok(typed);
+  // A family with neither stays allowed: it has no reply check of its own.
+  const plain: HostFamilyAssembly = { family: 'maker-auxiliary-models', resultFields: {}, bind: () => ({}) };
+  assert.equal(createHostReplyScopes(ctx, [plain], [])('builtin-api-key-has'), undefined);
+  assert.doesNotThrow(() => createHostReplyScopes(ctx));
+});

@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "提問導航",
+    "current": "正在看",
+    "loadEarlier": "載入更早的提問",
+    "loading": "正在載入…",
+    "count_one": "{{count}} 則",
+    "count_other": "{{count}} 則",
+    "attachments_one": "{{count}} 個附件",
+    "attachments_other": "{{count}} 個附件",
+    "all": "全部",
+    "mine": "我的",
+    "showAll": "顯示全部提問",
+    "onlyMine": "只看我的提問"
+  },
   "githubPrs": {
     "status": {
       "open": "開放中",
@@ -331,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "此任務已移到 {{name}} 繼續，這裡唯讀。",
+    "taskMoving": "正在移到 {{name}}…移動結束前不接收新訊息。",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",
@@ -825,8 +841,8 @@
     "REMOTE_AGENT_EXPIRED": "這個任務在執行 Agent 的電腦上已經結束。請重新傳送。",
     "REMOTE_AGENT_NOT_FOUND": "這個任務在執行 Agent 的電腦上已經結束。請重新傳送。",
     "REMOTE_AGENT_BUSY": "那臺電腦上同時執行的任務太多。先結束一些任務後再試。",
-    "REMOTE_AGENT_DEVICE_LIMIT": "這台裝置保留的遠端任務數已達上限。可封存暫時不用的任務，或請遠端電腦的主人在「遠端與分享」中提高上限。",
-    "REMOTE_AGENT_TOTAL_LIMIT": "遠端電腦保留的任務總數已達上限。請那台電腦的主人釋放暫時不用的任務，或在「遠端與分享」中提高上限。",
+    "REMOTE_AGENT_DEVICE_LIMIT": "這台裝置保留的遠端任務數已達上限。可封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」中提高上限。",
+    "REMOTE_AGENT_TOTAL_LIMIT": "遠端電腦保留的任務總數已達上限。請那台電腦的擁有者釋放暫時不用的任務，或在「遠端與分享」中提高上限。",
     "REMOTE_AGENT_RESUME_LOST": "之前在那台電腦上的對話沒能接上，Agent 會在沒有之前上下文的情況下繼續。",
     "REMOTE_AGENT_UNSUPPORTED": "那臺電腦上這個 Agent 無法使用。在那臺電腦上安裝或登入後再試，或換一個 Agent。",
     "REMOTE_AGENT_RESUME_UNAVAILABLE": "這臺電腦無法恢復任務原來的執行狀態。請選擇其他電腦或供應商的模型，透過上下文交接繼續；原訊息會保留。",

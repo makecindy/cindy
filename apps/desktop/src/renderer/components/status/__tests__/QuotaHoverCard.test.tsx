@@ -1139,7 +1139,7 @@ it('renders dual-layer pool summary, member shares, pool-total expiring %, and r
   expect(screen.getByTestId('quota-expiring').textContent).not.toContain('modelGroups.balance.expiringHint');
 });
 
-it.each([90, 100])('distinguishes an unknown immediate token balance from known zero (short utilization %s)', (utilization) => {
+it.each([90, 100])('does not show an uncalibrated short token amount unless it is known to be zero (short utilization %s)', (utilization) => {
   const pool = computeWeightedQuotaPool([{
     id: 'claude', name: 'Claude', family: 'claude',
     usage: { claude: {
@@ -1157,7 +1157,9 @@ it.each([90, 100])('distinguishes an unknown immediate token balance from known 
     { key: 'short', title: '5 小时', showRemaining: true, window: { utilization } },
   ] }} pool={pool} nowMs={NOW_MS} />);
   expect(screen.queryByText('modelGroups.balance.tokensRemainingPartial')).toBeNull();
+  expect(pool.usableNowPercent).toBe(utilization === 100 ? 0 : 80);
   expect(screen.queryAllByText('modelGroups.balance.tokensRemaining')).toHaveLength(utilization === 100 ? 1 : 0);
+  expect(pool.totalUsableTokens).toBe(utilization === 100 ? 0 : null);
 });
 
 it('hides the recovery block for a healthy pool whose resets are more than 5 hours away', () => {

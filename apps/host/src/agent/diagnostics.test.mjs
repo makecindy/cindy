@@ -14,10 +14,11 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
@@ -94,8 +95,10 @@ test('the three engines the Host assembles register their processes as the deskt
 
 // A fake app-server: one tool child, which has one grandchild. All three idle until stopped.
 const toolScript = `const { spawn } = require('node:child_process');
-const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)', 'fake-codex-grandchild'], { stdio: 'ignore' });
+const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9); process.stdout.write("ready")',
+  'fake-codex-grandchild'], { stdio: ['ignore', 'pipe', 'ignore'] });
 process.stdout.write(JSON.stringify({ tool: process.pid, grand: grand.pid }) + '\\n');
+grand.stdout.once('data', () => process.stdout.write('ready\\n'));
 setInterval(() => {}, 1e9);`;
 const appServerScript = `const { spawn } = require('node:child_process');
 const tool = spawn(process.execPath, ['-e', process.env.FAKE_TOOL_SCRIPT, 'fake-codex-tool'], { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -132,36 +135,41 @@ function startFake(t, recorded, script, name) {
     child.stdout.on('data', chunk => {
       buffer += chunk;
       for (const line of buffer.split('\n').slice(0, -1)) {
+        if (line === 'ready') { resolve(); continue; }
         const fact = JSON.parse(line);
         for (const pid of Object.values(fact)) recorded.add(pid);
         Object.assign(facts, fact);
       }
       buffer = buffer.slice(buffer.lastIndexOf('\n') + 1);
-      if (facts.tool && facts.grand) resolve();
     });
     child.once('exit', code => reject(new Error(`${name} exited early (${code})`)));
   });
   return { child, pid: child.pid, facts, ready };
 }
 
-// Inspect only the PIDs created by this fixture. No name or synthetic PPID grants ownership.
-function scopedFixtureSampler(recorded, fullTimesOut, calls) {
+// Take the real process census after the fixture trees announce their PIDs.
+// These trees stay idle until the reaper signals them. The native case below
+// separately runs live ps calls inside the production quit budget.
+async function scopedFixtureSampler(t, recorded, fullTimesOut, calls) {
   const ps = process.env.CINDY_TEST_CODEX_REAPER_PS
     ?? (process.platform === 'darwin' || fs.existsSync('/bin/ps') ? '/bin/ps' : '/usr/bin/ps');
   assert.ok(path.isAbsolute(ps));
-  return (query, timeout) => {
+  const { stdout } = await promisify(execFile)(ps, ['-p', [...recorded].join(','), '-o', 'pid=,ppid='],
+    { encoding: 'utf8', signal: t.signal });
+  const parents = new Map(stdout.trim().split(/\r?\n/).map(line => line.trim().split(/\s+/).map(Number)));
+  assert.deepEqual(new Set(parents.keys()), recorded);
+  return query => {
     calls.push(query.kind);
     if (query.kind === 'all' && fullTimesOut) {
       return { stdout: '', status: null, signal: 'SIGKILL',
         error: Object.assign(new Error('fixture full process scan timed out'), { code: 'ETIMEDOUT' }) };
     }
     const pids = query.kind === 'parents' ? query.pids : [...recorded];
-    assert.ok(pids.every(pid => recorded.has(pid)));
-    const result = spawnSync(ps, ['-p', pids.join(','), '-o', 'pid=,ppid='], { encoding: 'utf8', timeout });
-    if (query.kind !== 'children' || result.status !== 0 || result.error) return result;
-    const stdout = result.stdout.trim().split(/\r?\n/).map(line => line.trim().split(/\s+/).map(Number))
-      .filter(([, parent]) => parent === query.parentPid).map(([pid]) => pid).join('\n');
-    return { ...result, stdout };
+    assert.ok(pids.every(pid => parents.has(pid)));
+    const rows = query.kind === 'children'
+      ? pids.filter(pid => parents.get(pid) === query.parentPid)
+      : pids.map(pid => `${pid} ${parents.get(pid)}`);
+    return { stdout: rows.join('\n'), status: 0, signal: null };
   };
 }
 
@@ -199,9 +207,10 @@ for (const [mode, fullTimesOut] of [['scoped fixture', false], ['full scan times
       t.after(() => { for (const dispose of disposers) dispose?.(); });
 
       const calls = [];
-      const result = reapCodexToolTreesSync(native ? undefined : scopedFixtureSampler(recorded, fullTimesOut, calls));
+      const sample = native ? undefined : await scopedFixtureSampler(t, recorded, fullTimesOut, calls);
+      const result = reapCodexToolTreesSync(sample);
       assert.equal(result.appServers, 1);
-      assert.equal(result.killedToolTrees, 1);
+      assert.equal(result.killedToolTrees, 1, JSON.stringify(result));
       assert.equal(result.scanFailed, fullTimesOut);
       assert.equal(result.fallbackUsed, fullTimesOut);
       assert.equal(result.unreapedAppServers, native ? 0 : 2);

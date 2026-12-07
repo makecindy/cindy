@@ -14,7 +14,10 @@
  * sessions 的模块环。
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const deleteRefMock = vi.fn();
 const listRefsMock = vi.fn();
@@ -34,9 +37,13 @@ vi.mock('../git-snapshot/savepointRefs', () => ({
   listSavepointRefs: (...args: unknown[]) => listRefsMock(...args),
 }));
 
-vi.mock('../worktree/gitExec', () => ({
-  gitExec: (...args: unknown[]) => gitExecMock(...args),
-}));
+vi.mock('../worktree/gitExec', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../worktree/gitExec')>();
+  return {
+    ...actual,
+    gitExec: (...args: unknown[]) => gitExecMock(...args),
+  };
+});
 
 vi.mock('../localDb/client/current', () => ({
   getDbClient: () => {
@@ -59,12 +66,38 @@ vi.mock('../localDb/client/current', () => ({
 }));
 
 import { reconcileSavepointRefsForDeletedSessions } from '../git-snapshot/savepointCleanup';
+import { GitExecError } from '../worktree/gitExec';
+
+let tempRoot: string;
+let tempSeq = 0;
+
+beforeAll(() => {
+  tempRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-savepoint-cleanup-')));
+});
+
+afterAll(() => {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+});
+
+function makeExistingDir(label: string): string {
+  const dir = path.join(tempRoot, `${label}-${++tempSeq}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
 function installGitExecImpl(): void {
   gitExecMock.mockImplementation(async (args: readonly string[], cwd: string) => {
     const behavior = repoByCwd.get(cwd) ?? defaultRepoBehavior;
     if (behavior instanceof Error) throw behavior;
     if (behavior === 'non-git') throw new Error('fatal: not a git repository');
+    if (
+      args.includes('--show-toplevel') &&
+      args.includes('--git-dir') &&
+      args.includes('--git-common-dir')
+    ) {
+      const commonDir = behavior.insideWorktree ? '/primary/.git' : '.git';
+      return { stdout: `${behavior.repoRoot}\n.git\n${commonDir}\n`, stderr: '' };
+    }
     if (args.includes('--show-toplevel')) return { stdout: `${behavior.repoRoot}\n`, stderr: '' };
     if (args.includes('--git-dir')) return { stdout: '.git\n', stderr: '' };
     if (args.includes('--git-common-dir')) {
@@ -106,7 +139,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
       { id: 's-deleted', status: 'deleted' },
     ]);
 
-    await reconcileSavepointRefsForDeletedSessions();
+    await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
 
     expect(listRefsMock).toHaveBeenCalledWith('/repo/root');
     expect(deleteRefMock).toHaveBeenCalledTimes(1);
@@ -116,7 +149,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
   it('skips entirely when the session query fails', async () => {
     selectQueue.push(new Error('db exploded'));
 
-    await expect(reconcileSavepointRefsForDeletedSessions()).resolves.toBeUndefined();
+    await expect(reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true })).resolves.toBeUndefined();
 
     expect(gitExecMock).not.toHaveBeenCalled();
     expect(listRefsMock).not.toHaveBeenCalled();
@@ -136,7 +169,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     // 同一 repoRoot 只对账一次 → 只消费一次 owners 查询。
     selectQueue.push([{ id: 's1', status: 'deleted' }]);
 
-    await reconcileSavepointRefsForDeletedSessions();
+    await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
 
     expect(listRefsMock).toHaveBeenCalledTimes(1);
     expect(listRefsMock).toHaveBeenCalledWith('/repo');
@@ -148,7 +181,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     selectQueue.push([{ id: 's1', status: 'deleted', workingDir: '/work/dir' }]);
     repoByCwd.set('/work/dir', { repoRoot: '/repo/root', insideWorktree: true });
 
-    await reconcileSavepointRefsForDeletedSessions();
+    await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
 
     expect(listRefsMock).not.toHaveBeenCalled();
     expect(deleteRefMock).not.toHaveBeenCalled();
@@ -164,7 +197,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     listRefsMock.mockResolvedValue([{ sessionId: 's2', sha: 'a'.repeat(40) }]);
     selectQueue.push([{ id: 's2', status: 'deleted' }]);
 
-    await expect(reconcileSavepointRefsForDeletedSessions()).resolves.toBeUndefined();
+    await expect(reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true })).resolves.toBeUndefined();
 
     expect(deleteRefMock).toHaveBeenCalledTimes(1);
     expect(deleteRefMock).toHaveBeenCalledWith('/ok/repo', 's2');
@@ -174,11 +207,115 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     selectQueue.push([{ id: 's1', status: 'active', workingDir: '/work/dir' }]);
     listRefsMock.mockResolvedValue([]);
 
-    await reconcileSavepointRefsForDeletedSessions();
+    await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
 
     expect(deleteRefMock).not.toHaveBeenCalled();
     // owners 查询未发生:队列里没有第二个结果,若发生会拿到 [] 也无碍,
     // 这里用 selectQueue 是否被清空来断言只消费了首个查询。
     expect(selectQueue).toHaveLength(0);
+  });
+
+  it('skips missing directories and regular files without spawning git, and probes existing dirs in one rev-parse call', async () => {
+    const existingRepo = makeExistingDir('existing-repo');
+    const deletedDir = path.join(tempRoot, `deleted-wt-${++tempSeq}`);
+    const filePath = path.join(tempRoot, `plain-file-${++tempSeq}.txt`);
+    fs.writeFileSync(filePath, 'not a dir');
+
+    selectQueue.push([
+      { id: 's-missing-1', status: 'deleted', workingDir: deletedDir },
+      { id: 's-file', status: 'deleted', workingDir: filePath },
+      { id: 's-live', status: 'deleted', workingDir: existingRepo },
+    ]);
+    repoByCwd.set(existingRepo, { repoRoot: existingRepo });
+    listRefsMock.mockResolvedValue([{ sessionId: 's-live', sha: 'a'.repeat(40) }]);
+    selectQueue.push([{ id: 's-live', status: 'deleted' }]);
+
+    await reconcileSavepointRefsForDeletedSessions();
+
+    expect(gitExecMock.mock.calls.some(([, cwd]) => cwd === deletedDir || cwd === filePath)).toBe(false);
+    expect(gitExecMock).toHaveBeenCalledTimes(1);
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir'],
+      existingRepo,
+      expect.objectContaining({ repairSafeDirectory: false }),
+    );
+    expect(deleteRefMock).toHaveBeenCalledWith(existingRepo, 's-live');
+  });
+
+  it('does not let 200+ deleted workdirs crowd out live repositories', async () => {
+    const liveRepoA = makeExistingDir('live-after-missing-a');
+    const deletedRows = Array.from({ length: 205 }, (_, i) => ({
+      id: `s-del-${i}`,
+      status: 'deleted',
+      workingDir: path.join(tempRoot, `gone-wt-${++tempSeq}-${i}`),
+    }));
+    selectQueue.push([
+      ...deletedRows,
+      { id: 's-live-a', status: 'deleted', workingDir: liveRepoA },
+    ]);
+    repoByCwd.set(liveRepoA, { repoRoot: liveRepoA });
+    listRefsMock.mockResolvedValue([{ sessionId: 's-live-a', sha: 'b'.repeat(40) }]);
+    selectQueue.push([{ id: 's-live-a', status: 'deleted' }]);
+
+    await reconcileSavepointRefsForDeletedSessions();
+
+    expect(gitExecMock).toHaveBeenCalledTimes(1);
+    expect(deleteRefMock).toHaveBeenCalledWith(liveRepoA, 's-live-a');
+  });
+
+  it.each(['usable', 'missing', 'relative PATH'] as const)('isolates cwd ENOENT when Git is %s', async (gitAvailability) => {
+    const failedRepoA = makeExistingDir('failed-cwd-a');
+    const failedRepoB = makeExistingDir('failed-cwd-b');
+    const liveRepo = makeExistingDir('live-after-failed-cwd');
+    const enoent = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT', syscall: 'spawn' });
+    const spawnErr = new GitExecError({ args: ['rev-parse'], exitCode: null, stdout: '', stderr: '', cause: enoent });
+    repoByCwd.set(failedRepoA, spawnErr);
+    repoByCwd.set(failedRepoB, spawnErr);
+    repoByCwd.set(liveRepo, { repoRoot: liveRepo });
+    const repoExec = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation(async (args: readonly string[], cwd?: string, opts?: unknown) => {
+      if (args[0] !== '--version') return repoExec(args, cwd, opts);
+      if (gitAvailability === 'missing') throw spawnErr;
+      return { stdout: 'git version 2.51.0\n', stderr: '' };
+    });
+    listRefsMock.mockResolvedValue([{ sessionId: 's-live', sha: 'b'.repeat(40) }]);
+    selectQueue.push([
+      { id: 's-a', status: 'deleted', workingDir: failedRepoA },
+      { id: 's-b', status: 'deleted', workingDir: failedRepoB },
+      { id: 's-live', status: 'deleted', workingDir: liveRepo },
+    ], [{ id: 's-live', status: 'deleted' }]);
+
+    const originalPath = process.env.PATH;
+    try {
+      process.env.PATH = gitAvailability === 'relative PATH' ? './bin' : path.dirname(tempRoot);
+      await reconcileSavepointRefsForDeletedSessions();
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+
+    const canConfirmMissing = process.platform !== 'win32' && gitAvailability !== 'relative PATH';
+    if (canConfirmMissing && gitAvailability === 'missing') {
+      expect(deleteRefMock).not.toHaveBeenCalled();
+      expect(gitExecMock.mock.calls.map(([, cwd]) => cwd)).toEqual([failedRepoA, undefined]);
+    } else {
+      expect(deleteRefMock).toHaveBeenCalledExactlyOnceWith(liveRepo, 's-live');
+      expect(gitExecMock.mock.calls.map(([, cwd]) => cwd)).toEqual(
+        canConfirmMissing ? [failedRepoA, undefined, failedRepoB, liveRepo] : [failedRepoA, failedRepoB, liveRepo],
+      );
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves trailing CR in POSIX paths when parsing combined rev-parse output', async () => {
+    const crRepo = makeExistingDir('repo-with-cr\r');
+    selectQueue.push([{ id: 's-cr', status: 'deleted', workingDir: crRepo }]);
+    repoByCwd.set(crRepo, { repoRoot: crRepo });
+    listRefsMock.mockResolvedValue([{ sessionId: 's-cr', sha: 'c'.repeat(40) }]);
+    selectQueue.push([{ id: 's-cr', status: 'deleted' }]);
+
+    await reconcileSavepointRefsForDeletedSessions();
+
+    expect(listRefsMock).toHaveBeenCalledWith(crRepo);
+    expect(deleteRefMock).toHaveBeenCalledWith(crRepo, 's-cr');
   });
 });

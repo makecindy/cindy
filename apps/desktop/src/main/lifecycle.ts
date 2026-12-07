@@ -365,7 +365,7 @@ function noteWatchdogSpawnFailure(err: unknown, options: Parameters<typeof armSh
  * P1 两轮): 映像名/命令行校验区分不了同一 App 的两次运行 (正常退出后更新器立即
  * 重启、新实例在宽限期内拿到复用 PID 会被误杀), 所以 watchdog 在布防时刻 (本进程
  * 必然存活) 先捕获目标 PID 的**进程创建时间** (POSIX: ps lstart; win32: WMI
- * CreationDate), 补刀前重取一次并比对 execPath, 不一致 = PID 已易主, 放弃。
+ * CreationDate), 补刀前重取一次并比对 execPath, 不一致 = PID 已被复用, 放弃。
  * 残余窗口只剩 "本进程在 watchdog 子进程完成首次捕获前 (毫秒级) 就退出且
  * PID 立即复用给另一个同路径进程", 视为可接受。
  *
@@ -396,7 +396,7 @@ export function armShutdownHardKillWatchdog(
   try {
     // 杀前校验进程身份 (review P1 两轮): 宽限期内 OS 复用了该 PID 时, 盲杀会误伤。
     // 两平台都以进程创建时间为身份锚点: 布防时刻本进程必然存活, watchdog 先捕获
-    // 目标 PID 的创建时间, 补刀前重取比对, 不一致 = PID 已易主, 放弃补刀。
+    // 目标 PID 的创建时间, 补刀前重取比对, 不一致 = PID 已被复用, 放弃补刀。
     const child =
       platform === 'win32'
         ? (() => {
@@ -516,7 +516,12 @@ function notifyFatalShutdown(reason: string): void {
 }
 
 const mainRenderers = new WeakSet<Electron.WebContents>();
+const isolatedRenderers = new WeakMap<Electron.WebContents, string>();
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
+
+export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
+  isolatedRenderers.set(contents, description);
+}
 
 export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean): void {
   const contents = window.webContents;
@@ -531,6 +536,8 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
 
 function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
   if (currentMainRenderer?.deref() === contents) return;
+  const tracked = isolatedRenderers.get(contents);
+  if (tracked) return `${tracked} render-process-gone (isolated, no shutdown)`;
   if (mainRenderers.has(contents)) return 'retired main renderer render-process-gone (isolated, no shutdown)';
   if (isCaptureWindowWebContents(contents)) return 'capture transport render-process-gone (isolated, no shutdown)';
 

@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const mocks = vi.hoisted(() => {
   const onHandlers = new Map<string, (...args: unknown[]) => unknown>();
+  const invokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const window = {
     isDestroyed: vi.fn(() => false),
     webContents: { send: vi.fn() },
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => {
   return {
     dataDir: '',
     window,
-    onHandlers,
+    onHandlers, invokeHandlers, generation: 0,
     appGetPath: vi.fn(() => mocks.dataDir),
   };
 });
@@ -21,7 +22,9 @@ vi.mock('electron', () => ({
   app: { getPath: mocks.appGetPath },
   BrowserWindow: { getAllWindows: vi.fn(() => [mocks.window]) },
   ipcMain: {
-    handle: vi.fn(),
+    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      mocks.invokeHandlers.set(channel, handler);
+    }),
     on: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       mocks.onHandlers.set(channel, handler);
     }),
@@ -31,6 +34,14 @@ vi.mock('electron', () => ({
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+  isTrustedTopLevelCindyRendererEvent: (event: { trusted: boolean }) => event.trusted,
+}));
+vi.mock('../../appSessionState.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../appSessionState.js')>();
+  return { ...actual, getActiveAppSession: () => ({ ...actual.getActiveAppSession(), generation: mocks.generation }) };
+});
 
 import {
   onVoiceInputDictionaryChanged,
@@ -40,6 +51,9 @@ import {
 } from '../VoiceInputDataStore.js';
 import { companionVoicePreference, updateCompanionVoicePreference, updateSentencePlaybackPreference } from '../../voice-conversation/preferences.js';
 import { createVoiceInputHistoryEntry, getDefaultVoiceInputSettings } from '../../../shared/voiceInputData.js';
+import type { WebContents } from 'electron';
+
+const isOverlaySender = (sender: WebContents) => Object.is(sender, mocks.window.webContents);
 
 describe('VoiceInputDataStore persistence', () => {
   let dataDir: string;
@@ -161,7 +175,7 @@ describe('VoiceInputDataStore persistence', () => {
   });
 
   it('always completes sync history update and delete IPC calls', () => {
-    registerVoiceInputDataStoreIpc();
+    registerVoiceInputDataStoreIpc(isOverlaySender);
 
     const recordEvent: { returnValue?: unknown } = {};
     mocks.onHandlers.get('voice-input:history:record')?.(recordEvent, '原始语音文本');
@@ -191,8 +205,36 @@ describe('VoiceInputDataStore persistence', () => {
     expect(invalidDeleteEvent.returnValue).toBe(true);
   });
 
+  it('uses the stored ID for duplicate history and rejects untrusted or old-account writes', () => {
+    registerVoiceInputDataStoreIpc(isOverlaySender);
+    const record = mocks.invokeHandlers.get('voice-input:history:record-async')!;
+    const update = mocks.invokeHandlers.get('voice-input:history:update-async')!;
+    const overlay = { sender: mocks.window.webContents, trusted: true };
+    const subframe = { ...overlay, trusted: false };
+    const otherWindow = { ...overlay, sender: {} };
+    for (const caller of [subframe, otherWindow]) {
+      expect(() => record(caller, 'injected')).toThrow('PERMISSION_DENIED');
+      expect(() => update(caller, {})).toThrow('PERMISSION_DENIED');
+    }
+    expect(() => record(overlay, { id: 'caller-selected', text: 'duplicate' })).toThrow('INVALID_PARAMS');
+    const originalId = voiceInputDataStore.recordHistory('duplicate');
+    const receipt = record(overlay, 'duplicate') as { id: string; ownerGeneration: number };
+    expect(receipt.id).toBe(originalId);
+    update(overlay, { ...receipt, text: 'refined', rawText: 'duplicate' });
+    mocks.generation++;
+    try {
+      expect(() => update(overlay, { ...receipt, text: 'stale' })).toThrow('PERMISSION_DENIED');
+      expect(voiceInputDataStore.getHistory()).toEqual([
+        expect.objectContaining({ id: originalId, text: 'refined', rawText: 'duplicate' }),
+      ]);
+    } finally {
+      mocks.generation--;
+    }
+    expect(mocks.invokeHandlers.has('voice-input:history:delete-async')).toBe(false);
+  });
+
   it('returns a decodable INTERNAL result from sync history IPC on write failure', () => {
-    registerVoiceInputDataStoreIpc();
+    registerVoiceInputDataStoreIpc(isOverlaySender);
     voiceInputDataStore.getSnapshot();
     const longText = '历史记录'.repeat(80);
     const internal = voiceInputDataStore as unknown as {

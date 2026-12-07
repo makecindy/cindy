@@ -97,6 +97,8 @@ export interface ModelGroupSessionBindingView {
   taskEffortLevel?: string;
   /** 延迟切换待生效时，用户暂存的目标思考强度。 */
   deferredEffort?: string;
+  /** 延迟切换待生效时，用户暂存的目标速度档位。 */
+  deferredFastMode?: boolean | 'ultrafast';
 }
 
 /** 供应商提示缓存默认有效期：未知供应商统一按 5 分钟(model-groups.md §7.1)。 */
@@ -1271,6 +1273,22 @@ export function sanitizeModelGroupSelection(raw: unknown): ModelGroupSelection |
   if (value.deviceId === undefined || value.deviceId === null) return { type: 'route', id };
   const deviceId = modelGroupAgentDeviceId(value.deviceId);
   return deviceId ? { type: 'route', id, deviceId } : null;
+}
+
+/** 仅允许本机自定义路由（排除 `src:` / `auto:` 供应商路由与指向另一台电脑的路由）；用于跨设备同步新建默认。 */
+export function sanitizeLocalCustomModelGroupSelection(
+  raw: unknown,
+): { type: 'route'; id: string } | null {
+  const selection = sanitizeModelGroupSelection(raw);
+  if (
+    !selection ||
+    selection.deviceId ||
+    isExpandedModelGroupId(selection.id) ||
+    isAutoModelGroupId(selection.id)
+  ) {
+    return null;
+  }
+  return { type: 'route', id: selection.id };
 }
 
 /** 发给模式所在那台电脑的选择：那边只认自己的模式，不带位置。 */

@@ -1410,22 +1410,16 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
   });
 });
 
-// Unit: unified hideAutomations classifier aligns with "Sent by automation task" turns and older-host active follow-ups
-// while keeping canonical companion chats and human-replied tasks visible.
+// Unit: unified hideAutomations classifier hides only automation-generated tasks (scheduler, legacy [Schedule],
+// legacy V1 companion routine) and never hides ordinary tasks that started auto follow-up.
 describe('isAutomationHiddenSidebarSession', () => {
-  it('hides automation-generated, automation-sent, and older-host active follow-up tasks without hiding human or canonical chats', () => {
-    const activeRun = { hasActiveFollowUp: true, latestRunAt: 1_700_000_000_000 };
-    const unrunFollowUp = { hasActiveFollowUp: true, latestRunAt: 0 };
-    const pausedRun = { hasActiveFollowUp: false, latestRunAt: 1_700_000_000_000 };
-
+  it('hides only automation-generated sessions and keeps ordinary follow-up tasks visible', () => {
     expect(isAutomationHiddenSidebarSession({ source: 'scheduler', title: 'Daily' })).toBe(true);
-    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717', lastUserTurnFromAutomation: true })).toBe(true);
-    // New host explicitly reports human latest turn -> stays visible even if an active schedule is still attached.
-    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717', lastUserTurnFromAutomation: false }, activeRun)).toBe(false);
-    // Older host omits lastUserTurnFromAutomation -> falls back to active follow-up that has actually fired.
-    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' }, activeRun)).toBe(true);
-    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: 'Group chat' }, unrunFollowUp)).toBe(false);
-    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: 'Paused human chat' }, pausedRun)).toBe(false);
-    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } }, activeRun)).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '[Schedule] Nightly' })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Routine', companion: { role: 'routine' } })).toBe(true);
+    // Ordinary tasks (including those with active follow-up / PR watchers) remain visible.
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717' })).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' })).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } })).toBe(false);
   });
 });

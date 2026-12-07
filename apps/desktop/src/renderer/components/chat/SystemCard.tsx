@@ -24,6 +24,7 @@ import {
   ChevronRight,
   Info,
   Layers,
+  MonitorUp,
   Plug,
   RefreshCw,
   Sparkles,
@@ -98,7 +99,8 @@ interface SystemCardProps {
     | 'bot-direct-message'
     | 'bot-authorization'
     | 'context-rebuild'
-    | 'session-import';
+    | 'session-import'
+    | 'task-move';
   data?: Record<string, unknown>;
   /**
    * 这条自愈记录此刻是否真的在飞（会话有在跑的 turn，且它就是那个 turn 的发起者）。
@@ -1438,6 +1440,39 @@ function ContextRebuildCard({ data }: { data?: Record<string, unknown> }) {
   );
 }
 
+/** The task moved between computers here: one line in both conversations. */
+function TaskMoveSeparator({ data }: { data?: Record<string, unknown> }) {
+  const { t } = useTranslation();
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : '');
+  const from = text(data?.from) || t('taskMove.divider.anotherComputer');
+  const to = text(data?.to) || t('taskMove.divider.anotherComputer');
+  const label = t('taskMove.divider.moved', { from, to });
+  const model =
+    data?.model && typeof data.model === 'object'
+      ? (data.model as { from?: unknown; to?: unknown })
+      : null;
+  const modelNote =
+    model && text(model.from) && text(model.to)
+      ? t('taskMove.divider.modelChanged', { from: text(model.from), to: text(model.to) })
+      : '';
+  return (
+    <div className="flex w-full select-none flex-col items-center gap-1 py-2" role="separator" aria-label={label}>
+      <div className="flex w-full items-center gap-3">
+        <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
+        {/* Both computer names matter here, so a narrow pane wraps the line instead of cutting it. */}
+        <div className="flex max-w-[78%] shrink-0 items-center gap-1.5 rounded-[12px] border border-[var(--msg-tool-card-border)] bg-background/50 px-2.5 py-1 text-11 text-muted-foreground">
+          <MonitorUp size={12} className="shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+        </div>
+        <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
+      </div>
+      {modelNote && (
+        <span className="max-w-[78%] text-center text-11 text-[var(--text-tertiary)]">{modelNote}</span>
+      )}
+    </div>
+  );
+}
+
 const IMPORT_HARNESS_LABEL: Record<string, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 
 /** 任务导入的时间线标记：开头说明来源与原文件夹，结尾一条分隔说明之后由谁接着做。 */
@@ -1647,6 +1682,8 @@ export function SystemCard({
       return <ContextRebuildCard data={data} />;
     case 'session-import':
       return <SessionImportCard data={data} />;
+    case 'task-move':
+      return <TaskMoveSeparator data={data} />;
     case 'learn':
       return <LearnStatusCard data={data} contextSessionId={sessionId} />;
     case 'review':

@@ -56,7 +56,8 @@ describe('remote resource discovery', () => {
     const progress = vi.fn();
     const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, targets, 'en', [], progress, controller.signal);
     await vi.advanceTimersByTimeAsync(0);
-    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ targets: [targets[0]] })]);
+    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ targets: [targets[0]] })],
+      expect.objectContaining({ target: targets[0] }));
     await vi.advanceTimersByTimeAsync(4999);
     expect(invoke).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
@@ -245,7 +246,7 @@ describe('remote resource discovery', () => {
     const previous = [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', targets: [targets[0]] }];
     const progress = vi.fn();
     await expect(discoverRemoteHomeCollections(invoke, targets, 'en', previous, progress)).resolves.toEqual([]);
-    expect(progress).toHaveBeenLastCalledWith([]);
+    expect(progress).toHaveBeenLastCalledWith([], { target: targets[0], manifest: { protocolVersion: 1, collections: [] } });
   });
 
   it('treats an old host as unsupported while retaining collections from newer hosts', async () => {

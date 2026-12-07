@@ -64,6 +64,10 @@ import {
   type AutoReviewUserIntent,
 } from '../shared/auto-review-decision.js';
 import { libraryNativeReadContext } from '../shared/library-native-read.js';
+import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
@@ -743,6 +747,8 @@ interface QueuedPrompt {
 }
 
 interface ActiveTurn {
+  /** Safe host summary until the root agent supplies its own reply after a denial. */
+  pendingAutoDenial?: string;
   usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
   thoughtTokens?: number;
@@ -1163,6 +1169,10 @@ export class AcpSession {
   /** Names the ACP endpoint advertised after session creation. */
   getPluginEngineCommandNames(): readonly string[] {
     return [...this.commandNames];
+  }
+
+  hasAcceptedMcpServer(name: string): boolean {
+    return this.acceptedMcpServers.includes(name);
   }
 
   get capabilities(): Capabilities {
@@ -2017,6 +2027,10 @@ export class AcpSession {
         this.emit(this.translator.handleUpdate(update));
         if (this.turn) {
           if (update.sessionUpdate === 'agent_message_chunk') {
+            const block = asRecord(update.content);
+            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+              delete this.turn.pendingAutoDenial;
+            }
             this.armInTurnTextIdleClose(this.turn);
           } else {
             this.clearInTurnTextIdleClose();
@@ -2187,17 +2201,35 @@ export class AcpSession {
         ? currentRoleText
         : undefined;
       const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
+      let directoryGrantsText = '';
       if (!this.reviewMode) {
         const grantOptions = { bypassPermissions: this.permissionMode === 'bypassPermissions' };
         if (this.initialDirectoryBriefingPending) {
-          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+          directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         } else if (this.directoryGrantsDirty) {
-          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+          directoryGrantsText = formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         } else if (this.compactionDirectoryBriefingPending) {
-          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+          directoryGrantsText = formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions);
         }
+        if (directoryGrantsText) hostParts.push(directoryGrantsText);
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
+      if (consumedInitialBriefing) {
+        this.logger?.info('session startup context footprint', {
+          ...buildStartupContextFootprint({
+            engine: 'acp',
+            sessionMode: deriveContextSessionMode({ reviewMode: this.reviewMode }),
+            systemBlocks: {
+              briefing: baseBriefing,
+              directories: directoryGrantsText,
+              discovery: discoveryText,
+              legacyRole: this.pendingLegacyRoleBriefing,
+              role: roleBriefing?.text ?? restoredRoleText,
+            },
+            mcpServerNames: this.acceptedMcpServers,
+          }),
+        });
+      }
       if (briefing) next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
     }
     if (!this.reviewMode && this.libraryRoot !== undefined) {
@@ -2335,7 +2367,9 @@ export class AcpSession {
           this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
-        this.finishTurn(turn.token, { stopReason });
+        const denialSummary = !turn.cancelTimer && !this.closing && (stopReason === 'end_turn' || stopReason === 'cancelled')
+          ? turn.pendingAutoDenial : undefined;
+        this.finishTurn(turn.token, { stopReason, denialSummary });
       },
       (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
     );
@@ -2416,7 +2450,7 @@ export class AcpSession {
       if (!this.turn) this.armOpenToolCap();
       return;
     }
-    this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled'
+    this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
     // Turn-closing events belong to the turn that just ended, so they are not tagged background.
@@ -3072,6 +3106,18 @@ export class AcpSession {
       }
       return selected(reject);
     };
+    const rejectAutoReview = (reason: string | undefined, policyCause?: string): AcpPermissionOutcome => {
+      this.reportPermissionDenial({
+        source: 'auto-review', cause: 'MCP_APPROVAL_AUTO_BLOCKED', logLevel: 'info',
+        noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
+      });
+      if (!child && this.turn && this.turn === permission) {
+        // A turn summary can be forwarded outside the tool transcript. Only promote host-authored causes.
+        this.turn.pendingAutoDenial = policyCause ? formatPermissionDenial('auto', policyCause)
+          : 'Cindy Auto-review blocked a tool call. The failed tool result contains the reason.';
+      }
+      return rejectDecision(formatPermissionDenial('auto', reason));
+    };
     const rejectMissingAllowOption = (): AcpPermissionOutcome => {
       this.reportPermissionDenial({
         source: 'system',
@@ -3207,14 +3253,7 @@ export class AcpSession {
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
       if (normalizationGeneration !== this.directoryGeneration) {
         const policyCause = 'Directory permissions changed; retry with the current scope.';
-        this.reportPermissionDenial({
-          source: 'auto-review',
-          cause: 'MCP_APPROVAL_AUTO_BLOCKED',
-          logLevel: 'info',
-          noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED',
-          policyCause,
-        });
-        return rejectDecision(formatPermissionDenial('auto', policyCause));
+        return rejectAutoReview(policyCause, policyCause);
       }
 
       const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
@@ -3241,14 +3280,7 @@ export class AcpSession {
         }
         if (inAutoReview && decision.verdict === 'block') {
           const policyCause = decision.policyReason === true ? decision.reason : undefined;
-          this.reportPermissionDenial({
-            source: 'auto-review',
-            cause: 'MCP_APPROVAL_AUTO_BLOCKED',
-            logLevel: 'info',
-            noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED',
-            policyCause,
-          });
-          return rejectDecision(formatPermissionDenial('auto', decision.reason));
+          return rejectAutoReview(decision.reason, policyCause);
         }
         if (inAutoReview) {
           if (decision.unavailable) this.autoReviewUnavailableNotice.notify(decision);

@@ -287,6 +287,9 @@ describe('mobile voice diagnostics', () => {
         new Error('Volcengine SAUC ASR connection timed out after 5000ms'),
       ),
     ).toBe('timeout');
+    expect(classifyMobileVoiceFailure('Realtime audio route configuration changed.')).toBe('engine_configuration_changed');
+    expect(classifyMobileVoiceFailure('Realtime microphone delivery fell behind.')).toBe('capture_overflow');
+    expect(classifyMobileVoiceFailure('Realtime voice input was interrupted by the system.')).toBe('system_interruption');
     expect(classifyMobileVoiceFailure(new Error(SPOKEN))).toBe('other');
   });
 

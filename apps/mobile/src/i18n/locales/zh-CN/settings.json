@@ -73,6 +73,8 @@
       "saveFailed": "未能保存壁纸设置。",
       "static": "静态",
       "dynamic": "动态",
+      "visibilityLabel": "壁纸可见度",
+      "blurLabel": "壁纸模糊",
       "motionLabel": "展示方式",
       "options": {
         "none": "无",
@@ -236,7 +238,12 @@
     "actionReplyPlaceholder": "输入回复",
     "actionNotDelivered": "没有送到电脑，请打开 Cindy 处理。",
     "actionReplyNotDelivered": "回复没有发出，请打开 Cindy 重新发送：{{text}}",
-    "actionRequestEnded": "这条请求已被处理或已过期。"
+    "actionRequestEnded": "这条请求已被处理或已过期。",
+    "liveActivity": "灵动岛与实时活动",
+    "liveActivityHint": "在锁屏和灵动岛上显示进行中的任务。它和消息通知分开设置，互不影响。",
+    "liveActivitySystemOff": "iOS 设置里关闭了 {{appName}} 的「实时活动」，需要在系统设置中开启后才会显示。",
+    "liveActivityOpenSystem": "打开系统设置",
+    "liveActivitySaveFailed": "设置已在本次使用中生效，但未能保存。"
   },
   "about": {
     "sectionTitle": "关于这台手机",
@@ -649,5 +656,14 @@
     "realtimeTierCustomHint": "选择 Cindy AI 或自配的兼容实时语音模型",
     "realtimeTierOptionWithPrice": "{{model}} · 约 {{price}} / 分钟",
     "realtimeCustomModelTitle": "自定义实时语音模型"
+  },
+  "connection": {
+    "title": "连接"
+  },
+  "aboutCindy": {
+    "title": "关于 {{appName}}"
+  },
+  "sharing": {
+    "title": "分享与礼品卡"
   }
 }

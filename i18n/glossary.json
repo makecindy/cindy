@@ -153,6 +153,14 @@
           {
             "text": "ativa",
             "when": "阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。"
+          },
+          {
+            "text": "Ativos",
+            "when": "阳性复数"
+          },
+          {
+            "text": "Ativas",
+            "when": "阴性复数"
           }
         ],
         "id": [
@@ -2007,7 +2015,7 @@
         "id": "Admin grup"
       },
       "checkCase": false,
-      "note": "可管理群资料和成员，但不能替伙伴主人授权工具或私人资料。群设置内可简称管理员 / Admin。"
+      "note": "可管理群资料和成员，但不能替伙伴所属成员授权工具或私人资料。群设置内可简称管理员 / Admin。"
     },
     {
       "id": "group-chat",
@@ -2077,7 +2085,7 @@
         "id": "Pemilik grup"
       },
       "checkCase": false,
-      "note": "Chat Server 的群角色，可由人或伙伴担任；不要与伙伴主人或分工负责人混同。群设置成员行英文可简写 Owner。"
+      "note": "Chat Server 的群角色，可由人或伙伴担任；不要与伙伴所属成员或分工负责人混同。群设置成员行英文可简写 Owner。"
     },
     {
       "id": "group-personal-mask",
@@ -2173,7 +2181,7 @@
         "id": "Serah terima input"
       },
       "checkCase": false,
-      "note": "Agent 遇到需要主人填写的界面（选择、文本、密码、验证码、授权）时，由宿主读出当前一步，主人在本机或远程设备上填写，值只交给宿主、不进模型与记录。不是远程控制。"
+      "note": "Agent 遇到需要用户填写的界面（选择、文本、密码、验证码、授权）时，由宿主读出当前一步，用户在本机或远程设备上填写，值只交给宿主、不进模型与记录。不是远程控制。"
     },
     {
       "id": "invitation-code",
@@ -2760,7 +2768,7 @@
         "id": "Grup model"
       },
       "checkCase": false,
-      "note": "用户把模型供应商里已连接的几个来源合成的可选项（docs/product-rules/model-groups.md），也是设置页与模型选择器那一格的名字。里面是一个个「模式」（几个来源加一种选法，可选推理强度，英文 Mode；2026-11-11 原「模式」并入当时叫「路线」的这一项，2026-11-13 用户决定统一叫「模式」，不再用「路线」）；这个词在模型组语境下这样用，不约束协同模式、计划模式等其它「模式」。与「供应商组」不同：供应商组为一个供应商选电脑，模型组为用到它的任务选来源（新任务、进行中的任务、定时任务等能挑模型的地方，见 model-groups.md §6.3）。"
+      "note": "早期界面名（docs/product-rules/model-groups.md），后整体改称「智能路由」（Smart routing），2026-12-07 起其下两类正式定名为「智能模型」（Smart model，见 smart-model）与「智能供应商」（Smart provider，见 smart-provider）。与「供应商组」不同：供应商组为一个供应商选电脑，智能路由为用到它的任务选来源。"
     },
     {
       "id": "model-id",
@@ -2860,7 +2868,7 @@
         "id": "Pembelajaran malam"
       },
       "checkCase": false,
-      "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴的内置例行任务：到点（默认每天 3:30，可改每周一 3:30）回看上次之后和主人的对话，整理伙伴自己的记忆与技能（合并、拆分、停用、把反复出现的做法转正为技能），每条改动可撤销；没有新对话时不调用模型（docs/product-rules/bot-routines.md「内置夜间学习」）。英文句中小写 nightly learning，故 checkCase 为 false。只出现过一次、等待再次出现的做法叫「在观察的做法 / approaches being watched」，不叫候选技能。先登记为 proposed，等 UI 走查后再定。"
+      "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴的内置例行任务：到点（默认每天 3:30，可改每周一 3:30）回看上次之后和用户的对话，整理伙伴自己的记忆与技能（合并、拆分、停用、把反复出现的做法转正为技能），每条改动可撤销；没有新对话时不调用模型（docs/product-rules/bot-routines.md「内置夜间学习」）。英文句中小写 nightly learning，故 checkCase 为 false。只出现过一次、等待再次出现的做法叫「在观察的做法 / approaches being watched」，不叫候选技能。先登记为 proposed，等 UI 走查后再定。"
     },
     {
       "id": "not-signed-in",
@@ -4639,6 +4647,178 @@
       "checkCase": false
     },
     {
+      "id": "smart-model",
+      "status": "decided",
+      "en": "Smart model",
+      "translations": {
+        "zh-CN": "智能模型",
+        "zh-TW": "智慧模型",
+        "ja": "スマートモデル",
+        "ko": "스마트 모델",
+        "es": "Modelo inteligente",
+        "fr": "Modèle intelligent",
+        "de": "Smartes Modell",
+        "pt-PT": "Modelo inteligente",
+        "pt-BR": "Modelo inteligente",
+        "zh-Hant-x-lzh": "智慧模型",
+        "zh-Hans-x-lzh": "智能模型",
+        "id": "Model cerdas"
+      },
+      "alsoAllowed": {
+        "es": [
+          {
+            "text": "modelo inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modelos inteligentes",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "modèle intelligent",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modèles intelligents",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "de": [
+          {
+            "text": "smartes Modell",
+            "when": "句中不定冠词后的小写形态。"
+          },
+          {
+            "text": "Smarte Modelle",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "modelo inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modelos inteligentes",
+            "when": "复数列表或页签标题。"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "modelo inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Modelos inteligentes",
+            "when": "复数列表或页签标题。"
+          }
+        ]
+      },
+      "forbidden": {
+        "zh-CN": [
+          "自定义路由"
+        ],
+        "zh-TW": [
+          "自訂路由"
+        ]
+      },
+      "checkCase": false,
+      "note": "2026-12-07 用户裁决：智能路由下把几个指定模型合为一个可选项的路由类型由「自定义路由」改名为「智能模型」（与「智能供应商」成对），模型选择器顶部二级页签也统一叫「智能模型」。"
+    },
+    {
+      "id": "smart-provider",
+      "status": "decided",
+      "en": "Smart provider",
+      "translations": {
+        "zh-CN": "智能供应商",
+        "zh-TW": "智慧供應商",
+        "ja": "スマートプロバイダー",
+        "ko": "스마트 제공자",
+        "es": "Proveedor inteligente",
+        "fr": "Fournisseur intelligent",
+        "de": "Smarter Anbieter",
+        "pt-PT": "Fornecedor inteligente",
+        "pt-BR": "Provedor inteligente",
+        "zh-Hant-x-lzh": "智慧供方",
+        "zh-Hans-x-lzh": "智能供方",
+        "id": "Penyedia cerdas"
+      },
+      "alsoAllowed": {
+        "es": [
+          {
+            "text": "proveedor inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Proveedores inteligentes",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "fournisseur intelligent",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Fournisseurs intelligents",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "de": [
+          {
+            "text": "smarter Anbieter",
+            "when": "句中不定冠词后的小写形态。"
+          },
+          {
+            "text": "smarten Anbieters",
+            "when": "句中属格屈折形态。"
+          },
+          {
+            "text": "Smarte Anbieter",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "fornecedor inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Fornecedores inteligentes",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "provedor inteligente",
+            "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Provedores inteligentes",
+            "when": "复数列表或分组标题。"
+          }
+        ],
+        "id": [
+          {
+            "text": "penyedia cerdas",
+            "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
+          }
+        ]
+      },
+      "forbidden": {
+        "zh-CN": [
+          "合并的供应商"
+        ],
+        "zh-TW": [
+          "合併的供應商"
+        ]
+      },
+      "checkCase": false,
+      "note": "2026-12-07 用户裁决：智能路由下合并同一家或几个来源、模型照常自己选的路由类型由「合并的供应商」改名为「智能供应商」，与「智能模型」组成一套统一的「智能路由」命名体系。"
+    },
+    {
       "id": "smart-subagent-routing",
       "status": "proposed",
       "en": "Smart routing",
@@ -5052,7 +5232,7 @@
         "id": "Skill inti"
       },
       "checkCase": false,
-      "note": "伙伴能力页的第一组：所有伙伴相同、常驻、随 Cindy 更新、不能关闭或修改的编排技能（内部名 teammate-guide；docs/product-rules/cindy-bots-runtime.md §6「伙伴技能分层」；2026-11-08 起 V2 伙伴的主人对话不再挂载它）。不叫「基础技能」「基座」。先登记为 proposed，等 UI 走查后再定。"
+      "note": "伙伴能力页的第一组：所有伙伴相同、常驻、随 Cindy 更新、不能关闭或修改的编排技能（内部名 teammate-guide；docs/product-rules/cindy-bots-runtime.md §6「伙伴技能分层」；2026-11-08 起 V2 伙伴的用户主对话不再挂载它）。不叫「基础技能」「基座」。先登记为 proposed，等 UI 走查后再定。"
     },
     {
       "id": "teammate-system-skills",
@@ -5066,7 +5246,7 @@
         "id": "Skill sistem"
       },
       "checkCase": false,
-      "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴能力页的第二组：待办、例行任务、工作台与跟进，默认开启，主人可按伙伴单独关闭；关闭时提示词、工具与后台动作一起停（同上）。不叫「内置技能」，以免与本机内置技能混淆。先登记为 proposed。"
+      "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴能力页的第二组：待办、例行任务、工作台与跟进，默认开启，用户可按伙伴单独关闭；关闭时提示词、工具与后台动作一起停（同上）。不叫「内置技能」，以免与本机内置技能混淆。先登记为 proposed。"
     },
     {
       "id": "teammate-todo",
@@ -5405,6 +5585,92 @@
       },
       "note": "设置 → 自动操作里，把系统 Chrome / Edge / Brave 当前 profile 的 cookie 与保存的密码快照到 Agent 专用浏览器。不是接管日常窗口。不要译成 real profile / 真实配置文件。",
       "checkCase": false
+    },
+    {
+      "id": "user",
+      "status": "decided",
+      "en": "User",
+      "translations": {
+        "zh-CN": "用户",
+        "zh-TW": "使用者",
+        "ja": "ユーザー",
+        "ko": "사용자",
+        "es": "usuario",
+        "fr": "utilisateur",
+        "de": "Benutzer",
+        "pt-PT": "utilizador",
+        "pt-BR": "usuário",
+        "zh-Hant-x-lzh": "使用者",
+        "zh-Hans-x-lzh": "用户",
+        "id": "pengguna"
+      },
+      "checkCase": false,
+      "forbidden": {
+        "zh-CN": [
+          "主人",
+          "主仆",
+          "仆人"
+        ],
+        "zh-TW": [
+          "主人",
+          "主僕",
+          "僕人"
+        ],
+        "zh-Hans-x-lzh": [
+          "主人",
+          "主仆",
+          "仆人"
+        ],
+        "zh-Hant-x-lzh": [
+          "主人",
+          "主僕",
+          "僕人"
+        ],
+        "ja": [
+          "ご主人",
+          "主様"
+        ],
+        "ko": [
+          "주인"
+        ]
+      },
+      "minorityByDesign": {
+        "zh-Hans-x-lzh": "文言版面向当前操作者常用第二人称「君」，泛指用户时用「用户」；严禁使用「主人」「之主」等主仆称谓。",
+        "zh-Hant-x-lzh": "文言版面向當前操作者常用第二人稱「君」，泛指使用者時用「使用者」；嚴禁使用「主人」「之主」等主僕稱謂。"
+      },
+      "note": "产品与提示词禁止以主仆关系表达人与 Cindy、伙伴或设备的关系。面向人优先直呼姓名，泛指时使用「用户 / 本人 / 所属成员 / 绑定用户 / 拥有者」等中性称谓；严禁在任何界面文案、提示词、文档与注释中使用「主人」「主仆」「仆人」「之主」「ご主人」「主様」「주인」。",
+      "alsoAllowed": {
+        "es": [
+          {
+            "text": "Usuario",
+            "when": "句首或标题大写首字母。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "Utilisateur",
+            "when": "句首或标题大写首字母。"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "Utilizador",
+            "when": "句首或标题大写首字母。"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "Usuário",
+            "when": "句首或标题大写首字母。"
+          }
+        ],
+        "id": [
+          {
+            "text": "Pengguna",
+            "when": "句首或标题大写首字母。"
+          }
+        ]
+      }
     },
     {
       "id": "voice-dictionary",

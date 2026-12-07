@@ -1,7 +1,7 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 /**
  * 个人 IM 机器人页的「群聊和私聊」（设置 → IM 机器人 → 某平台；Discord 是频道）：版式照微信插件的
- * 「会话设置」（2026-11-24 主人裁决：要和微信插件一样；2026-11-30 去掉外层「展开」，私聊也能单独设置）。
+ * 「会话设置」（2026-11-24 产品裁决：要和微信插件一样；2026-11-30 去掉外层「展开」，私聊也能单独设置）。
  * 飞书、Telegram、Discord、钉钉、企业微信同一份。
  *
  * - 打开机器人页就是一张列表：第一行固定是「私聊」（机器人所有私聊共用一条设置），其后一行一个群：头像、
@@ -222,10 +222,15 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
     }
   };
 
-  const chatName = (chat: ImChatSettingsView) =>
-    chat.kind === 'dm'
-      ? t(`${K}.dm.name`)
-      : chat.name ?? t(chat.kind === 'channel' ? `${K}.unnamedChannel` : `${K}.unnamed`, { id: chat.chatId.slice(-6) });
+  const chatName = (chat: ImChatSettingsView) => {
+    if (chat.kind === 'dm') return t(`${K}.dm.name`);
+    if (chat.name) return chat.name;
+    const id = chat.chatId.slice(-6);
+    if (channel === 'wecom') {
+      return t('chat.userMessage.sourceIds.group', { id: chat.chatId.length > 6 ? `…${id}` : id });
+    }
+    return t(chat.kind === 'channel' ? `${K}.unnamedChannel` : `${K}.unnamed`, { id });
+  };
 
   const all = list?.chats ?? [];
   const dm = all.find((chat) => chat.kind === 'dm') ?? null;

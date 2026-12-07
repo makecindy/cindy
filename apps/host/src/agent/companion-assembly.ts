@@ -63,6 +63,7 @@ export function createHostCompanionAssembly(ports: {
     | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
   supportsProjectAutomation(): boolean;
+  onProfileChanged?(botId: string): void;
   changed(): void;
   log: CompanionLog;
   media?: RuntimePorts['media'];
@@ -142,7 +143,11 @@ export function createHostCompanionAssembly(ports: {
         closeSession: ports.input.closeRuntime,
         stopRetiredTask: ports.input.stopCompanion,
         withTaskInputSuspended: ports.input.withTaskInputSuspended,
-        onChanged(botId) { for (const notify of listeners) notify(botId); },
+        onChanged(botId) {
+          if (!current()) return;
+          ports.onProfileChanged?.(botId);
+          for (const notify of listeners) notify(botId);
+        },
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
           ...ports.coordination,

@@ -48,6 +48,8 @@ export interface GhostComposerListOptions {
   iconRefs: 1;
   /** Icon tags the controller already holds for this host. */
   knownIcons?: string[];
+  /** Omit all inline `iconDataUrl` bytes (e.g. send-time command expansion). */
+  omitIcons?: boolean;
 }
 
 export const ghostComposerListSchema = z.array(ghostComposerEntrySchema);
