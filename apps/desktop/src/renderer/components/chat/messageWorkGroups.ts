@@ -19,7 +19,7 @@ import type { GeneratedFileRef } from '@/lib/generatedFiles';
 import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 import type { TodoItem } from './TodoListCard';
 import type { ToolMediaItem } from './AgentActionRow';
-import type { BotStartedTask } from './BotStartedTasks';
+import type { BotStartedTask } from '../../../shared/companionTaskDispatch';
 
 export type MessageRenderItem = {
   type: 'message';

@@ -89,7 +89,8 @@ import { AutomationOriginBadge } from '../AutomationOriginBadge';
 import { MessageSourceLabels } from '../MessageSourceLabels';
 import { SessionHandoffCard } from '../SessionHandoffCard';
 import { SessionLinkChip } from '../SessionLinkChip';
-import { BotStartedTasks, BotStartedTasksFooter, BotTaskLetterOpen, resolveLinkedTaskStatus } from '../BotStartedTasks';
+import { BotStartedTasks, BotStartedTasksFooter, BotTaskLetterOpen, collectBotStartedTasks, resolveLinkedTaskStatus } from '../BotStartedTasks';
+import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
@@ -132,6 +133,28 @@ describe('sidebar-embedded session navigation boundary', () => {
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { writeText: mocks.writeText },
     });
+  });
+
+  // A receipt stays actionable while its tool step is folded and after later sends to the same task.
+  it.each(['standalone', 'footer'])('shows the picked route and explicit rejection in the %s receipt', (variant) => {
+    const receipt = (toolUseId: string, content: object) => [
+      { role: 'tool_use', toolName: 'send_to_session', toolUseId },
+      { role: 'tool_result', content: JSON.stringify(content), toolUseId },
+    ];
+    const messages = [
+      ...receipt('one', { ok: true, wake_kind: 'provisioning', target_session_id: 'task-a',
+        target_title: 'Write tests', agent_kind: 'codex', model: 'gpt-5.5', effort: 'high', model_route_source: 'local-task-default' }),
+      ...receipt('two', { ok: true, wake_kind: 'queued', target_session_id: 'task-a',
+        agent_kind: 'codex', model: 'different-model', model_route_source: 'existing-task' }),
+      ...receipt('three', { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', data: { model_route_source: 'task-request' } }),
+      ...receipt('ordinary-error', { ok: false, errorCode: 'INVALID_ARGS', data: { hint: 'Not a routing failure' } }),
+    ] as ChatMessage[];
+    const tasks = collectBotStartedTasks(messages);
+    render(variant === 'standalone' ? <BotStartedTasks tasks={tasks} /> : <BotStartedTasksFooter tasks={tasks} />);
+    expect(screen.getByText('Codex · GPT-5.5 · effortLevels.high · chat.botStartedTasks.route.localDefault')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('chat.botStartedTasks.route.requestUnavailable');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.queryByText(/Different Model/)).toBeNull();
   });
 
   // Regression: a device::task receipt used to render inert text. Existing link tests

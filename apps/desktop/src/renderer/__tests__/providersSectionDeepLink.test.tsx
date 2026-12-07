@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsSearchNavigationContext } from '../components/settings/SettingsSearchNavigation';
 import { providersSettings } from '../components/settings/ProvidersSection.settings-search';
+import { BuddyModelSettings } from '../components/settings/BuddyModelSettings';
 import { SettingsEscapeHarness } from '../components/settings/__tests__/SettingsEscapeHarness';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
@@ -87,6 +88,7 @@ vi.mock('@/hooks/useProviders', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => null,
   useOptionalAuthDeviceId: () => null,
+  useOptionalDataOwnerGeneration: () => null,
   useAuth: () => ({ mode: 'local', exitLocalMode: vi.fn(async () => undefined) }),
 }));
 
@@ -110,6 +112,7 @@ vi.mock('@/hooks/useModelAccessStatus', () => ({
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmSpy }),
+  useOptionalConfirmDialog: () => null,
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -177,6 +180,7 @@ import { useProviderSubscriptionCard } from '@/components/settings/useProviderSu
 import { __testing as localProviderGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
 import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
+import { __resetAvailableAgentsCacheForTest } from '@/hooks/useAvailableAgents';
 
 vi.mock('@/components/settings/useProviderSubscriptionCard', () => ({
   useProviderSubscriptionCard: vi.fn(() => null),
@@ -277,6 +281,7 @@ beforeEach(() => {
       onChanged: vi.fn(() => () => undefined),
     },
     maker: {
+      listAvailableAgents: vi.fn(async () => ['claude-code', 'codex', 'pi']),
       listProviders: vi.fn(async () => ({ providers: providersState.providers, dataOwnerId: 'owner', ownerGeneration: 1 })),
       setProviderPresentation: vi.fn(async () => ({ ok: true })),
       providerOAuthLogout: vi.fn(async () => ({ ok: true })),
@@ -2045,6 +2050,79 @@ describe('opening the providers page on Smart routing', () => {
     const view = render(<MemoryRouter initialEntries={[`/settings${search}`]}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
     return { onRoutingChange, view };
   }
+
+  it.each([false, true])('offers the companion task model only with embedded execution (hostClientMode=%s)', async (hostClientMode) => {
+    const readPreference = vi.fn(async () => null);
+    Object.assign(window.electronAPI, { hostClientMode });
+    Object.assign(window.electronAPI.maker, { companionTaskModelGet: readPreference });
+    render(<MemoryRouter><BuddyModelSettings /></MemoryRouter>);
+    const buddies = within(screen.getByTestId('model-settings-buddies'));
+    const selector = { name: /^modelGroups\.companionTaskModel\.title:/ };
+    if (hostClientMode) {
+      expect(buddies.queryByRole('button', selector)).toBeNull();
+      expect(readPreference).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(buddies.getByRole('button', selector)).toHaveProperty('disabled', false));
+      expect(readPreference).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('offers only registered built-in engines even when a saved and catalogued Pi model is still present', async () => {
+    __resetAvailableAgentsCacheForTest();
+    const roster = Promise.withResolvers<['codex']>();
+    const projected = { id: 'pi-projected', name: 'Catalogued Pi model', contextWindow: 200_000, efforts: [], defaultEffort: null };
+    providersState.order = ['openai'];
+    providersState.providers = [makeProvider('openai', {
+      name: 'Fixture provider', connected: true, agents: ['codex', 'pi'],
+      auth: { method: 'oauth', native: 'codex' }, access: { kind: 'subscription', product: 'Fixture' },
+      routing: {
+        codex: { upstream: 'https://fixture.example/v1', authStrategy: 'oauth-passthrough' },
+        pi: { upstream: 'https://fixture.example/v1', authStrategy: 'oauth-passthrough', wireProtocol: 'openai-chat' },
+      },
+      models: { codex: [{ ...projected, id: 'codex-registered', name: 'Registered Codex model' }], pi: [projected] },
+    })];
+    Object.assign(window.electronAPI.maker, {
+      listAvailableAgents: vi.fn(() => roster.promise),
+      companionTaskModelGet: vi.fn(async () => ({ agentKind: 'pi', model: projected.id, providerId: 'openai' })),
+    });
+    try {
+      render(<MemoryRouter><BuddyModelSettings /></MemoryRouter>);
+      const selector = { name: /^modelGroups\.companionTaskModel\.title:/ };
+      await waitFor(() => expect(screen.getByRole('button', selector)).toHaveProperty('disabled', false));
+      fireEvent.click(screen.getByRole('button', selector));
+      const getList = () => within(screen.getByRole('listbox', { name: 'newChat.modelSelector.modelListAria' }));
+      await screen.findByRole('listbox', { name: 'newChat.modelSelector.modelListAria' });
+      expect(getList().queryByText(projected.name)).toBeNull();
+      expect(getList().queryByText('Registered Codex model')).toBeNull();
+      await act(async () => roster.resolve(['codex']));
+      await waitFor(() => expect(getList().getByText('Registered Codex model')).toBeTruthy());
+      expect(getList().queryByText(projected.name)).toBeNull();
+    } finally {
+      cleanup();
+      __resetAvailableAgentsCacheForTest();
+    }
+  });
+
+  it('requires an explicit recovery action after a failed read and keeps it available after a failed write', async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error('backup failed')).mockResolvedValueOnce(null);
+    Object.assign(window.electronAPI.maker, {
+      companionTaskModelGet: vi.fn().mockRejectedValue(new Error('unreadable preference')),
+      companionTaskModelSet: save,
+    });
+    render(<MemoryRouter><BuddyModelSettings /></MemoryRouter>);
+    const recover = { name: 'modelGroups.companionTaskModel.recover' };
+    const selector = { name: /^modelGroups\.companionTaskModel\.title:/ };
+    const recoverButton = await screen.findByRole('button', recover);
+    expect(screen.queryByRole('button', selector)).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(recoverButton));
+    expect(save).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({ ownerGeneration: expect.any(Number) }), true);
+    expect(screen.getByRole('button', recover)).toHaveProperty('disabled', false);
+    await act(async () => fireEvent.click(screen.getByRole('button', recover)));
+    expect(screen.queryByRole('button', recover)).toBeNull();
+    expect(screen.getByRole('button', selector)).toHaveProperty('disabled', false);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
     // Keep cold module transforms out of the assertion timeout while still rendering the real lazy panels.

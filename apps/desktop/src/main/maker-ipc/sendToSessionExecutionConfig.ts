@@ -1,6 +1,8 @@
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
+import type { CompanionTaskModelSource } from '../../shared/companionTaskDispatch.js';
+import type { CompanionTaskModel } from '../../shared/companionTaskModelSettings.js';
 
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -50,6 +52,20 @@ export interface SendToSessionExecutionOverrides {
   model?: string;
   effort?: Effort;
   fastMode?: boolean | 'ultrafast';
+}
+
+/** The saved route applies only before inheriting the companion chat's route or model group. */
+export function selectCompanionTaskModel(
+  explicitModelGroup: string | undefined,
+  overrides: SendToSessionExecutionOverrides | undefined,
+  readDefault: () => CompanionTaskModel | null,
+): { source: Exclude<CompanionTaskModelSource, 'existing-task'>; defaultModel?: CompanionTaskModel } {
+  if (explicitModelGroup || overrides?.agentKind !== undefined || overrides?.model !== undefined || overrides?.providerId !== undefined) {
+    return { source: 'task-request' };
+  }
+  const defaultModel = readDefault();
+  if (defaultModel) return { source: 'local-task-default', defaultModel };
+  return { source: overrides?.effort !== undefined || overrides?.fastMode !== undefined ? 'task-request' : 'companion-chat' };
 }
 
 export type SendToSessionExecutionConfigResult =
@@ -505,6 +521,7 @@ export async function resolveSendToSessionCreateRoute(
     /** undefined = 继承来源；null = 本机；字符串 = 那台电脑或分享。SSH 来源不接受显式位置。 */
     requestedAgentDeviceId?: string | null;
     overrides?: SendToSessionExecutionOverrides;
+    companionDefault?: CompanionTaskModel;
   },
   deps: {
     isSelfDeviceId: (deviceId: string) => boolean;
@@ -541,13 +558,19 @@ export async function resolveSendToSessionCreateRoute(
     };
   }
   const locationChanged = agentDeviceId !== params.sourceAgentDeviceId;
-  const overrides = params.overrides ?? {};
+  const { companionDefault } = params;
+  const source = companionDefault ? { ...params.source, effort: undefined, fastMode: false } : params.source;
+  const overrides = companionDefault ? {
+    ...companionDefault,
+    effort: params.overrides?.effort ?? companionDefault.effort,
+    fastMode: params.overrides?.fastMode ?? false,
+  } : params.overrides ?? {};
   const hasOverrides = overrides.agentKind !== undefined
     || overrides.model !== undefined
     || overrides.providerId !== undefined
     || overrides.effort !== undefined
     || overrides.fastMode !== undefined;
-  const targetAgentKind: EngineKind = overrides.agentKind ?? params.source.agentKind;
+  const targetAgentKind: EngineKind = overrides.agentKind ?? source.agentKind;
 
   if (targetAgentKind === 'acp') {
     if (params.sourceIsSsh) {
@@ -566,13 +589,13 @@ export async function resolveSendToSessionCreateRoute(
     }
     // 继承远程插件引擎来源且未修改任何配置时，不额外发网络探测，沿用既有打开路径。
     if (!locationChanged && !hasOverrides && agentDeviceId !== null) {
-      return { ok: true, agentDeviceId, config: { ...params.source, fastMode: false } };
+      return { ok: true, agentDeviceId, config: { ...source, fastMode: false } };
     }
     let engines: readonly PluginEngineView[];
     if (agentDeviceId === null) {
       if (!deps.readLocalPluginEngines) {
         if (!locationChanged && !hasOverrides) {
-          return { ok: true, agentDeviceId, config: { ...params.source, fastMode: false } };
+          return { ok: true, agentDeviceId, config: { ...source, fastMode: false } };
         }
         return {
           ok: false,
@@ -592,7 +615,7 @@ export async function resolveSendToSessionCreateRoute(
       try {
         engines = await deps.readDevicePluginEngines(agentDeviceId);
       } catch (err) {
-        if (!locationChanged && params.source.agentKind === 'acp') throw err;
+        if (!locationChanged && source.agentKind === 'acp') throw err;
         return {
           ok: false,
           errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
@@ -603,7 +626,7 @@ export async function resolveSendToSessionCreateRoute(
       }
     }
     const resolved = resolveSendToSessionPluginEngineConfig({
-      source: params.source,
+      source,
       overrides,
       engines,
       agentDeviceId,
@@ -622,7 +645,7 @@ export async function resolveSendToSessionCreateRoute(
   if (overrides.providerId !== undefined && (agentDeviceId !== null || params.sourceIsSsh)) {
     return { ok: false, errorCode: 'INVALID_ARGS', message: 'provider_id 仅支持本机供应商连接。' };
   }
-  if (!locationChanged && !hasOverrides) return { ok: true, agentDeviceId, config: params.source };
+  if (!locationChanged && !hasOverrides) return { ok: true, agentDeviceId, config: source };
 
   const agentKind: AgentKind = targetAgentKind;
   let routing: SendToSessionRoutingSnapshot;
@@ -643,7 +666,7 @@ export async function resolveSendToSessionCreateRoute(
       };
     }
   }
-  const fromPluginEngine = params.source.agentKind === 'acp';
+  const fromPluginEngine = source.agentKind === 'acp';
   const builtInSource: SendToSessionExecutionConfig = fromPluginEngine
     ? {
         agentKind,
@@ -653,18 +676,18 @@ export async function resolveSendToSessionCreateRoute(
         providerId: undefined,
       }
     : {
-        agentKind: params.source.agentKind as AgentKind,
-        model: params.source.model,
-        effort: params.source.effort,
-        fastMode: params.source.fastMode,
-        providerId: params.source.providerId,
+        agentKind: source.agentKind as AgentKind,
+        model: source.model,
+        effort: source.effort,
+        fastMode: source.fastMode,
+        providerId: source.providerId,
       };
   const resolved = resolveSendToSessionExecutionConfig({
     source: builtInSource,
     overrides: { ...overrides, agentKind },
     ...routing,
     locationChanged,
-    forceRouteChanged: fromPluginEngine,
+    forceRouteChanged: fromPluginEngine || !!companionDefault,
   });
   return resolved.ok ? { ok: true, agentDeviceId, config: resolved.config }
     : { ok: false, errorCode: resolved.errorCode, message: resolved.message };

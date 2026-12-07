@@ -5,7 +5,7 @@
  * receipts of the turn, not from what the reply says.
  */
 import { useId, useSyncExternalStore } from 'react';
-import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleAlert, CornerDownLeft, CornerDownRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
@@ -17,6 +17,10 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
+import { formatModelShortLabel } from '@/lib/modelShortLabel';
+import type { BotStartedTask, BotStartedTaskLink, CompanionTaskModelSource, CompanionTaskRouteFailure } from '../../../shared/companionTaskDispatch';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
@@ -31,13 +35,6 @@ import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore'
 
 import { CHAT_COLOR_TRANSITION_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
 import type { RenderItem } from './messageWorkGroups';
-
-export interface BotStartedTask {
-  sessionId: string;
-  /** Title from the receipt; the live title wins when this computer knows the task. */
-  title: string | null;
-  created: boolean;
-}
 
 function isSendToSession(message: ChatMessage): boolean {
   const name = message.toolName ?? '';
@@ -62,9 +59,15 @@ function receiptOf(content: unknown): Record<string, unknown> | null {
     }
     return value && typeof value === 'object' ? value as Record<string, unknown> : null;
   };
-  const receipt = read(content);
-  return receipt?.ok === true && typeof receipt.target_session_id === 'string' ? receipt : null;
+  return read(content);
 }
+
+const MODEL_ROUTE_SOURCE_LABEL = {
+  'task-request': 'chat.botStartedTasks.route.request',
+  'local-task-default': 'chat.botStartedTasks.route.localDefault',
+  'companion-chat': 'chat.botStartedTasks.route.companionChat',
+  'existing-task': 'chat.botStartedTasks.route.existingTask',
+} as const satisfies Record<CompanionTaskModelSource, string>;
 
 function parseLinkedSessionTarget(sessionId: string | undefined): { sessionId: string; deviceId?: string } | null {
   if (!sessionId) return null;
@@ -82,16 +85,36 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
     if (message.role !== 'tool_result' || !message.toolUseId || !sends.has(message.toolUseId)) continue;
     const receipt = receiptOf(message.content);
     if (!receipt) continue;
+    if (receipt.ok === false) {
+      const { data } = receipt;
+      const source = data && typeof data === 'object' && 'model_route_source' in data ? data.model_route_source : null;
+      if (source === 'task-request' || source === 'local-task-default') {
+        tasks.set(`failure:${message.toolUseId}`, { failure: source, toolUseId: message.toolUseId });
+      }
+      continue;
+    }
+    if (receipt.ok !== true || typeof receipt.target_session_id !== 'string') continue;
     const taskLink = typeof receipt.task_link === 'string' && parseSessionDeepLinkHref(receipt.task_link.trim())
       ? receipt.task_link.trim()
       : null;
-    const sessionId = taskLink ?? (receipt.target_session_id as string);
+    const sessionId = taskLink ?? receipt.target_session_id;
     const previous = tasks.get(sessionId);
+    const previousLink = previous && !('failure' in previous) ? previous : undefined;
+    const source = receipt.model_route_source;
+    const startedHere = receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning';
+    let route = previousLink?.route;
+    if ((!route || startedHere) && typeof source === 'string' && Object.hasOwn(MODEL_ROUTE_SOURCE_LABEL, source)
+      && typeof receipt.agent_kind === 'string' && typeof receipt.model === 'string' && receipt.model) {
+      route = { source: source as CompanionTaskModelSource, agentKind: receipt.agent_kind, model: receipt.model,
+        effort: typeof receipt.effort === 'string' ? receipt.effort : undefined,
+        providerId: typeof receipt.provider_id === 'string' ? receipt.provider_id : undefined };
+    }
     tasks.set(sessionId, {
       sessionId,
       title: typeof receipt.target_title === 'string' && receipt.target_title.trim()
-        ? receipt.target_title.trim() : previous?.title ?? null,
-      created: previous?.created === true || receipt.wake_kind === 'created' || receipt.wake_kind === 'provisioning',
+        ? receipt.target_title.trim() : previousLink?.title ?? null,
+      created: previousLink?.created === true || startedHere,
+      ...(route ? { route } : {}),
     });
   }
   return [...tasks.values()];
@@ -240,7 +263,34 @@ function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null;
 /** The pill every task reference in a teammate chat uses: a started task, a letter from a task. */
 export const BOT_TASK_PILL_CLASS = 'inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 text-13 text-[var(--msg-assistant-text)]';
 
-function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId?: string }) {
+function TaskRoute({ route, hostSessionId }: { route: NonNullable<BotStartedTaskLink['route']>; hostSessionId?: string }) {
+  const { t } = useTranslation();
+  const deviceId = getStickySessionDeviceId(hostSessionId);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const plugin = route.agentKind === 'acp';
+  const identity = usePluginEngineIdentity(plugin ? route.providerId : undefined,
+    deviceId && deviceId !== 'local' && deviceId !== selfDeviceId ? deviceId : undefined, { readRemote: false });
+  const engine = plugin ? identity.name : route.agentKind === 'claude-code' || route.agentKind === 'cc'
+    ? 'Claude Code' : route.agentKind === 'codex' ? 'Codex' : route.agentKind === 'pi' ? 'Pi' : route.agentKind;
+  const model = plugin && route.model === PLUGIN_ENGINE_DEFAULT_MODEL ? t('newChat.pluginEngines.defaultModel')
+    : formatModelShortLabel(route.model) || route.model;
+  const details = [engine, model, route.effort && t(`effortLevels.${route.effort}`, { defaultValue: route.effort }),
+    t(MODEL_ROUTE_SOURCE_LABEL[route.source])].filter(Boolean).join(' · ');
+  const title = route.model === model || (plugin && route.model === PLUGIN_ENGINE_DEFAULT_MODEL) ? details : `${details} (${route.model})`;
+  return <span className="min-w-0 break-words pl-5 text-12 text-[var(--text-secondary)]" title={title}>{details}</span>;
+}
+
+function TaskRouteFailure({ source }: { source: CompanionTaskRouteFailure }) {
+  const { t } = useTranslation();
+  return (
+    <div role="status" className="flex min-w-0 basis-full items-start gap-1.5 text-12 text-[var(--error-fg)]">
+      <CircleAlert size={14} aria-hidden className="mt-0.5 shrink-0" />
+      <span>{t(source === 'local-task-default' ? 'chat.botStartedTasks.route.defaultUnavailable' : 'chat.botStartedTasks.route.requestUnavailable')}</span>
+    </div>
+  );
+}
+
+function TaskChip({ task, hostSessionId }: { task: BotStartedTaskLink; hostSessionId?: string }) {
   const { t } = useTranslation();
   const title = useLinkedTaskTitle(task.sessionId, hostSessionId, task.title) || t('chat.botStartedTasks.untitled');
   const open = useOpenLinkedTask(task.sessionId, hostSessionId);
@@ -271,7 +321,7 @@ function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId
   );
 }
 
-function TaskLink({ task, hostSessionId }: { task: BotStartedTask; hostSessionId?: string }) {
+function TaskLink({ task, hostSessionId }: { task: BotStartedTaskLink; hostSessionId?: string }) {
   const { t } = useTranslation();
   const title = useLinkedTaskTitle(task.sessionId, hostSessionId, task.title) || t('chat.botStartedTasks.untitled');
   const open = useOpenLinkedTask(task.sessionId, hostSessionId);
@@ -300,7 +350,12 @@ export function BotStartedTasksFooter({ tasks, hostSessionId }: { tasks: readonl
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   return (
     <div className="mt-2 flex flex-col gap-1" data-testid="bot-started-tasks">
-      {tasks.map((task) => <TaskLink key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
+      {tasks.map((task) => 'failure' in task
+        ? <TaskRouteFailure key={task.toolUseId} source={task.failure} />
+        : <div key={task.sessionId} className="flex min-w-0 flex-col">
+            <TaskLink task={task} hostSessionId={hostSessionId} />
+            {task.route && <TaskRoute route={task.route} hostSessionId={hostSessionId} />}
+          </div>)}
     </div>
   );
 }
@@ -332,11 +387,18 @@ export function BotStartedTasks({ tasks, hostSessionId }: { tasks: readonly BotS
   if (tasks.length === 0 || isSharedTaskPeer(getStickySessionDeviceId(hostSessionId) ?? '')) return null;
   return (
     <div className="my-1 flex max-w-[680px] flex-col gap-2" data-testid="bot-started-tasks">
-      <span className="text-12 font-medium text-[var(--text-secondary)]">
-        {t(tasks.some((task) => task.created) ? 'chat.botStartedTasks.started' : 'chat.botStartedTasks.handedTo')}
-      </span>
+      {tasks.some((task) => !('failure' in task)) && (
+        <span className="text-12 font-medium text-[var(--text-secondary)]">
+          {t(tasks.some((task) => task.created) ? 'chat.botStartedTasks.started' : 'chat.botStartedTasks.handedTo')}
+        </span>
+      )}
       <div className="flex flex-wrap gap-2">
-        {tasks.map((task) => <TaskChip key={task.sessionId} task={task} hostSessionId={hostSessionId} />)}
+        {tasks.map((task) => 'failure' in task
+          ? <TaskRouteFailure key={task.toolUseId} source={task.failure} />
+          : <div key={task.sessionId} className="flex min-w-0 flex-col items-start">
+              <TaskChip task={task} hostSessionId={hostSessionId} />
+              {task.route && <TaskRoute route={task.route} hostSessionId={hostSessionId} />}
+            </div>)}
       </div>
     </div>
   );

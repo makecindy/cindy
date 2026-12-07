@@ -94,6 +94,7 @@ export type SendToSessionCallback = (params: {
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string | null;
+      modelRouteSource?: 'task-request' | 'local-task-default' | 'companion-chat' | 'existing-task';
     },
     | "REMOTE_UNSUPPORTED"
     | "REMOTE_DEVICE_OFFLINE"
@@ -116,7 +117,7 @@ export type SendToSessionCallback = (params: {
     | "HOST_NOT_READY"
     | "TASK_MOVED"
     | "TASK_MOVING"
-  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt }
+  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt; modelRouteFailure?: 'task-request' | 'local-task-default' }
 >;
 
 /**
@@ -208,14 +209,14 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   ...(supportsRemote ? [
     "- 目标在另一台电脑:target_session_id 传 deviceId::sessionId(history 类目 list_sessions 用 device 参数查到的 id 就是这个形式),消息经远程控制通道发给那台电脑上的既有任务,对方显示来自本任务。要求对方电脑在线并已开启远程控制。",
   ] : []),
-  "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机 Agent / model / effort / Fast 缺省继承当前任务；device 指向另一台电脑时采用那台电脑的新任务默认。返回 wake_kind=created、target_session_id、sessionUrl（可直接引用给用户）、project_path、实际 working_dir，以及 provider_device_id(模型实际由哪台电脑提供；local = 任务所在电脑自己)；后续消息用返回的 id。",
+  "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机伙伴派单未指定模型路线时用这台电脑的伙伴任务默认模型；未设置则沿用来源任务。其他本机派单沿用来源任务，跨电脑采用目标电脑的新任务默认。回执包含 wake_kind、target_session_id、sessionUrl、project_path、实际 working_dir 和 provider_device_id；后续消息用返回的任务 id。",
   "【任务链接】本机与跨电脑投递/新建成功时回执附带 sessionUrl（含所属电脑，支持桌面与手机打开）；回复用户提及该任务时直接写成 [任务标题](sessionUrl)，不要只贴裸 target_session_id。",
   "【静默投递(silent)】传 silent=true 可把目标任务的这一轮预设为静默：静默完成后不发完成通知/不响铃/不亮未读绿点/不顶置列表，且不因本条静默消息放进收件箱「待处理」（新建静默任务完成后若无人介入且无未提交 worktree 改动会自动归档进「已处理」；已稍后处理的任务不会被打断）。目标轮内若发现需要用户关注，可调用 control/notify_current_turn 恢复提醒；失败或需要用户交互时仍照常提醒。共享任务暂不支持 silent=true。",
   "【项目】本机省略 project_path 时继承来源任务的项目。远程创建不继承来源电脑的路径；省略项目时按目标 working_dir 匹配已有项目，否则创建不绑项目的任务。list_projects(device) 查询目标电脑项目。来源本来不绑项目时：working_dir 在某个已登记且可见的项目里，就归到最近的那个项目（回执 project_note 会说明）；否则新任务也不绑项目。无法可靠确定来源归属时明确失败。也可显式复用 get_current_session_id.project_path；跨项目用 control/list_projects 选择已有项目。传 project_path:null 明确创建不绑项目的任务。临时目录、仓库子目录、worktree 都不会变成新项目。确需新增或恢复项目时，单独调用 create_project。",
   "",
-  "【执行配置(仅 create 模式)】当用户提及自定义路由名/角色（如「用专家开个任务」「找苦工处理」）或未指定具体模型且存在匹配的自定义路由时，优先用 list_available_models 查看 custom_routes[].id 并传 model_group: id（本机和跨电脑 device 新建均支持，自动按目标电脑路由选源并持续托管；不可与 agent_kind / model / provider_id / provider_device_id 同传，可搭配 effort / fast）。若指定具体模型：agent_kind 可选 claude-code / codex / pi / acp；model 使用宿主模型目录返回的精确 id；effort / fast 按目标模型能力校验。只改内置 Agent 却留下不属于目标 Agent 的继承模型会返 INVALID_ARGS，不会自动挑列表第一项。跨 Agent/model 时模型来源交给 host 既有默认路由解析。acp = 插件提供的执行引擎(取 list_available_models 的 plugin_engines)：provider_id 传该项 provider_id(形如 acp-plugin:…；来源本身已是插件引擎且未换引擎时可省)，model 传其 models[].id(省略或 default = 由引擎自选；有模型关闭或受限时须明确传模型 id)，effort 按该模型的 efforts 校验，不支持 fast。本机完全不传这些字段时保持原有 dispatcher 继承行为（来源绑定了模型组时自动继承）；远程创建按目标电脑默认配置。jump 模式忽略这些字段，不修改既有 session。",
+  "【执行配置(仅 create 模式)】用户提及自定义路由名/角色（如「用专家开个任务」「找苦工处理」）时，用 list_available_models 查 custom_routes[].id 并传 model_group: id。本机和跨电脑新建均支持，按目标电脑路由选源并持续托管；不能与 agent_kind / model / provider_id / provider_device_id 同传，可搭配 effort / fast。伙伴在本机新建独立任务、用户没点名路线时，省略模型路线参数以使用派单默认。其他派单仍可用匹配的自定义路由。若指定具体模型：agent_kind 可选 claude-code / codex / pi / acp；model 使用目录返回的精确 id；effort / fast 按目标模型能力校验。只改内置 Agent 而继承模型不匹配时返回 INVALID_ARGS，不自动选其他模型。跨 Agent/model 时由宿主解析可用来源；provider_id 可固定连接。acp = 插件执行引擎，取 list_available_models 的 plugin_engines：provider_id 传该项 provider_id（acp-plugin:…；来源本身是同一插件引擎时可省），model 传其 models[].id（省略或 default = 由引擎自选；有模型关闭或受限时须明确传模型 id），effort 按该模型的 efforts 校验，不支持 fast。jump 模式忽略这些字段，不改既有任务。",
   "",
-  "【provider_device_id(旧名 agent_device_id，仅 create 模式)】新任务的 Agent 使用哪台电脑的远程供应商：取 list_available_models 的 locations[].provider_device_id；\"local\" 或本机设备 id 表示本机。本机缺省继承当前任务的位置；远程创建缺省使用目标电脑本机供应商，local 也相对目标电脑。本机创建时位置与当前任务不同且没传 model 时沿用当前任务的模型 id，按那台电脑的供应商重新解析来源；那台没有这个模型、离线、未开启远程控制或分享不可用 → PROVIDER_ROUTE_UNAVAILABLE；格式不对，或当前任务是 SSH 任务 → INVALID_ARGS。失败时不创建任务、不自动换电脑，由调用方决定换哪一台重试。jump 模式忽略。",
+  "【provider_device_id(旧名 agent_device_id，仅 create 模式)】新任务的 Agent 使用哪台电脑的远程供应商：取 list_available_models 的 locations[].provider_device_id；\"local\" 或本机设备 id 表示本机。使用本机伙伴任务默认模型时由本机提供；其他本机创建缺省继承当前任务的位置。远程创建缺省使用目标电脑本机供应商，local 也相对目标电脑。未使用伙伴任务默认模型时，本机创建的位置变更且没传 model，会沿用当前任务的模型 id 并重新解析来源；那台没有这个模型、离线、未开启远程控制或分享不可用 → PROVIDER_ROUTE_UNAVAILABLE；格式不对，或当前任务是 SSH 任务 → INVALID_ARGS。失败时不创建任务、不自动换电脑，由调用方决定换哪一台重试。jump 模式忽略。",
   "回执的 provider_device_id 是创建后实际生效的位置，创建后请核对：不是 local 时，模型用的是另一台电脑的供应商和账号额度，provider_note 说明它是继承来的还是点名的。目标电脑版本较旧时不回报该字段，provider_note 会说明位置未知，不能当作目标电脑自己的供应商。",
   "",
   "【远程新建】device 选择任务与文件所在电脑；先 list_machines、list_projects(device)、list_available_models(device)。旧版本不支持时不发出；DELIVERY_UNKNOWN / CREATED_NOT_DELIVERED 返回恢复用 target_session_id，先读该任务记录和队列，不能重复 create。不会建立 Worker、父子编排或自动回传；需要回信时用普通 send_to_session。",
@@ -447,14 +448,14 @@ export function registerSendToSessionTool(
         .enum(["claude-code", "codex", "pi", "acp"])
         .optional()
         .describe(
-          '仅 create 模式可选:目标 Agent/harness(acp = 插件提供的执行引擎，取 list_available_models 的 plugin_engines，须配 provider_id)。本机缺省继承 dispatcher，远程采用目标默认；jump 模式忽略。',
+          '仅 create 模式可选:目标 Agent/harness(acp = 插件提供的执行引擎，取 list_available_models 的 plugin_engines，须配 provider_id)。不传时按新建任务的默认路线。jump 忽略。',
         ),
       model: z
         .string()
         .min(1)
         .optional()
         .describe(
-          "仅 create 模式可选:目标模型精确 id。本机缺省继承 dispatcher，远程采用目标默认；与目标 Agent/provider 不匹配时创建前失败，不静默降级。jump 模式忽略。",
+          "仅 create 模式可选:目标模型精确 id。不传时按新建任务的默认路线；与目标 Agent/provider 不匹配时创建前失败，不静默降级。jump 忽略。",
         ),
       effort: z
         .enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
@@ -475,7 +476,7 @@ export function registerSendToSessionTool(
         .max(128)
         .optional()
         .describe(
-          'create 模式可选（本机与跨电脑 device 均支持）:自定义路由 / 模型组 id，取目标电脑 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id。不能与 agent_kind / model / provider_id / provider_device_id 同传，可搭配 effort / fast；本机省略且未改写模型/来源时，若来源任务绑定了本机模型组则自动继承并持续托管。jump 忽略。',
+          'create 模式可选（本机与跨电脑 device 均支持）:自定义路由 / 模型组 id，取目标电脑 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id。不能与 agent_kind / model / provider_id / provider_device_id 同传，可搭配 effort / fast；沿用来源任务的模型选择时也沿用其本机模型组。jump 忽略。',
         ),
       agent_device_id: z
         .string()
@@ -623,6 +624,7 @@ export function registerSendToSessionTool(
             ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
           } : {}),
           ...movedFields(result.movedTo, failedDelivery(result.errorCode)),
+          ...(result.modelRouteFailure ? { model_route_source: result.modelRouteFailure } : {}),
         });
       }
 
@@ -680,6 +682,7 @@ export function registerSendToSessionTool(
         ...(result.fastMode !== undefined ? { fast_mode: result.fastMode } : {}),
         ...(result.providerId !== undefined ? { provider_id: result.providerId } : {}),
         ...(result.modelGroup ? { model_group: result.modelGroup } : {}),
+        ...(result.modelRouteSource ? { model_route_source: result.modelRouteSource } : {}),
       });
     },
   });

@@ -19525,6 +19525,14 @@
       "failed_many": "{{count}} chamadas falharam"
     },
     "botStartedTasks": {
+      "route": {
+        "request": "Apenas nesta tarefa",
+        "localDefault": "Predefinição das tarefas locais",
+        "companionChat": "Modelo de conversa do parceiro",
+        "existingTask": "Modelo da tarefa existente",
+        "defaultUnavailable": "A tarefa não foi iniciada. O modelo predefinido local está indisponível. Escolha outro em Definições → Modelos dos parceiros.",
+        "requestUnavailable": "A tarefa não foi iniciada. O modelo ou a rota solicitados estão indisponíveis. Verifique a seleção ou escolha outra."
+      },
       "started": "Tarefas iniciadas",
       "handedTo": "Tarefas entregues",
       "open": "Abrir a tarefa «{{title}}»",
@@ -26990,6 +26998,14 @@
     "kinds": {
       "byModel": "Modelos inteligentes",
       "byProvider": "Fornecedores inteligentes"
+    },
+    "companionTaskModel": {
+      "title": "Modelo predefinido para novas tarefas",
+      "description": "Usado quando um parceiro abre uma tarefa independente neste computador sem indicar um modelo. Não altera as conversas nem as tarefas existentes.",
+      "followChat": "Usar o modelo de conversa de cada parceiro",
+      "recover": "Criar cópia de segurança e repor",
+      "loadFailed": "Não foi possível carregar o modelo das tarefas locais. Volte a abrir as definições.",
+      "saveFailed": "O modelo das tarefas locais não foi guardado. Tente novamente."
     },
     "buddies": {
       "title": "Modelos dos parceiros",

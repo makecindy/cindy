@@ -58,6 +58,25 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('send_to_session tool', () => {
+  it('returns dispatch route provenance for a started task and for a route rejected before creation', async () => {
+    const args = { message: 'Build the implementation' };
+    const started = setup({ result: { ok: true, targetSessionId: 'work', agentKind: 'codex', wakeKind: 'provisioning',
+      model: 'gpt-6', providerId: 'connection-2', effort: 'high', modelRouteSource: 'local-task-default',
+      targetTitle: 'Implementation', targetLastUserSendAt: null } });
+    expect(parse(await started.registry.call('send_to_session', args))).toMatchObject({
+      ok: true, target_session_id: 'work', agent_kind: 'codex', model: 'gpt-6', provider_id: 'connection-2',
+      effort: 'high', model_route_source: 'local-task-default',
+    });
+    const rejected = setup({ result: { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      message: 'Selected source is not connected', modelRouteFailure: 'task-request' } });
+    const result = await rejected.registry.call('send_to_session', { ...args, provider_id: 'offline' });
+    expect(result.isError).toBe(true);
+    const data = parse(result);
+    expect(data).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      data: { model_route_source: 'task-request', hint: 'Selected source is not connected' } });
+    expect(data.data).not.toHaveProperty('target_session_id');
+  });
+
   // #15217, unit: a sender deadline must reach the local host and never silently
   // disappear on a route which cannot honor it. One local ID and one remote ID suffice.
   it('passes an absolute deadline to a local receiver and rejects unsupported routes', async () => {

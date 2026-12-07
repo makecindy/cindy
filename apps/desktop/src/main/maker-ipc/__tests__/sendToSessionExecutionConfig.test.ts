@@ -514,6 +514,16 @@ describe('resolveSendToSessionCreateRoute', () => {
     expect(deps.readDeviceRouting).not.toHaveBeenCalled();
   });
 
+  it('uses the picked model’s effort default instead of inheriting chat tuning on the same route', async () => {
+    const source = { ...sourceFor('codex'), effort: 'max' as const, fastMode: true };
+    expect(await resolveSendToSessionCreateRoute({
+      source, sourceAgentDeviceId: null, sourceIsSsh: false,
+      companionDefault: { agentKind: source.agentKind, model: source.model, providerId: source.providerId },
+    }, routingDeps())).toMatchObject({
+      ok: true, agentDeviceId: null, config: { model: source.model, providerId: source.providerId, effort: 'xhigh', fastMode: false },
+    });
+  });
+
   it('SC1: 指定另一台电脑 → 位置为那台，沿用来源模型 id，来源按那台的供应商解析', async () => {
     const deps = routingDeps();
     const result = await resolveSendToSessionCreateRoute({
@@ -660,6 +670,16 @@ describe('resolveSendToSessionCreateRoute', () => {
       ...routingDeps(),
       readLocalPluginEngines: vi.fn(() => opts.local ?? [agyEngine(), dshEngine()]),
       readDevicePluginEngines: vi.fn(opts.remote ?? (async () => [agyEngine()])),
+    });
+
+    it('dispatches a fixed plugin-engine preference through the same local admission as a one-off route', async () => {
+      const companionDefault = { agentKind: 'acp', providerId: AGY_PROVIDER, model: 'gemini-4-neon', effort: 'xhigh' } as const;
+      const request = { source: fableSource(), sourceAgentDeviceId: null, sourceIsSsh: false, companionDefault };
+      expect(await resolveSendToSessionCreateRoute(request, pluginDeps())).toMatchObject({
+        ok: true, agentDeviceId: null, config: { ...companionDefault, fastMode: false },
+      });
+      expect(await resolveSendToSessionCreateRoute(request, pluginDeps({ local: [agyEngine({ suspended: true })] })))
+        .toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
     });
 
     it('resolves built-in → local plugin engine with explicit model & effort and clears inherited Fast', async () => {

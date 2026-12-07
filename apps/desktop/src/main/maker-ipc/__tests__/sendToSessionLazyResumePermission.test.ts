@@ -54,7 +54,9 @@ import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
-import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
+import { resolveSendToSessionCreateRoute, selectCompanionTaskModel } from '../sendToSessionExecutionConfig.js';
+import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
+import type { CompanionTaskModel } from '../../../shared/companionTaskModelSettings.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
 import { shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
@@ -187,7 +189,7 @@ const loadBotTaskDispatch = new Function(
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
-  sendToSession: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
+  sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) => Promise<{ ok: boolean; wakeKind?: string }>;
   ensureGroupAssistantSession: (input: { title: string; projectDir: null }) => Promise<{ ok: boolean; sessionId?: string }>;
   groupDispatch: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
   dispatchBotSessionMessage: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -1883,6 +1885,155 @@ describe('idle forwarded request authorization', () => {
       execution: { model: 'gpt-6' },
     });
     expect(conflict).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  });
+});
+
+// #16273, guard tier: execute the production local tool wrapper and create/jump branches.
+// Two bots with different chat routes and an inherited smart route must still use one preference.
+describe('companion independent task dispatch', () => {
+  function fixture(options: { remoteInvocation?: boolean; sharedSource?: boolean; chatProviderDevice?: string } = {}) {
+    const first = { agentKind: 'codex', model: 'execution', providerId: 'codex-b', effort: 'high' } as const;
+    let saved: CompanionTaskModel | null = first;
+    const chatA = { id: 'a', source: 'bot', agentKind: 'claude-code', model: 'discussion', providerId: 'claude',
+      effort: 'high', fastMode: true, permissionMode: 'ask', planModeEnabled: false };
+    const chatB = { ...chatA, id: 'b', agentKind: 'codex', model: 'planning', providerId: 'codex-a',
+      agentDeviceId: options.chatProviderDevice };
+    const ordinary = { ...chatA, id: 'ordinary', source: 'desktop' };
+    const sources = new Map([['a', chatA], ['b', chatB], ['ordinary', ordinary]]);
+    const tasks = new Map<string, Record<string, unknown>>();
+    const live = {
+      a: { id: 'a', getStatus: () => 'active' },
+      b: { id: 'b', getStatus: () => 'active' },
+      ordinary: { id: 'ordinary', getStatus: () => 'active' },
+    };
+    let selectedId = '';
+    const chain = {
+      from: () => chain,
+      where: (id: string) => { selectedId = id; return chain; },
+      limit: async () => sources.has(selectedId) ? [sources.get(selectedId)] : [],
+    };
+    const readDefault = vi.fn(() => saved);
+    const prepare = vi.fn(async (groupId: string) => groupId === 'missing-group' ? null : {
+      token: 'group-token', route: { agentKind: 'cc', model: 'discussion', providerId: 'claude', effort: 'high' },
+    });
+    const prepareWorktree = vi.fn(async () => ({ ok: false, message: 'Not a Git project' }));
+    const open = vi.fn(async (
+      input: { body: Record<string, unknown> },
+      run: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<unknown>,
+    ) => {
+      const row = { id: `task-${tasks.size + 1}`, ...input.body, status: 'active', userSendAt: null, planModeEnabled: false };
+      tasks.set(row.id, row);
+      return { row, value: await run(row, () => {}) };
+    });
+    const h = botTaskDispatchHarness({}, live, {
+      isDeviceLinkInvoke: () => options.remoteInvocation === true,
+      isSessionSharedTaskActive: () => options.sharedSource === true,
+      captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
+      resolveSessionProject: async () => ({ ok: true, projectDir: null }),
+      readSenderIdentity: async (id: string) => id === 'ordinary' ? {} : { dispatcherBot: { id, name: id } },
+      sessionQueueOriginForDispatcher,
+      eq: (_field: unknown, value: string) => value,
+      getDbClient: () => ({ drizzle: { select: () => chain, update: () => ({ set: () => ({ where: async () => {} }) }) } }),
+      getSessionRowSnapshot: async (id: string) => tasks.get(id),
+      maker: {
+        getSession: (id: keyof typeof live) => live[id],
+        getSessionMeta: async (id: string) => ({ ...sources.get(id), ...tasks.get(id), workDir: path.join(tmpdir(), id) }),
+        getCapabilities: (kind: string) => ({ availableModels: (kind === 'codex' ? ['planning', 'execution'] : ['discussion'])
+          .map(id => ({ id, efforts: ['medium', 'high'], defaultEffort: 'medium' })) }),
+      },
+      getProviderRoutingContext: async () => ({
+        availability: { 'claude-code': [{ id: 'claude', name: 'Claude', models: ['discussion'] }],
+          codex: [{ id: 'codex-a', name: 'General', models: ['planning', 'execution'] },
+            { id: 'codex-b', name: 'Work', models: ['execution'] }] },
+        resolveDefaultProviderIdForModel: (kind: string) => kind === 'codex' ? 'codex-a' : 'claude',
+      }),
+      readClaudeApiKey: () => null,
+      readCompanionTaskModel: readDefault,
+      selectCompanionTaskModel,
+      activeModelGroupBinding: async (id: string) => id === 'a' ? { selection: { type: 'route', id: 'from-chat' } } : null,
+      modelGroupSessionStart: { prepare, attach: vi.fn() },
+      openSession: open, broadcastSessionCreated: vi.fn(),
+      worktreeManager: {}, prepareHandoffWorktree: prepareWorktree,
+      inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true },
+    });
+    return { ...h, first, open, prepare, prepareWorktree, readDefault,
+      setDefault: (next: CompanionTaskModel | null) => { saved = next; },
+      dispatch: (dispatcherSessionId: string, params: Record<string, unknown> = {}) =>
+        h.sendToSession({ dispatcherSessionId, title: 'Independent task', message: 'Work', ...params }, true) };
+  }
+
+  it('applies one default across companions without inheriting the chat group or retuning existing tasks', async () => {
+    const f = fixture();
+    for (const [index, source] of ['a', 'b'].entries()) {
+      expect(await f.dispatch(source)).toMatchObject({
+        ok: true, targetSessionId: `task-${index + 1}`, ...f.first, fastMode: false, modelRouteSource: 'local-task-default',
+      });
+      expect(f.bootstrapped[index]).toMatchObject({ ...f.first, fastMode: false, permissionMode: 'ask' });
+    }
+    expect(f.prepare).not.toHaveBeenCalled();
+    f.setDefault({ agentKind: 'claude-code', model: 'discussion', providerId: 'claude', effort: 'medium' });
+    expect(await f.dispatch('a', { targetSessionId: 'task-1', execution: { model: 'ignore-me' } })).toMatchObject({
+      ok: true, wakeKind: 'queued', model: 'execution', providerId: 'codex-b', effort: 'high', modelRouteSource: 'existing-task',
+    });
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(f.readDefault).toHaveBeenCalledTimes(2);
+    f.setDefault(null);
+    expect(await f.dispatch('a')).toMatchObject({ ok: true, model: 'discussion', modelGroup: 'from-chat', modelRouteSource: 'companion-chat' });
+  });
+
+  it('takes a one-off model or group ahead of the default and leaves the preference intact', async () => {
+    const f = fixture();
+    expect(await f.dispatch('a', { execution: { agentKind: 'codex', model: 'planning', providerId: 'codex-a', effort: 'medium' } }))
+      .toMatchObject({ ok: true, model: 'planning', providerId: 'codex-a', effort: 'medium', modelRouteSource: 'task-request' });
+    expect(await f.dispatch('a', { modelGroup: 'explicit-group' })).toMatchObject({
+      ok: true, model: 'discussion', modelGroup: 'explicit-group', modelRouteSource: 'task-request',
+    });
+    expect(f.readDefault).not.toHaveBeenCalled();
+    expect(await f.dispatch('a', { execution: { effort: 'medium' } })).toMatchObject({
+      ok: true, model: 'execution', providerId: 'codex-b', effort: 'medium', modelRouteSource: 'local-task-default',
+    });
+    expect(await f.dispatch('b')).toMatchObject({ ok: true, ...f.first });
+  });
+
+  it('rejects a removed default, an unavailable explicit connection and an empty named group before allocating anything', async () => {
+    const f = fixture();
+    f.setDefault({ ...f.first, providerId: 'disconnected' });
+    expect(await f.dispatch('a', { useWorktree: true })).toMatchObject({
+      ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', modelRouteFailure: 'local-task-default',
+    });
+    expect(await f.dispatch('a', { useWorktree: true, execution: { providerId: 'disconnected' } })).toMatchObject({
+      ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', modelRouteFailure: 'task-request',
+    });
+    expect(await f.dispatch('a', { useWorktree: true, modelGroup: 'missing-group' })).toMatchObject({
+      ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', modelRouteFailure: 'task-request',
+    });
+    expect(f.open).not.toHaveBeenCalled();
+    expect(f.prepareWorktree).not.toHaveBeenCalled();
+    expect(f.sentTo).toEqual([]);
+  });
+
+  it.each([
+    { source: 'ordinary', options: {} },
+    { source: 'a', options: { remoteInvocation: true } },
+    { source: 'a', options: { sharedSource: true } },
+  ])('does not read the preference for nonlocal or non-companion dispatch ($source $options)', async ({ source, options }) => {
+    const f = fixture(options);
+    const receipt = await f.dispatch(source);
+    expect(receipt).toMatchObject({ ok: true, model: 'discussion' });
+    expect(receipt).not.toHaveProperty('modelRouteSource');
+    expect(f.readDefault).not.toHaveBeenCalled();
+  });
+
+  it('uses the local preference for a local task even if the chat borrows a provider, unless the task names a provider device', async () => {
+    const device = 'model-computer';
+    const f = fixture({ chatProviderDevice: device });
+    expect(await f.dispatch('b')).toMatchObject({
+      ok: true, ...f.first, providerDeviceId: null, modelRouteSource: 'local-task-default',
+    });
+    expect(await f.dispatch('b', { agentDeviceId: device })).toMatchObject({
+      ok: true, model: 'planning', providerDeviceId: device,
+    });
+    expect(f.readDefault).toHaveBeenCalledOnce();
   });
 });
 

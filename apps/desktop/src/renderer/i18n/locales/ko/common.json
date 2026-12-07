@@ -19220,6 +19220,14 @@
       "closeFailed": "사이드 채팅을 닫지 못했습니다. 다시 시도해 주세요."
     },
     "botStartedTasks": {
+      "route": {
+        "request": "이 작업에만 지정",
+        "localDefault": "로컬 작업 기본값",
+        "companionChat": "버디 대화 모델",
+        "existingTask": "기존 작업의 모델",
+        "defaultUnavailable": "작업을 시작하지 못했습니다. 로컬 기본 모델을 사용할 수 없습니다. 설정의 ‘버디 모델’에서 다른 모델을 선택하세요.",
+        "requestUnavailable": "작업을 시작하지 못했습니다. 요청한 모델 또는 경로를 사용할 수 없습니다. 선택을 확인하거나 다른 항목을 선택하세요."
+      },
       "started": "시작한 작업",
       "handedTo": "넘긴 작업",
       "open": "작업 “{{title}}” 열기",
@@ -26531,6 +26539,14 @@
     "kinds": {
       "byModel": "스마트 모델",
       "byProvider": "스마트 제공자"
+    },
+    "companionTaskModel": {
+      "title": "새 작업의 기본 모델",
+      "description": "버디가 이 컴퓨터에서 모델을 지정하지 않고 독립 작업을 열 때 사용합니다. 버디 대화와 기존 작업은 바뀌지 않습니다.",
+      "followChat": "각 버디의 대화 모델 사용",
+      "recover": "백업 후 재설정",
+      "loadFailed": "로컬 작업의 기본 모델을 불러오지 못했습니다. 설정을 다시 여세요.",
+      "saveFailed": "로컬 작업의 기본 모델을 저장하지 못했습니다. 다시 시도하세요."
     },
     "buddies": {
       "title": "버디 모델",

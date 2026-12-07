@@ -19321,6 +19321,14 @@
       "closeFailed": "Could not close the side chat. Try again."
     },
     "botStartedTasks": {
+      "route": {
+        "request": "This task only",
+        "localDefault": "Local task default",
+        "companionChat": "Buddy chat model",
+        "existingTask": "Existing task’s model",
+        "defaultUnavailable": "Task not started. The local default model is unavailable. Choose another in Settings → Buddy models.",
+        "requestUnavailable": "Task not started. The requested model or route is unavailable. Check the selection or choose another."
+      },
       "started": "Tasks started",
       "handedTo": "Tasks handed to",
       "open": "Open task “{{title}}”",
@@ -26677,6 +26685,14 @@
     "kinds": {
       "byModel": "Smart models",
       "byProvider": "Smart providers"
+    },
+    "companionTaskModel": {
+      "title": "Default model for new tasks",
+      "description": "Used when any buddy opens a separate task on this computer without specifying a model. Buddy chats and existing tasks are unchanged.",
+      "followChat": "Use each buddy’s chat model",
+      "recover": "Back up and reset",
+      "loadFailed": "Could not load the local task default. Reopen settings to try again.",
+      "saveFailed": "The local task default was not saved. Try again."
     },
     "buddies": {
       "title": "Buddy models",

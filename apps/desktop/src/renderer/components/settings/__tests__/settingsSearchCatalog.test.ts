@@ -55,6 +55,16 @@ describe('settings discoverability regressions', () => {
         .toMatchObject({ tab: 'model-groups', targetId: 'settings-search-target-personalization-auxiliary-models' });
     }
   });
+
+  it('does not direct a Desktop Host client to the embedded companion task model setting', () => {
+    const query = searchI18n.t('modelGroups.companionTaskModel.title');
+    const results = (hostClientMode: boolean) => searchSettings(
+      buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, hostClientMode }),
+      query,
+    ).map(({ entry }) => entry.id);
+    expect(results(false)).toContain('modelGroups.companionTaskModel');
+    expect(results(true)).not.toContain('modelGroups.companionTaskModel');
+  });
   // PR #14952: the key-sync title was missing from the searchable catalog and
   // failed CI. Unit tier: real translations + production search, no host reads.
   it('finds connection key replacement by its localized sync title before opening settings', () => {

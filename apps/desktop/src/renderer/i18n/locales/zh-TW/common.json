@@ -19220,6 +19220,14 @@
       "closeFailed": "刪除追問失敗，請稍後重試。"
     },
     "botStartedTasks": {
+      "route": {
+        "request": "本次指定",
+        "localDefault": "本機任務預設",
+        "companionChat": "夥伴對話模型",
+        "existingTask": "既有任務的模型",
+        "defaultUnavailable": "任務未啟動：本機預設模型無法使用。請在設定的「夥伴的模型」中更換。",
+        "requestUnavailable": "任務未啟動：本次指定的模型或路由無法使用。請檢查選擇或重新指定。"
+      },
       "started": "開出的任務",
       "handedTo": "交出的任務",
       "open": "開啟任務「{{title}}」",
@@ -26526,6 +26534,14 @@
     "kinds": {
       "byModel": "智慧模型",
       "byProvider": "智慧供應商"
+    },
+    "companionTaskModel": {
+      "title": "新建任務的預設模型",
+      "description": "所有夥伴在這台電腦新開獨立任務且未指定模型時使用。不改變夥伴的對話模型和既有任務。",
+      "followChat": "沿用各夥伴的對話模型",
+      "recover": "備份並重設",
+      "loadFailed": "無法讀取本機任務的預設模型。請重新開啟設定再試。",
+      "saveFailed": "本機任務的預設模型未儲存，請重試。"
     },
     "buddies": {
       "title": "夥伴的模型",

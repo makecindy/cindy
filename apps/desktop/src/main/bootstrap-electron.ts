@@ -1247,6 +1247,8 @@ import {
   resetSubagentModelSettings,
   writeSubagentModelSettingsPatch,
 } from './maker-host/subagent-model-settings-store.js';
+import { readCompanionTaskModel, recoverCompanionTaskModel, writeCompanionTaskModel } from './maker-host/companion-task-model-settings-store.js';
+import { companionTaskModelSchema } from '../shared/companionTaskModelSettings.js';
 import { readLspModeSettings, writeLspModeEnabled } from './maker-host/lsp-mode-store.js';
 import {
   readChatEmbeddingSettings,
@@ -7015,6 +7017,34 @@ const registerIpcHandlers = () => {
     }, stillValid);
   };
   ipcMain.handle(MAKER_IPC_INVOKE.SUBAGENT_MODEL_SETTINGS_RESET, async (event) => { assertTrustedAppRendererEvent(event); return restoreSubagentSettings(); });
+
+  if (!hostClientMode) {
+    ipcMain.handle(MAKER_IPC_INVOKE.COMPANION_TASK_MODEL_GET, (event) => {
+      assertTrustedAppRendererEvent(event);
+      if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Account session is changing.');
+      return readCompanionTaskModel();
+    });
+    ipcMain.handle(MAKER_IPC_INVOKE.COMPANION_TASK_MODEL_SET, async (event, raw: unknown, owner: unknown, recover: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      const route = companionTaskModelSchema.safeParse(raw);
+      const expected = parseChatEmbeddingOwnerStamp(owner);
+      if (!route.success || !expected || (recover !== undefined && (recover !== true || route.data !== null))) {
+        throwIpcError('INVALID_PARAMS', 'Invalid companion task model preference.');
+      }
+      const assertCurrent = () => {
+        if (!isChatEmbeddingOwnerStampCurrent(expected, getActiveDataOwnerPushStamp(), isAppSessionBoundaryPending()))
+          throwIpcError('PRECONDITION_FAILED', 'Companion task model preference belongs to a stale account session.');
+      };
+      if (recover === true) {
+        try {
+          return await recoverCompanionTaskModel(assertCurrent);
+        } catch {
+          throwIpcError('PRECONDITION_FAILED', 'Could not recover the companion task model preference.');
+        }
+      }
+      return writeCompanionTaskModel(route.data, assertCurrent);
+    });
+  }
 
   registerRuntimeSettingsSection({
     id: 'subagent-models', title: '子代理模型',

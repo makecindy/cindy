@@ -19525,6 +19525,14 @@
       "failed_many": "Fallaron {{count}} llamadas"
     },
     "botStartedTasks": {
+      "route": {
+        "request": "Solo para esta tarea",
+        "localDefault": "Valor local para tareas",
+        "companionChat": "Modelo de chat del amigo",
+        "existingTask": "Modelo de la tarea existente",
+        "defaultUnavailable": "La tarea no se inició. El modelo local predeterminado no está disponible. Elige otro en Ajustes → Modelos de los amigos.",
+        "requestUnavailable": "La tarea no se inició. El modelo o la ruta solicitados no están disponibles. Revisa la selección o elige otra."
+      },
       "started": "Tareas iniciadas",
       "handedTo": "Tareas encargadas",
       "open": "Abrir la tarea «{{title}}»",
@@ -26990,6 +26998,14 @@
     "kinds": {
       "byModel": "Modelos inteligentes",
       "byProvider": "Proveedores inteligentes"
+    },
+    "companionTaskModel": {
+      "title": "Modelo predeterminado para nuevas tareas",
+      "description": "Se usa cuando un amigo abre una tarea independiente en este ordenador sin especificar un modelo. No cambia los chats ni las tareas existentes.",
+      "followChat": "Usar el modelo de chat de cada amigo",
+      "recover": "Guardar una copia y restablecer",
+      "loadFailed": "No se pudo cargar el modelo local para tareas. Vuelve a abrir los ajustes.",
+      "saveFailed": "No se guardó el modelo local para tareas. Inténtalo de nuevo."
     },
     "buddies": {
       "title": "Modelos de los amigos",
