@@ -17883,8 +17883,13 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       // not lock the user out of retrying). Only release the guard this call
       // owns: a stale A may reject after B took over, and clearing B's guard
       // would let a late input for A authorize the card that follows.
+      if (!hasCurrentCard()) {
+        // The card was dismissed while its receipt was pending. Keep its
+        // request-scoped dedupe window until it expires so a delayed duplicate
+        // input cannot be rebound to the newly promoted queue head.
+        return;
+      }
       releaseOwnedPermissionResponseGuard(sessionId, requestId);
-      if (!hasCurrentCard()) return;
       log.warn('Permission decision receipt unavailable', err);
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
       try {
