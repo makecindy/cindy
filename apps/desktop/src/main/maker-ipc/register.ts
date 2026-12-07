@@ -7,7 +7,7 @@ import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-persona
 import { isQianfanPersonalUsageProviderId, readQianfanPersonalUsage, setQianfanPersonalUsageAdapter, invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
-import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
+import { companionFailureCode, companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
@@ -920,7 +920,7 @@ import { createCompanionCloudHost } from '../companion-cloud/host.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { companionCloudView } from '../companion-cloud/view.js';
 import { companionProfileUiMock } from '../companion-cloud/uiMock.js';
-import type { CompanionCloudActionResult, CompanionCloudFailureCode, CompanionHomeChoices, CompanionMergeResult, CompanionSwitchOptions } from '../../shared/companionCloud.js';
+import type { CompanionCloudActionResult, CompanionHomeChoices, CompanionMergeResult, CompanionSwitchOptions } from '../../shared/companionCloud.js';
 import { botGroups as localBotGroups } from '../localDb/schema.js';
 import { createBotGroupPlanDecider } from './botGroupPlanDecider.js';
 import { modelDisplayNames } from '../menubar/collect.js';
@@ -4490,8 +4490,6 @@ async function companionCloudPeerVersion(deviceId: string, receive = false): Pro
     return receive ? companionCloudReceiveVersion(value) : companionCloudCapsVersion(value);
   } catch { return 0; } finally { clearTimeout(timer); }
 }
-const COMPANION_FAILURE_CODES: ReadonlySet<CompanionCloudFailureCode> = new Set<CompanionCloudFailureCode>(
-  ['HOME_CONFLICT', 'LOCAL_CINDY_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'HOME_OUTDATED', 'PAUSED', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED', 'PROFILE_SNAPSHOT_MISSING']);
 function companionMergeResult(value: unknown): CompanionMergeResult {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const count = (key: string) => typeof record[key] === 'number' && Number.isFinite(record[key]) ? record[key] as number : 0;
@@ -4502,9 +4500,6 @@ function companionMergeResult(value: unknown): CompanionMergeResult {
 function companionTakeOverOptions(value: unknown): import('../../shared/companionCloud.js').CompanionTakeOverOptions | undefined {
   if (!value || typeof value !== 'object') return undefined;
   return (value as { allowMissingProfile?: unknown }).allowMissingProfile === true ? { allowMissingProfile: true } : undefined;
-}
-function companionFailureCode(code: string): CompanionCloudFailureCode {
-  return COMPANION_FAILURE_CODES.has(code as CompanionCloudFailureCode) ? code as CompanionCloudFailureCode : 'FAILED';
 }
 
 export async function restoreOrcaRemoteWorkersForCurrentOwner(): Promise<void> {

@@ -15008,6 +15008,7 @@
       "switchDescription": "A partir de agora, {{name}} será executado em “{{device}}”, junto com o histórico de conversa. Diretórios de trabalho, conexões e arquivos locais permanecem nos computadores onde estão.",
       "switchAction": "Mover para “{{device}}”",
       "switched": "{{name}} agora funciona em “{{device}}”",
+      "operationResultUnknown": "Não foi possível confirmar o resultado. Atualize o status do parceiro antes de tentar novamente.",
       "switchConflict": "O computador principal de {{name}} já mudou, por isso a transferência não foi feita",
       "switchOffline": "Não foi possível conectar. O computador principal de {{name}} não mudou",
       "switchFailed": "Não foi possível transferir {{name}} para “{{device}}”",

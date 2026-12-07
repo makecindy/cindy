@@ -14805,6 +14805,7 @@
       "switchDescription": "이제부터 {{name}}은(는) “{{device}}”에서 실행되며 채팅 기록도 함께 옮겨집니다. 작업 디렉터리, 연결, 로컬 파일은 원래 컴퓨터에 남습니다.",
       "switchAction": "“{{device}}”(으)로 옮기기",
       "switched": "{{name}}이(가) 이제 “{{device}}”에서 실행됩니다",
+      "operationResultUnknown": "작업 결과를 확인하지 못했습니다. 다시 시도하기 전에 동료의 상태를 새로 고치세요.",
       "switchConflict": "{{name}}의 주 컴퓨터가 이미 바뀌어 이번에는 옮기지 않았습니다",
       "switchOffline": "연결할 수 없습니다. {{name}}의 주 컴퓨터는 바뀌지 않았습니다",
       "switchFailed": "{{name}}을(를) “{{device}}”(으)로 옮기지 못했습니다",

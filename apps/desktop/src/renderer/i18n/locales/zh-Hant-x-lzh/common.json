@@ -14805,6 +14805,7 @@
       "switchDescription": "自今 {{name}} 行於「{{device}}」，言談記錄一併攜去。工作目錄、連線與此機之卷仍留原機。",
       "switchAction": "移至「{{device}}」",
       "switched": "{{name}} 已移至「{{device}}」行事",
+      "operationResultUnknown": "事未可確。先察夥伴之狀，而後復試。",
       "switchConflict": "{{name}} 之主機已變，此番未換",
       "switchOffline": "連線不通，{{name}} 之主機未變",
       "switchFailed": "未能將 {{name}} 移至「{{device}}」",

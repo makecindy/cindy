@@ -19,6 +19,8 @@ import { createHostCompanionAuthority, startHostCompanionRuntime, type HostCompa
 import { createCompanionAttachmentStage, createHostCompanionMedia } from './companion-media.js';
 
 type InputQueue = ReturnType<typeof createInputQueue>;
+type CompanionHomeLink = NonNullable<NonNullable<LocalPorts['coordination']>['homeLink']>;
+type HandOver = NonNullable<CompanionHomeLink['handOver']>;
 type LocalPorts = Parameters<typeof createHostCompanionLocal>[0];
 type RuntimePorts = Parameters<typeof startHostCompanionRuntime>[0];
 interface AuthorityFacts {
@@ -62,6 +64,7 @@ export function createHostCompanionAssembly(ports: {
     | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
     | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'homeLink' | 'uploadAvatar'>;
+  handOver?: (...args: [...Parameters<HandOver>, write: () => void, trackReply: (check: () => void) => void]) => ReturnType<HandOver>;
   supportsProjectAutomation(): boolean;
   onProfileChanged?(botId: string): void;
   changed(): void;
@@ -175,6 +178,12 @@ export function createHostCompanionAssembly(ports: {
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
           ...ports.coordination,
+          homeLink: ports.coordination.homeLink && {
+            ...ports.coordination.homeLink,
+            handOver: ports.handOver && ((peer, bot, target, options) => ports.handOver!(peer, bot, target, options,
+              () => { bound?.runtime.assertActionAccess(); assertCurrent(); },
+              check => bound?.runtime.trackActionReply(check))),
+          },
           hasClaimedInput: botId => bound?.runtime.hasClaimedInput(botId) === true,
           async stopTurn(id) {
             await ports.input.stopCompanion(id, () => { assertCurrent(); bound?.runtime.assertActionAccess(); });

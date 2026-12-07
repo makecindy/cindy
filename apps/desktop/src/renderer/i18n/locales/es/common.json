@@ -15008,6 +15008,7 @@
       "switchDescription": "De ahora en adelante, {{name}} se ejecuta en “{{device}}” y el historial de chat se traslada con él. Los directorios de trabajo, las conexiones y los archivos locales permanecen en la computadora en la que se encuentran.",
       "switchAction": "Mover a “{{device}}”",
       "switched": "{{name}} ahora se ejecuta en “{{device}}”",
+      "operationResultUnknown": "No se pudo confirmar el resultado. Actualiza el estado del compañero antes de volver a intentarlo.",
       "switchConflict": "La computadora principal de {{name}} ya cambió, por lo que no fue movida",
       "switchOffline": "No se pudo conectar. La computadora principal de {{name}} no cambió",
       "switchFailed": "No se pudo mover a {{name}} a “{{device}}”",

@@ -4944,6 +4944,11 @@ function startDeviceLink(): void {
         return result.publicUrl;
       },
     },
+    handOver: (...args) => {
+      const link = deviceLink?.companionHomeLink;
+      if (!link) throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
+      return link.handOver(...args);
+    },
     supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
     onProfileChanged: publishCompanionProfileChanged,
     changed() {

@@ -124,8 +124,12 @@ import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } fro
 import type { HostAssemblyContext, HostFamilyAssembly } from '../assembly/context.js';
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
 
-export type { HostIpcHandlerContext };
-export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext & { readonly uiLocale?: SupportedLocale }) => unknown;
+type HostBindingContext = HostIpcHandlerContext & {
+  readonly uiLocale?: SupportedLocale;
+  readonly registerReplyCheck?: (check: () => boolean) => void;
+};
+export type { HostBindingContext as HostIpcHandlerContext };
+export type HostIpcBinding = (args: readonly unknown[], ctx: HostBindingContext) => unknown;
 
 export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K> ? 'optional' : 'required' };
 

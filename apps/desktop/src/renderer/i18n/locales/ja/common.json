@@ -14805,6 +14805,7 @@
       "switchDescription": "今後 {{name}} は「{{device}}」で実行され、チャット履歴も一緒に移ります。作業ディレクトリ、接続、ローカルのファイルは元のパソコンに残ります。",
       "switchAction": "「{{device}}」に移す",
       "switched": "{{name}} は「{{device}}」で実行されるようになりました",
+      "operationResultUnknown": "操作結果を確認できませんでした。もう一度試す前に、パートナーの状態を更新してください。",
       "switchConflict": "{{name}} のメインのパソコンはすでに変更されているため、移しませんでした",
       "switchOffline": "接続できません。{{name}} のメインのパソコンは変わっていません",
       "switchFailed": "{{name}} を「{{device}}」に移せませんでした",

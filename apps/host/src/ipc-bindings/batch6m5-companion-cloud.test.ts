@@ -45,12 +45,18 @@ function latch(t: TestContext) {
   return { entered: entered.promise, release: release.resolve, async wait() { entered.resolve(); await release.promise; } };
 }
 
-async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean } = {}) {
+async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean } = {}, writes?: 'take-over' | 'repair' | 'remote') {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
   const stateFile = path.join(profile, 'state.json');
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   const state = createCompanionCloudState({ filePath: stateFile });
+  let localRepairWrites = 0;
+  let remoteWrites = 0;
+  let peerAllowed = true;
+  let pauseLocalWrite: (() => Promise<void>) | undefined;
+  let dropRemoteReply = false;
+  const remoteActor = { ...known, homeDeviceId: writes === 'repair' ? 'local' : known.homeDeviceId };
   state.update(known.externalId, known.id, entry => {
     entry.roomId = knownRoom;
     entry.arrivalNotices = ['permissions'];
@@ -65,7 +71,7 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
   let renewals = 0;
   let invalidations = 0;
   let holdGeneration = 0;
-  let pauseDispatch: (() => Promise<void>) | undefined;
+  let pauseDispatch: { method?: string; wait(): Promise<void> } | undefined;
   let pauseRoomReply: (() => Promise<void>) | undefined;
   let pauseFinalReply: (() => Promise<void>) | undefined;
   let roomCount = 0;
@@ -86,6 +92,10 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       pauseRoomReply = undefined;
       await release?.();
       body = { id: newRoom };
+    } else if (req.method === 'PATCH' && req.url === `/actors/${known.id}`) {
+      for await (const _chunk of req) { }
+      if (dropRemoteReply) { res.destroy(); return; }
+      body = {};
     } else if (req.url === '/signed-file') {
       res.end('cloud file');
       return;
@@ -97,7 +107,9 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
         content: [{ type: 'text', text: 'earlier message' }] }] : {};
     } else if (req.url?.startsWith('/preferences?')) {
       const key = new URL(req.url, 'http://127.0.0.1').searchParams.get('key');
-      body = req.headers['x-chat-actor'] === known.id ? [{ key, value: { templateId: 'cindy' } }] : [];
+      body = req.headers['x-chat-actor'] === known.id ? [{ key, revision: 1, value: writes
+        ? { name: 'Known', description: '', soul: writes === 'repair' ? 'x'.repeat(12001) : '', systemPrompt: '', user: '' }
+        : { templateId: 'cindy' } }] : [];
     } else {
       status = 404;
       body = {};
@@ -118,11 +130,15 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     deviceId: 'local', name: 'Laptop', online: true, remoteControlEnabled: true, isSelf: true,
   }] as DeviceLinkDeviceView[];
   const authority = createHostCompanionAuthority();
-  const runtime = startHostCompanionRuntime({
+  const access = {
+    assertWrite: () => runtime.assertActionAccess(),
+    trackReply: (check: () => void) => runtime.trackActionReply(check),
+  };
+  const runtime: ReturnType<typeof startHostCompanionRuntime> = startHostCompanionRuntime({
     entry: {
       async readRegistry() {
         return { enabled, companionStore: false, directRoomClaim: false, humanActorId: 'human',
-          registeredActors: enabled && !options.empty ? [known, other] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
+          registeredActors: enabled && !options.empty ? [remoteActor, other] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
       },
       invalidate() {}, setIdentityBlocked() {},
       collection: { id: 'teammates', resourceKind: 'bot', title: 'Teammates', placement: 'home-scope' },
@@ -137,8 +153,10 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       assertCurrent?.();
       assert.equal(readOnly, true, 'explicit reads must not refresh account credentials');
       const pause = pauseDispatch;
-      pauseDispatch = undefined;
-      await pause?.();
+      if (pause && (pause.method === undefined || pause.method === method)) {
+        pauseDispatch = undefined;
+        await pause.wait();
+      }
       beforeDispatch?.();
       const result = await fetch(cloudBase + route, {
         method, signal, headers: { 'content-type': 'application/json', ...(_actor && { 'x-chat-actor': _actor }) },
@@ -148,12 +166,37 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
       return await result.json() as T;
     },
     token: () => null, refreshToken: async () => assert.fail('read refreshed authentication'),
-    openSocket: async () => assert.fail('read opened a cloud socket'), readProfiles: async () => [],
+    openSocket: async () => assert.fail('read opened a cloud socket'),
+    readProfiles: async () => writes === 'repair' ? [{ id: known.externalId, status: 'active' }] : [],
     host: {
       homes, openState: (_endpoint, _actor, current) => createCompanionCloudState({ filePath: stateFile, current, repairOnRead: false }),
       listDevices: async () => options.directory
         ? (await readHostCompanionDirectory(serverApi, cloudBase)).map(device => ({ ...device, controlEnabled: true }))
         : devices,
+      ...(writes && { materializer: {
+        async readProfile() { return writes === 'repair' ? { status: 'active' as const, displayName: 'Known', description: '' } : null; },
+        async backupProfileSource() {},
+        createProfile: async () => assert.fail('fixture unexpectedly creates a profile'),
+        updateProfile: async () => assert.fail('fixture unexpectedly replaces a profile'),
+        writeSystemPrompt: async () => assert.fail('fixture unexpectedly writes a prompt'),
+        readMemory: async () => null,
+        restoreMemory: async () => assert.fail('fixture unexpectedly restores a memory'),
+        removeMemory: async () => assert.fail('fixture unexpectedly removes a memory'),
+        readSkill: async () => null,
+        saveSkill: async () => assert.fail('fixture unexpectedly writes a skill'),
+        removeSkill: async () => assert.fail('fixture unexpectedly removes a skill'),
+        ensureCanonicalSession: async () => assert.fail('fixture unexpectedly creates a task'),
+        insertHistory: async () => assert.fail('fixture unexpectedly inserts history'),
+        localMessageTimes: async () => [],
+        rebuildContext: async () => assert.fail('fixture unexpectedly rebuilds context'),
+      } }),
+      ...(writes === 'repair' && {
+        async repairProfileSources(_botId: string, _fields: unknown, _values: unknown, fence: { assertCurrent(): void }) {
+          await pauseLocalWrite?.();
+          fence.assertCurrent();
+          localRepairWrites++;
+        },
+      }),
       canonicalSession: async () => null, rowsAfter: async () => [], latestRows: async () => [],
       readValues: async () => [], deliverToCanonical: async () => assert.fail('read delivered a message'),
       homeLink: {
@@ -162,6 +205,16 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
           probes.push(`targets:${id}:${botId}`);
           return [{ deviceId: 'local', name: 'Laptop', online: true }];
         },
+        ...(writes === 'remote' && {
+          async handOver() {
+            const check = () => { if (!peerAllowed) throw new Error('authorization expired'); };
+            access.trackReply(check);
+            access.assertWrite();
+            remoteWrites++;
+            check();
+            return dropRemoteReply ? { ok: false as const, code: 'REMOTE_RESULT_UNKNOWN' as const } : { ok: true as const };
+          },
+        }),
       },
     },
     media: (api, current) => createHostCompanionMedia(api, current, cloudBase, (url, init) => {
@@ -244,7 +297,12 @@ async function fixture(context: TestContext, options: { empty?: boolean; directo
     changeDb() { db = { ...db, clientEpoch: db.clientEpoch + 1 }; },
     changeOwner() { activeOwner = { dataOwnerId: 'fixture-other', ownerGeneration: 2 }; },
     roomCount: () => roomCount,
-    beforeDispatch() { const gate = latch(t); pauseDispatch = gate.wait; return gate; },
+    localRepairWrites: () => localRepairWrites,
+    remoteWrites: () => remoteWrites,
+    revokePeer() { peerAllowed = false; },
+    dropReply() { dropRemoteReply = true; },
+    beforeLocalWrite() { const gate = latch(t); pauseLocalWrite = gate.wait; return gate; },
+    beforeDispatch(method?: string) { const gate = latch(t); pauseDispatch = { method, wait: gate.wait }; return gate; },
     beforeRoomReply() { const gate = latch(t); pauseRoomReply = gate.wait; return gate; },
     beforeFinalReply() { const gate = latch(t); pauseFinalReply = gate.wait; return gate; },
   };
@@ -642,3 +700,99 @@ for (const change of ['changeDb', 'disableCloud'] as const) {
     assert.match(String(settled.reason), /OWNER_CHANGED/);
   });
 }
+
+test('a held profile refuses notice dismissal, while a committed dismissal keeps its reply across hold', async t => {
+  const held = await fixture(t);
+  const before = held.fingerprint();
+  held.hold();
+  await assert.rejects(held.request('dismiss-notices', 'known'), /PRECONDITION_FAILED/);
+  assert.equal(held.replies.at(-1), 409);
+  assert.deepEqual(held.fingerprint(), before);
+
+  const active = await fixture(t);
+  const reply = active.beforeFinalReply();
+  const dismissed = active.request('dismiss-notices', 'known');
+  await reply.entered;
+  const persisted = JSON.parse(active.bytes());
+  assert.equal(persisted.bots.known.arrivalNotices, undefined);
+  assert.equal(persisted.bots.known.roomId, knownRoom);
+  assert.equal(persisted.bots.known.actorId, known.id);
+  active.hold();
+  reply.release();
+  assert.equal(await dismissed, undefined);
+  assert.equal(active.replies.at(-1), 200);
+});
+
+test('take-over refuses a hold after its profile read and before its compare-and-set dispatch', async t => {
+  const f = await fixture(t, {}, 'take-over');
+  const pause = f.beforeDispatch('PATCH');
+  const move = f.request('take-over', 'known');
+  const denied = assert.rejects(move, /PRECONDITION_FAILED/);
+  await pause.entered;
+  f.hold();
+  pause.release();
+  await denied;
+  assert.equal(f.cloudTraffic.some(request => request.startsWith('PATCH ')), false);
+  assert.equal(f.replies.at(-1), 409);
+});
+
+test('a lost take-over compare-and-set reply settles as unknown after one dispatch', async t => {
+  const f = await fixture(t, {}, 'take-over');
+  f.dropReply();
+  assert.deepEqual(await f.request('take-over', 'known'), { ok: false, code: 'REMOTE_RESULT_UNKNOWN' });
+  assert.equal(f.cloudTraffic.filter(call => call === `PATCH /actors/${known.id}`).length, 1);
+  assert.equal(JSON.parse(f.bytes()).bots.known.roomId, knownRoom);
+});
+
+test('repair draft can read old profile source while a held save cannot apply it', async t => {
+  const f = await fixture(t, {}, 'repair');
+  const value = await f.request('repair-profile', 'known', { action: 'read' }) as { ok: boolean; draft: { token: string } };
+  assert.ok(value.ok && value.draft?.token);
+  const pause = f.beforeLocalWrite();
+  const save = f.request('repair-profile', 'known', { action: 'save', token: value.draft.token, values: { identitySource: 'shorter' } });
+  await Promise.race([pause.entered, save.then(value => assert.fail(`repair exited before the write latch: ${JSON.stringify(value)}`))]);
+  const denied = assert.rejects(save, /PRECONDITION_FAILED/);
+  f.hold();
+  pause.release();
+  await denied;
+  assert.equal(f.localRepairWrites(), 0);
+});
+
+test('switch-home returns the peer receipt across hold but discards it after peer access revocation', async t => {
+  for (const transition of ['hold', 'revokePeer'] as const) {
+    const f = await fixture(t, {}, 'remote');
+    const reply = f.beforeFinalReply();
+    const switched = f.request('switch-home', 'known', 'local');
+    const result = transition === 'hold' ? switched.then(value => assert.deepEqual(value, { ok: true }))
+      : assert.rejects(switched, /OWNER_CHANGED/);
+    await reply.entered;
+    f[transition]();
+    reply.release();
+    await result;
+    assert.equal(f.remoteWrites(), 1);
+  }
+});
+
+test('a committed notice reply is scoped to the real companion cloud capability', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.beforeFinalReply();
+  const done = assert.rejects(f.request('dismiss-notices', 'known'), /OWNER_CHANGED/);
+  await gate.entered;
+  assert.equal(JSON.parse(f.bytes()).bots.known.arrivalNotices, undefined);
+  await f.disableCloud();
+  gate.release();
+  await done;
+  assert.equal(f.replies.at(-1), 409);
+});
+
+test('a completed repair draft is delivered through a same-owner hold', { timeout: 10_000 }, async t => {
+  const f = await fixture(t, {}, 'repair');
+  const gate = f.beforeFinalReply();
+  const pending = f.request('repair-profile', 'known', { action: 'read' });
+  await gate.entered;
+  f.holdAndDispose();
+  gate.release();
+  assert.ok((await pending as { ok: boolean }).ok);
+  assert.equal(f.replies.at(-1), 200);
+  assert.equal(f.localRepairWrites(), 0);
+});
