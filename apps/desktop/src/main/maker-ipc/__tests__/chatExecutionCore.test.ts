@@ -178,16 +178,27 @@ describe('group task card refresh', () => {
     expect(stored.card.outbox).toEqual([]);
   });
 
-  it('keeps the roster-aware body on retry even if the member roster changes', async () => {
+  it.each([
+    { text: '@Alice Smith done', expected: '@Alice @Alice Smith done', rosterReads: 1 },
+    { text: '@Alice', expected: '@Alice', rosterReads: 0 },
+    { text: '＠Alice', expected: '@Alice', rosterReads: 0 },
+    { text: 'done', expected: '@Alice done', rosterReads: 0 },
+    { text: '@Alice2 done', expected: '@Alice @Alice2 done', rosterReads: 0 },
+  ])('freezes the new result "$text" before posting and keeps it on retry', async ({ text, expected, rosterReads }) => {
     let stored: Record<string, ChatLiveTaskCardRecord> = {
       card: {
         taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
         title: 'Review', requesterName: 'Alice', botName: 'Cindy', state: 'idle',
         roomId: 'room', botId: 'bot', threadRootId: null, requesterId: 'requester-1', revision: 1, createdAt: Date.now(),
-        outbox: [{ op: 'result-1', kind: 'result', text: '@Alice Smith done' }],
+        outbox: [{ op: 'result-1', kind: 'result', text, deduplicateRequester: true }],
       },
     };
-    const post = vi.fn().mockRejectedValueOnce(new Error('lost receipt')).mockResolvedValueOnce({ id: 'posted' });
+    const prepared: Array<string | undefined> = [];
+    const post = vi.fn(async (_room: string, _actor: string, _body: unknown) => {
+      prepared.push(stored.card.outbox?.[0]?.postText);
+      if (prepared.length === 1) throw new Error('lost receipt');
+      return { id: 'posted' };
+    });
     const competingMentionLabels = vi.fn().mockResolvedValueOnce(['Alice Smith']).mockResolvedValue([]);
     const cards = createGroupTaskCards({
       current: () => true,
@@ -200,14 +211,15 @@ describe('group task card refresh', () => {
       changed() {},
     });
     await cards.sync();
-    expect(stored.card.outbox?.[0]).toMatchObject({ postText: '@Alice @Alice Smith done', attempts: 1 });
+    expect(stored.card.outbox?.[0]).toMatchObject({ postText: expected, attempts: 1 });
     // The caller's next sync happens after the existing outbox backoff.
     stored.card.outbox![0]!.retryAt = Date.now();
     await cards.sync();
-    expect(competingMentionLabels).toHaveBeenCalledOnce();
+    expect(competingMentionLabels).toHaveBeenCalledTimes(rosterReads);
+    expect(prepared).toEqual([expected, expected]);
     expect(post).toHaveBeenCalledTimes(2);
     expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
-    expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['requester-1'], content: [{ type: 'text', text: '@Alice @Alice Smith done' }] });
+    expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['requester-1'], content: [{ type: 'text', text: expected }] });
     expect(stored.card.outbox).toEqual([]);
   });
 });

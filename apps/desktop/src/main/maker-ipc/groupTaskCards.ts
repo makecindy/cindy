@@ -201,7 +201,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     for (const [messageId] of answered) update(messageId, card => {
       const op = opOf('task-result', messageId, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
-        : { ...card, answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT), outbox: [...(card.outbox ?? []), { op, kind: 'result', text }] };
+        : { ...card, answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
+          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
     });
     void sync(true);
   }
@@ -220,17 +221,20 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const threadRootId = result ? card.threadRootId : card.threadRootId ?? messageId;
       let text = item.postText ?? item.text;
       if (names && card.requesterName && item.postText === undefined) {
-        // Old queued retries already attempted a single-label body; keep their operation stable.
-        const needsRoster = !item.attempts && item.text.trim().length > card.requesterName.trim().length + 1
-          && hasLeadingBotGroupMention(item.text, card.requesterName);
-        const labels = needsRoster ? [
-          ...BOT_GROUP_RENDERED_BROADCAST_LABELS,
-          ...await deps.competingMentionLabels(card.roomId, card.requesterId!).catch(() => []),
-        ] : [];
-        text = prependBotGroupMention(item.text, card.requesterName, labels);
-        if (needsRoster) {
+        if (!item.deduplicateRequester) {
+          // Before deduplication, every result used this exact body. An unmarked entry may
+          // already have reached the server even without attempts (crash before the receipt).
+          text = `@${card.requesterName} ${item.text}`;
+        } else {
+          const needsRoster = item.text.trim().length > card.requesterName.trim().length + 1
+            && hasLeadingBotGroupMention(item.text, card.requesterName);
+          const labels = needsRoster ? [
+            ...BOT_GROUP_RENDERED_BROADCAST_LABELS,
+            ...await deps.competingMentionLabels(card.roomId, card.requesterId!).catch(() => []),
+          ] : [];
+          text = prependBotGroupMention(item.text, card.requesterName, labels);
           if (!deps.current() || deps.store().read()[messageId]?.outbox?.[0]?.op !== item.op) return;
-          // Freeze the spelling before sending: a lost receipt or a later rename must not change it.
+          // Freeze every new named result, even without a roster read, before sending.
           update(messageId, fresh => ({ ...fresh, outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, postText: text } : other) }));
         }
       }
