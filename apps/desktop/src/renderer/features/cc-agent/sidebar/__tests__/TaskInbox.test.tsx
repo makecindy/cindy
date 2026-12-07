@@ -869,6 +869,83 @@ describe('clearing Pending', () => {
     }
   });
 
+  // Unit regression: identical overlapping observations can be from before the
+  // write or after another controller woke the task. Only a post-ack GET can tell.
+  it.each([
+    ['before', 'list', 'saved'], ['after', 'list', 'awake'], ['before', 'list', 'awake'],
+    ['after', 'missing-row GET', 'awake'], ['before', 'missing-row GET', 'awake'],
+    ['before', 'list', 'agrees'], ['after', 'list', 'agrees'],
+    ['after', 'list', 'newer push'], ['after', 'list', 'fresh list'],
+    ['after', 'list', 'newer receipt'], ['after', 'list', 'GET fails'],
+  ] as const)('reconciles an overlapping read returned %s the receipt (%s, %s)', async (order, source, outcome) => {
+    const awake = { snoozedUntil: null, snoozedAt: null };
+    const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+    const newer = { snoozedUntil: '2026-12-06T11:00:00.000Z', snoozedAt: '2026-12-06T09:01:00.000Z' };
+    const row = task('overlapping-read', {
+      agentKind: 'cc', model: 'test', workingDir: null,
+      createdAt: saved.snoozedAt, updatedAt: saved.snoozedAt, ...awake,
+    });
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id);
+    const { result } = renderHook(() => useSessionSnooze(mirror()!));
+    const reply = Promise.withResolvers<typeof saved>();
+    const list = Promise.withResolvers<Session[]>();
+    const batch = Promise.withResolvers<Session[]>();
+    const detail = Promise.withResolvers<Session>();
+    const invoke = vi.fn((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return list.promise;
+      if (channel === 'local-db:sessions:get-many') return batch.promise;
+      if (channel === 'local-db:sessions:get') return detail.promise;
+      return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    patchMeta.mockImplementationOnce(() => reply.promise);
+    try {
+      let write!: Promise<void>;
+      act(() => { write = result.current.snooze(saved.snoozedUntil); });
+      const refresh = refreshRemoteDeviceSessions('studio', 'Studio', { coalescingMode: 'weak' });
+      if (source === 'missing-row GET') {
+        list.resolve(Array.from({ length: 200 }, (_, i) => ({ ...row, id: `window-${i}` })));
+        await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('studio', 'local-db:sessions:get-many', [[row.id]]));
+      }
+      const finishRead = async () => {
+        (source === 'list' ? list : batch).resolve([{
+          ...row, ...(outcome === 'agrees' ? saved : awake), title: 'from the overlapping read',
+        }]);
+        expect(await refresh).toBe('ok');
+      };
+      const targetedReads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:get');
+      if (order === 'before') await finishRead();
+      expect(targetedReads()).toEqual([]);
+      await act(async () => { reply.resolve(saved); await write; });
+      expect(mirror()).toMatchObject(saved);
+      if (order === 'after') await finishRead();
+      if (outcome === 'agrees') {
+        expect(targetedReads()).toEqual([]);
+        expect(mirror()).toMatchObject(saved);
+        return;
+      }
+      expect(targetedReads()).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
+      expect(mirror()).toMatchObject(saved);
+      if (outcome === 'newer push') remoteProjectsStore.applyPatch('studio', row.id, newer);
+      if (outcome === 'fresh list') remoteProjectsStore.setDeviceSessions('studio', 'Studio', [{ ...row, ...newer }]);
+      if (outcome === 'newer receipt') {
+        patchMeta.mockResolvedValueOnce(newer);
+        await act(() => result.current.snooze(newer.snoozedUntil));
+      }
+      await act(async () => {
+        if (outcome === 'GET fails') detail.reject(new Error('NOT_CONNECTED'));
+        else detail.resolve({ ...row, ...(outcome === 'saved' ? saved : awake), title: 'not from the targeted GET' });
+      });
+      expect(mirror()).toMatchObject(outcome.startsWith('newer') || outcome === 'fresh list' ? newer
+        : outcome === 'saved' || outcome === 'GET fails' ? saved : awake);
+      expect(mirror()?.title).not.toBe('not from the targeted GET');
+      expect(targetedReads()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ['before', 'before'], ['before', 'after'], ['during', 'before'], ['during', 'after'],
   ] as const)('fences a detail started %s the write and returned %s its receipt', async (start, finish) => {
@@ -1023,7 +1100,7 @@ describe('clearing Pending', () => {
         } else if (outcome === 'fresh list during GET') {
           const list = remoteProjectsStore.beginSnoozeSnapshot('studio');
           try {
-            act(() => remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [row], 'active', list.protects));
+            act(() => remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [row], 'active', list));
           } finally {
             list.release();
           }

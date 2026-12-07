@@ -425,6 +425,9 @@ async function probeMissingSessionStatuses(
       const current = remoteProjectsStore
         .getDeviceSessions(deviceId)
         .find((session) => session.id === result.sessionId);
+      const session = result.value as Partial<Session> | undefined;
+      if (session?.id === result.sessionId && session.status === current?.status &&
+        read.protects(result.sessionId)) read.observe(result.sessionId, session);
       if (current !== snapshots.get(result.sessionId)) continue;
       if (result.errorCode === 'NOT_FOUND') {
         terminalIds.add(result.sessionId);
@@ -432,9 +435,7 @@ async function probeMissingSessionStatuses(
         removeRemoteSessionActivityEntry(result.sessionId, deviceId);
         continue;
       }
-      if (!result.value || typeof result.value !== 'object') continue;
-      const session = result.value as Partial<Session>;
-      if (session.id !== result.sessionId) continue;
+      if (session?.id !== result.sessionId) continue;
       if (session.status === 'deleted' || (status === 'active' && session.status === 'archived')) {
         terminalIds.add(result.sessionId);
         remoteProjectsStore.applyPatch(deviceId, result.sessionId, {
@@ -510,7 +511,7 @@ async function runRefreshRemoteDeviceSessions(
         const ordinary = parseRemoteSessionList(value, status);
         // Optional old-host history may span many pages. Publish the successful
         // ordinary read now; reconcile removals only after discovery completes.
-        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, protectsSnooze);
+        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, snoozeSnapshot);
         const teammateTasks = await readRemoteTeammateTasks(deviceId, status, listLimit,
           () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
@@ -526,7 +527,7 @@ async function runRefreshRemoteDeviceSessions(
           .filter((session) => session.source === 'bot')
           .map((session) => session.id);
         const replace = () => remoteProjectsStore.setDeviceSessions(
-          deviceId, deviceName, sessions, status, ordinary.length < listLimit, { protectsSnooze },
+          deviceId, deviceName, sessions, status, ordinary.length < listLimit, { snoozeSnapshot },
         );
         if ((opts.snapshotMode ?? 'merge') === 'merge') {
           const missingSessionIds = missingSessions.map((session) => session.id);
@@ -542,7 +543,7 @@ async function runRefreshRemoteDeviceSessions(
             replace();
             await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
           } else {
-            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, protectsSnooze);
+            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, snoozeSnapshot);
             if (status === 'active') {
               await probeMissingSessionStatuses(deviceId, epoch, missingSessionIds, status);
             }
