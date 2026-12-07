@@ -37,6 +37,7 @@ import {
   closeTab,
   ensureHydrated,
   getBucket,
+  setActiveTab,
   setTabCloseInterceptor,
 } from '../../store';
 import { onRequestRightSidebarVisibility } from '../sidebarCommands';
@@ -112,6 +113,84 @@ function installFakeIpc(): FakeIpcApi {
 function clearIpc(): void {
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 }
+
+function promiseGate<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+it.each(['unchanged', 'switched', 'cleanup-failure', 'veto', 'admitted', 'cancelled'] as const)('settles admission during persisted open: %s', async (scenario) => {
+  const api = installFakeIpc();
+  const rows = new Set<string>();
+  let active: string | null = null;
+  const tabsIpc = {
+    list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+    upsert: vi.fn(async ({ id }: { id: string }) => { rows.add(id); return { ok: true }; }),
+    close: vi.fn(async ({ id }: { id: string }) => { rows.delete(id); return { ok: true }; }),
+    setActive: vi.fn(async ({ id }: { id: string | null }) => { active = id; return { ok: true }; }),
+  };
+  (window as unknown as { electronAPI: { localDb?: unknown } }).electronAPI.localDb = { rightSidebarTabs: tabsIpc };
+  await ensureHydrated('source');
+  const first = await addTab('source', 'web-browser', { url: 'https://first.example' });
+  const previous = await addTab('source', 'web-browser', { url: 'https://previous.example' });
+  const entries = Array.from({ length: 5 }, (_, i) => browserWebviewPool.acquire(`occupied-${i}`));
+  for (const entry of entries.slice(0, 4)) browserWebviewPool.setRetained(entry.tabId, true);
+  const persistStarted = promiseGate<string>();
+  const persist = promiseGate();
+  tabsIpc.upsert.mockImplementationOnce(async ({ id }) => {
+    persistStarted.resolve(id);
+    await persist.promise;
+    rows.add(id);
+    return { ok: true };
+  });
+  const ack = promiseGate<unknown>();
+  api.tabOpResult.mockImplementationOnce(async (result) => { ack.resolve(result); });
+  const visibility = vi.fn();
+  const offVisibility = onRequestRightSidebarVisibility(visibility);
+  const offCreated = browserWebviewPool.onEntryCreated((tabId) => {
+    browserWebviewPool.peek(tabId)!.webview.getWebContentsId = () => 42;
+  });
+  initRsbBrowserBridge();
+  api.tabOpCb?.({ reqId: 'open-race', op: 'open', sessionId: 'source', url: 'https://new.example' });
+  const createdId = await persistStarted.promise;
+  if (scenario !== 'admitted' && scenario !== 'cancelled') browserWebviewPool.setRetained(entries[4].tabId, true);
+  const closing = scenario === 'cancelled' ? closeTab('source', createdId) : Promise.resolve();
+  if (scenario === 'switched') await setActiveTab('source', first.id);
+  if (scenario === 'cleanup-failure') tabsIpc.close.mockRejectedValueOnce(new Error('storage unavailable'));
+  const offVeto = scenario === 'veto' ? setTabCloseInterceptor(createdId, async () => false) : () => undefined;
+  try {
+    persist.resolve();
+    const result = await ack.promise;
+    await closing;
+    if (scenario === 'admitted') {
+      expect(result).toEqual({ reqId: 'open-race', ok: true, tabId: createdId });
+      expect(visibility).toHaveBeenCalledOnce();
+      expect(getBucket('source').activeTabId).toBe(createdId);
+      expect(active).toBe(createdId);
+      expect(rows.has(createdId)).toBe(true);
+      expect(browserWebviewPool.peek(createdId)).not.toBeNull();
+      expect(tabsIpc.close).not.toHaveBeenCalled();
+      for (const entry of entries.slice(0, 4)) expect(browserWebviewPool.peek(entry.tabId)).toBe(entry);
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining(scenario === 'cancelled' ? 'BROWSER_TAB_OPEN_CANCELLED' : 'BROWSER_CAPACITY_PROTECTED') });
+    expect(visibility).not.toHaveBeenCalled();
+    expect(browserWebviewPool.peek(createdId)).toBeNull();
+    for (const entry of entries) expect(browserWebviewPool.peek(entry.tabId)).toBe(entry);
+    expect(getBucket('source').activeTabId).toBe(scenario === 'switched' ? first.id : previous.id);
+    expect(active).toBe(scenario === 'switched' ? first.id : previous.id);
+    if (scenario === 'cleanup-failure' || scenario === 'veto') {
+      expect(result).toMatchObject({ error: expect.stringContaining(createdId) });
+      expect(getBucket('source').tabs.map((tab) => tab.id)).toContain(createdId);
+      expect(rows.has(createdId)).toBe(true);
+    } else {
+      expect(getBucket('source').tabs.map((tab) => tab.id)).toEqual([first.id, previous.id]);
+      expect([...rows]).toEqual([first.id, previous.id]);
+      expect(tabsIpc.close).toHaveBeenCalledWith({ id: createdId });
+    }
+  } finally { offVisibility(); offVeto(); offCreated(); }
+});
 
 beforeEach(() => {
   _resetRsbBrowserBridgeForTests();

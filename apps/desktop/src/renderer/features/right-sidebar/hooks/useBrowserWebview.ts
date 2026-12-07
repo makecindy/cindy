@@ -445,8 +445,16 @@ export function useBrowserWebview(
     };
   }, [enabled, tabId, sessionId, setObservedUrl, entryEpoch, visible]);
 
+  // A hook may still remember a released guest while waiting for capacity.
+  // Every action must address the current pool entry before changing UI state.
+  const getActionWebview = useCallback(() => {
+    const current = browserWebviewPool.peek(tabId)?.webview;
+    return current && current === webviewRef.current ? current : null;
+  }, [tabId]);
+
   const navigate = useCallback((nextUrl: string) => {
-    const wv = webviewRef.current;
+    const wv = getActionWebview();
+    if (!wv) return;
     if (navigationFuseTrippedRef.current) return;
     const now = Date.now();
     const attempts = navigationAttemptsRef.current.filter(
@@ -483,7 +491,6 @@ export function useBrowserWebview(
     // BrowserTabBody 会保留持久化 fallback，显式用户导航则由调用方同步清空。
     setFavicon(null);
     setIsLoading(true);
-    if (!wv) return;
     try {
       wv.loadURL(nextUrl);
     } catch {
@@ -492,14 +499,14 @@ export function useBrowserWebview(
       // 让 webview 自己 attach 后加载。
       wv.setAttribute('src', nextUrl);
     }
-  }, []);
+  }, [getActionWebview]);
   const reload = useCallback(() => {
+    const wv = getActionWebview();
+    if (!wv) return;
     navigationAttemptsRef.current = [];
     navigationFuseTrippedRef.current = false;
     setCrash(null);
     setResourceAlert(null);
-    const wv = webviewRef.current;
-    if (!wv) return;
     // 不等 did-start-loading 才反馈；Electron 事件有异步间隙，用户点击后应立即看到
     // BrowserChrome 的 loading 动画。调用失败时回滚，避免 UI 永久卡住。
     setIsLoading(true);
@@ -508,19 +515,19 @@ export function useBrowserWebview(
     } catch {
       setIsLoading(false);
     }
-  }, []);
-  const goBack = useCallback(() => webviewRef.current?.goBack(), []);
-  const goForward = useCallback(() => webviewRef.current?.goForward(), []);
+  }, [getActionWebview]);
+  const goBack = useCallback(() => getActionWebview()?.goBack(), [getActionWebview]);
+  const goForward = useCallback(() => getActionWebview()?.goForward(), [getActionWebview]);
   const stop = useCallback(() => {
     try {
-      webviewRef.current?.stop();
+      getActionWebview()?.stop();
     } catch {
       // detach / crash 窗口内 stop 可能抛；UI 仍应退出 loading，等待后续事件恢复。
     } finally {
       // stop 也是用户发起的即时动作；不必再等 did-stop-loading 才恢复刷新按钮。
       setIsLoading(false);
     }
-  }, []);
+  }, [getActionWebview]);
   const dismissResourceAlert = useCallback(() => setResourceAlert(null), []);
   const currentEntry = enabled ? browserWebviewPool.peek(tabId) : undefined;
   const currentWebview = currentEntry?.wrapper === wrapper ? currentEntry.webview : null;

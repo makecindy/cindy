@@ -542,7 +542,14 @@ async function handleTabOpRequest(
         favicon: null,
         isAudible: false,
       };
-      const newTab = await addTab(req.sessionId, 'web-browser', initialState);
+      // Persistence yields: admission can change before acquire. Do not move
+      // the user's active selection until the new guest has been admitted.
+      const newTab = await addTab(req.sessionId, 'web-browser', initialState, { activate: false });
+      const assertPendingTabPresent = () => {
+        if (!getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
+          throw new Error('BROWSER_TAB_OPEN_CANCELLED: new tab closed or moved before opening completed');
+        }
+      };
 
       // ── Eager webview spawn ─────────────────────────────────────────────
       // A newly added background tab may not have a BrowserTabBody yet.
@@ -564,7 +571,25 @@ async function handleTabOpRequest(
       // and reports the current id. Retaining already-mounted hosts avoids
       // reparenting on task switches; it does not cover this first mount
       // of an eager-spawned background tab or promise its guest survives.
-      await eagerSpawnAndReport(req.sessionId, newTab.id, initialState.url);
+      try {
+        assertPendingTabPresent();
+        await eagerSpawnAndReport(req.sessionId, newTab.id, initialState.url);
+        assertPendingTabPresent();
+        await setActiveTab(req.sessionId, newTab.id);
+        assertPendingTabPresent();
+      } catch (error) {
+        // Reuse store cleanup (including close interception and persistence),
+        // never reset a session snapshot over concurrent user changes.
+        let cleanupError: unknown;
+        try { await storeCloseTab(req.sessionId, newTab.id); }
+        catch (err) { cleanupError = err; }
+        if (getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
+          const cause = error instanceof Error ? error.message : String(error);
+          const detail = cleanupError instanceof Error ? cleanupError.message : 'close was not completed';
+          throw new Error(`${cause}; rollback failed for new tab ${newTab.id}: ${detail}`);
+        }
+        throw error;
+      }
       // Visibility command runs AFTER the eager-spawn so that by the time
       // MainLayout reads the new collapsed-state archive, the initial
       // materialization attempt has finished (possibly via timeout).
