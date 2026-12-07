@@ -105,7 +105,7 @@ export interface PermissionReviewPresentation {
   autoReviewUnavailable: boolean;
   /** True when the unavailable review provider exhausted its usage or billing quota. */
   autoReviewQuotaExhausted?: true;
-  /** Why Auto-review asked; null for ordinary Ask-mode prompts. */
+  /** Why Auto-review asked; null for ordinary Ask-mode and localized unavailable handoffs. */
   autoReviewReason: string | null;
   canAlwaysAllow: boolean;
   code: string;
