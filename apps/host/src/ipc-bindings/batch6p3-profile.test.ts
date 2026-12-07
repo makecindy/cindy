@@ -54,6 +54,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   let disconnectedPatch: (ReturnType<typeof latch> & { committed: ReturnType<typeof Promise.withResolvers<void>> }) | undefined;
   let remoteAvatar = profile.avatar;
   let incompleteReceipt = false;
+  let rejectNextPatch = false;
   let unavailableReadback = false;
   let patchReply: (ReturnType<typeof latch> & { name: string }) | undefined;
   let queuedIngress: { name: string; reached: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
@@ -102,6 +103,11 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     }
     if (method === 'PATCH' && url === '/api/me/profile') {
       const patch = JSON.parse(body.toString());
+      if (rejectNextPatch) {
+        rejectNextPatch = false;
+        res.writeHead(503).end('{}');
+        return;
+      }
       const disconnected = disconnectedPatch;
       if (disconnected) {
         disconnectedPatch = undefined;
@@ -230,6 +236,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     },
     dispatched, remoteName: () => remoteName,
     incompleteReceipt(value: boolean) { incompleteReceipt = value; },
+    rejectPatchOnce() { rejectNextPatch = true; },
     unavailableReadback(value: boolean) { unavailableReadback = value; },
   };
 }
@@ -388,24 +395,43 @@ for (const transition of ['holdCycle', 'switchAwayAndBack', 'revoke'] as const) 
   });
 }
 
-test('an unverifiable committed PATCH requires authoritative readback before another save', async t => {
+test('a 503 without a write allows another explicit save immediately', async t => {
+  const f = await fixture(t);
+  f.rejectPatchOnce();
+  await assert.rejects(f.update(rename('Never Applied')), { code: 'RESULT_UNKNOWN' });
+  assert.equal(f.remoteName(), 'Original');
+  f.switchAwayAndBack();
+  assert.deepEqual(await f.update(rename('Next')), { ok: true });
+  assert.deepEqual(await f.get(), { name: 'Next', avatarUrl: null });
+  assert.equal(f.remoteName(), 'Next');
+  assert.deepEqual(f.calls, ['PATCH', 'PATCH']);
+});
+
+test('a successful authoritative read accepts the old value after a 503', async t => {
+  const f = await fixture(t);
+  f.rejectPatchOnce();
+  await assert.rejects(f.update(rename('Never Applied')), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(await f.get(), { name: 'Original', avatarUrl: null });
+  assert.deepEqual(await f.get(), { name: 'Original', avatarUrl: null });
+  assert.deepEqual(await f.update(rename('Next')), { ok: true });
+  assert.equal(f.remoteName(), 'Next');
+  assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
+});
+
+test('an explicit save equal to the cached nickname still writes after an unverifiable receipt', async t => {
   const f = await fixture(t);
   f.incompleteReceipt(true);
   await assert.rejects(f.update(rename('Second')), { code: 'RESULT_UNKNOWN' });
   assert.equal(f.remoteName(), 'Second');
 
   f.unavailableReadback(true);
-  await assert.rejects(f.get(), { code: 'RESULT_UNKNOWN' });
-  await assert.rejects(f.update(rename('Original')), { code: 'RESULT_UNKNOWN' });
-  assert.deepEqual(f.calls, ['PATCH', 'GET']);
-  f.unavailableReadback(false);
-  assert.deepEqual(await f.get(), { name: 'Second', avatarUrl: null });
-
+  assert.deepEqual(await f.get(), { name: 'Original', avatarUrl: null });
   f.incompleteReceipt(false);
   assert.deepEqual(await f.update(rename('Original')), { ok: true });
   assert.equal(f.remoteName(), 'Original');
   assert.deepEqual(await f.get(), { name: 'Original', avatarUrl: null });
-  assert.deepEqual(f.calls, ['PATCH', 'GET', 'GET', 'PATCH']);
+  assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
+  assert.deepEqual(f.dispatched, ['Second', 'Original']);
 });
 
 for (const stage of ['POST', 'PUT', 'PATCH'] as const) {
@@ -428,34 +454,26 @@ for (const stage of ['POST', 'PUT', 'PATCH'] as const) {
       watchdog.addEventListener('abort', () => reject(watchdog.reason), { once: true });
     });
     const [firstResult, nextResult] = await Promise.race([Promise.all([first, next, transfer.closed.promise]), deadline]);
-    if (stage === 'POST') {
-      assert.equal(firstResult.name, 'AbortError');
-      assert.deepEqual(nextResult, { ok: true });
-      assert.deepEqual(f.calls, ['POST', 'PATCH']);
-    } else {
-      assert.match(firstResult.message, /RESULT_UNKNOWN/);
-      assert.ok(nextResult && typeof nextResult === 'object' && 'code' in nextResult);
-      assert.equal(nextResult.code, 'RESULT_UNKNOWN');
-      assert.deepEqual(f.calls, stage === 'PUT' ? ['POST', 'PUT'] : ['PATCH']);
-    }
+    if (stage === 'POST') assert.equal(firstResult.name, 'AbortError');
+    else assert.match(firstResult.message, /RESULT_UNKNOWN/);
+    assert.deepEqual(nextResult, { ok: true });
+    assert.deepEqual(f.calls, stage === 'PUT' ? ['POST', 'PUT', 'PATCH']
+      : stage === 'POST' ? ['POST', 'PATCH'] : ['PATCH', 'PATCH']);
   });
 }
 
-test('a disconnected PATCH that commits after readback keeps a stale profile unconfirmed', async t => {
+test('readback after a disconnected PATCH reports the current server value', async t => {
   const f = await fixture(t);
   const late = f.disconnectPatchBeforeCommit();
   await assert.rejects(f.update(rename('Second')), { code: 'RESULT_UNKNOWN' });
   await late.reached.promise;
-  await assert.rejects(f.get(), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(await f.get(), { name: 'Original', avatarUrl: null });
   assert.equal(f.remoteName(), 'Original');
   late.release.resolve();
   await late.committed.promise;
-  await assert.rejects(f.update(rename('Original')), { code: 'RESULT_UNKNOWN' });
-  assert.deepEqual(f.calls, ['PATCH', 'GET']);
-  assert.deepEqual(await f.get(), { name: 'Second', avatarUrl: null });
-  assert.deepEqual(await f.update(rename('Original')), { ok: true });
-  assert.equal(f.remoteName(), 'Original');
-  assert.deepEqual(f.calls, ['PATCH', 'GET', 'GET', 'PATCH']);
+  assert.deepEqual(await f.update(rename('Third')), { ok: true });
+  assert.equal(f.remoteName(), 'Third');
+  assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
 });
 
 for (const email of ['account@example.invalid', null]) {

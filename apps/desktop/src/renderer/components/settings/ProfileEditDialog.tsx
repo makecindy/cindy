@@ -239,11 +239,6 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
       if (!avatarEditor && extractIpcError(error)?.code === 'RESULT_UNKNOWN') {
         const current = await window.electronAPI.profileGetState().catch(() => null);
         if (!isDataOwnerGenerationCurrent(owner) || !openRef.current) return;
-        const nameMatches = !trimmed || current?.name === trimmed;
-        if (current && nameMatches && (avatar.type === 'keep' || (avatar.type === 'reset' && current.avatarUrl === null))) {
-          onOpenChange(false);
-          return;
-        }
         if (current) setState(current);
         toast.error(t('settings.ghosts.remote.settingsWriteUnconfirmed'));
         return;

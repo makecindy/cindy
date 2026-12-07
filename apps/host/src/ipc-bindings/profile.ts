@@ -57,8 +57,6 @@ async function decodeAvatar({ buffer }: { buffer: Uint8Array }) {
   }
 }
 
-type ProfilePatch = Parameters<Parameters<typeof updateProfile>[0]['patchProfile']>[0];
-
 export function createHostProfile(ports: HostProfilePorts) {
   async function fetchProfile(
     url: string, init: RequestInit, signal: AbortSignal, beforeDispatch: () => void,
@@ -80,7 +78,7 @@ export function createHostProfile(ports: HostProfilePorts) {
   }
 
   const tails = new Map<string, Promise<void>>();
-  const pendingReadback = new Map<string, ProfilePatch | null>();
+  const pendingReadback = new Set<string>();
 
   function serialize<T>(id: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     signal.throwIfAborted();
@@ -132,8 +130,7 @@ export function createHostProfile(ports: HostProfilePorts) {
     return serialize(account.id, signal, async () => {
       const latest = current();
       signal.throwIfAborted();
-      const unsettledPatch = pendingReadback.get(account.id);
-      if (unsettledPatch === undefined) return latest;
+      if (!pendingReadback.has(account.id)) return latest;
       const check = () => { signal.throwIfAborted(); current(); };
       let membership: AuthMembership | undefined;
       try {
@@ -148,14 +145,9 @@ export function createHostProfile(ports: HostProfilePorts) {
           if (parsed.success && parsed.data.id === latest.id) membership = parsed.data;
         }
       } catch {
-        check();
       }
       check();
-      if (!membership) throwIpcError('RESULT_UNKNOWN', 'The current profile could not be verified');
-      if (unsettledPatch && (
-        (unsettledPatch.displayName !== undefined && unsettledPatch.displayName !== membership.displayName)
-        || (unsettledPatch.avatarUrl !== undefined && unsettledPatch.avatarUrl !== (membership.avatarUrl ?? null))
-      )) throwIpcError('RESULT_UNKNOWN', 'The earlier profile save is still unconfirmed');
+      if (!membership) return current();
       ports.applyProfile(mapMembershipToAuthUser(membership));
       pendingReadback.delete(account.id);
       return current();
@@ -168,9 +160,7 @@ export function createHostProfile(ports: HostProfilePorts) {
     return serialize(ingress.id, signal, async () => {
       const account = currentAccount();
       assertWritable();
-      if (pendingReadback.has(account.id)) {
-        throwIpcError('RESULT_UNKNOWN', 'Read the current profile before saving again');
-      }
+      const forcePatch = pendingReadback.has(account.id);
       let accepted = false;
       const beforeDispatch = () => {
         currentAccount();
@@ -199,7 +189,7 @@ export function createHostProfile(ports: HostProfilePorts) {
             }),
           }, { scene: 'avatar', contentType: mimeType, body: buffer });
           if (putDispatched && !result.ok && (result.status === 0 || result.status >= 500)) {
-            pendingReadback.set(account.id, null);
+            pendingReadback.add(account.id);
             currentAccount();
             throwIpcError('RESULT_UNKNOWN', 'The avatar upload reply could not be verified');
           }
@@ -214,7 +204,6 @@ export function createHostProfile(ports: HostProfilePorts) {
         async patchProfile(patch) {
           const { token } = currentAccount();
           let dispatched = false;
-          let responseCompleted = false;
           try {
             const response = await fetchProfile(account.authBaseUrl + '/api/me/profile', {
               method: 'PATCH',
@@ -225,7 +214,6 @@ export function createHostProfile(ports: HostProfilePorts) {
               accepted = true;
               dispatched = true;
             });
-            responseCompleted = response.ok;
             const body = await response.json().catch(() => null);
             currentAccount();
             if (response.status >= 500) throwIpcError('RESULT_UNKNOWN', 'The profile save reply could not be verified');
@@ -240,16 +228,17 @@ export function createHostProfile(ports: HostProfilePorts) {
               throwIpcError('RESULT_UNKNOWN', 'Profile changed without a verifiable receipt');
             }
             ports.applyProfile(mapMembershipToAuthUser(parsed.data));
+            pendingReadback.delete(account.id);
             return { ok: true };
           } catch (error) {
-            if (dispatched) pendingReadback.set(account.id, responseCompleted ? null : patch);
+            if (dispatched) pendingReadback.add(account.id);
             currentAccount();
             if (isIpcError(error)) throw error;
             if (dispatched) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');
             return { ok: false, status: 0 };
           }
         },
-      }, decodeProfileInput(input as WireInput));
+      }, decodeProfileInput(input as WireInput), { forcePatch });
     });
   }
 

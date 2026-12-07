@@ -269,6 +269,7 @@ export type SaveProfileDeps = Pick<ProfileEditDeps,
 export async function updateProfile(
   deps: SaveProfileDeps,
   rawParams: unknown,
+  { forcePatch = false }: { forcePatch?: boolean } = {},
 ): Promise<{ ok: true }> {
   requireUserId(deps);
   const accountScope = deps.getAccountScopeKey();
@@ -292,7 +293,7 @@ export async function updateProfile(
     throwIpcError('INVALID_PARAMS', `name exceeds ${NAME_MAX_LENGTH} characters`);
   }
   const nextDisplayName =
-    trimmedName !== '' && trimmedName !== profile.name ? trimmedName : undefined;
+    trimmedName !== '' && (forcePatch || trimmedName !== profile.name) ? trimmedName : undefined;
 
   let nextAvatarUrl: string | null | undefined;
   if (avatarAction.type === 'set') {
@@ -313,7 +314,7 @@ export async function updateProfile(
     nextAvatarUrl = null;
   }
 
-  if (nextDisplayName === undefined && nextAvatarUrl === undefined) {
+  if (!forcePatch && nextDisplayName === undefined && nextAvatarUrl === undefined) {
     return { ok: true };
   }
   requireSameAccount(deps, accountScope);

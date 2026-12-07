@@ -227,17 +227,24 @@ describe('ProfileEditDialog 头像调整', () => {
     });
   });
 
-  it('checks the profile once after a lost save receipt and never repeats the save', async () => {
+  it('keeps the editor open after an unknown save and allows an explicit retry', async () => {
     const { onOpenChange } = renderDialog();
     const name = await screen.findByRole('textbox');
     fireEvent.change(name, { target: { value: 'Updated' } });
     api.profileUpdate.mockRejectedValueOnce(new Error('[RESULT_UNKNOWN] Missing save receipt'));
     api.profileGetState.mockResolvedValueOnce({ name: 'Updated', avatarUrl: 'https://cdn.example/old.png' });
     fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.save' }));
-    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('settings.ghosts.remote.settingsWriteUnconfirmed'));
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect((name as HTMLInputElement).value).toBe('Updated');
     expect(api.profileGetState).toHaveBeenCalledTimes(2);
     expect(api.profileUpdate).toHaveBeenCalledTimes(1);
-    expect(toastError).not.toHaveBeenCalled();
+
+    fireEvent.change(name, { target: { value: 'Another' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.save' }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(api.profileUpdate).toHaveBeenLastCalledWith({ name: 'Another', avatar: { type: 'keep' } });
+    expect(api.profileUpdate).toHaveBeenCalledTimes(2);
   });
 
   it('保存失败保留调整结果,可继续调整(沿用上次构图)或直接重试', async () => {
