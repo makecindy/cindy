@@ -55,6 +55,34 @@ describe('mobileReleaseNoticeStorage', () => {
     expect(storage.map.get(PREVIEWED_MOBILE_NOTICE_KEY)).toBe('0.1.161');
   });
 
+  it('serializes concurrent preview writes so an older call cannot regress a newer version', async () => {
+    let releaseFirstRead!: () => void;
+    const firstReadGate = new Promise<void>((resolve) => {
+      releaseFirstRead = resolve;
+    });
+    storage.getItem.mockImplementationOnce(async (key: string) => {
+      await firstReadGate;
+      return storage.map.get(key) ?? null;
+    });
+
+    // Launch newer (0.1.161) and older (0.1.160) concurrently
+    const pNewer = writePreviewedNoticeVersion('0.1.161');
+    const pOlder = writePreviewedNoticeVersion('0.1.160');
+
+    try {
+      // Wait for first write to start reading; second write must remain queued behind it
+      await vi.waitFor(() => expect(storage.getItem).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      expect(storage.getItem).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseFirstRead();
+    }
+
+    await expect(Promise.all([pNewer, pOlder])).resolves.toEqual([true, true]);
+    expect(storage.map.get(PREVIEWED_MOBILE_NOTICE_KEY)).toBe('0.1.161');
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+  });
+
   it('surfaces storage read errors distinctly instead of returning null', async () => {
     storage.getItem.mockRejectedValueOnce(new Error('disk error'));
     await expect(readPreviewedNoticeVersion()).resolves.toEqual({ ok: false });

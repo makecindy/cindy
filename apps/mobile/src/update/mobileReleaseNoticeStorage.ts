@@ -47,21 +47,29 @@ export async function readPreviewedNoticeVersion(): Promise<ReadLastSeenNoticeRe
   return readVersionKey(PREVIEWED_MOBILE_NOTICE_KEY);
 }
 
-/** 单调递增写入已预览并确认更新的公告版本，避免旧版本号倒退覆盖新记录。 */
-export async function writePreviewedNoticeVersion(version: string): Promise<boolean> {
+let previewWriteChain: Promise<void> = Promise.resolve();
+
+/** 单调递增写入已预览并确认更新的公告版本（串行化 read-compare-write，避免并发写入倒退覆盖新记录）。 */
+export function writePreviewedNoticeVersion(version: string): Promise<boolean> {
   const trimmed = String(version ?? '').trim();
-  if (!isSupportedNoticeVersion(trimmed)) return false;
-  try {
-    const existing = await readPreviewedNoticeVersion();
-    if (!existing.ok) return false;
-    if (existing.version && compareNoticeVersions(existing.version, trimmed) >= 0) {
+  if (!isSupportedNoticeVersion(trimmed)) return Promise.resolve(false);
+
+  const task = previewWriteChain.then(async (): Promise<boolean> => {
+    try {
+      const existing = await readPreviewedNoticeVersion();
+      if (!existing.ok) return false;
+      if (existing.version && compareNoticeVersions(existing.version, trimmed) >= 0) {
+        return true;
+      }
+      await AsyncStorage.setItem(PREVIEWED_MOBILE_NOTICE_KEY, trimmed);
       return true;
+    } catch {
+      return false;
     }
-    await AsyncStorage.setItem(PREVIEWED_MOBILE_NOTICE_KEY, trimmed);
-    return true;
-  } catch {
-    return false;
-  }
+  });
+
+  previewWriteChain = task.then(() => undefined, () => undefined);
+  return task;
 }
 
 /** 合并已读游标与冷更前已预览确认版本，返回更靠后的有效已读基线。 */
