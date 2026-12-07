@@ -16,7 +16,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { browserWebviewPool } from '../browserWebviewPool';
+import { BROWSER_WEBVIEW_POOL_CAPACITY, browserWebviewPool } from '../browserWebviewPool';
 import {
   _resetRsbBrowserBridgeForTests,
   consumePendingKillCause,
@@ -33,10 +33,12 @@ import { _resetPopupTabsForTests, markPopupSpawnedTab } from '../popupTabs';
 import {
   _resetStore,
   addTab,
+  closeTab,
   ensureHydrated,
   getBucket,
   setTabCloseInterceptor,
 } from '../../store';
+import { onRequestRightSidebarVisibility } from '../sidebarCommands';
 
 interface FakeIpcApi {
   report: ReturnType<typeof vi.fn>;
@@ -634,5 +636,160 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
 
     api.forceKill.mockRejectedValueOnce(new Error('boom'));
     await expect(forceKillBrowserTab('tab-x')).resolves.toBeUndefined();
+  });
+});
+
+describe('rsbBrowserBridge — read-only logical tab list (Issue #16277)', () => {
+  it('lists evicted logical web-browser tabs after pool LRU overflow and watchdog evict-request without creating guests', async () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const visibilityEvents: unknown[] = [];
+    const unsubVisibility = onRequestRightSidebarVisibility((cmd) => visibilityEvents.push(cmd));
+
+    try {
+      await ensureHydrated('s1');
+      await ensureHydrated('s2');
+      // Existing read-only original page in s1 plus a non-browser tab and a foreign session tab.
+      const orig = await addTab('s1', 'web-browser', {
+        url: 'https://orig.example/page',
+        title: 'Original Page',
+        favicon: 'https://orig.example/favicon.ico',
+        isAudible: false,
+        nativePopupSurfaceId: 'surf-secret',
+        pluginPreview: { instanceId: 'p1', dataOwnerId: 'u1' },
+      });
+      await addTab('s1', 'file-browser', { path: '/workspace' });
+      const foreign = await addTab('s2', 'web-browser', {
+        url: 'https://other-session.example',
+        title: 'Foreign Session',
+        favicon: null,
+        isAudible: false,
+      });
+
+      // Open static pages A and B in s1 and mount guests in the real pool.
+      const pageA = await addTab('s1', 'web-browser', {
+        url: 'https://a.example/static',
+        title: 'Page A',
+        favicon: null,
+        isAudible: false,
+      });
+      const pageB = await addTab('s1', 'web-browser', {
+        url: 'https://b.example/static',
+        title: 'Page B',
+        favicon: null,
+        isAudible: false,
+      });
+
+      // Acquire orig first, then fill global pool past capacity (5) with A, B, and other tabs
+      // so orig is deterministically evicted by real browserWebviewPool LRU.
+      browserWebviewPool.acquire(orig.id);
+      browserWebviewPool.acquire(pageA.id);
+      browserWebviewPool.acquire(pageB.id);
+      for (let i = 0; i < BROWSER_WEBVIEW_POOL_CAPACITY - 2; i += 1) {
+        browserWebviewPool.acquire(`other-filler-${i}`);
+      }
+      expect(browserWebviewPool.peek(orig.id)).toBeNull();
+      expect(api.release).toHaveBeenCalledWith({ tabId: orig.id });
+
+      // Also reclaim pageA via production watchdog evict-request.
+      api.resourceCb?.({ tabId: pageA.id, kind: 'evict-request' });
+      expect(browserWebviewPool.peek(pageA.id)).toBeNull();
+      expect(api.release).toHaveBeenCalledWith({ tabId: pageA.id });
+
+      const poolBeforeList = browserWebviewPool.inspectTabIds();
+      visibilityEvents.length = 0;
+
+      // Read-only list op must still include orig + pageA + pageB (safe metadata only),
+      // exclude file-browser and s2's foreign tab, and create zero guests / visibility events.
+      api.tabOpCb?.({ reqId: 'r-list-1', op: 'list', sessionId: 's1' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(api.tabOpResult).toHaveBeenLastCalledWith({
+        reqId: 'r-list-1',
+        ok: true,
+        tabs: [
+          { tabId: orig.id, url: 'https://orig.example/page', title: 'Original Page' },
+          { tabId: pageA.id, url: 'https://a.example/static', title: 'Page A' },
+          { tabId: pageB.id, url: 'https://b.example/static', title: 'Page B' },
+        ],
+      });
+      expect(browserWebviewPool.inspectTabIds()).toEqual(poolBeforeList);
+      expect(browserWebviewPool.peek(orig.id)).toBeNull();
+      expect(browserWebviewPool.peek(pageA.id)).toBeNull();
+      expect(visibilityEvents).toEqual([]);
+      expect(getBucket('s2').tabs.map((t) => t.id)).toEqual([foreign.id]);
+
+      // Explicit close removes orig from subsequent list results.
+      await closeTab('s1', orig.id);
+      api.tabOpCb?.({ reqId: 'r-list-2', op: 'list', sessionId: 's1' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(api.tabOpResult).toHaveBeenLastCalledWith({
+        reqId: 'r-list-2',
+        ok: true,
+        tabs: [
+          { tabId: pageA.id, url: 'https://a.example/static', title: 'Page A' },
+          { tabId: pageB.id, url: 'https://b.example/static', title: 'Page B' },
+        ],
+      });
+    } finally {
+      unsubVisibility();
+    }
+  });
+
+  it('reads an unhydrated persisted session via localDb without mutating store cache or creating guests', async () => {
+    const api = installFakeIpc();
+    const listMock = vi.fn(async () => ({
+      tabs: [
+        {
+          id: 't-persisted-1',
+          kind: 'web-browser',
+          state: {
+            url: 'https://user:pass@persisted.example/auth',
+            title: 'Persisted Auth',
+            favicon: 'https://persisted.example/icon.png',
+          },
+        },
+        {
+          id: 't-persisted-file',
+          kind: 'file-browser',
+          state: { root: '/tmp' },
+        },
+      ],
+      activeTabId: 't-persisted-1',
+      persistable: true,
+    }));
+    (
+      window as unknown as {
+        electronAPI: {
+          rsbBrowserBridge: FakeIpcApi;
+          localDb?: { rightSidebarTabs: { list: typeof listMock } };
+        };
+      }
+    ).electronAPI.localDb = {
+      rightSidebarTabs: { list: listMock },
+    };
+
+    initRsbBrowserBridge();
+    expect(getBucket('s-cold').hydrated).toBe(false);
+
+    api.tabOpCb?.({ reqId: 'r-list-cold', op: 'list', sessionId: 's-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(listMock).toHaveBeenCalledWith({ sessionId: 's-cold' });
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-cold',
+      ok: true,
+      tabs: [
+        {
+          tabId: 't-persisted-1',
+          url: 'https://persisted.example/auth',
+          title: 'Persisted Auth',
+        },
+      ],
+    });
+    // Store cache must stay untouched (unhydrated) and no webview guest may be materialized.
+    expect(getBucket('s-cold').hydrated).toBe(false);
+    expect(browserWebviewPool.inspectTabIds()).toEqual([]);
   });
 });

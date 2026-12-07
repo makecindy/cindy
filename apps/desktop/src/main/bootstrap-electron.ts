@@ -3769,7 +3769,10 @@ registerTabOpResultHandler({
 setMainWindowAccessorForBackend((op) => {
   const tabId = op && 'tabId' in op && typeof op.tabId === 'string' ? op.tabId : null;
   const popped = tabId ? sidebarTabWindowsController.getWebContentsForTab(tabId) : null;
-  return popped ?? rsbWindowController.getHostWebContents();
+  if (popped) return popped;
+  return op?.op === 'list'
+    ? rsbWindowController.getReadOnlyHostWebContents()
+    : rsbWindowController.getHostWebContents();
 });
 setEnsureHostForBackend((sessionId) => rsbWindowController.ensureOpenForAutomation({ sessionId }));
 setIsDetachedForBackend(() => readRsbWindowSettings().detached);

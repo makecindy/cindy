@@ -27,6 +27,10 @@ import type {
 import { isPublicHttpResourceUrl, RecipeBrowserSessions } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
 
+import {
+  sanitizeLogicalBrowserTab,
+  type RsbBrowserLogicalTab,
+} from '../../../shared/rsbBrowserBridge.js';
 import type { TabRegistry } from '../../rsb-browser-bridge/registry.js';
 import { dispatchTabOp } from '../../rsb-browser-bridge/renderer-bridge.js';
 import type { RendererBridgeOptions } from '../../rsb-browser-bridge/renderer-bridge.js';
@@ -502,12 +506,100 @@ export class RsbWebviewBackend implements BrowserBackend {
     });
   }
 
-  private handleTabs(req: BackendRequest): BrowserControlResult {
+  private async handleTabs(req: BackendRequest): Promise<BrowserControlResult> {
     const sessionId = this.resolveSessionId(req);
     if (!sessionId) {
       return actionFailed(req.action, 'no active RSB session');
     }
+    const listOp = { op: 'list' as const, sessionId };
+    const queriedHost = this.opts.bridge.getHostWebContents(listOp);
+    let logicalTabs: RsbBrowserLogicalTab[] | null = null;
+    try {
+      const listed = await dispatchTabOp(
+        listOp,
+        this.opts.bridge,
+        () => this.assertActive(),
+        { ensureHost: false },
+      );
+      this.assertActive();
+      if (listed && listed.ok && Array.isArray(listed.tabs)) {
+        const seen = new Set<string>();
+        logicalTabs = [];
+        for (const item of listed.tabs) {
+          if (!item || typeof item !== 'object') continue;
+          const tabId = (item as { tabId?: unknown }).tabId;
+          if (typeof tabId !== 'string' || tabId === '' || seen.has(tabId)) continue;
+          seen.add(tabId);
+          logicalTabs.push(sanitizeLogicalBrowserTab(tabId, item));
+        }
+      }
+    } catch (err) {
+      this.assertActive();
+      this.opts.logger.warn(
+        'rsb-webview logical tab list unavailable; falling back to TabRegistry',
+        { sessionId, err },
+      );
+    }
+
     const records = this.opts.registry.listBySession(sessionId);
+    if (logicalTabs !== null) {
+      const registryByTabId = new Map(records.map((record) => [record.tabId, record]));
+      const logicalTabIds = new Set<string>();
+      const tabs = logicalTabs.map((logicalTab) => {
+        logicalTabIds.add(logicalTab.tabId);
+        const record = registryByTabId.get(logicalTab.tabId);
+        const wc = record ? this.opts.registry.getWebContentsByTabId(record.tabId) : null;
+        const liveMeta = wc ? safeTabMeta(wc) : null;
+        const url = liveMeta?.url || logicalTab.url;
+        const title = liveMeta
+          ? liveMeta.title || (!liveMeta.url || liveMeta.url === logicalTab.url ? logicalTab.title : '')
+          : logicalTab.title;
+        return {
+          targetId: logicalTab.tabId,
+          suggestedTargetId: logicalTab.tabId,
+          tabId: logicalTab.tabId,
+          url,
+          title,
+          pinned: this.opts.registry.isPinned(logicalTab.tabId),
+        };
+      });
+      // Preserve live mounted tabs owned by a different renderer window (e.g., a
+      // popped-out SidebarTabWindow in a memory-only session whose new tabs live
+      // outside the queried host's store), while still dropping tabs owned by
+      // `queriedHost` itself when omitted from its logical list (explicit close).
+      const queriedHostId =
+        queriedHost && !queriedHost.isDestroyed?.() ? queriedHost.id : null;
+      if (queriedHostId !== null) {
+        for (const record of records) {
+          if (logicalTabIds.has(record.tabId)) continue;
+          const wc = this.opts.registry.getWebContentsByTabId(record.tabId);
+          if (!wc) continue;
+          const ownerWc = (
+            wc as unknown as {
+              hostWebContents?: WebContents & { isDestroyed?: () => boolean };
+            }
+          ).hostWebContents;
+          if (
+            !ownerWc
+            || (typeof ownerWc.isDestroyed === 'function' && ownerWc.isDestroyed())
+            || ownerWc.id === queriedHostId
+          ) {
+            continue;
+          }
+          const meta = safeTabMeta(wc);
+          tabs.push({
+            targetId: record.tabId,
+            suggestedTargetId: record.tabId,
+            tabId: record.tabId,
+            url: meta.url,
+            title: meta.title,
+            pinned: this.opts.registry.isPinned(record.tabId),
+          });
+        }
+      }
+      return actionOk(req.action, { tabs });
+    }
+
     const tabs = records.map((record) => {
       const wc = this.opts.registry.getWebContentsByTabId(record.tabId);
       const meta = wc ? safeTabMeta(wc) : { url: '', title: '' };
