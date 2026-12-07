@@ -23,6 +23,8 @@ import {
   clearCodexPlanRowsForSession,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
+  persistSessionPlanOnDone,
+  persistSessionPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
   onTurnErrorEvent,
   releaseReservedTurnErrorPersistId,
@@ -503,6 +505,15 @@ export function finishSessionTerminalEvent(
         event.data as
           { plan?: unknown; raw?: { id?: unknown; status?: unknown } } | null | undefined,
       );
+    }
+    // Pi 快照的轮终收敛:done 带 idless 计划载荷,按现有快照内容收敛(全完成才
+    // seal,open 步骤保持 active 交下轮对账);terminal error 印记 interrupted,
+    // 失败轮的全完成收口提醒不丢(code review P2 Acy6K)。
+    if (!isContinuationBoundary && event.source === 'pi' && event.type !== 'done' && isTerminalTurnErrorEvent(event)) {
+      persistSessionPlanOnTerminalError(session.id);
+    }
+    if (!isContinuationBoundary && event.source === 'pi' && event.type === 'done') {
+      persistSessionPlanOnDone(session.id);
     }
     if (!isContinuationBoundary) {
       deps.markTurnEndedAfterPersistDrain(session.id, event);

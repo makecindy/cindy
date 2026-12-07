@@ -79,6 +79,8 @@ export const {
   onToolUseEvent,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
+  persistSessionPlanOnDone,
+  persistSessionPlanOnTerminalError,
   prepareSyntheticToolEventForBroadcast,
   onThinkingEvent,
   onToolResultEvent,

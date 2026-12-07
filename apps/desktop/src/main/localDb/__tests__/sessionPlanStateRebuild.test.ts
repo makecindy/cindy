@@ -188,6 +188,21 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     expect(snapshotOf(sessionId)?.state).toBe('sealed');
   });
 
+  it('计划行后有普通后续行但仍有未完成步骤:保持 active,下一轮对账继续提醒', async () => {
+    const sessionId = 's-open-tail';
+    insertSession(sessionId);
+    insertPlanRow({
+      sessionId,
+      toolUseId: 'todo-open',
+      toolName: 'TodoWrite',
+      steps: [{ step: '收尾', status: 'pending' }],
+      createdAt: 1_000,
+    });
+    insertPlainRow({ sessionId, role: 'assistant', createdAt: 1_100 });
+    await rebuildSessionPlanStateFromLedger(sessionId);
+    expect(snapshotOf(sessionId)?.state).toBe('active');
+  });
+
   it('计划行是最后存活行(轮尾被挖):按 interrupted 兜底,宁可多提醒', async () => {
     const sessionId = 's-no-tail';
     insertSession(sessionId);
@@ -208,5 +223,30 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     await rebuildSessionPlanStateFromLedger('s5');
     expect(snapshotOf('s5')?.turnId).toBe('turn-9');
     expect(snapshotOf('s5')?.plan).toEqual([{ step: 'Codex 步骤', status: 'pending' }]);
+  });
+
+  it('大量子代理行不会把顶层计划挡在分页窗口外(Acy6N)', async () => {
+    const sessionId = 's-paging';
+    insertSession(sessionId);
+    insertPlanRow({
+      sessionId,
+      toolUseId: 'todo-top',
+      toolName: 'TodoWrite',
+      steps: [{ step: '顶层计划', status: 'pending' }],
+      createdAt: 1_000,
+    });
+    for (let index = 0; index < 210; index += 1) {
+      insertPlanRow({
+        sessionId,
+        toolUseId: `todo-child-${index}`,
+        toolName: 'TodoWrite',
+        steps: [{ step: `子代理 ${index}`, status: 'in_progress' }],
+        createdAt: 2_000 + index,
+        subagent: true,
+      });
+    }
+    await rebuildSessionPlanStateFromLedger(sessionId);
+    expect(snapshotOf(sessionId)?.turnId).toBe('todo-top');
+    expect(snapshotOf(sessionId)?.plan).toEqual([{ step: '顶层计划', status: 'pending' }]);
   });
 });

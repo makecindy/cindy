@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
@@ -227,8 +227,9 @@ export async function readCodexPlanState(
  * 已完成但轮次以失败结束(turnCompleted=false,账本里的 role='error' 行)的计划,
  * 读侧仍要在下轮提醒确认收口;重放若一律写回 active,这份提醒会永久丢失。
  * 可证信号矩阵:计划行之后存有 role='error' → interrupted;有后续行但无 error
- * → 轮次推进且未报错 = sealed;无任何后续行(轮尾被挖) → interrupted,宁可多
- * 提醒也不静默丢收口。
+ * → 轮次推进且未报错,此时全部步骤已完成 = sealed,仍有未完成步骤 = active
+ * (读侧把 sealed 当收口完成的计划跳过,open 步骤误标 sealed 会丢掉后续提醒);
+ * 无任何后续行(轮尾被挖) → interrupted,宁可多提醒也不静默丢收口。
  */
 export async function rebuildSessionPlanStateFromLedger(sessionId: string): Promise<void> {
   const db = getDbClient().drizzle;
@@ -240,28 +241,48 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
     .limit(1);
   if (!session) return;
   const clearedAt = typeof session.clearedAt === 'number' ? session.clearedAt : null;
-  const rows = await db
-    .select({
-      content: messages.content,
-      agentMeta: messages.agentMeta,
-      createdAt: messages.createdAt,
-      rowid: sql<number>`rowid`,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'tool_use'),
-        isNull(messages.rewindAt),
-        ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
-        // 快路径:只捞计划工具行,避免在长会话上展开全部 tool_use。
-        sql`json_valid(${messages.content}) AND json_extract(${messages.content}, '$.toolName') IN ('TodoWrite','update_plan')`,
-      ),
-    )
-    // 同毫秒写入序由 rowid 保持(见 schema idxCreatedAtId 注释)。
-    .orderBy(desc(messages.createdAt), sql`rowid DESC`)
-    .limit(200);
-  for (const row of rows) {
+  // 分页 keyset:子代理行在 parseSessionPlanUpdate 被拒后仍占候选名额,固定
+  // LIMIT 会让超量子代理行把真正的顶层计划挡在窗外(code review P2),因此
+  // 逐页向后找,直到命中顶层计划行或耗尽。
+  let cursor: { createdAt: number; rowid: number } | null = null;
+  type PlanCandidateRow = {
+    content: string;
+    agentMeta: string | null;
+    createdAt: number;
+    rowid: number;
+  };
+  for (;;) {
+    const rows: PlanCandidateRow[] = await db
+      .select({
+        content: messages.content,
+        agentMeta: messages.agentMeta,
+        createdAt: messages.createdAt,
+        rowid: sql<number>`rowid`,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.role, 'tool_use'),
+          isNull(messages.rewindAt),
+          ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
+          // 快路径:只捞计划工具行,避免在长会话上展开全部 tool_use。
+          sql`json_valid(${messages.content}) AND json_extract(${messages.content}, '$.toolName') IN ('TodoWrite','update_plan')`,
+          ...(cursor
+            ? [
+                or(
+                  lt(messages.createdAt, cursor.createdAt),
+                  and(eq(messages.createdAt, cursor.createdAt), sql`rowid < ${cursor.rowid}`),
+                ),
+              ]
+            : []),
+        ),
+      )
+      // 同毫秒写入序由 rowid 保持(见 schema idxCreatedAtId 注释)。
+      .orderBy(desc(messages.createdAt), sql`rowid DESC`)
+      .limit(200);
+    if (rows.length === 0) break;
+    for (const row of rows) {
     let data: CodexPlanUpdateData | undefined;
     let meta: SessionPlanUpdateMeta | null = null;
     try {
@@ -284,18 +305,36 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
     // 快照已来自这行且带真实轮终事件写的终态(interrupted/sealed)时,那比任何
     // 账本推断都权威,保持不动;只在 active(写入后轮终未落/上次重建)时按标记重推。
     if (current?.turnId === update.turnId && current.state !== 'active') return;
-    await writeCodexPlanUpdate(sessionId, update, await derivePlanLifecycle(db, sessionId, row, clearedAt));
+    await writeCodexPlanUpdate(
+      sessionId,
+      update,
+      await derivePlanLifecycle(db, sessionId, row, clearedAt, planFullyCompleted(update.plan)),
+    );
     return;
+  }
+    const last: PlanCandidateRow = rows[rows.length - 1]!;
+    cursor = { createdAt: last.createdAt, rowid: last.rowid };
+    if (rows.length < 200) break;
   }
   if (current) await writeCodexPlanUpdate(sessionId, { turnId: '', plan: [] });
 }
 
-/** 按上文矩阵从计划行之后的存活行推导生命周期(见 rebuild 函数注释)。 */
+function planFullyCompleted(plan: CodexPlanEntry[]): boolean {
+  return plan.length > 0 && plan.every((entry) => entry.status === 'completed');
+}
+
+/**
+ * 按上文矩阵从计划行之后的存活行推导生命周期(见 rebuild 函数注释)。
+ * sealed 只属于全部完成的计划:有未完成步骤的计划即使轮次正常推进,也保持
+ * active 让下一轮对账继续提醒,否则读侧会把它当收口完成的计划跳过(code
+ * review P2:open steps + normal tail 误标 sealed)。
+ */
 async function derivePlanLifecycle(
   db: ReturnType<typeof getDbClient>['drizzle'],
   sessionId: string,
   planRow: { createdAt: number; rowid: number },
   clearedAt: number | null,
+  planCompleted: boolean,
 ): Promise<CodexPlanLifecycle> {
   const afterCondition = and(
     eq(messages.sessionId, sessionId),
@@ -312,7 +351,11 @@ async function derivePlanLifecycle(
     .where(afterCondition)
     .limit(200);
   if (afterRows.length === 0) return 'interrupted';
-  return afterRows.some((entry) => entry.role === 'error') ? 'interrupted' : 'sealed';
+  return afterRows.some((entry) => entry.role === 'error')
+    ? 'interrupted'
+    : planCompleted
+      ? 'sealed'
+      : 'active';
 }
 
 export async function clearSealedCodexPlanState(
