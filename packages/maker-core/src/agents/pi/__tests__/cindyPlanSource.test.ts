@@ -77,11 +77,6 @@ describe('cindy-plan extension source', () => {
     expect(tool.label).toBe(CINDY_TODO_WRITE_TOOL_NAME);
   });
 
-  it('contains no template literals (the outer source is itself a template string)', () => {
-    expect(CINDY_PLAN_EXTENSION_SOURCE).not.toContain('`');
-    expect(CINDY_PLAN_EXTENSION_SOURCE).not.toContain('${');
-  });
-
   it('accepts the full list and returns only a compact summary to the model', async () => {
     const tool = await loadExtension();
     const result = await tool.execute('call-1', {

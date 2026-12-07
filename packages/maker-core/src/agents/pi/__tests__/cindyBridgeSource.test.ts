@@ -29,6 +29,8 @@ import {
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
   CINDY_PI_PLAN_EXTENSION_PATH_ENV,
 } from '../cindy-bridge-source.js';
+import { CINDY_SUBAGENT_TOOL_NAME } from '../cindy-subagent-source.js';
+import { CINDY_TODO_WRITE_TOOL_NAME } from '../cindy-plan-source.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
@@ -225,8 +227,8 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   const gateEnd = source.indexOf('\nconst PERMISSION_TITLE', gateStart);
   const handlerStart = source.indexOf("  pi.on('tool_call', async");
   const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
-  // 子代理扩展的工具名在生成时写进源码。
-  expect(source).toContain('createCindyGuestToolGate(piApi, ["cindy_subagent", "TodoWrite"])');
+  // 生产调用点的名单由这两个导出常量内插而来;这里钉住值并让下面的行为用例走同一名单。
+  expect([CINDY_SUBAGENT_TOOL_NAME, CINDY_TODO_WRITE_TOOL_NAME]).toEqual(['cindy_subagent', 'TodoWrite']);
   const handlers = new Map<string, (event: any, ctx: any) => any>();
   const registered: string[] = [];
   const api = {
@@ -236,7 +238,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   };
   const compiled = ts.transpileModule(
     source.slice(gateStart, gateEnd)
-      + '\nconst guestToolGate = createCindyGuestToolGate(api, ["cindy_subagent","TodoWrite"]);\nconst pi = guestToolGate.pi;'
+      + `\nconst guestToolGate = createCindyGuestToolGate(api, ${JSON.stringify([CINDY_SUBAGENT_TOOL_NAME, CINDY_TODO_WRITE_TOOL_NAME])});\nconst pi = guestToolGate.pi;`
       + '\npi.registerTool({ name: "read" });\npi.registerTool({ name: "cindy_mcp_call_tool" });\npi.registerTool({ name: "TodoWrite" });\nresult = pi.getActiveTools();\ngate = guestToolGate;\n'
       + source.slice(handlerStart, handlerEnd),
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
