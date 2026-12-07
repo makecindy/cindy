@@ -266,9 +266,12 @@
     "retry": "載入失敗，重試",
     "moved": "任務已移動",
     "failed": "無法移動任務。請停止任務，檢查目標目錄後重試。",
-    "menuItem": "在另一台電腦繼續…",
     "otherComputers": "在另一台電腦繼續",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "這一輪結束後再移",
+      "description": "這一輪結束後才能移到 {{name}}。可以等它結束，也可以立即停止。"
+    },
     "dialog": {
       "title": "在另一台電腦繼續",
       "description": "任務會連同對話和專案檔案移到那台電腦，並在那裡繼續。這台電腦上的任務將變為唯讀。",
@@ -3237,6 +3240,9 @@
         "databaseSectionTitle": "資料庫",
         "overviewTitle": "本機儲存空間",
         "overviewDescription": "資料庫和媒體快取保存在這台電腦上，Cindy 不會自動刪除歷史記錄。",
+        "locationsSectionTitle": "儲存位置",
+        "locationsSectionHint": "變更僅套用於之後新建的內容",
+        "databaseThresholdStatus": "資料庫已達提醒閾值的 {{percent}}%（閾值 {{threshold}} G）",
         "mediaSectionHint": "單獨管理；清理前請先確認內容",
         "databaseUsage": "佔用 {{size}}",
         "databaseWarningNote": "請先掃描，再選擇要清理的內容。掃描不會立即刪除檔案。",
@@ -9460,7 +9466,8 @@
         "composer": "輸入框與模型",
         "workspace": "工作區與面板",
         "document": "文件與編輯",
-        "browser": "內建瀏覽器"
+        "browser": "內建瀏覽器",
+        "companions": "夥伴直達"
       },
       "conflictBar": {
         "message": "「{{combo}}」目前是「{{name}}」的快速鍵",
@@ -9500,6 +9507,30 @@
           "label": "訊息傳送快速鍵",
           "description": "在一般設定中選擇按 Enter 或組合鍵傳送訊息"
         }
+      },
+      "cheatsheetButton": "速查表",
+      "clearBinding": "清除快速鍵",
+      "customizedBadge": "已自訂",
+      "recordingHint": "Esc 取消 · ⌫ 清除",
+      "recordingHintUnset": "Esc 取消",
+      "recordingWaitKey": "繼續按鍵…",
+      "emptyFilterReset": "清除篩選",
+      "captureSearch": {
+        "enable": "按鍵查鍵：按下組合鍵直接篩選",
+        "active": "正在監聽按鍵（按 Esc 離開）",
+        "placeholder": "按下任意組合鍵直接定位（Esc 離開）…"
+      },
+      "unsetGroup": {
+        "expand": "還有 {{count}} 項未設定命令",
+        "collapse": "收合未設定命令",
+        "optionalTag": "按需設定"
+      },
+      "jumpNav": {
+        "aria": "快速跳轉快速鍵分組"
+      },
+      "resetAllConfirm": {
+        "heading": "恢復全部預設快速鍵？",
+        "message": "這會還原已自訂的 {{count}} 項快速鍵，恢復為預設組合。"
       }
     },
     "ghosts": {
@@ -11241,11 +11272,17 @@
     "worktreeRecycle": {
       "title": "worktree 回收",
       "refresh": "重新整理",
-      "empty": "沒有等待回收的 worktree",
       "loadFailed": "無法讀取回收狀態",
       "actionFailed": "未能更新回收狀態，請重新整理後再試",
       "retry": "重試回收",
       "keep": "保留目錄",
+      "attentionTitle": "待處理的回收項目",
+      "attentionSummary": "{{count}} 項未能自動回收，可批次重試或展開單獨處理。",
+      "attentionKeptSummary": "{{count}} 個已保留目錄，可按需展開重新回收。",
+      "retryAll": "全部重試",
+      "showDetails": "檢視明細",
+      "hideDetails": "收合明細",
+      "openDirectory": "開啟目錄",
       "state": {
         "retrying": "等待回收",
         "waiting": "等待釋放",
@@ -11391,7 +11428,8 @@
       "lastRun": "上次執行 {{time}}",
       "expired": "已過期",
       "resumed": "已恢復排程任務「{{name}}」",
-      "paused": "已暫停排程任務「{{name}}」"
+      "paused": "已暫停排程任務「{{name}}」",
+      "manageInAutomations": "在自動化中管理"
     },
     "menu": {
       "devicesStatus": "狀態與裝置"
@@ -18261,6 +18299,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
+      "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "該任務的 worktree「{{name}}」有一份未應用的更改快照。",
       "restoreAction": "恢復 worktree",
       "applySnapshotAction": "恢復更改",
@@ -20064,7 +20103,6 @@
         "moveToProjectFailed": "移動到專案失敗",
         "moveToDialogueDone": "已移到對話",
         "moveToDialogueFailed": "移到對話失敗",
-        "moveToProjectRunningBlocked": "任務正在執行，結束後再移動",
         "moveToProjectAttachedBlocked": "任務正在被接管，結束接管後再移動",
         "moveToProjectRemoteUnsupported": "暫不支援移動遠端任務",
         "moveToProjectWorktreeBlocked": "此任務的工作目錄是 worktree，暫不支援移動到其他專案",
@@ -20948,7 +20986,8 @@
     },
     "empty": {
       "promptHeading": "暫無自動化",
-      "promptDescription": "建立一個 cron 自動化，按計劃執行你的 Prompt。"
+      "promptDescription": "建立一個 cron 自動化，按計劃執行你的 Prompt。",
+      "remoteHeading": "{{device}} 還沒有自動化任務"
     },
     "template": {
       "useTemplate": "新手幫助",
@@ -20965,7 +21004,8 @@
         "pr": "PR 自動化",
         "web": "Web 搜尋",
         "params": "可自訂"
-      }
+      },
+      "dialogTitle": "從範本建立自動化"
     },
     "projectAutomation": {
       "import": {
@@ -20994,7 +21034,10 @@
       "edit": "編輯",
       "enable": "啟用",
       "disable": "停用",
-      "delete": "刪除"
+      "delete": "刪除",
+      "moreCreateOptionsAria": "更多建立方式",
+      "newBlankAutomation": "新建空白自動化",
+      "createFromTemplate": "從範本建立…"
     },
     "list": {
       "filterAria": "篩選（狀態：{{status}}）",
@@ -21013,7 +21056,9 @@
         "openConfigFailed": "開啟檔案失敗",
         "reload": "重新載入",
         "reloadAria": "重新載入專案自動化設定",
-        "teammate": "{{name}} · 夥伴"
+        "teammate": "{{name}} · 夥伴",
+        "copyConfigPath": "複製設定檔路徑",
+        "copyConfigPathAria": "複製自動化設定檔路徑"
       },
       "promote": {
         "menu": "提升為專案自動化",
@@ -21037,7 +21082,15 @@
         "demote": "移除並保留個人副本",
         "demoteSuccess": "已從專案移除，並保留為個人自動化"
       },
-      "resizeAria": "調整任務列表寬度"
+      "resizeAria": "調整任務列表寬度",
+      "deviceOfflineCached": "{{device}} 目前離線 · 僅檢視快取任務",
+      "searchPlaceholder": "搜尋自動化…",
+      "searchAria": "搜尋自動化任務",
+      "clearSearchAria": "清除搜尋",
+      "clearSearch": "清除搜尋",
+      "noSearchResults": "沒有符合的自動化任務",
+      "markAllRead": "已讀",
+      "markAllReadTitle": "將目前清單中的未讀執行結果全部標為已讀"
     },
     "cell": {
       "subtitlePaused": "已暫停",
@@ -21055,7 +21108,8 @@
         "rename": "重新命名",
         "resume": "恢復",
         "pause": "暫停",
-        "deleteAutomation": "刪除自動化"
+        "deleteAutomation": "刪除自動化",
+        "duplicate": "複製到其他裝置…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "插件事件"
@@ -21072,7 +21126,22 @@
         "pause": "暫停",
         "deleteAutomation": "刪除自動化"
       },
-      "openWorkdirFailed": "開啟資料夾失敗"
+      "openWorkdirFailed": "開啟資料夾失敗",
+      "deviceOfflineBanner": "{{device}} 目前離線，上線後可執行、編輯、啟停或刪除此任務。",
+      "copyRemotePathTitle": "複製遠端路徑：{{path}}",
+      "remotePathCopied": "已複製路徑",
+      "remotePathCopyFailed": "複製路徑失敗",
+      "selectPrompt": "選取左側自動化任務以檢視詳情與執行紀錄",
+      "moreActionsAria": "更多操作",
+      "brief": {
+        "promptLabel": "指令",
+        "scriptLabel": "腳本",
+        "precheckOnly": "已設定前置檢查",
+        "hasPrecheck": "前置檢查",
+        "modelLabel": "模型：",
+        "precheckCommandLabel": "前置腳本：",
+        "workdirLabel": "目錄："
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "自動化未能使用插件引擎執行。展開錯誤詳情查看原因。",
@@ -21142,7 +21211,21 @@
         "stderr": "stderr",
         "truncated": "輸出已截斷",
         "noOutput": "無輸出"
-      }
+      },
+      "sparkbarAria": "近期執行狀態",
+      "filterAria": "篩選執行紀錄",
+      "filter": {
+        "all": "全部",
+        "actionable": "有產出",
+        "actionableCount": "有產出 ({{count}})",
+        "failed": "失敗",
+        "failedCount": "失敗 ({{count}})",
+        "showAll": "檢視全部紀錄"
+      },
+      "filterEmpty": "此篩選條件下尚無執行紀錄",
+      "skippedGroupSummary": "連續略過 {{count}} 次（{{start}} – {{end}}，條件不符）",
+      "expandSkippedGroup": "展開",
+      "collapseSkippedGroup": "收合"
     },
     "editor": {
       "reviewModelReadFailed": "無法讀取自動化的模型設定，請關閉編輯器後重新開啟重試。",
@@ -21220,7 +21303,8 @@
         "configFeishu": "設定飛書機器人",
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "執行裝置"
       },
       "runSession": {
         "label": "執行任務",
@@ -21287,7 +21371,8 @@
             "requestFailed": "請求失敗"
           }
         },
-        "browse": "選擇指令碼檔案（也可直接拖曳到輸入框）"
+        "browse": "選擇指令碼檔案（也可直接拖曳到輸入框）",
+        "remoteTestDisabled": "前置檢查的測試執行與 AI 生成需在目標裝置本機操作。"
       },
       "preRunPlugin": {
         "sourceLabel": "檢查方式",
@@ -21536,7 +21621,9 @@
         "timed": "定時",
         "event": "事件"
       },
-      "runSettings": "執行設定"
+      "runSettings": "執行設定",
+      "deviceOfflineWarning": "{{device}} 目前離線，草稿已保留，裝置上線後可儲存。",
+      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑"
     },
     "chips": {
       "selectProject": "選擇專案",
@@ -21628,7 +21715,11 @@
       "renameFailed": "重新命名失敗：{{error}}",
       "deleteFailed": "刪除失敗：{{error}}",
       "restartFailed": "重啟失敗：{{error}}",
-      "pluginDraftIgnoredFormOpen": "「{{name}}」請你新建自動化，但當前有正在編輯的自動化表單。已保留你填寫的內容；儲存或關閉後請再點一次。"
+      "pluginDraftIgnoredFormOpen": "「{{name}}」請你新建自動化，但當前有正在編輯的自動化表單。已保留你填寫的內容；儲存或關閉後請再點一次。",
+      "markedAllRead": "已將未讀執行結果標為已讀",
+      "markAllReadFailed": "標記已讀失敗",
+      "markAllReadPartial": "已標記 {{processed}} 條為已讀，{{failed}} 項失敗",
+      "hydrateFailed": "讀取自動化詳情失敗：{{error}}"
     },
     "deleteDialog": {
       "title": "刪除自動化「{{name}}」？",
@@ -21827,7 +21918,8 @@
         "reconnectConfirmHint": "將占用一個名額並產生新的接收位址。請將新位址和金鑰更新至傳送方。",
         "reconnectFailed": "暫時無法重新連線，請檢查剩餘名額後再試。"
       },
-      "pluginTitle": "插件事件觸發"
+      "pluginTitle": "插件事件觸發",
+      "remoteManageHint": "Webhook 金鑰設定與網址輪換需在目標裝置上操作。"
     },
     "pause": {
       "prBarTitle": "{{count}} 條已暫停的 PR 跟進",
@@ -21876,6 +21968,31 @@
       "RATE_LIMITED": "傳送過於頻繁。",
       "UNKNOWN": "未能確認是否已送達群組。",
       "FAILED": "群組服務未接受本次傳送。"
+    },
+    "devicePicker": {
+      "heading": "執行裝置",
+      "ariaLabel": "切換裝置範圍：{{device}}",
+      "allDevices": "全部裝置",
+      "thisComputer": "本機",
+      "thisComputerNamed": "本機（{{name}}）",
+      "offline": "離線",
+      "revoked": "無控制權限",
+      "revokedHint": "{{name}} 已關閉遠端控制權限。",
+      "loadFailedShort": "載入失敗",
+      "deviceLoadFailed": "無法讀取此裝置的自動化任務。",
+      "deviceEmptyInFilter": "目前篩選下無任務",
+      "retry": "重試",
+      "offlineActionHint": "目標裝置目前離線，上線後即可操作。",
+      "offlineStateTitle": "{{device}} 目前離線",
+      "offlineStateDesc": "裝置上線後將自動同步其自動化任務。",
+      "errorStateTitle": "無法載入 {{device}} 的自動化任務",
+      "loadingDevice": "正在讀取 {{device}} 的自動化任務…",
+      "backToThisComputer": "切回本機",
+      "onlineSection": "線上裝置",
+      "offlineSection": "離線裝置"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}}（副本）"
     }
   },
   "issueTracker": {
@@ -22639,6 +22756,7 @@
       "managementApiUnavailable": "Hub 管理 API 暫未就緒，請稍後再試",
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
       "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
+      "resultUnknown": "操作結果尚未確認，請先重新整理確認後再試一次。",
       "default": "操作失敗，請稍後重試"
     },
     "installPicker": {

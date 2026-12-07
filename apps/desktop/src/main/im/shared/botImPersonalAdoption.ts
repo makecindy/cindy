@@ -192,6 +192,18 @@ function snapshotPersonalSecrets(channel: BotImChannel): Map<string, string | nu
 }
 
 function restorePersonalSecrets(snapshot: Map<string, string | null>): void {
+  const { token, owner } = PERSONAL_KEYS.discord;
+  const discordToken = snapshot.get(token);
+  if (discordToken && ownerScopedImSecrets.prepareDiscordBinding) {
+    const receiver = snapshot.get(owner) ?? '';
+    const current = ownerScopedImSecrets.readDiscordBinding?.('');
+    if (current?.token !== discordToken || (current.ownerUserId ?? '') !== receiver) {
+      const commit = ownerScopedImSecrets.prepareDiscordBinding('', discordToken, receiver);
+      if (!commit?.()) log.warn('restore personal Discord binding failed');
+    }
+    snapshot.delete(token);
+    snapshot.delete(owner);
+  }
   for (const [key, value] of snapshot) {
     if (value === null) ownerScopedImSecrets.remove(key);
     else if (!ownerScopedImSecrets.write(key, value)) log.warn(`restore personal bot key ${key} failed`);

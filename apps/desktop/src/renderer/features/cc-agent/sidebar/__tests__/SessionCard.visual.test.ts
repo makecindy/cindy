@@ -1257,6 +1257,23 @@ describe('SessionCard visual cases', () => {
     },
   );
 
+  it.each(['list', 'card'] as const)('shows and clears the remote Worker running indicator in %s form', variant => {
+    const base = sessionCardVisualCases.find(item => item.id === 'short-idle-cc')!;
+    const session = { ...base.session, id: 'remote-worker', orcaRole: 'worker' as const, orcaLeadSessionId: 'lead',
+      deviceLinkDeviceId: 'host', deviceLinkConnectionStatus: 'connected' as const };
+    const view = renderCase(base.id, { variant, session });
+    try {
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).toBeNull();
+      act(() => applyRemoteSessionActivity('host', { sessionId: session.id, phase: 'running', compactDetail: '', attention: false }));
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).not.toBeNull();
+      act(() => applyRemoteSessionActivity('host', { sessionId: session.id, phase: 'completed', compactDetail: '', attention: false }));
+      expect(view.container.querySelector('[data-sidebar-right-status="running"]')).toBeNull();
+    } finally {
+      act(() => clearRemoteSessionActivity());
+      view.unmount();
+    }
+  });
+
   it('shows a single running indicator with Harness hidden in pinned cards and list rows', () => {
     const previous = localStorage.getItem(TASK_INFO_KEY);
     try {

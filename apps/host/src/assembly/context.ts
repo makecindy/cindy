@@ -12,6 +12,7 @@ import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { HostImBindingAssemblyPorts } from './im-bindings.js';
+import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -33,6 +34,8 @@ export interface HostAssemblyContext {
   readonly github: HostGithubAssemblyPorts;
   /** Absent only in a test that serves no IM binding read; the family then answers "not ready". */
   readonly imBindings: HostImBindingAssemblyPorts | undefined;
+  readonly remoteSsh: RemoteSshDeps;
+  readonly canPublishSkillhub: () => boolean;
   /** The signed-in owner at call time; null before sign-in. */
   readonly ownerId: () => string | null;
   /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
@@ -48,6 +51,8 @@ export interface HostAssemblySources {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly imBindings?: HostImBindingAssemblyPorts;
+  readonly remoteSsh?: RemoteSshDeps;
+  readonly canPublishSkillhub?: () => boolean;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
@@ -59,6 +64,8 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     profileDir: sources.profileDir,
     github: sources.github,
     imBindings: sources.imBindings,
+    remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
+    canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {

@@ -266,9 +266,12 @@
     "retry": "読み込めませんでした。再試行",
     "moved": "タスクを移動しました",
     "failed": "タスクを移動できませんでした。タスクを停止し、移動先フォルダーを確認して再試行してください。",
-    "menuItem": "別のコンピューターで続ける…",
     "otherComputers": "別のコンピューターで続ける",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "このターンが終わったら移動",
+      "description": "このターンが終わると {{name}} に移動できます。終わるのを待つか、今すぐ停止できます。"
+    },
     "dialog": {
       "title": "別のコンピューターで続ける",
       "description": "タスクを会話とプロジェクトファイルごとそのコンピューターに移し、そこで続けます。このコンピューター上のタスクは読み取り専用になります。",
@@ -3237,6 +3240,9 @@
         "databaseSectionTitle": "データベース",
         "overviewTitle": "ローカルストレージ",
         "overviewDescription": "データベースとメディアキャッシュはこのコンピューターに保存されます。Cindy は履歴を自動削除しません。",
+        "locationsSectionTitle": "保存先",
+        "locationsSectionHint": "変更は以降に新規作成される項目にのみ適用されます",
+        "databaseThresholdStatus": "データベースは通知しきい値（{{threshold}} G）の {{percent}}% です",
         "mediaSectionHint": "個別に管理し、削除前に内容を確認してください",
         "databaseUsage": "使用量 {{size}}",
         "databaseWarningNote": "まずスキャンしてから、削除する項目を選択してください。スキャンだけでは削除されません。",
@@ -9460,7 +9466,8 @@
         "composer": "入力欄とモデル",
         "workspace": "ワークスペースとパネル",
         "document": "ドキュメントと編集",
-        "browser": "内蔵ブラウザ"
+        "browser": "内蔵ブラウザ",
+        "companions": "仲間への直接移動"
       },
       "conflictBar": {
         "message": "「{{combo}}」はすでに「{{name}}」に割り当てられています。",
@@ -9500,6 +9507,30 @@
           "label": "メッセージ送信ショートカット",
           "description": "一般設定で Enter または修飾キー付き Enter による送信を選びます"
         }
+      },
+      "cheatsheetButton": "一覧表",
+      "clearBinding": "割り当てを解除",
+      "customizedBadge": "カスタム済み",
+      "recordingHint": "Esc キャンセル · ⌫ 解除",
+      "recordingHintUnset": "Esc キャンセル",
+      "recordingWaitKey": "キーを入力…",
+      "emptyFilterReset": "フィルターを解除",
+      "captureSearch": {
+        "enable": "キー入力で絞り込み",
+        "active": "キー入力を待機中（Esc で終了）",
+        "placeholder": "ショートカットを押して絞り込み（Esc で終了）…"
+      },
+      "unsetGroup": {
+        "expand": "未設定のコマンド（{{count}}件）を表示",
+        "collapse": "未設定のコマンドを折りたたむ",
+        "optionalTag": "任意"
+      },
+      "jumpNav": {
+        "aria": "ショートカットグループへ移動"
+      },
+      "resetAllConfirm": {
+        "heading": "すべてのショートカットをデフォルトに戻しますか？",
+        "message": "カスタマイズした {{count}} 件のショートカットが初期設定に戻ります。"
       }
     },
     "ghosts": {
@@ -11241,11 +11272,17 @@
     "worktreeRecycle": {
       "title": "worktree のクリーンアップ",
       "refresh": "更新",
-      "empty": "クリーンアップ待ちの worktree はありません",
       "loadFailed": "クリーンアップの状態を読み込めませんでした",
       "actionFailed": "クリーンアップの操作に失敗しました。更新して再試行してください。",
       "retry": "再試行",
       "keep": "ディレクトリを保持",
+      "attentionTitle": "保留中の回収項目",
+      "attentionSummary": "{{count}} 件を自動回収できませんでした。一括再試行するか、詳細を展開して確認してください。",
+      "attentionKeptSummary": "{{count}} 件の保持ディレクトリがあります。必要に応じて展開して再回収できます。",
+      "retryAll": "すべて再試行",
+      "showDetails": "詳細を表示",
+      "hideDetails": "詳細を隠す",
+      "openDirectory": "フォルダを開く",
       "state": {
         "retrying": "クリーンアップ待ち",
         "waiting": "解放待ち",
@@ -11391,7 +11428,8 @@
       "lastRun": "前回実行 {{time}}",
       "expired": "期限切れ",
       "resumed": "「{{name}}」を再開しました",
-      "paused": "「{{name}}」を一時停止しました"
+      "paused": "「{{name}}」を一時停止しました",
+      "manageInAutomations": "自動化で管理"
     },
     "menu": {
       "devicesStatus": "ステータスとデバイス"
@@ -18262,6 +18300,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "このセッションの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+      "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
       "textPendingSnapshot": "このセッションの worktree「{{name}}」には未適用の変更スナップショットがあります。",
       "restoreAction": "worktree を復元",
       "applySnapshotAction": "変更を適用",
@@ -20064,7 +20103,6 @@
         "moveToProjectFailed": "プロジェクトへの移動に失敗しました",
         "moveToDialogueDone": "チャットへ移動しました",
         "moveToDialogueFailed": "チャットへの移動に失敗しました",
-        "moveToProjectRunningBlocked": "このセッションは実行中です。完了後に移動してください。",
         "moveToProjectAttachedBlocked": "このセッションはリモート操作中です。操作終了後に移動してください。",
         "moveToProjectRemoteUnsupported": "リモートセッションの移動はまだサポートされていません",
         "moveToProjectWorktreeBlocked": "このセッションの作業ディレクトリは worktree のため、まだ他のプロジェクトへは移動できません",
@@ -20948,7 +20986,8 @@
     },
     "empty": {
       "promptHeading": "自動化がまだありません",
-      "promptDescription": "cron 自動化を作成して、プロンプトをスケジュール実行させましょう。"
+      "promptDescription": "cron 自動化を作成して、プロンプトをスケジュール実行させましょう。",
+      "remoteHeading": "{{device}} にはまだ自動化タスクがありません"
     },
     "template": {
       "useTemplate": "初心者ヘルプ",
@@ -20965,7 +21004,8 @@
         "pr": "PR 自動化",
         "web": "Web 検索",
         "params": "カスタマイズ可"
-      }
+      },
+      "dialogTitle": "テンプレートから自動化を作成"
     },
     "projectAutomation": {
       "import": {
@@ -20994,7 +21034,10 @@
       "edit": "編集",
       "enable": "有効化",
       "disable": "無効化",
-      "delete": "削除"
+      "delete": "削除",
+      "moreCreateOptionsAria": "その他の作成オプション",
+      "newBlankAutomation": "空の自動化を作成",
+      "createFromTemplate": "テンプレートから作成…"
     },
     "list": {
       "filterAria": "フィルター（ステータス: {{status}}）",
@@ -21013,7 +21056,9 @@
         "openConfigFailed": "ファイルを開けませんでした",
         "reload": "再読み込み",
         "reloadAria": "プロジェクト自動化を再読み込み",
-        "teammate": "{{name}} · 仲間"
+        "teammate": "{{name}} · 仲間",
+        "copyConfigPath": "設定ファイルパスをコピー",
+        "copyConfigPathAria": "自動化設定ファイルパスをコピー"
       },
       "promote": {
         "menu": "プロジェクト自動化に昇格",
@@ -21037,7 +21082,15 @@
         "demote": "削除して個人用コピーを保持",
         "demoteSuccess": "プロジェクトから削除し、個人用として保持しました"
       },
-      "resizeAria": "タスクリストの幅を調整"
+      "resizeAria": "タスクリストの幅を調整",
+      "deviceOfflineCached": "{{device}} はオフライン · キャッシュを表示中（閲覧のみ）",
+      "searchPlaceholder": "自動化を検索…",
+      "searchAria": "自動化を検索",
+      "clearSearchAria": "検索をクリア",
+      "clearSearch": "検索をクリア",
+      "noSearchResults": "一致する自動化がありません",
+      "markAllRead": "既読",
+      "markAllReadTitle": "この一覧の未読実行結果をすべて既読にする"
     },
     "cell": {
       "subtitlePaused": "一時停止中",
@@ -21055,7 +21108,8 @@
         "rename": "名前を変更",
         "resume": "再開",
         "pause": "一時停止",
-        "deleteAutomation": "自動化を削除"
+        "deleteAutomation": "自動化を削除",
+        "duplicate": "複製 / 他のデバイスへコピー…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "プラグインイベント"
@@ -21072,7 +21126,22 @@
         "pause": "一時停止",
         "deleteAutomation": "自動化を削除"
       },
-      "openWorkdirFailed": "フォルダを開けませんでした"
+      "openWorkdirFailed": "フォルダを開けませんでした",
+      "deviceOfflineBanner": "{{device}} はオフラインです。再接続するまで実行・編集・一時停止・削除はできません。",
+      "copyRemotePathTitle": "リモートパスをコピー：{{path}}",
+      "remotePathCopied": "パスをコピーしました",
+      "remotePathCopyFailed": "パスのコピーに失敗しました",
+      "selectPrompt": "左の自動化を選択して詳細と実行履歴を表示",
+      "moreActionsAria": "その他の操作",
+      "brief": {
+        "promptLabel": "指示",
+        "scriptLabel": "スクリプト",
+        "precheckOnly": "事前チェック設定済み",
+        "hasPrecheck": "事前チェック",
+        "modelLabel": "モデル:",
+        "precheckCommandLabel": "事前スクリプト:",
+        "workdirLabel": "ディレクトリ:"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "プラグインエンジンで自動化を実行できませんでした。エラーの詳細を開いて原因を確認してください。",
@@ -21142,7 +21211,21 @@
         "stderr": "stderr",
         "truncated": "出力は切り詰められました",
         "noOutput": "出力なし"
-      }
+      },
+      "sparkbarAria": "直近の実行ステータス",
+      "filterAria": "実行履歴を絞り込み",
+      "filter": {
+        "all": "すべて",
+        "actionable": "実行済み",
+        "actionableCount": "実行済み ({{count}})",
+        "failed": "失敗",
+        "failedCount": "失敗 ({{count}})",
+        "showAll": "すべて表示"
+      },
+      "filterEmpty": "該当する実行履歴がありません",
+      "skippedGroupSummary": "{{count}} 回連続でスキップ（{{start}} – {{end}}）",
+      "expandSkippedGroup": "展開",
+      "collapseSkippedGroup": "折りたたむ"
     },
     "editor": {
       "reviewModelReadFailed": "自動化のモデル設定を読み込めませんでした。エディターを閉じて開き直してください。",
@@ -21220,7 +21303,8 @@
         "configFeishu": "Feishu Bot を設定",
         "finishSendToGroup": "グループに送信",
         "groupPickerPlaceholder": "グループを選択",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "実行デバイス"
       },
       "runSession": {
         "label": "実行セッション",
@@ -21287,7 +21371,8 @@
             "requestFailed": "リクエストに失敗しました"
           }
         },
-        "browse": "スクリプトファイルを選択（入力欄へのドラッグ＆ドロップも可）"
+        "browse": "スクリプトファイルを選択（入力欄へのドラッグ＆ドロップも可）",
+        "remoteTestDisabled": "事前チェックのテスト実行と AI 生成は対象コンピューター上でのみ利用できます。"
       },
       "preRunPlugin": {
         "sourceLabel": "チェック方法",
@@ -21536,7 +21621,9 @@
         "timed": "定期実行",
         "event": "イベント"
       },
-      "runSettings": "実行設定"
+      "runSettings": "実行設定",
+      "deviceOfflineWarning": "{{device}} はオフラインです。下書きは保持されており、再接続後に保存できます。",
+      "remoteWorkingDirPlaceholder": "対象コンピューターのフォルダーパスを入力"
     },
     "chips": {
       "selectProject": "プロジェクトを選択",
@@ -21628,7 +21715,11 @@
       "renameFailed": "名前の変更に失敗しました: {{error}}",
       "deleteFailed": "削除に失敗しました: {{error}}",
       "restartFailed": "再実行に失敗しました: {{error}}",
-      "pluginDraftIgnoredFormOpen": "「{{name}}」が自動化の作成を求めましたが、編集中のフォームが開いています。入力内容はそのまま保持しました。保存または閉じたあと、もう一度実行してください。"
+      "pluginDraftIgnoredFormOpen": "「{{name}}」が自動化の作成を求めましたが、編集中のフォームが開いています。入力内容はそのまま保持しました。保存または閉じたあと、もう一度実行してください。",
+      "markedAllRead": "未読の実行結果を既読にしました",
+      "markAllReadFailed": "既読にできませんでした",
+      "markAllReadPartial": "{{processed}}件を既読にしました（{{failed}}件失敗）",
+      "hydrateFailed": "自動化の詳細の読み込みに失敗しました: {{error}}"
     },
     "deleteDialog": {
       "title": "自動化「{{name}}」を削除しますか？",
@@ -21827,7 +21918,8 @@
         "reconnectConfirmHint": "枠を1つ使用して新しい受信アドレスを作成します。新しいアドレスとシークレットを送信元に設定してください。",
         "reconnectFailed": "再接続できません。空き枠を確認して再試行してください。"
       },
-      "pluginTitle": "プラグインイベントで実行"
+      "pluginTitle": "プラグインイベントで実行",
+      "remoteManageHint": "Webhook シークレットの管理と URL の再発行は対象コンピューター上で行ってください。"
     },
     "pause": {
       "prBarTitle": "一時停止中の PR フォローアップ {{count}} 件",
@@ -21876,6 +21968,31 @@
       "RATE_LIMITED": "送信頻度が高すぎます。",
       "UNKNOWN": "送信完了を確認できませんでした。",
       "FAILED": "グループサービスが送信を拒否しました。"
+    },
+    "devicePicker": {
+      "heading": "コンピューター",
+      "ariaLabel": "対象コンピューター：{{device}}",
+      "allDevices": "すべてのコンピューター",
+      "thisComputer": "このコンピューター",
+      "thisComputerNamed": "このコンピューター（{{name}}）",
+      "offline": "オフライン",
+      "revoked": "操作権限なし",
+      "revokedHint": "{{name}} のリモート操作は無効になっています。",
+      "loadFailedShort": "読み込み失敗",
+      "deviceLoadFailed": "このコンピューターの自動化タスクを読み込めません。",
+      "deviceEmptyInFilter": "一致する自動化タスクはありません",
+      "retry": "再試行",
+      "offlineActionHint": "対象コンピューターはオフラインです。再接続後に操作できます。",
+      "offlineStateTitle": "{{device}} はオフラインです",
+      "offlineStateDesc": "再接続すると、このコンピューターの自動化タスクが自動的に同期されます。",
+      "errorStateTitle": "{{device}} の自動化タスクを読み込めません",
+      "loadingDevice": "{{device}} の自動化タスクを読み込み中…",
+      "backToThisComputer": "このコンピューターに切り替え",
+      "onlineSection": "オンライン",
+      "offlineSection": "オフライン"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (コピー)"
     }
   },
   "issueTracker": {
@@ -22639,6 +22756,7 @@
       "managementApiUnavailable": "Hub 管理 API はまだ利用できません。しばらくしてから再試行してください",
       "invalidVisibility": "この組織ではその公開範囲を利用できません。公開を選択してください",
       "unsupportedCapability": "このコンピューターに接続している間は、この操作を利用できません。",
+      "resultUnknown": "結果はまだ確認できていません。再試行する前に更新して確認してください。",
       "default": "操作に失敗しました。しばらくしてから再試行してください"
     },
     "installPicker": {

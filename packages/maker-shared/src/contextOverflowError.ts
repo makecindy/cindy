@@ -23,13 +23,40 @@ const LLAMA_CONTEXT_SIZE_RE = /\brequest \((\d+) tokens\) exceeds the available 
 
 // Skip JSON strings (including escaped quotes) so a metadata label inside an error
 // message cannot terminate the response. Codex adds these fields after the object.
-const CODEX_BODY_OR_TRAILER = /"(?:\\.|[^"\\])*"|, (?:url|cf-ray|request id|auth error(?: code)?): /g;
+const CODEX_TRAILER_PREFIXES = [
+  ', url: ',
+  ', cf-ray: ',
+  ', request id: ',
+  ', auth error: ',
+  ', auth error code: ',
+];
 
 function rejectionBodyJson(message: string): string {
   const body = unwrapUpstreamErrorBody(message);
   if (!/^\s*unexpected status 400\b/i.test(message)) return body;
-  for (const token of body.matchAll(CODEX_BODY_OR_TRAILER)) {
-    if (token[0].startsWith(',')) return body.slice(0, token.index);
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < body.length) {
+        const c = body[j];
+        if (c === '\\') {
+          if (j + 1 >= body.length || body[j + 1] === '\n' || body[j + 1] === '\r') break;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          i = j;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return body;
+    } else if (ch === ',' && CODEX_TRAILER_PREFIXES.some((prefix) => body.startsWith(prefix, i))) {
+      return body.slice(0, i);
+    }
   }
   return body;
 }

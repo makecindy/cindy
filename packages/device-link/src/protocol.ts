@@ -219,6 +219,9 @@ export const DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1 = 'background-link-v1';
 /** Controller can consume the typed provider-group directory invalidation. */
 export const CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1 = 'orca-catalog-invalidations-v1';
 
+/** Sidebar-only activity for Orca Workers; old controllers must not receive it. */
+export const CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1 = 'orca-worker-activity-v1';
+
 export interface LinkAcceptPayload {
   appVersion: string;
   /** 被控端 allowlist 的指纹,便于控制端探测版本差异 */
