@@ -23,9 +23,6 @@ void mountPage({
   host: () => {
     let records: MessageAnnotation[] = [];
     return {
-      ghosts: { listSync: () => ({ ghosts: [{ enabled: true, approval: { state: 'approved' }, manifest: {
-        schemaVersion: 3, id: 'annotation-fixture', tools: [], mcpApps: { host: { capabilities: ['annotations'] } },
-      } }] }), onChanged: () => () => {} },
       onSelectionContextMenuAddToChat: () => () => {},
       localDb: { messageAnnotations: async (request: MessageAnnotationRequest) => {
         if (request.action === 'add') records = [...records, { ...request.anchor, sessionId: request.sessionId,

@@ -1,6 +1,4 @@
 import { Button } from '@/components/ui/button';
-import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
-import { getApprovedGhostHostUi } from '../../../shared/ghost';
 import type { MessageAnnotationAnchor } from '../../../shared/messageAnnotations';
 import { captureAnnotationSelection, openMessageAnnotation } from './messageAnnotationRange';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -281,8 +279,7 @@ export function SelectionQuoteButton({
   containerRef: React.RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
-  const ghosts = useInstalledGhosts();
-  const annotationsEnabled = !sourcePath && !getStickySessionDeviceId(sessionId) && ghosts.some(ghost => getApprovedGhostHostUi(ghost)?.capabilities?.includes('annotations'));
+  const annotationsEnabled = !sourcePath && !getStickySessionDeviceId(sessionId);
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null);
   const [openingSideChat, setOpeningSideChat] = useState(false);
   const pillRef = useRef<HTMLDivElement>(null);

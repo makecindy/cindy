@@ -442,13 +442,12 @@ describeMigrationReplay('migration replay', () => {
           queryOne: async <T,>(sql: string, params: unknown[] = []) => db.prepare(sql).get(...params) as T | undefined,
           exec: async (sql: string, params: unknown[] = []) => db.prepare(sql).run(...params),
         },
-        assertCurrent: () => {}, canCreate: async () => true, queuedIds: async () => queuedIds,
+        assertCurrent: () => {}, queuedIds: async () => queuedIds,
       };
       const request = { action: 'add' as const, sessionId: 'annotation-task', comment: '请展开第二处', anchor: {
         messageClientId: 'reply-client', sourceVersion: annotationSourceVersion('同一句，同一句'),
         start: 4, end: 7, quote: '同一句', prefix: '同一句，', suffix: '',
       } };
-      await expect(executeMessageAnnotationRequest(request, { ...ports, canCreate: async () => false })).rejects.toThrow('approved annotation plugin');
       let records = await executeMessageAnnotationRequest(request, ports);
       expect(records).toHaveLength(1);
       expect(records[0]).toMatchObject({ ordinal: 1, sentAt: null, start: 4 });

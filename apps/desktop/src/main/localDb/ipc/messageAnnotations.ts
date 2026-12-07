@@ -2,8 +2,6 @@ import { ipcMain } from 'electron';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
 import { getDbClient } from '../client/current';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending } from '../../ownerContext';
-import { listInstalledGhostsAsync } from '../../cindy-brain';
-import { getApprovedGhostHostUi } from '../../../shared/ghost';
 import { executeMessageAnnotationRequest } from '../messageAnnotationStore';
 import { readQueuedMessageAnnotationIds } from '../messageAnnotationQueue';
 
@@ -19,7 +17,6 @@ export function registerMessageAnnotationsIpc(): void {
     return executeMessageAnnotationRequest(request, {
       db, assertCurrent,
       queuedIds: readQueuedMessageAnnotationIds,
-      canCreate: async () => (await listInstalledGhostsAsync()).some(ghost => getApprovedGhostHostUi(ghost)?.capabilities?.includes('annotations')),
     });
   });
 }

@@ -3,7 +3,7 @@ import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation
 import type { DbClient } from './client/DbClient';
 import { annotationSourceVersion, type MessageAnnotation, type MessageAnnotationAnchor, type MessageAnnotationRequest } from '../../shared/messageAnnotations';
 
-type Ports = { db: Pick<DbClient, 'query' | 'queryOne' | 'exec'>; assertCurrent: () => void; canCreate: () => Promise<boolean>; queuedIds?: (sessionId: string) => Promise<ReadonlySet<string>> };
+type Ports = { db: Pick<DbClient, 'query' | 'queryOne' | 'exec'>; assertCurrent: () => void; queuedIds?: (sessionId: string) => Promise<ReadonlySet<string>> };
 type Row = { id: string; sessionId: string; ordinal: number; anchorJson: string; comment: string; createdAt: number; sentAt: number | null };
 function fail(message: string): never { throw new Error(`[ANNOTATION_INVALID] ${message}`); }
 const string = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max;
@@ -28,8 +28,6 @@ export async function executeMessageAnnotationRequest(raw: unknown, ports: Ports
   if (r.action === 'add') {
     validateAnnotationAnchor(r.anchor);
     if (!string(r.comment, 8000) || !r.comment.trim()) fail('A reply is required (maximum 8000 characters)');
-    if (!await ports.canCreate()) fail('Enable an approved annotation plugin first');
-    assertCurrent();
     const message = await db.queryOne<{ id: string; content: string }>(
       `SELECT m.id, m.content FROM messages m JOIN sessions s ON s.id = m.session_id
        WHERE m.session_id = ? AND m.client_id = ? AND m.role = 'assistant' AND m.rewind_at IS NULL
