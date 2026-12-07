@@ -1,9 +1,3 @@
-/**
- * DesktopPiAuthAdapter.getAuthEnv —— 会话级网关 key(CINDY_PI_API_KEY)注入规则。
- * 关键不变量:只有共用 cindy provider 的订阅 OAuth 路由(anthropic/openai)写占位符;
- * xAI/BYOM 原生 provider 使用独立 env，CINDY_PI_API_KEY 保留真网关 key，否则
- * 会话中途切回网关模型会 401。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ gatewayKey: 'REAL-GATEWAY-KEY' as string | null }));

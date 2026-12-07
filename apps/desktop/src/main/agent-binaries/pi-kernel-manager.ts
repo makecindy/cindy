@@ -10,7 +10,6 @@ import { installPiBinaryRelease, parsePiRelease, piBinaryUpdateDefaults, piBinar
 import { PiKernelError, resolveSelectedPiBinary, VERSION } from './pi-kernel-selection.js';
 import { PiKernelManagerCore, type PiKernelRelease as PiKernelReleaseCore } from './pi-kernel-manager-core.js';
 
-// Moved to pi-kernel-selection.ts (no Electron); the Settings, IPC and MCP callers import it from here.
 export { PiKernelError };
 
 interface Release extends PiBinaryRelease { size?: number; publishedAt?: string; releaseUrl?: string }
@@ -44,7 +43,6 @@ async function lookupRelease(source: PiKernelSource, signal: AbortSignal): Promi
       ...(typeof raw.published_at === 'string' && Number.isFinite(Date.parse(raw.published_at)) ? { publishedAt: raw.published_at } : {}),
       releaseUrl: `https://github.com/earendil-works/pi/releases/tag/v${release.version}` };
   }
-  // Explicit recovery always uses release, never the user's app beta/canary channel.
   const base = getBaseUrl();
   const response = await net.fetch(`${base}/manifest-${getPlatformKey()}.json?t=${Date.now()}`, { signal });
   if (!response.ok) throw new Error('Official Pi release unavailable');
@@ -68,7 +66,6 @@ export interface PiKernelManagerDeps {
   lock: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
-/** Desktop compatibility wrapper over the Electron-free manager core. */
 export class PiKernelManager extends PiKernelManagerCore {
   constructor(private readonly desktopDeps: PiKernelManagerDeps) {
     super({

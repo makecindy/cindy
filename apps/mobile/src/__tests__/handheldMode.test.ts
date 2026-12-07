@@ -1,6 +1,3 @@
-// Handheld mode: persisted preferences and the voice-key hand-off between
-// pages. The hand-off matters because holding the key on the home screen opens
-// the new-task page, which must take over the same hold and its release.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const storage = vi.hoisted(() => ({ value: null as string | null, failWrite: false }));
@@ -66,9 +63,6 @@ beforeEach(() => {
   });
 });
 
-// Feature #10283: the public native receipt dispatcher must not submit another
-// task's draft after a focus switch. Voice-only coverage above misses this path.
-// Minimal input: receipt A arrives after B registers. Tier: unit (in-memory).
 describe('handheld existing-task controls', () => {
   it('submits only the current focus receipt and drops delayed receipts after blur', async () => {
     await updateHandheldSettings({ enabled: true });

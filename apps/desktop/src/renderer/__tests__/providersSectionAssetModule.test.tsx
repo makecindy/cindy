@@ -1,22 +1,22 @@
 // @vitest-environment jsdom
 
-/**
- * ProvidersSection — Cindy AI 卡片的「账户资产模块」不变量：
- *   1. 个人云账号 + 拿到余额 → 标题行下方出现「可用余额 + 金额 + 查看用量」；右侧一颗
- *      Black Pill 按套餐状态切换：非套餐购买套餐、还能升就升级、升满后才余额充值。
- *      查看用量始终在。
- *   2. 企业账号 → 整块不渲染（不是灰置、不给占位）。
- *   3. 凭据同步失败 → 故障说明 + 重试，且**不显示「已连接」**（凭据没同步上，说已连接是假的）。
- *   4. 正常态版面上不出现「重试 / 重新获取凭据 / 轮换密钥」这类按钮 —— 它们退进「···」菜单。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import { ProviderAccountUsageModule } from '../components/settings/ProviderAccountUsageModule';
+
+it('does not show a Copilot quota card while disconnected or suspended', () => {
+  const provider = { id: 'copilot-test', source: 'user', connected: false, auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } } as ProviderView;
+  const view = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(view.container.textContent).toBe('');
+  view.rerender(<ProviderAccountUsageModule provider={{ ...provider, connected: true, suspended: true }} />);
+  expect(view.container.textContent).toBe('');
+});
 
 const {
   providersState,
@@ -50,7 +50,6 @@ const {
   },
 }));
 
-// These settings regressions don't exercise task-list loading; use the existing empty-cache boundary.
 vi.mock('@/components/settings/useProviderTasksInUse', () => ({
   useProviderTasksInUse: () => ({
     rows: [],
@@ -255,8 +254,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// PR #7031: settings and chip must both open the queried account's dashboard.
-// Unit/jsdom, a CN-first configuration whose usable key belongs to Global/Pi.
 it.each(['ready', 'unavailable'])('uses the queried dashboard in the settings card (%s)', async (status) => {
   const dashboardUrl = 'https://z.ai/manage-apikey/coding-plan/personal/my-plan';
   Object.assign(window.electronAPI, { openExternal: vi.fn(async () => undefined) });
@@ -314,18 +311,19 @@ it('keeps the manual refresh action after the first OpenCode Go quota snapshot',
   expect(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeTruthy();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard；保留的 Bailian 余量明确标记为过期，断开操作可用。
-// - Bug 依据：PR #14976 当前 head 的 review #4774910172。
-// - 现有覆盖缺口：现有设置页 stale 提示只覆盖 Kimi/OpenCodeGo/Command Code。
-// - 最小失败输入与 tier：Bailian ready + stale 快照；unit。
-it('marks a retained Bailian quota snapshot as stale in provider settings', async () => {
+it.each(['personal', 'coding'] as const)('marks retained Bailian %s quota as stale in provider settings', async (plan) => {
+  const coding = plan === 'coding';
+  const preset = coding ? 'aliyun-bailian-coding' : 'aliyun-bailian-token-plan-cn';
   (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
     maker: {
       fetchProviderAccountUsage: vi.fn(async () => ({
         status: 'ready',
         stale: true,
-        snapshot: { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+        bailianCodingBinding: coding ? { state: 'confirmed' } : undefined,
+        snapshot: coding
+          ? { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: Date.now(),
+              windows: [{ id: 'perWeek', remaining: 63, total: 100, resetsAt: null }] }
+          : { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
       })),
       onBailianQuotaChanged: vi.fn(() => () => undefined),
       setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
@@ -333,25 +331,20 @@ it('marks a retained Bailian quota snapshot as stale in provider settings', asyn
   } as unknown as typeof window.electronAPI;
 
   render(<ProviderAccountUsageModule provider={{
-    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    id: 'stale-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
     routing: { codex: {
-      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      upstream: coding ? 'https://coding.dashscope.aliyuncs.com/v1' : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: preset, usagePresetId: preset,
       authStrategy: 'api-key-header',
     } },
   } as ProviderView} />);
 
   const status = await screen.findByTestId('quota-status');
   expect(status.textContent).toContain('providerAccountUsage.kimi.stale');
-  expect(screen.getByTestId('quota-window')).toBeTruthy();
+  expect(screen.getByTestId('quota-window').textContent).toContain('63%');
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard; no credentials explains the missing Bailian account connection.
-// - Bug 依据：PR #14976 当前 review #4775002929。
-// - 现有覆盖缺口：Bailian 的未连接态沿用通用 API Key 错误文案。
-// - 最小失败输入与 tier：Bailian unavailable/no-credentials；unit。
 it('explains that Bailian must be connected without blaming the model API key', async () => {
   (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
     maker: {
@@ -374,12 +367,40 @@ it('explains that Bailian must be connected without blaming the model API key', 
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.connect' })).toBeTruthy();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard 渲染 MiMo Token Plan 档位、余量、
-//   credits 明细、官网用量入口和鉴权错误，并在传入远端 reader（云端设置跨版本场景）时不渲染。
-// - 需求依据：小米 MiMo Token Plan 个人版供应商设置页配额卡接入。
-// - 现有覆盖缺口：此前无 ProviderAccountUsageModule 的 MiMo 分支单测。
-// - 最小失败输入与 tier：ready / unavailable(auth) 快照与 remote reader；unit/jsdom。
+it('shows Command Code monthly credits only when the provider reports the grant', async () => {
+  const provider = {
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  const now = Date.now();
+  const weekly = { id: 'weekly', usedPercent: 53, resetsAt: null };
+  const monthly = { id: 'monthly', usedPercent: 25, resetsAt: now + 86_400_000 };
+  const fetchProviderAccountUsage = vi.fn();
+  const ready = {
+    status: 'ready', stale: false, snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 75, monthlyCreditsGranted: 100, windows: [weekly, monthly],
+    },
+  };
+  fetchProviderAccountUsage.mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const known = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('75%')).toBeTruthy();
+  expect(screen.getByText('GOAT')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.commandCode.creditsLine')).toBeTruthy();
+  known.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValue({
+    ...ready, snapshot: { ...ready.snapshot, monthlyCreditsGranted: null, windows: [weekly] },
+  });
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('47%')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
+});
+
 it('renders MiMo Token Plan quota, dashboard action, auth error, and hides on remote reader', async () => {
   const openExternal = vi.fn(async () => undefined);
   const fetchProviderAccountUsage = vi.fn(async () => ({
@@ -550,7 +571,6 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     expect(screen.queryByText('settings.providers.xd.sync.retry')).toBeNull();
     expect(screen.queryByText('settings.providers.xd.sync.rotate')).toBeNull();
     expect(screen.queryByText('settings.providers.xd.sync.refresh')).toBeNull();
-    // 脱敏 key 也不在默认视图里。
     expect(screen.queryByText(/sk-/)).toBeNull();
     expect(screen.getByText('settings.providers.pill.connected')).toBeTruthy();
   });
@@ -614,8 +634,6 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
   it('凭据管理三项与脱敏 key 都在「···」菜单里', async () => {
     renderSection();
 
-    // Radix 的 DropdownMenuTrigger 走 pointerdown / 键盘,jsdom 下没有 PointerEvent,
-    // 用键盘打开(与用户的键盘路径一致)。
     const providerIdentity = await screen.findByTestId('provider-detail-identity');
     const providerHeader = providerIdentity.parentElement;
     expect(providerHeader).not.toBeNull();
@@ -628,7 +646,6 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     expect(screen.getByText('settings.providers.xd.sync.rotate')).toBeTruthy();
     expect(screen.getByText('settings.providers.button.disconnect')).toBeTruthy();
     expect(screen.getByText('sk-••••••ef2a')).toBeTruthy();
-    // 共用菜单里既有的供应商级动作不被挤掉。
     expect(screen.getByText('settings.providers.menu.disableProvider')).toBeTruthy();
   });
 });

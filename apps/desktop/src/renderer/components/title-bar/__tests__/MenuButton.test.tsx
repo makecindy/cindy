@@ -39,8 +39,6 @@ afterEach(() => {
 });
 
 describe('MenuButton tooltip and dropdown interaction', () => {
-  // Review: secondary windows mount the shared menu but no PerformanceTrace host.
-  // Unit: the real startup URL flag must hide this dead action, retaining other menu entries.
   it('does not offer performance tracing in a secondary window', async () => {
     window.history.replaceState(null, '', '/?secondaryWindow=1');
     const user = userEvent.setup();
@@ -49,10 +47,6 @@ describe('MenuButton tooltip and dropdown interaction', () => {
     expect(screen.queryByRole('menuitem', { name: 'performanceTrace.title' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'titleBar.menuItems.resourceUsage' })).toBeTruthy();
   });
-  // Unit: real menu/dialog lifecycle; reopening a completed capture must offer a new recording,
-  // not imply the previous report was just created. The former start-only case missed this.
-  // Minimal regression: stop, enter a note, close, reopen from the menu.
-  // Standalone Vitest: 3.36s on Windows (2026-10-29), test execution 1.82s.
   it('starts a new recording on menu reentry while keeping the previous report accessible', async () => {
     let state: PerformanceTraceState = {
       phase: 'idle',
@@ -130,8 +124,6 @@ describe('MenuButton tooltip and dropdown interaction', () => {
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
   });
 
-  // Unit: app menu surfaces Command Palette and Shortcut Cheatsheet with live shortcuts
-  // and dispatches the desktop shortcut commands when selected.
   it('exposes command palette and shortcut cheatsheet entries with dynamic shortcuts', async () => {
     const { subscribeDesktopShortcutCommand } = await import('@/lib/desktopShortcutCommands');
     const dispatched: string[] = [];

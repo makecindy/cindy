@@ -1,7 +1,3 @@
-/**
- * Opens the same managed dictation session the composer uses, aimed at the
- * question card's answer text instead of the chat draft.
- */
 import { AppState } from 'react-native';
 
 import type { RetainedFailedVoiceAudio } from '@cindy/voice-input-core';
@@ -29,7 +25,6 @@ import { resolveMobileVoiceRecordingPermission } from '@/session/mobileVoiceStar
 
 type AppStateListener = (state: string) => void;
 
-/** Startup aborted because the user stopped or the card went away. */
 export class AskCardVoiceCancelledError extends Error {
   constructor() {
     super(i18n.t('composer.voice.cancelled'));
@@ -55,7 +50,6 @@ export async function startAskCardDictation(input: {
   onListening: () => void;
   onRunCreated?: (run: { stop: () => Promise<void>; cancel: () => Promise<void> }) => void;
   onError: (message: string) => void;
-  /** The voiceprint filter muted someone else's speech. */
   onSpeakerFiltered?: () => void;
   onRetainedFailedAudio?: (audio: RetainedFailedVoiceAudio) => void;
 }): Promise<{ stop: () => Promise<void>; cancel: () => Promise<void> }> {
@@ -124,8 +118,6 @@ export async function startAskCardDictation(input: {
     cancel: () => session.cancel(),
   };
   if (input.signal?.aborted) throw new AskCardVoiceCancelledError();
-  // Publish the handle before awaiting the handshake. stop() closes native
-  // capture immediately and still flushes audio recorded before the press.
   input.onRunCreated?.(run);
   try {
     await session.start();
@@ -133,8 +125,6 @@ export async function startAskCardDictation(input: {
     await session.cancel().catch(() => undefined);
     throw error;
   }
-  // The user may have stopped while the voice service was connecting: the
-  // microphone is now open, so release it right away instead of leaving it on.
   if (input.signal?.aborted) {
     await session.cancel().catch(() => undefined);
     throw new AskCardVoiceCancelledError();

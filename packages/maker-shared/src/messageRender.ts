@@ -20,47 +20,17 @@ export interface MessageRenderSourceMessageLike {
   role?: string | null;
   content?: unknown;
   createdAt?: string;
-  /** Renderer-local time of the latest in-place plan payload update. */
   planUpdatedAtMs?: number;
   toolName?: string | null;
   toolInput?: unknown;
-  /** SDK tool-use id — used to link a Task/collab tool-call to its live `agent_task_update`. */
   toolUseId?: string | null;
-  /**
-   * Owning Agent/Task tool-use id when this message was produced inside a
-   * subagent. Plan scanning treats it as an ownership boundary: subagent plan
-   * calls never compete for the top-level pinned panel.
-   */
   parentToolUseId?: string | null;
-  /**
-   * Host-persisted message metadata. Plan ownership only reads two keys:
-   * `autoResume` / `origin` — user rows carrying either are internal dispatches
-   * (auto-resume continuation, scheduler runs), not the user opening a new
-   * topic, so they must not cut a plan session boundary.
-   *
-   * Surfaces that strip `agentMeta` during projection (desktop renderer's
-   * ChatMessage) must instead carry the projected flags below.
-   */
   agentMeta?: Record<string, unknown> | null;
-  /** Desktop renderer projection of synthetic trigger rows (auto-resume 等)。 */
   isSyntheticTrigger?: boolean;
-  /** Desktop renderer projection of scheduler-originated user rows. */
   automationOrigin?: unknown;
-  /** Host-persisted SDK turn boundary on the final assistant or owning Codex plan row. */
   turnCompleted?: boolean;
-  /**
-   * Host sealed this Codex plan row because its owning turn ended successfully.
-   * The seal closes the plan's lifecycle only — step statuses stay exactly as the
-   * agent last reported them. Interrupted, failed, and auto-resumed turns never
-   * seal, so their plan stays open while the task itself is still alive.
-   */
   terminalPlanSnapshot?: boolean;
-  /** Host time when the successful turn seal was applied. */
   terminalPlanAtMs?: number;
-  /**
-   * user 消息投递方式:'steer' 是运行中插话,不开启新 turn——失败印记回扫的
-   * turn 所有权边界只认普通('turn')user 消息。
-   */
   delivery?: string | null;
 }
 
@@ -73,11 +43,6 @@ export type MessageRenderNormalizedMessageKind =
   | 'plan_review'
   | 'system';
 
-/**
- * tool 消息携带的产出媒体的最小形状(agent 出图/出视频等,tool_result 里提取)。
- * 只声明分组/去重所需字段;消费端(mobile 等)的完整媒体类型结构性兼容本形状,
- * 经 `dedupeToolMediaByUrl` 的泛型签名保留原类型,渲染时可读到全量字段。
- */
 export interface MessageRenderToolMediaLike {
   kind: string;
   url: string;
@@ -95,37 +60,18 @@ export interface MessageRenderNormalizedMessage<
   secondaryBody?: string;
   createdAt: string;
   isStreaming?: boolean;
-  /**
-   * tool 消息专用:配对 tool_result 的落库时刻(ISO)。`createdAt` 是**调用发起**时刻,
-   * 单靠它无法知道一次工具调用什么时候结束 —— 于是一个跑了半小时以上的调用(长 Bash、
-   * 子 agent)后面紧跟的下一个调用会被空洞判定误伤,把一段连续工作切碎。空洞锚点优先取
-   * 本字段,与桌面 `MessageStream` 的 resultTsMap 同口径。缺失(结果未到 / 老数据)时退回
-   * `createdAt`。
-   */
   settledAt?: string;
-  /** Durable terminal lifecycle for an Agent/Task tool call. */
   agentTaskStatus?: AgentTaskTerminalStatus;
-  /** Host 在 SDK done 边界写入。同一 user turn 的最后一次 seal 是最终答复；更早的 seal 只在带交付内容时留在工作过程外。 */
   turnCompleted?: boolean;
-  /** SDK-proven failed sampling output remains readable inside the work fold. */
   failedSamplingAttempt?: boolean;
-  /** tool 消息专用:配对 tool_result 提取出的产出媒体(驱动 tool_media 独立渲染项)。 */
   media?: readonly MessageRenderToolMediaLike[];
   files?: readonly { url: string; title: string }[];
   cardIds?: readonly string[];
-  /** cardIds 中声明排到本轮末尾的卡(tool_result 的 xdt_card_turn_end)。 */
   turnEndCardIds?: readonly string[];
 }
 
 export interface MessageRenderOptions {
   isSessionStreaming?: boolean;
-  /**
-   * Gate for the orphan `agent_task` sweep. Callers whose `isSessionStreaming` is broader
-   * than "a remote turn is running" (e.g. mobile also sets it for local sending/queueing,
-   * before the first remote status event arrives) should pass the narrow remote-turn signal
-   * here, so stale leftover updates can't flash during the send→status gap. Defaults to
-   * `isSessionStreaming` when omitted.
-   */
   renderOrphanTaskUpdates?: boolean;
 }
 
@@ -141,7 +87,6 @@ export interface MessageRenderMessageItem<
   type: 'message';
   key: string;
   message: TMessage;
-  /** Source IDs of identical context cards replaced by this visible row. */
   collapsedClientIds?: readonly string[];
 }
 
@@ -168,32 +113,17 @@ export interface MessageRenderTodoCardItem {
   key: string;
   todos: MessageRenderTodoItem[];
   createdAt: string;
-  /** True only while this plan card belongs to the session's active unsettled tail. */
   isStreaming?: boolean;
 }
 
-/**
- * tool 产出媒体的独立渲染项(对齐桌面 MessageStream 的 'tool_media' RenderItem):
- * agent 出的图/视频(lizi_art、飞书拉图等)跳出 tool_group 折叠,作为聊天流里
- * 独立可见的视觉消息渲染在所属 tool_group 之后。携带的是产出媒体的 tool 消息
- * 引用(同一 normalized 对象),渲染端经 `dedupeToolMediaByUrl` 拿到按 url 去重
- * 的完整媒体列表。刻意不进 MessageRenderWorkChildItem —— 「工作过程」折叠时
- * 产物继续留在折叠块外可见(与桌面语义一致)。
- */
 export interface MessageRenderToolMediaItem<
   TMessage extends MessageRenderNormalizedMessage = MessageRenderNormalizedMessage,
 > {
   type: 'tool_media';
   key: string;
-  /** 本组内携带媒体的 tool 消息(按组内顺序)。 */
   tools: TMessage[];
 }
 
-/**
- * A sub-agent task (Claude `Task`/`Agent`, Codex `collab:*`). Carries the originating
- * tool-call (when persisted/known) and/or the live `agent_task_update`. Either may be
- * absent: a linked card has both, an orphan live update has only `update`.
- */
 export interface MessageRenderAgentTaskItem<
   TMessage extends MessageRenderNormalizedMessage = MessageRenderNormalizedMessage,
 > {
@@ -218,21 +148,13 @@ export interface MessageRenderWorkGroupItem<
   TMessage extends MessageRenderNormalizedMessage = MessageRenderNormalizedMessage,
 > {
   type: 'work_group';
-  /** Teammate-only continuous public progress, with ordered activity segments. */
   teammateJournal?: boolean;
   key: string;
   children: MessageRenderWorkChildItem<TMessage>[];
   deferred?: import('./historyView.js').DeferredHistoryWork;
   durationMs?: number;
-  /** True only for the trailing activity run in an active turn. */
   isStreaming?: boolean;
-  /** Epoch milliseconds of the first real activity, for a live elapsed timer. */
   startedAtMs?: number;
-  /**
-   * Present only on the summary of a turn that has no final answer yet (running or stopped):
-   * how many trailing children stay visible while the summary is closed — the current
-   * narration and the group it runs (or stopped) in.
-   */
   openTail?: number;
 }
 
@@ -252,24 +174,12 @@ export type MessageRenderTodoSource = 'todo' | 'codex' | 'task';
 export interface MessageRenderTodoInsertion {
   key: string;
   todos: MessageRenderTodoItem[];
-  /** 组成同一计划 session 的全部工具行，用于历史 prepend 后恢复旧滚动锚点。 */
   sourceClientIds: string[];
   createdAt?: string;
   updatedAtMs?: number;
   source: MessageRenderTodoSource;
-  /**
-   * 这份计划所属的 turn 已被 host 判定为成功收尾(见
-   * `MessageRenderSourceMessageLike.terminalPlanSnapshot`)。常驻面板据此退场,
-   * 不看勾选状态;未盖章就一直挂着。
-   */
   sealed?: boolean;
-  /** Persisted host time of the successful terminal seal. */
   sealedAtMs?: number;
-  /**
-   * host 在中断/失败 turn 给该计划行盖的 `turnCompleted: false`(见
-   * `persistCodexPlanOnDone`):在下一个真实 user turn 取代它前,常驻面板不得按
-   * "全勾完"兜底退场。
-   */
   turnFailed?: boolean;
 }
 
@@ -283,7 +193,6 @@ export interface MessageRenderLatestTodoState {
 
 export interface MessageRenderTodoGroupingOptions {
   keyPrefix?: string;
-  /** True when the loaded window may omit TaskCreate events or contain history gaps. */
   taskHistoryMayBeIncomplete?: boolean;
 }
 
@@ -314,8 +223,6 @@ function buildLinearItems<
   includeOrphanTaskUpdates = false,
 ): MessageRenderItem<TMessage>[] {
   const sourceMessages = messages.map((message) => message.source);
-  // Each turn shares one set, filled before projecting tool artifacts. Keep the
-  // original tool rows intact so expanding the work history still shows results.
   const inlineMediaByMessage = new Map<TMessage, Set<string>>();
   let inlineMedia = new Set<string>();
   for (const message of messages) {
@@ -330,22 +237,14 @@ function buildLinearItems<
   const todoInsertAt = findMessageTodoInsertions(sourceMessages);
   const agentPlanToolUseIds = collectAgentPlanToolUseIds(sourceMessages);
   const items: MessageRenderItem<TMessage>[] = [];
-  // Keys (toolUseId / clientId / taskId / parentToolUseId) already surfaced as an inline
-  // agent_task card, so the orphan-update sweep below doesn't render the same task twice.
   const renderedTaskKeys = new Set<string>();
   let pendingTools: TMessage[] = [];
-  // 段内已见过的最晚**结束**时刻(调用发起 / 结果落库取最大值),空洞判定的锚点。
-  // 不能只比紧邻的上一条:并行工具会乱序完成(A 跑 40 分钟还没回,B 紧随其后一分钟就结束,
-  // 这时又发起 C),只比 B 的早结束时间会把 C 误判成空洞、把一段连续工作切碎
-  // (与桌面 MessageStream 的 pendingSegmentEndMs 同口径)。
   let pendingToolsEndMs: number | null = null;
   const notePendingToolEnd = (ms: number | null) => {
     if (ms === null) return;
     pendingToolsEndMs = pendingToolsEndMs === null ? ms : Math.max(pendingToolsEndMs, ms);
   };
 
-  // 声明排到本轮末尾的插件卡(如「要发 PR 吗」):不跟所属工具组走,攒到下一条用户消息
-  // 之前(或列表末尾)再出,与桌面把它排在本轮最后同口径。
   let pendingTurnEndTools: TMessage[] = [];
   const flushTurnEndCards = () => {
     if (pendingTurnEndTools.length === 0) return;
@@ -364,11 +263,7 @@ function buildLinearItems<
       key: `tools-${messageClientId(pendingTools[0])}`,
       tools: pendingTools,
     });
-    // tool 产出媒体(agent 出图等)提为独立 tool_media 项,紧跟所属 tool_group,
-    // 跳出折叠卡可见(对齐桌面 MessageStream flushSegment)。key 派生自组首 tool
-    // 的 clientId(与 tool_group 同源、prefix 不同),流式中组内新增 tool 时稳定。
     const mediaTools = pendingTools.map((tool) => {
-      // Look the inline URLs up by the original message: splitting off the turn-end card copies it.
       const urls = inlineMediaByMessage.get(tool);
       const turnEnd = tool.turnEndCardIds?.length ? new Set(tool.turnEndCardIds) : undefined;
       if (turnEnd && tool.cardIds?.some((id) => turnEnd.has(id))) {
@@ -428,10 +323,6 @@ function buildLinearItems<
         }
         continue;
       }
-      // 历史窗口空洞可能正好落在两次工具调用之间(缺的是 user 行):那样两段窗口的调用会被
-      // 合进同一个 tool_group,组首尾时间差直接成了跨空洞的假时长,而工作组分组只看组首时间、
-      // 发现不了组内部的跳变。所以段内也按同一阈值切开,让「已工作 Xs」的时长和分组都落在
-      // 真实连续的动作上(对齐桌面 MessageStream 的段内切分)。
       const callMs = parseTimestampMs(message.createdAt);
       if (
         pendingTools.length > 0
@@ -475,17 +366,6 @@ function buildLinearItems<
   return items;
 }
 
-/**
- * Render live task updates that never matched a persisted tool-call (e.g. Codex collab
- * agents whose spawning tool-call hasn't reached this client). Appended after the linear
- * pass; de-duped against tasks already shown inline via `renderedTaskKeys`.
- *
- * Only invoked while the session is actively running (`isSessionStreaming`): an orphan is a
- * LIVE placeholder for a tool-call that hasn't been persisted/delivered yet. When the session
- * is idle, unmatched updates are stale leftovers (e.g. the originating tool-call slid out of
- * the paged message window) — rendering them would replay old sub-agent cards at the tail of
- * the conversation.
- */
 function appendOrphanAgentTasks<
   TMessage extends MessageRenderNormalizedMessage,
 >(
@@ -514,11 +394,6 @@ function appendOrphanAgentTasks<
   }
 }
 
-/**
- * tool 产出媒体按 url 去重(丢弃空 url):同一 segment 内多个 tool_result 引用同一
- * 张图时只渲染一次,保持插入顺序与 tool 调用顺序一致(对齐桌面 flushSegment 的
- * de-dup)。泛型保留调用方的完整媒体类型(mobile 的 NormalizedToolMedia 等)。
- */
 export function dedupeToolMediaByUrl<TMedia extends MessageRenderToolMediaLike>(
   media: readonly TMedia[],
 ): TMedia[] {
@@ -532,24 +407,6 @@ export function dedupeToolMediaByUrl<TMedia extends MessageRenderToolMediaLike>(
   return out;
 }
 
-/**
- * 计划所有权的**唯一** user 边界判据:这个 user 行是不是"用户真的开口"的反面。
- *
- * 落在 user 行上但不构成边界的四类:
- *  - 自动续跑 / scheduler 定时消息(agentMeta.autoResume / origin;desktop 渲染层
- *    投影成 isSyntheticTrigger / automationOrigin 后丢弃原 meta,两套字段都认):
- *    同一件事的延续,当边界会把进行中的计划切成新 session、历史里出现重复计划卡;
- *  - 同轮 steer 插话:turn 还在跑,用户在指挥进行中的活,不是开新话题
- *    (MessageStream 的 turn 分组同样把 steer 排除在新 turn 边界外);
- *  - 子代理内部的 user 行(带 parentUuid / parentToolUseId):子任务的输入,当边界
- *    会顶掉主线程计划、换 key 重挂载 TodoListCard。
- *
- * **计划分组(findMessageTodoInsertions)与失败回扫(markCodexPlanTurnFailed)共用
- * 这一份判据**。两边各自推导过一次,结果是回扫只豁免了 steer:计划之后经过一次
- * 自动续跑再以 terminal error 收尾时,回扫在合成 user 行上提前 break、够不到本轮
- * 计划,全勾完的失败计划先按旧数据退场,等 main 的异步印记广播才复活(手机端断连
- * 则要到重新加载,review P2)。
- */
 function isSyntheticUserRow(message: MessageRenderSourceMessageLike): boolean {
   if (isHookUserRow(message)) return false;
   const meta = message.agentMeta;
@@ -563,12 +420,6 @@ function isSyntheticUserRow(message: MessageRenderSourceMessageLike): boolean {
   );
 }
 
-/**
- * 会为计划开启新所有权 turn 的真实 user 行。
- *
- * 计划分组、失败回扫与置顶计划退场必须共用同一判据，避免一个界面已经把
- * 输入视为新 turn，另一个界面却继续展示上一轮计划。
- */
 export function isPlanUserBoundary(message: MessageRenderSourceMessageLike): boolean {
   return message.role === 'user' && !isSyntheticUserRow(message);
 }
@@ -580,22 +431,14 @@ function isHookUserRow(message: MessageRenderSourceMessageLike): boolean {
   return hookSource !== undefined && hookSource !== null;
 }
 
-/**
- * 子代理归属判定:desktop 投影出顶层 parentToolUseId;mobile / main 原始行只有
- * agentMeta.parentUuid。二者任一存在即视为子代理内部消息。
- */
-function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
+export function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
   const explicit =
     message.parentToolUseId ??
     message.agentMeta?.parentToolUseId ??
     message.agentMeta?.parent_tool_use_id;
   if (typeof explicit === 'string' && explicit.trim().length > 0) {
-    // 显式的 tool-parent 字段本身就是归属证明,不需要形态消歧。
     return isSubagentParentId(explicit) || !looksLikeLegacyTranscriptUuid(explicit);
   }
-  // 裸 parentUuid 不足以证明子代理归属:旧 Claude 导入把普通 transcript 链边
-  // 也存在这个字段(同 latestMessageText.logic.ts 的既定判据),把它一律当子
-  // 代理会让旧会话的顶层计划被面板与对账整段过滤掉。只认 SDK tool-use id 形态。
   const nested = (message as { source?: { agentMeta?: Record<string, unknown> | null } }).source;
   for (const candidate of [message.agentMeta?.parentUuid, nested?.agentMeta?.parentUuid]) {
     if (typeof candidate === 'string' && isSubagentParentId(candidate)) return true;
@@ -603,35 +446,9 @@ function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
   return false;
 }
 
-/** SDK tool-use ids，含 HY4 的 chatcmpl-tool-*；裸 legacy transcript uuid 不算。 */
 const SUBAGENT_PARENT_ID_RE = /^(?:(?:toolu|call)[_-]|chatcmpl-tool-)/iu;
-/**
- * 兼容模型(kimi 系等)的 tool-use id 形态:`${ToolName}_${序号}`。resume 前的
- * 转录归一化(maker-core 的 jsonl-tool-id-normalize)还会把它改写成 `Task_x1`
- * (移出铸造空间,x 可顺延)与 `Bash_5_dup2`(去重),这些都是**真实 tool-use id**
- * 并被同步写进子代理行的 parent_tool_use_id。只认 toolu_/call_ 前缀会把这类
- * 子代理的 TodoWrite 当成顶层计划,而 desktop 实时流因显式投影不受影响 →
- * 又一次多端分叉(review P2)。
- *
- * 与 legacy transcript 链边不会误撞:这条形态要求"下划线 + 可选 x + 末段数字",
- * RFC uuid 与 `preceding-user-uuid` 都不含下划线数字结尾。
- *
- * 残留边界(如实记录):**任意**自定义形态的 tool id(既非 toolu_/call_,也非
- * `名字_序号`)仍会被判成非 tool parent。彻底的解法是持久化时就记下"这是显式
- * tool parent"这一位,而不是让每个消费方按字符串形态猜——同 canonical 计划模型
- * 那笔欠账,留待正式建模时一并收口。
- */
 const COMPAT_TOOL_USE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]*_x*\d+(?:_dup\d+)?$/u;
 
-/**
- * 投影侧共用的同一条判据:这个字符串是不是 SDK 的 tool-parent id 形态。
- *
- * 把 DB 行的裸 `agentMeta.parentUuid` 提升成显式 `parentToolUseId` 的投影(desktop
- * 渲染层的历史恢复)必须先过这一关 —— legacy Claude 导入把 transcript 链边
- * (`preceding-user-uuid` 这类非 RFC 串)存在同一个键上,无条件提升会让顶层计划行
- * 被判成子代理、普通 user 行被当成合成边界,而保留裸字段的 mobile / main 不会,
- * 于是同一份历史在两端分组不同(review P2)。
- */
 export function isSubagentParentToolUseId(value: string): boolean {
   return isSubagentParentId(value);
 }
@@ -657,7 +474,6 @@ export function findMessageTodoInsertions<TMessage extends MessageRenderSourceMe
     firstIndex: number;
     lastIndex: number;
     source: MessageRenderTodoSource;
-    /** 该 session 首条计划调用之前最近一条 user 消息的下标(turn 边界锚点)。 */
     userBoundaryIndex: number;
   }> = [];
   const lastSessionBySource = new Map<MessageRenderTodoSource, (typeof sessions)[number]>();
@@ -672,11 +488,6 @@ export function findMessageTodoInsertions<TMessage extends MessageRenderSourceMe
     }
     const source = agentPlanSource(toolNameOf(message));
     if (!source) continue;
-    // 子代理内部的计划调用不属于顶层面板:它们的 owner 是那个 Agent/Task 工具行,
-    // 混进来会顶掉主线程计划(顶层"最新计划"按位置竞争,历史病 §3.1.5)。
-    // 两套字段都认:desktop 投影出顶层 parentToolUseId;mobile 保留原始
-    // agentMeta.parentUuid(normalizeRemoteMessages 不投影,父行滑出分页窗口
-    // 时孤儿子消息回退顶层流,不认 meta 就会把子代理清单当顶层计划)。
     if (hasSubagentParent(message)) continue;
 
     const resultText = resultByToolUseId.get(toolUseIdOf(message) ?? '');
@@ -686,18 +497,8 @@ export function findMessageTodoInsertions<TMessage extends MessageRenderSourceMe
       source === 'task'
       && Boolean(previousAllDone)
       && taskToolTargetsExistingTask(message, resultText, taskState);
-    // 终态章是计划 session 的硬边界:成功收尾的 turn 常留着未勾完的步骤,只看
-    // allDone 会让下一 turn 的计划把上一轮吞成"续写"——历史里上一轮的计划卡
-    // 消失、面板复用旧 key。同 toolUseId 的活跃行被新事件清章(terminalPlanSnapshot
-    // 置 false)后不算边界,sealed-then-updated 的复亮行为不变。
     const previousSealed =
       Boolean(previous) && planRowSealOf(messages[previous!.lastIndex]).sealed;
-    // 普通 user turn 也是所有权边界:用户开了新话题,旧的未完成计划不得把新计划
-    // 吞成"续期"(历史病 §3.1.2/3.1.3——串号后新计划复用旧 key、Task 状态跨
-    // turn 拼接)。task source 例外:显式指向已有任务的操作(TaskUpdate/TaskGet
-    // 带已知 id)仍是同一份清单的合法续写,但不能因此把 session 的所有权锚点
-    // 搬进新 turn:后续 TaskCreate 仍应另起清单,否则一个长期未完成项会把跨阶段
-    // 新任务持续吸进来,最终出现几十步历史与陈旧 active 项混在一张卡里。
     const crossesUserBoundary =
       Boolean(previous)
       && lastUserIndex > (previous?.userBoundaryIndex ?? -1)
@@ -762,12 +563,6 @@ export function findMessageTodoInsertions<TMessage extends MessageRenderSourceMe
   return out;
 }
 
-/**
- * 常驻计划面板(composer 上方钉住式)用:取整段会话里**最近一次更新**的 plan
- * session 快照 —— 跨 source(TodoWrite / update_plan / Task*)按 lastIndex 取
- * 最大者。面板只展示"当前计划"一份,历史 session 不再逐张呈现。
- * 没有任何 plan 调用时返回 null(面板不渲染、不占位)。
- */
 export function findLatestMessageTodoInsertion<TMessage extends MessageRenderSourceMessageLike>(
   messages: readonly TMessage[],
   options: MessageRenderTodoGroupingOptions = {},
@@ -784,8 +579,6 @@ export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMe
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
     if (!isAgentPlanToolName(toolNameOf(message))) continue;
-    // 与 findMessageTodoInsertions 同一条边界:子代理内部的计划调用不参与
-    // 顶层"最新计划事件"的判定,否则子调用会让顶层 insertion 判为过期。
     if (hasSubagentParent(message)) continue;
     latestPlanIndex = index;
     latestPlanMessage = message;
@@ -834,29 +627,6 @@ export interface CodexPlanSnapshotApplyResult<
   toolUseId: string | null;
 }
 
-/**
- * Close out a Codex plan at its owning turn's terminal event.
- *
- * Two independent things happen here, and keeping them separate is the whole
- * point:
- *  - **Content**: an explicit `turn/plan/updated` snapshot carried by `done` is
- *    applied verbatim. Nothing else ever rewrites a step. Codex leaves open
- *    items on a successful turn routinely (its own prompt asks the model to tick
- *    them, and the model complies most of the time — not always), and inventing
- *    the missing ticks makes the transcript claim work that was never reported.
- *  - **Lifecycle**: a successful, ownership-matched turn *seals* the row. The
- *    seal is what retires the pinned capsule, so retiring no longer depends on
- *    the agent having ticked every box.
- *
- * Interrupted / failed turns, and any turn whose id does not match, seal
- * nothing: the task is still alive and the user is usually about to steer it,
- * so the plan must stay on screen. A matching non-successful terminal `done`
- * does stamp `turnCompleted:false` on its plan row, immediately in memory —
- * main's durable stamp (`persistCodexPlanOnDone`) lands asynchronously after
- * this event is broadcast, and without the in-memory twin an all-done
- * interrupted plan would be retired by the legacy fallback the moment
- * streaming ends, then flash back when the durable row arrives.
- */
 export function applyCodexPlanSnapshotOnDone<
   TMessage extends MessageRenderSourceMessageLike,
 >(
@@ -868,21 +638,8 @@ export function applyCodexPlanSnapshotOnDone<
   cancelled?: boolean,
 ): CodexPlanSnapshotApplyResult<TMessage> {
   const authoritativeSnapshot = Array.isArray(snapshot) ? snapshot : null;
-  // 取消标记优先于 completed:done 可同时带 cancelled:true + raw.status
-  // 'completed'(main 侧 isSuccessfulCodexDoneEventData 同序判定)。渲染端若
-  // 只看 status 会先盖章退场,随后 main 持久化 turnCompleted:false 的 DB 行
-  // 广播到达,计划复活——即时 UI 与落库分叉。
-  // 成功判据与 main 的 isSuccessfulCodexDoneEventData 逐字同序:未取消 +
-  // raw.status === 'completed'。其余一切(status 为别的值、缺失、被 cancelled
-  // 覆盖)在归属明确的 turn 上都是失败终态。
-  //
-  // "缺失也算失败"很关键:main 对缺 status 的 done 同样写 turnCompleted:false,
-  // 若这里不落印记,渲染端会按旧数据兜底先退场,随后落库行带失败印记到达又把
-  // 计划判活 → 消失再闪回(review P2)。
   const isSuccessfulTerminal = terminalStatus === 'completed' && cancelled !== true;
   const sealsTurn = isSuccessfulTerminal && Boolean(turnId);
-  // terminalStatus === undefined = 调用方没在描述终态(仅套用权威快照的调用),
-  // 不落任何印记;null / 其它值都来自真实 done,按失败终态处理。
   const stampsFailed = Boolean(turnId) && terminalStatus !== undefined && !isSuccessfulTerminal;
   if (!authoritativeSnapshot && !sealsTurn && !stampsFailed) {
     return { messages, changed: false, toolUseId: null };
@@ -903,8 +660,6 @@ export function applyCodexPlanSnapshotOnDone<
     const nextPlan = authoritativeSnapshot ?? input.plan;
     const planChanged =
       authoritativeSnapshot !== null && !samePlanSnapshot(input.plan, authoritativeSnapshot);
-    // Seal an already-sealed row again would be a no-op update that still
-    // restarts the capsule's grace timer, so treat it as unchanged.
     const sealChanged = sealsTurn && message.terminalPlanSnapshot !== true;
     const failChanged =
       stampsFailed && message.terminalPlanSnapshot !== true && message.turnCompleted !== false;
@@ -912,10 +667,6 @@ export function applyCodexPlanSnapshotOnDone<
       return { messages, changed: false, toolUseId };
     }
 
-    // 生命周期印记(章 / 失败标记)同时写进顶层与 content:mobile 的 live-plan
-    // 缓存只保存 content(rememberLivePlanContent),overlay 会用这份缓存覆盖
-    // main 广播里已持久化的带章 content——章只在顶层的话,overlay 一盖计划就
-    // 永远"未盖章",下一 turn 的计划会把上一轮吞进同一 session。
     const lifecycleStamp = {
       ...(sealsTurn
         ? {
@@ -946,41 +697,11 @@ export function applyCodexPlanSnapshotOnDone<
   return { messages, changed: false, toolUseId: null };
 }
 
-/**
- * 同轮 steer 插话判定。**两套字段都认**:落库位置是 `agentMeta.delivery`
- * (mobile 与 main 侧的原始行保持这个形状),desktop 渲染层把它投影成顶层
- * `delivery` 后丢弃原 meta。只看顶层会让 mobile / main 的所有权回扫在插话行上
- * 提前收手,全勾完的失败计划先按旧数据退场、等 main 的异步印记广播才复活
- * (断连时要等到重新加载,review P2)。计划分组、失败回扫与工作过程分组共用
- * 这一个谓词,不再各自推导"什么算插话"。
- */
 export function isSteerUserRow(message: { delivery?: string | null; agentMeta?: object | null }): boolean {
   return message.delivery === 'steer'
     || (message.agentMeta as { delivery?: unknown } | null)?.delivery === 'steer';
 }
 
-/**
- * Live-side twin of main's `persistCodexPlanOnTerminalError`: a Codex turn that
- * dies on a terminal `error` never gets a `done`, so nothing seals its plan row
- * and nothing stamps `turnCompleted:false` in memory. Stamp the current turn's
- * plan row here so the pinned capsule sees the task as alive immediately, in
- * the window before the durable stamp's row broadcast arrives. Step statuses
- * are untouched; already-sealed or already-stamped rows are left alone.
- *
- * Ownership boundary: only rows inside the failing turn's segment — after the
- * latest turn-starting user message — may be stamped. Codex plan rows are
- * per-turn (`plan:<turnId>` is created within its own turn), so the scan stops
- * cold at the first user row that started a turn. What counts as "started a
- * turn" is `isSyntheticUserRow`'s negation — the same predicate the plan
- * grouping boundary uses, so steer interjections, auto-resume / scheduler
- * dispatches, and subagent-internal user rows all keep the scan going instead of
- * each surface re-deriving its own list. A failed turn that never emitted
- * `update_plan` stamps nothing;
- * reaching past the boundary would resurrect an unrelated historical plan
- * (pre-seal-era all-done rows retire via the legacy fallback, and a stray
- * failure stamp would flip them back to "alive" with no durable write to
- * correct it — main's stamper correctly no-ops in that case).
- */
 export function markCodexPlanTurnFailed<TMessage extends MessageRenderSourceMessageLike>(
   messages: readonly TMessage[],
 ): { messages: readonly TMessage[]; changed: boolean; toolUseId: string | null } {
@@ -992,16 +713,12 @@ export function markCodexPlanTurnFailed<TMessage extends MessageRenderSourceMess
       return { messages, changed: false, toolUseId: null };
     }
     const next = [...messages];
-    // 印记同时落 content(与 applyCodexPlanSnapshotOnDone 同口径):mobile 的
-    // live-plan 缓存只存 content 并整体覆盖 overlay 之后的行,只写顶层的话
-    // 缓存一盖就把 main 广播的落库印记抹掉。
     const content = readRecord(message.content);
     next[index] = {
       ...message,
       turnCompleted: false,
       ...(content ? { content: { ...content, turnCompleted: false } } : {}),
     };
-    // toolUseId 回给调用方:mobile 按它把同一份 content 写回 live-plan 缓存。
     return { messages: next, changed: true, toolUseId: toolUseIdOf(message) ?? null };
   }
   return { messages, changed: false, toolUseId: null };
@@ -1119,13 +836,6 @@ function latestTaskEventClearsPlan<TMessage extends MessageRenderSourceMessageLi
   return false;
 }
 
-/**
- * A paged history window is only a complete Task-plan snapshot when every
- * status/read event in the current task session can be tied back to a visible
- * TaskCreate or an authoritative TaskList snapshot. Otherwise an unrelated
- * visible task can make the latest update look resolved and stop history
- * backfill before the rest of the plan has been reconstructed.
- */
 function isTaskPlanWindowResolved<TMessage extends MessageRenderSourceMessageLike>(
   messages: readonly TMessage[],
   latestPlanIndex: number,
@@ -1169,9 +879,6 @@ function isTaskPlanWindowResolved<TMessage extends MessageRenderSourceMessageLik
       previousAllDone &&
       (targetsExistingTask ||
         Boolean(targetTaskId && unresolvedTaskStatuses.has(targetTaskId)));
-    // 与 findMessageTodoInsertions 保持同一条所有权边界：真实 user turn 后的
-    // 新 TaskCreate / 新清单不能继承前一轮的孤儿状态；显式更新当前已知 Task
-    // 仍允许跨 turn 续写，且不移动 session 的原始所有权锚点。
     const crossesUserBoundary =
       sawTaskEvent &&
       lastUserBoundaryIndex > currentSessionUserBoundaryIndex &&
@@ -1402,11 +1109,6 @@ function applyTaskPlanTool(
   const id = taskId(input) ?? taskId(resultTask);
   if (!id) return currentTaskTodos(taskState);
 
-  // A status-only TaskUpdate / TaskGet can only be applied after the target task
-  // has been reconstructed from an earlier TaskCreate or TaskList snapshot. In a
-  // paged history window, returning some other tasks here would make the latest
-  // event look resolved and stop backfill early, producing a partial plan such
-  // as "Step 1 / 1" for what was actually the fourth task.
   const existing = taskState.get(id);
   const suppliedContent = taskContent(input) ?? taskContent(resultTask);
   if (!existing && !suppliedContent) return null;
@@ -1562,15 +1264,10 @@ function taskId(record: Record<string, unknown> | undefined): string | undefined
   return firstString(record, ['taskId', 'task_id', 'id']);
 }
 
-/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
 const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
 
 function tryParseJsonRecord(text: string | undefined): Record<string, unknown> | null {
   if (!text) return null;
-  // Only a JSON object can yield a record, and a JSON object's first
-  // non-whitespace character is `{`. Most Task results are plain text
-  // ("Task #3 created successfully: …"); letting JSON.parse throw on them cost
-  // ~10µs per call and plan derivation reads each result several times.
   const first = FIRST_NON_JSON_WHITESPACE.exec(text);
   if (!first || text[first.index] !== '{') return null;
   try {
@@ -1608,13 +1305,6 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
   );
 }
 
-/**
- * 运行中(未到终态)的子 Agent 卡是折叠时的"可见锚点",绝不折进「工作过程」组:
- * 任务没完成就归档会谎报终态(典型:后台子 agent 仍在跑,父 turn 已产出最终正文)。
- * status 派生口径与 buildAgentTaskCardModel / 桌面 MessageStream 的 isRunningAgentTask
- * 完全一致:配对工具结果 secondaryBody 会把 stale running 收敛为 completed,
- * 但不覆盖 failed/stopped 等明确终态,保证「卡片显示运行中」与「是否折叠」永远同步。
- */
 function isRunningAgentTaskItem<
   TMessage extends MessageRenderNormalizedMessage,
 >(item: MessageRenderItem<TMessage>): boolean {
@@ -1657,42 +1347,19 @@ function isCompactBoundaryItem<TMessage extends MessageRenderNormalizedMessage>(
     && item.message.label === 'system:compact';
 }
 
-/**
- * 「交付正文」长度阈值:超过它的 assistant 正文一律当本轮产出,不折进「工作过程」。
- * 取 600 字符 —— 进度旁白（「先运行脚本」「继续读剩余 diff」）都在几十字量级,
- * 而值得留在消息流里的简报、分析、总结普遍远超它。
- */
 const DELIVERY_PROSE_MIN_LENGTH = 600;
 
-/** 块级 markdown 标题:交付正文最强的结构信号,进度旁白不会给自己写标题。 */
 const MARKDOWN_HEADING_RE = /^[ \t]{0,3}#{1,6}[ \t]+\S/m;
 
-/**
- * 表格分隔行(`| --- | :-: |`)。刻意要求同一行里既有 `-{3,}` 又有 `|`:
- * 只有成型的表格会这样,单独的 `---` 水平线不算交付信号。
- */
 const MARKDOWN_TABLE_DIVIDER_RE = /^[ \t]{0,3}\|?[ \t]*:?-{3,}:?[ \t]*\|[-:| \t]*$/m;
 
-/** 块级列表项(无序 / 有序)。 */
 const MARKDOWN_LIST_ITEM_RE = /^[ \t]{0,3}(?:[-*+][ \t]+|\d{1,3}[.)][ \t]+)\S/gm;
 
-/** 列表要 ≥3 项才算交付结构:「我要做两件事」这类旁白也会顺手列两条。 */
 const DELIVERY_PROSE_MIN_LIST_ITEMS = 3;
 
-/**
- * 正文里的图片:配一句短说明发出的图也是交付成果。两端渲染器都支持 `![alt](url)` 与
- * 带 src 的单个 raw HTML `<img>`(桌面 remarkHtmlImages、手机 messageMarkdown)。
- * 只决定是否折叠,偶尔多认(如代码块里的 <img>)只会多显示一条,方向安全。
- */
 const MARKDOWN_IMAGE_RE = /!\[[^\]\n]*\]\([^)\s]+(?:\s[^)]*)?\)/;
 const HTML_IMAGE_RE = /<img(?=[\s/>])[^<>]*\ssrc\s*=\s*["']?[^\s"'<>]+[^<>]*>/i;
 
-/**
- * 这段 assistant 正文是不是「交付内容」(而非进度旁白)。
- *
- * 判据刻意与位置无关:长度达阈值,或带块级 markdown 结构(标题 / 表格 /
- * ≥3 项列表),或内嵌图片。两端共用这一份口径,不各自实现。
- */
 export function isDeliveryProseText(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length === 0) return false;
@@ -1701,20 +1368,10 @@ export function isDeliveryProseText(text: string): boolean {
   if (MARKDOWN_HEADING_RE.test(trimmed)) return true;
   if (MARKDOWN_TABLE_DIVIDER_RE.test(trimmed)) return true;
   if (MARKDOWN_IMAGE_RE.test(trimmed) || HTML_IMAGE_RE.test(trimmed)) return true;
-  // /g 正则不用 test():lastIndex 会在调用之间残留。
   const listItems = trimmed.match(MARKDOWN_LIST_ITEM_RE);
   return (listItems?.length ?? 0) >= DELIVERY_PROSE_MIN_LIST_ITEMS;
 }
 
-/**
- * 交付正文 item —— 无论落在 turn 的哪个位置都不折进「工作过程」。
- *
- * 为什么只靠 seal 位置不够:「最终答复」只认最后一次动作之后的正文,而 agent
- * 常见「先输出正文 → 再执行一个收尾副作用(发通知 / 落库 / 提交) → 再说一句
- * 已完成」。这时真正的交付内容排在收尾动作之前,会被整段折起来,只剩收尾那句
- * 元数据留在消息流里(实例:2026-07-31 定时巡检的产品决策简报 3250 字被折,
- * 外面只剩 110 字的「已触发通知」)。
- */
 function isDeliveryProseItem<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage>,
 ): boolean {
@@ -1739,7 +1396,6 @@ function isWorkChild<
   );
 }
 
-/** Normal progress stays visible; proven failed sampling output uses the existing fold. */
 function isWorkActivityItem<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage>,
 ): item is Exclude<MessageRenderWorkChildItem<TMessage>, MessageRenderWorkGroupItem<TMessage>> {
@@ -1759,8 +1415,6 @@ function interactionAcceptedAtMs(
     : null;
 }
 
-/** 边界项（用户消息 / assistant 正文）的时间戳；非 message 卡片不作为时间边界，
- *  交互卡按作答确认时刻（无则退回后续首活动锚点），不把等待人回答的时间算入工作时长。 */
 function boundaryTimestamp<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage> | undefined,
 ): number | null {
@@ -1781,8 +1435,6 @@ function createWorkGroup<
 ): MessageRenderWorkGroupItem<TMessage> {
   const firstActivity = children.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
   const anchor = itemTimestamp(firstActivity ?? children[0]);
-  // 段起点优先锚上一个边界（用户消息 / 上一句正文），与桌面活表口径一致。
-  // 边界缺失（窗口截断）或时序异常时退回段内首个活动。
   const start =
     previousBoundaryMs !== null && (anchor === null || previousBoundaryMs <= anchor)
       ? previousBoundaryMs
@@ -1846,11 +1498,6 @@ function createCompletedWorkGroup<TMessage extends MessageRenderNormalizedMessag
   };
 }
 
-/**
- * Summary of a turn without a final answer: its children are the activity groups already built
- * plus the narration between them. Same key as the completed summary, so the remembered
- * expansion carries over when the turn finishes.
- */
 function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
   children: MessageRenderItem<TMessage>[],
   nextItem: MessageRenderItem<TMessage> | undefined,
@@ -1870,19 +1517,6 @@ function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
   };
 }
 
-/**
- * 没有下一项可作结算边界时(turn 尾部、或被空洞切开的那一段)的组结束时刻:取组内**全部**子项
- * 结束时刻的最大值。
- *
- * 两处都不能省:
- *  - 必须用 itemEndTimestamp 而不是开始时刻 —— 一段只含工具活动、20 分钟后才回结果的组,拿
- *    调用的开始时间当结束会把时长报成约 1 秒。空洞切分让这条回退路径变常见(空洞前那一段永远
- *    没有 nextItem),低报会取代原来的超大时长成为新的谎报(#1210 review)。
- *  - 必须遍历全部子项取 max 而不是"取最后一个" —— 子项按**发起**时刻排序,并行的 Agent/Task
- *    会乱序完成:A 先发起跑 40 分钟,B 后发起 2 分钟就结束,最后一个子项是 B,取它就把 A 的
- *    40 分钟丢了。桌面 `workRunEndTs` 同款遍历取 max(#676 review codex P1),本文件
- *    `groupMessageWorkRuns` 的锚点也是同一口径。
- */
 function workRunFallbackEnd<TMessage extends MessageRenderNormalizedMessage>(
   run: readonly MessageRenderWorkChildItem<TMessage>[],
 ): number | null {
@@ -1893,7 +1527,6 @@ function workRunFallbackEnd<TMessage extends MessageRenderNormalizedMessage>(
   return latest;
 }
 
-/** Promote long durations to hours/days, always retaining minutes (including zero). */
 export function formatDuration(
   ms: number,
   {
@@ -1950,16 +1583,6 @@ function itemCreatedAt<
   return item.message.createdAt;
 }
 
-/**
- * item 的**结束**时刻,空洞判定的锚点(口径与桌面 `renderItemEndMs` 一致):
- *
- *  - tool_group / tool_media:组内全部调用与结果时刻的最大值(结果时刻见 `settledAt`);
- *  - agent_task:live update 的 updatedAt → createdAt → 调用发起时刻,再与配对结果时刻取更晚
- *    (历史会话没有 live update,只有结果时刻才是这张卡真正的结束);
- *  - thinking:createdAt 是块**开始**的时刻,要加上时长 —— 一个想了半小时以上的 thinking 块
- *    后面紧跟工具或正文时,只看 createdAt 会把它误判成空洞、切开一个本来连续的 turn;
- *  - 其余:退回开始时刻。
- */
 function itemEndTimestamp<
   TMessage extends MessageRenderNormalizedMessage,
 >(item: MessageRenderItem<TMessage>): number | null {
@@ -1978,10 +1601,6 @@ function itemEndTimestamp<
     return maxTimestamp(liveEnd, parseTimestampMs(item.toolCall?.settledAt));
   }
   if (item.type === 'work_group') {
-    // 全量取 max,不是"最后一个 child":children 按**发起**时刻排列,并行动作乱序完成时真正的
-    // 结束时刻可能落在更靠前的 child 上(先发起、更晚 settle)。取最后一个会低估组的结束时间,
-    // 于是空洞判定的锚点变小、把本来连续的 turn 误判成空洞切开(#1210 review)。与
-    // `workRunFallbackEnd` / `groupMessageWorkRuns` 的锚点同一口径。
     let latest: number | null = null;
     for (const child of item.children) {
       latest = maxTimestamp(latest, itemEndTimestamp(child));
@@ -1990,8 +1609,6 @@ function itemEndTimestamp<
   }
   const start = itemTimestamp(item);
   if (item.type === 'thinking' && start !== null) {
-    // durationMs 可能是负数 / 非有限值(上游同样做了夹断防御)。不夹断会得出 end < start,
-    // 空洞判定与工作组时长都跟着错。
     const durationMs = item.durationMs;
     return start + (typeof durationMs === 'number' && Number.isFinite(durationMs)
       ? Math.max(0, durationMs)
@@ -2046,11 +1663,6 @@ function toolInputOf(message: MessageRenderSourceMessageLike): unknown {
   return content?.input;
 }
 
-/**
- * host 的终态章可能在顶层字段(desktop live / hydrate 路径),也可能只在持久化
- * content 里(mobile 直接渲染 main 广播的行,updateDbMessageContent 把章写进
- * content)。session 边界与 insertion 的 sealed 判定都必须两处都认。
- */
 function planRowSealOf(
   message: MessageRenderSourceMessageLike | undefined,
 ): { sealed: boolean; sealedAtMs?: number } {
@@ -2069,7 +1681,6 @@ function planRowSealOf(
   return { sealed: true, ...(sealedAtMs !== undefined ? { sealedAtMs } : {}) };
 }
 
-/** 同 planRowSealOf:失败印记(turnCompleted:false)也认 content 里的持久化位置。 */
 function planRowTurnFailed(message: MessageRenderSourceMessageLike | undefined): boolean {
   if (!message) return false;
   if (message.turnCompleted === false) return true;
@@ -2117,11 +1728,6 @@ function readRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/**
- * 从单条 source message 直接抽取 todo 列表(用于移动端从 `sessions:patched` 等单消息回流即时
- * 渲染 todo 卡,不经过 `buildMessageRenderItems` 的整段会话编排)。桌面侧走 `findMessageTodoInsertions`
- * 的多消息归并路径,移动端这条是按单消息就地解析的轻量入口,二者共用同一 `MessageRenderTodoItem` 形状。
- */
 export function extractTodosFromSourceMessage(message: MessageRenderSourceMessageLike): MessageRenderTodoItem[] | null {
   const input = readRecord(readRecord(message.content)?.input);
   const todos = input?.todos;

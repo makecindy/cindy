@@ -16,7 +16,6 @@ const MAC_HELPER_RESOURCE = path.join('tools', 'xbox-gamepad', 'cindy-macos-xbox
 const LINUX_HELPER_SOURCE = path.join('native', 'xbox-gamepad', 'linux-xbox-gamepad-helper.c');
 const LINUX_HELPER_RESOURCE = path.join('tools', 'xbox-gamepad', 'cindy-linux-xbox-gamepad-helper');
 
-/** Skip recompiling the same broken helper source on every 2s probe. */
 let failedHelperSourceMtime = 0;
 
 export interface XboxGamepadHost {
@@ -170,8 +169,6 @@ export function createXboxGamepadHost(
       starting = false;
       if (!wanted) return;
       const message = error instanceof Error ? error.message : String(error);
-      // Not `presence: false` — a helper that won't build is an error state, not
-      // "no controller plugged in", and the settings page must say so.
       reportHostFailure(message);
       noteChildGone();
     }
@@ -209,7 +206,6 @@ export function createXboxGamepadHost(
           current.stdin.end();
         }
       } catch {
-        // The helper may already have exited.
       }
       current.kill();
     },
@@ -251,7 +247,6 @@ async function resolveLinuxHelperPath(): Promise<string> {
       return binary;
     }
   } catch {
-    /* not built yet */
   }
   if (failedHelperSourceMtime === sourceMtime) {
     throw new Error('Linux Xbox gamepad helper compile failed; waiting for source change');

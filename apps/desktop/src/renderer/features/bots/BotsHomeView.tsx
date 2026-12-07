@@ -6,7 +6,7 @@ import { BOT_PROFILE_SOURCE_MAX_LENGTH } from '../../../shared/botProfileSources
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ConnectProviderCard } from '@/components/onboarding/ConnectProviderCard';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { BotPortraitPicker } from './BotPortraitPicker';
@@ -44,13 +44,14 @@ import {
   type BotProfile,
 } from './botStore';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
-import { displayedModelChain, followsDefaultModel } from './botModelChainPatch';
+import { capabilitiesWithModelChain, createBuddyModelSaveQueue, displayedModelChain, followsDefaultModel } from './botModelChainPatch';
 import { BotRosterView } from './BotRosterView';
 import { BotAvatar } from './BotAvatar';
 import { BotBasicProfileFields } from './BotBasicProfileFields';
 import { normalizeBotName } from '../../../shared/botCreation';
 import {
   botEntryTarget,
+  botOpenRoute,
   createBotCanonicalSessionWithRetry,
   shouldDeferCanonicalBotSessionNavigation,
   withBotCanonicalSessionReadTimeout,
@@ -65,8 +66,6 @@ import { BotModelChainEditor } from './BotModelChainEditor';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { BotCapabilitySettings } from './BotCapabilitySettings';
 import { BotMemorySettings } from './BotMemorySettings';
-import { CompanionVoiceSettings } from './voice/CompanionVoiceSettings';
-import { BotChannelsPage } from './BotChannelsPage';
 import {
   botSettingsChanges,
   normalizeBotSettingsPayload,
@@ -75,24 +74,80 @@ import {
 } from './botSettingsAutosave';
 import { useBotSettingsAutosave } from './useBotSettingsAutosave';
 import { BotSettingsSaveStatus } from './BotSettingsSaveStatus';
-import { BotProjectsSettings } from './BotProjectsSettings';
-import { BotAutomationsSettings } from './BotAutomationsSettings';
 import { BotProjectRepositorySettings } from './BotProjectRepositorySettings';
 import { SettingsBlock, SettingsCard } from '@/components/ui/settings-rows';
 import { BotWorkspaceLocationSettings } from './BotWorkspaceLocationSettings';
-import { BotWallpaperSettings } from './BotWallpaperSettings';
 import { companionWallpaperKey } from './companionWallpaperKey';
 import { useCompanionWallpaperSummary } from '@/hooks/useWallpaperSettings';
+import {
+  createCachedModuleLoader,
+  loadBotWallpaperSettings,
+  preloadBotWallpaperSettings,
+} from './botRoutePreload';
+
+const botChannelsPageLoader = createCachedModuleLoader(() =>
+  import('./BotChannelsPage').then(({ BotChannelsPage }) => ({ default: BotChannelsPage })),
+);
+const companionVoiceSettingsLoader = createCachedModuleLoader(() =>
+  import('./voice/CompanionVoiceSettings').then(({ CompanionVoiceSettings }) => ({
+    default: CompanionVoiceSettings,
+  })),
+);
+const botProjectsSettingsLoader = createCachedModuleLoader(() =>
+  import('./BotProjectsSettings').then(({ BotProjectsSettings }) => ({
+    default: BotProjectsSettings,
+  })),
+);
+const botAutomationsSettingsLoader = createCachedModuleLoader(() =>
+  import('./BotAutomationsSettings').then(({ BotAutomationsSettings }) => ({
+    default: BotAutomationsSettings,
+  })),
+);
+
+const LazyBotChannelsPage = lazy(botChannelsPageLoader.load);
+const LazyCompanionVoiceSettings = lazy(companionVoiceSettingsLoader.load);
+const LazyBotWallpaperSettings = lazy(loadBotWallpaperSettings);
+const LazyBotProjectsSettings = lazy(botProjectsSettingsLoader.load);
+const LazyBotAutomationsSettings = lazy(botAutomationsSettingsLoader.load);
+
+function preloadBotSettingsSubpage(page: string) {
+  switch (page) {
+    case 'channels':
+      botChannelsPageLoader.preload();
+      break;
+    case 'voice':
+      companionVoiceSettingsLoader.preload();
+      break;
+    case 'wallpaper':
+      preloadBotWallpaperSettings();
+      break;
+    case 'projects':
+      botProjectsSettingsLoader.preload();
+      break;
+    case 'automations':
+      botAutomationsSettingsLoader.preload();
+      break;
+    default:
+      break;
+  }
+}
+
+function BotSettingsSubpageFallback() {
+  const { t } = useBotTranslation();
+  return (
+    <div className="flex items-center justify-center py-8">
+      <Spinner
+        size={18}
+        className="text-[var(--text-tertiary)]"
+        role="status"
+        aria-label={t('ccAgent.common.loading')}
+      />
+    </div>
+  );
+}
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-/**
- * 「今天加入 / 3 天前加入」。
- *
- * 口语相对时长，不是「加入 N 天」——这一行是给「TA 跟了我多久」一个人类回答，不是
- * 一个计数。这里只保留对长期伙伴有意义的天／月／年档位：一个伙伴是几分钟前加入
- * 没有意义。拿不到 createdAt 就不显示，不编。
- */
 export function botJoinedRelativeKey(
   createdAt: number,
   now: number,
@@ -107,7 +162,6 @@ export function botJoinedRelativeKey(
   return { key: 'bots.joined.years', n: Math.floor(days / 365) };
 }
 
-/** Exported for unit tests covering the unified settings page and autosave behavior. */
 export function BotSettings({
   bot,
   onBack,
@@ -126,14 +180,12 @@ export function BotSettings({
   const { t } = useBotTranslation();
   const { confirm } = useConfirmDialog();
   const navigate = useNavigate();
-  // The computer these pages read from and write to: this one, or the teammate's own computer.
   const target = useBotSettingsTarget();
   const isRemote = target.kind === 'remote';
   const cloud = useCompanionCloud();
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description);
   const profiles = target.useRoster();
-  // Same identity rule as creation and the host: NFKC, trimmed, case-insensitive.
   const nameTaken = !!name.trim() && profiles.some((other) => other.id !== bot.id && other.status !== 'archived'
     && normalizeBotName(other.name) === normalizeBotName(name));
   const [portraitRetryFailed, setPortraitRetryFailed] = useState(false);
@@ -143,8 +195,6 @@ export function BotSettings({
   const [avatarColor, setAvatarColor] = useState(bot.avatarColor);
   const [selectedSkills, setSelectedSkills] = useState<string[]>(bot.skills);
   const [capabilities, setCapabilities] = useState<BotCapabilities>(bot.capabilities);
-  // Live defaults are display state, not form edits: refreshing them must not
-  // dirty autosave or overwrite a model override / pending text edits.
   const hiddenVendors = target.useHiddenVendors();
   const defaultModelChain = target.useDefaultModelChain();
   const shownModelChain = displayedModelChain(capabilities, defaultModelChain);
@@ -200,11 +250,6 @@ export function BotSettings({
   const avatarInFlight = useRef(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
-  // 只在切到另一个 Bot 时重灌表单。自动保存下 `bot` 每次落库(以及失败回滚)都会
-  // 换一个新对象,若仍按对象身份重灌,用户在提交在途期间敲的字会被服务端快照盖掉,
-  // 失败回滚时更会把刚改的内容整批还原 —— 那是比「忘记点保存」更严重的丢字。
-  // 页面挂载期间本地 state 才是编辑权威;`bot.channels` / `bot.sessions` 等非表单
-  // 字段仍直接读 prop,保持实时。
   const botIdentityRef = useRef(bot.id);
   const reconciledBotRef = useRef(bot);
   const savingProfileRef = useRef(false);
@@ -226,8 +271,6 @@ export function BotSettings({
   );
   const commitProfile = useCallback(
     async (payload: BotSettingsPayload, modelSelection = false) => {
-      // A detached trailing save still belongs to the account that opened this
-      // page. Never let a late completion dispatch it into the next account.
       if (!isDataOwnerIdCurrent(saveOwner)) throw new Error('Settings owner changed');
       const operationOwner = getDataOwnerGeneration();
       savingProfileRef.current = true;
@@ -256,9 +299,7 @@ export function BotSettings({
       capabilities,
       skills: selectedSkills,
     },
-    // The last confirmed save, which a cleared field keeps (the prop can lag behind it).
     fallbackName: savedSettingsRef.current.name,
-    // 归档 bot 的设置页是只读的(不渲染任何表单字段),自动保存不得为它引入写入。
     enabled: bot.status !== 'archived',
     baseline: savedSettingsRef,
     commit: commitProfile,
@@ -302,8 +343,6 @@ export function BotSettings({
       beforeCloseRef.current = null;
     };
   }, [beforeCloseRef, canLeave]);
-  // Opening a page unmounts the row that had focus; move it to the page's back
-  // button, and back to the originating row on return.
   const pageBackButtonRef = useRef<HTMLButtonElement>(null);
   const settingsRowRefs = useRef(new Map<string, HTMLButtonElement>());
   const returnFocusRowRef = useRef<string | null>(null);
@@ -330,8 +369,6 @@ export function BotSettings({
     });
   };
   useEffect(() => {
-    // Store props include optimistic writes and rollback. Reconcile only after
-    // our save settles, retaining edits typed while that request was in flight.
     if (savingProfileRef.current || reconciledBotRef.current === bot) return;
     const incoming = normalizeBotSettingsPayload(
       {
@@ -387,8 +424,6 @@ export function BotSettings({
       if (allowed) onBack();
     });
   };
-  // A cleared name is never saved (the previous one stays), so show that one
-  // everywhere and restore it to the field once editing ends.
   const displayName = name.trim() || savedSettingsRef.current.name;
   const handleNameBlur = () => {
     if (name !== displayName) setName(displayName);
@@ -430,7 +465,6 @@ export function BotSettings({
     try {
       await autosave.flush();
       if (autosave.isDirty()) return;
-      // The picker chooses and crops on this computer; the teammate's own computer saves the image.
       const next = await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
       if (!next) return;
       setAvatar(next.avatar);
@@ -472,14 +506,12 @@ export function BotSettings({
     ['wallpaper', botSettingsIcons.wallpaper, t('bots.wallpaper.title')],
     ['memory', botSettingsIcons.memory, t('bots.memory.title')],
     ['projects', botSettingsIcons.projects, t('bots.projects.title')],
-    // A V2 teammate's automations are its project's own (2026-11-10).
     ['automations', botSettingsIcons.routines, t('bots.automations.title')],
     ['model', botSettingsIcons.model, t('bots.settingsTabs.model')],
     ['voice', botSettingsIcons.voice, t('bots.voiceMode.settingsTitle')],
     ['capabilities', botSettingsIcons.capabilities, t('bots.capabilities.title')],
     ['channels', botSettingsIcons.channels, t('bots.channels.title')],
     ['history', botSettingsIcons.history, t('bots.historySearch.title')],
-    // The Home folder is a path on the teammate's own computer.
     ['advanced', botSettingsIcons.advanced, t('bots.homeFolder.title')],
   ] as const).filter(
     ([id]) =>
@@ -493,7 +525,6 @@ export function BotSettings({
           <BotInvitationWelcome bot={bot}
             onConfigureModel={page === 'model' ? undefined : () => go('model')}
             onRetry={async () => {
-              // A retry must use the confirmed selection, never race an autosave.
               if (!await canLeave()) throw new Error('Bot settings have not been saved');
               await target.profile.retryInvitation(bot.id);
             }} />
@@ -522,7 +553,6 @@ export function BotSettings({
             <span />
           )}
           {nameTaken ? (
-            // The host rejects the rename; say why instead of a generic save failure and a futile retry.
             <p className="text-11 text-[var(--text-danger)]" role="alert">
               {t('bots.guided.duplicateName')}
             </p>
@@ -552,6 +582,8 @@ export function BotSettings({
                     else settingsRowRefs.current.delete(next);
                   }}
                   type="button"
+                  onMouseEnter={() => preloadBotSettingsSubpage(next)}
+                  onFocus={() => preloadBotSettingsSubpage(next)}
                   onClick={() => void go(next)}
                   className="flex min-h-12 w-full items-center gap-3 border-b border-[var(--border-default)] px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none last:border-b-0 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
                 >
@@ -572,7 +604,6 @@ export function BotSettings({
                 <CindyMergeSetting bot={bot} />
               </>
             ) : cloudCompanionAt(cloud, target.deviceId!, bot.id) ? (
-              // The main computer can be changed from any computer (it is asked to hand the companion over).
               <>
                 <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} />
                 <CindyMergeSetting bot={{ id: bot.id, name: bot.name }} />
@@ -654,7 +685,6 @@ export function BotSettings({
           className="pt-3"
           aria-label={t('bots.settingsTabs.model')}
         >
-          {/* 伙伴的模型统一在「模型供应商 → 智能路由」里设置(2026-11-26 用户裁决)：这里只说现状并给入口，不再有第二个编辑器。 */}
           <div data-testid="bot-model-controls" className="flex min-w-0 flex-col gap-3">
             <div data-testid="bot-primary-model-controls" className="flex min-w-0 flex-col gap-1.5">
               <span className="text-12 leading-[1.5] text-[var(--text-tertiary)]">
@@ -680,14 +710,23 @@ export function BotSettings({
           </div>
         </section>
         {page === 'wallpaper' && wallpaperKey ? (
-          <BotWallpaperSettings companionKey={wallpaperKey} />
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotWallpaperSettings companionKey={wallpaperKey} />
+          </Suspense>
         ) : null}
-        {page === 'projects' && <BotProjectsSettings key={bot.id} botId={bot.id} />}
-        {page === 'automations' && <BotAutomationsSettings key={bot.id} bot={bot} beforeLeave={canLeave} />}
+        {page === 'projects' && (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotProjectsSettings key={bot.id} botId={bot.id} />
+          </Suspense>
+        )}
+        {page === 'automations' && (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotAutomationsSettings key={bot.id} bot={bot} beforeLeave={canLeave} />
+          </Suspense>
+        )}
         {page === 'capabilities' && (
           <div>
             <BotCapabilitySettings
-              // These open the settings of the computer this window runs on, not the teammate's.
               onConfigure={isRemote ? undefined : (kind, id) => {
                 void canLeave().then(ok => {
                   if (!ok) return;
@@ -722,7 +761,11 @@ export function BotSettings({
             />
           </div>
         )}
-        {page === 'channels' ? <BotChannelsPage bot={bot} /> : null}
+        {page === 'channels' ? (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotChannelsPage bot={bot} />
+          </Suspense>
+        ) : null}
         {page === 'history' ? (
           <BotLifecycleSettings
             bot={bot}
@@ -781,19 +824,20 @@ export function BotSettings({
           </div>
         ) : null}
         {page === 'voice' ? (
-          <CompanionVoiceSettings botId={bot.id} sessionId={canonicalBotSessionId(bot) ?? undefined}
-            beforeLeaveRef={voiceLeaveRef}
-            onOpenGlobalVoiceSettings={isRemote ? undefined : () => {
-              void canLeave().then((allowed) => {
-                if (allowed) navigate('/settings?tab=voice-input');
-              });
-            }}
-            // Providers are connected in the settings of the computer the teammate runs on.
-            onOpenProviders={isRemote ? undefined : () => {
-              void canLeave().then((allowed) => {
-                if (allowed) navigate('/settings?tab=providers');
-              });
-            }} />
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyCompanionVoiceSettings botId={bot.id} sessionId={canonicalBotSessionId(bot) ?? undefined}
+              beforeLeaveRef={voiceLeaveRef}
+              onOpenGlobalVoiceSettings={isRemote ? undefined : () => {
+                void canLeave().then((allowed) => {
+                  if (allowed) navigate('/settings?tab=voice-input');
+                });
+              }}
+              onOpenProviders={isRemote ? undefined : () => {
+                void canLeave().then((allowed) => {
+                  if (allowed) navigate('/settings?tab=providers');
+                });
+              }} />
+          </Suspense>
         ) : null}
         {page === 'memory' ? (
           <BotMemorySettings
@@ -858,11 +902,7 @@ export function BotsHomeView() {
   const selectedBot = useMemo(() => bots.find((bot) => bot.id === botId && bot.status !== 'deleting') ?? null, [botId, bots]);
   const profilesLoaded = hasLoadedBotProfiles();
   const cloud = useCompanionCloud();
-  // Demoted copies (home moved to another computer) are never the entry choice.
   const entryTarget = botEntryTarget(withoutShadowedBots(bots, cloud), history?.current.lastBotId);
-  // An empty profile projection can predate the newly connected source/runtime.
-  // Only followers may resume from live defaults; Main resolves the actual route
-  // when opening the canonical task without writing a per-Bot override.
   const modelUnavailable =
     selectedBot?.capabilities.modelChain.length === 0 &&
     !(selectedBot.capabilities.modelChainOverride === null && hasDefaultModel);
@@ -873,8 +913,6 @@ export function BotsHomeView() {
   const requiresProvider = providerOnboarding.visible && !canChoosePluginEngine
     && selectedBot?.capabilities.modelChain[0]?.harness !== 'acp';
   const needsProviderConnection = needsCanonicalCreation && requiresProvider;
-  // `?add=1` 是阵容还在弹模态那阵子的入口。阵容页面化之后它只剩兼容职责:
-  // 老书签、老深链通过 /bots/roster 复用同一个创建弹窗。
   const addRequested = searchParams.get('add') === '1';
   const settingsOpen = searchParams.get('settings') === '1';
 
@@ -918,7 +956,6 @@ export function BotsHomeView() {
         const session = await createCanonicalSession(bot);
         navigate(`/bots/${bot.id}/session/${session.id}`, { replace: true });
       } catch {
-        // createCanonicalSession stores the actual IPC error for the error state.
       } finally {
         creatingBotRef.current = null;
         setIsCreatingSession(false);
@@ -934,8 +971,6 @@ export function BotsHomeView() {
 
   useEffect(() => {
     if (addRequested || !profilesLoaded || selectedBot) return;
-    // Wait for the authoritative roster before deciding a remembered/deep-linked
-    // profile is gone. Missing Cindy is not an empty roster.
     const target = entryTarget;
     if (target) {
       const query = searchParams.toString();
@@ -943,14 +978,17 @@ export function BotsHomeView() {
         target.status !== 'active'
           ? new URLSearchParams({ ...Object.fromEntries(searchParams), settings: '1' }).toString()
           : query;
-      navigate(`/bots/${target.id}${nextQuery ? `?${nextQuery}` : ''}`, { replace: true });
+      if (!nextQuery && target.status === 'active') {
+        const direct = botOpenRoute(target);
+        navigate(direct.to, direct.state ? { replace: true, state: direct.state } : { replace: true });
+      } else {
+        navigate(`/bots/${target.id}${nextQuery ? `?${nextQuery}` : ''}`, { replace: true });
+      }
     } else if (botId) {
       navigate('/bots', { replace: true });
     }
   }, [addRequested, botId, entryTarget, profilesLoaded, navigate, searchParams, selectedBot]);
 
-  // 顶栏注入区:伙伴页保留「头像 + 名字」入口;设置页升级成
-  // 「头像 + 名字 > 设置」面包屑,让当前页归属一眼可见。
   const headerContent = useMemo(
     () =>
       selectedBot ? (
@@ -974,18 +1012,30 @@ export function BotsHomeView() {
   );
   useRegisterContentHeader(headerContent);
 
-  // The hand-off below keys on the fields that decide it, not on the row's
-  // identity: a roster refresh that only moves previews or unread counts must
-  // not restart the main-chat validation. It reads the latest row via this ref,
-  // synced by the effect declared just before it.
   const selectedBotRef = useRef(selectedBot);
   useEffect(() => {
     selectedBotRef.current = selectedBot;
   });
   const selectedBotId = selectedBot?.id;
+  const recoveryModelSaves = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
+  useEffect(() => {
+    if (!selectedBotId) return;
+    const queue = createBuddyModelSaveQueue({
+      async save(id, chain) {
+        const bot = selectedBotRef.current;
+        if (bot?.id !== id || !chain) return;
+        const capabilities = capabilitiesWithModelChain(bot.capabilities, chain);
+        if (capabilities) await updateBotProfile(id, { capabilities });
+      },
+      onError: () => setCreateSessionError(true),
+    });
+    recoveryModelSaves.current = queue;
+    return () => {
+      queue.dispose();
+      recoveryModelSaves.current = null;
+    };
+  }, [selectedBotId]);
   const selectedBotStatus = selectedBot?.status;
-  // A profile save (version bump) still re-runs it, so creation that lost its
-  // version check to a concurrent save retries with the new version.
   const selectedBotVersion = selectedBot?.currentVersion;
   const selectedInvitationPending =
     !!selectedBot?.invitation && selectedBot.invitation.stage !== 'ready' && !selectedBot.canonicalSessionId;
@@ -1002,10 +1052,8 @@ export function BotsHomeView() {
     }
 
     const canonicalSessionId = canonicalBotSessionId(selectedBot);
-    // Creation's CAS needs the current profile version, which a later refresh may have advanced.
     const latestBot = () => (selectedBotRef.current?.id === selectedBot.id ? selectedBotRef.current : selectedBot);
     let cancelled = false;
-    // Read existing history even without a route; only reconstruction needs one.
     const deferReconstruction = () => {
       if (!requiresProvider && !modelUnavailable) return false;
       setUnavailableCanonicalId(canonicalSessionId ?? null);
@@ -1028,9 +1076,6 @@ export function BotsHomeView() {
           }
           if (session.source !== 'bot') {
             if (deferReconstruction()) return;
-            // A renderer-held canonicalSessionId is not authority to reclassify an
-            // arbitrary existing Session. Preserve the existing task and create a
-            // fresh Bot-owned Session instead.
             setIsCreatingSession(true);
             const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
@@ -1054,10 +1099,6 @@ export function BotsHomeView() {
         .catch(async () => {
           if (cancelled || deferReconstruction()) return;
           setIsCreatingSession(true);
-          // The profile pointer is still the CAS authority even when its Session
-          // row disappeared. Passing null can never repair that state because
-          // main correctly sees a non-null canonical pointer. Preserve the
-          // observed id so a concurrent recovery still loses the CAS safely.
           const next = await createCanonicalSession(latestBot(), canonicalSessionId, true).catch(
             () => null,
           );
@@ -1114,8 +1155,6 @@ export function BotsHomeView() {
     modelUnavailable,
   ]);
 
-  // Only an unknown roster needs full-page recovery; a refresh must not discard
-  // an already-open creation draft. Reading the roster also precedes onboarding.
   if (!profilesLoaded && !selectedBot && !entryTarget && profileLoadState === 'error') {
     return <main className="flex h-full items-center justify-center px-6" role="main"><BotRosterLoadError /></main>;
   }
@@ -1142,14 +1181,7 @@ export function BotsHomeView() {
           onChange={(modelChain) => {
             if (!modelChain[0]?.model) return;
             setCreateSessionError(null);
-            void updateBotProfile(selectedBot.id, {
-              capabilities: {
-                ...selectedBot.capabilities,
-                ...modelChain[0],
-                modelChain,
-                modelChainOverride: modelChain,
-              },
-            }).catch(setCreateSessionError);
+            recoveryModelSaves.current?.enqueue(selectedBot.id, modelChain);
           }}
         />
         {createSessionError ? (
@@ -1178,8 +1210,6 @@ export function BotsHomeView() {
           <p className="text-13 text-[var(--text-secondary)]">
             {t('ccAgent.draft.createSessionFailed')}
           </p>
-          {/* 文案写着「请重试」,却没有任何能按的东西 —— 只能切走再切回来才会重建
-              (2026-08-21 实测撞上一次瞬时失败)。这里补上真正的重试入口。 */}
           {selectedBot ? (
             <Button
               variant="secondary"
@@ -1193,8 +1223,6 @@ export function BotsHomeView() {
           ) : null}
         </div>
       ) : (
-        // Opening a Bot is a hand-off to its canonical chat, not a page of its
-        // own: show a quiet spinner instead of full-screen "loading" text.
         <Spinner
           size={20}
           className="text-[var(--text-tertiary)]"

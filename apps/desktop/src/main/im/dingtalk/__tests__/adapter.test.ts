@@ -24,7 +24,6 @@ import { receivedHistoryScope, recordReceivedImageMessage } from '../../shared/r
 import { DINGTALK_PERSONAL_GROUP_WINDOW } from '../../shared/channelGroupWindow';
 import { setMainLocale } from '../../../i18n.desktop';
 
-// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -95,7 +94,7 @@ describe('dingtalk turn permission boundary', () => {
     unsupported: [],
   } satisfies IMMessageEvent;
 
-  it('主人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
+  it('本人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
     expect(adapter.turnPermissionPolicyFor?.(baseEvent)).toBeUndefined();
   });
 
@@ -136,7 +135,6 @@ describe('dingtalk teammate-owned connection', () => {
     expect(adapter.companionLane?.('owner-1')).toEqual({ kind: 'owner-dm' });
     expect(adapter.companionLane?.('stranger')).toEqual({ kind: 'guest-dm', userId: 'stranger' });
     expect(adapter.companionLane?.('g/cid%2F1')).toEqual({ kind: 'group', chatId: 'cid/1', threadId: '' });
-    // 还没人私聊过(TOFU 未发生)时谁都不是主人。
     const unbound = buildDingTalkAdapter({ getOwnerUserId: () => '' } as unknown as DingTalkIM, CONFIG, { companionBotId: 'bot-mia' });
     expect(unbound.companionLane?.('owner-1')).toEqual({ kind: 'guest-dm', userId: 'owner-1' });
   });
@@ -154,7 +152,6 @@ describe('dingtalk teammate-owned connection', () => {
     expect(personalOwnerPolicy).toBeDefined();
     expect(personalGuestPolicy).toBeDefined();
     expect(adapter.turnPermissionPolicyFor?.({ messageId: 'dm' } as IMMessageEvent)).toBeUndefined();
-    // P1 regression: bypassPermissions only exempts verified owner policies, never guest group turns.
     expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalOwnerPolicy!)).toBe(true);
     expect(personal.turnPolicyOptionalForMode?.('auto', personalOwnerPolicy!)).toBe(false);
     expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!)).toBe(false);
@@ -222,10 +219,8 @@ describe('dingtalk group window', () => {
     const adapter = buildDingTalkAdapter(im, CONFIG);
     if (adapter.output.kind !== 'chunked-text') throw new Error('expected chunked-text output');
 
-    // 成员那一轮没被受理(没有 commit), 这条留在窗口里当下次的背景。
     await adapter.prepareAgentTurnText?.(groupEvent('m-1', '服务器又挂了', '李四', false));
     await adapter.output.commitFinal({ userId: 'g/conv-1', text: '我先看下日志', terminal: 'done' });
-    // 报错终稿不入窗。
     await adapter.output.commitFinal({ userId: 'g/conv-1', text: '运行出错', terminal: 'error' });
 
     expect(
@@ -241,7 +236,7 @@ describe('dingtalk group window', () => {
     expect(text).toContain('[李四]');
     expect(text).toContain('我先看下日志');
     expect(text).not.toContain('运行出错');
-    expect(text.endsWith('[发言人] 张三 · id:张三-id · 主人\n结论呢')).toBe(true);
+    expect(text.endsWith('[发言人] 张三 · id:张三-id · 绑定用户\n结论呢')).toBe(true);
     expect(owner?.contextSnapshot?.groupMessageCount).toBe(2);
   });
 });

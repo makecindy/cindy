@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "Fragen-Navigation",
+    "current": "Aktuell",
+    "loadEarlier": "Frühere Fragen laden",
+    "loading": "Wird geladen…",
+    "count_one": "{{count}} Frage",
+    "count_other": "{{count}} Fragen",
+    "attachments_one": "{{count}} Anhang",
+    "attachments_other": "{{count}} Anhänge",
+    "all": "Alle",
+    "mine": "Meine",
+    "showAll": "Alle Fragen anzeigen",
+    "onlyMine": "Nur meine Fragen anzeigen"
+  },
   "githubPrs": {
     "status": {
       "open": "Offen",
       "draft": "Entwurf",
       "merged": "Zusammengeführt",
       "closed": "Geschlossen"
+    },
+    "details": {
+      "comments": "Kommentare",
+      "unresolvedCount": "{{count}} ungeklärt",
+      "approvals": "Freigaben",
+      "approved": "Genehmigt",
+      "changesRequested": "Änderungen angefordert",
+      "reviewRequired": "Review erforderlich",
+      "running": "Läuft",
+      "queued": "In der Warteschlange",
+      "openProvider": "In {{provider}} öffnen",
+      "checks": "Prüfungen",
+      "passed": "Bestanden",
+      "failed": "Fehlgeschlagen",
+      "skipped": "Übersprungen oder neutral"
     },
     "statusUnavailable": "Status noch nicht geladen",
     "title": "PR-Links verwalten",
@@ -344,6 +373,8 @@
     "createFailedNotice": "Sitzung konnte nicht erstellt werden: {{message}}",
     "backToEdit": "Zurück zum Bearbeiten",
     "retry": "Erneut versuchen",
+    "changeModel": "Modell wechseln",
+    "useProjectFolder": "Projektordner verwenden",
     "firstMessageNotSent": "Die erste Nachricht wurde nicht gesendet. Ihr Inhalt wurde im Eingabefeld wiederhergestellt.",
     "attachmentsNotCarriedBack": "{{count}} Anhänge konnten nicht wiederhergestellt werden – füge sie bitte erneut hinzu.",
     "pendingAttachmentsNotCarriedBack": "Anhänge, die noch ausgewählt oder hochgeladen wurden, konnten nicht wiederhergestellt werden. Füge sie bitte erneut hinzu.",
@@ -422,7 +453,9 @@
       "preparing": "Wird vorbereitet…",
       "failed": "Wechsel fehlgeschlagen",
       "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
-    }
+    },
+    "taskMoved": "Diese Aufgabe läuft jetzt auf {{name}} weiter. Diese Kopie ist schreibgeschützt.",
+    "taskMoving": "Wird nach {{name}} verschoben… Bis zum Ende des Verschiebens nimmt sie keine neuen Nachrichten an."
   },
   "shareImage": {
     "title": "Unterhaltung teilen",
@@ -762,7 +795,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "Das ausgewählte Modell ist bei seinem Anbieter nicht mehr verfügbar. Prüfe die Verbindung in den Einstellungen oder wähle ein anderes verfügbares Modell.",
     "MODEL_CATALOG_UNCONFIRMED": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Nachricht nicht gesendet. Cindy konnte den Sicherheitseintrag nicht rechtzeitig bestätigen.",
-    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Prüfe die Fehlerdetails und versuche es erneut, sobald der Harness bereit ist.",
+    "HARNESS_SWITCH_NOT_READY": "Der Harness-Wechsel ist noch nicht bereit. Versuche es gleich noch einmal.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Die verfügbaren Konten für dieses Modell haben ihr Nutzungslimit erreicht. Wechsle das Modell oder fahre fort, wenn das Kontingent zurückgesetzt wird.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Derzeit kann kein Computer in der Computergruppe diese Aufgabe ausführen. Sie sind möglicherweise offline, pausiert, in einer Abkühlphase oder haben dieses Modell nicht. Prüfe die Gruppe auf der Seite „Remote & Freigabe“ dieses Anbieters auf dem Computer.",
     "REMOTE_DAEMON_CLOSED": "Die Remote-Verbindung wurde unterbrochen, möglicherweise während eines Updates. Diese Runde wurde beendet. Sende die Nachricht erneut.",
@@ -1035,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "Der Worktree „{{name}}“ dieser Sitzung wurde bereinigt (Verzeichnis fehlt).",
+    "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
     "textPendingSnapshot": "Der Worktree „{{name}}“ dieser Sitzung enthält einen noch nicht angewendeten Änderungs-Snapshot.",
     "restoreAction": "Worktree wiederherstellen",
     "applySnapshotAction": "Änderungen anwenden",

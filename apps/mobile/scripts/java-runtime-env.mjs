@@ -11,8 +11,6 @@ export function resolveJavaRuntimeEnv(baseEnv = process.env) {
     if (baseEnv.JAVA_HOME) {
       const javaBin = join(baseEnv.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
       const homeMajor = javaMajor(versionForJavaCommand(javaBin, baseEnv));
-      // Gradle prefers JAVA_HOME over PATH. Drop an unusable override so it uses
-      // the supported PATH Java we just checked, without changing the parent env.
       if (!(homeMajor >= MIN_JAVA_MAJOR)) delete env.JAVA_HOME;
     }
     return env;

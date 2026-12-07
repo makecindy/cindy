@@ -1,6 +1,5 @@
 import type { Writable } from 'node:stream';
 
-/** Accounts for outstanding writes, including streams already evicted by the slot LRU. */
 export class BoundedLogWriter {
   private bytes = 0;
   private records = 0;
@@ -11,12 +10,6 @@ export class BoundedLogWriter {
     return this.bytes + Buffer.byteLength(line) <= this.maxBytes && this.records < this.maxRecords;
   }
 
-  /**
-   * 提交一条写入;`onDone` 在这一次写入真的结束时回调,失败时带上错误。
-   *
-   * 调用方靠它区分「文件打开成功」与「内容写进去了」——ENOSPC 时前者照样成立,
-   * 只有后者能作为退避复位的判据(#10790)。
-   */
   write(stream: Writable, line: string, onDone?: (err?: Error | null) => void): boolean {
     const bytes = Buffer.byteLength(line);
     if (stream.destroyed || stream.writableEnded || stream.writableNeedDrain
@@ -33,7 +26,7 @@ export class BoundedLogWriter {
     };
     try {
       stream.write(line, release);
-      return true; // false from Writable.write means accepted, but pause subsequent writes.
+      return true;
     } catch (err) {
       release(err instanceof Error ? err : new Error(String(err)));
       return false;

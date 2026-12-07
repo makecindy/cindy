@@ -1,0 +1,85 @@
+import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
+import type { HostImBindingAssemblyPorts } from './im-bindings.js';
+import type { MakerGoalDeps } from '../ipc-bindings/maker-goal.js';
+import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
+import type { HostAuxiliaryModelsAssemblyPorts } from './maker-auxiliary-models.js';
+import type { HostClaudeOAuthAssemblyPorts } from './maker-provider-auth.js';
+
+export interface HostAssemblyEvent {
+  readonly type: string;
+  readonly [key: string]: unknown;
+}
+
+export interface HostAssemblyContext {
+  readonly profileDir: string;
+  readonly github: HostGithubAssemblyPorts;
+  readonly goal: MakerGoalDeps['goal'];
+  readonly imBindings: HostImBindingAssemblyPorts | undefined;
+  readonly remoteSsh: RemoteSshDeps;
+  readonly canPublishSkillhub: () => boolean;
+  readonly ownerId: () => string | null;
+  readonly assertWritable: () => void;
+  readonly publish: (event: HostAssemblyEvent) => void;
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+}
+
+export interface HostAssemblySources {
+  readonly profileDir: string;
+  readonly github: HostGithubAssemblyPorts;
+  readonly goal: MakerGoalDeps['goal'];
+  readonly imBindings?: HostImBindingAssemblyPorts;
+  readonly remoteSsh?: RemoteSshDeps;
+  readonly canPublishSkillhub?: () => boolean;
+  readonly runtime: { readonly owner: string | null };
+  readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
+  readonly assertWritable: () => void;
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
+  readonly auxiliaryModels: HostAuxiliaryModelsAssemblyPorts;
+  readonly claudeOAuth: HostClaudeOAuthAssemblyPorts;
+}
+
+export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
+  return {
+    profileDir: sources.profileDir,
+    github: sources.github,
+    goal: sources.goal,
+    imBindings: sources.imBindings,
+    remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
+    canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
+    ownerId: () => sources.runtime.owner ?? null,
+    assertWritable: () => sources.assertWritable(),
+    publish: (event) => {
+      sources.eventHub.publish(event);
+    },
+    get providerCustom() {
+      return sources.providerCustom;
+    },
+    get auxiliaryModels() {
+      return sources.auxiliaryModels;
+    },
+    get claudeOAuth() {
+      return sources.claudeOAuth;
+    },
+  };
+}
+
+export interface HostReplyScopeClaim {
+  readonly family: string;
+  readonly replyChannels: readonly [string, ...string[]];
+  readonly replyScope: (ctx: HostAssemblyContext, channel: string) => () => boolean;
+}
+
+type HostFamilyReplyScope =
+  | Omit<HostReplyScopeClaim, 'family'>
+  | { readonly replyChannels?: undefined; readonly replyScope?: undefined };
+
+export type HostFamilyAssembly = HostFamilyReplyScope & {
+  readonly family: string;
+  readonly nativeOwnerPushChannels?: readonly [string, ...string[]];
+  readonly resultFields: HostIpcResultFields;
+  readonly bind: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
+};

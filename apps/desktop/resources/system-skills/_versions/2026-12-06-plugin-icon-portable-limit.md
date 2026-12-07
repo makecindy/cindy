@@ -1,0 +1,1 @@
+Document the 180 KiB cross-platform plugin icon byte limit (recommended 256x256-512x512 PNG/WebP) and automatic AI icon downscaling in `cindy-plugin-creator`'s `plugin-packaging.md` and `plugin-manifest.md` references so Forge packing, mobile rendering, and public review share one ceiling.

@@ -19,8 +19,6 @@ vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: vi.fn(),
   useRemoteBots: () => [{ id: 'writer', deviceId: 'snapshot-host', deviceName: 'Host', name: 'Writer', sessionId: 'canonical', online: true }],
 }));
-// Keep the real entry, mirror, reconciliation, model projection and transport.
-// The expensive transcript/editor tree is represented by its model/send consumer.
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => {
     const session = useRemoteProjectSessions().find((row) => row.id === sessionIdProp);

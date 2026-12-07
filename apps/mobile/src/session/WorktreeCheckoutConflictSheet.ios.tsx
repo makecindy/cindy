@@ -40,10 +40,6 @@ function splitFilePath(file: string): { fileName: string; dirPath: string } {
   };
 }
 
-/**
- * Native iOS SwiftUI sheet for resolving uncommitted changes when switching
- * the main repository branch via `worktree:checkout`.
- */
 export function WorktreeCheckoutConflictSheet({
   checkout,
   onUseWorktree,
@@ -52,7 +48,6 @@ export function WorktreeCheckoutConflictSheet({
   const { colors } = useTheme();
   const { dialog, busy } = checkout;
 
-  // Retain the latest dialog snapshot while the native BottomSheet plays its dismiss animation.
   const lastDialogRef = useRef(dialog);
   if (dialog) lastDialogRef.current = dialog;
   const activeDialog = dialog ?? lastDialogRef.current;
@@ -142,7 +137,6 @@ export function WorktreeCheckoutConflictSheet({
             </Section>
           ) : null}
 
-          {/* Uncommitted files summary + native collapsible list */}
           <Section>
             <DisclosureGroup
               isExpanded={filesOpen}
@@ -238,7 +232,6 @@ export function WorktreeCheckoutConflictSheet({
             </DisclosureGroup>
           </Section>
 
-          {/* Strategy selection group */}
           <Section
             title={t('session.checkout.question')}
             footer={idleFooterText ? (

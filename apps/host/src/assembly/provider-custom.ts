@@ -1,0 +1,27 @@
+import {
+  createProviderSettingsQueues, providerCustomIpcBindings, type ProviderCustomDeps, type ProviderSettingsQueues,
+} from '../ipc-bindings/provider-custom.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import type { HostFamilyAssembly } from './context.js';
+import { captureReplyIdentity } from './reply-scope.js';
+
+export type HostProviderCustomAssemblyPorts = Omit<ProviderCustomDeps, 'assertWritable'> & {
+  providerSettingsQueues: ProviderSettingsQueues;
+};
+
+export const providerCustomFamily: HostFamilyAssembly = {
+  family: 'provider-custom',
+  resultFields: {},
+  bind: (ctx) => {
+    const ports = ctx.providerCustom as HostProviderCustomAssemblyPorts | undefined;
+    return providerCustomIpcBindings(
+      { ...(ports as HostProviderCustomAssemblyPorts), assertWritable: () => ctx.assertWritable() },
+      ports?.providerSettingsQueues ?? createProviderSettingsQueues(),
+    );
+  },
+  replyChannels: [
+    'maker:provider:custom:create', 'maker:provider:custom:delete', 'maker:provider:custom:disconnect',
+    'maker:provider:custom:update',
+  ],
+  replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
+};

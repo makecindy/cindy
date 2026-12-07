@@ -110,9 +110,6 @@ afterEach(async () => {
   await act(async () => root.unmount());
 });
 
-// Unit: Mobile HomeSessionInfoMeta renders the unified single-color PR corner dot
-// (statusAccent) matching Desktop when an open/draft PR has unresolved review threads
-// or failed CI checks, and omits it on clean/merged/closed PRs (DESIGN.md / exceptions/color.md).
 describe('HomeSessionInfoMeta PR attention dot', () => {
   it.each([
     ['open with unresolved review threads', { ...baseStatus, status: 'open' as const, unresolvedCount: 2, checks: { total: 2, passed: 2, failed: 0, pending: 0, skipped: 0 } }, true],

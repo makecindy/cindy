@@ -1,5 +1,3 @@
-// Applies the cloud runtime overlays to the exported client source before packaging.
-// Maintenance comes last: it reads the activity that the activity overlay collects.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -13,7 +11,6 @@ import { cloudAppVersion } from './build-version.mjs';
 import { assertImportOrderKept } from './overlay-imports.mjs';
 
 const root = path.resolve(process.argv[2] || '/workspace/source'), recipe = path.resolve(process.argv[3] || '/workspace/recipe'), records = [];
-// Written by build-image.py: the exported source has no Git metadata.
 const commit = fs.readFileSync(recipe + '/source-commit', 'utf8').trim();
 if (!/^[a-f0-9]{40}$/.test(commit)) throw Error('invalid source commit');
 const APP_VERSION = cloudAppVersion(process.env.APP_VERSION, process.env.CINDY_UPSTREAM_VERSION);
@@ -46,7 +43,6 @@ for (const [overlay, targets, transform] of transforms) {
     if (!after) throw Error(`overlay ${overlay} missing for ${relative}`);
     for (const [id, target] of virtuals) after = after.replaceAll(`'${id}'`, JSON.stringify(target));
     if (after.includes("'virtual:cindy-cloud")) throw Error(`unresolved virtual import in ${relative}`);
-    // Upstream modules must load in the same order as in the desktop build.
     assertImportOrderKept(before, after, relative);
     fs.writeFileSync(file, after);
     records.push({ overlay, file: relative, beforeSha256: sha(before), afterSha256: sha(after) });

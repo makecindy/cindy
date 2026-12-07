@@ -25,8 +25,6 @@ const intersections = new Set<() => void>();
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
-  // Exercise real virtual rows with a viewport; zero-size jsdom previously
-  // rendered only the transient fallback and masked activation failures.
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.tagName === 'MAIN' ? 800 : 150; });
@@ -66,14 +64,10 @@ function fixture(loadPage: (query: PluginMarketQuery) => Promise<PluginMarketPag
   return { cache, view };
 }
 
-// Every source is a flat choice; its accessible name is the label followed by the count.
 function sourceChoice(name: RegExp) {
   return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' })).getByRole('radio', { name });
 }
 
-// Unit / reported bottom-gap regression: all-source browsing requested only
-// ten summaries despite the public catalog's existing 100-item contract. Use
-// the real browser and an input-sensitive reader; fixed ten-row mocks miss it.
 it('uses the existing bounded browsing batch for all sources while keeping search compact', async () => {
   const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
     const start = Number(input.cursor ?? 0), end = Math.min(400, start + input.limit!);
@@ -85,8 +79,6 @@ it('uses the existing bounded browsing batch for all sources while keeping searc
   await screen.findByText('Tool 0');
   expect(cache.current.pages.get(0)).toHaveLength(100);
   expect(screen.getAllByRole('article').length).toBeLessThan(30);
-  // The physical footer can still be displaced by unmeasured row estimates.
-  // Scrolling the real grid must request the next page without its observer.
   fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: 5400 } });
   fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: 5400 } });
   await waitFor(() => expect(cache.current.last).toBe(1));
@@ -94,6 +86,29 @@ it('uses the existing bounded browsing batch for all sources while keeping searc
     .toEqual([[null, 100], ['100', 100]]);
   mounted.rerender(view('Tool'));
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ query: 'Tool', cursor: null, limit: 10, counts: false })));
+});
+
+it('combines category and publisher across cursor pages and keeps unclassified plugins accessible', async () => {
+  const load = vi.fn(async (input: PluginMarketQuery) => ({
+    ...page(0, 3),
+    items: input.cursor ? [{ ...item(2), ghostId: 'new-art-tool', marketCategory: 'creative' }] : [
+      { ...item(0), ghostId: 'flux-draw', publisherKind: 'personal' as const }, item(1),
+    ],
+    nextCursor: input.cursor ? null : 'second',
+  }));
+  const { view } = fixture(load);
+  render(view('', true, 'official'));
+  await screen.findByText('Tool 1');
+  const categories = within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.categories.label' }));
+  fireEvent.click(categories.getByRole('radio', { name: 'settings.ghosts.page.categories.creative' }));
+  expect(screen.queryByText('Tool 0')).toBeNull();
+  expect(screen.queryByText('Tool 1')).toBeNull();
+  expect(screen.queryByText('settings.ghosts.page.emptyFiltered')).toBeNull();
+  act(() => intersections.forEach(show => show()));
+  await screen.findByText('Tool 2');
+  fireEvent.click(categories.getByRole('radio', { name: 'settings.ghosts.page.categories.other' }));
+  await screen.findByText('Tool 1');
+  expect(screen.queryByText('Tool 2')).toBeNull();
 });
 
 const sortLabel = 'settings.ghosts.page.marketSort.label';
@@ -106,7 +121,6 @@ function sortedBy(input: PluginMarketQuery) {
   return input.sort ? { sort: input.sort === 'default' ? 'updated' : input.sort, sorts: serverSorts } : {};
 }
 
-// Unit: the echoed sort supplies each row's metric label and sortValue.
 it.each(serverSorts)('uses the echoed $key option metric for visible rows', async ({ key, metric }) => {
   const sortValue = metric.kind === 'date' ? '2026-11-22T15:40:00Z' : 286849;
   const { view } = fixture(async input => ({
@@ -118,8 +132,6 @@ it.each(serverSorts)('uses the echoed $key option metric for visible rows', asyn
   expect(screen.getByText(`Tool 1 · ${metric.label} · ${sortValue}`)).toBeTruthy();
 });
 
-// Unit: sorting is capability-gated by the real page result; a search and
-// subsequent sort change must start at page zero rather than reuse old cursors.
 it('offers sort only after an echo and starts each sort or search at its first page', async () => {
   let legacy = true;
   const load = vi.fn(async (input: PluginMarketQuery) => ({
@@ -151,8 +163,6 @@ it('offers sort only after an echo and starts each sort or search at its first p
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'trending', cursor: null, query: 'Tool' })));
 });
 
-// Unit: a future key can be removed between listing and selection. The echoed order,
-// its updated options and its cursor must all take effect without a second first-page read.
 it('adopts the server fallback and replaces its offered options without rerequesting it', async () => {
   const removed = { key: 'region_mix_2', label: '<b>地区</b>' };
   const added = { key: 'rank_next', label: '新选项' };
@@ -235,8 +245,6 @@ async function browseBatches(cache: ReturnType<typeof fixture>['cache'], last: n
     await act(async () => {
       fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: index * 750 } });
     });
-    // A range prefetch can already have supplied this batch. Do not fabricate
-    // a second footer intersection after that footer has moved farther away.
     if (cache.current.last < index) {
       await waitFor(() => expect(intersections.size).toBe(1));
       await act(async () => intersections.forEach(callback => callback()));
@@ -308,8 +316,6 @@ it.each(['legacy', 'custom', 'offline'] as const)('refreshes only six pages near
   expect(cache.current.pages.size).toBe(10);
 });
 
-// Unit / §8.4: the legacy six-page budget test did not exercise a server
-// echo. Ten loaded batches must keep their sort and read only the near six.
 it('refreshes only six nearby pages with a live sort echo', async () => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
   const load = vi.fn(async (input: PluginMarketQuery) => ({
@@ -455,8 +461,6 @@ it('offers explicit retry from the first page after a second cursor rejection', 
     .toEqual([null, 'chain-1', null, 'chain-2', null, 'chain-3']);
 });
 
-// Unit / §8.6: page seven was beyond the rebuild budget, so it could keep
-// rejecting while the sentinel repeatedly restarted the first six pages.
 it('stops after a rebuilt continuation is rejected and retries it on demand', async () => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
   let generation = 0;
@@ -508,8 +512,6 @@ it('shows both server totals before visiting a second public page', async () => 
   expect(load.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
 });
 
-// Cold market entry: the first batch can contain no community plugin. Neither
-// counts nor the first category switch may depend on scrolling the official list.
 it('counts both publishers on first entry without a scroll and shares the rows between filters', async () => {
   const official = { ...item(0), publisherKind: 'official' as const };
   const community = { ...item(1), publisherKind: 'personal' as const };
@@ -535,8 +537,6 @@ it('counts both publishers on first entry without a scroll and shares the rows b
   expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.scope)).toEqual(['public', 'public']);
 });
 
-// The old ten-row read hid an entire publisher on first entry. A realistic
-// catalog honors the requested limit; switching should use the same page and grid.
 it('shows the first public batch and both exact counts before the first publisher switch', async () => {
   const rows = Array.from({ length: 24 }, (_, i) => ({
     ...item(i), publisherKind: i < 15 ? 'official' as const : i < 23 ? 'personal' as const : null,
@@ -575,8 +575,6 @@ it('keeps installed cards in warm market batches and source counts', async () =>
   expect(load.mock.calls).toHaveLength(2);
 });
 
-// Unit / user-feedback-1: a warm tab should keep its already decoded images.
-// Request-count tests alone missed the visible tree being destroyed/recreated.
 it('keeps warm catalog cards and decoded images mounted across tab visibility changes', async () => {
   const load = vi.fn(async () => page(0, 1));
   const { view } = fixture(load, item => <article>
@@ -597,15 +595,11 @@ it('keeps warm catalog cards and decoded images mounted across tab visibility ch
   expect(screen.getByText('Tool 0').querySelector('img')).toBe(image);
 });
 
-// Unit regression: installation/focus refreshes discarded all loaded batches and
-// the saved viewport. A two-page catalog is the smallest reproducing input.
 it('keeps loaded cards and offset visible while refreshing installation or foreground metadata', async () => {
   const load = vi.fn(async (input: PluginMarketQuery) => page(Number(input.cursor ?? 0), 12));
   const { cache, view } = fixture(load);
   const mounted = render(view());
   await screen.findByText('Tool 0');
-  // Cards can commit before the continuation observer subscribes. Trigger the
-  // same viewport event only after the real subscription is ready (#10917 CI).
   await waitFor(() => expect(intersections.size).toBe(1));
   await act(async () => intersections.forEach(callback => callback()));
   await waitFor(() => expect(cache.current.last).toBe(1));
@@ -618,9 +612,6 @@ it('keeps loaded cards and offset visible while refreshing installation or foreg
   expect(screen.getByText('Tool 0')).toBeTruthy();
 });
 
-// Unit / review finding 2: the existing invalid-cursor case had only two pages.
-// Nine batches and a return to page zero expose fixed-tail eviction; a failed
-// background rebuild must also retain that visible page until a retry succeeds.
 it('keeps the visible early batch resident through a failed and retried cursor rebuild', async () => {
   let changed = false;
   let rebuilding = false;
@@ -667,9 +658,6 @@ it('keeps the visible early batch resident through a failed and retried cursor r
   expect(cache.current.cursors.get(1)).toBe('new:10');
 });
 
-// Unit / PR review G1: a pending first refresh page must not keep reading a
-// departed filter/search/tab. Existing cases only checked late publication,
-// missing the real Main/Device Link requests between pages and cursor rebuilds.
 it.each([
   ['resident', 'scope'], ['rebuild', 'scope'], ['rejected', 'scope'],
   ['resident', 'query'], ['resident', 'tab'], ['resident', 'unmount'],
@@ -703,7 +691,6 @@ it.each([
   expect(finish).toBeTypeOf('function');
   if (transition === 'scope') {
     mounted.rerender(view('', true, 'official'));
-    // Returning to the same warm cache must not revive the departed refresh.
     mounted.rerender(view());
   } else if (transition === 'query') mounted.rerender(view('changed'));
   else if (transition === 'tab') mounted.rerender(view('', false));
@@ -714,9 +701,6 @@ it.each([
   if (transition !== 'unmount') expect(screen.getByText('Tool 0')).toBeTruthy();
 });
 
-// Unit / Codex C2 (approved convergence): joining a pre-change flight does
-// not cover an install/source invalidation. Previous cancellation tests changed
-// the cache key; here three revisions share one live cache and a pending read.
 it.each(['resolved', 'rejected', 'list-changed', 'latest-failed', 'departed'] as const)(
   'coalesces revisions received during a catalog refresh: %s', async outcome => {
     vi.spyOn(Date, 'now').mockReturnValue(10_000);
@@ -757,15 +741,12 @@ it.each(['resolved', 'rejected', 'list-changed', 'latest-failed', 'departed'] as
       else finishLatest(page(0, 2));
       await reading;
     });
-    expect(reads()).toBe(before + 1); // Failure must not turn coalescing into retries.
+    expect(reads()).toBe(before + 1);
     expect(screen.getByText('Tool 0')).toBeTruthy();
     if (outcome === 'latest-failed') expect(cache.current.refreshedRevision).not.toBe('uninstall-3');
     else { expect(screen.getByText('Tool 1')).toBeTruthy(); expect(cache.current.refreshedRevision).toBe('uninstall-3'); }
   });
 
-// Unit / Greptile 4582423581: a new scroll page is not proof that the other
-// resident batches cover an invalidation. Existing revision tests had no
-// simultaneous scroll read, so a page timestamp could consume the follow-up.
 it('refreshes resident batches after invalidation even when a scroll page finishes first', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
   let phase: 'initial' | 'old-refresh' | 'latest' = 'initial';
@@ -799,9 +780,6 @@ it('refreshes resident batches after invalidation even when a scroll page finish
   expect(screen.getByText('Tool 99')).toBeTruthy();
 });
 
-// Unit / Codex 4582498653: metadata is absent during a cold read, so refreshing
-// only warm pages loses its invalidation. Both resolve and reject must let one
-// current-revision read replace that obsolete first request.
 it.each(['resolved', 'rejected'] as const)('rechecks an invalidated first batch once after it is %s', async outcome => {
   let finish!: (value: PluginMarketPage) => void, fail!: (error: Error) => void;
   const first = new Promise<PluginMarketPage>((resolve, reject) => { finish = resolve; fail = reject; });
@@ -822,9 +800,6 @@ it.each(['resolved', 'rejected'] as const)('rechecks an invalidated first batch 
   expect(cache.current.pages.get(0)?.map(row => row.pluginId)).toEqual(['plugin-0', 'plugin-1']);
 });
 
-// Unit / Codex 4582498662: Main returns successful custom items together with
-// per-source failures. Snapshot tests did not exercise the independent paging
-// writer; it must preserve only failed sources, update metadata, then recover.
 it('merges successful custom page results while retaining only failed sources', async () => {
   const official = item(0);
   const custom = (index: number, source: string, name: string) => ({ ...item(index), sourceType: 'local-market' as const, sourceMarketName: source, name });
@@ -878,8 +853,6 @@ it('updates an installed or uninstalled row in place before the market snapshot 
   expect(load.mock.calls).toHaveLength(2);
 });
 
-// Unit: content equality must ignore short-lived delivery addresses. The prior
-// tests did not count card renders across a background catalog refresh.
 it('does not render unchanged cards or signed-url renewals and renders only a changed card', async () => {
   let name = 'Tool 1', signature = 'first';
   const renderItem = vi.fn((item: PluginMarketItem) => <article>{item.name}</article>);
@@ -897,7 +870,6 @@ it('does not render unchanged cards or signed-url renewals and renders only a ch
   await act(async () => { await cache.current.refresh!({ force: true }); });
   expect(renderItem).toHaveBeenCalledTimes(before);
   expect(cache.current.pages.get(0)?.[0].icon?.url).toBe('https://icons.invalid/first');
-  // Explicit recovery replaces the address even before the old signature expires.
   cache.current.countsAt = 0;
   const requestsBeforeRenewal = load.mock.calls.length;
   await act(async () => { await cache.current.refresh!({ force: true, renewIcons: true }); });
@@ -910,9 +882,6 @@ it('does not render unchanged cards or signed-url renewals and renders only a ch
   expect(renderItem).toHaveBeenCalledTimes(before + 2);
 });
 
-// Unit / Codex 4584198389: sequential renewal coverage missed a failed image
-// joining an ordinary in-flight refresh. Exercise the actual image component:
-// cache transport may change silently, but explicit renewal must restore src.
 it('publishes renewed image props when renewal joins an in-flight catalog refresh', async () => {
   const value = (url: string): PluginMarketPage => ({ ...page(0, 1), items: [{ ...item(0),
     icon: { sha256: 'a'.repeat(64), mimeType: 'image/png', sizeBytes: 12, url, expiresAt: '2030-01-01T00:00:00Z' } }] });
@@ -962,9 +931,6 @@ it('keeps visible batches while rebuilding an invalid continuation in the backgr
   expect(cache.current.error).toBeNull();
 });
 
-// Unit / Greptile 4582948698: both old official cursors can carry customOffset
-// zero. During an official outage Main returns the same custom fallback twice;
-// the per-page partial merge previously appended it to both resident batches.
 it('keeps fallback custom plugins unique across resident batches during an outage refresh', async () => {
   let unavailable = false;
   const custom = [20, 21].map(index => ({ ...item(index), name: `Custom ${index}`,
@@ -1021,8 +987,6 @@ it.each(['unknown', 'failed'])('throttles %s counts across tab and scope switche
   expect(load.mock.calls.filter(([input]) => input.counts === true)).toHaveLength(1);
 });
 
-// Unit: bounded browser reads, stale searches and retry behavior are new contracts;
-// the existing navigation suite did not exercise cursor reads or memory eviction.
 it('defers the hidden market read until visible and reuses its page on later tab switches', async () => {
   vi.useFakeTimers();
   const load = vi.fn(async () => page(0, 1));
@@ -1036,7 +1000,7 @@ it('defers the hidden market read until visible and reuses its page on later tab
   mounted.rerender(view('', false));
   mounted.rerender(view('', true));
   await act(async () => { await vi.runOnlyPendingTimersAsync(); });
-  expect(load).toHaveBeenCalledTimes(2); // Items and independent counts; no reread on return.
+  expect(load).toHaveBeenCalledTimes(2);
 });
 
 it.each(['', 'Tool'])('excludes installed plugins only during search for query "%s", retaining conflicts', async query => {
@@ -1087,7 +1051,6 @@ it('reuses search-wide counts across source filters and recounts for a new searc
 });
 
 it('advances at the sentinel and retains up to thirty visible batches', async () => {
-  // Compact viewport: one visible row plus the grid's two overscan rows.
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
   const load = vi.fn(async (query: PluginMarketQuery) => {
     const start = Number(query.cursor ?? 0);
@@ -1104,7 +1067,6 @@ it('advances at the sentinel and retains up to thirty visible batches', async ()
   expect(cache.current.counts?.all).toBe(100_000);
   expect(screen.getAllByRole('article').length).toBeLessThanOrEqual(6);
   for (let index = 1; index <= 31; index++) {
-    // Move the real viewport with each batch; a visible first page must not be evicted.
     fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: index * 750 } });
     act(() => intersections.forEach(callback => { callback(); callback(); }));
     await waitFor(() => expect(cache.current.last).toBe(index));
@@ -1134,8 +1096,6 @@ it('renders short filtered pages contiguously after an empty page with a continu
   const { cache, view } = fixture(load);
   render(view());
   await waitFor(() => expect(cache.current.metadata).not.toBeNull());
-  // Metadata is published before React commits the continuation observer.
-  // Deliver the viewport event only after that real subscription is installed.
   await waitFor(() => expect(intersections.size).toBeGreaterThan(0));
   act(() => intersections.forEach(callback => callback()));
   await screen.findByText('Tool 10');
@@ -1204,9 +1164,6 @@ it('retries a failed page and reuses the same query after a detail return', asyn
   expect(load).toHaveBeenCalledTimes(3);
 });
 
-// Unit / round-5: switching a source discarded the only warm cache. Hold the
-// first unseen source response, then return through warm sources without reads
-// or card renders; the visible DOM must stay usable throughout the wait.
 it('keeps cards while a source loads and reuses unchanged warm source cards', async () => {
   let finish!: (value: PluginMarketPage) => void;
   const load = vi.fn((input: PluginMarketQuery) => input.scope === 'public'
@@ -1236,8 +1193,6 @@ it('keeps cards while a source loads and reuses unchanged warm source cards', as
   expect(cache.current.pages.size).toBe(1);
 });
 
-// Unit / round-5: retained variants must be bounded and must never publish
-// another owner's cards. Exercise real switching rather than a map helper.
 it('evicts the least recently used source after four keys and isolates a new owner', async () => {
   const load = vi.fn(async (input: PluginMarketQuery) => page(Number(input.cursor ?? 0), 1));
   const { cache, view } = fixture(load);
@@ -1264,9 +1219,6 @@ it('evicts the least recently used source after four keys and isolates a new own
   expect(screen.queryByText('Tool 0')).toBeNull();
 });
 
-// Unit / round-5: a source may change while its shared count is in flight.
-// A failed first read must retain usable cards, and resolving that same count
-// must populate the active filter rather than suppress it for thirty seconds.
 it('keeps usable cards on a failed source and shares its pending count across sources', async () => {
   let counts!: (value: PluginMarketPage) => void;
   const load = vi.fn((input: PluginMarketQuery) => input.counts

@@ -45,7 +45,6 @@ export function transformCloudActivitySource(code, relative) {
     });
     const stopStatus = startInstanceStatus(`);
   } else if (relative === status) {
-    // Keep the existing builder (identity/readiness/oauth/stopping) unchanged.
     const ast = ts.createSourceFile(relative, code, ts.ScriptTarget.Latest, true);
     const matches = ast.statements.filter(n => ts.isFunctionDeclaration(n) && n.name?.text === 'startInstanceStatus');
     assert.equal(matches.length, 1, 'Cloud status writer signature changed');

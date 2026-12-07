@@ -14,14 +14,8 @@ import { blobUrl, extForMime, resolveSafe, supportedMime } from './blobStore.des
 import { ingestMedia } from './ingest.js';
 import { sniffMediaMime } from './sniffMediaMime.js';
 
-/**
- * One plugin-supplied attachment after Host parsing. Where it goes is decided once, from the
- * bytes, like Cindy's own IM channels: media the store accepts (images, audio, video) enters
- * cindy-media; anything else is a file kept in the task's attachment directory.
- */
 export interface PluginMessageItem {
   buffer: Buffer;
-  /** Sniffed media type; `application/octet-stream` for files. Never the plugin's claim. */
   mimeType: string;
   hash: string;
   name: string;
@@ -41,12 +35,7 @@ function parseItem(item: PluginMessageAttachment): PluginMessageItem {
     name: item.name ?? fallback, kind };
 }
 
-// Shared by tasks and targets, including time spent waiting for their receipt locks.
 let inFlightBytes = 0;
-/**
- * Validate, budget and decode. `contextValue` (tasks.send only) holds model-only reference
- * attachments, such as images from group history; both lists share one byte budget.
- */
 export async function withParsedPluginMessageAttachments<T>(
   value: unknown,
   use: (items: PluginMessageItem[], contextItems: PluginMessageItem[]) => Promise<T>,
@@ -66,20 +55,10 @@ export async function withParsedPluginMessageAttachments<T>(
   }
 }
 
-// Extend the existing draft/queued-message live set across import → durable queue.
-// Register before the first await, including deduplicated blobs older than the GC buffer.
 const inFlight = new Set<string[]>();
 export function collectPluginAttachmentPayloadTexts(): string[] {
   return [...inFlight].map(urls => JSON.stringify(urls));
 }
-/**
- * Store parsed attachments and hand them to `deliver` as queue files.
- *
- * - Shown attachments are kept with the message: media as user attachments (pinned when the
- *   message is persisted), files moved into the task's own `im-attachments/plugin/sessions/` folder.
- * - Context attachments only reach the model: media is written as reclaimable cache and files stay
- *   in the age-swept staging folder, as Cindy's IM channels do with group-history attachments.
- */
 export async function withPluginMessageAttachments<T>(
   items: PluginMessageItem[],
   assertCurrent: () => void,
@@ -99,7 +78,6 @@ export async function withPluginMessageAttachments<T>(
   const urls = [...items, ...contextItems].filter(item => item.kind !== 'file')
     .map(item => blobUrl(item.hash, extForMime(item.mimeType) ?? '.bin'));
   inFlight.add(urls);
-  // Files written before the hand-off. Once `deliver` runs, a queue may own them even if it throws.
   const written: string[] = [];
   let handedOff = false;
   const store = async (item: PluginMessageItem, context: boolean): Promise<AgentInputSerializedFile> => {
@@ -108,8 +86,6 @@ export async function withPluginMessageAttachments<T>(
         isCache: context, refs: [], assertStillValid: guard }, snapshot.client.drizzle);
       guard();
       const image = item.kind === 'image';
-      // Audio and video persist like IM inbound media: a path for the Agent, and the URL
-      // that pins the blob to the message.
       return { id: randomUUID(), name: item.name, originalName: item.name, category: image ? 'image' : 'file',
         path: image ? '' : resolveSafe(media.url).absPath, ext: media.ext, size: media.bytes,
         mimeType: media.mimeType, url: media.url };
@@ -134,8 +110,6 @@ export async function withPluginMessageAttachments<T>(
     const contextFiles: AgentInputSerializedFile[] = [];
     for (const item of contextItems) contextFiles.push(await store(item, true));
     handedOff = true;
-    // Caller awaits the existing durable queue write, or same-turn message persistence.
-    // Those existing owners protect the URL after this in-flight scope is released.
     return await deliver(files, contextFiles);
   } finally {
     inFlight.delete(urls);

@@ -1,18 +1,3 @@
-/**
- * native-binding.test — Native Messaging 注册(从插件时期迁入宿主)的文件系统契约。
- *
- * 测试价值
- * - 生产入口与可观察结果:createNativeBinding().install/close;浏览器 profile 里的 host
- *   manifest 内容、私有连接文件的权限、关闭时只删自己的令牌。
- * - 规则依据:docs/dev-rules/credentials-and-local-storage.md(私有授权不进扩展、不进清单、
- *   0600);协议兼容规则「注册文件布局与插件时期相同」。
- * - 现有覆盖缺口:新模块。
- * - 最小失败输入:注册目录是符号链接;二进制缺失;同端口被另一实例接管后关闭;
- *   撤权发生在同 binding 重试或异 key 接管的中途;注册表默认值被后继写者改写;
- *   回滚前一个键期间下一个键被改写。
- * - tier:unit(临时目录);实测耗时 < 1 秒。
- */
-
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,8 +36,6 @@ async function fixture() {
 }
 
 describe('native-binding', () => {
-  // Unit regression: an occupied registration lock must not leave the binding "preparing"
-  // forever, otherwise the slot's transient-failure recovery skips it.
   it('reports a busy registration as unavailable and installs after the lock is released', async () => {
     const { binaryDir, profile, root } = await fixture();
     const binding = createNativeBinding({ hostName: 'com.example.browser', binaryDir, root,
@@ -67,8 +50,6 @@ describe('native-binding', () => {
     } finally { lock.mockRestore(); await binding.close(); }
   });
 
-  // Contract: distinct installed instances cannot overwrite the same system host
-  // registration until the owner confirms. Existing cases covered only one shared instance.
   it('requires explicit takeover and leaves the new registration intact when the old binding closes', async () => {
     const { binaryDir, profile, root } = await fixture();
     const options = { hostName: 'com.example.browser', binaryDir, root, profiles: [profile],
@@ -89,10 +70,6 @@ describe('native-binding', () => {
     await local.close();
   });
 
-  // Regression: install() must check every registration it will overwrite (plugin security §1.2).
-  // Existing tests covered only a single browser and Cindy's own cached manifest.
-  // Minimal inputs: a matching cache/first browser plus a conflicting later browser or HKCU entry.
-  // Unit tier: temporary files and an injected registry runner; no real browser or registry changes.
   it.each(['darwin', 'linux'] as const)('checks all %s browser registrations before overwriting any', async (platform) => {
     const { dir, binaryDir, profile, root } = await fixture();
     if (platform === 'linux') {
@@ -141,7 +118,6 @@ describe('native-binding', () => {
       await fs.writeFile(registration, JSON.stringify({ path: path.join(root, 'cindy-browser-native.exe') }));
     }
     let registered = [foreignManifest];
-    // 安装前的默认值读取(P1-B)要求与三个键对齐的值;冲突查询仍返回旧的字符串数组。
     const keys = [
       'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.example.browser',
       'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.example.browser',
@@ -172,7 +148,6 @@ describe('native-binding', () => {
     expect(run.mock.calls.filter(([, args]) => args[0] === 'ADD')).toHaveLength(3);
     expect(await fs.readFile(foreignManifest, 'utf8')).toBe(foreignContent);
     expect(await n.install(18819, [EXT])).toEqual({ ok: true });
-    // 同绑定重试时注册表已经指向本文件:不再重复 ADD。
     expect(run.mock.calls.filter(([, args]) => args[0] === 'ADD')).toHaveLength(3);
     expect(confirmTakeover).toHaveBeenCalledTimes(2);
     await n.close();
@@ -199,7 +174,6 @@ describe('native-binding', () => {
     await expect(fs.access(path.join(root, 'cindy-browser-native.exe'))).rejects.toThrow();
   });
 
-  // Unit regression for #11579: native-reader failures must stop installation before publication.
   it.each([
     ['conflict', 'NATIVE_HOST_IN_USE'],
     ['invalid', 'NATIVE_PATH_UNSAFE'],
@@ -249,7 +223,6 @@ describe('native-binding', () => {
       path: path.join(root, 'cindy-browser-native'),
     });
     expect(JSON.stringify(manifest)).not.toContain(n.token);
-    // Windows reports its own permission bits (0o666); owner-only modes are a POSIX property.
     if (process.platform !== 'win32') {
       expect((await fs.stat(path.join(root, 'connections', '18819.json'))).mode & 0o777).toBe(
         0o600,
@@ -274,7 +247,6 @@ describe('native-binding', () => {
       platform: 'darwin' as const,
       arch: 'arm64',
     };
-    // The instance that kept the port is running, so something listens on it.
     const server = net.createServer();
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     servers.push(server);
@@ -290,7 +262,6 @@ describe('native-binding', () => {
     await b.close();
   });
 
-  // Review 2026-10-30 (Codex P2): the shared manifest keeps the sources of every running Cindy.
   it('keeps the extension ids of other running Cindys in the shared manifest', async () => {
     const { binaryDir, profile, root } = await fixture();
     const opts = {
@@ -325,8 +296,6 @@ describe('native-binding', () => {
     await second.close();
   });
 
-  // Review 2026-10-29: registrations were never withdrawn. Every Cindy on the account shares one,
-  // so it may only go once no running Cindy still serves a connection.
   it('withdraws the browser registration only after the last running Cindy closes', async () => {
     const { binaryDir, profile, root } = await fixture();
     const opts = {
@@ -338,7 +307,6 @@ describe('native-binding', () => {
       arch: 'arm64',
     };
     const registration = path.join(profile, 'NativeMessagingHosts', 'com.example.browser.json');
-    // A running Cindy listens on the port its connection file names.
     const listen = async () => {
       const server = net.createServer();
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -357,8 +325,6 @@ describe('native-binding', () => {
     await expect(fs.access(registration)).rejects.toThrow();
   });
 
-  // Review 2026-10-29 (Greptile P2): a crashed Cindy leaves its connection file, which then kept the
-  // registration alive for good once another port was in use.
   it('ignores and clears the connection file a crashed Cindy left behind', async () => {
     const { binaryDir, profile, root } = await fixture();
     const opts = {
@@ -374,7 +340,6 @@ describe('native-binding', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     servers.push(server);
     const port = (server.address() as net.AddressInfo).port;
-    // A port that was just listened on and released: nothing listens on it any more.
     const closed = net.createServer();
     await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
     const deadPort = (closed.address() as net.AddressInfo).port;
@@ -394,8 +359,6 @@ describe('native-binding', () => {
     const { dir, binaryDir } = await fixture();
     await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
     await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
-    // #11579: the native reader must let an install finish even on a machine
-    // where the portable PowerShell reader times out on every invocation.
     const run = vi.fn(async (file: string, _args: string[]) => {
       if (file.endsWith('powershell.exe')) throw Object.assign(new Error('deadline'), { killed: true });
     });
@@ -407,7 +370,6 @@ describe('native-binding', () => {
       arch: 'x64',
       env: { SystemRoot: 'C:\\Windows' },
       loadWindowsManifestReader: async () => {
-        // Another installer can acquire the real registration lock during a cold addon load.
         const lockPath = path.join(dir, 'native', 'com.example.browser.lock');
         await registrationLocks.withSecurityBoundaryLock(lockPath, { label: 'competing installer', waitMs: 0 }, async lock => {
           expect(lock.held).toBe(true);
@@ -455,16 +417,12 @@ describe('native-binding', () => {
       platform: 'darwin',
       arch: 'arm64',
     });
-    // A missing package cannot heal by rewriting registration files every few seconds.
     expect(await missing.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_BINARY_MISSING' });
     expect(missing.status()).toBe('unavailable');
     await expect(fs.access(path.join(dir, 'native2', 'connections', '18819.json'))).rejects.toThrow();
   });
 });
 
-// Regression (#2): installation writes cross awaits. An owner change or profile
-// hold that lands mid-install must not leave a registration, a connection file
-// or a temporary file behind. Production entry: createNativeBinding().install.
 describe('native-binding · 准入复核', () => {
   it('stops before any write and removes its own temporary file when admission is withdrawn', async () => {
     const { binaryDir, profile, root } = await fixture();
@@ -473,7 +431,6 @@ describe('native-binding · 准入复核', () => {
     let allow = false;
     const held = createNativeBinding({ ...options, admit: () => { if (!allow) throw new Error('profile held'); } });
     expect(await held.install(18830, [EXT])).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
-    // Nothing is even created: the private directory itself is a write.
     expect(await fs.stat(root).catch(() => null)).toBeNull();
     expect(await fs.stat(path.join(profile, 'NativeMessagingHosts')).catch(() => null)).toBeNull();
 
@@ -493,8 +450,6 @@ describe('native-binding · 准入复核', () => {
     }
     expect(allow).toBe(false);
     expect(partial.status()).toBe('unavailable');
-    // The half-written connection file was this call's own temporary file and is gone;
-    // the shared browser registration was never touched.
     const pending = await fs.readdir(path.join(root, 'connections')).catch(() => [] as string[]);
     expect(pending.filter((name) => name.includes('.tmp'))).toEqual([]);
     expect(await fs.stat(path.join(root, 'connections', '18831.json')).catch(() => null)).toBeNull();
@@ -502,14 +457,11 @@ describe('native-binding · 准入复核', () => {
     expect(await fs.stat(path.join(root, 'com.example.browser.json')).catch(() => null)).toBeNull();
   });
 
-  // Regression (P1-1): privateDirectory must re-check admission after lstat before chmod,
-  // and withSecurityBoundaryLock must propagate admission into candidate open/write/link.
   it('stops before chmod on lstat revocation and before publishing the formal lock on candidate open revocation', async () => {
     const { binaryDir, profile, root } = await fixture();
     const options = { hostName: 'com.example.browser', binaryDir, root, profiles: [profile],
       platform: 'darwin' as const, arch: 'arm64' };
 
-    // 1. Revoke right when privateDirectory's lstat returns: chmod after revocation must be 0.
     let allow = true;
     let chmodAfterRevoke = 0;
     const realLstat = fs.lstat;
@@ -535,7 +487,6 @@ describe('native-binding · 准入复核', () => {
     expect(allow).toBe(false);
     expect(chmodAfterRevoke).toBe(0);
 
-    // 2. Revoke at the lock candidate open boundary: formal lock must never be linked.
     allow = true;
     let linkAfterRevoke = 0;
     const realOpen = fs.open;
@@ -565,8 +516,6 @@ describe('native-binding · 准入复核', () => {
     expect(leftovers.filter((name) => name.includes('.candidate-'))).toEqual([]);
   });
 
-  // 第 4 轮收敛:外部浏览器目录不受 Cindy 锁保护,一旦写入就不再按路径动它。首次发布外部
-  // 清单后被拒时,清单保留,共享注册与 binary 因外部仍指向我们而同步保留,只撤回本次连接。
   it('keeps the external manifest and its backing registration when a first install is refused after the rename', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -594,7 +543,6 @@ describe('native-binding · 准入复核', () => {
     }
     expect(allow).toBe(false);
     expect(binding.status()).toBe('unavailable');
-    // 本次连接撤回,但外部清单保留,共享注册与 binary 不能在这时悬空。
     expect(await fs.stat(path.join(root, 'connections', '18834.json')).catch(() => null)).toBeNull();
     expect(JSON.parse(await fs.readFile(firstManifest, 'utf8')).path).toBe(binary);
     expect(await fs.stat(secondManifest).catch(() => null)).toBeNull();
@@ -603,8 +551,6 @@ describe('native-binding · 准入复核', () => {
     expect((await fs.stat(binary)).isFile()).toBe(true);
   });
 
-  // Regression (P1-2 ownership boundary): rollback removes only this attempt's own connection file
-  // and never removes a shared registration that another live Cindy still owns.
   it('preserves another live binding registration when a second install is revoked mid-way', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -648,7 +594,6 @@ describe('native-binding · 准入复核', () => {
   });
 });
 
-// 复审 P1：回滚必须只撤回“本次提交、且当前仍属于本次”的产物。
 describe('native-binding · 回滚所有权', () => {
   const HOST = 'com.example.browser';
   const registryKeys = [
@@ -679,8 +624,6 @@ describe('native-binding · 回滚所有权', () => {
     return { registry, calls, run };
   }
 
-  // P1-A 反例 1：同一 binding、同一端口已生效后再次激活。连接文件内容完全相同，
-  // 因此本次没有“新建连接”；撤权时不得把它当成本次产物删除。
   it('keeps a still-valid connection file and manifests when the same binding is refused mid-retry', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -695,7 +638,6 @@ describe('native-binding · 回滚所有权', () => {
     const beforeIdentity = await fs.lstat(connection, { bigint: true });
     const binary = path.join(root, 'cindy-browser-native');
 
-    // Withdraw admission right after the connection step: the installed binary is read next.
     let allow = true;
     const realReadFile = fs.readFile;
     const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target: unknown, options?: unknown) => {
@@ -712,8 +654,6 @@ describe('native-binding · 回滚所有权', () => {
       readSpy.mockRestore();
     }
     expect(allow).toBe(false);
-    // Identical content is skipped entirely: the file was never republished, so its inode
-    // is unchanged and it never became this attempt's artifact.
     const afterIdentity = await fs.lstat(connection, { bigint: true });
     expect({ dev: afterIdentity.dev, ino: afterIdentity.ino })
       .toEqual({ dev: beforeIdentity.dev, ino: beforeIdentity.ino });
@@ -726,8 +666,6 @@ describe('native-binding · 回滚所有权', () => {
     await expect(fs.access(connection)).rejects.toThrow();
   });
 
-  // P1-A 反例 2(收敛版):外部浏览器目录无法与外部写者串行,接管失败绝不 rename 覆盖
-  // 已存在的清单。撤权窗口内外部写者写入的后继内容 100% 保留,只撤回本次新建的连接。
   it('keeps an external successor manifest written during a refused takeover and never restores over it', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -754,7 +692,6 @@ describe('native-binding · 回滚所有权', () => {
       await realRename(oldPath, newPath);
       if (allow && String(newPath) === manifests[0]) {
         allow = false;
-        // 外部独立写者在撤权窗口里接管了这份清单。
         await fs.writeFile(manifests[0], successor);
       }
     });
@@ -767,13 +704,10 @@ describe('native-binding · 回滚所有权', () => {
       renameSpy.mockRestore();
     }
     expect(allow).toBe(false);
-    // 已存在的清单保留现场:后继内容原样,另一个清单仍是原主人。
     expect(await fs.readFile(manifests[0], 'utf8')).toBe(successor);
     expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
-    // 外部已不再指向 B,共享注册恢复为原主人,不留悬空。
     expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path)
       .toBe(originalBinary);
-    // 本次新建的连接与二进制随失败撤回。
     expect(await fs.stat(contenderConnection).catch(() => null)).toBeNull();
     expect(await fs.stat(contenderBinary).catch(() => null)).toBeNull();
     expect(contender.status()).toBe('unavailable');
@@ -781,7 +715,6 @@ describe('native-binding · 回滚所有权', () => {
     await original.close();
   });
 
-  // 若外部清单仍指向 B,保留冲突现场:共享注册与 B 的二进制都不删,status 诚实为不可用。
   it('keeps the shared registration and binary when an external manifest still names the refused takeover', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -814,20 +747,16 @@ describe('native-binding · 回滚所有权', () => {
       renameSpy.mockRestore();
     }
     expect(allow).toBe(false);
-    // 已存在的清单一律不覆盖:第一个仍指向 B,第二个仍是原主人。
     expect(JSON.parse(await fs.readFile(manifests[0], 'utf8')).path).toBe(contenderBinary);
     expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
-    // 外部仍指向 B:共享注册与 B 的二进制都保留,避免注册表/清单悬空。
     expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path)
       .toBe(contenderBinary);
     expect((await fs.stat(contenderBinary)).isFile()).toBe(true);
-    // 但本次新建的连接仍撤回,状态如实为不可用。
     expect(await fs.stat(contenderConnection).catch(() => null)).toBeNull();
     expect(contender.status()).toBe('unavailable');
     await original.close();
   });
 
-  // P1-B：注册表撤回只对“当前默认值仍是本次写入”的键生效。
   it('leaves a registry default value written by a later writer untouched during rollback', async () => {
     const { dir, binaryDir, root } = await fixture();
     await fs.mkdir(path.join(binaryDir, 'win32-x64'));
@@ -848,7 +777,6 @@ describe('native-binding · 回滚所有权', () => {
       admit: () => {
         if (rewritten || registry.get(key0) !== registration) return;
         rewritten = true;
-        // A later installer takes the key over between our ADD and our rollback.
         registry.set(key0, successor);
         throw new Error('successor wrote the key');
       },
@@ -884,13 +812,10 @@ describe('native-binding · 回滚所有权', () => {
     expect(registry.get(key1)).toBeNull();
     expect(calls.some(args => args[0] === 'ADD' && args[1] === key0 &&
       args[args.indexOf('/d') + 1] === foreignManifest)).toBe(true);
-    // Only the default value is withdrawn; the key itself and its named values stay.
     expect(calls.some(args => args[0] === 'DELETE' && args[1] === key1 && args[2] === '/ve')).toBe(true);
     expect(calls.some(args => args[0] === 'DELETE' && args[1] === key0)).toBe(false);
   });
 
-  // P1-B 交错：回滚逐键补偿。回滚第一个键的 await 内，后继写者改写下一个键；
-  // 用循环前快照的旧实现会把后继值当成自己的注册删除。
   it('re-reads each registry key so a successor that rewrites the next key mid-rollback survives', async () => {
     const { binaryDir, root } = await fixture();
     await fs.mkdir(path.join(binaryDir, 'win32-x64'));
@@ -903,7 +828,6 @@ describe('native-binding · 回滚所有权', () => {
     const key2 = registryKeys[2];
     let rewritten = false;
     const runWithSuccessor = vi.fn(async (file: string, args: string[]) => {
-      // 回滚从最后一个键开始;它的 DELETE 期间后继写者占用下一个键。
       if (!rewritten && args[0] === 'DELETE' && args[1] === key2) {
         rewritten = true;
         registry.set(key1, successor);
@@ -923,13 +847,11 @@ describe('native-binding · 回滚所有权', () => {
     expect(rewritten).toBe(true);
     expect(registry.get(key1)).toBe(successor);
     expect(calls.some(args => args[0] === 'DELETE' && args[1] === key1)).toBe(false);
-    // 未被改写的键照常撤回默认值。
     expect(registry.get(key2)).toBeNull();
     expect(registry.get(key0)).toBeNull();
     expect(calls.some(args => args[0] === 'DELETE' && args[1] === key0 && args[2] === '/ve')).toBe(true);
   });
 
-  // P1-B：前值读取失败必须在第一个 ADD 之前截止,不能写出无法回滚的注册值。
   it('fails closed before the first ADD when the previous registry values cannot be read', async () => {
     const { binaryDir, root } = await fixture();
     await fs.mkdir(path.join(binaryDir, 'win32-x64'));
@@ -938,7 +860,6 @@ describe('native-binding · 回滚所有权', () => {
     let reads = 0;
     const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
       run, loadWindowsManifestReader: async () => key => {
-        // 冲突查询先逐键读取一次;随后的前值读取失败。
         reads += 1;
         if (reads > registryKeys.length) throw new Error('read failed');
         return null;
@@ -950,7 +871,6 @@ describe('native-binding · 回滚所有权', () => {
     await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
   });
 
-  // 共享注册在锁内恢复时也要复核:临时文件写完、rename 前已被后继写者改掉就保留现场。
   it('does not overwrite the shared registration if it changed between the rollback check and the rename', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -966,7 +886,6 @@ describe('native-binding · 回滚所有权', () => {
 
     const contender = createNativeBinding({ ...options, registrationKey: 'c'.repeat(64),
       confirmTakeover: async () => true });
-    // 撤权发生在共享注册提交之后、任何浏览器清单写入之前。
     let allow = true;
     const realRename = fs.rename;
     const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
@@ -980,7 +899,6 @@ describe('native-binding · 回滚所有权', () => {
     ) => {
       await (realWriteFile as unknown as (f: string, d: unknown, o?: unknown) => Promise<void>)(
         String(file), data, opts);
-      // 只在回滚阶段抢写(撤权后):恢复用的临时文件已落盘,rename 尚未发生。
       if (!allow && !interfered && String(file).startsWith(registration + '.')
           && String(file).endsWith('.tmp')) {
         interfered = true;
@@ -998,15 +916,12 @@ describe('native-binding · 回滚所有权', () => {
     }
     expect(allow).toBe(false);
     expect(interfered).toBe(true);
-    // 目标已换人:保留后继内容,不用本次的前值覆盖。
     expect(await fs.readFile(registration, 'utf8')).toBe(successor);
-    // 外部浏览器清单始终未被本次触碰。
     expect(JSON.parse(await fs.readFile(manifests[0], 'utf8')).path).toBe(originalBinary);
     expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
     await original.close();
   });
 
-  // 第 4 轮反例:首次发布外部清单后被拒,外部写者原子替换该清单。回滚不得按路径删除它。
   it('never deletes an external manifest replaced concurrently after a refused first install', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -1026,7 +941,6 @@ describe('native-binding · 回滚所有权', () => {
       await realRename(oldPath, newPath);
       if (allow && String(newPath) === manifests[0]) {
         allow = false;
-        // 外部写者用原子 rename 接管这份清单,恰好落在撤权窗口。
         const replacement = manifests[0] + '.external.tmp';
         await fs.writeFile(replacement, successor);
         await realRename(replacement, manifests[0]);
@@ -1042,16 +956,13 @@ describe('native-binding · 回滚所有权', () => {
       renameSpy.mockRestore();
     }
     expect(allow).toBe(false);
-    // 后继清单完好保留:既没有被覆盖,也没有被按路径删除(旧实现这里会 ENOENT)。
     expect(await fs.readFile(manifests[0], 'utf8')).toBe(successor);
-    // 外部已不指向我们:共享注册与本次新建的 binary 一并撤回。
     await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
     await expect(fs.access(binary)).rejects.toThrow();
     await expect(fs.access(path.join(root, 'connections', port + '.json'))).rejects.toThrow();
     expect(binding.status()).toBe('unavailable');
   });
 
-  // 外部清单不可解析(非 ENOENT)不能证明不指向我们:注册与 binary 都保留。
   it('keeps the shared registration and binary when an external manifest cannot be parsed', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const secondProfile = path.join(dir, 'profile-2');
@@ -1066,7 +977,6 @@ describe('native-binding · 回滚所有权', () => {
       await realRename(oldPath, newPath);
       if (allow && String(newPath) === manifests[0]) {
         allow = false;
-        // 第一份清单改指外部程序,第二份是损坏的 JSON:读不出内容不等于不指向我们。
         await fs.writeFile(manifests[0], JSON.stringify({ path: path.join(dir, 'external-binary') }));
         await fs.mkdir(path.dirname(manifests[1]), { recursive: true });
         await fs.writeFile(manifests[1], '{not json');
@@ -1082,14 +992,12 @@ describe('native-binding · 回滚所有权', () => {
       renameSpy.mockRestore();
     }
     expect(allow).toBe(false);
-    // 读不清就当仍可能是我们:共享注册与 binary 均保留,连接撤回。
     expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path).toBe(binary);
     expect((await fs.stat(binary)).isFile()).toBe(true);
     expect(await fs.stat(path.join(root, 'connections', '18853.json')).catch(() => null)).toBeNull();
     expect(binding.status()).toBe('unavailable');
   });
 
-  // P1-B：ADD 已落盘但 reg.exe 超时/丢回执。写前记账让回滚仍能重读并结算该键。
   it('settles a registry key whose ADD landed but timed out because it is recorded first', async () => {
     const { binaryDir, root } = await fixture();
     await fs.mkdir(path.join(binaryDir, 'win32-x64'));
@@ -1102,7 +1010,6 @@ describe('native-binding · 回滚所有权', () => {
     const runWithTimeout = vi.fn(async (file: string, args: string[]) => {
       if (!timedOut && args[0] === 'ADD' && args[1] === key1) {
         timedOut = true;
-        // 值已经写进注册表,回执却以超时丢失。
         registry.set(key1, registration);
         throw Object.assign(new Error('deadline'), { killed: true });
       }
@@ -1113,13 +1020,11 @@ describe('native-binding · 回滚所有权', () => {
 
     expect((await binding.install(18849, [EXT])).ok).toBe(false);
     expect(timedOut).toBe(true);
-    // 两个被写过的键都在回滚里被重读并撤回,没有留下指向本文件的默认值。
     expect(registry.get(key1)).toBeNull();
     expect(registry.get(key0)).toBeNull();
     expect(calls.some(args => args[0] === 'DELETE' && args[1] === key1 && args[2] === '/ve')).toBe(true);
   });
 
-  // P1-B：回滚重读失败时注册表归属不明,共享注册与二进制都必须保留。
   it('keeps the shared registration and binary when the rollback cannot re-read the registry', async () => {
     const { binaryDir, root } = await fixture();
     await fs.mkdir(path.join(binaryDir, 'win32-x64'));
@@ -1131,7 +1036,6 @@ describe('native-binding · 回滚所有权', () => {
     const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
       run, loadWindowsManifestReader: async () => key => {
         reads += 1;
-        // 冲突查询与前值读取各三次;回滚重读开始失败。
         if (reads > registryKeys.length * 2) throw new Error('registry unavailable');
         return registry.get(key) ?? null;
       } });
@@ -1144,12 +1048,10 @@ describe('native-binding · 回滚所有权', () => {
     });
     expect(result).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
     expect(calls.some(args => args[0] === 'DELETE')).toBe(false);
-    // 读不回来就当作仍可能是我们:注册与二进制都不删不覆盖。
     expect(JSON.parse(await fs.readFile(registration, 'utf8')).path).toBe(binary);
     expect((await fs.stat(binary)).isFile()).toBe(true);
   });
 
-  // P1-B：非法结构不能被当成"没有前值"而放行 ADD。
   it.each([
     ['an empty object', [{}, {}, {}]],
     ['a non-string value', [{ value: 123 }, { value: null }, { value: null }]],

@@ -4,8 +4,6 @@ import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useNavigate } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
-/** Group progress stays with the timeline. Each execution opens its original standard
- * task, locally or on its authenticated home computer; confirmations stay inline. */
 import { useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { useTranslation } from 'react-i18next';
@@ -38,7 +36,6 @@ export interface BotGroupLiveSpeaker {
   executionId?: string;
   isSelfRequested?: boolean;
   executionStatus?: 'queued' | 'running' | 'needs_input' | 'stopping';
-  /** The group's Cindy for the member who asked: where it runs (computer name, empty for this one) and with which model. */
   executor?: { deviceName: string; here?: boolean; model?: string };
 }
 
@@ -52,7 +49,6 @@ function useSpeakerActivity(speaker: BotGroupLiveSpeaker | undefined) {
   } : null : local;
 }
 
-/** A speaker active this long earns the progress strip in plain discussion. */
 export const BOT_GROUP_PROGRESS_STRIP_DELAY_MS = 3_000;
 
 function pendingBot(speaker: BotGroupLiveSpeaker) {
@@ -60,7 +56,6 @@ function pendingBot(speaker: BotGroupLiveSpeaker) {
   return { id: member.botId, name: speaker.displayName, avatar: member.avatar, avatarColor: member.avatarColor };
 }
 
-/** Planning status in the timeline. */
 export function BotGroupSpeakingLine({
   speaker,
   showStatus = true,
@@ -136,13 +131,11 @@ export function BotGroupSpeakingLine({
             )}
             {queued ? <span className="text-[var(--text-secondary)]">{t('bots.groupChat.progress.queued')}</span> : !waiting ? (
               <span className="flex min-w-0 items-center gap-1 text-[var(--text-secondary)]">
-                {/* 呼吸只挂在 HTML 包装层上(DESIGN §7:常驻动画 compositor-only)。 */}
                 <span aria-hidden className="session-status-breathing inline-flex shrink-0">
                   <RunningSparkle size={12} />
                 </span>
                 <span className="min-w-0 truncate">
                   {speakerActivity === 'planning' ? (
-                    // The organizer's decision runs outside any Session, so there is no live phase to show.
                     t('bots.groupChat.speaking.planning')
                   ) : (
                     <BotGenerationLabel
@@ -166,7 +159,6 @@ export function BotGroupSpeakingLine({
   );
 }
 
-/** A speaker's pending confirmation beside its timeline execution. */
 export function BotGroupSpeakerInteraction({ speaker }: { speaker: BotGroupLiveSpeaker }) {
   if (!speaker.sessionId || speaker.target || speaker.isSelfRequested === false) return null;
   return (
@@ -176,28 +168,15 @@ export function BotGroupSpeakerInteraction({ speaker }: { speaker: BotGroupLiveS
   );
 }
 
-/**
- * Several of my teammates at once: only the newest run I can read opens by itself; the others
- * stay one line until clicked (bot-group-chat.md「群里显示什么」第 3 条). Each run sits at its
- * own place in the timeline, so callers pass every live speaker and compare against the result.
- */
 export function botGroupAutoOpenSpeaker<T extends Pick<BotGroupLiveSpeaker, 'activity' | 'sessionId' | 'executionStatus' | 'startedAt'>>(
   speakers: readonly T[],
 ): T | undefined {
-  // A run with a readable process (my teammate's Session), whoever asked for it.
   return speakers.filter(speaker => speaker.activity !== 'planning' && speaker.sessionId && speaker.executionStatus !== 'queued')
     .reduce<T | undefined>((newest, speaker) => !newest || (speaker.startedAt ?? 0) >= (newest.startedAt ?? 0) ? speaker : newest, undefined);
 }
 
-/**
- * Execution progress at its original position in the message timeline.
- */
 export function BotGroupProgressStrip(props: BotGroupProgressStripProps) {
   const active = props.speakers.filter(speaker => speaker.activity !== 'planning');
-  // The control belongs to the whole group, even though it is rendered once on
-  // the last row. A different execution may still be stoppable while that row
-  // is waiting for its cancel receipt, so the last speaker's state cannot be
-  // used as the button's disabled/loading state.
   const hasStoppableExecution = active.some(speaker => !speaker.stopping && speaker.executionStatus !== 'stopping');
   const stopPending = props.stopPending ?? (props.stopping || !hasStoppableExecution);
   if (active.length <= 1) return <BotGroupSingleProgressStrip {...props} />;
@@ -212,7 +191,6 @@ export function BotGroupProgressStrip(props: BotGroupProgressStripProps) {
 interface BotGroupProgressStripProps {
   showStop?: boolean;
   stopPending?: boolean;
-  /** Whether this run may open by itself; see `botGroupAutoOpenSpeaker`. */
   autoExpand?: boolean;
   step: (BotGroupRunningStep & { member: BotGroupMemberView | undefined; displayName: string }) | null;
   speakers: readonly BotGroupLiveSpeaker[];
@@ -247,18 +225,14 @@ function BotGroupSingleProgressStrip({
     ? speakers.find((speaker) => speaker.activity === 'step' && speaker.member.botId === step.step.botId)
       ?? speakers.find((speaker) => speaker.member.botId === step.step.botId)
     : undefined;
-  // Deciding about a split is 「正在安排」 in the header and timeline, not speaking: it never
-  // pins the strip, so an organizer still deciding after a few seconds is not shown as talking.
   const lead = step ? stepSpeaker : speakers.find((speaker) => speaker.activity !== 'planning');
   const sessionId = lead?.sessionId ?? null;
   const live = useSpeakerActivity(lead);
   const queued = lead?.executionStatus === 'queued';
-  // Server startedAt may be request creation time, not elapsed work's origin.
   const startedAt = queued ? null : lead?.executionId
     ? !lead.target && (live?.phase === 'running' || live?.phase === 'needs-interaction') ? live.startedAtMs : null
     : live?.startedAtMs ?? lead?.startedAt;
   const since = typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0 ? startedAt : undefined;
-  // A request timestamp can bound process notes without becoming work elapsed.
   const processSince = queued ? undefined : [live?.startedAtMs, lead?.startedAt].find(
     (value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0,
   );
@@ -269,10 +243,7 @@ function BotGroupSingleProgressStrip({
   if (!step && !lead) return null;
   const member = step ? step.member : lead?.member;
   const name = lead?.displayName ?? step?.displayName ?? '';
-  // A queue turn is someone speaking, not a numbered step of work.
   const workStep = step && step.plan.kind !== 'talk' ? step : null;
-  // The Session's compact detail may still be the previous turn's silence marker (NO_REPLY);
-  // that is not an action anyone should read.
   const rawAction = live?.currentActionSummary?.trim() || live?.compactDetail?.trim() || '';
   const action = queued || isBotGroupNoReplyText(rawAction) ? '' : rawAction;
   const canView = !!sessionId && lead?.isSelfRequested !== false;
@@ -317,7 +288,6 @@ function BotGroupSingleProgressStrip({
       </div>
     ) : null}
     <div data-testid="bot-group-progress" className="min-w-0 flex-1">
-      {/* Another member's teammate has nothing to open here: one status line (bot-group-chat.md「群里显示什么」第 3 条). */}
       <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} journal isStreaming blockId={`group-process:${lead?.executionId ?? sessionId ?? name}`}
         autoExpand={autoExpand} expandable={!!workStep || (!!sessionId && processSince !== undefined) || !!action}
         journalTitle={title} childItems={[{ kind: 'rendered', key: 'notes', renderNode: () => <>
@@ -356,7 +326,6 @@ function BotGroupSingleProgressStrip({
 
 }
 
-/** Header status: who is doing which step, or who is speaking or planning. */
 export function botGroupHeaderStatus(
   group: Pick<BotGroupSummary, 'speakingBotIds' | 'planningBotId' | 'openPlan' | 'members' | 'round'>,
   displayName: (member: BotGroupMemberView) => string,
@@ -375,7 +344,6 @@ export function botGroupHeaderStatus(
   }
   const plan = group.openPlan;
   if (!queuedStep && plan?.status === 'running' && plan.currentStep !== null && plan.currentStepStatus === 'running') {
-    // A queue's turn is someone speaking, not a step of work.
     if (plan.kind === 'talk') return t('bots.groupChat.header.speaking', { name: plan.currentBotName?.trim() || '' });
     return t('bots.groupChat.header.stepRunning', { name: plan.currentBotName?.trim() || '', step: plan.currentStep + 1 });
   }

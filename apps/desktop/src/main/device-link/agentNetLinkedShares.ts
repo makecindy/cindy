@@ -1,16 +1,3 @@
-/**
- * Device Link（V1）供应商分享改走 Agent-Net
- * （docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md）。
- *
- * 授权不动，只换线路：成员关系、暂停、移除、额度都还是原来的 V1 分享，没有新的申请与批准。
- * - 受邀者（两边都开着官方 Agent-Net 时）在已认证的 Device Link 分享连接上把自己为这个分享生成的
- *   Agent-Net 公钥报给分享者电脑（PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL）。
- * - 分享者电脑在自己的 Agent-Net 服务上登记这个分享（只说明分享在这台电脑上，不带成员），记下这把钥匙，
- *   之后只给登记过的钥匙、且本机 V1 成员表仍有效的受邀者签放行证（最长 30 分钟，自动续签）。
- * - 受邀者拿到放行证后，这个分享的会话（建链、调用、推送）与附件走 Agent-Net；连接没起来、被撤、
- *   连续失败时整体照旧走 Device Link，不会一半走一边。
- * 本机记录放在账号作用域内的加密文件里（linked-shares-v1.enc），旧版本不读它，降级后自然回到 Device Link。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -48,33 +35,19 @@ import { readDeviceLinkSettings } from './settings-store.desktop.js';
 
 const log = createLogger('agent-net:linked-shares');
 
-/** 一个分享最多记多少台受邀设备的钥匙（同一成员同一台设备只留最新一把；触顶按最近活跃时间淘汰）。 */
 const MAX_GUESTS_PER_SHARE = 512;
 const MAX_LINKS = 1024;
-/** `linked-shares-v1.enc` 落盘与读盘共用同一大小上限，确保写出的文件始终可重读。 */
 const MAX_VAULT_BYTES = 2 * 1024 * 1024;
-/**
- * 热路径设置缓存窗口：进程内通过 `writeDeviceLinkSetting` 切换开关会立刻清空 `settings-store` 缓存（0ms 生效），
- * 有界 `maxAgeMs` 仅避免每次 `scopedPeerTarget` / `send` / `transportAllowed` 都触发同步 `fs.statSync`。
- */
 const AGENT_NET_HOT_SETTINGS_MAX_AGE_MS = 5_000;
-/** 活跃访客续租时节流异步回写 vault：单设备距上次落盘超过 1 小时、且全 vault 距上次活跃回写超过 5 分钟才异步落盘。 */
 const GUEST_ACTIVITY_PERSIST_MS = 60 * 60_000;
 const GUEST_TOUCH_SAVE_COOLDOWN_MS = 5 * 60_000;
-/** 分享者明确不支持、关着 Agent-Net 或服务端确认拒绝：30 分钟后再问（对端重启重连后可提前清除）。 */
 const UNSUPPORTED_COOLDOWN_MS = 30 * 60_000;
-/** 分享者离线重连（如重启升级完成）时立即清不支持冷却，但两次探测至少间隔 1 分钟防止抖动放大。 */
 const RECONNECT_CLEAR_FLOOR_MS = 60_000;
-/** 瞬态失败退避阶梯（5s → 10s → 30s → 60s → 2m → 5m 上限，带 0.7x–1.0x 抖动），绝不删盘或轮换密钥。 */
 const TRANSIENT_BACKOFF_LADDER_MS = [5_000, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
-/** 瞬态退避在主机重新上线时允许提前唤醒的防抖下限。 */
 const HOST_RECONNECT_WAKE_FLOOR_MS = 5_000;
-/** 404 需连续两次确认才判定为服务端取消登记/回滚，避免滚动发版或单次状态过期误删密钥。 */
 const CONFIRMED_NOT_FOUND_LIMIT = 2;
-/** 主机确认在线且连续拿不到签名时，用同一把已有密钥幂等补登记（不轮换 seed），每 5 分钟最多一次。 */
 const RELINK_ON_HOST_UNAVAILABLE_STREAK = 3;
 const RELINK_MIN_INTERVAL_MS = 5 * 60_000;
-/** 多条待迁移分享串行收敛间隔，避免等待下一轮 60s 列表轮询。 */
 const LINK_NEXT_SHARE_PACING_MS = 100;
 const EXECUTOR_PROOF_WAIT_MS = 4_000;
 const EXECUTOR_PROOF_REFRESH_DELAY_MS = 400;
@@ -94,10 +67,6 @@ function jitteredTransientBackoffMs(failures: number, serverRetryUntil = 0, now 
 
 type ScopedConnectionOptions = Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
 type ShareInvoke = (agentDeviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
-/**
- * 这台电脑和这个分享对端的控制链路此刻是不是走在 Agent-Net 会话上（index.ts 按会话层装上）。附件跟着它走：会话层规定
- * 链路中途不换路，已经开在 Device Link 上的链路要等它结束、下一次建链才到会话上，在那之前附件也留在 Device Link。
- */
 let controlOnSession: (peer: string) => boolean = () => false;
 export function setLinkedShareControlTransport(check: ((peer: string) => boolean) | null): void { controlOnSession = check ?? (() => false); }
 export interface LinkedShareSocketEvent {
@@ -112,13 +81,12 @@ export function onLinkedProviderShareSocketState(listener: (event: LinkedShareSo
 }
 function emitSocketState(event: LinkedShareSocketEvent): void {
   for (const listener of [...socketStateListeners]) {
-    try { listener(event); } catch { /* An observer failure must not disrupt the link lifecycle. */ }
+    try { listener(event); } catch { }
   }
 }
 
 type LinkRoute = ProviderShareAgentNetLinkRoute;
 interface HostedGuest { memberId: string; deviceId: string; signingKey: string; transportKey: string; at: number }
-/** `pendingUnlink`: the share is gone here, its service registration not yet confirmed removed (retried, never admits). */
 interface HostedLink { shareId: string; route: LinkRoute; guests: HostedGuest[]; pendingUnlink?: true }
 interface JoinedLink { shareId: string; memberId: string; seed: string; route: LinkRoute }
 interface VaultFile { version: 1; seed: string; hosted: HostedLink[]; joined: JoinedLink[] }
@@ -162,11 +130,6 @@ interface State {
 
 let state: State | null = null;
 let bound: { client: RoutedDeviceLinkClient; options: ScopedConnectionOptions; offPresence?: () => void } | null = null;
-/**
- * 按 vault 文件路径统一协调同步写盘与异步活跃落盘：
- * - 单路径同一时刻最多允许一个异步写盘在途（跨 State / 账号切换代次互斥）；
- * - 同步 `save()` 递增 `version`，若此时有异步写盘在途则暂存最新密文以兜底 rename 竞态，闲时立即释放。
- */
 const vaultFileWrites = new Map<string, { version: number; inFlight: boolean; latestEncrypted: string | null }>();
 const vaultFileWriteState = (file: string) => {
   let entry = vaultFileWrites.get(file);
@@ -279,7 +242,6 @@ function retire(s: State): void {
   s.live.clear(); s.business.clear();
   hostDelegationCache.clear();
 }
-/** 当前账号的记录；账号、作用域或登录服务变了就换一份（旧连接全部关掉）。 */
 function owner(): State {
   const account = getCurrentUserId(), key = activeOwnerScopeKey(), auth = getClientEndpoint('authApiBaseUrl');
   if (!account || !getAuthState().isAuthenticated || isAppSessionBoundaryPending()) throw new Error('AGENT_NET_OWNER_CHANGED');
@@ -295,7 +257,6 @@ function owner(): State {
     notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, lastPoll: null, linking: null, retryTimer: null };
   return state;
 }
-/** 热路径（会话选路、附件）只读已经打开的当前账号记录，不读盘、不抛错。 */
 function currentState(): State | null {
   if (!state || isAppSessionBoundaryPending() || state.key !== activeOwnerScopeKey()) return null;
   try { state.guard(); return state; } catch { return null; }
@@ -308,7 +269,6 @@ function signer(identity: Identity) {
 function transportIdentity(shareId: string, seed: string): Identity {
   return identityFromSeed(JSON.stringify(['cindy-agent-net/linked-sharing-transport/1', 'provider-share', shareId]), seed, getDeviceId());
 }
-/** 与 Agent-Net 分享同一种附件分区：按网络、分享与成员隔开。 */
 function mediaSlot(route: Pick<LinkRoute, 'rootPublicKey' | 'networkId'>, shareId: string, memberId: string): string {
   const bytes = createHash('sha256').update(JSON.stringify(['cindy-agent-net/sharing-media-slot/2',
     route.rootPublicKey, route.networkId, 'provider-share', shareId, memberId])).digest('hex').slice(0, 32);
@@ -330,9 +290,6 @@ function businessClient(s: State, route: LinkRoute, member?: AgentNetClient): Ag
   s.business.set(key, client); return client;
 }
 
-// ─── 分享者电脑 ────────────────────────────────────────────────────────────────
-
-/** 本机的官方 Agent-Net 主连接；关着、走自建中转、仅自建网络时为 null（第一版只在官方服务上换线路）。 */
 function hostAgentNetClient(): AgentNetClient | null {
   if (readDeviceLinkSettings(false, AGENT_NET_HOT_SETTINGS_MAX_AGE_MS).agentNetEnabled !== true || activeSelfHostedRelay() || !isAgentNetActive()) return null;
   const base = officialAgentNetBase(), api = currentAgentNetClient();
@@ -343,10 +300,6 @@ function hostAgentNetClient(): AgentNetClient | null {
 const sameRoute = (a: LinkRoute | undefined, b: LinkRoute) => !!a && a.server === b.server && a.networkId === b.networkId
   && a.rootPublicKey === b.rootPublicKey && a.hostDeviceId === b.hostDeviceId && a.region === b.region;
 const hostedGuestKey = (shareId: string, guest: Pick<HostedGuest, 'memberId' | 'deviceId'>) => `${shareId}\0${guest.memberId}\0${guest.deviceId}`;
-/**
- * 返回全 vault 托管访客中最大的活跃时间戳，用于让登记与活跃刷新在系统时钟回拨期间保持单调递增，
- * 避免新登记或刚活跃的设备因写入较小的墙钟时间戳而在后续淘汰中被当作最旧记录挤出。
- */
 function maxHostedGuestAt(vault: VaultFile, exclude?: HostedGuest): number {
   let maxAt = 0;
   for (const h of vault.hosted) {
@@ -357,11 +310,6 @@ function maxHostedGuestAt(vault: VaultFile, exclude?: HostedGuest): number {
   return maxAt;
 }
 
-/**
- * 刷新已登记访客的最近活跃时间：内存立即更新供 LRU 淘汰使用；落盘通过异步 `fs.promises` 在微任务后执行
- * （不阻塞主进程放行热路径），并受每设备 1 小时 + 全 vault 5 分钟冷却节流。若异步写盘期间有新的同步 `save()`
- * 发生，则放弃过期写入或在 rename 竞态后用最新内存状态补写一次；任何异常只告警，不阻断放行。
- */
 function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
   const now = Date.now();
   const maxOtherAt = maxHostedGuestAt(s.vault, guest);
@@ -370,7 +318,6 @@ function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
   let persistedAnchor = s.guestPersistedAt.get(key);
   if (nextAt > guest.at) {
     if (persistedAnchor === undefined) {
-      // 首次标脏时记录墙钟锚点（时钟回拨时钳位到当前墙钟），使 1 小时落盘节流与单调 LRU 排序值解耦。
       persistedAnchor = Math.min(guest.at, now);
       s.guestPersistedAt.set(key, persistedAnchor);
     }
@@ -412,8 +359,6 @@ async function persistGuestActivityAsync(
     await fs.promises.rename(temporary, s.file);
     temporary = null;
     if (entry.version !== expectedVersion && entry.latestEncrypted) {
-      // A newer synchronous save() (even on a subsequent owner State generation for the same file) landed while
-      // rename() was in flight; re-apply its already-authorized ciphertext so the stale rename cannot roll it back.
       try { writeEncryptedSync(s.file, entry.latestEncrypted); }
       catch (error) { log.warn(`could not repair linked share vault after concurrent write: ${String(error)}`); }
       return;
@@ -440,11 +385,6 @@ async function persistGuestActivityAsync(
   }
 }
 
-/**
- * 保证待落盘的 `linked-shares-v1.enc` 最终密文不超过 `MAX_VAULT_BYTES`（2 MiB）：
- * 多分享累计接近上限时，跨分享按全局最久未活跃顺序淘汰旧访客（保护本次刚登记的访客，不动 pendingUnlink 占位），
- * 确保任意一次成功保存的文件在重启后都一定能被 `readVault()` 正常打开。
- */
 function fitHostedVaultBudget(
   s: State,
   vault: VaultFile,
@@ -490,10 +430,6 @@ function fitHostedVaultBudget(
   return { vault: { ...vault, hosted }, encrypted, evicted };
 }
 
-/**
- * 受邀者经 Device Link 分享连接发来的登记请求。调用方（dispatch）已按本机 V1 成员表放行这个受邀者，
- * 委托执行电脑的短期授权也到不了这里。成功时返回本机所在的 Agent-Net 网络。
- */
 export async function handleProviderShareAgentNetLink(controller: string, raw: unknown): Promise<ProviderShareAgentNetLinkResponse> {
   const peer = parseProviderSharePeer(controller);
   const request = parseProviderShareAgentNetLinkRequest(raw);
@@ -505,7 +441,6 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   const route: LinkRoute = { server: api.base, networkId: api.certificate.networkId, rootPublicKey: api.rootPublicKey,
     hostDeviceId: api.identity.deviceId, region: getActiveAuthRealm() };
   try {
-    // 幂等：每次登记都确认一遍服务端那条记录在（服务端数据丢了也能自己补回来）。
     await businessClient(s, route, api).request('/api/device-link/provider-shares/linked', { method: 'POST', body: { shareId: peer.shareId } });
   } catch (error) {
     s.guard();
@@ -540,7 +475,6 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   let evicted: HostedGuest[] = [];
   let retained: HostedGuest[];
   if (existingGuests.length >= MAX_GUESTS_PER_SHARE) {
-    // Only evict from existing guests so clock rollback can never drop the just-registered guest.
     const ordered = [...existingGuests].sort((a, b) => a.at - b.at);
     const dropCount = ordered.length - (MAX_GUESTS_PER_SHARE - 1);
     evicted = ordered.slice(0, dropCount);
@@ -587,10 +521,6 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   return { route };
 }
 
-/**
- * 放行证申请是不是本机登记过的旧分享：null 表示不是（交给原来的 Agent-Net 分享规则）。
- * 是的话只认登记过的那把钥匙；成员是否仍有效由调用方按本机 V1 成员表再核对。
- */
 export function linkedProviderShareAdmission(request: DelegationRequest): boolean | null {
   if (request.kind !== 'provider-share') return null;
   let s: State;
@@ -608,7 +538,6 @@ export function linkedProviderShareAdmission(request: DelegationRequest): boolea
   return true;
 }
 
-/** 成员被暂停、移除或分享被删：忘掉他登记的钥匙，并撤掉已签的放行证（服务端随即断开他的 Agent-Net 连接）。 */
 export function revokeLinkedProviderShareGuests(match: (controller: string) => boolean): void {
   let s: State;
   try { s = owner(); } catch { return; }
@@ -624,7 +553,6 @@ export function revokeLinkedProviderShareGuests(match: (controller: string) => b
   void withdrawGrants(s, removed).catch((error: unknown) => log.warn(`withdrawing linked share grants failed: ${String(error)}`));
 }
 async function withdrawGrants(s: State, targets: Array<{ shareId: string; memberId: string; deviceId: string }>): Promise<void> {
-  // 本机此刻不在 Agent-Net 上：已签的放行证最多 30 分钟后失效，期间每次调用仍按成员表拒绝。
   const api = hostAgentNetClient(); if (!api) return;
   const { grants } = await api.request<{ grants: Delegation[] }>('GET', '/grants'); s.guard();
   for (const d of Array.isArray(grants) ? grants : []) {
@@ -634,7 +562,6 @@ async function withdrawGrants(s: State, targets: Array<{ shareId: string; member
   }
 }
 
-/** 取消登记失败（本机不在 Agent-Net 上、断网、服务出错）后，同一条记录多久再试一次。 */
 const UNLINK_RETRY_MS = 10 * 60_000;
 const unlinkRetryAt = new Map<string, number>();
 const executorWrites = new Map<string, Promise<unknown>>();
@@ -781,12 +708,6 @@ export function hasHostedLinkedProviderShare(shareId: string): boolean {
   return !!hosted && !hosted.pendingUnlink && !!api && hosted.route.networkId === api.certificate.networkId
     && hosted.route.rootPublicKey === api.rootPublicKey && hosted.route.hostDeviceId === api.identity.deviceId;
 }
-/**
- * 供应商组主机为已迁移到 Agent-Net 的旧分享受邀者授权组内同账号执行机：只在该受邀者当前持有有效 Agent-Net 放行证、
- * 且目标执行机此刻在本账号 Agent-Net 上在线时签入 `Delegation.executors`；否则记录脱敏告警并返回 null，照旧走 Device Link 委托。
- * 稳态下直接基于本机已确认的放行证缓存或实时目录放行证做 CAS 写入，避免每次分配全量 `GET /grants`；冲突时先定向
- * `GET /grants/<id>`，仅在冷启动、404 或代次替换时回退全量 `GET /grants`。
- */
 export async function grantLinkedProviderShareExecutor(input: SharingExecutorInput, signal?: AbortSignal): Promise<{
   generation: string; expiresAt: number; linkedShareAgentNet: true;
 } | null> {
@@ -845,7 +766,6 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
           if (Math.min(now + MAX_GRANT_LIFETIME_MS, local.expiresAt, preCert.expiresAt) - now >= 5000) {
             delegation = local;
           } else {
-            // 缓存里的放行证临近过期：先查一次服务端，受邀端可能已完成续签。
             retryGrantId = local.id;
           }
         }
@@ -854,7 +774,6 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
         delegation = await fetchGuestDelegationFromServer(api, input, preCheck.guest, retryGrantId, s.guard, signal);
         fromServer = true;
       }
-      // 跨 await 后复验成员资格与执行机证书，防止并发撤销或换证绕过边界。
       const postCheck = currentHostedGuest();
       if (!postCheck.ok) {
         hostDelegationCache.delete(cacheKey);
@@ -1026,7 +945,6 @@ function executorVerifiedTarget(peer: string) {
     || executor.certificate.signingKey !== api.identity.signingKey || executor.certificate.transportKey !== api.identity.transportKey) return null;
   return { api, peer: p, target, proof, executor };
 }
-/** 组内执行机核验由分享主机签在已登记旧分享放行证上的执行机授权，不写入原生 V2 分享路由表，保留其它未迁移成员的 V1 通路。 */
 export function linkedProviderShareExecutorProof(input: SharingExecutorInput, generation?: string) {
   if (input.executorDeviceId !== getDeviceId()) return null;
   const verified = executorVerifiedTarget(providerShareGuestPeer(input.shareId, input.memberId, input.guestDeviceId));
@@ -1044,7 +962,7 @@ function triggerRuntimeDirectoryRefresh(): void {
   try {
     const fn = agentNetRuntime.refreshCurrentAgentNetDirectory;
     if (typeof fn === 'function') fn();
-  } catch { /* Best-effort bounded refresh. */ }
+  } catch { }
 }
 
 export async function waitLinkedProviderShareExecutorProof(input: SharingExecutorInput,
@@ -1083,7 +1001,6 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
       triggerRuntimeDirectoryRefresh();
     }, EXECUTOR_PROOF_REFRESH_DELAY_MS);
     refreshTimer.unref?.();
-    // 生产环境完全由 onAgentNetDelegationsChange 零延迟唤醒；保留低频兜底仅防止测试桩未触发事件时挂满超时。
     fallbackPoll = setInterval(check, offDelegations ? 250 : 25);
     fallbackPoll.unref?.();
     deadlineTimer = setTimeout(() => finish(linkedProviderShareExecutorProof(input, generation)), EXECUTOR_PROOF_WAIT_MS);
@@ -1098,10 +1015,6 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
   }
   return { active: false as const };
 }
-/**
- * 拿到完整的本机分享快照后：已不在快照里的分享不再登记在 Agent-Net 上。本机记录先标为待取消（不再放行任何人），
- * 服务端确认删除后才去掉；没确认的随下一次快照重试（每条最多 10 分钟一次），名额不会被遗留登记占满。
- */
 export function reconcileLinkedProviderShares(owned: ReadonlyMap<string, ReadonlySet<string>>): void {
   let s: State;
   try { s = owner(); } catch { return; }
@@ -1114,7 +1027,6 @@ export function reconcileLinkedProviderShares(owned: ReadonlyMap<string, Readonl
   const now = Date.now();
   for (const h of s.vault.hosted) {
     if (!h.pendingUnlink || (unlinkRetryAt.get(h.shareId) ?? 0) > now) continue;
-    // Another network or service cannot be asked from here; nothing there can admit anyone for this computer either.
     if (h.route.server !== api.base || h.route.networkId !== api.certificate.networkId) { dropHosted(s, h.shareId); continue; }
     unlinkRetryAt.set(h.shareId, now + UNLINK_RETRY_MS);
     void businessClient(s, h.route, api).request(`/api/device-link/provider-shares/linked/${encodeURIComponent(h.shareId)}/remove`,
@@ -1129,9 +1041,6 @@ function dropHosted(s: State, shareId: string): void {
   catch (error) { log.warn(`could not save linked share cleanup: ${String(error)}`); }
 }
 
-// ─── 受邀者电脑 ────────────────────────────────────────────────────────────────
-
-/** 受邀者这台此刻能不能换线路：开着官方 Agent-Net、没走自建中转、没开「仅使用 Agent-Net」（那时旧分享本来就不可用）。 */
 function guestEligible(): boolean {
   return readDeviceLinkSettings(false, AGENT_NET_HOT_SETTINGS_MAX_AGE_MS).agentNetEnabled === true && isAgentNetActive() && !activeSelfHostedRelay()
     && !!officialAgentNetBase() && !agentNetRequiresEncryption() && secureStorageAvailable();
@@ -1168,11 +1077,6 @@ function setRateLimitedCooldown(s: State, shareId: string, retryAfterMs?: number
   s.cooldown.set(shareId, { until: Date.now() + wait, kind: 'rate-limited', failures: 1 });
 }
 
-/**
- * 主机确认在线却连续多次不签放行证（如主机重装清盘或受邀钥匙列表淘汰）：
- * 用同一把已有 seed 幂等补登记（不轮换密钥、不删本地 JoinedLink），每 5 分钟最多一次。
- * 若主机明确回复不支持/已关 Agent-Net，则干净退回并停止无效续租轮询。
- */
 function maybeRelinkSameSeed(s: State, live: Live): void {
   const shareId = live.link.shareId;
   if (live.relinking || live.hostUnavailableStreak < RELINK_ON_HOST_UNAVAILABLE_STREAK) return;
@@ -1235,12 +1139,10 @@ function maybeRelinkSameSeed(s: State, live: Live): void {
     .finally(() => { live.relinking = false; });
 }
 
-/** 账号、开关或这条记录本身变了（连接马上会被整批重建或停掉）：不是放行证的问题，不计失败。 */
 const ownerChanged = (error: unknown) => ['AGENT_NET_OWNER_CHANGED', 'AGENT_NET_SHARING_CLOSED'].includes((error as Error | null)?.message ?? '');
 function noteLeaseFailure(s: State, live: Live, error: unknown): 'terminal' | 'transient' {
   if (ownerChanged(error)) return 'transient';
   const status = error instanceof AgentNetSharingError ? error.status : 0;
-  // 400 / 403 是服务端明确拒绝：立即撤销本地记录并退回 Device Link。
   if (status === 400 || status === 403) {
     log.info(`share ${short(live.link.shareId)} returns to Device Link (refused ${status})`);
     queueMicrotask(() => {
@@ -1249,7 +1151,6 @@ function noteLeaseFailure(s: State, live: Live, error: unknown): 'terminal' | 't
     });
     return 'terminal';
   }
-  // 单次 404 可能发生在滚动发版或待签状态过期，要求连续确认才判定为分享取消登记/服务端回滚。
   if (status === 404) {
     live.notFoundFailures += 1;
     live.transientFailures += 1;
@@ -1264,7 +1165,6 @@ function noteLeaseFailure(s: State, live: Live, error: unknown): 'terminal' | 't
     log.debug(`share ${short(live.link.shareId)} lease returned unconfirmed 404 (${live.notFoundFailures}/${CONFIRMED_NOT_FOUND_LIMIT}); retaining key for retry`);
     return 'transient';
   }
-  // 瞬态失败（网络断、超时、5xx、429、401、主机短暂离线/重启）：绝不删盘 JoinedLink、绝不轮换 seed、绝不罚站 30 分钟。
   live.notFoundFailures = 0;
   live.transientFailures += 1;
   if (error instanceof AgentNetSharingError && typeof error.retryAt === 'number' && Number.isFinite(error.retryAt)) {
@@ -1422,22 +1322,14 @@ function noteHostPresence(s: State, shareId: string, online: boolean): boolean {
       s.cooldown.delete(shareId);
     }
   }
-  // Return true for any offline -> online transition so callers can refresh cached hostOnline
-  // and let drivePendingLinks(s) handle both never-attempted shares and cleared cooldowns.
   return true;
 }
 
-/**
- * 受邀者这台是否已将该旧分享加入 Agent-Net 路线且当前满足 Agent-Net 条件（供组分配声明支持执行机换线）。
- * 刻意区分「已加入 Agent-Net 路线」与「此刻 live.socket 恰好在线」：启动期或毫秒级重连窗口不再漏传
- * linkedShareExecutor 而把整段 25–30 分钟租约锁死在老 Device Link 上；纯老版或关开关受邀者仍返回 false。
- */
 export function hasLinkedProviderShareGuest(shareId: string): boolean {
   const s = currentState();
   return !!s && guestEligible() && s.vault.joined.some(j => j.shareId === shareId);
 }
 
-/** 该已迁移分享的受邀端 Agent-Net 连接此刻是否正在积极建连中（用于启动/主机重启时短等防老 DL 抢跑，退避中或未迁移时不等待）。 */
 export function isLinkedProviderShareConnecting(peer: string): boolean {
   const p = parseProviderSharePeer(peer);
   if (p?.role !== 'host') return false;
@@ -1453,7 +1345,6 @@ export function isLinkedProviderShareConnecting(peer: string): boolean {
   return !!live && !live.socket && live.connecting && live.serverRetryUntil <= Date.now();
 }
 
-/** 事件驱动地短等正在建连的分享 Agent-Net socket 就绪；连接成功或本次尝试失败时立即返回，不轮询。 */
 export function waitLinkedProviderShareSocket(peer: string, maxWaitMs: number): Promise<AgentNetAppSocket | null> {
   const p = parseProviderSharePeer(peer);
   if (p?.role !== 'host') return Promise.resolve(null);
@@ -1480,7 +1371,6 @@ export function waitLinkedProviderShareSocket(peer: string, maxWaitMs: number): 
   });
 }
 
-/** 组主机刚在 Agent-Net 上签发了某台执行机：在中转目录推送到达前的几十毫秒窗口内先把选路钉到该分享连接上。 */
 export function noteLinkedProviderShareExecutor(shareId: string, executorDeviceId: string, expiresAt: number): void {
   const s = currentState();
   const link = s?.vault.joined.find(j => j.shareId === shareId);
@@ -1552,15 +1442,9 @@ function drivePendingLinks(s: State): void {
     });
 }
 
-/**
- * 每次拉到收到的分享列表后调用（约每分钟）：整理已换线路的分享，再给还没换的分享发一次登记请求
- * （一次一个，冷却期内的不问）。只做本机判断时不发任何请求。
- */
 export function linkReceivedProviderShares(input: {
   received: readonly ProviderShareReceived[];
-  /** 已确认的完整列表；null 表示列表还没确认，这时不因为「不在列表里」而丢掉记录。 */
   confirmedShareIds: ReadonlySet<string> | null;
-  /** 已经是 Agent-Net 分享（V2）的不需要换线路。 */
   isAgentNetShare(shareId: string): boolean;
   invoke: ShareInvoke | null;
 }): void {
@@ -1580,7 +1464,6 @@ export function linkReceivedProviderShares(input: {
   }
   if (!guestEligible()) return;
   for (const link of s.vault.joined) {
-    // 4410（device-removed）会让底层客户端停止自重连；若 V1 列表确认分享仍有效（如曾被暂停后恢复或主机换代），重建连接原地恢复。
     const existing = s.live.get(link.shareId);
     if (existing?.client?.getConnectionIssue()?.kind === 'device-removed') {
       stopLive(existing);
@@ -1606,7 +1489,6 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
   if (state !== s) return;
   try { s.guard(); } catch { return; }
   if (!result.ok) {
-    // 旧版本的分享者不认识这个通道或明确撤权：走 30 分钟不支持冷却；超时/繁忙/离线等瞬态错误走短退避。
     const code = result.error.code;
     const unsupported = code === 'CHANNEL_NOT_ALLOWED' || code === 'ACCESS_REVOKED';
     if (unsupported) {
@@ -1631,7 +1513,6 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
     return;
   }
   const route = { ...parsed.route, server: stripSlash(parsed.route.server) };
-  // 只接受和本机同一个官方 Agent-Net 服务、同一个区域、就是这个分享那台电脑的线路。
   if (!guestEligible() || route.server !== officialAgentNetBase() || route.region !== getActiveAuthRealm()
     || route.hostDeviceId !== share.hostDeviceId || !route.networkId.startsWith('account:') || !routeValid(route)) {
     setUnsupportedCooldown(s, share.shareId);
@@ -1654,10 +1535,6 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
   install(s, link);
 }
 
-/**
- * 会话选路（agentNetSharing.ts 的 sessionRoute）：受邀者这边已换线路的分享（含分享主机及其签名的组内执行机）
- * 用它的 Agent-Net 连接；连接还没起来时为 null（照旧走 Device Link）；不是换过线路的对端为 undefined（按原来的规则）。
- */
 export function linkedProviderShareSessionSocket(peer: string): AgentNetAppSocket | null | undefined {
   try { return sessionSocketFor(peer); } catch { return undefined; }
 }
@@ -1675,7 +1552,6 @@ function sessionSocketFor(peer: string): AgentNetAppSocket | null | undefined {
   return live?.socket ?? null;
 }
 
-/** 发往换过线路的分享的附件：连接通着时走 Agent-Net 附件，否则返回 null（照旧走 Device Link 附件）。 */
 export function linkedProviderShareMediaTarget(peer: string) {
   try { return mediaTargetFor(peer); } catch { return null; }
 }
@@ -1711,7 +1587,6 @@ function mediaTargetFor(peer: string) {
     slot, grantId: verified.proof.id, binding: agentNetMediaBinding(slot) };
 }
 
-/** 读换过线路的分享发来的附件：只认本机登记过的分区或本机经主人签名授权的执行机分区，附件键本身不提供地址。 */
 export function linkedProviderShareMediaClient(slot: string, networkId: string, caller?: string): AgentNetClient | null {
   try { return mediaClientFor(slot, networkId, caller); } catch { return null; }
 }
@@ -1735,7 +1610,6 @@ function mediaClientFor(slot: string, networkId: string, caller?: string): Agent
   return s!.live.get(p.shareId)?.api ?? null;
 }
 
-/** 拓扑面板只读视图：已换到 Agent-Net 的旧分享在连接就绪且没被旧链路占住时按 `agent-net` 展示。 */
 export function linkedProviderShareRouteViews(
   linkByShare: ReadonlyMap<string, DeviceLinkPeerLinkView>,
 ): DeviceLinkProviderShareRouteView[] {
@@ -1768,7 +1642,6 @@ export function linkedProviderShareRouteViews(
   return out;
 }
 
-/** 跟着 agentNetSharing.ts 的 bindAgentNetSharing：Agent-Net 开关、账号或中转一变，连接整批重建。 */
 export function bindLinkedProviderShares(client: RoutedDeviceLinkClient, options: ScopedConnectionOptions): () => void {
   stopLinkedProviderShares();
   const offPresence = typeof client.onPresenceChanged === 'function' ? client.onPresenceChanged(snap => {
@@ -1795,16 +1668,14 @@ export function bindLinkedProviderShares(client: RoutedDeviceLinkClient, options
   }
   return () => { if (bound === target) stopLinkedProviderShares(); };
 }
-/** 主连接刚连上：已换线路的立即装配，尚未迁移的 received 分享也立即开始收敛（不等下一轮列表轮询）。 */
 export function ensureLinkedProviderShares(): void {
   if (!bound) return;
   try {
     const s = owner();
     for (const link of s.vault.joined) install(s, link);
     drivePendingLinks(s);
-  } catch { /* 账号切换中：下一次绑定再装。 */ }
+  } catch { }
 }
-/** 网络恢复、系统唤醒或 Agent-Net 主连接恢复时：立刻唤醒处于本地瞬态退避中的已迁移分享，并驱动待迁移分享收敛（遵守服务端 429 Retry-After）。 */
 export function wakeLinkedProviderShares(reason: 'network-changed' | 'system-resume' | 'agent-net-ready'): void {
   if (!bound || !guestEligible()) return;
   try {
@@ -1815,7 +1686,7 @@ export function wakeLinkedProviderShares(reason: 'network-changed' | 'system-res
     for (const link of s.vault.joined) install(s, link);
     for (const live of s.live.values()) wakeLiveShare(live, reason);
     drivePendingLinks(s);
-  } catch { /* 账号切换中：下一次绑定再处理。 */ }
+  } catch { }
 }
 export function stopLinkedProviderShares(): void {
   bound?.offPresence?.();

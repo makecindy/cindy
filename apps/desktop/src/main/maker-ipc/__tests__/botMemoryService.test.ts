@@ -1,10 +1,3 @@
-/**
- * 伙伴记忆页服务:列表只含四类正式记忆、搜索走 store 检索、保存 / 删除前做并发比对,
- * 改正文时摘要按首句刷新,连续改动只合并请求一次运行时刷新。
- *
- * 读写落在真实的 MemoryStorage(文件 + MEMORY.md 索引),只有 FTS 检索用替身。
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,7 +84,6 @@ describe('bot memory service', () => {
     ]);
   });
 
-  // 依据：项目模式伙伴的记忆在项目里；缺口：设置页仍读旧的 bot: 记忆。tier：unit。
   it('reads a project-mode teammate\'s memory from its project', async () => {
     const { service, getStore } = setup({ bot: { canonicalSessionId: 'session-1', scopeKey: '/bots/bot-1/workspace' } });
     await service.list('bot-1');
@@ -272,7 +264,6 @@ it('reports a partial document write and retries missing chunks without duplicat
   const parts = await Promise.all([0, 1, 2].map(index => storage.read(`reference_import_retry-document_${index}.md`)));
   expect(parts.map(part => part.body).join('')).toBe(original);
   expect(parts[0].frontmatter.updatedAt).toBe(first.frontmatter.updatedAt);
-  // A user edit through the filesystem must not be hidden by stale serialization metadata.
   await fs.appendFile(path.join(dir, first.filename), '\nUser added this later.');
   expect((await storage.read(first.filename)).body).toContain('User added this later.');
   await expect(service.importDocument('bot-1', 'retry-document', 'retry', original)).rejects.toThrow('PRECONDITION_FAILED');
@@ -325,7 +316,6 @@ describe('cloud companion restore', () => {
     expect(restored.frontmatter).toMatchObject({ title: '说结论前核实', description: '先核实再陈述事实', type: 'user' });
     expect(restored.body).toBe((await storage.read('feedback_verify-before-claiming.md')).body);
     expect(await storage.getIndex()).toContain('user_tea.md');
-    // Updating an existing file keeps going through the same path.
     await service.restoreRaw('bot-1', 'user_tea.md', '---\ntitle: Tea\n---\nlikes green tea');
     expect((await storage.read('user_tea.md')).body).toBe('likes green tea');
     await service.removeRaw('bot-1', 'user_tea.md');
@@ -335,9 +325,6 @@ describe('cloud companion restore', () => {
     expect(requestRefresh).toHaveBeenCalledWith('session-1');
   });
 
-  // #9339: production restore/remove must accept storage-generated digest shards;
-  // existing cloud tests cover curated files only. Minimal input: one digest filename.
-  // Unit tier, real isolated MemoryStorage; FTS remains a test port.
   it('restores and tombstones internal digests without exposing curated editing', async () => {
     const { service, requestRefresh, flushTimers } = setup();
     const filename = 'digest_pi-compaction-1.md';
@@ -375,7 +362,6 @@ describe('cloud companion restore', () => {
     expect((await storage.read('project_legacy-note.md')).body).toBe('local body');
   });
 
-  // Cloud inputs remain bounded basenames, even for internal memory types (#9339, unit).
   it.each(['../digest_x.md', 'digest_../x.md', 'digest_..\\x.md', 'unknown_x.md', 'digest_.md',
     'digest_' + 'x'.repeat(65) + '.md', 'digest_x.md\n', 'digest_x\n.md', 'MEMORY.md'])('rejects unsafe cloud filename %s before opening storage', async filename => {
     const { service, getStore } = setup();
@@ -384,8 +370,6 @@ describe('cloud companion restore', () => {
     expect(getStore).not.toHaveBeenCalled();
   });
 
-  // Teammate memory v3 (unit): V2 project memory accepts freeform .md and MEMORY.md (up to 56 KB),
-  // preserves MEMORY.md on topic edits, and only requests a runtime refresh when MEMORY.md changes.
   it('supports V2 freeform topic files and MEMORY.md, refreshing runtime only on MEMORY.md edits', async () => {
     const v2Dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-memory-v2-'));
     try {
@@ -413,7 +397,6 @@ describe('cloud companion restore', () => {
       await service.restoreRaw('bot-v2', 'release-checklist.md', bigBody);
       await service.restoreRaw('bot-v2', 'MEMORY.md', '# Core\n- Always double check tags\n');
 
-      // Editing an ordinary V2 topic file should NOT trigger a runtime epoch refresh.
       const topic = await service.read('bot-v2', 'release-checklist.md');
       expect(topic.title).toBe('Release Checklist');
       await service.update({
@@ -424,10 +407,8 @@ describe('cloud companion restore', () => {
         expectedUpdatedAt: topic.updatedAt,
       });
       timers.splice(0).forEach((fn) => fn());
-      // Only restoreRaw('MEMORY.md') scheduled a refresh so far.
       expect(requestRefresh).toHaveBeenCalledTimes(1);
 
-      // Editing MEMORY.md MUST preserve raw core text and schedule a runtime refresh.
       const core = await service.read('bot-v2', 'MEMORY.md');
       await service.update({
         botId: 'bot-v2',

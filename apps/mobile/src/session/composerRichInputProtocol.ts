@@ -1,12 +1,6 @@
 export interface ComposerSelectionPrefix { textLength: number; atomCount: number }
 
 export type ComposerWebMessage =
-  /**
-   * focus 只代表「编辑器现在有 DOM 焦点」,**不代表用户点了输入框**:WKWebView 在输入区
-   * 展开、拿到 native 焦点后会自己恢复 DOM 焦点并派发它。用户意图类动作(如「点输入框
-   * → 停止语音听写」)不能挂在这里,否则收起态点语音、输入框展开的瞬间就会误触发,把刚
-   * 开始的听写掐断(2026-07 实机日志确认)。
-   */
   | { type: 'ready' | 'focus' | 'blur' }
   | { type: 'pong'; id: number }
   | { type: 'height'; height: number }
@@ -37,7 +31,6 @@ const SUPPORTED_PASTED_IMAGE_MIME_TYPE_SET = new Set<string>(
   SUPPORTED_PASTED_IMAGE_MIME_TYPES,
 );
 
-/** Parse the untrusted WebView bridge payload into the small native protocol. */
 export function parseComposerWebMessage(raw: string): ComposerWebMessage | null {
   try {
     const value: unknown = JSON.parse(raw);

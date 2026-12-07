@@ -1,10 +1,3 @@
-/**
- * Stable application-session identity shared by auth, local data and secret stores.
- *
- * Only the mode is persisted. A cloud owner is accepted only after auth has
- * verified a real membership for the current process; local mode always uses
- * the reserved owner below and never masquerades as a server user id.
- */
 import os from 'node:os';
 import { getUserDataDir } from './userDataPath.js';
 import fs from 'node:fs';
@@ -25,26 +18,16 @@ export interface ActiveAppSession {
   generation: number;
 }
 
-/** Backward-compatible name for the canonical Profile model constant. */
 export const LOCAL_DATA_OWNER_ID = LOCAL_PROFILE_DATA_OWNER_ID;
 
-/** Filesystem/storage-safe opaque namespace for a data owner. */
 export { dataOwnerStorageKey };
 
-/**
- * Resolve private application state beneath the active owner's namespace.
- * Callers must not silently fall back to the shared userData root: doing so
- * would make signed-out startup or an account switch cross-contaminate data.
- */
 configureOwnerContext({
   read: () => ({
     dataOwnerId: getActiveAppSession().dataOwnerId,
     generation: getActiveAppSession().generation,
     boundaryPending: isAppSessionBoundaryPending(),
   }),
-  // Some services register before authentication settles. Give them an
-  // ephemeral process namespace so they can initialize without ever
-  // reading or writing a real owner's private state.
   fallbackBaseDir: () => path.join(os.tmpdir(), 'cindy-no-session', String(process.pid)),
 });
 
@@ -86,15 +69,13 @@ const store = createOverrideSettingsFile<PersistedAppSessionSettings>({
 
 let active: ActiveAppSession | null = null;
 let boundaryDepth = 0;
-// Changes only on a committed mode/data-owner transition. A projection repair can
-// advance the window generation without ending the account's in-flight turns.
 let dataOwnerLifetime = 0;
 export function getDataOwnerLifetime(): number { return dataOwnerLifetime; }
 
 let appSessionCommitBoundaryHook: (() => void) | null = null;
 const sessionInvalidationListeners = new Set<() => void>();
+const stableSessionListeners = new Set<() => void>();
 
-/** Cancel owner-bound requests before teardown or a new generation becomes visible. */
 export function onAppSessionInvalidated(listener: () => void): () => void {
   sessionInvalidationListeners.add(listener);
   return () => { sessionInvalidationListeners.delete(listener); };
@@ -104,11 +85,16 @@ function invalidateSessionRequests(): void {
   for (const listener of sessionInvalidationListeners) listener();
 }
 
-/**
- * Register synchronous owner-scoped runtime invalidation at the exact commit edge.
- * The hook runs after the commit has been accepted but before the new owner is
- * visible, so stale async work cannot resume into the next owner's process state.
- */
+export function onAppSessionStable(listener: () => void): () => void {
+  stableSessionListeners.add(listener);
+  return () => { stableSessionListeners.delete(listener); };
+}
+
+function notifyStableSession(): void {
+  if (boundaryDepth !== 0) return;
+  for (const listener of stableSessionListeners) listener();
+}
+
 export function setAppSessionCommitBoundaryHook(hook: (() => void) | null): void {
   appSessionCommitBoundaryHook = hook;
 }
@@ -116,8 +102,6 @@ export function setAppSessionCommitBoundaryHook(hook: (() => void) | null): void
 function ensureLoaded(): ActiveAppSession {
   if (active) return active;
   const persistedMode = store.read().activeMode;
-  // Cloud is only an intent at process start. It becomes an active session
-  // after auth verifies the persisted refresh token and supplies its owner.
   const initialMode: AppSessionMode = persistedMode === 'local' ? 'local' : 'signed-out';
   active = {
     mode: initialMode,
@@ -127,35 +111,24 @@ function ensureLoaded(): ActiveAppSession {
   return active;
 }
 
-/** Pure inspection for settings projection; never loads or repairs persisted session intent. */
 export function peekCommittedAppSession(): ActiveAppSession | null {
   return active ? { ...active } : null;
 }
 
-/**
- * Dev UI mock sandbox only: a profile that has never chosen a mode starts
- * account-free, as if "Skip login" had been chosen once. Any saved choice wins.
- */
 export function startFreshProfileInLocalMode(): boolean {
   if (active || fs.existsSync(settingsFilePath())) return false;
   store.writePatch({ activeMode: 'local' });
   return true;
 }
 
-/**
- * The mode persisted by the last stable commit. Unlike the active session, a
- * `cloud` value here is still only an intent while auth verifies the account.
- */
 export function getPersistedAppSessionMode(): AppSessionMode {
   return store.read().activeMode;
 }
 
-/** Read the last committed stable session. */
 export function getActiveAppSession(): ActiveAppSession {
   return { ...ensureLoaded() };
 }
 
-/** Snapshot the owner boundary for a live main → renderer/device-link frame. */
 export function getActiveDataOwnerPushStamp(): DataOwnerPushStamp {
   const session = ensureLoaded();
   return {
@@ -164,28 +137,11 @@ export function getActiveDataOwnerPushStamp(): DataOwnerPushStamp {
   };
 }
 
-/**
- * Opaque key identifying "which account is active right now".
- *
- * Any owner-scoped read or write that spans an `await` must capture this before
- * the wait and re-check it after, then drop the operation when it no longer
- * matches — otherwise account A's data lands in account B's storage or UI.
- * `generation` advances on every mode/owner commit, so the key changes even if
- * the same owner is re-committed.
- *
- * Single source of truth on purpose: this invariant was first fixed per-call-site
- * and each missed call site became its own bug.
- */
 export function activeOwnerScopeKey(): string {
   const session = ensureLoaded();
   return `${session.mode}:${session.dataOwnerId ?? 'none'}:${session.generation}`;
 }
 
-/**
- * Fail closed while owner-bound runtimes are being torn down or replaced.
- * The returned release function is idempotent so error paths can safely use it
- * from `finally` blocks.
- */
 export function beginAppSessionBoundary(): () => void {
   boundaryDepth += 1;
   invalidateSessionRequests();
@@ -194,6 +150,7 @@ export function beginAppSessionBoundary(): () => void {
     if (released) return;
     released = true;
     boundaryDepth = Math.max(0, boundaryDepth - 1);
+    notifyStableSession();
   };
 }
 
@@ -201,15 +158,10 @@ export function isAppSessionBoundaryPending(): boolean {
   return boundaryDepth > 0;
 }
 
-/** Backward-compatible alias for the process-local application transition. */
 export function isAppSessionBoundaryLocallyPending(): boolean {
   return boundaryDepth > 0;
 }
 
-/**
- * Commit a stable session after its required runtime is ready.
- * Cloud commits require a verified membership id; local uses the reserved id.
- */
 export function commitActiveAppSession(
   mode: AppSessionMode,
   cloudOwnerId?: string | null,
@@ -244,10 +196,10 @@ export function commitActiveAppSession(
     dataOwnerId,
     generation: active.generation,
   });
+  notifyStableSession();
   return { ...active };
 }
 
-/** Update only this process after a passive instance signs out or is quarantined. */
 export function commitVolatileAppSession(
   mode: AppSessionMode,
   cloudOwnerId?: string | null,
@@ -279,6 +231,7 @@ export function commitVolatileAppSession(
     dataOwnerId,
     generation: active.generation,
   });
+  notifyStableSession();
   return { ...active };
 }
 

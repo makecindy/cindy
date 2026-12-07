@@ -38,7 +38,7 @@ export default {
     },
     'src/renderer/features/cc-agent/hooks/useRemoteHostProjectOrders': {
       partial:
-        "export const useLocalHostProjectOrder=()=>({snapshot:undefined}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'});",
+        "export const useLocalHostProjectOrder=()=>({snapshot:{manualProjectOrder:[],projectOrder:'activity'}}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'});",
     },
     'src/renderer/contexts/PrRefsContext': {
       partial: `const refs = Object.fromEntries([1,2,3,5].map(i => ['example-'+i,[{sessionId:'example-'+i, owner:'example',repo:'desktop',prNumber:1200+i}]])); export const usePrRefsForSession=id=>refs[id]??[]; export const usePrStatus=id=>id==='example-1'?{ok:true,status:'open',unresolvedCount:1,checks:{total:2,passed:2,failed:0,pending:0,skipped:0}}:id==='example-3'?{ok:true,status:'open',unresolvedCount:0,checks:{total:4,passed:2,failed:2,pending:0,skipped:0}}:{ok:true,status:'merged',unresolvedCount:0,checks:{total:2,passed:2,failed:0,pending:0,skipped:0}};`,
@@ -49,6 +49,16 @@ export default {
     },
   },
   cases: {
+    'wecom-project': {
+      about: 'Personal WeCom tasks with and without a project when IM grouping is on',
+      data: { avatar },
+      storage: {
+        ...storage,
+        'cc-agent.sidebar.filter.groupBy': 'project',
+        'cc-agent.sidebar.filter.groupIm': 'true',
+        'cc-agent.sidebar.dialogueGroupCollapsed': '[]',
+      },
+    },
     default: {
       about: 'Reclaim title space without losing message previews, PRs or activity',
       data: { avatar },
@@ -59,6 +69,17 @@ export default {
   async check(page, ui) {
     const first = page.locator('[data-session-id="example-0"]');
     await first.waitFor();
+    if (ui.case === 'wecom-project') {
+      const im = page.getByText(await ui.t('ccAgent.sidebar.filterGroupBy.im'), { exact: true }).first();
+      const dm = page.locator('[data-session-id="example-6"]');
+      await dm.waitFor();
+      await im.click();
+      await dm.waitFor({ state: 'hidden' });
+      assert.ok(await first.isVisible());
+      await im.click();
+      await dm.waitFor();
+      return;
+    }
     const checkContext = async () => {
       for (const text of [
         '#1201',

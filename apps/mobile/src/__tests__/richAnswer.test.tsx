@@ -18,7 +18,6 @@ vi.mock('react-native', () => ({
   ActivityIndicator: () => null,
 }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
-// Export's native dependencies are covered by videoDownloadButton.test.tsx.
 vi.mock('@/session/VideoDownloadButton', () => ({ VideoDownloadButton: () => null }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: ({ url }: any) => <video src={url} /> }));
 vi.mock('@/components/AppText', () => ({
@@ -28,7 +27,6 @@ vi.mock('@/components/AppText', () => ({
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Play', 'Plus', 'X', 'Maximize2', 'ExternalLink', 'ChevronDown'].map(name => [name, () => null])));
-// The native pull-down menu is covered by nativePullDownMenu.test.tsx; here the build has none.
 vi.mock('@/platform/chrome/NativePullDownMenu', () => ({ usesNativePullDownMenu: () => false, NativePullDownMenu: ({ children }: any) => children }));
 vi.mock('react-native-svg', () => Object.fromEntries(['default', 'Path', 'Rect', 'Ellipse', 'Polygon', 'Polyline', 'Line', 'Circle', 'Text'].map(name => [name, () => null])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'mobile-rich-test' } }) }));
@@ -53,8 +51,6 @@ async function render(stateKey: string, sender: ((text: string) => Promise<boole
     createElement(RichAnswer, { source, stateKey, complete, renderMarkdown: text => text }))));
 }
 
-// Unit #8085: hidden children stay mounted to retain controls. Exercise the real
-// renderer and video cover so only visible branches fetch, and hiding cancels IO.
 it('prepares videos only in visible tabs/details, including nested layout containers', async () => {
   const nodes = [
     { id: 'tabs', kind: 'tabs' },
@@ -88,12 +84,9 @@ it('prepares videos only in visible tabs/details, including nested layout contai
   await press('Second');
   expect(fetched()).toEqual(['first-video.mp4', 'pending-video.mp4', 'second-video.mp4']);
   await press('First');
-  expect(fetched()).toHaveLength(3); // Already prepared covers retain their local state.
+  expect(fetched()).toHaveLength(3);
 });
 
-// Tier 1: native rich controls previously only changed local values. Exercise the
-// production renderer's explicit send, failure/retry and virtualized receipt;
-// shared controller tests cannot prove the native button is wired correctly.
 it('submits only on tap, retains inputs after refusal and deduplicates after remount', async () => {
   const send = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   await render('retry', send);
@@ -119,8 +112,6 @@ it('keeps incomplete and read-only answers from sending', async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-// Unit #13479: the native renderer should explain a disabled form in a writable
-// session, and suppress the explanation when the host withdraws sending.
 it('shows the argument limit only for a complete writable form', async () => {
   const send = vi.fn(async () => true);
   const args = Array.from({ length: 33 }, () => ({ ref: 'name' }));
@@ -144,12 +135,9 @@ it('shows the argument limit only for a complete writable form', async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-// Unit regression: route ids used to miss the live memory entry when file origin was null.
-// Edit the production control, then read its real memory through both export builders.
 it.each([null, { deviceId: 'desktop', sessionId: 'task' }])(
   'exports edited controls using the live file origin %j', async (origin) => {
     const messageKey = origin ? 'scoped-share' : 'originless-share';
-    // This is the stateKey supplied by MessageRenderer, including the rich part offset.
     const stateKey = `${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${messageKey}:1`;
     await render(stateKey, null);
     const input = container.querySelector('input')!;
@@ -179,8 +167,6 @@ it.each([null, { deviceId: 'desktop', sessionId: 'task' }])(
   },
 );
 
-// Tier 1: a completed-looking partial snapshot used to poison the mounted parser.
-// The same answer must recover on its final snapshot without leaving/reopening it.
 it('replaces the incomplete notice with the late full answer without remounting', async () => {
   const full = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'answer', kind: 'markdown', props: { text: 'Complete findings' } });
   const renderSnapshot = async (snapshot: string) => {
@@ -194,7 +180,6 @@ it('replaces the incomplete notice with the late full answer without remounting'
   expect(container.textContent).not.toContain('message.richAnswer.incomplete');
 });
 
-// Tier 1: malformed later suffixes must not erase text already on screen.
 it('keeps committed text visible while malformed suffixes grow without remounting', async () => {
   const full = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'answer', kind: 'markdown', props: { text: 'Readable findings' } });
   for (const suffix of ['', '{', '{"seq":', '{"seq":2']) {
@@ -214,9 +199,6 @@ it('keeps committed text visible while malformed suffixes grow without remountin
   expect(container.textContent).toContain('Later findings');
 });
 
-// Tier 1: a repeated item laid out in a row lost its item on phones, so every field
-// read "calculation unavailable" while desktop showed the list. Shared tests cannot
-// see the native row renderer dropping the scope.
 it('keeps each repeated item available inside row and grid layouts', async () => {
   const nodes = [
     { id: 'list', kind: 'repeat', props: { as: 'request', items: [{ title: 'Laptop' }, { title: 'Chairs' }] } },

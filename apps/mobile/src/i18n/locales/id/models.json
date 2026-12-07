@@ -26,7 +26,8 @@
     "priceAmounts": "Input {{input}} · Output {{output}}",
     "discountedVsStandard": "Sedang diskon, hemat {{percent}}% dari harga standar",
     "contextSuffix": "Konteks {{size}}",
-    "fastTag": "Cepat"
+    "fastTag": "Cepat",
+    "hiddenModels": "Tersembunyi ({{count}})"
   },
   "options": {
     "speed": {
@@ -90,6 +91,7 @@
     "favoriteChanged": "Favorit ini sudah diubah atau dihapus. Batalkan pengubahan lalu buka lagi untuk mencoba.",
     "favoriteExists": "Konfigurasi ini sudah ada di favorit. Batalkan pengubahan untuk langsung memakainya.",
     "favorites": "Favorit",
+    "favoritesEmpty": "Belum ada favorit. Buka “Pengaturan lainnya” pada sebuah model, lalu simpan konfigurasi yang paling sering Anda pakai. Konfigurasi itu akan muncul di sini.",
     "all": "Semua model",
     "recommended": "Disarankan",
     "source": "Sumber",
@@ -137,10 +139,21 @@
       "expiringTotal": "{{percent}}% dari total",
       "expiringTotalTokens": "{{percent}}% dari total · ~{{tokens}} token"
     },
-    "brandTabs": "Filter berdasarkan pembuat"
+    "brandTabs": "Filter berdasarkan pembuat",
+    "addFavorite": "Tambah ke favorit",
+    "removeFavorite": "Hapus dari favorit",
+    "hostRoutedHarness": "Jalankan melalui harness plugin",
+    "catalogDevice": "Katalog dari {{device}}",
+    "followDefault": "Ikuti bawaan",
+    "followTask": "Ikuti tugas",
+    "currentlyUsing": "Saat ini {{model}}",
+    "draftSourceUnavailable": "Sumber yang dipilih tidak tersedia. Pilih model untuk tugas ini.",
+    "draftModelUnavailable": "Model yang dipilih tidak tersedia. Pilih model untuk tugas ini.",
+    "moreSettings": "Pengaturan lainnya…",
+    "subTabAll": "Semua"
   },
   "modelGroups": {
-    "title": "Grup model",
+    "title": "Model cerdas",
     "routing": "Perutean cerdas",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
@@ -190,17 +203,22 @@
     "picker": {
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai tugas ini; model tidak diganti.",
+      "switchUnavailableWhy": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai tugas ini; model tidak diganti. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Tidak dapat beralih ke “{{name}}”: {{reason}}",
+      "taskGone": "Tugas ini tidak ditemukan. Mungkin sudah dihapus atau diarsipkan.",
       "selectedRouteUnavailable": "Rute yang dipilih tidak punya sumber yang tersedia untuk saat ini. Pesan tidak terkirim.",
       "chooseUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai; tidak dipilih.",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
-      "autoTab": "Otomatis",
+      "autoTab": "Model cerdas",
       "routeDefault": "Pengaturan default rute",
       "followRoute": "Ikuti rute",
       "taskEffortHint": "Hanya Tugas ini",
       "draftEffortHint": "Hanya Tugas ini",
-      "customEffort": "Kustom"
+      "allRoutes": "Semua",
+      "customRoutes": "Model cerdas"
     },
     "anotherDevice": "Komputer lain",
     "sourceRouteTitle_one": "{{name}} · Rute Pintar ({{count}} sumber)",

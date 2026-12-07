@@ -1,6 +1,5 @@
 import type { RoutingDescriptor } from '@cindy/model-providers';
 
-/** Use the actual runtime route, including the endpoint assigned to this organization. */
 export function directCompanyTokenRoute(
   provider: string,
   route: RoutingDescriptor | undefined,

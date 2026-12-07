@@ -6,14 +6,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readCloudPublicIpv4 } from '../cloudComputer.js';
 import { probeSshBanner, readLanAddresses, readMdnsName, readSshHostKeys, readSshdPort } from '../sshdProbe.js';
 
-// 测试价值
-// - 生产入口与可观察结果：sshdProbe.ts 与 cloudComputer.ts 读到的、被控端报给其它电脑的连接信息（端口、主机密钥、地址）以及
-//   「Remote Login 关 / sshd 不可达」的判断。端口或地址错了，控制端写出的 SSH 配置就连不上。
-// - Bug／规则依据：spec 决定 5（macOS Remote Login 关、Linux sshd 不可达要能判断出来）与决定 10（端口取 sshd_config、
-//   Tencent 元数据的公网 IPv4 短超时、最多 6 个主机密钥）。
-// - 现有覆盖缺口：新模块。
-// - 最小失败输入：Ubuntu 的 `Include sshd_config.d/*.conf` 里才写的 Port；`Port=2222` 写法；不说 SSH 的端口；元数据返回 HTML。
-// - tier：unit（只绑定 loopback 的 listen(0) 与 mkdtemp 目录，单文件 <1s）。
 let root: string;
 const servers: net.Server[] = [];
 beforeAll(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sshd-probe-')); });
