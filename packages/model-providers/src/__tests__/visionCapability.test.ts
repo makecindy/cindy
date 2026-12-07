@@ -59,6 +59,11 @@ describe('classifyVisionCapability', () => {
     ['openai/gpt-4o-mini', 'vision'],
     ['gpt-4.1', 'vision'],
     ['codex/gpt-6.1-sol', 'vision'],
+    ['codex/gpt-5.5:auto', 'vision'],
+    ['openai-codex/gpt-5.5:auto', 'vision'],
+    ['openai/gpt-4o:batch', 'vision'],
+    ['openai/gpt-3.5-turbo:batch', 'no-vision'],
+    ['gpt-custom-engine:auto', 'unknown'],
     ['gpt-custom-engine', 'unknown'],
   ])('infers %s as %s without reported image metadata', (id, expected) => {
     expect(classifyVisionCapability(id)).toBe(expected);

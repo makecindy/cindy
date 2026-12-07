@@ -96,7 +96,8 @@ export function classifyVisionCapability(model: string): VisionCapability {
   // 显式标记优先于家族级结论 —— 家族说「纯文本」，型号名说「我是视觉变体」时，后者更具体。
   if (EXPLICIT_VISION_MARKER.test(id)) return 'vision';
   if (VISION_MODEL_IDS.has(id.toLowerCase())) return 'vision';
-  const gptId = id.toLowerCase().replace(/^openai\//, '');
+  // Catalog routing suffixes select the same model with automatic or batch dispatch.
+  const gptId = id.toLowerCase().replace(/^openai\//, '').replace(/:(?:auto|batch)$/, '');
   if (/^gpt-(?:oss|3\.5)(?:-|$)/.test(gptId) || TEXT_ONLY_GPT4_IDS.has(gptId)) return 'no-vision';
   if (/^gpt-(?:4o|4\.1|4\.5|4-turbo|[56](?:\.\d+)?)(?:-|$)/.test(gptId)) return 'vision';
   if (NO_VISION_ID_PREFIXES.some((p) => id.startsWith(p))) return 'no-vision';
