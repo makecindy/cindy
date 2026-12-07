@@ -1860,15 +1860,20 @@ export function TodaySpendChip({
       ...windowSegments,
     ];
     if (claudeRejectedSegment) chipSegments.push(claudeRejectedSegment);
+    let copilotStatusSegment: React.ReactNode = null;
+    let copilotSharedExhausted = false;
     if (usesCopilotUsageForm && !windowSegments.length) {
-      chipSegments.push(copilotWindow?.state === 'shared'
-        ? t(copilotWindow.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared')
-        : 'GitHub Copilot');
+      copilotSharedExhausted = copilotWindow?.state === 'shared' && copilotWindow.hasQuota === false;
+      copilotStatusSegment = copilotWindow?.state === 'shared'
+        ? t(copilotSharedExhausted ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared')
+        : 'GitHub Copilot';
+      chipSegments.push(copilotStatusSegment);
     }
     if (sessionSegment) chipSegments.push(sessionSegment);
     const alertingWindowSegment = alertingWindowIndex >= 0 ? windowSegments[alertingWindowIndex] : null;
     const collapsedAlertSegments = [
       ...(claudeRejectedSegment ? [claudeRejectedSegment] : []),
+      ...(copilotSharedExhausted && copilotStatusSegment ? [copilotStatusSegment] : []),
       ...(alertingWindowSegment ? [alertingWindowSegment] : []),
     ];
     summaryNode ??= collapsedAlertSegments.length > 0
@@ -2071,7 +2076,9 @@ export function TodaySpendChip({
     labelNode = chipSegments.length
       ? renderSegmentedLabel(chipSegments)
       : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
-    summaryNode = chipSegments[0] ?? null;
+    // 收起态摘要：身份标签不是用量/告警段 —— 展开展示身份+用量，收起只保留第一个
+    // 用量/告警段；仅剩身份段（没有可读用量）时才回退标签本身。
+    summaryNode = (apiKeyLabel && chipSegments.length > 1 ? chipSegments[1] : chipSegments[0]) ?? null;
   }
 
   if (mixed) {

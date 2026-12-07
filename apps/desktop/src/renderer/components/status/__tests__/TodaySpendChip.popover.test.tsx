@@ -19,6 +19,7 @@ import type { ClaudeAccountUsageSnapshot } from '@/hooks/useClaudeAccountUsage';
 import { DEFAULT_USAGE_CURRENCY, type RegionalMoney } from '../../../../shared/regionalMoney';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import type { ModelAccessCreditUsage } from '../../../../shared/modelAccess';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 
@@ -69,6 +70,9 @@ vi.mock('react-i18next', () => ({
         'todaySpend.claude.weeklyLabel': '周限',
         'todaySpend.claude.totalWeeklyLabel': '总周',
         'todaySpend.claude.temporarilyLimited': '暂时受限',
+        'todaySpend.codex.openAiApiLabel': 'OpenAI API',
+        'providerAccountUsage.copilot.shared': '组织共享配额',
+        'providerAccountUsage.copilot.sharedExhausted': '组织共享配额不可用',
         'quotaCard.limitRejected': '已触发套餐限额',
         'todaySpend.claude.modelWeeklyLabel': '{{model}} 周限',
         'todaySpend.claude.windowSegment': '{{label}} 剩余 {{remaining}}',
@@ -820,6 +824,64 @@ it('收起态告警排序忽略重置中的旧短周期水位', () => {
   const trigger = screen.getByTestId('task-usage-trigger');
   expect(trigger.textContent).toContain('5天 剩余 15%');
   expect(trigger.textContent).not.toContain('重置中');
+});
+
+// Codex review follow-up / unit: a Copilot org snapshot with the shared pool
+// exhausted carries no percentage window, so its status text only reaches the
+// expanded label while the compact summary fell through to the task-cost segment —
+// hiding 「组织共享配额不可用」. The exhausted status must rank as a collapsed alert.
+it('收起时 Copilot 组织共享配额不可用不被任务金额遮蔽', async () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = null;
+  mocks.providers = [{
+    id: 'github-copilot', source: 'user', connected: true,
+    auth: { method: 'oauth', oauth: { ...providerPresetOAuth('github-copilot'), accessToken: 'gho_test' } },
+    routing: { codex: { upstream: 'https://api.githubcopilot.com/v1' } },
+    models: { codex: [{ id: 'copilot-model', name: 'model', contextWindow: 200000, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: false,
+    snapshot: {
+      kind: 'copilot-quota', plan: 'business', unit: 'premiumRequests',
+      state: 'shared', hasQuota: false, used: null, remaining: null,
+      percentRemaining: null, resetsAt: null, fetchedAt: Date.now(),
+    },
+  });
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: null,
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="github-copilot" modelId="copilot-model" sessionId="copilot-shared" />);
+  await act(async () => {});
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('组织共享配额不可用');
+  expect(trigger.textContent).not.toContain('本任务');
+});
+
+// Codex review follow-up / unit: the codex-api branch prepends the provider
+// identity label (「OpenAI API」/「API Key」) before the usage segments, and the
+// compact summary selected index 0 — showing only the identity. The collapsed
+// summary must skip the identity prefix and select the first usage/alert segment;
+// the expanded label keeps the identity segment.
+it('收起时 Codex API 形态优先显示用量段而不是身份标签', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = null;
+  mocks.providers = [{
+    id: 'custom-api', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header' } },
+    models: { codex: [{ id: 'custom-model', name: 'model', contextWindow: 200000, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  mocks.sessionUsage = {
+    actualMoney: null,
+    estimatedValueMoney: null,
+    totalMoney: { amount: 1.25, currency: DEFAULT_USAGE_CURRENCY, approximate: false, kind: 'actual-cost' },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="custom-api" modelId="custom-model" sessionId="api-key-1" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('本任务');
+  expect(trigger.textContent).not.toContain('OpenAI API');
 });
 
 // #14774 Codex follow-up / unit: the expanded label is a flex-wrap container; a
