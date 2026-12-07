@@ -121,7 +121,7 @@ export interface IMHost {
  */
 export interface IMHostFileStaging {
   stage(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     buffer: Uint8Array;
     /** 平台给的原始文件名(不可信, host 负责消毒)。 */
     fileName: string;
@@ -151,7 +151,7 @@ export interface IMHostMediaCache {
    * 不得新增写入冻结的 `cc-agent/*-media` 历史目录。
    */
   cacheMedia?(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     token: string;
     buffer: Uint8Array;
     mimeType: string;
@@ -179,10 +179,13 @@ export interface IMHostMediaCache {
    * 下载公开 HTTPS 图片供 IM 出站上传或拉取平台签发的临时媒体 URL。
    * host 必须逐跳执行 SSRF / DNS rebinding 防护并在读取过程中执行
    * maxBytes 上限；返回字节不落盘。
+   * signal 由调用方给出：连接断开或被替换时中止这次下载，别再把已失效的
+   * 字节读满。
    */
   fetchRemoteImage?(
     url: string,
     maxBytes: number,
+    options?: { includeNonImageMime?: boolean; signal?: AbortSignal },
   ): Promise<{ buffer: Uint8Array; mimeType?: string }>;
 }
 

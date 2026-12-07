@@ -105,6 +105,7 @@ import {
   removeBotImConnectionsForBot,
   startBotImConnections,
   stopBotImConnections,
+  abortBotImInboundDownloads,
   __testing,
 } from '../botImConnectionRuntime';
 import { addBotImConnectionRecord, listBotImConnections, secretKeyPrefixFor } from '../botImConnectionStore';
@@ -234,6 +235,8 @@ function fakeDingTalk(prefix: string, opts: { connect: boolean }) {
       return () => handlers.delete(handler);
     },
     getOwnerUserId: () => h.secrets.get(`${prefix}dingtalk-bot-owner-user-id`) ?? '',
+    /** 账号边界中止在途入站下载（设置页那份单例的中止覆盖不到伙伴连接）。 */
+    abortInboundDownloads: vi.fn(),
     saveCredentials: vi.fn(async (payload: { appKey: string; appSecret: string }) => {
       if (!opts.connect) {
         set({ kind: 'error', reason: 'stream refused' });
@@ -1011,6 +1014,20 @@ describe('bot im connection runtime', () => {
     await removeBotImConnectionsForBot('bot-mia');
     expect(listBotImConnections()).toEqual([]);
     expect(__testing.instances.size).toBe(0);
+  });
+
+  // #14801 review: 设置页那份 dingtalkIm 单例的中止覆盖不到伙伴连接自己的传输层,
+  // 账号换代时在途下载不会被中止, 串行账号作用域要等它跑完。
+  it('aborts inbound downloads of live companion DingTalk transports', async () => {
+    await addBotImConnection({ botId: 'bot-mia', channel: 'dingtalk', appKey: 'ding-key', appSecret: 'ding-secret' });
+    const dingIm = createdOther.find((item) => item.record.channel === 'dingtalk')?.im as
+      | ReturnType<typeof fakeDingTalk>
+      | undefined;
+    expect(dingIm).toBeDefined();
+
+    abortBotImInboundDownloads();
+
+    expect(dingIm?.abortInboundDownloads).toHaveBeenCalledTimes(1);
   });
 
   it('adds WeCom, DingTalk and Discord connections through their own transports and records each routing identity', async () => {
