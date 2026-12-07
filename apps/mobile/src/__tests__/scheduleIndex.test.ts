@@ -41,6 +41,89 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it.each([false, true])('clears transient recovery only for its own index (compact failed=%s)', async (compactFailed) => {
+    resetScheduleIndexThrottleForTesting();
+    const deviceId = 'split-recovery';
+    const transientMode = { includeHistory: !compactFailed };
+    const offlineMode = { includeHistory: compactFailed };
+    const transient = vi.fn().mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'reconnect'))
+      .mockResolvedValue(new Map());
+    const offline = vi.fn().mockRejectedValue(new DeviceLinkError('DEVICE_OFFLINE', 'offline'));
+    const loadTransient = () => loadSessionScheduleIndexThrottled(deviceId, transient, transientMode);
+    const loadOffline = () => loadSessionScheduleIndexThrottled(deviceId, offline, offlineMode);
+    await expect(loadTransient()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    await expect(loadOffline()).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+    await expect(loadTransient()).resolves.toEqual(new Map());
+    await expect(loadOffline()).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    expect(transient).toHaveBeenCalledTimes(2);
+    expect(offline).toHaveBeenCalledTimes(1);
+    expect(getScheduleIndexInvalidationVersion(deviceId, offlineMode.includeHistory)).toBe(0);
+  });
+
+  it('keeps a warmed history index in cooldown while a transient compact failure recovers', async () => {
+    resetScheduleIndexThrottleForTesting();
+    const deviceId = 'recovery-cooldown-history';
+    let clock = 1_000;
+    const now = () => clock;
+    const history = vi.fn(async () => new Map());
+    const compact = vi.fn().mockRejectedValueOnce(new DeviceLinkError('LINK_NOT_OPEN', 'reconnect'))
+      .mockResolvedValue(new Map());
+    const loadHistory = () => loadSessionScheduleIndexThrottled(deviceId, history, { now, includeHistory: true });
+    const loadCompact = () => loadSessionScheduleIndexThrottled(deviceId, compact, { now });
+    await loadHistory();
+    invalidateScheduleIndexesAfterLinkRecovery(deviceId, now);
+    const warmed = await loadHistory();
+    await expect(loadCompact()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    clock += 1_000;
+    invalidateScheduleIndexesAfterLinkRecovery(deviceId, now);
+    await loadCompact();
+    expect(await loadHistory()).toBe(warmed);
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(compact).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one trailing history read across waiting and in-flight event refreshes', async () => {
+    vi.useFakeTimers();
+    resetScheduleIndexThrottleForTesting();
+    try {
+      let finishFirst!: (value: { runs: unknown[] }) => void;
+      const first = new Promise<{ runs: unknown[] }>(resolve => { finishFirst = resolve; });
+      const listSidebarIndexRuns = vi.fn().mockReturnValueOnce(first).mockResolvedValue({ runs: [] });
+      const list = vi.fn(async () => []);
+      const maker = { schedule: { list, listSidebarIndexRuns } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+      const deviceId = 'history-events';
+      const loadHistory = (canStart?: () => boolean) => loadSharedSessionScheduleIndex(deviceId, maker, canStart, { includeHistory: true });
+      const event = () => noteScheduleEventInIndexCache(deviceId, { invalidate: true, sessionId: 'task', scheduleListChanged: false });
+      const initial = loadHistory();
+      const joined = loadHistory();
+      await vi.advanceTimersByTimeAsync(1_000);
+      event();
+      const firstEvent = loadHistory();
+      finishFirst({ runs: [] });
+      await initial;
+      await vi.advanceTimersByTimeAsync(5_000);
+      event();
+      const secondEvent = loadHistory();
+      expect(listSidebarIndexRuns.mock.calls).toEqual([[]]);
+      await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 6_000);
+      await Promise.all([joined, firstEvent, secondEvent]);
+      expect(listSidebarIndexRuns.mock.calls).toEqual([[], []]);
+      expect(list).toHaveBeenCalledTimes(2);
+
+      let focused = true;
+      event();
+      const abandoned = expect(loadHistory(() => focused)).rejects.toThrow('consumer inactive');
+      focused = false;
+      await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+      await abandoned;
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      resetScheduleIndexThrottleForTesting();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the all-runs history index separate from the compact sidebar index', async () => {
     const schedule = { id: 'history-schedule', name: 'Review', status: 'active' };
     const archivedRun = {

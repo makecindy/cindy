@@ -95,7 +95,7 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
     const bindings = {
       deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef,
       getMobileAuthOwner, isMobileAuthOwnerCurrent, readTeammateTasks,
-      requestedListFilter: listQueryScope.filter, automationScopeKey: null, statusFilter: listQueryScope.filter,
+      requestedListFilter: listQueryScope.filter, automationScopeKey: null, includeScheduleHistory: false, statusFilter: listQueryScope.filter,
       remoteListStatusFilter: (filter: string) => filter,
       LIST_LIMIT: 200, invoke, subscribe: async () => undefined,
       withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),

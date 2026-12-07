@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import {
   getScheduleIndexInvalidationVersion,
   loadSharedSessionScheduleIndex,
@@ -22,7 +23,12 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(source);
-const effect = new Function('screenFocused', 'appStateActive', 'scheduleEventSnapshot', 'deviceId', 'maker', 'canLoadScheduleIndex', 'loadSharedSessionScheduleIndex', 'getScheduleIndexInvalidationVersion', 'setScheduleIndex', 'lastSyncedAt', ts.transpile(`(${effectSource})();`));
+const runEffect = new Function('bindings', ts.transpile(`
+  const { appStateActive, canLoadScheduleIndex, deviceId, getMobileAuthOwner, getScheduleIndexInvalidationVersion,
+    includeScheduleHistory, isMobileAuthOwnerCurrent, lastSyncedAt, listQueryScope, listQueryScopeRef,
+    loadSharedSessionScheduleIndex, maker, scheduleEventSnapshot, screenFocused, setScheduleIndex } = bindings;
+  (${effectSource})();
+`));
 beforeEach(resetScheduleIndexThrottleForTesting);
 
 it.each(['blur', 'background'] as const)('reloads a cancelled first index after %s with no schedule events', async (reason) => {
@@ -41,7 +47,14 @@ it.each(['blur', 'background'] as const)('reloads a cancelled first index after 
     pending.push(result);
     return result;
   };
-  const run = (lastSyncedAt: number | null = 1) => effect(focused, foreground, { sessionIndexVersion: 0, scheduleListVersion: 0, unreadClearVersion: 0 }, 'device', maker, canStart, load, getScheduleIndexInvalidationVersion, setIndex, lastSyncedAt);
+  const listQueryScope = { deviceId: 'device', filter: 'active', includeScheduleHistory: false };
+  const run = (lastSyncedAt: number | null = 1) => runEffect({
+    appStateActive: foreground, canLoadScheduleIndex: canStart, deviceId: 'device', getMobileAuthOwner,
+    getScheduleIndexInvalidationVersion, includeScheduleHistory: false, isMobileAuthOwnerCurrent, lastSyncedAt,
+    listQueryScope, listQueryScopeRef: { current: listQueryScope }, loadSharedSessionScheduleIndex: load, maker,
+    scheduleEventSnapshot: { sessionIndexVersion: 0, scheduleListVersion: 0, unreadClearVersion: 0 },
+    screenFocused: focused, setScheduleIndex: setIndex,
+  });
   run();
   expect(list).not.toHaveBeenCalled();
   focused = foreground = true;
