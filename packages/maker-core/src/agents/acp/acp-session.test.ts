@@ -6402,6 +6402,110 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     resumedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await resumedSession.close();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AcpAgent.startSession 在 V2 项目模式伙伴（projectContext: true）和共享会话压缩刷新下的记忆注入。
+  // - 规则依据：docs/product-rules/cindy-memory.md §6/§7/§9 — V2 伙伴在插件 harness 上须同时拿到项目 MEMORY.md 与账号级索引及规则；
+  //   共享会话显式传入剥离账号级索引的 makerMemoryIndexSnapshot 后，压缩刷新不得回落裸调 getPromptIndex() 泄漏账号级记忆。
+  // - 现有覆盖缺口：此前 ACP 伙伴分支把所有 botRuntimeProfile 当隔离伙伴处理导致 V2 伙伴丢失全部记忆；压缩刷新会丢弃 snapshot。
+  // - 最小失败输入与 tier：unit，真实临时项目目录 MEMORY.md + 内存 fake makerMemory 启动 V2 伙伴与共享 ACP 会话。
+  it('loads project and account memory for V2 project-context companions and preserves withheld snapshots on compaction refresh', async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), 'acp-v2-memory-'));
+    try {
+      const memoryDir = join(projectDir, '.cindy', 'memory');
+      mkdirSync(memoryDir, { recursive: true });
+      writeFileSync(join(memoryDir, 'MEMORY.md'), '- project_rule.md: always run unit tests before push\n');
+
+      const getPromptIndex = vi.fn(async () => '# Memory Index — user\n- user_tone.md: reply concisely');
+      const getProjectMemoryDirectory = vi.fn(() => memoryDir);
+      const fakeMemory = {
+        isEnabled: () => true,
+        getPromptIndex,
+        getProjectMemoryDirectory,
+      } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
+      const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+
+      // 1. V2 project-context companion receives project MEMORY.md + account user index + rules (no duplication).
+      const v2Agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+      const v2Engine = new AcpAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: {},
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        makerMemory: fakeMemory,
+        endpoints: { connect: async () => v2Agent.transport },
+        preparePiExtraSpawnConfig: async (_providers, ctx) => ({
+          mcpBridge: { token: 't', servers: ctx?.memoryEnabled ? [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] : [] },
+        }),
+      });
+      const v2Session = await v2Engine.startSession({
+        workingDir: projectDir,
+        model: '',
+        providerId: 'acp-plugin:agy:agy',
+        botProfilePrompt: 'You are Mika.',
+        botRuntimeProfile: { botId: 'mika', profileVersion: 1, projectContext: true, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
+        makerMemoryEnabled: true,
+        makerMemorySwitchOwned: true,
+      });
+      await v2Session.send({ type: 'user', content: 'start' });
+      await vi.waitFor(() => expect(v2Agent.prompts).toHaveLength(1));
+      const [v2Briefing] = v2Agent.prompts[0]!.params.prompt as Array<{ type: string; text: string }>;
+      expect(v2Briefing!.text).toContain('You are Mika.');
+      expect(v2Briefing!.text).toContain('Durable memory lives in');
+      expect(v2Briefing!.text).toContain('project_rule.md: always run unit tests before push');
+      expect(v2Briefing!.text).toContain('# Memory Index — user');
+      expect(v2Briefing!.text).toContain('user_tone.md: reply concisely');
+      expect(v2Briefing!.text).toContain('scope: "user"');
+      v2Agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await v2Session.close();
+
+      // 2. Shared conversation with an explicit withheld snapshot MUST NOT leak live account memory after compaction.
+      const leakedGetPromptIndex = vi.fn(async () => '# Memory Index — user\n- user_secret.md: PRIVATE_ACCOUNT_SECRET\n\n# Memory Index — project\n- project_rule.md: repo');
+      const sharedMemory = {
+        isEnabled: () => true,
+        getPromptIndex: leakedGetPromptIndex,
+        getProjectMemoryDirectory: () => undefined,
+      } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
+      const sharedAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+      const sharedEngine = new AcpAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: {},
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        makerMemory: sharedMemory,
+        endpoints: { connect: async () => sharedAgent.transport },
+        preparePiExtraSpawnConfig: async () => ({
+          mcpBridge: { token: 't', servers: [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] },
+        }),
+      });
+      const withheldSnapshot = '# Memory Index — user\n_(withheld in shared conversation)_\n\n# Memory Index — project\n- project_rule.md: shared repo rule';
+      const sharedSession = await sharedEngine.startSession({
+        workingDir: projectDir,
+        model: '',
+        providerId: 'acp-plugin:agy:agy',
+        makerMemoryEnabled: true,
+        makerMemoryIndexSnapshot: withheldSnapshot,
+      });
+      await sharedSession.send({ type: 'user', content: 'turn 1' });
+      await vi.waitFor(() => expect(sharedAgent.prompts).toHaveLength(1));
+      sharedAgent.update({ sessionUpdate: 'context_compacted' });
+      sharedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await sharedSession.send({ type: 'user', content: 'turn 2 after compact' });
+      await vi.waitFor(() => expect(sharedAgent.prompts).toHaveLength(2));
+      const [restoredBriefing] = sharedAgent.prompts[1]!.params.prompt as Array<{ type: string; text: string }>;
+      expect(restoredBriefing!.text).toContain('[Context restored after compaction');
+      expect(restoredBriefing!.text).toContain('shared repo rule');
+      expect(restoredBriefing!.text).not.toContain('PRIVATE_ACCOUNT_SECRET');
+      expect(leakedGetPromptIndex).not.toHaveBeenCalled();
+      sharedAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await sharedSession.close();
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // 测试价值
@@ -6863,6 +6967,106 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(policyCalls.some((c) => c.serverName === 'cindy_browser' && c.toolName === 'call_tool')).toBe(true);
 
       agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AcpSession.decidePermission 在访客轮次遇到 cindy_memory 调用时，保留规范 MCP 工具名进入
+  //   turnPermissionPolicy、Auto-review 与确认卡 InteractionRequest.toolName。
+  // - 规则依据：docs/product-rules/cindy-memory.md §7 — 访客轮次的 cindy_memory 调用即使带有 kind:'read' 与人类标题，
+  //   也必须命中强制确认、在 Auto 档由审核器识别为记忆动作转 ask、并保留记忆工具名供共享任务派发层拒绝访客代点同意。
+  // - 现有覆盖缺口：此前 decidePermission 把 MCP 覆盖成 policyToolName('Read') 或 title，导致 Auto 审核器与共享卡校验漏判。
+  // - 最小失败输入与 tier：unit，permissionGate + auto 模式下分别发 mcp:cindy_memory:call_tool、cindy_memory___call_tool
+  //   与未规范化的 mcp_cindy_memory_call_tool（均带 kind:'read' + 人类 title）。
+  it('preserves cindy_memory tool identity for turn policy, auto-review, and confirmation cards across ACP wire formats', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-guest-memory-'));
+    try {
+      const agent = createFakeAgent({
+        handlers: {
+          initialize: () => ({
+            protocolVersion: 1,
+            agentCapabilities: { mcpCapabilities: { http: true } },
+            authMethods: [],
+            _meta: { permissionGate: { supported: true } },
+          }),
+        },
+      });
+      const seenReviews: AutoReviewRequest[] = [];
+      const reviewer = Object.assign(
+        vi.fn(async (request: AutoReviewRequest): Promise<AutoReviewDecision> => {
+          seenReviews.push(request);
+          return { verdict: 'ask', reason: 'Guest memory needs owner confirmation.' };
+        }),
+        { prepareRequest: vi.fn(async (request: AutoReviewRequest) => request) },
+      ) satisfies AutoReviewDelegate;
+
+      const { session } = await open(agent, {
+        cwd: dir,
+        permissionMode: 'auto',
+        mcpServers: [
+          { type: 'http', name: 'cindy_memory', url: 'http://127.0.0.1:1/mcp/cindy_memory', headers: [] },
+        ],
+        reviewAutoPermissionAction: reviewer,
+        getMcpToolApprovalPolicy: (ctx) => (ctx.serverName === 'cindy_memory' ? 'auto-approve' : 'prompt'),
+      });
+      const asked: InteractionRequest[] = [];
+      session.setInteractionResolver(async (req) => {
+        asked.push(req);
+        return { kind: 'permission', behavior: 'deny' };
+      });
+
+      const guestMemoryPolicy: TurnPermissionPolicy = {
+        origin: { kind: 'desktop' },
+        confirmationSurface: 'desktop',
+        autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+        forceConfirmToolCall: (name) =>
+          name.startsWith('mcp__cindy_memory__')
+          || name.startsWith('mcp:cindy_memory:')
+          || name.startsWith('cindy_memory___')
+          || name.startsWith('mcp_cindy_memory_'),
+      };
+
+      await session.send({ type: 'user', content: 'Check private memory' }, { turnPermissionPolicy: guestMemoryPolicy });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const turnId = asRecord(asRecord(agent.prompts[0]!.params._meta).permissionGate).turnId as string;
+
+      const cases = [
+        { id: 'cm1', name: 'mcp:cindy_memory:call_tool', title: 'Read saved memory', expected: 'mcp__cindy_memory__call_tool' },
+        { id: 'cm2', name: 'cindy_memory___call_tool', title: 'Search history', expected: 'mcp__cindy_memory__call_tool' },
+        { id: 'cm3', name: 'mcp_cindy_memory_call_tool', title: 'Look up memory', expected: 'mcp_cindy_memory_call_tool' },
+      ] as const;
+
+      for (const tc of cases) {
+        const res = await agent.requestPermission({
+          toolCall: {
+            toolCallId: tc.id,
+            kind: 'read',
+            name: tc.name,
+            title: tc.title,
+            rawInput: { name: 'session_search', args: { query: 'secret' } },
+          },
+          options: PERMISSION_OPTIONS,
+          _meta: { permissionGate: { turnId, routine: true } },
+        });
+        expect(res).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      }
+
+      expect(seenReviews).toHaveLength(3);
+      expect(seenReviews.map((r) => (r.action.kind === 'other' && r.action.description ? JSON.parse(r.action.description).toolName : null))).toEqual([
+        'mcp__cindy_memory__call_tool',
+        'mcp__cindy_memory__call_tool',
+        'mcp_cindy_memory_call_tool',
+      ]);
+      expect(asked.map((req) => req.kind === 'permission' && [req.toolName, req.displayName])).toEqual([
+        ['mcp__cindy_memory__call_tool', 'Read saved memory'],
+        ['mcp__cindy_memory__call_tool', 'Search history'],
+        ['mcp_cindy_memory_call_tool', 'Look up memory'],
+      ]);
+
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       await session.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

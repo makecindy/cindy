@@ -242,4 +242,88 @@ describe('teammate learning receipt ownership', () => {
     expect(rows.map((r) => r.kind)).toEqual(['memory', 'skill']);
     expect(rows[0].title).toBe('先讲结论 · 简短说明');
   });
+
+  it('attributes confirmed ACP native edits, streaming input patches, and move destinations for V2 teammates', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'native-acp-'));
+    try {
+      const dir = path.join(root, '.cindy', 'memory');
+      await mkdir(dir, { recursive: true });
+      const body = '---\ntitle: Tea\ndescription: Drink\ntype: user\n---\noolong';
+      const tracker = createBotLearningTracker();
+      const publish = vi.fn();
+      const read = vi.fn(await createProjectMemoryReceipts(root));
+      tracker.markProjectTeammate('acp-v2', read);
+      tracker.observe('acp-v2', 'i:1', publish);
+
+      // 1. Streaming ACP edit (plugin engines leave event.source unset; session.agentKind is 'acp'):
+      //    first tool_use has empty input, later acpInputPatch supplies acpLocations.
+      const patchedFile = path.join(dir, 'user_tea.md');
+      await writeFile(patchedFile, body);
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-edit-1', toolName: 'write_to_file', acpKind: 'edit', input: {} },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: {
+          toolUseId: 'acp-edit-1',
+          toolName: 'write_to_file',
+          acpKind: 'edit',
+          acpLocations: [{ path: patchedFile }],
+          acpInputPatch: true,
+          input: { TargetFile: patchedFile },
+        },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-edit-1', isError: false },
+      }, 'acp');
+
+      // 2. ACP read / execute must NOT attribute sibling memory files created elsewhere.
+      const siblingFile = path.join(dir, 'user_other.md');
+      await writeFile(siblingFile, body);
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-read-1', toolName: 'view_file', acpKind: 'read', acpLocations: [{ path: siblingFile }], input: { path: siblingFile } },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-read-1', isError: false },
+      }, 'acp');
+
+      // 3. ACP move OUT of memory must NOT attribute a recreated file at the old source path.
+      const movedOut = path.join(dir, 'user_moved.md');
+      const outside = path.join(root, 'moved.md');
+      await writeFile(movedOut, body);
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-move-1', toolName: 'move_file', acpKind: 'move', input: { source: movedOut, destination: outside } },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-move-1', isError: false },
+      }, 'acp');
+
+      // 4. Device-hosted ACP cindy_exec Write also attributes the written memory file.
+      const hostedFile = path.join(dir, 'user_hosted.md');
+      await writeFile(hostedFile, '---\ntitle: Coffee\ndescription: Drink\ntype: user\n---\nespresso');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_use',
+        data: { toolUseId: 'acp-exec-1', toolName: 'Write', mcpToolName: 'mcp:cindy_exec:Write', input: { file_path: hostedFile } },
+      }, 'acp');
+      tracker.noteToolEvent('acp-v2', 'i:1', {
+        type: 'tool_result_full',
+        data: { toolUseId: 'acp-exec-1', isError: false },
+      }, 'acp');
+
+      tracker.seal('acp-v2', 'i:1', 'reply-acp');
+      await read.mock.results[0].value;
+      expect(publish).toHaveBeenCalledExactlyOnceWith('reply-acp', [
+        { kind: 'memory', key: 'user_hosted.md', title: 'Coffee', action: 'created' },
+        { kind: 'memory', key: 'user_tea.md', title: 'Tea', action: 'created' },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

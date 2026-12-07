@@ -155,11 +155,11 @@ Cindy 记忆目前**没有自动整理**：没有定时任务，任务结束时�
 
 目标是由 Cindy 统一为所有 harness 管理记忆；各 harness 自己的记忆选项保留，但平时不出现。
 
-- **Cindy 记忆开着（默认）**：Claude Code、Codex、Pi 的普通任务共用 Cindy 记忆，Claude Code、Codex
+- **Cindy 记忆开着（默认）**：Claude Code、Codex、Pi 与插件提供的 ACP harness（如 Antigravity）的普通任务共用 Cindy 记忆，Claude Code、Codex
   的原生记忆不生效。设置里只显示「Cindy」一行，原生记忆的两行**不显示**。
 - **Cindy 记忆关着**：设置里才出现「Claude Code」「Codex」两行，各有开关和重置，控制各自的原生记忆
   （默认开，即关掉 Cindy 后回落到原生记忆）。再打开 Cindy，两行收起，已存的选择保留。
-- **Pi 没有自己的记忆**，也没有单独一行：Pi 任务用不用记忆只看 Cindy 开关。
+- **Pi 与插件 ACP harness 没有独立的原生记忆设置行**：它们的任务用不用 Cindy 记忆统一看 Cindy 开关（V2 项目模式伙伴仍由伙伴自己的记忆开关与 Cindy 总开关各管一份，见 §9；共享会话在上下文压缩刷新时也保持剥离账号级索引，访客轮次的记忆确认与保存/读取回执与内置引擎同口径）。
 - **存量设置**：`memory-settings.json` 里的 `claudeCode` / `codex` 照旧生效；旧版本的 `pi` 字段读取时
   忽略，不改写文件，也不算「改过设置」。
 - Agent 可调的设置项（`memory` 设置分区）是 `maker`、`claudeCode`、`codex` 三个字段；与界面一致，

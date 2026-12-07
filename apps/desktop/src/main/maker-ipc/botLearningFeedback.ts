@@ -143,9 +143,24 @@ export function observeBotLearningTurn(session: Session, generation?: number) {
 /** Feed only the local foreground incarnation; child/background events cannot claim saves. */
 export function observeBotLearningEvent(session: Session, event: AgentEvent) {
   if (session.remoteHostId || event.turnScope === 'background' || event.agentMeta?.parentUuid
-    || (event.type !== 'tool_use' && event.type !== 'tool_result_full')
     || (event.sessionInstanceId !== undefined && event.sessionInstanceId !== session.instanceId)
     || (event.sessionTurnGeneration !== undefined && event.sessionTurnGeneration !== session.getTurnGeneration())) return;
+  if (event.type === 'status') {
+    const data = event.data as { isRunning?: unknown; manualCompact?: unknown } | null | undefined;
+    // Arm the turn tracker as soon as the foreground turn starts running (matching Host
+    // turn-executor), so out-of-band HTTP MCP calls from external ACP plugin engines
+    // arriving before/without a stdio tool_use event never drop save or read receipts.
+    if (data?.isRunning === true && !(event.source === 'codex' && data.manualCompact === true)) {
+      observeBotLearningTurn(session, event.sessionTurnGeneration);
+    }
+    return;
+  }
+  if (event.type !== 'tool_use' && event.type !== 'tool_result_full') return;
   if (event.type === 'tool_use') observeBotLearningTurn(session, event.sessionTurnGeneration);
-  botLearningTracker.noteToolEvent(session.id, learningTurnIdentity(session, event.sessionTurnGeneration), event);
+  botLearningTracker.noteToolEvent(
+    session.id,
+    learningTurnIdentity(session, event.sessionTurnGeneration),
+    event,
+    session.agentKind,
+  );
 }

@@ -426,30 +426,39 @@ export class AcpAgent extends BaseAgent {
       throw new AgentStartupStoppedError(new AcpRequiredMcpUnavailableError(missingRoleServers));
     }
 
+    const isIsolatedCompanion = Boolean(isolatedBotProfile(opts.botRuntimeProfile));
     // Only a host-provided companion profile supplies the identity for this chat.
+    // Isolated legacy companions carry their own frozen `bot:` memory snapshot in
+    // companionBriefing; V2 project-mode companions (`projectContext: true`) load
+    // project + account memory via `loadMemoryContext`, matching Claude/Codex/Pi.
     const companionBriefing = !reviewMode && opts.botRuntimeProfile ? [
       opts.botProfilePrompt ?? '',
       opts.botProfileContextPrompt ?? '',
-      memoryEnabled && opts.makerMemoryIndexSnapshot?.trim()
+      memoryEnabled && isIsolatedCompanion && opts.makerMemoryIndexSnapshot?.trim()
         ? opts.makerMemoryIndexSnapshot
         : '',
       opts.botUserProfilePrompt ?? '',
     ].filter((part) => part.trim()).join('\n\n') : '';
-    // Ordinary local and remote-hosted ACP tasks load Cindy Maker Memory the same way built-in
-    // engines do (loadMemoryContext). Companion profiles already assemble their memory snapshot in
-    // companionBriefing; resumed sessions defer reading unless compaction recovery runs.
-    const memoryBriefingAvailable = memoryEnabled && !opts.botRuntimeProfile
+    // Ordinary tasks and V2 project-context companions (local and remote-hosted) load
+    // Cindy Maker Memory the same way built-in engines do (loadMemoryContext). Isolated
+    // legacy companions already assemble their memory snapshot in companionBriefing;
+    // resumed sessions defer reading unless compaction recovery runs.
+    const memoryBriefingAvailable = memoryEnabled && !isIsolatedCompanion
       && (opts.makerMemoryIndexSnapshot !== undefined
         || opts.makerMemoryProjectDir !== undefined
         || (Boolean(this.deps.makerMemory) && !hosted));
-    const loadMemoryForBriefing = async (preferLiveLocalIndex: boolean): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
+    const loadMemoryForBriefing = async (): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
       if (!memoryBriefingAvailable) return null;
       try {
+        // Keep any explicit caller-supplied snapshot (e.g., shared-conversation
+        // account-index withholding or device-hosted snapshot) even on compaction
+        // refresh; dropping it to undefined would call getPromptIndex() live without
+        // withholdUser and leak account memory into a shared conversation.
         return await loadMemoryContext({
           manager: this.deps.makerMemory,
           scopeKey: memoryScopeKey,
           hosted: !!hosted,
-          snapshot: preferLiveLocalIndex && !hosted && this.deps.makerMemory ? undefined : opts.makerMemoryIndexSnapshot,
+          snapshot: opts.makerMemoryIndexSnapshot,
           projectDirectory: opts.makerMemoryProjectDir,
         });
       } catch (error) {
@@ -482,7 +491,7 @@ export class AcpAgent extends BaseAgent {
       ].filter(Boolean).join('\n\n');
       return raw ? defusePluginEngineSlashMentions(raw, names) : '';
     };
-    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing(false) : null;
+    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing() : null;
     // The built-in engines learn the installed plugins and Skills from their system prompt and native
     // Skill loading; a plugin engine is told in the briefing instead (user decision 2026-11-24). An
     // isolated companion keeps its own frozen capability set and gets neither, as on the built-in
@@ -505,7 +514,7 @@ export class AcpAgent extends BaseAgent {
     ].filter((part) => part.trim()).join('\n\n');
     const refreshDurableBriefing = reviewMode ? undefined : async (acceptedMcpServers: readonly string[]) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
-        loadMemoryForBriefing(true),
+        loadMemoryForBriefing(),
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];

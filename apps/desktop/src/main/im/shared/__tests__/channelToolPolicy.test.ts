@@ -115,6 +115,9 @@ describe('channel policy for Cindy memory in guest turns', () => {
     ['bare inner action', 'memory_list', {}],
     ['nested dispatcher', 'mcp__other__call_tool', { name: 'memory_write', args: {} }],
     ['session search on the memory server', 'mcp__cindy_memory__call_tool', { name: 'session_search', args: { query: 'x' } }],
+    ['ACP colon wire format', 'mcp:cindy_memory:call_tool', { name: 'session_search', args: { query: 'x' } }],
+    ['ACP triple-underscore wire format', 'cindy_memory___call_tool', { name: 'session_search', args: { query: 'x' } }],
+    ['ACP single-underscore wire format without input', 'mcp_cindy_memory_call_tool', undefined],
   ];
 
   it.each(memoryCalls)('treats %s as a memory call', (_label, toolName, input) => {
@@ -134,6 +137,9 @@ describe('channel policy for Cindy memory in guest turns', () => {
   it('keeps tool discovery and unrelated tools outside the memory rule', () => {
     expect(isCindyMemoryToolCall('mcp__cindy_memory__list_tools', {})).toBe(false);
     expect(isCindyMemoryToolCall('mcp:cindy_memory', { toolParams: { name: 'list_tools', args: {} } })).toBe(false);
+    expect(isCindyMemoryToolCall('mcp:cindy_memory:list_tools', {})).toBe(false);
+    expect(isCindyMemoryToolCall('cindy_memory___list_tools', {})).toBe(false);
+    expect(isCindyMemoryToolCall('mcp_cindy_memory_list_tools', {})).toBe(false);
     expect(isCindyMemoryToolCall('mcp__cindy_scheduler__call_tool', { name: 'schedule_list', args: {} })).toBe(false);
     expect(isCindyMemoryToolCall('Read', { file_path: 'memory_notes.md' })).toBe(false);
     expect(channelGuestForceConfirmToolCall('Read', { file_path: 'notes.md' })).toBe(false);

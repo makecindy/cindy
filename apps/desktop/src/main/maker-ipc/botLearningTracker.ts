@@ -10,8 +10,80 @@ import {
 
 type NativeReceiptReader = (writtenPaths: readonly string[]) => Promise<BotLearningReceipt[]>;
 
+const ACP_EDIT_PATH_KEYS: ReadonlySet<string> = new Set([
+  'path',
+  'file_path',
+  'filepath',
+  'target_file',
+  'targetfile',
+  'target_path',
+  'targetpath',
+  'notebook_path',
+  'notebookpath',
+  'file',
+  'filename',
+]);
+
+const ACP_MOVE_DEST_PATH_KEYS: ReadonlySet<string> = new Set([
+  'new_path',
+  'newpath',
+  'destination',
+  'destination_path',
+  'destinationpath',
+  'dest',
+  'dst',
+  'to',
+  'move_path',
+  'movepath',
+]);
+
+function collectStringPaths(value: unknown, out: Set<string>): void {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed) out.add(trimmed);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (trimmed) out.add(trimmed);
+      }
+    }
+  }
+}
+
+function collectAcpWritePaths(value: Record<string, unknown>, input: Record<string, unknown>): string[] {
+  const mcpToolName = typeof value.mcpToolName === 'string' ? value.mcpToolName : '';
+  if (mcpToolName === 'mcp:cindy_exec:Write' || mcpToolName === 'mcp:cindy_exec:Edit') {
+    return typeof input.file_path === 'string' && input.file_path.trim() ? [input.file_path.trim()] : [];
+  }
+  const acpKind = value.acpKind;
+  if (acpKind !== 'edit' && acpKind !== 'move') return [];
+  const out = new Set<string>();
+  const allowedKeys = acpKind === 'move' ? ACP_MOVE_DEST_PATH_KEYS : ACP_EDIT_PATH_KEYS;
+  if (acpKind === 'edit' && Array.isArray(value.acpLocations)) {
+    for (const loc of value.acpLocations) {
+      if (loc && typeof loc === 'object' && typeof (loc as { path?: unknown }).path === 'string') {
+        const trimmed = (loc as { path: string }).path.trim();
+        if (trimmed) out.add(trimmed);
+      }
+    }
+  }
+  for (const [key, field] of Object.entries(input)) {
+    if (allowedKeys.has(key.toLowerCase())) collectStringPaths(field, out);
+  }
+  return [...out];
+}
+
 /** Only native file tools identify writes reliably; shell output cannot prove a path. */
-function nativeWritePaths(event: AgentEvent, input: Record<string, unknown>, name: unknown): string[] {
+function nativeWritePaths(
+  event: AgentEvent,
+  value: Record<string, unknown>,
+  input: Record<string, unknown>,
+  name: unknown,
+  agentKind?: string,
+): string[] {
   if (event.source === 'codex' && name === 'file_change' && Array.isArray(input.changes)) {
     return input.changes.flatMap(change => {
       if (!change || typeof change !== 'object') return [];
@@ -21,6 +93,11 @@ function nativeWritePaths(event: AgentEvent, input: Record<string, unknown>, nam
       const target = kind.type === 'update' && typeof kind.move_path === 'string' ? kind.move_path : path;
       return target.trim() ? [target] : [];
     });
+  }
+  // Plugin-provided ACP engines intentionally leave AgentEvent.source unset (session.ts:575);
+  // identify them via session.agentKind === 'acp' or ACP-specific tool metadata when source is unset.
+  if (agentKind === 'acp' || (event.source === undefined && (typeof value.acpKind === 'string' || typeof value.mcpToolName === 'string'))) {
+    return collectAcpWritePaths(value, input);
   }
   const file = event.source === 'pi' && (name === 'write' || name === 'edit') ? input.path
     : event.source === 'claude-code' && (name === 'Write' || name === 'Edit' || name === 'MultiEdit') ? input.file_path
@@ -34,7 +111,7 @@ interface Turn {
   receipts: BotLearningReceipt[];
   memoryReads: MemoryReadReceipt[];
   readNative?: NativeReceiptReader;
-  pendingWrites: Map<string, { source: AgentEvent['source']; paths: string[] }>;
+  pendingWrites: Map<string, { source: string | undefined; paths: string[] }>;
   writtenPaths: Set<string>;
   publish(reply: string, receipts: BotLearningReceipt[]): void;
   publishReads?: (reply: string, reads: MemoryReadReceipt[]) => void;
@@ -72,21 +149,29 @@ export function createBotLearningTracker() {
           writtenPaths: new Set(),
         });
     },
-    noteToolEvent(sessionId: string, identity: string, event: AgentEvent) {
+    noteToolEvent(sessionId: string, identity: string, event: AgentEvent, agentKind?: string) {
       const turn = current.get(sessionId);
       if (!turn || turn.identity !== identity || event.turnScope === 'background' || event.agentMeta?.parentUuid) return;
       const data = event.data;
       if (!data || typeof data !== 'object' || Array.isArray(data)) return;
       const value = data as Record<string, unknown>;
       if (typeof value.toolUseId !== 'string' || !value.toolUseId) return;
+      const sourceKey = agentKind ?? event.source;
       if (event.type === 'tool_use') {
-        const input = value.input;
-        if (!input || typeof input !== 'object' || Array.isArray(input)) return;
-        const paths = nativeWritePaths(event, input as Record<string, unknown>, value.toolName);
-        if (paths.length) turn.pendingWrites.set(value.toolUseId, { source: event.source, paths });
+        const input = value.input && typeof value.input === 'object' && !Array.isArray(value.input)
+          ? (value.input as Record<string, unknown>)
+          : {};
+        const paths = nativeWritePaths(event, value, input, value.toolName, agentKind);
+        if (paths.length) {
+          const existing = turn.pendingWrites.get(value.toolUseId);
+          const merged = existing && existing.source === sourceKey
+            ? [...new Set([...existing.paths, ...paths])]
+            : paths;
+          turn.pendingWrites.set(value.toolUseId, { source: sourceKey, paths: merged });
+        }
       } else if (event.type === 'tool_result_full') {
         const pending = turn.pendingWrites.get(value.toolUseId);
-        if (!pending || pending.source !== event.source) return;
+        if (!pending || pending.source !== sourceKey) return;
         turn.pendingWrites.delete(value.toolUseId);
         // Unknown/omitted results are not proof that a file tool succeeded.
         if (value.isError === false && !value.outputOmitted)

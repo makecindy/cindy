@@ -242,8 +242,9 @@ export function channelForceConfirmMutatingToolCall(toolName: string, input: unk
 const MEMORY_ACTION_NAME_RE = /^memory_[a-z_]+$/;
 
 /**
- * 是不是对 cindy_memory 的一次调用 (只读的发现入口 list_tools 除外)。覆盖三种形态:
- * Claude / Pi 的 `mcp__cindy_memory__<tool>`、Codex 的 `mcp:cindy_memory` + toolParams、
+ * 是不是对 cindy_memory 的一次调用 (只读的发现入口 list_tools 除外)。覆盖四种形态:
+ * Claude / Pi / 规范化 ACP 的 `mcp__cindy_memory__<tool>`、Codex 的 `mcp:cindy_memory` + toolParams、
+ * 其它 ACP 线格式 (`mcp:cindy_memory:<tool>` / `cindy_memory___<tool>` / `mcp_cindy_memory_<tool>`)、
  * 以及任何包装里内层动作名是 `memory_*` 的调用。认不准时按「是」处理 (多确认一次)。
  */
 export function isCindyMemoryToolCall(toolName: string, input: unknown): boolean {
@@ -254,6 +255,15 @@ export function isCindyMemoryToolCall(toolName: string, input: unknown): boolean
   if (normalized === 'mcp:cindy_memory') {
     const inner = record(record(input)?.toolParams)?.name;
     return !(typeof inner === 'string' && inner.toLowerCase() === 'list_tools');
+  }
+  if (normalized.startsWith('mcp:cindy_memory:')) {
+    return normalized !== 'mcp:cindy_memory:list_tools';
+  }
+  if (normalized.startsWith('cindy_memory___')) {
+    return normalized !== 'cindy_memory___list_tools';
+  }
+  if (normalized.startsWith('mcp_cindy_memory_')) {
+    return normalized !== 'mcp_cindy_memory_list_tools';
   }
   if (MEMORY_ACTION_NAME_RE.test(toolLeafName(toolName))) return true;
   for (const inner of unwrapInnerCalls(toolName, input)) {

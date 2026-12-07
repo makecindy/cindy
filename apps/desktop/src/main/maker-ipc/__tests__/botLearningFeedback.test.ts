@@ -36,8 +36,13 @@ vi.mock('../../device-link/sharedTaskDispatch.js', () => ({
 vi.mock('../../im/shared/channelSessionLanes.js', () => ({
   isSharedChannelSession: () => false,
 }));
-import { learningReceiptPublisher, memoryReadReceiptPublisher } from '../botLearningFeedback.js';
-import { createBotLearningTracker } from '../botLearningTracker.js';
+import {
+  learningReceiptPublisher,
+  learningTurnIdentity,
+  memoryReadReceiptPublisher,
+  observeBotLearningEvent,
+} from '../botLearningFeedback.js';
+import { botLearningTracker, createBotLearningTracker } from '../botLearningTracker.js';
 const memory = {
   kind: 'memory' as const,
   key: 'preference',
@@ -169,4 +174,46 @@ it('persists memoryReads separately from botLearning, deduplicates reads, and st
   await drain();
   expect(h.patch).not.toHaveBeenCalled();
   expect(h.broadcast).not.toHaveBeenCalled();
+});
+
+it('arms receipt tracking on foreground running status so ACP HTTP MCP calls before tool_use keep save and read receipts', async () => {
+  h.session = { source: 'desktop', botRole: null };
+  const fakeSession = {
+    id: 'acp-session-race',
+    instanceId: 'acp-inst',
+    agentKind: 'acp',
+    remoteHostId: null,
+    getTurnGeneration: () => 3,
+  } as unknown as Parameters<typeof observeBotLearningEvent>[0];
+
+  // Codex manualCompact must NOT arm a new turn.
+  observeBotLearningEvent(fakeSession, {
+    type: 'status',
+    source: 'codex',
+    sessionInstanceId: 'acp-inst',
+    sessionTurnGeneration: 3,
+    data: { isRunning: true, manualCompact: true },
+  });
+  const droppedRead = botLearningTracker.captureRead(fakeSession.id);
+  droppedRead({ key: 'ignored.md', title: 'Ignored', scope: 'user' });
+
+  // ACP foreground running status (AgentEvent.source is intentionally unset for plugin engines)
+  // arms the turn BEFORE any tool_use arrives on stdio.
+  observeBotLearningEvent(fakeSession, {
+    type: 'status',
+    sessionInstanceId: 'acp-inst',
+    sessionTurnGeneration: 3,
+    data: { status: 'running', isRunning: true },
+  });
+  const onRead = botLearningTracker.captureRead(fakeSession.id);
+  const onWrite = botLearningTracker.capture(fakeSession.id);
+  onRead({ key: 'user_pref.md', title: 'User Pref', scope: 'user' });
+  onWrite({ kind: 'memory', key: 'project_rule.md', title: 'Project Rule', action: 'created', scope: 'project' });
+  botLearningTracker.seal(fakeSession.id, learningTurnIdentity(fakeSession, 3), 'acp-reply-1');
+  await drain();
+
+  expect(h.meta.memoryReads).toEqual([{ key: 'user_pref.md', title: 'User Pref', scope: 'user' }]);
+  expect(h.meta.botLearning).toEqual([
+    { kind: 'memory', key: 'project_rule.md', title: 'Project Rule', action: 'created', scope: 'project' },
+  ]);
 });

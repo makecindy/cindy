@@ -167,7 +167,7 @@ export function createHostMemoryReceipts(opts?: {
       return;
     }
     if (event.type === 'tool_use') observeTurn(session, event.sessionTurnGeneration, history);
-    tracker.noteToolEvent(session.id, turnIdentity(session, event.sessionTurnGeneration), event);
+    tracker.noteToolEvent(session.id, turnIdentity(session, event.sessionTurnGeneration), event, session.agentKind);
   }
 
   function sealTurn(session: Session, event: AgentEvent | undefined, replyId: string | undefined) {
