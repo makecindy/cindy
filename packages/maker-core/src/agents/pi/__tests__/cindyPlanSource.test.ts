@@ -93,7 +93,12 @@ describe('cindy-plan extension source', () => {
     });
 
     expect(result.content).toEqual([
-      { type: 'text', text: '3 items · 1 in progress · 1 pending · 1 completed' },
+      {
+        type: 'text',
+        text:
+          '3 items · 1 in progress · 1 pending · 1 completed '
+          + 'Call TodoWrite again whenever an item finishes or the plan changes; keep exactly one in_progress.',
+      },
     ]);
     // The result travels back through every later request; never echo the list.
     expect(result.content[0]?.text).not.toContain('inspect source');
@@ -103,6 +108,16 @@ describe('cindy-plan extension source', () => {
     const tool = await loadExtension();
     const result = await tool.execute('call-2', { todos: [] });
     expect(result.content).toEqual([{ type: 'text', text: 'Todo list cleared.' }]);
+  });
+
+  it('reminds non-empty submissions to keep the list current, but not clear calls', async () => {
+    const tool = await loadExtension();
+    const update = await tool.execute('call-3', {
+      todos: [{ content: 'implement tool', status: 'completed' }],
+    });
+    expect(update.content[0]?.text).toContain('Call TodoWrite again');
+    const cleared = await tool.execute('call-4', { todos: [] });
+    expect(cleared.content[0]?.text).toBe('Todo list cleared.');
   });
 
   it('rejects malformed input instead of storing a partial list', async () => {

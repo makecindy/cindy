@@ -1514,7 +1514,11 @@ import {
   rememberSessionLastLiveUsage,
 } from './sessionLastLiveUsage.js';
 import { clearSealedCodexPlanState, readCodexPlanState } from '../localDb/codexPlanState.js';
-import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from './planReconcile.js';
+import {
+  buildCompletedPlanGuardNote,
+  buildPlanReconcileNote,
+  summarizeOpenPlan,
+} from './planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { readReplyQuoteNote, REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
@@ -23222,20 +23226,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     reconcileCreateOptsWithDb: reconcileCreateOptsAgainstDb,
     peekPendingHandoff: (sessionId, retryClientId) => agentHandoffPending.peek(sessionId, retryClientId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
-    peekPlanReconcileNote: async (sessionId) => {
-      const snapshot = await enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, () =>
-        readCodexPlanState(sessionId),
-      );
-      if (!snapshot) return null;
-      if (snapshot.state === 'sealed') {
-        return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
-      }
-      const openSteps = snapshot.plan
-        .filter((item) => item.status !== 'completed')
-        .map((item) => item.step);
-      if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
-      return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
-    },
+    peekPlanReconcileNote: (sessionId) =>
+      enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, async () => {
+        const snapshot = await readCodexPlanState(sessionId);
+        if (snapshot) {
+          if (snapshot.state === 'sealed') {
+            return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+          }
+          const openSteps = snapshot.plan
+            .filter((item) => item.status !== 'completed')
+            .map((item) => item.step);
+          if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
+          return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
+        }
+        // Pi harness 没有引擎计划快照管道(TodoWrite 不写 codexPlanState),退回
+        // 通用扫描兜底,与 IM/hook runner 同一条 summarizeOpenPlan 路径(maker-shared
+        // 本来就认 TodoWrite)。只服务 pi 会话:claude 引擎自带 TodoWrite 使用间隔
+        // 提醒,codex 走上面的快照,都不必承担每次发送的扫描成本。扫描与快照读
+        // 同一个 FIFO key,不会读到上一条回复尚未落库的行。
+        const [row] = await getDbClient()
+          .drizzle.select({ agentKind: sessions.agentKind })
+          .from(sessions)
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        if (row?.agentKind !== 'pi') return null;
+        const summary = summarizeOpenPlan(await listMessagesForAgentHandoff(sessionId, 1000));
+        return summary ? { note: buildPlanReconcileNote(summary) } : null;
+      }),
     consumeSealedPlanReconcileNote: (sessionId, turnId) =>
       enqueueDurableWrite(`plan-seal-consume:${sessionId}:${turnId}`, () =>
         clearSealedCodexPlanState(sessionId, turnId),

@@ -46,6 +46,30 @@ describe('summarizeOpenPlan', () => {
     });
   });
 
+  it('reconciles a pi TodoWrite plan without any snapshot pipeline', () => {
+    // Pi harness 没有 update_plan 快照管道(见 register 的 peekPlanReconcileNote
+    // 兜底):扫描直接认 TodoWrite 工具行的 input.todos,不需要 tool_result 配对。
+    const summary = summarizeOpenPlan([
+      row('user', { text: '继续' }),
+      row('tool_use', {
+        toolUseId: 'call_todo_1',
+        toolName: 'TodoWrite',
+        input: {
+          todos: [
+            { content: 'Pull upstream', status: 'completed' },
+            { content: 'Rebase PRs', status: 'in_progress' },
+            { content: 'Package build', status: 'pending' },
+          ],
+        },
+      }),
+    ]);
+
+    expect(summary).toEqual({
+      openSteps: ['Rebase PRs', 'Package build'],
+      totalSteps: 3,
+    });
+  });
+
   it('returns null when there is no plan at all', () => {
     expect(summarizeOpenPlan([row('user', { text: 'hi' })])).toBeNull();
   });
