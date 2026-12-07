@@ -1,6 +1,6 @@
 import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DL_SUBSCRIBE_CHANNEL } from '@cindy/device-link';
+import { CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1, DL_SUBSCRIBE_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 
 vi.mock('electron', () => ({
   app: { getAppPath: () => '/tmp/cindy-test/app', getPath: () => '/tmp/cindy-test', getVersion: () => 'test' },
@@ -12,7 +12,8 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, setSessionsSubscribedListener, pushSessionActivityToController } from '../dispatch.desktop';
-import { SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
+import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
+import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import * as subscriptions from '../subscriptions';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import type { SharedTaskHost } from '../sharedTaskHost';
@@ -139,6 +140,56 @@ describe('shared task metadata uses only its authorized task subscription', () =
       expect(transport.sendPush).not.toHaveBeenCalled();
       // Same-account clients reread turn changes on reconnect instead of replaying notices.
       expect(__testing.queuedPushesFor('own-task')).toEqual([]);
+    }
+  });
+
+  it('keeps copied Worker activity off legacy guests, including after offline admission and downgrade', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    const id = 'shared-worker-copy';
+    grants.set(guestA, id);
+    const topic = `session:${id}` as const;
+    subscriptions.subscribe(guestA, [topic], 'legacy', []);
+    const running = {
+      sessionId: id, phase: 'running', compactDetail: 'Starting', recordStatus: 'active',
+      startedAtMs: 1, lastActivityAtMs: 1, currentActionSummary: 'Starting', attention: false,
+      workflow: null, turnGeneration: null, gracefulStopState: 'none', source: 'live',
+    } satisfies AgentIslandSessionActivity;
+    const relay = new SessionActivityRelay(payload => {
+      // Simulate an actual copied projection, rather than testing the exact
+      // relay object against its WeakSet mark.
+      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, structuredClone(payload));
+    }, { isOrcaWorker: sessionId => sessionId === id });
+    const ordinaryRelay = new SessionActivityRelay(() => {});
+    try {
+      relay.publish([running]);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(transport.sendPush).not.toHaveBeenCalled();
+
+      const capability = CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1;
+      subscriptions.subscribe(guestA, [topic], 'modern', [capability]);
+      subscriptions.clearController(guestA);
+      relay.publish([]);
+      const queued = __testing.queuedPushesFor(guestA);
+      expect(queued).toEqual([{
+        channel: SESSION_ACTIVITY_CHANNEL, topic, requiresOrcaWorkerActivity: true,
+        payload: { sessionId: id, phase: 'completed', compactDetail: '', attention: false },
+      }]);
+
+      // Even if a later authoritative ordinary turn replaces the recent-ID
+      // classification, an already-admitted Worker frame retains its gate.
+      ordinaryRelay.publish([running]);
+      expect(isOrcaWorkerActivityPayload(queued[0].payload)).toBe(false);
+      const result = __testing.handleSubscriptionFrame(guestA, {
+        channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: [topic], capabilities: [] }],
+      });
+      expect(result.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(__testing.queuedPushesFor(guestA)).toEqual([]);
+      expect(transport.sendPush).not.toHaveBeenCalled();
+    } finally {
+      relay.dispose();
+      ordinaryRelay.dispose();
     }
   });
 

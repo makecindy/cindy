@@ -25,6 +25,7 @@ import {
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -724,12 +725,12 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
     expect(accepted).not.toHaveBeenCalled();
   });
-  it('declares history projection support in the host accept, including for legacy controllers', () => {
+  it('declares history projection and Worker activity support in the host accept, including for legacy controllers', () => {
     const client = mkClient();
     __testing.setActiveClient(client as never);
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-1', undefined);
     expect(client.sendLinkAccept).toHaveBeenCalledWith('ctrl-a', 'open-1', expect.objectContaining({
-      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1]),
+      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
     }));
   });
 
