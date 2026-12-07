@@ -264,6 +264,9 @@ export interface PiTranslateContext {
    * 重新判定思考/正文。
    */
   streamPhase: 'thinking' | 'generating' | null;
+  /** 驻留窗内被推迟的阶段文案; 窗口结束后补发。 */
+  deferredStatusText: string | null;
+  deferredStatusTimer: ReturnType<typeof setTimeout> | null;
   generationDurationMs: number;
   /** Open generation interval start; 0 while tools/user waits own the turn. */
   generationOpenAt: number;
@@ -415,6 +418,8 @@ export function createPiTranslateContext(
     turnStartPhraseActive: false,
     lastStatusPushAt: 0,
     streamPhase: null,
+    deferredStatusText: null,
+    deferredStatusTimer: null,
     generationDurationMs: 0,
     generationOpenAt: 0,
     generationTimingReliable: true,
@@ -520,11 +525,13 @@ function settlePiRun(ctx: PiTranslateContext): void {
   ctx.pendingPriceVariants = [];
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
   stopPiGenerationHeartbeat(ctx);
+  clearDeferredPhaseStatus(ctx);
 }
 
 /** Release translator-owned resources when a Pi session ends outside a normal turn boundary. */
 export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   stopPiGenerationHeartbeat(ctx);
+  clearDeferredPhaseStatus(ctx);
   ctx.isStreaming = false;
   ctx.pendingHostTurnStartToken = null;
   clearPiHostAbortRequests(ctx);
@@ -630,14 +637,57 @@ export function pushPiTurnStartReset(
  * 两道防抖缺一不可: 同名文案重复推会把状态条刷成洪水, 阶段切换无下限则会在动画
  * 浮现到一半时被改写, 看起来像闪烁。
  */
+/** 丢掉排队中的阶段文案: 阶段已被新文案顶替, 或整轮结束, 它都不该再出现。 */
+function clearDeferredPhaseStatus(ctx: PiTranslateContext): void {
+  if (ctx.deferredStatusTimer) {
+    clearTimeout(ctx.deferredStatusTimer);
+    ctx.deferredStatusTimer = null;
+  }
+  ctx.deferredStatusText = null;
+}
+
+function scheduleDeferredPhaseStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+  delayMs: number,
+): void {
+  clearDeferredPhaseStatus(ctx);
+  ctx.deferredStatusText = text;
+  const timer = setTimeout(() => {
+    ctx.deferredStatusTimer = null;
+    const pending = ctx.deferredStatusText;
+    ctx.deferredStatusText = null;
+    if (!pending || ctx.lastRunningStatus === pending) return;
+    ctx.lastStatusPushAt = Date.now();
+    pushStatus(queue, ctx, pending, true);
+  }, delayMs);
+  const unref = (timer as { unref?: () => void }).unref;
+  if (typeof unref === 'function') unref.call(timer);
+  ctx.deferredStatusTimer = timer;
+}
+
 function pushPiPhaseStatus(
   queue: AsyncQueue<AgentEvent>,
   ctx: PiTranslateContext,
   text: string,
 ): void {
-  if (ctx.lastRunningStatus === text && !ctx.turnStartPhraseActive) return;
+  if (ctx.lastRunningStatus === text && !ctx.turnStartPhraseActive) {
+    clearDeferredPhaseStatus(ctx);
+    return;
+  }
   // turn-start 昵称短语不被驻留下限拦: 它本来就只该占住空白期。
-  if (!ctx.turnStartPhraseActive && Date.now() - ctx.lastStatusPushAt < PI_STATUS_MIN_DWELL_MS) return;
+  if (!ctx.turnStartPhraseActive) {
+    const elapsed = Date.now() - ctx.lastStatusPushAt;
+    if (elapsed < PI_STATUS_MIN_DWELL_MS) {
+      // 被驻留窗拦下的切换不能直接丢: 调用方已经把阶段状态机推进了, 同一阶段的后续
+      // delta 不会再触发推送, 丢掉就等于整段停在旧文案上(例如思考一闪而过之后, 十秒
+      // 的正文仍在显示「正在思考…」)。推迟到窗口结束再补发。
+      scheduleDeferredPhaseStatus(queue, ctx, text, PI_STATUS_MIN_DWELL_MS - elapsed);
+      return;
+    }
+  }
+  clearDeferredPhaseStatus(ctx);
   ctx.turnStartPhraseActive = false;
   ctx.lastStatusPushAt = Date.now();
   pushStatus(queue, ctx, text, true);
@@ -667,6 +717,8 @@ function pushStatus(
   },
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
+  // 整轮已收口, 排队中的阶段文案不得在结束后把状态条重新点亮。
+  else clearDeferredPhaseStatus(ctx);
   queue.push({
     type: 'status',
     data: {
@@ -1283,8 +1335,13 @@ function translatePiEventInternal(
         ctx.tokenSpeed.finishUnreportedRequest();
         ctx.lastCalibratedTokens = meterTokens;
       }
-      // 不在这里推文案: 上一阶段(思考中/生成中/工具)还没结束, 回归默认文案会让状态条
-      // 在同一轮里闪回「正在工作…」。
+      // 结算用量必须随一次 status 出去: 本消息之后再没有它的用量帧, 不推的话后面
+      // 只跑工具、不生成正文的阶段会一直显示这条消息之前的 token 数。
+      // 结算文案取当前真实阶段: 驻留窗拦下的新阶段已经发生, 回落到旧文案会让
+      // 整条消息的结算停在上一个阶段(快速回包时停在「正在思考…」)。
+      const settledStatusText = ctx.deferredStatusText ?? ctx.lastRunningStatus;
+      clearDeferredPhaseStatus(ctx);
+      pushStatus(queue, ctx, settledStatusText, true);
       return;
     }
 
@@ -1704,6 +1761,9 @@ function translatePiEventInternal(
     case 'compaction_end': {
       const compact = ctx.activeCompaction;
       ctx.activeCompaction = null;
+      // 压缩收尾必须把文案切走: 之后的 message_start 只重推 lastRunningStatus, 若它仍是
+      // Compacting..., 整个等待期都会停在「正在压缩…」。失败/取消同样要切。
+      if (ctx.lastRunningStatus === PI_STATUS_COMPACTING) ctx.lastRunningStatus = PI_STATUS_THINKING;
       const belongsToCurrentTurn = !compact || compact.generation === ctx.turnGeneration;
       const background = !belongsToCurrentTurn || (compact?.background ?? !ctx.isStreaming);
       const compactScope = background ? { turnScope: 'background' as const } : undefined;

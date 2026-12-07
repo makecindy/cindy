@@ -2170,6 +2170,70 @@ describe('pi translator', () => {
     }
   });
 
+  it('replays a phase the dwell window deferred instead of dropping it', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      // 思考阶段刚推过 100ms 就开始出正文: 驻留窗把切换拦下。
+      vi.advanceTimersByTime(100);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '正文' } }), queue, ctx);
+      expect(statuses()).not.toContain('Generating...');
+      // 窗口结束必须补发: 该阶段的后续 delta 不会再触发推送, 丢掉就等于整段正文
+      // 都停在「正在思考…」。
+      vi.advanceTimersByTime(200);
+      expect(statuses().at(-1)).toBe('Generating...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles a message on the current phase instead of the generic working label', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'ok' } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: {
+        role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop',
+        usage: { input: 1, output: 1 }, duration: 400,
+      } }), queue, ctx);
+      const settled = events.filter((e) => e.type === 'status').at(-1)!.data as { status: string };
+      expect(settled.status).toBe('Generating...');
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('leaves the compacting label once compaction ends', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      translatePiEvent(ev({ type: 'compaction_start' }), queue, ctx);
+      expect(ctx.lastRunningStatus).toBe('Compacting...');
+      translatePiEvent(
+        ev({ type: 'compaction_end', reason: 'manual', result: { tokensBefore: 100, estimatedTokensAfter: 20 } }),
+        queue,
+        ctx,
+      );
+      // 压缩收尾若把 lastRunningStatus 留在 Compacting..., 下一个请求开始时会把
+      // 「正在压缩…」重新点亮, 整个等待期都停在压缩文案上。
+      expect(ctx.lastRunningStatus).toBe('Thinking...');
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect((events.filter((e) => e.type === 'status').at(-1)!.data as { status: string }).status)
+        .toBe('Thinking...');
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   it('reads Pi v0.83 generation duration from timestamp with a live heartbeat', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
