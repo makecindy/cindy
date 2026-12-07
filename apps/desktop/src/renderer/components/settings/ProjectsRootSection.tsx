@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Folder, Info, RotateCcw } from 'lucide-react';
+import { Folder, Info, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SETTINGS_HINT, SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
@@ -17,7 +17,7 @@ const SOURCE_BADGE_KEYS: Record<ProjectsRootState['source'], string> = {
 };
 
 /** Where "New project…" puts project folders. Unset follows the suggestion; nothing default is stored. */
-export function ProjectsRootSection() {
+export function ProjectsRootSection({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation();
   const [state, setState] = useState<ProjectsRootState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -52,36 +52,56 @@ export function ProjectsRootSection() {
   };
 
   if (!api) return null;
+  const description = t('settings.about.storage.projectsRootDescription');
+  const row = (
+    <SettingsRow
+      wrap
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          <span role="heading" aria-level={3}>{t('settings.about.storage.projectsRootTitle')}</span>
+          {embedded && (
+            <Tip text={description}>
+              <span
+                tabIndex={0}
+                className="inline-flex items-center rounded-full text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                aria-label={description}
+              >
+                <Info size={13} aria-hidden />
+              </span>
+            </Tip>
+          )}
+        </span>
+      }
+      tag={state && <Badge>{t(SOURCE_BADGE_KEYS[state.source])}</Badge>}
+      hint={state && (
+        <span className="flex min-w-0 items-center gap-1.5 font-mono text-12" title={state.path}>
+          <Folder size={13} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
+          <span className="min-w-0 select-text truncate">{state.path}</span>
+        </span>
+      )}
+      trailing={
+        <div className="flex shrink-0 items-center gap-1.5">
+          {state?.source === 'setting' && (
+            <Tip text={t('settings.about.storage.projectsRootReset')}>
+              <Button data-settings-search-action="Restore the suggested projects folder" variant="secondary" tone="quiet" size="sm" compact className="w-7 px-0" disabled={busy} aria-label={t('settings.about.storage.projectsRootReset')} onClick={() => void update('reset')}>
+                <RotateCcw size={14} aria-hidden />
+              </Button>
+            </Tip>
+          )}
+          <Button variant="secondary" size="sm" compact disabled={busy} onClick={() => void update('choose')}>
+            {t('settings.about.storage.projectsRootChoose')}
+          </Button>
+        </div>
+      }
+    />
+  );
+  if (embedded) return row;
   return (
     <SettingsCard>
-      <SettingsRow
-        wrap
-        title={<span role="heading" aria-level={3}>{t('settings.about.storage.projectsRootTitle')}</span>}
-        tag={state && <Badge>{t(SOURCE_BADGE_KEYS[state.source])}</Badge>}
-        hint={state && (
-          <span className="flex min-w-0 items-center gap-1.5" title={state.path}>
-            <Folder size={15} className="shrink-0" aria-hidden />
-            <span className="min-w-0 select-text truncate">{state.path}</span>
-          </span>
-        )}
-        trailing={
-          <div className="flex shrink-0 items-center gap-2">
-            {state?.source === 'setting' && (
-              <Tip text={t('settings.about.storage.projectsRootReset')}>
-                <Button data-settings-search-action="Restore the suggested projects folder" variant="secondary" tone="quiet" size="sm" className="w-7 px-0" disabled={busy} aria-label={t('settings.about.storage.projectsRootReset')} onClick={() => void update('reset')}>
-                  <RotateCcw size={15} aria-hidden />
-                </Button>
-              </Tip>
-            )}
-            <Button variant="secondary" size="md" className="gap-1.5" disabled={busy} onClick={() => void update('choose')}>
-              {t('settings.about.storage.projectsRootChoose')}<ChevronRight size={14} aria-hidden />
-            </Button>
-          </div>
-        }
-      />
+      {row}
       <SettingsBlock>
         <p className={cn('flex items-start gap-1.5', SETTINGS_HINT)}>
-          <Info size={13} className="mt-0.5 shrink-0" aria-hidden />{t('settings.about.storage.projectsRootDescription')}
+          <Info size={13} className="mt-0.5 shrink-0" aria-hidden />{description}
         </p>
       </SettingsBlock>
     </SettingsCard>

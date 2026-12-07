@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Folder, Info, RotateCcw } from 'lucide-react';
+import { Folder, Info, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { SETTINGS_HINT, SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
@@ -14,7 +14,7 @@ import { storageManagementCardSettings } from './StorageManagementCard.settings-
 import { useSettingDefinition } from './useSettingDefinition';
 
 /** Where Agent task exports are saved without asking. Unset keeps the save dialog. */
-export function TaskExportDirectorySection() {
+export function TaskExportDirectorySection({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation();
   const setting = useSettingDefinition(storageManagementCardSettings.taskExportDirectory);
   // The setting is per account: a result belongs to the owner generation it was read for, so a
@@ -64,36 +64,60 @@ export function TaskExportDirectorySection() {
     : !state.path ? t('settings.about.storage.taskExportDirectoryUnset')
       : !state.exists ? t('settings.about.storage.taskExportDirectoryMissing') : null);
   const canReset = !!state && (state.unreadable || !!state.path);
-  return (
-    <SettingsCard {...setting.anchorProps}>
-      <SettingsRow
-        wrap
-        title={<span role="heading" aria-level={3}>{setting.title}</span>}
-        tag={badge && (
-          // Badge has no warning tone; a folder that needs attention keeps the warning text colour.
-          <Badge className={cn(warning && 'text-[var(--warning-fg)]')}>{badge}</Badge>
-        )}
-        hint={state?.path && (
-          <span className="flex min-w-0 items-center gap-1.5" title={state.path}>
-            <Folder size={15} className="shrink-0" aria-hidden />
+  const row = (
+    <SettingsRow
+      {...(embedded ? setting.anchorProps : {})}
+      wrap
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          <span role="heading" aria-level={3}>{setting.title}</span>
+          {embedded && setting.description && (
+            <Tip text={setting.description}>
+              <span
+                tabIndex={0}
+                className="inline-flex items-center rounded-full text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                aria-label={setting.description}
+              >
+                <Info size={13} aria-hidden />
+              </span>
+            </Tip>
+          )}
+        </span>
+      }
+      tag={badge && (
+        // Badge has no warning tone; a folder that needs attention keeps the warning text colour.
+        <Badge className={cn(warning && 'text-[var(--warning-fg)]')}>{badge}</Badge>
+      )}
+      hint={
+        state?.path ? (
+          <span className="flex min-w-0 items-center gap-1.5 font-mono text-12" title={state.path}>
+            <Folder size={13} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
             <span className="min-w-0 select-text truncate">{state.path}</span>
           </span>
-        )}
-        trailing={
-          <div className="flex shrink-0 items-center gap-2">
-            {canReset && (
-              <Tip text={t('settings.about.storage.taskExportDirectoryReset')}>
-                <Button data-settings-search-action="Ask for a location on each session export" variant="secondary" tone="quiet" size="sm" className="w-7 px-0" disabled={busy} aria-label={t('settings.about.storage.taskExportDirectoryReset')} onClick={() => void update('reset')}>
-                  <RotateCcw size={15} aria-hidden />
-                </Button>
-              </Tip>
-            )}
-            <Button {...setting.controlProps} variant="secondary" size="md" className="gap-1.5" disabled={busy} onClick={() => void update('choose')}>
-              {t('settings.about.storage.taskExportDirectoryChoose')}<ChevronRight size={14} aria-hidden />
-            </Button>
-          </div>
-        }
-      />
+        ) : embedded && setting.description ? (
+          <span className="text-12 text-[var(--text-tertiary)]">{setting.description}</span>
+        ) : undefined
+      }
+      trailing={
+        <div className="flex shrink-0 items-center gap-1.5">
+          {canReset && (
+            <Tip text={t('settings.about.storage.taskExportDirectoryReset')}>
+              <Button data-settings-search-action="Ask for a location on each session export" variant="secondary" tone="quiet" size="sm" compact className="w-7 px-0" disabled={busy} aria-label={t('settings.about.storage.taskExportDirectoryReset')} onClick={() => void update('reset')}>
+                <RotateCcw size={14} aria-hidden />
+              </Button>
+            </Tip>
+          )}
+          <Button {...setting.controlProps} variant="secondary" size="sm" compact disabled={busy} onClick={() => void update('choose')}>
+            {t('settings.about.storage.taskExportDirectoryChoose')}
+          </Button>
+        </div>
+      }
+    />
+  );
+  if (embedded) return row;
+  return (
+    <SettingsCard {...setting.anchorProps}>
+      {row}
       <SettingsBlock>
         <p className={cn('flex items-start gap-1.5', SETTINGS_HINT)}>
           <Info size={13} className="mt-0.5 shrink-0" aria-hidden />{setting.description}

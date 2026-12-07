@@ -982,4 +982,33 @@ describe('StorageManagementCard database cleanup', () => {
     );
     await waitFor(() => expect(document.body.dataset.appInteractionLocked).toBeUndefined());
   });
+
+  it('renders proportional composition segments, inline cache sizes, and hides auto-archive reset at defaults', async () => {
+    vi.mocked(window.electronAPI.localDb.databaseSizeWarning.measure).mockResolvedValue({
+      databaseBytes: 4 * 1024 ** 3,
+    });
+    vi.mocked(window.electronAPI.cindyMediaStorage.stats).mockResolvedValue({
+      success: true,
+      blobs: { totalCount: 3, totalBytes: 2 * 1024 ** 3, cacheCount: 1, cacheBytes: 512 * 1024 ** 2 },
+      legacy: { bytes: 0, fileCount: 0 },
+      fixedCaches: {
+        legacyImages: { bytes: 120 * 1024 ** 2, fileCount: 4 },
+        chatAttachments: { bytes: 40 * 1024 ** 2, fileCount: 2 },
+      },
+      remoteMedia: { bytes: 150 * 1024 ** 2, fileCount: 5 },
+      deadDirs: [],
+    });
+    render(<StorageManagementCard />);
+
+    const bar = await screen.findByRole('progressbar');
+    await waitFor(() => {
+      expect(bar.querySelectorAll('span').length).toBe(4);
+    });
+    expect(screen.getAllByText('120.0 MB').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('40.0 MB').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('150.0 MB')).toBeTruthy();
+    expect(screen.getByText('settings.about.storage.locationsSectionTitle')).toBeTruthy();
+    // Auto-archive defaults (enabled: false, days: 7) omit the reset button.
+    expect(screen.queryByRole('button', { name: 'taskManagement.reset' })).toBeNull();
+  });
 });
