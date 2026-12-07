@@ -257,7 +257,9 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
-vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: any) => children }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children, open, actions, onAction, onOpenChange }: any) =>
+  el('div', null, children, open && actions.map((action: { id: string; title: string }) => el('button',
+    { key: action.id, 'data-testid': `anchor.action.${action.id}`, onClick: () => { onOpenChange(false); onAction(action.id); } }, action.title))) }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
@@ -714,7 +716,7 @@ describe('group timeline', () => {
   // bot-group-chat.md「群里显示什么」/ component: alone with the group Cindy my own Cindy reads 「Cindy」,
   // and a server message without mention ids still says 「@Cindy (Me)」. Real Screen -> Timeline must
   // style the whole spelling and open my companion, not split it at 「@Cindy」 into an ambiguous name.
-  it('keeps an 「@伙伴名 (主人)」 spelling whole and opens my own companion', async () => {
+  it('keeps an 「@伙伴名 (所属用户)」 spelling whole and opens my own companion', async () => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     const data = group({ serverBacked: true, messages: [message('legacy-owner-label', 1, {
       authorKind: 'user', isSelf: true, content: '@Cindy (Me) 先看', mentions: { all: false, botIds: [] },
@@ -1123,7 +1125,11 @@ describe('group timeline', () => {
     h.insets = { top: 0, right: 59, bottom: 0, left: 0 };
     const geometry = { width: 1000, height: 800, insets: h.insets,
       regularWidth: true, regularHeight: true, barEdge: 'right' as const, regions: [], reservedRegionsSupported: false };
-    h.chat = { pending: [], ...h.chat, state: { kind: 'ready', group: group() }, online: content !== 'offline notice' };
+    h.chat = {
+      pending: [], ...h.chat, state: { kind: 'ready', group: group() },
+      online: content !== 'offline notice',
+      hostOffline: content === 'offline notice',
+    };
     const screen = () => act(async () => root.render(el(GeometryContext.Provider, { value: geometry },
       el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }))));
     await screen();
@@ -1136,7 +1142,7 @@ describe('group timeline', () => {
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(height);
     expect(h.scroll.scrollIndicatorInsets.top).toBe(height);
-    if (content === 'offline notice') { h.chat.online = true; await screen(); }
+    if (content === 'offline notice') { h.chat.online = true; h.chat.hostOffline = false; await screen(); }
     else await act(async () => shareSelectionStore.exit());
     await act(async () => header.nativeLayout!({ nativeEvent: { layout: { height: CHAT_HEADER_MIN_HEIGHT } } }));
     expect(Number(byId('headerBlur')!.dataset.height)).toBe(CHAT_HEADER_MIN_HEIGHT);
@@ -1943,7 +1949,6 @@ describe('group composer', () => {
     }));
     await type('A draft');
     await act(async () => h.row.onSelectionChange({ nativeEvent: { selection: { start: 0, end: 7 } } }));
-    await click('botGroup.avatarMention.mimi');
     expect(h.row.value).toBe('A draft');
 
     // iOS with hardware/IME typing active keeps focus without blurring (which would commit and overwrite the draft).
@@ -1968,7 +1973,32 @@ describe('group composer', () => {
     }));
   });
 
-  it.each(['ios', 'android'])('adds bot mentions from the %s screen-reader actions while a touch tap leaves the draft unchanged', async platform => {
+  // Unit: the topic's human author shares a name with a buddy. A tap must wait for an action.
+  it('opens avatar actions without changing the topic draft, then mentions the chosen human by ID', async () => {
+    h.chat.server = true;
+    const members = group().members;
+    const person = { ...members[0], botId: 'person', actorKind: 'human' as const, isSelf: false };
+    const root = message('root', 1, { authorBotId: 'person', authorName: person.name, authorKind: 'user', isSelf: false });
+    await render(group({ openPlan: null, members: [...members, person], messages: [root] }), 'ready', root.id, '');
+    await type('Draft');
+    const trigger = byId('botGroup.avatarMention.person');
+    await click('botGroup.avatarMention.person');
+    expect(h.row.value).toBe('Draft');
+    await click('anchor.action.copy');
+    expect((await import('expo-clipboard')).setStringAsync).toHaveBeenCalledWith(person.name);
+    // Closing the menu keeps the original focus target available for the next tap.
+    expect(byId('botGroup.avatarMention.person')).toBe(trigger);
+    expect(h.row.value).toBe('Draft');
+    await click('botGroup.avatarMention.person');
+    await click('anchor.action.mention');
+    expect(h.row.value).toBe(`Draft @${person.name} `);
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: `Draft @${person.name}`, mentions: { all: false, botIds: ['person'] },
+    }));
+  });
+
+  it.each(['ios', 'android'])('opens the menu on %s screen-reader activation and mentions directly with the long-press action', async platform => {
     h.platform.OS = platform;
     const data = group();
     await render(group({
@@ -1984,41 +2014,34 @@ describe('group composer', () => {
     const messageAvatar = 'botGroup.avatarMention.mimi';
     const runningAvatar = 'botGroup.avatarMention.abu';
     expect(byId('botGroup.row.m2')?.textContent).toContain('Human reply');
-    expect(byId('botGroup.avatarMention.person')).toBeNull();
+    await act(async () => holdAvatar('person'));
+    expect(h.row.value).toBe('@Person ');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@Person', mentions: { all: false, botIds: ['person'] },
+    }));
+    h.chat.act.mockClear();
     await type('A draft');
-    await click(messageAvatar);
-    await click(runningAvatar);
-    expect(h.row.value).toBe('A draft');
-
     for (const id of [messageAvatar, runningAvatar]) {
-      const node = h.accessibility.get(id);
+      const control = h.accessibility.get(id);
       await act(async () => {
-        if (platform === 'ios') node?.tap?.();
-        else if (node?.actions?.some(action => action.name === 'activate')) node.action?.({ nativeEvent: { actionName: 'activate' } });
+        if (platform === 'ios') control?.tap?.();
+        else control?.action?.({ nativeEvent: { actionName: 'activate' } });
       });
-      const expected = id === messageAvatar ? 'A draft @Ann ' : 'A draft @Ann @Ann ';
-      expect(h.row.value).toBe(expected);
+      expect(byId('anchor.action.mention')).not.toBeNull();
+      await click('anchor.action.copy');
+      expect(h.row.value).toBe('A draft');
       expect(byId(id)?.getAttribute('role')).toBe('button');
-      expect(byId(id)?.getAttribute('aria-description')).toBe('groupChat.mention.avatarHint');
-      expect(node?.actions).toContainEqual({ name: 'longpress', label: 'groupChat.mention.label' });
+      expect(control?.actions).toContainEqual({ name: 'longpress', label: 'groupChat.mention.memberAction(name=Ann)' });
     }
-
     await act(async () => h.accessibility.get(messageAvatar)?.action?.({ nativeEvent: { actionName: 'longpress' } }));
-    expect(h.row.value).toBe('A draft @Ann @Ann @Ann ');
-
-    // Real iOS VoiceOver double-tap on a button Pressable synthesizes a press event instead of onAccessibilityTap;
-    // enable onPress only while a screen reader is active, then turn it back off when the screen reader stops.
-    await act(async () => { h.screenReader = true; h.screenReaderListeners.forEach(listener => listener(true)); });
-    await click(messageAvatar);
-    await click(runningAvatar);
-    expect(h.row.value).toBe('A draft @Ann @Ann @Ann @Ann @Ann ');
-    await act(async () => { h.screenReader = false; h.screenReaderListeners.forEach(listener => listener(false)); });
-    await click(messageAvatar);
-    expect(h.row.value).toBe('A draft @Ann @Ann @Ann @Ann @Ann ');
+    await act(async () => h.accessibility.get(runningAvatar)?.action?.({ nativeEvent: { actionName: 'longpress' } }));
+    expect(byId('anchor.action.mention')).toBeNull();
+    expect(h.row.value).toBe('A draft @Ann @Ann ');
     expect(h.chat.act).not.toHaveBeenCalled();
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
-      text: 'A draft @Ann @Ann @Ann @Ann @Ann', mentions: { all: false, botIds: ['mimi', 'abu'] },
+      text: 'A draft @Ann @Ann', mentions: { all: false, botIds: ['mimi', 'abu'] },
     }));
   });
 
@@ -2783,7 +2806,7 @@ describe('group settings', () => {
   });
 
   // Owner report 2026-11-27 (unit): among same-name companions the group's own Cindy read
-  // 「伙伴 · 仅主人可用」, which is untrue of it. Desktop shows the switch's hint instead.
+  // 「伙伴 · 仅用户可用」, which is untrue of it. Desktop shows the switch's hint instead.
   it.each([true, false])('describes the group Cindy in the member list rather than as a teammate (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
@@ -3286,9 +3309,28 @@ describe('group settings', () => {
 });
 
 describe('offline computer', () => {
-  it('says the computer is offline instead of spinning, and disables actions on a loaded group', async () => {
+  it('keeps the back action on an uncached direct server group while the chat service is unreachable', async () => {
+    h.chat = { ...h.chat, server: true, online: false, hostOffline: false };
+    await render(null, 'loading');
+    expect(byId('botGroup.offline')?.textContent).toContain('groupChat.server.offline');
+    expect(byId('spinner')).toBeNull();
+    await click('botGroup.leave');
+    expect(h.leave).toHaveBeenCalledOnce();
+  });
+
+  it('says the computer is offline when confirmed offline, and stays optimistic for phone-side outages', async () => {
     vi.useFakeTimers();
-    h.chat = { pending: [], ...h.chat, online: false };
+    // Own-network outage / reconnecting: online=false but hostOffline=false stays optimistic.
+    h.chat = { pending: [], ...h.chat, online: false, hostOffline: false };
+    await render(null, 'loading');
+    expect(byId('botGroup.offline')).toBeNull();
+    expect(byId('spinner')).not.toBeNull();
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(byId('botGroup.offlineNote')).toBeNull();
+
+    // Confirmed remote computer offline: shows offline state instead of spinning and surfaces the delayed banner.
+    h.chat = { pending: [], ...h.chat, online: false, hostOffline: true };
     await render(null, 'loading');
     expect(byId('botGroup.offline')?.textContent).toContain('devices.resources.hostOffline');
     expect(byId('spinner')).toBeNull();
@@ -3333,11 +3375,9 @@ describe('direct server group presentation', () => {
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
   });
-  // Regression: server-backed groups keep canQueue=true even while merely viewing, so the top
-  // offline banner previously reused message.queue.waitingForNetwork ("Sends when you're back
-  // online") with no pending send. Unit via real BotGroupChatScreen; existing offline test only
-  // checked non-null banner presence for a computer-bridged group.
-  it('shows server connection copy in the top offline banner while keeping queue copy on pending rows', async () => {
+  // Direct server groups have no remote computer: phone/service drops stay optimistic
+  // without popping a top offline banner or labeling queued messages as waiting for network.
+  it('stays optimistic on direct server groups while keeping queued copy on pending rows', async () => {
     vi.useFakeTimers();
     const pendingRow = {
       accountId: 'acc',
@@ -3346,15 +3386,15 @@ describe('direct server group presentation', () => {
       state: 'queued' as const,
       chat: { roomId: 'g1', after: 2, input: { text: 'queued hi', mentions: [] } },
     };
-    h.chat = { pending: [], ...h.chat, server: true, online: false, canQueue: true };
+    h.chat = { pending: [], ...h.chat, server: true, online: false, hostOffline: false, canQueue: true };
     await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(byId('botGroup.offlineNote')).toBeNull();
     expect(h.row.editable).toBe(true);
     h.chat = { ...h.chat, pending: [pendingRow] };
     await render();
-    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
-    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.waitingForNetwork');
+    expect(byId('botGroup.offlineNote')).toBeNull();
+    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.queued');
     vi.useRealTimers();
   });
   // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
@@ -4798,6 +4838,117 @@ describe('main group timeline unread divider', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('stays on latest after a historyRevision rebuild once the user jumped to latest', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(201, 50), plans: [], next: '250' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    await click('botGroup.jumpToLatest');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // Reconnect/bootstrap bumps historyRevision while readSeq still lags behind tail: must stay at latest.
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(1151, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    expect(byId('botGroup.row.msg1250')).not.toBeNull();
+    expect(byId('botGroup.row.msg201')).toBeNull();
+  });
+
+  it('keeps the reading-pane spinner while online verification is in flight, falls back to cached latest when offline, and recovers cleanly after a rejected prefetch', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockRejectedValueOnce(new Error('offline network error'))
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+    const markRead = vi.fn();
+    // 1. Real hook starts { online: true, verified: false }: must NOT flash latest msg1200 before verification;
+    // keeps reading-pane spinner while speculative prefetch runs.
+    Object.assign(h.chat, {
+      server: true,
+      online: true,
+      verified: false,
+      loadReadingPage: loadForward,
+      markRead,
+      threadMeta: { shares: {}, readSeq: '200' },
+    });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).toBeNull();
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(markRead).not.toHaveBeenCalled();
+
+    // 2. Network check fails -> hook transitions to { online: false, verified: false }:
+    // immediately shows cached latest messages instead of spinning forever (still never marking read).
+    Object.assign(h.chat, { online: false, verified: false });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    expect(markRead).not.toHaveBeenCalled();
+
+    // 2b. Intermediate { online: true, verified: false } flicker while retrying must NOT unmount the latched fallback.
+    Object.assign(h.chat, { online: true, verified: false });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // 3. Network recovers -> { online: true, verified: true }: discarded rejected prefetch must NOT poison load()
+    // into a retry-only error screen; fetches fresh and lands on msg201.
+    Object.assign(h.chat, { online: true, verified: true });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledTimes(2);
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+  });
+
+  it('pins stayAtLatest when sending a message from the offline cached fallback so reconnecting does not jump back to ancient unread', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(201, 50), plans: [], next: '250' });
+    const actSpy = vi.fn(async () => ({}));
+    Object.assign(h.chat, {
+      server: true,
+      online: false,
+      canQueue: true,
+      verified: false,
+      act: actSpy,
+      loadReadingPage: loadForward,
+      threadMeta: { shares: {}, readSeq: '200' },
+    });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // Send a queued message while offline on the cached latest pane.
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('offline reply');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 13, end: 13 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'offline reply' }));
+
+    // Reconnecting and verifying must keep the user on the latest tail instead of jumping back to msg201.
+    Object.assign(h.chat, { online: true, verified: true });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    expect(byId('botGroup.row.msg201')).toBeNull();
+  });
+
+  it('does not lock stayAtLatest on an ordinary caught-up entry, so a long-background historyRevision rebuild still opens unread messages', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    // After a long background, 1000 new messages arrive and bootstrap bumps historyRevision while readSeq is still 1200.
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
   });
 
   // Unit, PR #14844 Greptile P1 #2: existing paging tests keep latestGroup fixed at 1101..1200.

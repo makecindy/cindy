@@ -26,6 +26,9 @@ import type { DeviceLinkInvokeOptions } from "../device-link/DeviceLinkContext";
 import { withTransientRemoteRetry } from "../device-link/remoteRetry";
 import { unresponsiveDevicesStore } from "../device-link/unresponsiveDevicesStore";
 import { isHostProjectOrderChannelMissing } from "@cindy/maker-shared/project-order-sync";
+import { isWorktreeChannelNotAllowedError } from "./newSessionWorktree";
+import { isRemoteRecentWorkdirRow, type RemoteRecentWorkdirRow } from "./remoteRecentWorkdirs";
+import { workspacePathsEqual } from "./workspaceSelection";
 import type { drainStashedNewSessionDraft as drainStashedDraft } from "./newSessionCreation";
 import type { restoreNewSessionDraft } from "./newSessionForm";
 
@@ -112,6 +115,7 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   | "setNewSessionPreferences"
 > {
   setNewSessionPreferencesLoaded: Setter<boolean>;
+  deferDefaultDevice?: boolean;
   setDraft: Setter<NewSessionDraft>;
   routeDeviceId: string;
   routeDeviceName: string;
@@ -132,6 +136,7 @@ export function useNewSessionWorkspacePreferences(
     newSessionPreferences,
     setNewSessionPreferences,
     newSessionPreferencesLoaded,
+    deferDefaultDevice,
     setNewSessionPreferencesLoaded,
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
@@ -177,7 +182,7 @@ export function useNewSessionWorkspacePreferences(
     };
   }, []);
   useEffect(() => {
-    if (!newSessionPreferencesLoaded) return;
+    if (!newSessionPreferencesLoaded || deferDefaultDevice) return;
     if (userTouchedDeviceRef.current) return;
     const key = [
       routeDeviceId,
@@ -195,6 +200,7 @@ export function useNewSessionWorkspacePreferences(
     );
     setDevicePickerOpen(false);
   }, [
+    deferDefaultDevice,
     deviceOptions,
     initialWorkingDir,
     newSessionPreferences?.device?.deviceId,
@@ -429,6 +435,7 @@ const REGISTERED_PROJECTS_CHANNEL = "local-db:recent-workdirs:list";
 
 /** 读不到时的稳定空列表:避免每次渲染都换引用,拖动调用方的 memo。 */
 const NO_REGISTERED_PROJECTS: RegisteredProjectRow[] = [];
+const NO_HOST_RECENT_WORKDIRS: RemoteRecentWorkdirRow[] = [];
 
 /**
  * 登记项目只是展示数据:瞬时失败最多重试 3 次,其余交给恢复后的补读,
@@ -468,8 +475,12 @@ export type RegisteredProjectsInvoke = (
 
 /** 被控端登记的项目目录 + 这次读是否已经落定。 */
 export interface RegisteredProjectsCatalog {
-  /** 登记的项目目录(还没读到时是空的)。 */
+  /** 登记的项目目录(仅保留存在的目录,还没读到时是空的)。 */
   rows: RegisteredProjectRow[];
+  /** 完整合法的宿主登记目录(含 `exists: false`,供工作区选择器展示缺失清理入口与可移除标记)。 */
+  allRows: RemoteRecentWorkdirRow[];
+  /** 本次登记目录响应是否完整合法并已成功加载(用于避免移除后被会话历史复活)。 */
+  authoritative: boolean;
   /**
    * 这次读是否已经落定:读到结果、老被控端没这个 channel、或电脑已知不可达
    * (这次读不会发生)都算落定。落定前 rows 可能还是空的,别据此认定
@@ -481,6 +492,15 @@ export interface RegisteredProjectsCatalog {
    * 否则新建的项目在清单里看不到,重开页面才会出现。
    */
   refresh: () => void;
+  /** 在远端移除最近目录成功后同步本地状态,无需立刻重发全量目录探测。 */
+  removeLocalRow: (path: string) => void;
+}
+
+function parseStrictHostRecentWorkdirs(value: unknown): { ok: true; rows: RemoteRecentWorkdirRow[] } | { ok: false } {
+  if (!Array.isArray(value) || !value.every(isRemoteRecentWorkdirRow)) {
+    return { ok: false };
+  }
+  return { ok: true, rows: value };
 }
 
 function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
@@ -521,6 +541,8 @@ export function useRegisteredProjects(
   const [state, setState] = useState<{
     deviceId: string;
     rows: RegisteredProjectRow[];
+    allRows: RemoteRecentWorkdirRow[];
+    authoritative: boolean;
     settled: boolean;
   } | null>(null);
   // 熔断打开时 invoke 会本地直拒 DEVICE_UNRESPONSIVE(永久失败,不重试);熔断恢复
@@ -548,6 +570,18 @@ export function useRegisteredProjects(
     readsRef.current.delete(deviceId);
     setRefreshToken((token) => token + 1);
   }, [deviceId]);
+  const removeLocalRow = useCallback((path: string) => {
+    if (!deviceId) return;
+    setState((previous) => (
+      previous?.deviceId === deviceId
+        ? {
+            ...previous,
+            rows: previous.rows.filter((row) => !workspacePathsEqual(row.path, path)),
+            allRows: previous.allRows.filter((row) => !workspacePathsEqual(row.path, path)),
+          }
+        : previous
+    ));
+  }, [deviceId]);
   // 页面真的卸载了才停读:依赖变化引起的重跑不算(重跑要接上在途读)。
   const unmountedRef = useRef(false);
   useEffect(() => {
@@ -571,7 +605,7 @@ export function useRegisteredProjects(
       }
       setState((previous) => previous?.deviceId === deviceId
         ? { ...previous, settled: true }
-        : { deviceId, rows: [], settled: true });
+        : { deviceId, rows: [], allRows: [], authoritative: false, settled: true });
       return;
     }
     let disposed = false;
@@ -629,22 +663,42 @@ export function useRegisteredProjects(
     read.promise.then(
       (result) => {
         if (!disposed) {
-          setState({ deviceId, rows: parseRegisteredProjects(result), settled: true });
+          const strict = parseStrictHostRecentWorkdirs(result);
+          setState(
+            strict.ok
+              ? {
+                  deviceId,
+                  rows: parseRegisteredProjects(strict.rows),
+                  allRows: strict.rows,
+                  authoritative: true,
+                  settled: true,
+                }
+              : {
+                  // 响应结构异常时不能拿部分解析结果与旧的权威缓存混拼:
+                  // 降级为非权威(清空 allRows / authoritative),避免旧权威列表
+                  // 把有效项目藏掉或残留已被主机删掉的目录。
+                  deviceId,
+                  rows: parseRegisteredProjects(result),
+                  allRows: [],
+                  authoritative: false,
+                  settled: true,
+                },
+          );
         }
         followUpIfDirty();
       },
       (error) => {
         if (disposed) return;
-        // 老被控端没有这个 channel:空列表兜底(会话推导出的项目仍在清单里)。
+        // 老被控端没有这个 channel:清空权威缓存并空列表兜底(会话推导出的项目仍在清单里)。
         // 其它失败是临时故障:保留上一次读到的行,等恢复后补读。
-        if (isHostProjectOrderChannelMissing(error)) {
-          setState({ deviceId, rows: [], settled: true });
+        if (isHostProjectOrderChannelMissing(error) || isWorktreeChannelNotAllowedError(error)) {
+          setState({ deviceId, rows: [], allRows: [], authoritative: false, settled: true });
           followUpIfDirty();
           return;
         }
         setState((previous) => previous?.deviceId === deviceId
           ? { ...previous, settled: true }
-          : { deviceId, rows: [], settled: true });
+          : { deviceId, rows: [], allRows: [], authoritative: false, settled: true });
         followUpIfDirty();
       },
     );
@@ -656,11 +710,21 @@ export function useRegisteredProjects(
   if (!state || state.deviceId !== deviceId) {
     return {
       rows: NO_REGISTERED_PROJECTS,
+      allRows: NO_HOST_RECENT_WORKDIRS,
+      authoritative: false,
       settled: !deviceId || availability === false,
       refresh,
+      removeLocalRow,
     };
   }
-  return { rows: state.rows, settled: state.settled, refresh };
+  return {
+    rows: state.rows,
+    allRows: state.allRows,
+    authoritative: state.authoritative,
+    settled: state.settled,
+    refresh,
+    removeLocalRow,
+  };
 }
 
 /**

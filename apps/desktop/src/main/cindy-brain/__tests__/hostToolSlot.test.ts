@@ -17,13 +17,15 @@ const tempDir = (prefix: string) => {
 afterAll(() => {
   for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
 });
-import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
+import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, runPluginHostToolCall, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
+import { createLiziMcpProviders } from '../../../../../../packages/lizi-mcps/src/providers.js';
 import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer.js';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { createBrowserMcpServer } from '../../../../../../packages/lizi-mcps/src/browser/server.js';
@@ -499,7 +501,7 @@ describe('plugin Host tool entry', () => {
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
-      profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
     }).runtime;
     const ghost = fixture().ghost;
     try {
@@ -1052,6 +1054,38 @@ describe('retained tool result readback', () => {
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
   });
 
+  // Unit boundary: a token delivered under a companion grant becomes unreadable
+  // when it is revoked. Task-only readback tests cannot catch that fallback.
+  it('checks the companion grant on each retained model-request page', async () => {
+    const f = fixture();
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    const store = createToolResultRetention();
+    let granted = true;
+    store.put(TOKEN, {
+      sessionId: 'companion-chat', toolUseId: '', file: keepFile('marker'), chars: 6,
+      point: 'will-model-request',
+    });
+    const page = (token: string, offset: number) =>
+      lifecycleCall(f, store, { token, offset, limit: 3 }, 'original', false);
+    const alias = store.bindCompanionReader(TOKEN, {
+      grant: 'first', pluginId: 'dashboard', isCurrent: async () => granted,
+    })!;
+    expect(alias).not.toBe(TOKEN);
+    expect(code(await page(TOKEN, 0))).toBe('PERMISSION_DENIED');
+    expect(body(await page(alias, 0))).toEqual({ ok: true, text: 'mar', nextOffset: 3, chars: 6 });
+    granted = false;
+    expect(code(await page(alias, 3))).toBe('PERMISSION_DENIED');
+
+    const nextAlias = store.bindCompanionReader(TOKEN, {
+      grant: 'second', pluginId: 'dashboard', isCurrent: async () => true,
+    })!;
+    expect(nextAlias).not.toBe(alias);
+    expect(body(await page(alias, 3))).toMatchObject({ text: '', nextOffset: null });
+    expect(body(await page(nextAlias, 3))).toMatchObject({ text: 'ker', nextOffset: null });
+    // Legacy task selection can still read the underlying original.
+    expect(body(await lifecycleCall(f, store))).toMatchObject({ text: 'marker' });
+  });
+
   it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
     const f = fixture();
     const store = createToolResultRetention();
@@ -1119,5 +1153,498 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
+  });
+
+  // Test value:
+  // - Entry & observable result: setHostToolProviders / clearHostToolProviders / createHostToolRuntime;
+  //   switching account owners replaces cached provider hostTools immediately so old owner callers are
+  //   rejected and new owner calls never observe stale owner deps.
+  // - Bug/rule basis: per-provider hostTools cache invalidation across account switches.
+  // - Coverage gap: existing tests checked cindy_computer disposal, not cached cindy_helper provider swap.
+  // - Minimal failing input & tier: two owners with distinct xdtHelper storage deps swapped via
+  //   setHostToolProviders then cleared via clearHostToolProviders; unit tier.
+  it('invalidates cached cindy_helper provider hostTools on account switch and clearHostToolProviders', async () => {
+    const makeProviders = (label: string) => createLiziMcpProviders({
+      xdtHelper: {
+        storage: {
+          call: async () => ({ ok: true, value: label }),
+        },
+      },
+    });
+    const owner1 = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    const owner2 = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+    const caller1 = { kind: 'plugin' as const, pluginId: 'p1', ...owner1 };
+    const caller2 = { kind: 'plugin' as const, pluginId: 'p1', ...owner2 };
+    onTestFinished(() => clearHostToolProviders());
+
+    setHostToolProviders(makeProviders('from-owner-1'), owner1);
+    const rt1 = createHostToolRuntime('cindy_helper', caller1);
+    expect(rt1).not.toBeNull();
+    expect(payload(await rt1!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-1' });
+    await rt1!.close();
+
+    setHostToolProviders(makeProviders('from-owner-2'), owner2);
+    expect(createHostToolRuntime('cindy_helper', caller1)).toBeNull();
+    const rt2 = createHostToolRuntime('cindy_helper', caller2);
+    expect(rt2).not.toBeNull();
+    expect(payload(await rt2!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-2' });
+    await rt2!.close();
+
+    clearHostToolProviders();
+    expect(createHostToolRuntime('cindy_helper', caller2)).toBeNull();
+  });
+});
+
+/* 测试价值（GLOBAL-BGGY-NGBV 性能回归 + 插件安全不变量）
+ * - 生产入口与可观察结果：经真实 requestPluginHostToolCall / handlePluginHostToolRequest /
+ *   withPluginSchedulerApproval / authorizePluginHostToolCall / createTaskToolCallAuthorizer 执行单次
+ *   cindy_helper 与 cindy_scheduler 宿主工具调用；断言单次调用的目标读取次数显著低于历史 ~20x 基线、
+ *   非 cindy_computer 调用不在 createRuntime 重复查盘，且跨 await 撤权与脱离 callerScope 的延迟
+ *   decision.run 仍严格拒绝（零跨调用/跨 await 批准缓存）。
+ * - Bug／规则依据：GLOBAL-BGGY-NGBV（主进程热路径 ~20x 同步查盘）；docs/dev-rules/plugin-security-and-authoring.md。
+ * - 现有覆盖缺口：既有 hostToolSlot 测试只断言功能/拒绝结果，未断言单次宿主工具调用的重复查盘上界及
+ *   脱离 callerScope 的延迟 decision.run 复核行为。
+ * - 最小失败输入：单次 cindy_helper:list_sessions（改前触发 20+ 次 getGhost）、单次 cindy_scheduler:schedule_list，
+ *   以及 authorizePluginHostToolCall 返回的 decision.run 在外部范围延迟执行后发生撤权。
+ * - tier：unit（纯内存 fixture + 真实生产入口，毫秒级）。
+ */
+describe('plugin Host tool authorization read budget and boundary rechecks', () => {
+  it('bounds getGhost reads per call across cindy_helper and cindy_scheduler while rechecking across async boundaries', async () => {
+    const f = fixture();
+    let reads = 0;
+    let createRuntimeReads = 0;
+    const countingGetGhost = () => {
+      reads++;
+      return f.ghost;
+    };
+    const commonAuthorize = createTaskToolCallAuthorizer({
+      getDb: () => ({} as never),
+      isScopeCurrent: () => true,
+      authorizePluginCall: authorizePluginHostToolCall,
+    });
+    const api = production({
+      handlePluginHostToolRequest,
+      withPluginSchedulerApproval,
+      findGhostHostToolTargetForInstanceId: countingGetGhost,
+      findGhostForInstanceId: countingGetGhost,
+      getActiveDataOwnerPushStamp: f.ports.owner,
+      ghostInstallApprovalToken: () => 'r1',
+      ownerScopedUserDataPath: () => '/fixture/private',
+      createHostToolRuntime: (server: string, caller: Extract<HostToolCaller, { kind: 'plugin' }>, _root: string, revision: string) => {
+        createRuntimeReads = reads;
+        if (server === 'cindy_computer') {
+          expect(revision).toBe('r1');
+        }
+        return {
+          describe: (name: string) => ({ name, category: server === 'cindy_scheduler' ? 'scheduler' : 'history' }),
+          call: async (name: string, args: Record<string, unknown>) => {
+            const decision = await commonAuthorize({
+              sessionId: undefined,
+              caller,
+              server: server as 'cindy_helper' | 'cindy_scheduler',
+              tool: name,
+              args,
+            });
+            if (!decision.ok) throw new Error(decision.errorCode);
+            return decision.run ? decision.run(() => f.invoke(name, args)) : f.invoke(name, args);
+          },
+          close: async () => {},
+        };
+      },
+      log: { info: vi.fn() },
+    });
+
+    reads = 0;
+    const helperRes = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
+    }, () => true);
+    expect(helperRes).toBe(f.result);
+    // Entry (1) only before createRuntime; total reads stay <= 5 (entry, post-paceIdlePoll, authorize, admit, post-close).
+    expect(createRuntimeReads).toBe(1);
+    expect(reads).toBeLessThanOrEqual(5);
+
+    reads = 0;
+    const schedRes = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_scheduler', tool: 'schedule_list', args: {},
+    }, () => true);
+    expect(schedRes).toBe(f.result);
+    expect(createRuntimeReads).toBe(1);
+    expect(reads).toBeLessThanOrEqual(5);
+
+    // Mid-call revocation across an async boundary inside operation() still fails closed.
+    f.invoke.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      f.ghost.enabled = false;
+      return f.result;
+    });
+    const revoked = await api.requestPluginHostToolCall('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
+    }, () => true);
+    expect(code(revoked as never)).toBe('PERMISSION_DENIED');
+  });
+
+  it('re-establishes caller scope and post-check when authorizePluginHostToolCall decision.run executes detached', async () => {
+    const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    const caller = { kind: 'plugin' as const, pluginId: 'dashboard', ...owner };
+    let active = true;
+    const assertCurrent = vi.fn(() => {
+      if (!active) throw new Error('PERMISSION_DENIED');
+    });
+    const call = {
+      sessionId: undefined,
+      caller,
+      server: 'cindy_helper' as const,
+      tool: 'list_sessions',
+      args: {},
+    };
+    let decision!: Awaited<ReturnType<typeof authorizePluginHostToolCall>>;
+    await runPluginHostToolCall(
+      { caller, server: 'cindy_helper', tool: 'list_sessions', argsJson: '{}', assertCurrent },
+      async () => {
+        decision = await authorizePluginHostToolCall(call);
+      },
+    );
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    // Invoking decision.run outside runPluginHostToolCall still binds callerScope and re-verifies after operation().
+    await expect(decision.run!(async () => {
+      expect(getPluginHostToolCaller()?.caller).toEqual(caller);
+      active = false;
+      return 'late-secret';
+    })).rejects.toThrow('PERMISSION_DENIED');
+  });
+
+  it('fails closed without calling findGhostForInstanceId when readInstalledInstanceTarget returns null', () => {
+    const f = fixture();
+    const fallback = vi.fn(() => f.ghost);
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => null }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBeNull();
+    expect(fallback).not.toHaveBeenCalled();
+
+    expect(findGhostTargetForInstanceIdIn({
+      getGhostManager: () => ({ readInstalledInstanceTarget: () => undefined }),
+      findGhostForInstanceId: fallback,
+    }, 'dashboard')).toBe(f.ghost);
+    expect(fallback).toHaveBeenCalledTimes(1);
+  });
+});
+
+// `model-prices` exposes the Host's public model registry reference prices to
+// approved plugins. Prices are public reference data — no user content, no
+// credentials, no system capability — so the read is exempt from host-tool
+// group approval, mirroring `lifecycle`. The projection never touches the
+// fused pricing layer: BYOK connection prices and user overrides are user
+// configuration and stay inside the Host.
+describe('plugin model price quotes', () => {
+  const price = (inputPerMtok: number) => ({
+    currency: 'USD' as const, variant: 'standard' as const, inputPerMtok,
+    outputPerMtok: inputPerMtok * 3, effectiveFrom: '2026-01-01',
+    source: { kind: 'provider-official' as const, url: 'https://example.test/prices', verifiedAt: '2026-09-11' },
+  });
+  const registry = () => ({
+    schemaVersion: 5,
+    models: [{
+      routes: [
+        { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
+        { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
+        { providerId: 'deepseek', modelId: 'deepseek-v4.1-flash', agents: ['pi'], referencePrices: [price(0.3)] },
+        { providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code', 'codex'], referencePrices: [price(3)] },
+      ],
+    }],
+  });
+  const pricesCall = (
+    f: ReturnType<typeof fixture>,
+    models: unknown,
+    tool = 'quote',
+    registryOverride?: unknown,
+  ) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'model-prices', tool, args: { models },
+  }, () => true, {
+    ...f.ports,
+    ...(registryOverride === undefined ? {} : { modelRegistry: () => registryOverride as import('@cindy/model-providers').ModelRegistry | null }),
+  });
+  const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
+    JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
+
+  it('projects public registry quotes with prefix stripping and case-insensitive names', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(f, ['GLM-5.3-Flash', 'z-ai/glm-5.3-flash', 'deepseek-v4.1-flash', 'step-5'], 'quote', registry()));
+    expect(answer.ok).toBe(true);
+    expect(answer.at).toEqual(expect.any(String));
+    expect(answer.source).toBe('model-registry');
+    const entries = Object.fromEntries(answer.quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry]));
+    // 同一价目只在一条报价上出现；`agents` 保留引擎维度。
+    expect(entries['glm-5.3-flash'].quotes).toHaveLength(1);
+    expect(entries['glm-5.3-flash'].quotes[0]).toMatchObject({ providerId: 'z-ai', modelId: 'glm-5.3-flash', inputPerMtok: 0.15, agents: ['pi'] });
+    expect(entries['z-ai/glm-5.3-flash'].quotes).toHaveLength(1);
+    expect(entries['z-ai/glm-5.3-flash'].quotes[0].modelId).toBe('glm-5.3-flash');
+    expect(entries['deepseek-v4.1-flash'].quotes[0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
+    // 目录未收录 → 空数组，显式呈现，不假装零。
+    expect(entries['step-5'].quotes).toEqual([]);
+    // Not-priced fields are projected as explicit nulls, never fabricated zeros.
+    expect(entries['glm-5.3-flash'].quotes[0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('normalizes dated anthropic wire ids and bare family aliases', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(
+      f,
+      ['anthropic/claude-sonnet-4-6-20260701', 'claude-sonnet-4-6-20260701', 'sonnet'],
+      'quote',
+      registry(),
+    ));
+    const entries = Object.fromEntries(
+      (answer.quotes as Array<{ model: string; quotes: Array<{ inputPerMtok: number }> }>).map(
+        (entry) => [entry.model, entry.quotes],
+      ),
+    );
+    // Claude Code 实际上报的带日期 wire id（含/不含 provider 前缀）都归一到稳定路由 id，
+    // 不把已有价目静默当成未收录（与宿主 getModelPriceQuote 的 Anthropic 规则同源）。
+    expect(entries['anthropic/claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
+    expect(entries['claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
+    // 裸家族别名按 registry 声明序取第一条 `claude-<family>-` 路由（服务端策展的当前家族）。
+    expect(entries['sonnet'].map((q) => q.inputPerMtok)).toEqual([3]);
+  });
+
+  it('keeps dated non-Claude ids unlisted and prefers the hinted provider for family aliases', async () => {
+    const f = fixture();
+    const registry = () => ({
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'gateway-x', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], referencePrices: [price(9)] },
+          { providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], referencePrices: [price(3)] },
+          { providerId: 'vendor', modelId: 'foo', agents: ['pi'], referencePrices: [price(1)] },
+        ],
+      }],
+    });
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['vendor/foo-20260701', 'anthropic/sonnet', 'sonnet'], 'quote', registry()))
+        .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
+    );
+    // `vendor/foo-20260701` 不是 Claude id：日期尾不得回落到 vendor/foo 的价目，保持未收录。
+    expect(entries['vendor/foo-20260701']).toEqual([]);
+    // `anthropic/sonnet` 即使网关兄弟路由声明在前，也按 provider 提示命中 anthropic 的价目。
+    expect(entries['anthropic/sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
+    // 裸别名无 provider 提示：按宿主判法逐 provider 求候选。家族别名只在 anthropic 下展开
+    // （`modelPriceQuoteCandidates` 的既有规则），gateway-x/sonnet 在宿主里同样不命中，
+    // 通道不得比宿主更宽。
+    expect(entries['sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
+  });
+
+  it('returns each quote once when a provider-prefixed name and its bare form both resolve', async () => {
+    const f = fixture();
+    const withOpenai = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['chatgpt/gpt-5.5', 'gpt-5.5'], 'quote', withOpenai))
+        .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
+    );
+    // 宿主候选会把 `chatgpt/gpt-5.5` 剥成 `gpt-5.5`，下一个 key `gpt-5.5` 又命中同一份；
+    // 聚合按报价身份去重，同一报价只出现一次（重复项会让插件重复计金额）。
+    expect(entries['chatgpt/gpt-5.5']).toHaveLength(1);
+    expect(entries['chatgpt/gpt-5.5'][0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5', inputPerMtok: 1.25 });
+    expect(entries['gpt-5.5']).toHaveLength(1);
+  });
+
+  it('keeps identical tariffs from different providers on an unqualified lookup', async () => {
+    const f = fixture();
+    const withTwo = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+          { providerId: 'gateway-x', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const entries = Object.fromEntries(
+      body(await pricesCall(f, ['gpt-5.5'], 'quote', withTwo))
+        .quotes.map((entry: { model: string; quotes: Array<{ providerId: string }> }) => [entry.model, entry.quotes]),
+    );
+    // 两家同价：每家各留一条——插件需要知道自己的路由也有价；互吞会让
+    // 第二家的用户拿不到报价。同 provider 的重复候选 key 才合并。
+    expect(entries['gpt-5.5']).toHaveLength(2);
+    expect(entries['gpt-5.5'].map((quote: { providerId: string }) => quote.providerId).sort())
+      .toEqual(['gateway-x', 'openai']);
+  });
+
+  it('keeps the engine dimension when engines carry different tariffs', async () => {
+    const f = fixture();
+    const split = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'anthropic', modelId: 'claude-opus-5', agents: ['claude-code'], referencePrices: [price(15)] },
+          { providerId: 'anthropic', modelId: 'claude-opus-5', agents: ['codex'], referencePrices: [price(12)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['claude-opus-5'], 'quote', split));
+    const quotes = answer.quotes[0].quotes as Array<{ agents: string[]; inputPerMtok: number }>;
+    // 两个引擎价目不同 → 分别成条，各带自己的引擎。引擎无关解析（Pi）按宿主既有
+    // 口径取第一条带价目的路由，因此只叠加到该条上，不会凭空造出第三种价格。
+    const byInput = Object.fromEntries(quotes.map((quote) => [quote.inputPerMtok, quote.agents]));
+    expect(byInput[15]).toEqual(['claude-code', 'pi']);
+    expect(byInput[12]).toEqual(['codex']);
+  });
+
+  it('merges identical tariffs across engines and strips only one prefix segment', async () => {
+    const f = fixture();
+    const same = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['claude-code', 'codex'], referencePrices: [price(0.15)] },
+          { providerId: 'vendor', modelId: 'vendor/glm-5.3-flash', agents: ['codex'], referencePrices: [price(0.2)] },
+        ],
+      }],
+    };
+    const merged = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', same));
+    // 同价目在 claude-code / codex / pi 下一致 → 合并一条并列出全部引擎。
+    expect(merged.quotes[0].quotes).toHaveLength(1);
+    expect(merged.quotes[0].quotes[0].agents).toEqual(['claude-code', 'codex', 'pi']);
+    // 只剥最外一层：`x/vendor/glm-5.3-flash` → `vendor/glm-5.3-flash`，不削成尾段。
+    const nested = body(await pricesCall(f, ['x/vendor/glm-5.3-flash'], 'quote', same));
+    expect(nested.quotes[0].quotes).toHaveLength(1);
+    expect(nested.quotes[0].quotes[0]).toMatchObject({ providerId: 'vendor', modelId: 'vendor/glm-5.3-flash' });
+  });
+
+  it('does not stack stripped-key quotes on top of an exact match for the same provider', async () => {
+    const f = fixture();
+    // 斜杠是 modelId 本身的一部分：完整名与剥后名都是目录里真实 route，价目不同。
+    const slashIds = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'siliconflow-cn', modelId: 'Pro/Qwen/Qwen2.5-7B-Instruct', agents: ['claude-code', 'codex'], referencePrices: [price(0.35)] },
+          { providerId: 'siliconflow-cn', modelId: 'Qwen/Qwen2.5-7B-Instruct', agents: ['claude-code', 'codex'], referencePrices: [price(0)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['Pro/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
+    // 完整 key 已精确命中 → 同 provider 不再叠加剥离 key 的另一条价目；
+    // provider-only 取价不再出现二义。
+    expect(answer.quotes[0].quotes).toHaveLength(1);
+    expect(answer.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'Pro/Qwen/Qwen2.5-7B-Instruct',
+    });
+    // 完整名查无此模型时，剥离 key 回退照常工作（另一 provider 的剥离命中不受影响）。
+    const miss = body(await pricesCall(f, ['x/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
+    expect(miss.quotes[0].quotes).toHaveLength(1);
+    expect(miss.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'Qwen/Qwen2.5-7B-Instruct',
+    });
+  });
+
+  it('keeps an unpriced exact route unpriced instead of inheriting a sibling tariff', async () => {
+    const f = fixture();
+    // 完整名在目录里真实存在（route 声明），但参考价是日期范围的：此快照无活跃价。
+    // 若无价 route 不参与精确匹配判定，剥离 key 回退会拿兄弟 route 的价目冒充。
+    const futurePrice = { ...price(0.35), effectiveFrom: '2099-01-01' };
+    const unpricedExact = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'siliconflow-cn', modelId: 'Pro/ModelX', agents: ['claude-code', 'codex'], referencePrices: [futurePrice] },
+          { providerId: 'siliconflow-cn', modelId: 'ModelX', agents: ['claude-code', 'codex'], referencePrices: [price(0.35)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['Pro/ModelX'], 'quote', unpricedExact));
+    // unpriced 保持 unpriced：不继承兄弟 route 的价目。
+    expect(answer.quotes[0].quotes).toHaveLength(0);
+    // 兄弟 route 自身仍可查价。
+    const sibling = body(await pricesCall(f, ['ModelX'], 'quote', unpricedExact));
+    expect(sibling.quotes[0].quotes).toHaveLength(1);
+    expect(sibling.quotes[0].quotes[0]).toMatchObject({
+      providerId: 'siliconflow-cn',
+      modelId: 'ModelX',
+    });
+  });
+
+  it('keeps an excluded-provider route unpriced instead of falling through to a sibling provider', async () => {
+    const f = fixture();
+    // xd route 被投影排除（XD 售价不进公开参考价层），但目录里真实存在；
+    // openai 同名模型有价。限定请求 `xd/gpt-5.5` 不得回退吃 openai 的价。
+    const xdBlocked = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'xd', modelId: 'gpt-5.5', agents: ['claude-code'], referencePrices: [price(2)] },
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['xd/gpt-5.5'], 'quote', xdBlocked));
+    expect(answer.quotes[0].quotes).toHaveLength(0);
+    // 裸名不受影响：仍聚合到 openai 的有价报价。
+    const bare = body(await pricesCall(f, ['gpt-5.5'], 'quote', xdBlocked));
+    expect(bare.quotes[0].quotes).toHaveLength(1);
+    expect(bare.quotes[0].quotes[0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5' });
+  });
+
+  it('answers unknown tools, truncates oversized batches, and skips non-string names', async () => {
+    const f = fixture();
+    expect(code(await pricesCall(f, ['x'], 'list', registry()))).toBe('UNKNOWN_TOOL');
+    const many = Array.from({ length: 80 }, (_, i) => `m${i}`);
+    const answer = body(await pricesCall(f, many, 'quote', registry()));
+    expect(answer.quotes).toHaveLength(64);
+    const messy = body(await pricesCall(f, ['ok-model', 42, null], 'quote', registry()));
+    expect(messy.quotes.map((entry: { model: string }) => entry.model)).toEqual(['ok-model']);
+    const none = body(await pricesCall(f, undefined, 'quote', registry()));
+    expect(none.quotes).toEqual([]);
+  });
+
+  it('reports an unwired pricing directory instead of an empty success', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', null));
+    // 承载进程没接上公开目录时，空成功会被当成“目录没有这个模型”，必须报不支持。
+    expect(answer.ok).toBe(false);
+    expect(answer.message).toBe('pricing_directory_unavailable');
+  });
+
+  it('carries tier and priority price structures into the projection', async () => {
+    const f = fixture();
+    const tiered = {
+      schemaVersion: 5,
+      models: [{
+        routes: [{
+          providerId: 'z-ai',
+          modelId: 'glm-5.4',
+          agents: ['pi'],
+          referencePrices: [
+            price(0.6),
+            { ...price(1.2), minInputTokens: 200_000 },
+            { ...price(1.5), variant: 'fast' as const },
+          ],
+        }],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['glm-5.4'], 'quote', tiered));
+    const quote = answer.quotes[0].quotes[0];
+    // 长上下文分档与快档价目变了算法结果，不能只保留基线价。
+    expect(quote.inputTokenPriceBands.map((band: { minInputTokens: number; inputPerMtok: number }) => [band.minInputTokens, band.inputPerMtok]))
+      .toEqual([[0, 0.6], [200_000, 1.2]]);
+    expect(quote.priority).toMatchObject({ inputPerMtok: 1.5 });
+  });
+
+  it('still requires an approved, enabled plugin', async () => {
+    const f = fixture();
+    f.ghost.enabled = false;
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
+    f.ghost.enabled = true;
+    f.ghost.approval = { state: 'invalid' };
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
   });
 });

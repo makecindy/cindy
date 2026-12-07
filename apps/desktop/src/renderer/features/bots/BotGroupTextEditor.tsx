@@ -15,6 +15,7 @@ import {
   applyPastedTextChipEdit,
   replacePastedTextChipWithPlainText,
 } from '@/components/new-chat/PastedTextChipNode';
+import { composerDocIsMultiline } from '@/components/new-chat/composerDocState';
 import {
   countPasteLines,
   isLongPasteText,
@@ -261,6 +262,7 @@ export function BotGroupTextEditor({
       get maxLength() {
         return latest.current.maxLength;
       },
+      isMultiline: () => composerDocIsMultiline(editor.state.doc),
       focus: () => editor.view.dom.focus(),
       setSelectionRange: (start, end) =>
         editor.view.dispatch(

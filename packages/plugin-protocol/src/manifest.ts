@@ -304,7 +304,7 @@ export interface GhostAgentNeeds {
   schedule?: boolean;
   /** 只读查看项目任务的列表与状态并打开任务;不含任务内容,需独立批准。 */
   observe?: boolean;
-  /** 只读查看伙伴(含主人其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。 */
+  /** 只读查看伙伴(含用户其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。 */
   companions?: boolean;
   /** 读取并修改本机模型收藏、只读最近使用的模型;不依赖 tasks,安装/更新确认中单列。 */
   modelPreferences?: boolean;
@@ -525,7 +525,7 @@ export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['w
 /** network 槽:域名白名单条数上限(声明面越小越好,超了说明设计有问题)。 */
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 /** network 槽:凭证声明条数上限。 */
-export const GHOST_NETWORK_MAX_SECRETS = 4;
+export const GHOST_NETWORK_MAX_SECRETS = 6;
 /** network 槽:多连接(connections)声明条数上限(一段意识通常只对接一种自建服务)。 */
 export const GHOST_NETWORK_MAX_CONNECTION_DECLS = 2;
 /** network 槽:每条连接声明下用户可添加的连接数上限(同时是 maxConnections 缺省值)。 */
@@ -1135,6 +1135,8 @@ export interface GhostManifest {
    * requires `node`). See `pluginFileOpener.ts`.
    */
   fileOpener?: GhostFileOpenerDecl;
+  /** Exact hostnames used only for plugin discovery (v3). */
+  linkHosts?: string[];
   /**
    * network 能力与访问范围。
    * 域名白名单 + 凭证声明由插件详情逐项展示,运行期主机代发并守门。
@@ -1334,6 +1336,34 @@ function unknownDeclarationFields(raw: Record<string, unknown>, known: readonly 
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Browser-safe WHATWG hostname normalization shared by declaration and local matching. */
+export function normalizeGhostLinkHostname(value: string): string | null {
+  const name = value.trim();
+  if (!name || /[\s\u0000-\u001f\u007f:/?#@\[\]\\*%]/u.test(name)) return null;
+  const ascii = URL.parse(`https://${name}`)?.hostname.replace(/\.$/, '');
+  if (!ascii || ascii.length > 253 || !ascii.includes('.') || ascii.endsWith('.localhost') ||
+      /^(?:[0-9]+\.){3}[0-9]+$/.test(ascii)) return null;
+  return ascii.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ? ascii : null;
+}
+
+const GHOST_LINK_HOSTS_MAX = 32;
+
+export function parseGhostLinkHosts(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > GHOST_LINK_HOSTS_MAX) return null;
+  const hosts = new Set<string>();
+  for (const item of value) {
+    const host = typeof item === 'string' ? normalizeGhostLinkHostname(item) : null;
+    if (host === null) return null;
+    hosts.add(host);
+  }
+  return Array.from(hosts);
+}
+
+/** Stored manifests may contain historical raw values. Only this projection grants discoverability. */
+export function readGhostLinkHosts(manifest: { schemaVersion: number; linkHosts?: unknown }): string[] {
+  return manifest.schemaVersion === 3 ? parseGhostLinkHosts(manifest.linkHosts) ?? [] : [];
 }
 
 const GHOST_MANIFEST_RESERVED_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -1568,6 +1598,11 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
   if (!preparation.ok) return preparation;
   const prepared = preparation.prepared;
   const raw = prepared.raw;
+  // Keep the raw v3 field through unknownV3Fields for existing manifest fingerprints.
+  if (!preserveHistoricalParameterSize && prepared.schemaVersion === 3 && raw.linkHosts !== undefined &&
+      parseGhostLinkHosts(raw.linkHosts) === null) {
+    return { ok: false, reason: `linkHosts 必须是 1–${GHOST_LINK_HOSTS_MAX} 个精确 hostname` };
+  }
   if (raw.mail !== undefined && raw.mail !== true) return { ok: false, reason: 'mail 出现时必须是 true' };
   // Keep this shape aligned with maker-shared's runtime reader parser.
   const reader = raw.mailReader as Record<string, unknown> | undefined;
@@ -2312,9 +2347,11 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
     }
     if (Object.keys(subscribe).length === 0) {
-      return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      // The only field was a discarded historical defaultOn: no subscription remains.
+      subscribe = undefined;
     }
-    if (subscribe.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
+    if (subscribe?.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
       return {
         ok: false,
         reason:

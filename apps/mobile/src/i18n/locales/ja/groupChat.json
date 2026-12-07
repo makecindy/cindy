@@ -61,7 +61,9 @@
     "all": "全員",
     "allHint": "人のみ",
     "label": "仲間をメンション",
-    "avatarHint": "この仲間を下書きの末尾にメンションします。",
+    "memberAction": "@ {{name}}",
+    "copyName": "名前をコピー",
+    "avatarHint": "タップでメンバーのメニューを開き、長押しでメンションします。",
     "allBots": "すべての仲間",
     "groupBuddyTag": "グループの仲間",
     "allBotsHint": "仲間のみ"

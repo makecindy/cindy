@@ -1,8 +1,10 @@
 import { useContext, useRef, useState, useSyncExternalStore } from 'react';
 import { MAIN_VIEW_ICONS, mainViewIconName } from '@/cindy-brain/mainViewIcons';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import { useBotProfiles } from '@/features/bots/botStore';
+import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { findBotProfileForSession } from '@/features/bots/botSessionOwners';
 import { DetachedBotMenuOwnerContext } from '../botMenuOwnerContext';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
@@ -23,6 +25,11 @@ const BOT_SECONDARY_KINDS = new Set<TabKindId>([
   'subagents',
   'background-tasks',
   'terminal',
+]);
+
+const GROUP_CHAT_ALLOWED_KINDS = new Set<TabKindId>([
+  'group-thread-list',
+  'web-browser',
 ]);
 
 export interface TabCreationSelectionOptions {
@@ -90,8 +97,11 @@ export function useTabCreationMenu({
   const session = remoteSessions.find(row => row.id === sessionId) ?? localSession;
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const pending = useRef<string | null>(null);
+  const isGroupSession = isBotGroupSidebarSessionId(sessionId);
   const items = listTabKindMenuMetas().filter(item => {
     if (item.kind.startsWith('ghost:')) return false;
+    if (isGroupSession) return GROUP_CHAT_ALLOWED_KINDS.has(item.kind);
+    if (item.kind === 'group-thread-list') return false;
     if (item.kind === 'subagents' && !subagentsAvailable) return false;
     if (item.kind === 'review' && !reviewAvailable) return false;
     if (item.kind === 'side-chat' && (isBotSession || !canOpenSideChat(session))) return false;
@@ -118,6 +128,7 @@ export function useTabCreationMenu({
       if (tab) {
         options?.onGlobalTabSelected?.(tab.id, plugin.open);
         setActiveGlobalTabId(tab.id);
+        acceptPluginViewIntent(capturePluginViewIntent(plugin.instanceId, 'panel'), plugin.ghost);
       }
       return;
     }

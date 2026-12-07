@@ -391,6 +391,46 @@ describe("model access catalog contract", () => {
         models: [{ ...embeddingModel, availability: "available" }],
       }).ok,
     ).toBe(true);
+    if (mode === "realtime") {
+      const validWithDefaults = parseListModelsResponse({
+        schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+        accountTier: "paid",
+        models: [
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" },
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-plus", availability: "available" },
+          { ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" },
+        ],
+        realtimeVoiceDefaults: {
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        },
+      });
+      expect(validWithDefaults.ok).toBe(true);
+      if (validWithDefaults.ok) {
+        expect(validWithDefaults.value.realtimeVoiceDefaults).toEqual({
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        });
+      }
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "free",
+          models: [{ ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" }],
+          realtimeVoiceDefaults: { standard: "paid-only-rt" },
+        },
+        "response.realtimeVoiceDefaults.standard",
+      );
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "paid",
+          models: [{ ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" }],
+          realtimeVoiceDefaults: {},
+        },
+        "response.realtimeVoiceDefaults",
+      );
+    }
     expect(
       parseListModelsResponse({
         schemaVersion: MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION,
@@ -1213,6 +1253,39 @@ describe('V5 display pricing extension', () => {
   it('still validates supplied model currency and preserves strict legacy shapes', () => {
     expect(parseListModelsResponse({ ...VALID_V5_RESPONSE, models: [{ ...VALID_V5_RESPONSE.models[0], displayPricing, currency: 'INVALID' }] }).ok).toBe(false);
     expect(parseListModelsResponse({ ...VALID_V4_RESPONSE, models: [{ ...VALID_V4_RESPONSE.models[0], displayPricing }] }).ok).toBe(false);
+  });
+});
+
+// Tier: unit. 协议契约：`X-Cindy-Model-Capabilities: exchange_rate` 时 V5 目录可带顶层 `exchangeRate`
+// （docs/dev-rules/protocol-compatibility/model-access-exchange-rate.md）。覆盖缺口：V5 解析器对未知顶层
+// 字段整份拒收，新字段若不进白名单，声明能力反而会丢掉整份目录；汇率是展示参考数据，格式不对只能丢掉
+// 汇率本身。最小失败输入：带合法 exchangeRate 的空 V5 目录被拒收。
+describe('V5 exchangeRate extension', () => {
+  const v5 = (extra: Record<string, unknown>) => ({
+    schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+    accountTier: 'paid',
+    models: [],
+    ...extra,
+  });
+  it('keeps a valid USD→CNY rate as a number with its publication time', () => {
+    expect(parseListModelsResponse(v5({
+      exchangeRate: { base: 'USD', quote: 'CNY', rate: '6.6699', publishedAt: '2026-11-20T00:00:00Z' },
+    }))).toEqual({
+      ok: true,
+      value: v5({ exchangeRate: { base: 'USD', quote: 'CNY', rate: 6.6699, publishedAt: '2026-11-20T00:00:00Z' } }),
+    });
+  });
+  it.each([
+    ['null', null],
+    ['another pair', { base: 'USD', quote: 'EUR', rate: '0.92', publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a numeric rate', { base: 'USD', quote: 'CNY', rate: 6.67, publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a zero rate', { base: 'USD', quote: 'CNY', rate: '0', publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a non-UTC timestamp', { base: 'USD', quote: 'CNY', rate: '6.67', publishedAt: '2026-11-20 08:00' }],
+  ])('drops %s without rejecting the catalog', (_label, exchangeRate) => {
+    expect(parseListModelsResponse(v5({ exchangeRate }))).toEqual({ ok: true, value: v5({}) });
+  });
+  it('still rejects other unknown top-level fields', () => {
+    expect(parseListModelsResponse(v5({ fxRates: {} })).ok).toBe(false);
   });
 });
 

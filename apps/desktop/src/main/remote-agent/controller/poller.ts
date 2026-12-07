@@ -15,13 +15,14 @@ import {
   REMOTE_AGENT_POLL_MIN_BYTES,
   REMOTE_AGENT_READ_WAIT_MS,
   parseRemoteAgentPollResult,
+  type RemoteAgentWalkApproval,
   type RemoteAgentErrorInfo,
   type RemoteAgentPollResult,
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
 /** 经设备互联调用对方；失败时抛出带 `code` 的错误(与 remoteBackgroundInvoke 一致)。 */
-export type RemoteAgentInvoke = (args: unknown[], options?: { beforeDispatch?: () => void }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: { beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
 
 /** 对方不可达时持续重拉的最长时间。 */
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
@@ -61,6 +62,7 @@ export interface PolledRun {
   onLost(reason: string, error: RemoteAgentErrorInfo): void;
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
+  walkApproval?(): RemoteAgentWalkApproval | undefined;
   /** Revalidate a direct-share grant through its owner, only during an existing outage. */
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   /** True only when this run can genuinely reinstall a direct-share grant (active share + same executor + unexpired lease). */
@@ -214,15 +216,22 @@ export class RemoteAgentPoller {
     void runTaskActionRequest(() => this.pollOnce());
   }
 
-  private snapshot(): Array<{ runId: string; cursor: number; hold?: true }> {
+  private snapshot() {
     const all = [...this.entries.values()].map((entry) => {
       let hold = false;
+      let walkApproval: RemoteAgentWalkApproval | undefined;
       try {
         hold = entry.run.holdsRemote?.() === true;
+        walkApproval = entry.run.walkApproval?.();
       } catch {
         // 判断失败时照常拉取，不报 hold。
       }
-      return { runId: entry.run.runId, cursor: entry.cursor, ...(hold ? { hold: true as const } : {}) };
+      return {
+        runId: entry.run.runId,
+        cursor: entry.cursor,
+        ...(hold ? { hold: true as const } : {}),
+        ...(walkApproval ? { walkApproval } : {}),
+      };
     });
     let wanted = all;
     if (all.length > REMOTE_AGENT_MAX_POLL_RUNS) {

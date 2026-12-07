@@ -46,6 +46,7 @@ const PROLOGUE = 'cindy/agent-net/device-link/2';
 const SEND_PACKET_SIZE = 1350 - UDP_RELAY_UP_OVERHEAD;
 /** 握手要在这么久内完成，否则放弃这次连接（名册外的节点收不到任何回复）。 */
 const CONNECT_TIMEOUT_MS = 3_000;
+const MAX_CONNECT_TIMEOUT_MS = 12_000;
 /** Graceful close keeps receiving for this bounded window, as NativeChannel does. */
 const DRAIN_TIMEOUT_MS = 2_000;
 /** 和核心放弃握手的时间（`dead_after_us`）一样长。 */
@@ -91,16 +92,30 @@ export interface CoreDial {
   udp?: Address;
   relayId?: string;
   preferUdp?: boolean;
+  timeoutMs?: number;
 }
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
-class CoreChannel implements PeerChannel {
+export class CoreChannel implements PeerChannel {
   readonly remoteId: string;
   private readonly events = new ChannelEvents();
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly outbound: SendStream;
+  private outbound: SendStream;
+  /** Dedicated DATA stream for guarded frames when peer supports `dataReset`, isolating `this.outbound`'s core send buffer. */
+  private guardedOutbound: SendStream | null = null;
   private readonly control: SendStream;
+  private peerDataResetState: 'unknown' | 'supported' | 'legacy' = 'unknown';
+  private get peerDataReset(): boolean { return this.peerDataResetState === 'supported'; }
+  private pendingGuarded: Array<{ bytes: Uint8Array; guard: import('./types.js').PeerChannelSendGuard; resend?: boolean }> = [];
+  private pendingGuardedBytes = 0;
+  private drainingClose = false;
+  private gracefulFinished = false;
+  private peerControlEnded = false;
+  private readonly activeInboundData = new Set<number>();
+  private readonly endedInboundData = new Set<number>();
+  private expectedCloseDataStreams: Set<number> | null = null;
+  private peerDrainTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly localCandidates: Address[];
   /** Direct or relayed, and when to probe or measure which path (pathRouter.ts, shared with the native engine's transport). */
   private readonly router: PathRouter<PeerAddress>;
@@ -125,6 +140,7 @@ class CoreChannel implements PeerChannel {
   /** This side declared `AGENT_NET_SESSION_V2`: the peer may open body streams. */
   private bodiesDeclared = false;
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
+  private readonly streamResetHandlers: Array<(surviving: import('./types.js').PeerChannelResetItem[]) => void> = [];
   private webrtcPort: AgentNetRtcPeerPort | null = null;
   private lastUnderlyingDirectUdp = false;
   private earlyRtcControls: Record<string, unknown>[] = [];
@@ -150,10 +166,10 @@ class CoreChannel implements PeerChannel {
     onRouteEvent?: (event: PathRouteEvent) => void,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
-    this.outbound = connection.openStream('normal');
-    this.outbound.write(Uint8Array.of(DATA));
+    this.outbound = this.openDataStream();
     this.control = connection.openStream('interactive');
     this.control.write(Uint8Array.of(CONTROL));
+    this.control.write(Buffer.from(`${JSON.stringify({ dataReset: true })}\n`));
     this.localCandidates = localCandidates;
     this.router = new PathRouter<PeerAddress>({
       closed: () => this.events.closed || connection.closed,
@@ -194,9 +210,10 @@ class CoreChannel implements PeerChannel {
         if (kind === null) {
           kind = chunk[0];
           chunk = chunk.subarray(1);
+          if (kind === DATA) this.activeInboundData.add(stream.id);
         }
         if (kind === DATA) {
-          if (chunk.length) this.events.data(chunk);
+          if (chunk.length) this.events.data(chunk, stream.id);
           return;
         }
         if (kind === SESSION_BODY_KIND) {
@@ -217,18 +234,55 @@ class CoreChannel implements PeerChannel {
           if (end > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
           this.onControl(text.slice(0, end));
           text = text.slice(end + 1);
-          if (this.events.closed) return;
+          if (this.connection.closed) return;
         }
         if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
       });
-      // 对端结束了它的数据流：它要走了，这一端也收尾。
+      // 对端结束了它的数据流：旧端结束 DATA 即关闭连接；支持 dataReset 的对端允许废弃旧 DATA 流并在同连接新开 DATA 流，
+      // 优雅关闭时若高优先级 CONTROL FIN 先于 DATA 尾部或新 DATA 流首包到达，等所有活跃与关闭边界声明的 DATA 流收尾（有界超时）后再关链。
       stream.on('end', () => {
-        if (kind === DATA) this.close();
+        if (kind === DATA) {
+          this.activeInboundData.delete(stream.id);
+          this.endedInboundData.add(stream.id);
+          if (!this.peerDataReset) {
+            this.close();
+          } else if (this.peerControlEnded && !this.hasPendingInboundData()) {
+            clearTimeout(this.peerDrainTimer);
+            this.peerDrainTimer = undefined;
+            this.close();
+          }
+        } else if (kind === CONTROL && this.peerDataReset) {
+          this.peerControlEnded = true;
+          if (!this.hasPendingInboundData()) {
+            clearTimeout(this.peerDrainTimer);
+            this.peerDrainTimer = undefined;
+            this.close();
+          } else if (!this.peerDrainTimer) {
+            this.peerDrainTimer = setTimeout(() => {
+              this.peerDrainTimer = undefined;
+              this.close();
+            }, DRAIN_TIMEOUT_MS);
+            this.peerDrainTimer.unref();
+          }
+        }
         if (kind === SESSION_BODY_KIND && bodyKey !== null) this.sessionBody(bodyKey, null);
       });
     });
+    connection.on('drain', () => {
+      this.scrubPendingGuarded();
+      this.tryFinishGracefulClose();
+    });
     connection.on('close', () => {
       clearTimeout(this.closeTimer); this.closeTimer = undefined;
+      clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
+      this.drainingClose = false;
+      this.gracefulFinished = true;
+      // If the underlying connection closes early (e.g. peer/dead) before reverse CONTROL or the
+      // drain deadline, hand off both still-authorized unstarted guarded frames (with original guard)
+      // and complete replacement frames (including any incomplete ones in SendStream) so nothing is dropped; settle once.
+      if (!this.handoffSuppressed) {
+        this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
+      }
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
@@ -275,14 +329,126 @@ class CoreChannel implements PeerChannel {
     }
   }
 
+  private hasPendingInboundData(): boolean {
+    if (this.activeInboundData.size > 0) return true;
+    if (this.expectedCloseDataStreams) {
+      for (const id of this.expectedCloseDataStreams) {
+        if (!this.endedInboundData.has(id)) return true;
+      }
+    }
+    return false;
+  }
+
+  private handoffSuppressed = false;
+
+  private collectIncompleteReplacements(): import('./types.js').PeerChannelResetItem[] {
+    const items: import('./types.js').PeerChannelResetItem[] = [];
+    for (const stream of [this.outbound, this.guardedOutbound]) {
+      const taken = (stream as { takeIncompleteReplacements?: () => import('./types.js').PeerChannelResetItem[] } | null)?.takeIncompleteReplacements?.();
+      if (taken?.length) items.push(...taken);
+    }
+    return items;
+  }
+
+  scrubPendingGuarded(): void {
+    if (this.connection.closed || this.pendingGuarded.length === 0) return;
+    let moved = false;
+    for (let i = 0; i < this.pendingGuarded.length;) {
+      const entry = this.pendingGuarded[i]!;
+      if (!entry.guard.isAuthorized()) {
+        this.pendingGuarded.splice(i, 1);
+        this.pendingGuardedBytes -= entry.bytes.length;
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0 && !this.gracefulFinished) {
+          this.outbound.write(replacement, undefined, entry.resend, true);
+        }
+        moved = true;
+        continue;
+      }
+      i += 1;
+    }
+    if (moved) this.tryFinishGracefulClose();
+  }
+
+  private handoffUnstartedPendingGuarded(
+    handoffReplacements = false,
+    extraHandoff: import('./types.js').PeerChannelResetItem[] = [],
+  ): void {
+    const handoff: import('./types.js').PeerChannelResetItem[] = [...extraHandoff];
+    const queued = this.pendingGuarded.splice(0);
+    this.pendingGuardedBytes = 0;
+    for (const entry of queued) {
+      if (!entry.guard.isAuthorized()) {
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0) {
+          if (!handoffReplacements && !this.gracefulFinished && !this.connection.closed) {
+            this.outbound.write(replacement, undefined, entry.resend, true);
+          } else {
+            // Old stream is closing/closed and cannot deliver new writes: hand off the sanitized
+            // unguarded replacement to the live/recovery route instead of stranding it in SendStream.
+            handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}), handoffOnClose: true });
+          }
+        }
+        continue;
+      }
+      handoff.push({ bytes: entry.bytes, guard: entry.guard, ...(entry.resend ? { resend: true } : {}) });
+    }
+    if (handoff.length > 0) {
+      for (const handler of this.streamResetHandlers) handler(handoff);
+    }
+  }
+
+  private flushPendingGuarded(state: 'supported' | 'legacy'): void {
+    if (this.peerDataResetState === 'unknown') this.peerDataResetState = state;
+    if (this.connection.closed || this.pendingGuarded.length === 0) return;
+    if (this.events.closed && !this.drainingClose) return;
+    if (this.drainingClose && !this.peerDataReset) {
+      // Legacy CONTROL arrived while draining: never mix guarded frames into draining primary DATA;
+      // hand still-authorized unstarted frames over to the replacement/recovery route with original guard.
+      this.handoffUnstartedPendingGuarded();
+      this.tryFinishGracefulClose();
+      return;
+    }
+    const queued = this.pendingGuarded.splice(0);
+    this.pendingGuardedBytes = 0;
+    for (const entry of queued) {
+      if (!entry.guard.isAuthorized()) {
+        const replacement = entry.guard.replacement;
+        if (replacement && replacement.length > 0 && !this.gracefulFinished) {
+          this.outbound.write(replacement, undefined, entry.resend, true);
+        }
+        continue;
+      }
+      if (this.peerDataReset) {
+        this.guardedOutbound ??= this.openDataStream(true);
+        this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
+      } else {
+        this.outbound.write(entry.bytes, entry.guard, entry.resend);
+      }
+    }
+    this.tryFinishGracefulClose();
+  }
+
   private onControl(line: string): void {
-    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown };
+    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown; dataReset?: unknown; closeDataStreams?: unknown };
     try {
       message = JSON.parse(line);
     } catch {
       return;
     }
     if (!message || typeof message !== 'object') return;
+    if (message.dataReset === true) {
+      this.flushPendingGuarded('supported');
+    } else if (this.peerDataResetState === 'unknown') {
+      this.flushPendingGuarded('legacy');
+    }
+    if (Array.isArray(message.closeDataStreams)) {
+      this.expectedCloseDataStreams = new Set(
+        message.closeDataStreams
+          .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+          .slice(0, 16),
+      );
+    }
     this.router.onPeerRelayVia(message);
     if (Array.isArray(message.session) && message.session.includes(AGENT_NET_SESSION_V1) && !this.sessionCapable) {
       this.sessionCapable = true;
@@ -363,20 +529,73 @@ class CoreChannel implements PeerChannel {
     this.router.onLocalNetworkChanged();
   }
 
-  send(bytes: Uint8Array): void {
-    if (this.events.closed) return;
-    if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
-    this.outbound.write(bytes);
+  private openDataStream(guarded = false): SendStream {
+    const stream = this.connection.openStream('normal');
+    stream.write(Uint8Array.of(DATA));
+    stream.onPartialRevoke((surviving) => {
+      const items = surviving as import('./types.js').PeerChannelResetItem[];
+      if (guarded && this.peerDataReset && (!this.events.closed || this.drainingClose) && !this.connection.closed) {
+        try {
+          this.guardedOutbound = null;
+          for (const entry of items) {
+            if (!entry.guard) {
+              this.outbound.write(entry.bytes, undefined, entry.resend, true);
+            } else {
+              this.guardedOutbound ??= this.openDataStream(true);
+              this.guardedOutbound.write(entry.bytes, entry.guard, entry.resend);
+            }
+          }
+          this.tryFinishGracefulClose();
+          return;
+        } catch {
+          // Fall through to connection reset if the core cannot open another stream.
+        }
+      }
+      for (const handler of this.streamResetHandlers) handler(items);
+      this.close({ drain: false });
+    });
+    return stream;
   }
 
-  get bufferedAmount(): number { return this.outbound.pendingBytes + this.control.pendingBytes; }
+  send(bytes: Uint8Array, guard?: import('./types.js').PeerChannelSendGuard, resend?: boolean, handoffOnClose = false): void {
+    if (this.events.closed) return;
+    if (this.pendingGuarded.length > 0) this.scrubPendingGuarded();
+    if (guard && !guard.isAuthorized()) {
+      if (!guard.replacement || guard.replacement.length === 0) return;
+      bytes = guard.replacement;
+      guard = undefined;
+      handoffOnClose = true;
+    }
+    if (this.bufferedAmount + bytes.length > MAX_CHANNEL_PENDING_BYTES) throw new Error('AGENT_NET_TRANSPORT_BACKPRESSURE');
+    if (guard) {
+      if (this.peerDataResetState === 'supported') {
+        this.guardedOutbound ??= this.openDataStream(true);
+        this.guardedOutbound.write(bytes, guard, resend);
+        return;
+      }
+      if (this.peerDataResetState === 'unknown') {
+        // Capability not yet received from peer CONTROL line: keep guarded frames isolated off `this.outbound`
+        // until the peer's initial CONTROL line arrives.
+        this.pendingGuarded.push({ bytes: bytes.slice(), guard, ...(resend ? { resend: true } : {}) });
+        this.pendingGuardedBytes += bytes.length;
+        return;
+      }
+    }
+    this.outbound.write(bytes, guard, resend, handoffOnClose);
+  }
 
-  onData(handler: (bytes: Uint8Array) => void): void {
+  get bufferedAmount(): number { return this.outbound.pendingBytes + (this.guardedOutbound?.pendingBytes ?? 0) + this.pendingGuardedBytes + this.control.pendingBytes; }
+
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.events.onData(handler);
   }
 
   onClose(handler: () => void): void {
     this.events.onClose(handler);
+  }
+
+  onStreamReset(handler: (surviving: import('./types.js').PeerChannelResetItem[]) => void): void {
+    this.streamResetHandlers.push(handler);
   }
 
   onDrain(handler: () => void): void {
@@ -536,25 +755,67 @@ class CoreChannel implements PeerChannel {
     this.pathHandlers.push(handler);
   }
 
+  private tryFinishGracefulClose(): void {
+    if (!this.drainingClose || this.gracefulFinished || this.connection.closed) return;
+    if (this.pendingGuarded.length > 0) return;
+    // Keep primary `this.outbound` and `this.control` open while `guardedOutbound` still has
+    // unhanded bytes that could trigger `onPartialRevoke` and need to write a replacement frame
+    // onto `this.outbound` or reopen `guardedOutbound` before announcing final `closeDataStreams`.
+    if (this.guardedOutbound && this.guardedOutbound.pendingBytes > 0) return;
+    this.finishGracefulClose();
+  }
+
+  private finishGracefulClose(): void {
+    if (this.gracefulFinished || this.connection.closed) return;
+    this.gracefulFinished = true;
+    // Always announce opened DATA streams before CONTROL FIN (older receivers ignore unknown JSON fields),
+    // so an upgraded receiver that received our `dataReset: true` before we received its CONTROL line still
+    // receives the exact close boundary before CONTROL FIN arrives.
+    const closeDataStreams = [this.outbound.id, ...(this.guardedOutbound ? [this.guardedOutbound.id] : [])]
+      .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
+    if (closeDataStreams.length > 0) {
+      this.control.write(Buffer.from(`${JSON.stringify({ closeDataStreams })}\n`));
+    }
+    this.outbound.finish();
+    this.guardedOutbound?.finish();
+    this.control.finish();
+    if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
+  }
+
   close(options?: { drain?: boolean }): void {
     if (this.connection.closed) return;
     if (options?.drain === false) {
+      this.handoffSuppressed = true;
+      this.drainingClose = false;
+      this.gracefulFinished = true;
+      this.pendingGuarded.length = 0; this.pendingGuardedBytes = 0;
+      clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
       this.router.stop(); this.events.close();
       this.connection.close();
       return;
     }
-    if (this.events.closed) return;
+    if (this.events.closed || this.drainingClose) return;
+    this.scrubPendingGuarded();
+    this.drainingClose = true;
     this.router.stop(); this.events.close();
     // Keep `webrtcPort` attached until `connection.on('close')` fires after the drain
     // so Noise FIN/close frames can finish flushing over WebRTC.
-    this.outbound.finish();
-    this.control.finish();
-    if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
+    clearTimeout(this.peerDrainTimer);
+    this.peerDrainTimer = undefined;
+    // Keep unnegotiated guarded frames isolated off primary `this.outbound` during graceful drain,
+    // and keep `this.outbound` writable while `guardedOutbound` still has pendingBytes that may revoke.
+    this.tryFinishGracefulClose();
     // Local FIN/ACK completion does not prove the peer's already-written data
     // arrived. Retired channels keep their receiver for the same bounded grace
     // as the native transport; endpoint shutdown and explicit abort still stop
     // immediately, and a repeated graceful close never extends the deadline.
-    this.closeTimer = setTimeout(() => this.connection.close(), DRAIN_TIMEOUT_MS);
+    this.closeTimer = setTimeout(() => {
+      // Old connection is closing right now: hand off both still-authorized unstarted frames and
+      // complete replacements (including any incomplete ones in SendStream) so none are lost.
+      this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
+      this.finishGracefulClose();
+      this.connection.close();
+    }, DRAIN_TIMEOUT_MS);
     this.closeTimer.unref();
   }
 }
@@ -997,11 +1258,14 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       const connection = endpoint.connect(Buffer.from(entry.id, 'hex'), via);
       // 流的监听要在连接建好之前挂上，否则对端开流时的第一批数据没人接。
       const channel = channelFor(connection);
+      const timeoutMs = typeof target.timeoutMs === 'number' && Number.isFinite(target.timeoutMs) && target.timeoutMs > 0
+        ? Math.min(MAX_CONNECT_TIMEOUT_MS, Math.max(100, Math.round(target.timeoutMs)))
+        : CONNECT_TIMEOUT_MS;
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           connection.close();
           reject(new Error('handshake timed out'));
-        }, CONNECT_TIMEOUT_MS);
+        }, timeoutMs);
         connection.once('established', () => {
           clearTimeout(timer);
           resolve();
@@ -1033,6 +1297,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       if (udp && added.length) queryStunServers(gathering, added);
     },
     relayStalled() { relayUdp?.noteStall(); },
+    relayUdpRttMs() { return closed ? null : relayUdp?.recentRttMs ?? null; },
     relayRoute() {
       if (!relay || closed) return null;
       // 和 linkFor 里发数据报的判断是同一个：UDP 通着就走 UDP，否则走中转 WebSocket。

@@ -13,12 +13,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog, parseModelRegistry, parseModelsListResponse, modelProtocolComparison, unifiedModelEntries, type AgentKind, type CustomProviderConfig, type ProviderView } from '@cindy/model-providers';
+import { modelsAfterProviderEndpointEdit } from '../lib/customProviderEndpointEdit';
+import { isAgentSelectableModel, mergeDiscoveredRuntimeModels, buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog, parseModelRegistry, parseModelsListResponse, modelProtocolComparison, unifiedModelEntries, type AgentKind, type CustomProviderConfig, type ProviderView } from '@cindy/model-providers';
 
 
 const testI18n = vi.hoisted(() => ({ language: 'zh-CN' }));
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string, options?: { name?: string }) => key === 'settings.ghosts.detail.settingsTitle' ? options?.name ?? key : key, i18n: testI18n }),
+}));
+
+// The lazily mounted legacy plugin settings panel reads the current data owner.
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/AuthContext')>()),
+  useAuth: () => ({ mode: 'local', dataOwnerId: null }),
 }));
 
 vi.mock('@/hooks/useCodexAuth', () => ({
@@ -1882,6 +1890,40 @@ it('imports the same discovered OpenRouter identity, capabilities and prices int
   }
 });
 
+// #15641: exercise the actual wizard save and runtime projection for one Pi-only
+// preset entry with the same model offered by live discovery to all three engines (unit).
+it.each(['offline', 'discovered', 'explicit'] as const)('preserves GLM-5.4 output and engine defaults when %s', async mode => {
+  const id = 'z-ai/glm-5.4';
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const runtime of Object.values(preset.runtimes)) {
+    runtime!.models = runtime!.models.filter(model => model.id === id);
+  }
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue(mode === 'offline'
+    ? { ok: false }
+    : { ok: true, models: [{ id, name: 'GLM-5.4' }] });
+  renderWizard('openrouter');
+  fireEvent.click(await screen.findByText('settings.providers.wizard.useApiKey'));
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'fixture-openrouter-key' } });
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.next')); });
+  if (mode === 'explicit') {
+    fireEvent.click(screen.getByText('GLM-5.4'));
+    fireEvent.click(screen.getByText('GLM-5.4'));
+  }
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.finish')); });
+  expect(createCustomProvider).toHaveBeenCalledOnce();
+  const config = vi.mocked(createCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(config, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    const model = provider.models[agent]?.find(candidate => candidate.id === id);
+    if (mode === 'offline') expect(model).toBeUndefined();
+    else expect(model?.defaultEnabled).toBe(mode === 'explicit');
+  }
+});
+
 describe.each([true, false])('native defaults with discovery available=%s', discoveryAvailable => {
   it.each([
     ['openai/gpt-6-astra', 'openai-responses'],
@@ -1991,6 +2033,53 @@ it.each(['finish', 'back', 'close'] as const)('logs in without a key and handles
   const deletedBefore = vi.mocked(deleteCustomProvider).mock.calls.length;
   view.unmount();
   expect(vi.mocked(deleteCustomProvider).mock.calls.length).toBe(deletedBefore);
+});
+
+// Unit regression: login discovery reports the same model to all three engines,
+// but the saved defaults should only enable Pi unless the user reselects it.
+it.each([false, true])('keeps OpenRouter OAuth engine defaults distinct from discovery (reselected: %s)', async reselected => {
+  const id = 'z-ai/glm-5.4';
+  const agents = ['claude-code', 'codex', 'pi'] as const;
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const agent of agents) {
+    preset.runtimes[agent]!.models = preset.runtimes[agent]!.models.filter(model => model.id === id);
+  }
+  const maker = window.electronAPI.maker;
+  vi.mocked(maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  let created!: Parameters<typeof createCustomProvider>[0];
+  vi.mocked(createCustomProvider).mockImplementation(async config => { created = config; return { ok: true }; });
+  Object.assign(maker, {
+    providerOAuthLogin: vi.fn(async () => ({ ok: true })),
+    listProviders: vi.fn(async () => {
+      for (const agent of agents) {
+        if (agent !== 'pi') created.runtimes[agent]!.models = [{ id, name: 'GLM-5.4' }];
+      }
+      const provider = buildUserProvider(created, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      return { providers: [{ ...provider, connected: true }] };
+    }),
+  });
+
+  renderWizard('openrouter');
+  const authorize = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+  await act(async () => { fireEvent.click(authorize); });
+  const row = await screen.findByText('GLM-5.4');
+  if (reselected) {
+    fireEvent.click(row);
+    fireEvent.click(row);
+  }
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+  });
+
+  expect(updateCustomProvider).toHaveBeenCalledOnce();
+  const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(saved, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    expect(provider.models[agent]?.find(model => model.id === id)?.defaultEnabled).toBe(reselected);
+  }
 });
 
 it('does not discard the OAuth connection if the wizard closes while finish is saving', async () => {
@@ -2386,6 +2475,45 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
   }
+  // Renderer unit, #15359: selecting a bare transcription ID must save a media row for both engines.
+  it('groups and saves OpenAI file transcription separately from dedicated realtime and search', async () => {
+    const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api'];
+    const data = [...ids.map(id => ({ id })), { id: 'declared-model', mode: 'audio_speech', nativeApi: 'openai-audio-speech' }];
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: parseModelsListResponse({ data }, 'https://API.OpenAI.com:443/v1/models')!,
+    });
+    await enter('openai-api');
+    const group = await screen.findByText('newChat.modelSelector.category.stt');
+    const choices = within(group.nextElementSibling as HTMLElement);
+    fireEvent.click(choices.getByRole('checkbox', { name: 'gpt-transcribe' }));
+    expect(choices.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.getByText('settings.providers.models.advanced.searchModelUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    const config: CustomProviderConfig = JSON.parse(JSON.stringify(saved));
+    const pi = config.runtimes.pi!;
+    const relay = 'https://relay.example/v1';
+    pi.models = modelsAfterProviderEndpointEdit(pi.models, pi.baseUrl, relay);
+    pi.baseUrl = relay;
+    pi.models = mergeDiscoveredRuntimeModels(pi.models, parseModelsListResponse({
+      data: data.map(({ id }) => ({ id })),
+    }, relay + '/models')!);
+    const view = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    for (const agent of ['codex', 'pi'] as const) {
+      const entry = config.runtimes[agent]!.models.find(m => m.id === 'gpt-transcribe')!;
+      expect(entry.discoveredMetadata?.mode).toBeUndefined();
+      expect(entry.discoveredMetadata?.nativeApi).toBeUndefined();
+      expect(entry.defaultEnabled).not.toBe(false);
+      const rows = view.models[agent]!;
+      expect(rows.find(m => m.id === 'declared-model')).toMatchObject({ mode: 'audio_speech', nativeApi: 'openai-audio-speech' });
+      for (const id of ids) {
+        const row = rows.find(m => m.id === id)!;
+        expect(isAgentSelectableModel(row, { userProvider: true })).toBe(agent === 'pi');
+        if (agent === 'pi') expect(row.nativeApi).not.toBe('openai-audio-transcriptions');
+      }
+    }
+  });
   it('defaults to one recommended speech model, allows speech-only and does not save unchecked references', async () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
@@ -3154,6 +3282,8 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     />);
 
     await screen.findByText('settings.providers.wizard.googleGeminiSubscription.cliSetupHint');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(screen.getByRole('dialog').querySelector('webview')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
     act(() => { publish?.([makeEngineView('available', false)]); });
     fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.finish' }));

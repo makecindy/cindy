@@ -1,5 +1,6 @@
 import { MarketSourceStore } from '../sources/store';
 import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
+import type { RemoteActionInvokeRequest } from '@cindy/device-link';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +15,8 @@ import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallCons
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
+import { installRemoteTaskPluginRecommendation } from '../../../renderer/components/chat/remoteTaskPluginRecommendation.js';
+import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -91,6 +94,7 @@ const runtime = vi.hoisted(() => ({
       } | null,
   ),
   pluginApiBaseUrl: 'https://plugin.test.invalid' as string | null,
+  accessToken: 'review-test-token',
   session: {
     mode: 'cloud' as 'signed-out' | 'local' | 'cloud',
     dataOwnerId: 'user-1' as string | null,
@@ -105,6 +109,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../authManager.js', () => ({
+  getAccessToken: () => runtime.accessToken,
   getAuthState: () => ({
     user: runtime.authIdentity,
     mode: runtime.session.mode,
@@ -294,6 +299,7 @@ import { downloadVerifiedPlugin } from '../download';
 import { createOrganizationPrefixStore } from '../organizationPrefixStore';
 
 import { createPluginMarketAgentTools } from '../agentTools';
+import sceneFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/scene-wire.v3.json';
 import { extractIpcError } from '../../../shared/ipcError';
 import { pluginMarketErrorKey } from '../../../renderer/features/plugin/lib/pluginMarketErrorKey';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
@@ -307,6 +313,46 @@ beforeEach(() => {
 const PLUGIN_ID = `c${'a'.repeat(24)}`;
 const RELEASE_ID = `c${'b'.repeat(24)}`;
 const APPROVED_INSTALL_TOKEN = 'approved:00000000-0000-4000-8000-000000000001';
+
+// Unit, D6–D7: a file-only installed root copy has no market ledger ID. The
+// same root listing is excluded, while an independently installable org copy remains.
+it.each(sceneFixture.ranking.installedIdentityCases)('scene index: $case', async entry => {
+  const { candidate, installed } = entry;
+  runtime.ghosts = [{ ...ghostEntry(installed.ghostId), namespace: installed.namespace, enabled: installed.enabled }];
+  const api = new PluginMarketApi(vi.fn().mockResolvedValue({
+    schemaVersion: 1, nextCursor: null, plugins: [{
+      ...candidate, releaseId: 'release', name: 'Plugin', official: false, heatRank: null, linkHosts: ['docs.example.com'],
+    }],
+  }));
+  const service = new PluginMarketService(api);
+  const batch = await service.recommendPluginsForTask('task', 'message', { fileNames: [], hostnames: ['docs.example.com'] }, () => {});
+  if (entry.alreadyInstalled) expect(batch).toBeNull();
+  else expect(batch?.items).toEqual([{ pluginId: candidate.pluginId, releaseId: 'release', name: 'Plugin' }]);
+  expect(runtime.install).not.toHaveBeenCalled();
+});
+
+it('returns the task IDs whose recommendations were removed by a local mute', async () => {
+  const otherPluginId = `c${'c'.repeat(24)}`;
+  const plugins = [
+    { pluginId: PLUGIN_ID, ghostId: 'shared', name: 'Shared', linkHosts: ['docs.example.com'] },
+    { pluginId: otherPluginId, ghostId: 'other', name: 'Other', linkHosts: ['other.example.com'] },
+  ].map(plugin => ({
+    ...plugin, namespace: null, scope: 'public', releaseId: 'release', official: false, heatRank: null,
+  }));
+  const api = new PluginMarketApi(vi.fn().mockResolvedValue({ schemaVersion: 1, nextCursor: null, plugins }));
+  const service = new PluginMarketService(api);
+  const recommend = (taskId: string, hostnames: string[]) => service.recommendPluginsForTask(
+    taskId, 'message', { fileNames: [], hostnames }, () => {},
+  );
+  await recommend('task-a', ['docs.example.com']);
+  await recommend('task-b', ['docs.example.com', 'other.example.com']);
+  await recommend('task-c', ['other.example.com']);
+
+  await expect(service.muteTaskPluginRecommendation('task-a', PLUGIN_ID)).resolves.toEqual(['task-a', 'task-b']);
+  expect(service.taskPluginRecommendations('task-a')?.items).toEqual([]);
+  expect(service.taskPluginRecommendations('task-b')?.items.map(item => item.pluginId)).toEqual([otherPluginId]);
+  expect(service.taskPluginRecommendations('task-c')?.items.map(item => item.pluginId)).toEqual([otherPluginId]);
+});
 
 /** 手动可控 deferred,用于精确编排"安装在飞行中"的交错。 */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -359,6 +405,7 @@ afterEach(() => {
   runtime.approvedInstallEvidence.mockReset();
   runtime.approvedInstallEvidence.mockReturnValue(null);
   runtime.pluginApiBaseUrl = 'https://plugin.test.invalid';
+  runtime.accessToken = 'review-test-token';
   runtime.session = {
     mode: 'cloud',
     dataOwnerId: 'user-1',
@@ -517,6 +564,10 @@ function harness(items: VisiblePluginSummary[], removals: PluginRemovalNotice[] 
   roots.push(root);
   const ledger = new PluginMarketLedger(path.join(root, 'ledger.json'));
   const api = {
+    myReview: vi.fn(async () => ({ review: null, authorPreview: { label: 'User', avatarUrl: null } })),
+    reviews: vi.fn(),
+    putMyReview: vi.fn(),
+    deleteMyReview: vi.fn(async () => undefined),
     read: vi.fn(async (): Promise<Awaited<ReturnType<PluginMarketApi['listAll']>>> => ({
         plugins: items,
         removals,
@@ -916,18 +967,58 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.listScans).toBe(0);
   });
 
-  // Unit: acknowledged filtering avoids per-row detail reads; old-response coverage above remains the fallback.
+  // 纯宿主路由 Harness（manifest 声明 hostModelRouting）不作为「官方模型插件」出现在添加供应商向导中。tier: unit。
+  it.each([undefined, 'official-model-engines'] as const)('excludes pure harnesses with filter acknowledgement %s', async filterApplied => {
+    const standalone = summary({ id: `c${'a'.repeat(24)}`, ghostId: 'dsh-acp', publisherKind: 'official' });
+    const pureHarness = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'grok-acp', publisherKind: 'official' });
+    const hybrid = summary({ id: `c${'c'.repeat(24)}`, ghostId: 'hybrid-acp', publisherKind: 'official' });
+    const h = harness([standalone, pureHarness, hybrid]);
+    const firstPage = await h.api.catalog();
+    h.api.catalog.mockResolvedValue({ ...firstPage, nextCursor: 'next-page', filterApplied });
+    h.api.detail.mockImplementation(async (pluginId: string) => {
+      if (pluginId === standalone.id) {
+        return parsedDetail(standalone, {
+          ...manifest(standalone.ghostId),
+          node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['dsh-acp.js'] },
+          harnesses: [{ id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'dsh-acp.js' }],
+        });
+      }
+      const candidate = pluginId === pureHarness.id ? pureHarness : hybrid;
+      return parsedDetail(candidate, {
+        ...manifest(candidate.ghostId),
+        node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['grok-acp.js'] },
+        harnesses: [{
+          id: 'grok',
+          name: 'Grok Harness',
+          protocol: 'acp',
+          entry: 'grok-acp.js',
+          hostModelRouting: { protocols: ['openai-responses'] },
+          ...(candidate === hybrid ? { standaloneProvider: true } : {}),
+        }],
+      });
+    });
+    const page = await h.service.officialModelPlugins();
+    expect(page.items.map(item => item.pluginId)).toEqual([standalone.id, hybrid.id]);
+    expect(page.nextCursor).toBe('next-page');
+    await h.service.officialModelPlugins();
+    expect(h.api.detail.mock.calls).toEqual([[standalone.id], [pureHarness.id], [hybrid.id]]);
+  });
+
   it('uses an acknowledged model catalog and restarts rejected deployment cursors', async () => {
     const engine = summary({ publisherKind: 'official' });
     const h = harness([engine]);
     h.api.catalog.mockResolvedValue({ schemaVersion: 2, currentOrganization: null, plugins: [engine], nextCursor: 'filtered-next', counts: null,
       filterApplied: 'official-model-engines' });
+    h.api.detail.mockResolvedValue(parsedDetail(engine, {
+      ...manifest(engine.ghostId), node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp', entry: 'engine.js' }],
+    }));
     const result = await h.service.officialModelPlugins();
     expect(result.items.map(item => item.pluginId)).toEqual([engine.id]);
     expect(result.nextCursor).toBe('filtered-next');
     expect(result.totalOfficial).toBeNull();
     expect(h.api.catalog).toHaveBeenCalledWith(expect.objectContaining({ filter: 'official-model-engines' }));
-    expect(h.api.detail).not.toHaveBeenCalled();
+    expect(h.api.detail).toHaveBeenCalledExactlyOnceWith(engine.id);
     h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('changed'), { statusCode: 400, code: 'INVALID_PARAMS' }));
     await expect(h.service.officialModelPlugins('filtered-next')).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
     h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('access denied'), { statusCode: 403 }));
@@ -6116,6 +6207,100 @@ function recordForTest(
   };
 }
 
+// 生产入口：PluginMarketService 评价方法。实施契约 §4.3 的安装/来源/owner 边界；
+// 现有 service fixture 只覆盖安装与市场读取。最小失败输入：同名异源记录、停用旧版本、
+// 等待目录时切账号或同一账号续期。tier: unit，复用已有 harness，不新增模块初始化。
+describe('Plugin review ownership and installation', () => {
+  function reviewHarness(enabled = true) {
+    const item = summary({ namespace: null });
+    const raw = manifest(item.ghostId, '0.9.0');
+    const dir = installRuntimeGhost(raw, { enabled });
+    runtime.ghosts[0]!.namespace = null;
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(item, { namespace: null, version: '0.9.0', releaseId: 'old-release',
+      manifestDigest: ghostManifestDigest(raw), serverRoot: runtime.pluginApiBaseUrl! }));
+    h.api.putMyReview.mockImplementation(async (_id: string, body: { installedVersion: string }) => ({ review: { version: body.installedVersion }, summary: { count: 1 } }));
+    return { ...h, instanceId: installedGhostStoragePart({ manifest: raw, dir, namespace: null }) };
+  }
+  it.each([true, false])('submits the real older installed version even when enabled=%s', async enabled => {
+    const h = reviewHarness(enabled);
+    const target = await h.service.reviewTarget({ instanceId: h.instanceId });
+    expect(target.installedVersion).toBe('0.9.0');
+    await h.service.putMyReview(target, { anonymous: true, stars: 4, text: '' });
+    expect(h.api.putMyReview.mock.calls[0]?.slice(0, 2)).toEqual([PLUGIN_ID,
+      { anonymous: true, stars: 4, text: '', installedVersion: '0.9.0', installedReleaseId: 'old-release' }]);
+    expect(h.api.myReview).not.toHaveBeenCalled();
+  });
+  it('uses the renewed token when the catalog preflight refreshes the same session', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const resolve = h.api.resolve.getMockImplementation()!;
+    h.api.resolve.mockImplementationOnce(async (...args) => {
+      runtime.accessToken = 'review-test-token-renewed';
+      return resolve(...args);
+    });
+
+    await h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' });
+
+    expect(h.api.putMyReview).toHaveBeenCalledWith(PLUGIN_ID, expect.any(Object), expect.objectContaining({
+      token: 'review-test-token-renewed', serverRoot: target.serverRoot,
+    }));
+  });
+  it.each([
+    { serverRoot: 'https://other.invalid' },
+    { pluginId: `c${'c'.repeat(24)}` },
+  ])('rejects same-name wrong source %j and uninstalled targets before a write', async override => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    h.ledger.upsertInstallation({ ...Object.values(h.ledger.read().installations)[0]!, ...override });
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
+    runtime.ghosts = [];
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
+    expect(h.api.putMyReview).not.toHaveBeenCalled();
+    await h.service.deleteMyReview(target);
+    expect(h.api.deleteMyReview).toHaveBeenCalledOnce();
+  });
+  it('allows a signed-in author to read their own review after uninstall', async () => {
+    const h = reviewHarness();
+    runtime.ghosts = [];
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    expect(target).toMatchObject({ installedVersion: null, canReadOwnReview: true });
+    await h.service.myReview(target);
+    expect(h.api.myReview).toHaveBeenCalledWith(PLUGIN_ID, expect.objectContaining({ serverRoot: target.serverRoot }));
+  });
+  it('rejects invalid stars and stale owner targets without touching the service', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 0 as 1, text: '' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    runtime.session.generation++;
+    await expect(h.service.myReview(target)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.api.myReview).not.toHaveBeenCalled();
+  });
+  it('discards an in-flight result across an account change', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const pending = deferred();
+    h.api.myReview.mockImplementationOnce(async () => { await pending.promise; return { review: null, authorPreview: { label: 'User', avatarUrl: null } }; });
+    const result = h.service.myReview(target);
+    runtime.session.dataOwnerId = 'user-2';
+    runtime.session.generation++;
+    pending.resolve();
+    await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+  it('never sends a write after the owner changes during installation preflight', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const pending = deferred();
+    const resolve = h.api.resolve.getMockImplementation()!;
+    h.api.resolve.mockImplementationOnce(async (...args) => { await pending.promise; return resolve(...args); });
+    const result = h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' });
+    runtime.session.dataOwnerId = 'user-2'; runtime.session.generation++;
+    pending.resolve();
+    await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.api.putMyReview).not.toHaveBeenCalled();
+  });
+});
+
 function organizationDefaultSummary(
   overrides: Partial<VisiblePluginSummary> = {},
 ): VisiblePluginSummary {
@@ -7575,6 +7760,51 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('schedules a manual market update when the user chooses to wait for active engine turns and drains once idle', async () => {
+    const { item, h } = upgradeFixture({});
+    let turnRunning = true;
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => turnRunning });
+    try {
+      const deferPrompt = Object.assign(
+        vi.fn(async () => true),
+        { requestOutcome: vi.fn(async () => 'defer' as const) },
+      );
+      const result = await h.service.install(
+        item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferPrompt, initiator: 'user' } },
+      );
+      expect(result.deferred).toBe(true);
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+      expect(deferPrompt.requestOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runningEngineTurnCount: 1,
+          allowDeferAfterEngineTurns: true,
+        }),
+      );
+
+      const snap = await h.service.snapshot({ discoveryOnly: true });
+      expect(snap.items[0]).toMatchObject({
+        installState: 'update-available',
+        updateScheduled: true,
+      });
+
+      // Turn finishes -> notifyPluginEngineIdle drains the scheduled manual update without re-prompting.
+      h.api.download.mockRejectedValueOnce(new Error('offline'));
+      turnRunning = false;
+      await h.service.drainDeferredManualUpgrades(item.ghostId);
+      expect(h.api.download).toHaveBeenCalledTimes(1);
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(deferPrompt.requestOutcome).toHaveBeenCalledTimes(1);
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-2' });
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('updates server default installs silently even when permissions grow', async () => {
     const { h } = upgradeFixture({ defaultInstall: true, nextCapabilities: ['notify', 'fs'] });
 
@@ -8087,6 +8317,7 @@ describe('server default UI approval receipts', () => {
   it('installs a public community recommendation through the existing Host approval and package receipt', async () => {
     const h = await setup({ defaultInstall: false });
     h.item.publisherKind = 'personal';
+    h.item.marketCategory = 'knowledge';
     const { id, ghostId, currentRelease } = h.item;
     const legacyId = `c${'z'.repeat(24)}`;
     const fetcher = vi.fn().mockImplementation(async (url, options) => {
@@ -8105,7 +8336,7 @@ describe('server default UI approval receipts', () => {
     });
     const service = new PluginMarketService(new PluginMarketApi(fetcher), h.ledger);
     const local = await service.recommendations(undefined, 'public');
-    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', sourceType: 'server', installState: 'not-installed' }]);
+    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', marketCategory: 'knowledge', sourceType: 'server', installState: 'not-installed' }]);
     const current = () => () => true;
     const host = new RemotePluginManagement({
       list: () => h.manager.list(), capture: current, captureReceipt: current,
@@ -8195,6 +8426,62 @@ describe('server default UI approval receipts', () => {
       expect(h.read()!.uiCapabilityApproved).toBe(answer === 'confirmed' ? true : undefined);
     }
     expect(prompt).toHaveBeenCalledOnce();
+  });
+
+  // #15138 / 4793776383, unit: task-card installs must carry the device's page
+  // consent capability through the real Host transaction to the package receipt.
+  // Manual market tests do not cover this recommendation entry or old targets.
+  it.each(['confirmed', 'declined', 'legacy', 'no-pages'] as const)('records task recommendation page approval: %s', async outcome => {
+    const h = await setup({ defaultInstall: false, ...(outcome === 'no-pages' ? { historicalMcpApps: null } : {}) });
+    const current = () => () => true;
+    const host = new RemotePluginManagement({
+      list: () => h.manager.list(), capture: current, captureReceipt: current,
+      setEnabled: async () => {}, uninstall: async () => {},
+      market: {
+        snapshot: () => h.service.snapshot({ discoveryOnly: true }),
+        detail: id => h.service.detail(id),
+        install: (id, options, prompt, assertCurrent, assertScope) =>
+          h.service.install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
+      },
+      ...(outcome === 'legacy' ? {} : { ui: { approve: async () => false, defer: () => {}, suppressed: () => false } }),
+    });
+    const invoke = vi.fn(async (_device: string, _channel: string, [request]: [RemoteActionInvokeRequest]) => {
+      const response = await host.invoke('fixture-controller', request);
+      const receipt = response.result as PluginManagementReceipt;
+      const ready = receipt.phase === 'running' ? await vi.waitFor(async () => {
+        const next = await host.invoke('fixture-controller', { ...request,
+          actionId: 'management:operation', input: { operationId: receipt.operationId } });
+        expect((next.result as PluginManagementReceipt).phase).not.toBe('running');
+        return next;
+      }) : response;
+      // Device Link serializes the payload before the renderer receives it.
+      return JSON.parse(JSON.stringify(ready));
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    try {
+      const confirm = vi.fn(async ({ facts }: GhostInstallConsentRequest) => {
+        if (facts.kind !== 'install') throw new Error('Expected first install');
+        expect(facts.permissions.some(item => item.key === 'ui:pages')).toBe(outcome !== 'no-pages');
+        return outcome !== 'declined';
+      });
+      const { id, name, currentRelease } = h.item;
+      const install = installRemoteTaskPluginRecommendation('task-host', { pluginId: id, name, releaseId: currentRelease.id },
+        confirm, new AbortController().signal);
+      if (outcome === 'declined') {
+        await expect(install).rejects.toThrow('[MUTATION_CANCELLED]');
+        expect(h.manager.list()).toEqual([]);
+      } else {
+        await install;
+        expect(h.read()!.uiCapabilityApproved).toBe(outcome === 'confirmed' ? true : undefined);
+      }
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls.map(([, , [request]]) => request.actionId)).toEqual([
+        'management:ui-consent', 'management:begin', 'management:answer',
+      ]);
+      expect(invoke.mock.calls[1][2][0].input?.uiConsentVersion).toBe(outcome === 'legacy' ? undefined : 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reconsiders a held permission update when the server starts default delivery', async () => {

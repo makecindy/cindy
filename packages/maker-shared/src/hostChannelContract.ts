@@ -3,6 +3,11 @@
  * Used by both desktop host delegation (IPC main) and web client (browser shim).
  */
 
+// SkillHub is native-only. Its generic IPC manifest is separate from the HTTP/Web map below.
+export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
+export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
+
 export interface HostChannelDef {
   /** IPC channel name used by desktop main / preload (e.g. 'local-db:sessions:list') */
   readonly desktopChannel: string;
@@ -18,6 +23,11 @@ export interface HostChannelDef {
   readonly map?: (response: unknown) => unknown;
   /** Desktop-only settings: preserve trusted-renderer admission; no web shim. */
   readonly trustedRenderer?: boolean;
+  /**
+   * Carries the authoritative owner id and generation on the request and refuses a reply
+   * that lands after an account switch. Used for account-scoped reads such as the composer list.
+   */
+  readonly ownerBound?: boolean;
 }
 
 export const HOST_BROWSER_SETTINGS_ACTIONS = {
@@ -124,8 +134,99 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/sessions/commit',
     body: ([sessionId]) => ({ sessionId }),
   },
+  {
+    desktopChannel: 'maker:get-session-agent-switch-intent',
+    webPath: 'maker.getSessionAgentSwitchIntent',
+    hostPath: '/api/sessions/agent-switch-intent',
+    trustedRenderer: true,
+    body: ([sessionId]) => ({ sessionId }),
+  },
+  {
+    desktopChannel: 'maker:switch-session-agent',
+    webPath: 'maker.switchSessionAgent',
+    hostPath: '/api/sessions/switch-agent',
+    trustedRenderer: true,
+    body: ([sessionId, targetAgentKind, model, providerId, effort, fastMode, options, thinking]) => ({
+      sessionId,
+      targetAgentKind,
+      model,
+      providerId,
+      ...(effort !== undefined ? { effort } : {}),
+      ...(fastMode !== undefined ? { fastMode } : {}),
+      ...(options !== undefined ? { options } : {}),
+      ...(thinking !== undefined ? { thinking } : {}),
+    }),
+  },
+  {
+    desktopChannel: 'maker:set-model',
+    webPath: 'maker.setModel',
+    hostPath: '/api/sessions/set-model',
+    trustedRenderer: true,
+    body: ([sessionId, model, providerId, revision, selection]) => ({
+      sessionId,
+      model,
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(revision !== undefined ? { revision } : {}),
+      ...(selection !== undefined ? { selection } : {}),
+    }),
+  },
+  {
+    desktopChannel: 'maker:set-effort',
+    webPath: 'maker.setEffort',
+    hostPath: '/api/sessions/set-effort',
+    trustedRenderer: true,
+    body: ([sessionId, effort, options]) => ({
+      sessionId,
+      effort,
+      ...(options !== undefined ? { options } : {}),
+    }),
+    map: (response) => response ?? undefined,
+  },
+  {
+    desktopChannel: 'maker:set-fast-mode',
+    webPath: 'maker.setFastMode',
+    hostPath: '/api/sessions/set-fast-mode',
+    trustedRenderer: true,
+    body: ([sessionId, fastMode]) => ({ sessionId, fastMode }),
+    map: (response) => response ?? undefined,
+  },
+  {
+    desktopChannel: 'maker:set-thinking-enabled',
+    webPath: 'maker.setThinkingEnabled',
+    hostPath: '/api/sessions/set-thinking-enabled',
+    trustedRenderer: true,
+    body: ([sessionId, enabled]) => ({ sessionId, enabled }),
+    map: (response) => response ?? undefined,
+  },
+  {
+    desktopChannel: 'maker:set-permission-mode',
+    webPath: 'maker.setPermissionMode',
+    hostPath: '/api/sessions/set-permission-mode',
+    trustedRenderer: true,
+    body: ([sessionId, mode]) => ({ sessionId, mode }),
+    map: (response) => response ?? undefined,
+  },
+  {
+    desktopChannel: 'maker:set-plan-mode',
+    webPath: 'maker.setPlanMode',
+    hostPath: '/api/sessions/set-plan-mode',
+    trustedRenderer: true,
+    body: ([sessionId, enabled]) => ({ sessionId, enabled }),
+    map: (response) => response ?? undefined,
+  },
 
   // --- Messages ---
+  {
+    desktopChannel: 'local-db:messages:around-client-id',
+    webPath: 'localDb.messages.aroundClientId',
+    hostPath: '/api/messages/around-client-id',
+    trustedRenderer: true,
+    body: ([sessionId, clientId, opts]) => ({
+      sessionId,
+      clientId,
+      ...(opts !== undefined ? { opts } : {}),
+    }),
+  },
   {
     desktopChannel: 'local-db:messages:list',
     webPath: 'localDb.messages.list',
@@ -335,7 +436,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:resume',
     webPath: 'maker.input.resume',
     hostPath: '/api/input/resume',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, options]) => ({ sessionId, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:remove',
@@ -512,6 +613,69 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/auth/state',
     body: () => ({}),
   },
+  {
+    desktopChannel: 'auth:accounts:list',
+    webPath: 'auth.accounts.list',
+    hostPath: '/api/auth/accounts/list',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:sync',
+    webPath: 'auth.accounts.sync',
+    hostPath: '/api/auth/accounts/sync',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:switch',
+    webPath: 'auth.accounts.switch',
+    hostPath: '/api/auth/accounts/switch',
+    body: ([accountKey, options]) => ({
+      accountKey,
+      ...((options as { interruptConfirmed?: unknown } | null | undefined)?.interruptConfirmed === true
+        ? { interruptConfirmed: true }
+        : {}),
+    }),
+    map: () => undefined,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:begin-add',
+    webPath: 'auth.accounts.beginAdd',
+    hostPath: '/api/auth/accounts/add/begin',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:accounts:cancel-add',
+    webPath: 'auth.accounts.cancelAdd',
+    hostPath: '/api/auth/accounts/add/cancel',
+    body: () => ({}),
+    map: () => undefined,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:dispatch-login-action',
+    webPath: 'auth.dispatchLoginAction',
+    hostPath: '/api/auth/accounts/add/action',
+    body: ([action]) => ({ action }),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:get-login-state',
+    webPath: 'auth.getLoginState',
+    hostPath: '/api/auth/accounts/add/state',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'auth:get-captcha-challenge-url',
+    webPath: 'auth.getCaptchaChallengeUrl',
+    hostPath: '/api/auth/accounts/add/captcha-url',
+    body: () => ({}),
+    trustedRenderer: true,
+  },
 
   // --- Smart Routing / Model Groups ---
   {
@@ -583,6 +747,14 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
   {
+    desktopChannel: 'ghosts:composer-list',
+    webPath: 'ghosts.composerList',
+    hostPath: '/api/ghosts/composer-list',
+    body: ([workingDir]) => ({ workingDir }),
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
     desktopChannel: 'ghosts:runtime-states',
     webPath: 'ghosts.runtimeStates',
     hostPath: '/api/ghosts/runtime-states',
@@ -617,6 +789,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'ghosts.resolveInstallConsent',
     hostPath: '/api/ghosts/install-consent/resolve',
     body: ([requestId, confirmed]) => requestId && typeof requestId === 'object' ? requestId : ({ requestId, confirmed }),
+  },
+  {
+    desktopChannel: 'update-relaunch:blocking-activity',
+    webPath: 'updateRelaunch.blockingActivity',
+    hostPath: '/api/relaunch/blocking-activity',
+    body: ([opts]) => (
+      opts && typeof opts === 'object' && !Array.isArray(opts) && (opts as { silent?: unknown }).silent === true
+        ? { silent: true }
+        : {}
+    ),
+    map: (response) => (response as { busy?: unknown } | null)?.busy !== false,
+    trustedRenderer: true,
+  },
+  {
+    desktopChannel: 'update-relaunch:blocking-summary',
+    webPath: 'updateRelaunch.blockingSummary',
+    hostPath: '/api/relaunch/blocking-summary',
+    body: () => ({}),
+    trustedRenderer: true,
   },
 ];
 

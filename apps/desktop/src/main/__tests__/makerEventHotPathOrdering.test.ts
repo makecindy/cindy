@@ -16,6 +16,7 @@ import {
   withRehydrateCloseSuppressed,
 } from '../maker-host/rehydrateCloseSuppression.js';
 import { redactEventForRenderer } from '../maker-ipc/rendererEventRedaction.js';
+import { discardLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast.js';
 
 const sourcePath = resolve(__dirname, '..', 'maker-ipc', 'register.ts');
 const source = readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
@@ -41,6 +42,7 @@ describe('maker:event hot path ordering', () => {
     const appliedContextWindowBudgets = new Map<string, number | null>([['departing-task', 300_000]]);
     const pendingSessionContextWindowBudgetReconciles = new Set<string>(['departing-task']);
     const deps = {
+      discardLocalDeltaBroadcastForSession,
       pendingCredentialSwitchHolder: null, deferredCodexRestartHolder: null,
       gatewayCodexRestartHolder: { onSessionSettled: vi.fn() },
       agentInputCoordinatorHolder: null,
@@ -51,6 +53,7 @@ describe('maker:event hot path ordering', () => {
       pendingSessionContextWindowBudgetReconciles,
       lastReportedCostUsdBySession: new Map(), lastReportedModelUsageBySession: new Map(),
       turnModelPromiseBySession: new Map(), turnUsageContextBySession: new Map(),
+      clearLocalCapacityTurnInFlight: vi.fn(),
       productTurnWallClockTracker: { clear: cleared }, productTurnUsageTargetTracker: { clear: vi.fn() },
       claudeOutputLagTimingGuard: { clear: vi.fn() }, clearClaudeSessionBackgroundActivity: vi.fn(),
       clearSessionPersistState: vi.fn(), clearSubagentObservationRewindState: () => true,
@@ -65,6 +68,8 @@ describe('maker:event hot path ordering', () => {
     expect(appliedContextWindowBudgets.has('departing-task')).toBe(false);
     expect(pendingSessionContextWindowBudgetReconciles.has('departing-task')).toBe(false);
     expect(deps.clearSessionPersistState).toHaveBeenCalledWith('departing-task');
+    // A closed session must not keep holding a capacity baseline for a turn that will never record.
+    expect(deps.clearLocalCapacityTurnInFlight).toHaveBeenCalledWith('departing-task');
     // 原文托管也要随强制清理一起丢，否则关掉的任务会把大结果留在磁盘上。
     expect(dropRetained).toHaveBeenCalledWith('departing-task');
     expect(deps.handleAgentIslandSessionClosedAfterCleanup).toHaveBeenCalledWith('departing-task', 'process-closed');
@@ -793,7 +798,7 @@ describe('maker:event hot path ordering', () => {
 
     expect(updateStart).toBeGreaterThanOrEqual(0);
     expect(updateSource).not.toContain('const existing = await this.get(sessionId);');
-    const writeIndex = updateSource.indexOf('await this.getDb().update(sessionGoals)');
+    const writeIndex = updateSource.indexOf('await this.write(this.getDb().update(sessionGoals)');
     const postWriteReadIndex = updateSource.lastIndexOf('return this.get(sessionId);');
     expect(writeIndex).toBeGreaterThanOrEqual(0);
     expect(postWriteReadIndex).toBeGreaterThan(writeIndex);
@@ -965,7 +970,7 @@ describe('maker:event hot path ordering', () => {
     expect(claudeDoneSource).toContain('for (const amount of actualByCurrency)');
     expect(claudeDoneSource).toContain('recordTurnSpend(amount);');
     expect(claudeDoneSource).toContain('recordSessionTurnSpend(session.id, amount);');
-    expect(claudeDoneSource).toContain('subscriptionEstimate ?? unpricedSubscriptionValueMarker()');
+    expect(claudeDoneSource).toContain('subscriptionEstimate ?? unpricedSubscriptionValueMarker(subscriptionQuote?.currency)');
     expect(claudeDoneSource).toContain('money: modelRowMoney,');
     // 订阅轮复用计费解析结果打 #billing=subscription 标记,
     // 仪表盘按订阅估算价折算; 其余轮仍写归一化裸 id。
@@ -977,7 +982,10 @@ describe('maker:event hot path ordering', () => {
     );
     expect(claudeDoneSource).toContain('const estimatedAmounts = sumMoneyByCurrency(perModel.flatMap(');
     expect(claudeDoneSource).toMatch(
-      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\),\s*m\.segments,\s*\)/,
+      /const subscriptionQuote\s*=\s*isSubscriptionValueRow\s*\?\s*\(\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\)\)\s*:\s*undefined;/,
+    );
+    expect(claudeDoneSource).toMatch(
+      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*subscriptionQuote,\s*m\.segments,\s*\)/,
     );
     // 订阅判定对齐 proxy 路由: 显式选 Anthropic, 或默认路由优先按 observed route, 未观察再回落无网关 key 启发式
     expect(claudeDoneSource).toContain("turnContext.subscriptionKind === 'claude'");
@@ -1029,7 +1037,7 @@ describe('maker:event hot path ordering', () => {
     expect(piDoneSource).toContain(
       "billingRoute === 'provider-api' ? undefined : group.sdkCostUsd",
     );
-    expect(piDoneSource).toContain('money ?? unpricedSubscriptionValueMarker()');
+    expect(piDoneSource).toContain('money ?? unpricedSubscriptionValueMarker(subscriptionQuoteCurrency)');
     expect(piDoneSource).toContain('money: modelRowMoney,');
     expect(piDoneSource).toMatch(/if \(!identified\) \{\s*for \(const amount of actualAmounts\) \{\s*await recordTurnSpend\(amount\);\s*await recordSessionTurnSpend\(session.id, amount\)/);
     expect(piDoneSource).toContain('await recordSchedulerTurnCost({');

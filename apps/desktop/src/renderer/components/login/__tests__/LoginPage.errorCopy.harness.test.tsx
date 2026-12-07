@@ -299,6 +299,48 @@ describe('error-copy 桌面 19 码表 + 兜底(现网 i18n verbatim,#D91F37 族)
     },
   );
 
+  it('surfaces SUBAGENT_BOUNDARY_BLOCKED with clear recovery guidance and subtask folder action', async () => {
+    const openSubagentRunsDir = vi.fn(async () => ({ success: true }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        openLogsDir: vi.fn(async () => ({ success: true })),
+        openSubagentRunsDir,
+      },
+    });
+    mountWithError('SUBAGENT_BOUNDARY_BLOCKED');
+    expect(screen.getByTestId('login-panel-error')).toBeTruthy();
+    expect(screen.getByText(zhCN.login.subagentBoundary.title)).toBeTruthy();
+    expect(screen.getByText(zhCN.login.subagentBoundary.subtitle)).toBeTruthy();
+    expect(screen.getByTestId('login-error-text').textContent).toBe(
+      zhCN.login.errors.SUBAGENT_BOUNDARY_BLOCKED,
+    );
+
+    fireEvent.click(screen.getByTestId('login-error-retry'));
+    expect(screen.getByText(zhCN.login.subagentBoundary.stepBackup)).toBeTruthy();
+    expect(screen.getByText(zhCN.login.subagentBoundary.preserveData)).toBeTruthy();
+    expect(screen.getByText('SUBAGENT_BOUNDARY_BLOCKED')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: zhCN.login.subagentBoundary.openDir }));
+    await waitFor(() => expect(openSubagentRunsDir).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows failure notice inside recovery dialog when opening subtask folder fails', async () => {
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        openLogsDir: vi.fn(async () => ({ success: true })),
+        openSubagentRunsDir: vi.fn(async () => ({ success: false })),
+      },
+    });
+    mountWithError('SUBAGENT_BOUNDARY_BLOCKED');
+    fireEvent.click(screen.getByTestId('login-error-retry'));
+    fireEvent.click(screen.getByRole('button', { name: zhCN.login.subagentBoundary.openDir }));
+    expect(await screen.findByText(zhCN.login.subagentBoundary.openDirFailed)).toBeTruthy();
+  });
+
   for (const code of NAMED_CODES) {
     it(`error-copy ${code} 文案 verbatim`, async () => {
       expect(zhErrors[code], `zh-CN 缺 login.errors.${code}`).toBeTruthy();

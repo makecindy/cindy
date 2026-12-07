@@ -39,7 +39,7 @@ import type { DbClient } from '../client/DbClient';
 import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
 import { isEmptyAssistantContent } from '../sessionListProjection.sql';
-import { messages, sessions } from '../schema';
+import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
 import {
   messageToCamel,
@@ -75,6 +75,11 @@ import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentChar
 import type { Message, MessageRole, AgentMeta } from '../../../renderer/lib/ccAgent.types';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
+import { selectMakerBroadcastTargets } from '../../maker-ipc/broadcastTargets';
+import {
+  discardLocalDeltaBroadcastForMessages,
+  flushLocalDeltaBroadcastForSession,
+} from '../../maker-ipc/localDeltaBroadcast';
 import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReader';
 import {
   createLocalHistoryViewReader,
@@ -184,8 +189,14 @@ function broadcastOwnedPayload(
       broadcastTap.tapWindowBroadcast(channel, payload);
     }
   }
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { sessionId?: unknown }).sessionId === 'string'
+  ) {
+    flushLocalDeltaBroadcastForSession((payload as { sessionId: string }).sessionId);
+  }
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (includeOwnerStamp) {
         win.webContents.send(channel, payload, ownerStamp);
@@ -530,7 +541,16 @@ export function registerMessageIpc(
     const db = getDbClient().drizzle;
 
     const [sessionRow] = await db
-      .select({ clearedAt: sessions.clearedAt })
+      .select({
+        clearedAt: sessions.clearedAt,
+        ...(options?.includeBreakdown === true && {
+          recordedTaskTokens: sql<number>`(
+            SELECT COALESCE(SUM(${dailySessionUsage.tokens}), 0)
+            FROM ${dailySessionUsage}
+            WHERE ${dailySessionUsage.sessionId} = ${sid}
+          )`,
+        }),
+      })
       .from(sessions)
       .where(eq(sessions.id, sid))
       .limit(1);
@@ -556,9 +576,10 @@ export function registerMessageIpc(
     const totalValueMoney = addCompatibleRegionalMoney(totalValueAmounts);
     const hasCompleteUsdProjection = entries.every((entry) => typeof entry.costUsd === 'number');
     return {
-      ...(options?.includeBreakdown === true ? { costBreakdown: await readSessionCostDetails(
-        getDbClient(), sid, options.clientId === undefined ? undefined : requireString(options.clientId, 'clientId'),
-      ) } : {}),
+      ...(options?.includeBreakdown === true ? {
+        costBreakdown: await readSessionCostDetails(getDbClient(), sid),
+        recordedTaskTokens: sessionRow?.recordedTaskTokens,
+      } : {}),
       totalValueMoney,
       ...(totalValueAmounts.length > 1 && { totalValueAmounts }),
       ...(hasCompleteUsdProjection
@@ -996,11 +1017,12 @@ export async function commitMessageDeletion(
   updatedAt: number;
   preview: string | null;
 }> {
+  const dbClient = getDbClient();
   const now = Date.now();
   const result = await (async () => {
     invalidateSessionGetFlight(sessionId);
     try {
-      return await getDbClient().tx('message.delete', {
+      return await dbClient.tx('message.delete', {
         sessionId,
         clientIds,
         ...(subagentTurnWindow ? { subagentTurnWindow } : {}),
@@ -1060,7 +1082,7 @@ export async function commitMessageDeletion(
   // 口径要动得连 maker-shared/sessionList 的 messageCountLabel 一起改。
   let preview: string | null = null;
   try {
-    const latest = await latestVisiblePreviewRow(sessionId);
+    const latest = await latestVisiblePreviewRow(sessionId, dbClient);
     preview = extractMessagePreview(latest?.content, latest?.role);
     // Keep the transaction's invalidation. Only SQL backfill may populate the
     // raw Markdown cache; persisting this display text would parse code literals
@@ -1126,8 +1148,11 @@ export function broadcastMessageDeleted(
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
   }
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  discardLocalDeltaBroadcastForMessages(
+    payload.sessionId,
+    payload.clientIds ?? [payload.clientId],
+  );
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (hasCapturedScope) win.webContents.send('local-db:messages:deleted', payload, ownerStamp);
       else if (ownerStamp === undefined) win.webContents.send('local-db:messages:deleted', payload);
@@ -1423,6 +1448,7 @@ export async function createMessage(
     broadcastOwnerScope?: DataOwnerBroadcastScope | null;
   },
 ): Promise<Message> {
+  const ownerScope = opts?.broadcastOwnerScope ?? captureOwnerBroadcastScope();
   const dbClient = getDbClient();
   invalidateSessionGetFlight(sessionId);
   let writeResult: Awaited<ReturnType<typeof writeMessageRow>>;
@@ -1472,9 +1498,9 @@ export async function createMessage(
   // 的 makerChatStore push 到 in-memory state, 让消息流实时刷新。
   // Renderer 自己调 createMessage IPC 时也会触发这个 broadcast, 但因为它已经
   // 主动 push 过, 监听端按 (sessionId, clientId) dedupe 就不会重复显示。
-  if (opts?.shouldBroadcast?.() !== false) {
-    broadcastMessageRow(sessionId, msg, opts?.broadcastOwnerScope);
-    await maybeBroadcastSessionListPreview(sessionId, restoredRow, opts?.broadcastOwnerScope);
+  if (opts?.shouldBroadcast?.() !== false && isOwnerBroadcastScopeCurrent(ownerScope)) {
+    broadcastMessageRow(sessionId, msg, ownerScope);
+    await maybeBroadcastSessionListPreview(sessionId, restoredRow, ownerScope, opts?.shouldBroadcast);
   }
   // chat-history-embedder hook (Phase 1.2) —— fire-and-forget, 不 await。
   // 内部已有 enabled / cutoff / role / size 守卫; 关闭状态下零成本直接 return。

@@ -12,6 +12,8 @@ export interface HostConnectionApi {
   retry(): void;
 }
 
+export class HostEventAuthorizationError extends Error {}
+
 /** Incremental SSE decoder, including split CRLF/UTF-8 and multiline data. */
 export function createHostFrameDecoder(deliver: (frame: Record<string, unknown>) => void) {
   const decoder = new TextDecoder();
@@ -37,6 +39,7 @@ export function createHostFrameDecoder(deliver: (frame: Record<string, unknown>)
 export function startHostEventStream(input: {
   /** Opt in to transient, controller-bound owner dialogs; old clients receive none. */
   confirmations?: boolean;
+  nativeSkillProgress?: boolean;
   open: (query: string, signal: AbortSignal) => Promise<Pick<Response, 'ok' | 'status' | 'headers' | 'body'>>;
   beforeEvents?: (signal: AbortSignal) => Promise<void>;
   onEvent: (event: Record<string, any>) => void;
@@ -83,6 +86,7 @@ export function startHostEventStream(input: {
     try {
       const query = new URLSearchParams({ protocol: '2' });
       if (input.confirmations) query.set('confirmations', '1');
+      if (input.nativeSkillProgress) query.set('nativeSkillProgress', '1');
       if (seq !== null) query.set('since', String(seq));
       if (runtime !== null) query.set('runtime', runtime);
       const response = await input.open(`?${query}`, abort.signal);
@@ -99,6 +103,7 @@ export function startHostEventStream(input: {
       let recovery: HostRecoveryReason | undefined;
       if (!versioned) notify('connected', 'legacy');
       const decode = createHostFrameDecoder(frame => {
+        if (abort.signal.aborted) return;
         if (versioned && frame.type === 'host_stream') {
           if (typeof frame.runtime !== 'string' || !Number.isSafeInteger(frame.seq) || Number(frame.seq) < 0) {
             throw new Error('Invalid Host stream cursor');
@@ -134,6 +139,13 @@ export function startHostEventStream(input: {
           input.onEvent({ type: 'plugin_push', channel: frame.channel, payload: frame.payload });
           return;
         }
+        if (frame.type === 'host_skill_progress') {
+          if (!input.nativeSkillProgress || !versioned || !ready || typeof frame.document !== 'string'
+            || !frame.ownerStamp || !frame.progress || typeof frame.progress !== 'object') return;
+          input.onEvent({ type: 'plugin_push', channel: 'skillhub:install-progress',
+            payload: { document: frame.document, progress: frame.progress }, ownerStamp: frame.ownerStamp });
+          return;
+        }
         const nextSeq = frame.seq;
         if (!Number.isSafeInteger(nextSeq) || Number(nextSeq) < 1) throw new Error('Invalid Host event cursor');
         if (versioned && seq !== null && Number(nextSeq) <= seq) return;
@@ -144,7 +156,7 @@ export function startHostEventStream(input: {
           seq = null;
           throw new Error('Gap in Host event stream');
         }
-        input.onEvent(frame);
+        if (frame.type !== 'host_event_hidden') input.onEvent(frame);
         seq = Number(nextSeq);
       });
       for (;;) {
@@ -163,7 +175,8 @@ export function startHostEventStream(input: {
       if (!ready) throw new Error('Host replay ended before ready');
     } catch (error) {
       if (!abort.signal.aborted) {
-        input.onError?.(error);
+        if (error instanceof HostEventAuthorizationError) authorizationRequired();
+        else input.onError?.(error);
       }
     } finally {
       clearTimeout(watchdog);

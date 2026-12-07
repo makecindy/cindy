@@ -1,6 +1,7 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { app } from 'electron';
+import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
@@ -23,6 +24,7 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
+  recoverScheduledBoundModelGroup,
   prepareScheduledModelPreferencesUnderLock,
   resolveScheduledBillingFallback,
   recordDispatchedModel,
@@ -46,6 +48,7 @@ import {
 import { DrizzleScheduleStorage } from './storage.desktop';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
+import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
 import { captureScheduledOwnerGuard } from '../maker-ipc/scheduledSessionBootstrap.js';
 import { readAutoReviewHistoryPage } from '../localDb/ipc/messages.js';
@@ -102,6 +105,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       projectForNewTask,
       // 设了模式的定时任务新建任务时按模式选来源(model-groups.md §6.3)，选路记账由任务层做。
       modelGroupStart: modelGroupSessionStart,
+      recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
       getDb: deps.getDb,
@@ -122,13 +126,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       }),
       resolveBillingFallback: resolveScheduledBillingFallback,
       findUsageLimitWait: findSchedulerUsageLimitWait,
-      acquirePendingAgentSwitch: (sessionId, selection, scheduledModelOverride, preSendPolicy) =>
+      acquirePendingAgentSwitch: (sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) =>
         acquirePendingAgentSwitchForDirectSend(
-          sessionId,
-          selection,
-          scheduledModelOverride,
-          preSendPolicy,
-          { scheduled: true },
+          sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
@@ -164,7 +164,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews());
+        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
       },
       // 心跳撞忙排队桥:实现挂在 maker-ipc/register.ts 的 coordinator 装配处
       // 先恢复快照再判忙闲；holder 未就绪时恢复返回 false，由 runner 顺延。
@@ -217,6 +217,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
+  beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
     if (!passive) void startScheduleWebhooks(scheduler, deps.logger).catch(error =>

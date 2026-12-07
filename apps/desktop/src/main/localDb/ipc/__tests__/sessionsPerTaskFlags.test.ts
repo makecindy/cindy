@@ -65,7 +65,11 @@ vi.mock('../../../messagePersistBroadcaster.desktop', () => ({ noteSessionClearB
 vi.mock('../../../sessionTaskSummary.js', () => ({ backfillPinnedSessionSummaries: vi.fn() }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn(), isTrustedAppRendererWindow: () => true }));
 
-import { registerSessionIpc } from '../sessions';
+import {
+  persistPluginSessionImChannelInDb,
+  registerSessionIpc,
+  setSessionImChannelInDb,
+} from '../sessions';
 import { setSessionHidden } from '../sessionHidden';
 import {
   isSessionHiddenSync,
@@ -89,6 +93,7 @@ function createDb(): void {
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
       title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
@@ -109,7 +114,7 @@ function createDb(): void {
       context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -334,5 +339,40 @@ describe('per-task notification mute (sessions.notifications_muted)', () => {
     // 非法写入不得落库,也不得推进 updated_at。
     expect(readMute('visible')).toEqual(before);
     expect(isSessionNotificationsMutedSync('visible')).toBe(false);
+  });
+});
+
+describe('persisted IM channel provenance (sessions.im_channel)', () => {
+  const readImChannel = (id: string) =>
+    (h.sqlite!.prepare('SELECT im_channel FROM sessions WHERE id = ?').get(id) as { im_channel: string | null }).im_channel;
+
+  // DB tier: setSessionImChannelInDb and persistPluginSessionImChannelInDb persist
+  // sessions.im_channel for official Slack and IM-relayed plugin tasks, upgrade generic 'im'
+  // to the concrete relay platform, and refuse to misclassify non-IM plugin tasks that already
+  // have an ordinary user message.
+  it('persists official hook channel and guards plugin relay channel writes', async () => {
+    await setSessionImChannelInDb('visible', ' slack ');
+    expect(readImChannel('visible')).toBe('slack');
+
+    // Plugin task starting with generic 'im' upgrades to concrete relay platform once
+    h.sqlite!.prepare("UPDATE sessions SET im_channel = 'im' WHERE id = 'plugin-visible'").run();
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', ' wechat ')).toBe(true);
+    expect(readImChannel('plugin-visible')).toBe('wechat');
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'plugin-visible',
+      patch: { imChannel: 'wechat' },
+    });
+    // Repeating with the same or another platform is a no-op once a concrete channel is persisted
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', 'telegram')).toBe(false);
+    expect(readImChannel('plugin-visible')).toBe('wechat');
+
+    // Plugin task that already has a non-relay user message must not be stamped as IM
+    h.sqlite!.prepare("UPDATE sessions SET im_channel = NULL WHERE id = 'plugin-visible'").run();
+    h.sqlite!.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES ('m1', 'c1', 'plugin-visible', 'user', '\"hello\"', '{\"sourcePlugin\":{\"pluginId\":\"ordinary\"}}', 10)",
+    ).run();
+    expect(await persistPluginSessionImChannelInDb('plugin-visible', 'wechat')).toBe(false);
+    expect(readImChannel('plugin-visible')).toBeNull();
   });
 });

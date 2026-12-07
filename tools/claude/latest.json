@@ -6,25 +6,25 @@
     "url": "https://github.com/anthropics/claude-code/issues"
   },
   "dist": {
-    "shasum": "42d8d219efe8ffbd5410f6eee1cd50abc86aeac8",
-    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.321.tgz",
+    "shasum": "477a8d131198a23b3a48afb2dd0a2d976dd9e044",
+    "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.337.tgz",
     "fileCount": 7,
-    "integrity": "sha512-g9IMBKV0t092/KXM1iHE3LrsPzDaOqeYO6nHtXkztwP42Rf/w+pg/G4h5QVU51p3Nnkf/RyR0xi3V/1GEqmRsA==",
+    "integrity": "sha512-JuH7xI6IzMtpOGblBFQMN9kAWw9WHT5HV8qkg2ITNAjV/57NdLyGASQAfm01lNDl5tnRcP1DHnB+m+sVmQ4GCw==",
     "signatures": [
       {
-        "sig": "MEQCIH7xzoYaceqzSNvKy8RkKXPQsTbIy2zfNDOj9w1spOlzAiB+NvVajEwIrKRwUaou+W5BDINr5m9kMpL24px3gKzMig==",
+        "sig": "MEUCIDPdXbiD8R9cUNPABDXyIH59yEwgOer+0e2P1vVkVrYyAiEA4mSajxIkSeh6McWETd/sqn/cw5Gwrn02fgRU+QCFO/A=",
         "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
       },
       {
-        "sig": "MEUCIQCghlSkGtKKH2KEHNxGu6WNSOm0HKdrF55mXOj+QzX7yQIgCm/qhGp3iHyQQtsfr40ZRoQ12N2xcUuJ0YvrXVJqwOc=",
+        "sig": "MEUCIQCE0xSYN15/afHMx6GdxNkUFEuj5CgdfKksWiDWDJiakwIgSxQ0OLu8FqU8t+lhpMzLuwdGxwvgqkeKAnoXiPJoFIA=",
         "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
       }
     ],
-    "unpackedSize": 202413
+    "unpackedSize": 210948
   },
   "name": "@anthropic-ai/claude-code",
   "type": "module",
-  "_from": "file:staged-npm/anthropic-ai-claude-code-2.1.321.tgz",
+  "_from": "file:staged-npm/anthropic-ai-claude-code-2.1.337.tgz",
   "author": {
     "name": "Anthropic",
     "email": "support@anthropic.com"
@@ -46,8 +46,8 @@
     }
   },
   "homepage": "https://github.com/anthropics/claude-code",
-  "_resolved": "/home/runner/work/apps/apps/staged-npm/anthropic-ai-claude-code-2.1.321.tgz",
-  "_integrity": "sha512-g9IMBKV0t092/KXM1iHE3LrsPzDaOqeYO6nHtXkztwP42Rf/w+pg/G4h5QVU51p3Nnkf/RyR0xi3V/1GEqmRsA==",
+  "_resolved": "/home/runner/work/apps/apps/staged-npm/anthropic-ai-claude-code-2.1.337.tgz",
+  "_integrity": "sha512-JuH7xI6IzMtpOGblBFQMN9kAWw9WHT5HV8qkg2ITNAjV/57NdLyGASQAfm01lNDl5tnRcP1DHnB+m+sVmQ4GCw==",
   "_npmVersion": "11.19.1",
   "description": "Use Claude, Anthropic's AI assistant, right from your terminal. Claude can understand your codebase, edit files, run terminal commands, and handle entire workflows for you.",
   "directories": {},
@@ -113,51 +113,51 @@
       "email": "joan@anthropic.com"
     }
   ],
-  "_nodeVersion": "24.22.2",
+  "_nodeVersion": "24.22.3",
   "dependencies": {},
   "_hasShrinkwrap": false,
   "readmeFilename": "README.md",
   "optionalDependencies": {
-    "@anthropic-ai/claude-code-linux-x64": "2.1.321",
-    "@anthropic-ai/claude-code-win32-x64": "2.1.321",
-    "@anthropic-ai/claude-code-darwin-x64": "2.1.321",
-    "@anthropic-ai/claude-code-linux-arm64": "2.1.321",
-    "@anthropic-ai/claude-code-win32-arm64": "2.1.321",
-    "@anthropic-ai/claude-code-darwin-arm64": "2.1.321",
-    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.321",
-    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.321"
+    "@anthropic-ai/claude-code-linux-x64": "2.1.337",
+    "@anthropic-ai/claude-code-win32-x64": "2.1.337",
+    "@anthropic-ai/claude-code-darwin-x64": "2.1.337",
+    "@anthropic-ai/claude-code-linux-arm64": "2.1.337",
+    "@anthropic-ai/claude-code-win32-arm64": "2.1.337",
+    "@anthropic-ai/claude-code-darwin-arm64": "2.1.337",
+    "@anthropic-ai/claude-code-linux-x64-musl": "2.1.337",
+    "@anthropic-ai/claude-code-linux-arm64-musl": "2.1.337"
   },
   "_npmOperationalInternal": {
-    "tmp": "tmp/claude-code_2.1.321_1794250967537_0.028791774104404366",
+    "tmp": "tmp/claude-code_2.1.337_1796404204653_0.7528088346829622",
     "host": "s3://npm-registry-packages-npm-production"
   },
-  "_id": "@anthropic-ai/claude-code@2.1.321",
-  "version": "2.1.321",
+  "_id": "@anthropic-ai/claude-code@2.1.337",
+  "version": "2.1.337",
   "runtimeAssets": {
     "darwin-arm64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/darwin-arm64/claude",
-      "sha256": "abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c",
-      "size": 323686048
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/darwin-arm64/claude",
+      "sha256": "75b51a9f6ec341865954479a8ea2096e4831222816712b51bb32ace1ee45657f",
+      "size": 412399232
     },
     "darwin-x64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/darwin-x64/claude",
-      "sha256": "f4e04d8726ee1343999679ad745eca2f6d263c2941f132b1fdca4283ee6d5f02",
-      "size": 338384032
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/darwin-x64/claude",
+      "sha256": "c42fbaf51be2563b983cc7ec7926688fa1dc994857c1c550220b0099fcdf4d8f",
+      "size": 426648368
     },
     "linux-x64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/linux-x64/claude",
-      "sha256": "426c33815ca6645a772f722fbff10dbf2cbdb124a8aeab733c1365dbf8bbf61f",
-      "size": 341910032
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/linux-x64/claude",
+      "sha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+      "size": 428306920
     },
     "linux-arm64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/linux-arm64/claude",
-      "sha256": "6bea0633074627ba79328e00115ed0588c3acf906a8463612b25db696dbfd3f0",
-      "size": 341501368
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/linux-arm64/claude",
+      "sha256": "1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca",
+      "size": 411100672
     },
     "win32-x64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.321/win32-x64/claude.exe",
-      "sha256": "e6dae5fc45902b15751f2591a02f51760351c4788c5fd8291b3f1443d40c13a4",
-      "size": 346487456
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/win32-x64/claude.exe",
+      "sha256": "22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a",
+      "size": 381035680
     }
   }
 }

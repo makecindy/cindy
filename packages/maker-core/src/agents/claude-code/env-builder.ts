@@ -482,17 +482,21 @@ export async function buildClaudeEnv(
   // 函数形态按本次 spawn 的 route context 求值(如 attribution 按凭证形态、Tool Search
   // 按来源能力分叉);spawnMode 让 host 区分本机/远端(只对本机有意义的 flag 不注到远端);
   // claudeConfigDir 让 host 从本次子进程实际使用的配置目录读取 settings.json 覆盖。
+  const behaviorCtx = {
+    credentialMode: options.credentialMode,
+    sessionProviderId: options.sessionProviderId,
+    spawnMode: mode,
+    ...(claudeConfigDir ? { claudeConfigDir } : {}),
+  };
   const behaviorFlags =
     typeof runtimeConfig.behaviorFlags === 'function'
-      ? runtimeConfig.behaviorFlags({
-          credentialMode: options.credentialMode,
-          sessionProviderId: options.sessionProviderId,
-          spawnMode: mode,
-          ...(claudeConfigDir ? { claudeConfigDir } : {}),
-        })
+      ? runtimeConfig.behaviorFlags(behaviorCtx)
       : runtimeConfig.behaviorFlags;
   if (behaviorFlags) {
     Object.assign(env, behaviorFlags);
+  }
+  if (runtimeConfig.resolveClaudeToolSearch) {
+    env.ENABLE_TOOL_SEARCH = await runtimeConfig.resolveClaudeToolSearch(behaviorCtx);
   }
   // 远端模式优先用 remoteEndpoint（真上游网关）—— 本地 endpoint 是 loopback proxy URL，
   // 远端机器够不到（见 runtime-config.ts remoteEndpoint 文档 + index.ts 的 loopback guard）。

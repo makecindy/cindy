@@ -477,8 +477,109 @@ test('Host session activity tracker suppresses silenced completions and holds re
     assert.equal(emitted.at(-1)?.sessionId, 's-internal');
     assert.equal(emitted.at(-1)?.phase, 'completed');
     assert.equal(emitted.at(-1)?.attention, false);
+
+    // 6. Non-scheduler turn-level silent completion (`agentMeta.silentCompletion` + `quietArchivePending`)
+    // suppresses attention and holds relay in running until archive or `releaseSilentTurnHold`.
+    now += 50;
+    tracker.handleEvent({ sessionId: 's-turn-silent', event: { type: 'status', data: { isRunning: true } } });
+    const countBeforeTurnSilentDone = emitted.length;
+    tracker.handleEvent({
+      sessionId: 's-turn-silent',
+      event: { type: 'done', data: {}, agentMeta: { silentCompletion: true, quietArchivePending: true } },
+    });
+    assert.equal(emitted.slice(countBeforeTurnSilentDone).some(p => p.sessionId === 's-turn-silent' && p.attention === true), false);
+    assert.equal(emitted.slice(countBeforeTurnSilentDone).some(p => p.sessionId === 's-turn-silent' && p.phase === 'completed'), false);
+    tracker.releaseSilentTurnHold('s-turn-silent');
+    assert.equal(emitted.at(-1)?.sessionId, 's-turn-silent');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, false);
   } finally {
     setSilencedRunProbe(null);
+    tracker.dispose();
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：createHostSessionActivityTracker.handleEvent 消费 session_background_work 后，
+//   relay 发出的 local-db:sessions:activity（供手机与远端桌面展示）在后台命令运行期保持 running，
+//   并在结束后静默还原原未读终态，且不复活已归档任务。
+// - Bug 依据：本机/Node Host 后台工作命令在回合结束后未同步至远端活动流，手机误归为待处理。
+// - 现有覆盖缺口：原 session-status-activity.test.mjs 仅覆盖主回合与静默调度，未覆盖 session_background_work。
+// - 最小失败输入：主回合 done 后收到 session_background_work(active: true)，或 done 前置到达后再收 done；tier=unit。
+test('Host session activity tracker projects post-turn background work as running and settles silently', () => {
+  const emitted = [];
+  let now = 80_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+  });
+
+  try {
+    // 1. Background work activates after turn done -> running -> settles silently preserving unread attention.
+    tracker.handleEvent({ sessionId: 's-bg-work', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId: 's-bg-work', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.phase, 'completed');
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.attention, true);
+
+    now += 100;
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-work', active: true, turnStarting: false });
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.phase, 'running');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    now += 5_000;
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-work', active: false, turnStarting: false });
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.phase, 'completed');
+    assert.equal(tracker.getSessionActivity('s-bg-work')?.attention, true);
+    assert.equal(emitted.at(-1)?.completionNotification, 'silent');
+
+    // 2. Background work signalled before turn done resumes running once the turn settles, then hands off cleanly to a new turn.
+    now += 100;
+    tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: true, turnStarting: false });
+    tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivity('s-bg-defer')?.phase, 'running');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+
+    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: false, turnStarting: true });
+    tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
+    assert.equal(tracker.getSessionActivity('s-bg-defer')?.phase, 'running');
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity stays absent after archive until the task is restored', () => {
+  const emitted = [];
+  const tracker = createHostSessionActivityTracker({ emit: payload => emitted.push(payload), minIntervalMs: 0, streamCoalesceMs: 0 });
+  const sessionId = 's-archived-work';
+  const running = { sessionId, event: { type: 'status', data: { isRunning: true } } };
+  const backgroundWork = { type: 'session_background_work', sessionId, active: true };
+
+  try {
+    tracker.handleEvent(running);
+    tracker.handleEvent({ type: 'session_changed', sessionId, patch: { status: 'archived' } });
+    assert.equal(tracker.getSessionActivity(sessionId), null);
+    const afterArchive = emitted.length;
+
+    for (const lateEvent of [
+      backgroundWork,
+      running,
+      { sessionId, event: { type: 'tool_use', data: { toolUseId: 'tool-1', name: 'Bash' } } },
+      { type: 'session_changed', action: 'create', sessionId, includeArchived: true },
+    ]) {
+      tracker.handleEvent(lateEvent);
+      tracker.handleEvent(backgroundWork);
+      assert.equal(tracker.getSessionActivity(sessionId), null, lateEvent.event?.type ?? lateEvent.type);
+    }
+    assert.deepEqual(emitted.slice(afterArchive).filter(payload => payload.sessionId === sessionId), []);
+
+    tracker.handleEvent({ type: 'session_changed', sessionId, patch: { status: 'active' } });
+    tracker.handleEvent(backgroundWork);
+    assert.equal(tracker.getSessionActivity(sessionId)?.phase, 'running');
+    assert.equal(emitted.at(-1)?.phase, 'running');
+  } finally {
     tracker.dispose();
   }
 });

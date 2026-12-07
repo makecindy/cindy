@@ -213,12 +213,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('被控电脑上的文件路径');
     expect(source).toContain('testID="session.composerActivityStatus"');
     expect(source).toContain("t('session.screen.thinking')");
-    // 活动状态行的三种说法都要在这里出现。过载退避与传输层重连共用同一个 attempt
-    // 字段, 但文案分开: 说「正在重新连接」会把用户引向排查自己的网络
-    // (review #844 codex P1)。字符串按 i18n key 断言, 不断言三元表达式的写法。
-    expect(source).toContain("'session.screen.networkReconnecting'");
-    expect(source).toContain("'session.screen.modelBusyRetrying'");
-    expect(source).toContain("'session.screen.rateLimitRetrying'");
+    // The companion and composer share the retry labels exercised in CompanionWorkingStatus.test.tsx.
+    expect(source).toContain('t(remoteRetryLabelKey(reconnectAttempt))');
     expect(source).toContain('{reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}');
     expect(source).toContain('useSessionRunStatus');
     expect(source).toContain('remoteSessionRunStatus.tokenUsage');
@@ -233,7 +229,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('outputTokens={remoteSessionRunStatus.outputTokens}');
     expect(source).toContain('generationDurationMs={remoteSessionRunStatus.generationDurationMs}');
     expect(source).toContain('ArrowDown');
-    expect(source).toContain('const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt);');
+    expect(source).toContain('const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt) || Boolean(preparationLabel);');
     expect(source).toContain('const canShowRateDetails = !showElapsedOnly');
     expect(source).toContain('enabled={canShowRateDetails}');
     expect(source).toContain('generationActive={remoteSessionRunStatus.generationActive}');
@@ -249,7 +245,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('function formatComposerActivityRateValue');
     // The primary pill is shared with the new-task slow-send notice so both read as one status line.
     const activityPillSource = readTextLf(resolve(process.cwd(), 'src/session/ComposerActivityPill.tsx'), 'utf8');
-    expect(source).toContain('<ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt}>');
+    expect(source).toContain('<ComposerActivityPill label={activityText} live={Boolean(reconnectAttempt) || (Boolean(slowSendPhase) && !preparationLabel)}>');
     // A slow new-task send speaks through the same row, then continues in place as "思考中".
     expect(source).toContain('const composerActivitySignal = isSessionStreaming || messageHandoffActive || creationRunning;');
     expect(source).toContain('slowSendPhase={creationSlowPhase}');
@@ -430,7 +426,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const latestDocument = latestDraft.trim()');
     expect(source).toContain('reconcileComposerProjectedText(composerDocumentRef.current, latestDraft)');
     expect(source).toContain('if (options.sendAfterTranscribe && (composerDocumentHasContent(latestDocument) || attachments.length > 0))');
-    expect(source).toContain('const currentTurnStreaming = useMemo(');
+    expect(source).toContain('() => remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary)');
     expect(source).toContain('const canStopCurrentRun = (remoteSessionRunning || currentTurnStreaming)');
     expect(source).toContain('const canStopComposer = canStopQueue || canStopCurrentRun;');
     expect(source).toContain('canStop: canStopComposer,');
@@ -457,7 +453,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const voiceDraftScrollRef = useRef<ScrollViewInstance>(null);');
     expect(composerInputSource).toContain('ref={composerInputRef}');
     expect(composerInputSource).not.toContain('inputRef={composerInputRef}');
-    expect(sharedSource).toContain('ref={inputRef as never}');
+    expect(sharedSource).toContain('ref={setTextInputRef as never}');
     expect(source).toContain('ref={voiceDraftScrollRef}');
     expect(source).toContain('contentContainerStyle={[');
     expect(source).toContain('styles.voiceDraftOverlayContent');

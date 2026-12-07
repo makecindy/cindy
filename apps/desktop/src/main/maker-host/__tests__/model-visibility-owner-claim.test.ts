@@ -15,7 +15,7 @@ const harness = vi.hoisted(() => ({
   boundaryPending: false,
   exclusive: true,
   listeners: new Map<string, (event: { returnValue?: unknown }) => void>(),
-  assertTrusted: vi.fn(),
+  guardTrustedIpcOn: vi.fn((..._args: unknown[]) => true),
 }));
 
 vi.mock('electron', () => ({
@@ -49,7 +49,7 @@ vi.mock('../../ownerNamespaceMigration.js', () => ({
 }));
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
-  assertTrustedAppRendererEvent: (...args: unknown[]) => harness.assertTrusted(...args),
+  guardTrustedAppRendererIpcOnEvent: (...args: unknown[]) => harness.guardTrustedIpcOn(...args),
 }));
 
 import {
@@ -67,7 +67,8 @@ beforeEach(() => {
   harness.boundaryPending = false;
   harness.exclusive = true;
   harness.listeners.clear();
-  harness.assertTrusted.mockClear();
+  harness.guardTrustedIpcOn.mockReset();
+  harness.guardTrustedIpcOn.mockReturnValue(true);
 });
 
 afterEach(() => {
@@ -168,8 +169,24 @@ describe('model visibility legacy Renderer owner claim', () => {
     expect(listener).toBeDefined();
     const event: { returnValue?: unknown } = {};
     listener?.(event);
-    expect(harness.assertTrusted).toHaveBeenCalledWith(event);
+    expect(harness.guardTrustedIpcOn).toHaveBeenCalledWith(
+      event,
+      'maker:model-visibility:legacy-owner-claim-sync',
+    );
     expect(event.returnValue).toMatchObject({ dataOwnerId: 'owner-a', claimed: true });
+  });
+
+  // 回归：sendSync 路径拒绝非可信或销毁期调用时不能向主进程抛 uncaughtException，
+  // 且必须设置 event.returnValue = null 避免渲染进程永久挂死，同时不能写入认领标记文件。
+  it('returns null without throwing or writing marker when sendSync sender is untrusted', () => {
+    registerModelVisibilityOwnerClaimIpc();
+    const listener = harness.listeners.get('maker:model-visibility:legacy-owner-claim-sync');
+    harness.guardTrustedIpcOn.mockReturnValueOnce(false);
+    const event: { returnValue?: unknown } = {};
+
+    expect(() => listener?.(event)).not.toThrow();
+    expect(event.returnValue).toBeNull();
+    expect(fs.existsSync(path.join(harness.root, markerName))).toBe(false);
   });
 
   it('keeps a claimed owner readable but blocks legacy initialization without exclusivity', () => {

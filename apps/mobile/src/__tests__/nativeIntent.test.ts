@@ -25,6 +25,10 @@ import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
 import { closeChatInvite, getChatInviteIntent, openManualChatInvite, setManualChatInviteLink } from '@/chat/chatInviteIntent';
 import { closeGiftCard, getGiftCardIntent } from '@/gift-card/giftCardIntent';
+import {
+  consumePendingShortcutAction,
+  resetShortcutIntentStateForTests,
+} from '@/shortcuts/shortcutIntent';
 
 const invitation = 'A'.repeat(43);
 const incoming = 'cindy://shared-session?invitation=' + invitation + '&server=https%3A%2F%2Frelay.example.test';
@@ -44,10 +48,30 @@ function clearGiftCard() {
   const pending = getGiftCardIntent();
   if (pending) closeGiftCard(pending.id);
 }
-beforeEach(() => { vi.useFakeTimers(); clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); setMobileAuthOwner(null); });
-afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); vi.useRealTimers(); });
+beforeEach(() => { vi.useFakeTimers(); clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); resetShortcutIntentStateForTests(); setMobileAuthOwner(null); });
+afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); resetShortcutIntentStateForTests(); vi.useRealTimers(); });
 
 describe('mobile native deep-link redirects', () => {
+  // Contract: iOS 18+ Action Button / Control Center Controls open `<scheme>://shortcut/...`.
+  // The native intent handler must queue the parsed action and return `/` (cold) or `null` (warm)
+  // so expo-router never renders a 404 screen, and deduplicate repeated nonces.
+  it.each([true, false])('intercepts shortcut control deep links without 404 (initial=%s)', (initial) => {
+    for (const scheme of ['cindy', 'cindycn', 'cindydev']) {
+      const path = `${scheme}://shortcut/voice-new-task?deviceId=mac-1&nonce=n-${scheme}-${initial}`;
+      expect(redirectSystemPath({ path, initial })).toBe(initial ? '/' : null);
+      expect(consumePendingShortcutAction()).toMatchObject({
+        kind: 'voice_new_task',
+        deviceId: 'mac-1',
+      });
+      // Replaying the same nonce must not enqueue a second launch.
+      expect(redirectSystemPath({ path, initial: false })).toBeNull();
+      expect(consumePendingShortcutAction()).toBeNull();
+    }
+    // Malformed shortcut paths still never fall through to unmatched routes.
+    expect(redirectSystemPath({ path: 'cindy://shortcut/unknown', initial })).toBe(initial ? '/' : null);
+    expect(consumePendingShortcutAction()).toBeNull();
+  });
+
   it.each(['cindy', 'cindycn', 'cindydev'])('opens a ready device in the %s app', scheme => {
     for (const initial of [true, false]) {
       expect(redirectSystemPath({ path: scheme + '://devices/guest-42', initial })).toBe('/devices/manage/guest-42');

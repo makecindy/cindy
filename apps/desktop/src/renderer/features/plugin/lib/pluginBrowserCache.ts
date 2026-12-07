@@ -1,3 +1,4 @@
+import { pluginMarketCategory, type PluginMarketCategory } from '@cindy/maker-shared/plugin-market-categories';
 import type { PluginMarketCounts, PluginMarketItem, PluginMarketPage } from '../../../../shared/pluginMarket';
 import type { PluginGridCache } from '../PluginVirtualGrid';
 import { publicPublisherFilter, type PublicPublisherFilter } from './pluginMarketPresentation';
@@ -24,13 +25,29 @@ export function pluginCatalogPageLimit(scope: string, query: string) {
   return (scope === 'public' || scope === 'all') && !query.trim() ? 100 : PLUGIN_PAGE_SIZE;
 }
 export function pluginPageSize(items: readonly PluginMarketItem[]) {
-  const size = { all: items.length, official: 0, community: 0 };
+  const categories = new Map<PluginMarketCategory, { all: number; official: number; community: number }>();
+  const size = { all: items.length, official: 0, community: 0, categories };
   for (const item of items) {
     const publisher = publicPublisherFilter(item);
-    if (publisher) size[publisher]++;
+    const category = pluginMarketCategory(item);
+    const group = categories.get(category) ?? { all: 0, official: 0, community: 0 };
+    group.all++;
+    if (publisher) { size[publisher]++; group[publisher]++; }
+    categories.set(category, group);
   }
   return size;
 }
+export function visiblePageSize(size: ReturnType<typeof pluginPageSize> | undefined, publisher?: PublicPublisherFilter, category?: PluginMarketCategory) {
+  const counts = category && category !== 'all' ? size?.categories.get(category) : size;
+  return counts?.[publisher ?? 'all'] ?? 0;
+}
+
+export function visiblePageItems(items: PluginMarketItem[] | undefined, publisher?: PublicPublisherFilter, category?: PluginMarketCategory) {
+  if (!publisher && (!category || category === 'all')) return items;
+  return items?.filter(item => (!publisher || publicPublisherFilter(item) === publisher)
+    && (!category || category === 'all' || pluginMarketCategory(item) === category));
+}
+
 export interface PluginBrowserCache {
   key: string;
   partitionKey?: string;
@@ -47,6 +64,7 @@ export interface PluginBrowserCache {
   error: number | null;
   restartAt?: number;
   grid: PluginGridCache;
+  gridCategory?: PluginMarketCategory;
   gridPublisher?: PublicPublisherFilter;
   groups: Map<number, string>;
   lastSource: Map<number, string | null>;

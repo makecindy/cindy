@@ -19,7 +19,7 @@ import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 export function createHistoryQueryHandler(
   deps: Pick<XdtHelperHistoryDeps, 'listSessions' | 'searchChatHistory' | 'listTeammates'>,
 ) {
-  const registry = new XdtHelperToolRegistry();
+  const registry = XdtHelperToolRegistry.forUnattributedRequests();
   const unsupported = async () => ({
     ok: false as const,
     errorCode: 'INTERNAL' as const,

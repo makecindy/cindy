@@ -28,6 +28,11 @@ export const ACP_PERMISSION_MODES: readonly PermissionModeDescriptor[] = [
     description: 'Every permission request from the agent is shown to you for a decision.',
   },
   {
+    id: 'auto',
+    displayName: 'Auto-review',
+    description: 'Permission requests from the agent are reviewed by an AI model; you confirm when needed.',
+  },
+  {
     id: 'bypassPermissions',
     displayName: 'Full access',
     description: 'Permission requests from the agent are approved automatically. Use only for trusted tasks.',
@@ -35,6 +40,36 @@ export const ACP_PERMISSION_MODES: readonly PermissionModeDescriptor[] = [
 ];
 
 export const ACP_SUPPORTED_PERMISSION_MODES: ReadonlySet<PermissionMode> = new Set(ACP_PERMISSION_MODES.map((mode) => mode.id));
+
+/**
+ * An agent with Plan or Accept edits needs a known target mode before Cindy
+ * can offer Auto-review. Agents with no such mode can use Cindy's own policy.
+ */
+export function supportsAcpAutoReview(modes: readonly PermissionMode[]): boolean {
+  return modes.some((mode) => mode === 'auto' || mode === 'default' || mode === 'ask')
+    || !modes.some((mode) => mode === 'plan' || mode === 'acceptEdits');
+}
+
+/** Preserve native mode descriptors and insert Cindy Auto-review when supported. */
+function ensureAcpAutoPermissionMode(modes: readonly PermissionModeDescriptor[]): PermissionModeDescriptor[] {
+  if (modes.some((mode) => mode.id === 'auto') || !supportsAcpAutoReview(modes.map((mode) => mode.id))) {
+    return [...modes];
+  }
+  const auto = ACP_PERMISSION_MODES.find((mode) => mode.id === 'auto')!;
+  const out = [...modes];
+  const planIndex = out.findIndex((mode) => mode.id === 'plan');
+  if (planIndex >= 0) {
+    out.splice(planIndex, 0, auto);
+    return out;
+  }
+  const bypassIndex = out.findIndex((mode) => mode.id === 'bypassPermissions');
+  if (bypassIndex >= 0) {
+    out.splice(bypassIndex, 0, auto);
+    return out;
+  }
+  out.push(auto);
+  return out;
+}
 
 /**
  * Cindy permission modes an agent's own `mode` option can stand for. A value maps when it names
@@ -71,15 +106,17 @@ export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMod
 
 /**
  * Permission modes offered for an ACP task. An agent that publishes modes Cindy can name offers
- * those (the agent switches its own mode; in `auto` Cindy reviews permission requests via AI
- * Auto-Review, while other non-Full-access modes ask you), followed by Full access; any other
- * agent offers Ask each time / Full access.
+ * those together with Full access and, where supported, Cindy's Auto-review.
+ * An agent without mapped modes offers Default permissions / Auto-review / Full access.
  */
 export function acpPermissionModes(options: readonly AcpConfigOption[]): PermissionModeDescriptor[] {
   const agentModes = mapModeValues(findModeOption(options));
   if (agentModes.length === 0) return [...ACP_PERMISSION_MODES];
   const fullAccess = ACP_PERMISSION_MODES.find((mode) => mode.id === 'bypassPermissions')!;
-  return [...agentModes.map((mapped) => ({ id: mapped.mode, displayName: mapped.name })), fullAccess];
+  return ensureAcpAutoPermissionMode([
+    ...agentModes.map((mapped) => ({ id: mapped.mode, displayName: mapped.name })),
+    fullAccess,
+  ]);
 }
 
 export function findModelOption(options: readonly AcpConfigOption[]): AcpConfigOption | undefined {

@@ -765,3 +765,81 @@ it('places a quiet Orca Lead in working when its Worker holds an active automati
   expect(unreadSections.find(s => s.key === 'inbox-inbox')?.count).toBe(1);
   expect(unreadSections.find(s => s.key === 'inbox-working')?.count).toBe(0);
 });
+
+// Unit: Project-level Do-Not-Disturb (Plan B) in Mobile Task Inbox keeps normal/unread
+// tasks out of Pending, preserves Working while running, and surfaces errors / waiting interactions in Pending.
+it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or errored', () => {
+  const makeProjectTask = (id: string, workingDir: string, extra: Partial<RemoteSessionListItem> = {}) => ({
+    ...listItem(id, '2026-12-04T08:00:00Z'),
+    ...extra,
+    session: {
+      id,
+      status: 'active',
+      workingDir,
+      deviceLinkDeviceId: 'mac-1',
+    },
+  }) as unknown as RemoteSessionListItem;
+
+  const quietDone = makeProjectTask('quiet-done', '/repos/quiet', {
+    liveActivity: { phase: 'completed', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+  const quietRunning = makeProjectTask('quiet-running', '/repos/quiet');
+  const quietWaiting = makeProjectTask('quiet-waiting', '/repos/quiet', { pendingInteractionCount: 1 });
+  const quietError = makeProjectTask('quiet-error', '/repos/quiet', {
+    liveActivity: { phase: 'error', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+  const normalTask = makeProjectTask('normal-task', '/repos/normal', {
+    liveActivity: { phase: 'completed', attention: true } as RemoteSessionListItem['liveActivity'],
+  });
+
+  const home = presentation({
+    projects: [
+      projectGroup('quiet', '2026-12-04T08:00:00Z', [quietDone, quietRunning, quietWaiting, quietError]),
+      projectGroup('normal', '2026-12-04T08:00:00Z', [normalTask]),
+    ],
+  });
+  const aliases = new Map([
+    ['mac-1', { aliases: [], platform: 'darwin', settingsVersion: 9, mutedProjects: ['local:/repos/quiet'] }],
+  ]);
+  const ctx = {
+    runningSessionIds: new Set(['quiet-running']),
+    waitingSessionIds: new Set(['quiet-waiting', 'quiet-error']),
+    unreadSessionIds: new Set(['quiet-done', 'normal-task']),
+  };
+
+  const sections = buildInboxHomeSections(home, new Set(), ctx, Date.parse('2026-12-04T09:00:00Z'), undefined, aliases);
+  const ids = (key: string) =>
+    sections.find((s) => s.key === key)!.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : []));
+
+  expect(ids('inbox-inbox')).toEqual(['normal-task', 'quiet-error', 'quiet-waiting']);
+  expect(ids('inbox-working')).toEqual(['quiet-running']);
+});
+
+// Unit: groupIm partitions IM tasks from projects and chats into an IM folder row and drops IM-only projects.
+it('groups IM tasks into an im folder row when groupIm is enabled', () => {
+  const pluginIm = listItem('im-plugin', '2026-11-26T10:00:00Z');
+  pluginIm.session.source = 'plugin';
+  pluginIm.session.imChannel = 'wechat';
+  const officialX = listItem('im-x', '2026-11-26T09:00:00Z');
+  officialX.session.source = 'x';
+  const ordinary = listItem('desktop-1', '2026-11-26T08:00:00Z');
+
+  const bound = listItem('wecom-project', '2026-11-26T07:00:00Z');
+  bound.session.source = 'wecom';
+  bound.session.workspaceKind = 'project';
+
+  const home = presentation({
+    projects: [
+      projectGroup('p-im-only', '2026-11-26T10:00:00Z', [pluginIm]),
+      projectGroup('p-mixed', '2026-11-26T08:00:00Z', [ordinary, bound]),
+    ],
+    chats: [officialX],
+  });
+
+  const sections = buildHomeSections(home, true, false, { groupIm: true, imTitle: 'IM' });
+  const rows = sections[0]?.data ?? [];
+  expect(rows.map((row) => [row.kind, row.kind === 'session' ? row.item.session.id : row.project.sessions.map((s) => s.session.id)])).toEqual([
+    ['im', ['im-plugin', 'im-x']],
+    ['project', ['desktop-1', 'wecom-project']],
+  ]);
+});

@@ -1,4 +1,5 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import {
   isTeammateProjectPath,
   teammateFolderName,
@@ -19,7 +20,6 @@ import {
   type FilterVendor,
 } from '../hooks/helpers/sidebarFilterCore';
 import type { UseSidebarFilterReturn } from '../hooks/useSidebarFilter';
-import { isAutomationSidebarSession } from './automationSidebarGrouping';
 import { sessionActivityMs } from './dateSessionGrouping';
 import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
 import {
@@ -28,12 +28,14 @@ import {
 } from './sidebarProjectVisibility';
 
 type TaskContentFilters = Pick<UseSidebarFilterReturn, 'lastActivity' | 'creators' | 'hideAutomations'> & {
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
 };
 
 export interface SidebarDisplayFilterRules {
   mode: TaskListMode;
   hideAutomations: boolean;
+  hideIm?: boolean;
   hideTaskCreated: boolean;
   creators: FilterCreators;
   projects: FilterProjects;
@@ -71,14 +73,15 @@ export function cutoffForLastActivity(
 /** Both modes narrow individual tasks before grouping. Pinned rows use their own unfiltered catalogue. */
 export function filterSidebarTasks(
   sessions: Session[],
-  { hideAutomations, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
+  { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
   creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
   now = Date.now(),
 ): Session[] {
   const cutoff = cutoffForLastActivity(lastActivity, now);
-  if (!hideAutomations && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
+  if (!hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
   return sessions.filter(session =>
-    (!hideAutomations || !isAutomationSidebarSession(session))
+    (!hideAutomations || !isAutomationHiddenSidebarSession(session))
+    && (!hideIm || !isImSidebarSession(session))
     && (!hideTaskCreated || !session.createdBySession)
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
     && matchesTaskCreators(session, creators, creatorIndex));
@@ -177,7 +180,8 @@ function isSessionHiddenWithPrepared(
     if (folder && demotedFolders.has(folder)) return true;
   }
 
-  if (rules.hideAutomations && isAutomationSidebarSession(normalized)) return true;
+  if (rules.hideAutomations && isAutomationHiddenSidebarSession(normalized)) return true;
+  if (rules.hideIm && isImSidebarSession(normalized)) return true;
   if (rules.hideTaskCreated && Boolean(normalized.createdBySession)) return true;
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
   if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;

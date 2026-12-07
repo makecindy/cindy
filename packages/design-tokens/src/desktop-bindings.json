@@ -1264,6 +1264,10 @@
       "light": "component.defaults.quota-bar-crit.light",
       "dark": "component.defaults.quota-bar-crit.dark"
     },
+    "quota-bar-spare": {
+      "light": "component.defaults.quota-bar-spare.light",
+      "dark": "component.defaults.quota-bar-spare.dark"
+    },
     "quota-bar-track": {
       "light": "component.defaults.quota-bar-track.light",
       "dark": "component.defaults.quota-bar-track.dark"
@@ -4036,6 +4040,7 @@
     "quota-bar-fill",
     "quota-bar-warn",
     "quota-bar-crit",
+    "quota-bar-spare",
     "quota-bar-track"
   ]
 }

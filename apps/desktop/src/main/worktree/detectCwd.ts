@@ -9,20 +9,36 @@ import {
   statWorkingDirectory,
 } from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
+import { currentPathEnv, isPathEnvCwdIndependent } from './existingDirectory.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
+import { readOnlyGitExec } from './readOnlyGit.js';
 import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import type { DetectCwdResp } from './types.js';
 
-const scheduledDetectCwd = createCwdProbeScheduler(detectCwdOnce);
-type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory'>;
+export { isPathEnvCwdIndependent };
+
+const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+  detectCwdOnce(cwd, { ...opts, signal }));
+type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory' | 'signal' | 'timeoutMs' | 'deadlineAtMs'>;
 // Read-only callers must never borrow a pending probe that can change global trust.
-const scheduledReadOnlyDetectCwd = createCwdProbeScheduler((cwd) => detectCwdOnce(cwd, { repairSafeDirectory: false }));
+const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+  detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }));
+// Host requests can name a checkout from another process. Leave Git metadata observation to
+// the bounded Git child and the Host's authorized reader, outside the desktop result cache.
+const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+  detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }, false));
+
+export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promise<DetectCwdResp> {
+  return scheduledHostDetectCwd(cwd, opts.signal, opts);
+}
+
 export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
   // Automatic snapshots own cancellation. Never lend their abortable probe to
   // an unrelated UI request (or borrow an unabortable pending UI probe).
   if (currentOperationBudget()) return operationWait(detectCwdOnce(cwd, opts));
-  return opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd(cwd) : scheduledDetectCwd(cwd);
+  const scheduled = opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd : scheduledDetectCwd;
+  return scheduled(cwd, opts?.signal, opts);
 }
 
 // Share the work budget across realpath and every Git query. Git's additional
@@ -46,43 +62,6 @@ interface GitUnavailableCacheEntry {
 let gitAvailabilityGeneration = 0;
 let consecutiveGitUnavailableCount = 0;
 let gitUnavailableCache: GitUnavailableCacheEntry | null = null;
-
-function currentPathEnv(): string {
-  return process.platform === 'win32'
-    ? (process.env.PATH ?? process.env.Path ?? '')
-    : (process.env.PATH ?? '');
-}
-
-/**
- * Whether `PATH` resolves `git` identically regardless of child `cwd`.
- *
- * - POSIX `execvp`: empty segments (`""`, leading/trailing/double `:`) and any
- *   non-`/` segment resolve relative to `cwd`.
- * - Windows `libuv` `search_path`: skips empty `;` segments (trailing `;` is
- *   common on Windows), while relative segments (`.`, `.\bin`), drive-relative
- *   segments (`\bin`, `C:bin`), or quoted empty/relative segments depend on
- *   `cwd` or its drive. Only drive-rooted and UNC entries are cwd-independent.
- */
-export function isPathEnvCwdIndependent(
-  pathEnv: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (!pathEnv) return false;
-  if (platform === 'win32') {
-    let hasAbsoluteEntry = false;
-    for (const rawSegment of pathEnv.split(';')) {
-      if (rawSegment === '') continue;
-      const unquoted = rawSegment.replace(/"/g, '');
-      if (unquoted.length === 0) return false;
-      const isDriveRooted = /^[a-zA-Z]:[\\/]/.test(unquoted);
-      const isUncRooted = /^\\\\[^\\/]+[\\/][^\\/]+/.test(unquoted);
-      if (!isDriveRooted && !isUncRooted) return false;
-      hasAbsoluteEntry = true;
-    }
-    return hasAbsoluteEntry;
-  }
-  return pathEnv.split(':').every((segment) => segment.length > 0 && segment.startsWith('/'));
-}
 
 function makeGitUnavailableResp(): DetectCwdResp {
   return {
@@ -544,7 +523,7 @@ async function confirmExistingDirectory(
   }
 }
 
-async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
+async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult = true): Promise<DetectCwdResp> {
   currentOperationBudget()?.check();
   const pathSnapshot = currentPathEnv();
   const gitEnvKey = currentGitDiscoveryEnvKey();
@@ -558,7 +537,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
   // First miss logs at info; subsequent TTL re-probes while still missing stay silent.
   const spawnEnoentDiagnosticLevel =
     consecutiveGitUnavailableCount > 0 ? 'silent' : 'info';
-  const deadline = performance.now() + CWD_PROBE_TIMEOUT_MS;
+  const deadline = Math.min(performance.now() + CWD_PROBE_TIMEOUT_MS, opts?.deadlineAtMs ?? Number.POSITIVE_INFINITY);
   const probeGit = async (args: readonly string[], dir?: string) => {
     currentOperationBudget()?.check();
     const timeoutMs = Math.ceil(deadline - performance.now());
@@ -567,13 +546,10 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
         args, exitCode: null, stdout: '', stderr: 'directory probe deadline exceeded', timedOut: true,
       });
     }
-    return gitExec(args, dir, {
-      ...opts,
-      extraEnv: { LC_ALL: 'C' },
-      timeoutMs,
-      deadlineAtMs: deadline,
-      spawnEnoentDiagnosticLevel,
-    });
+    const budget = { ...opts, timeoutMs, deadlineAtMs: deadline };
+    return repairSafeDirectory
+      ? gitExec(args, dir, { ...budget, extraEnv: { LC_ALL: 'C' }, spawnEnoentDiagnosticLevel })
+      : readOnlyGitExec(args, dir, budget, { spawnEnoentDiagnosticLevel });
   };
   // Git resolves relative metadata paths from the physical process cwd. A
   // symlink spelling can otherwise make an ordinary repo look like a linked
@@ -582,7 +558,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     // Keep timeout/pool exhaustion unknown; falling back to a symlink spelling
     // could recreate the false linked-worktree result we are trying to avoid.
     if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
-    if (err?.code === 'ENOENT') return null;
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
     return cwd;
   });
   const out: DetectCwdResp = {
@@ -595,14 +571,14 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
   let gitInstalledConfirmed = false;
   if (physicalCwd !== null) {
     cwd = physicalCwd;
-    const cached = await lookupFreshDetectCwdCache(
+    const cached = cacheResult ? await lookupFreshDetectCwdCache(
       cwd,
       repairSafeDirectory,
       performance.now(),
       pathSnapshot,
       gitEnvKey,
       deadline,
-    );
+    ) : null;
     if (cached) {
       currentOperationBudget()?.check();
       return cached;
@@ -630,7 +606,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
           repoRoot,
           ...(branch !== 'HEAD' ? { currentBranch: branch.trim() } : {}),
         };
-        if (gitEnvKey === EMPTY_GIT_DISCOVERY_ENV_KEY) {
+        if (cacheResult && gitEnvKey === EMPTY_GIT_DISCOVERY_ENV_KEY) {
           const validation = await captureRepoValidation(cwd, repoRoot, resolvedGitDir, resp, deadline);
           storeDetectCwdCache(
             cwd,
@@ -664,7 +640,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
         recordGitAvailable();
         gitInstalledConfirmed = true;
         if (err.exitCode === 128 && isNotAGitRepositoryStderr(err.stderr)) {
-          if (gitEnvKey === EMPTY_GIT_DISCOVERY_ENV_KEY) {
+          if (cacheResult && gitEnvKey === EMPTY_GIT_DISCOVERY_ENV_KEY) {
             const validation = await captureNonGitValidation(cwd, deadline);
             storeDetectCwdCache(
               cwd,
@@ -730,7 +706,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     }
   }
 
-  // A missing directory can only answer the cwd-independent installation check.
+  // A missing or non-directory path can only answer the cwd-independent installation check.
   if (physicalCwd === null) return out;
 
   // 2. rev-parse --show-toplevel: 拿 repo 根

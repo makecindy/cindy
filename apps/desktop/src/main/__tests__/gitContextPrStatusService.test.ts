@@ -34,11 +34,13 @@ import type { GhCliTokenReadResult } from '../git-context/ghCliTokenSource';
 import {
   PR_GRAPHQL_BATCH_MAX,
   fetchPrRemoteBatchWithFallback,
+  fetchPrRemoteGraphql,
   fetchPrRemoteWithFallback,
   fetchPrSummary,
   summarizeChecks,
 } from '../git-context/prSummary';
 import { PrFollowWatch, prStatusSignature } from '../git-context/prFollowWatch';
+import { GithubReadTransport } from '../git-context/githubReadTransport';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization';
 import { followedGithubPrs } from '../scheduler-host/webhook/github';
@@ -212,6 +214,17 @@ describe('PR summary', () => {
     expect(await fetchPrSummary({ graphql } as unknown as GithubClient, Q)).toMatchObject({ unresolved: 0, checks: null });
   });
 
+  it('reports GitHub\'s comment total even when review threads are cut off, and never guesses one', async () => {
+    const pr: Record<string, unknown> = { state: 'OPEN', headRefOid: 'head', totalCommentsCount: 13,
+      reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: true } } };
+    const client = { graphql: vi.fn().mockResolvedValue({ repository: { pullRequest: pr } }) } as unknown as GithubClient;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ unresolved_count: null, comment_count: 13 });
+    delete pr.totalCommentsCount;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ comment_count: null });
+    pr.totalCommentsCount = -1;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ comment_count: null });
+  });
+
   it('returns refreshed counts on the first expired UI request while sharing in-flight work', async () => {
     let now = 0;
     const fetchPr = vi.fn().mockResolvedValue(remote({ checks: { total: 1, passed: 0, failed: 0, pending: 1, skipped: 0 } }));
@@ -312,9 +325,9 @@ describe('PrStatusService', () => {
   it('未解决 review thread 数透传;fetch 端缺省时归一为 null', async () => {
     const withCount = new PrStatusService({
       readToken: TOKEN_OK,
-      fetchPr: async () => remote({ unresolved_count: 3 }),
+      fetchPr: async () => remote({ unresolved_count: 3, comment_count: 8 }),
     });
-    expect((await withCount.getStatuses([Q]))[0]).toMatchObject({ ok: true, unresolvedCount: 3 });
+    expect((await withCount.getStatuses([Q]))[0]).toMatchObject({ ok: true, unresolvedCount: 3, commentCount: 8 });
 
     const withoutCount = new PrStatusService({
       readToken: TOKEN_OK,
@@ -323,6 +336,7 @@ describe('PrStatusService', () => {
     expect((await withoutCount.getStatuses([Q]))[0]).toMatchObject({
       ok: true,
       unresolvedCount: null,
+      commentCount: null,
     });
   });
 
@@ -598,9 +612,9 @@ describe('GitLab MR status', () => {
   it('keeps REST status and a scoped URL when optional summaries fail', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/api/graphql')
       ? Response.json({ errors: [{ message: 'Unknown field' }] })
-      : Response.json({ iid: 7, title: 'Fix', state: 'opened', draft: true, source_branch: 'feature', sha: 'head' }));
+      : Response.json({ iid: 7, title: 'Fix', state: 'opened', draft: true, source_branch: 'feature', sha: 'head', user_notes_count: 4 }));
     expect(await fetchGitlabMrStatus('fake', q, fetch)).toMatchObject({
-      state: 'open', draft: true, title: 'Fix', checks: null, unresolved_count: null,
+      state: 'open', draft: true, title: 'Fix', checks: null, unresolved_count: null, comment_count: 4,
       html_url: 'https://git.example.com/group/sub/project/-/merge_requests/7',
     });
     expect(fetch.mock.calls[0]?.[0]).toBe('https://git.example.com/api/v4/projects/group%2Fsub%2Fproject/merge_requests/7');
@@ -1960,6 +1974,58 @@ describe('PR follow watch', () => {
     }
   });
 
+  // Invariant: a schedule's parked wakeup is consumed at most once — by the drain, or by a
+  // newer trigger that runs (or re-parks) the schedule first. The drain iterated a snapshot of
+  // the pending map across awaits, so an entry a fresh trigger had already consumed was replayed:
+  // B ran for its new event while the drain awaited A, then the drain re-ran B's stale wakeup,
+  // which re-parked and ran B a second time a minute later for the same change.
+  // tier: unit (fake timers, in-memory deps). Minimal: two capacity-parked schedules, one
+  // fresh event for the second while the first is being retried.
+  it('does not replay a parked wakeup that a newer trigger already consumed', async () => {
+    vi.useFakeTimers();
+    try {
+      const [urlA, urlB] = [401, 402].map((n) => `https://github.com/makecindy/cindy/pull/${n}`);
+      const tasks = [
+        schedule('follow-a', urlA, { prTrigger: { url: urlA, change: 'any' } }),
+        schedule('follow-b', urlB, { prTrigger: { url: urlB, change: 'any' } }),
+      ];
+      let capacityOpen = false;
+      let gate: Promise<void> | undefined;
+      let openGate!: () => void;
+      const dispatched: string[] = [];
+      const watch = new PrFollowWatch({
+        listActive: async () => {
+          const wait = gate;
+          gate = undefined;
+          await wait;
+          return tasks;
+        },
+        inflight: () => 0,
+        autoRunAllowed: () => true,
+        hasCapacity: () => capacityOpen,
+        runNow: vi.fn(async (id: string) => { dispatched.push(id); return { runId: `run-${id}` }; }),
+      });
+      await watch.notify(urlA);
+      await watch.notify(urlB);
+      expect(dispatched).toEqual([]);
+
+      capacityOpen = true;
+      gate = new Promise((resolve) => { openGate = resolve; });
+      await vi.advanceTimersByTimeAsync(5_000); // drain starts retrying A and waits in listActive
+      await watch.notify(urlB); // a fresh event for B runs it now
+      expect(dispatched).toEqual(['follow-b']);
+      openGate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatched).toEqual(['follow-b', 'follow-a']);
+
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(dispatched).toEqual(['follow-b', 'follow-a']);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   // 测试价值：
   // - 生产入口与可观察结果：真实 fetchPrRemoteWithFallback、PrStatusService(adaptiveCacheTtlMs) 与 PrFollowWatch.observe 链路。
   // - 规则依据：docs/dev-rules/server-channel-review.md（减少 GitHub REST core 消耗、低配额退避自恢复、避免首次基线后的伪 reconcile 唤醒）。
@@ -2605,5 +2671,122 @@ describe('PR follow watch', () => {
     expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual([]);
     expect(await observe({ status: 'draft', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['review', 'any']);
     expect(await observe({ status: 'open', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['any']);
+  });
+
+  it('preserves a GraphQL transport SAML failure for its chunk without retrying REST or skipping later chunks', async () => {
+    const transport = new GithubReadTransport(async () => new Response(JSON.stringify({
+      data: null,
+      errors: [{ type: 'FORBIDDEN', message: 'Resource protected by organization SAML enforcement' }],
+    })));
+    const executeGraphql = vi.fn()
+      .mockImplementationOnce((query, variables) =>
+        transport.read('scope', 'synthetic-token', '/graphql', { body: { query, variables }, ttl: 0 }))
+      .mockResolvedValueOnce({ data: { r0: null } });
+    const fetchRest = vi.fn();
+    const result = await fetchPrRemoteBatchWithFallback([
+      { owner: 'acme', repo: 'ios', prNumber: 1 },
+      { owner: 'other', repo: 'web', prNumber: 2 },
+    ], { executeGraphql, fetchRest, batchSize: 1 });
+    expect(result).toMatchObject([
+      { ok: false, error: { code: 'GITHUB_SAML_SSO_REQUIRED' } },
+      { ok: false, error: { status: 404 } },
+    ]);
+    expect(fetchRest).not.toHaveBeenCalled();
+  });
+
+  // Production entry: GithubReadTransport.read, fetchPrRemoteBatchWithFallback, and PrStatusService.
+  // Bug/rule: SAML SSO 403s previously surfaced as generic fetch-failed with no refresh guidance and stayed
+  // in 30s backoff even after regaining window focus. Minimal failing input: HTTP 403 with X-GitHub-SSO header,
+  // GraphQL SAML error in both single and mixed-batch responses, and remote masking (tier: unit).
+  it('classifies GitHub SAML SSO enforcement as gh-sso-required locally, masks remotely, and clears on focus invalidation', async () => {
+    // 1) Transport throws structured GITHUB_SAML_SSO_REQUIRED on HTTP 403 with X-GitHub-SSO header.
+    const transport = new GithubReadTransport(async () =>
+      new Response('{"message":"Resource protected by organization SAML enforcement"}', {
+        status: 403,
+        headers: {
+          'content-type': 'application/json',
+          'x-github-sso': 'required; url=https://github.com/orgs/acme/sso?authorization_request=REQ1',
+        },
+      }),
+    );
+    await expect(transport.read('scope-1', 'synthetic-token', '/repos/acme/ios/pulls/1')).rejects.toMatchObject({
+      status: 403,
+      code: 'GITHUB_SAML_SSO_REQUIRED',
+      organization: 'acme',
+    });
+
+    // 2) Mixed GraphQL batch maps the SAML-blocked PR without discarding accessible sibling PRs or calling REST.
+    const fetchRest = vi.fn();
+    const batch = await fetchPrRemoteBatchWithFallback(
+      [
+        { owner: 'acme', repo: 'web', prNumber: 1 },
+        { owner: 'acme', repo: 'ios', prNumber: 2 },
+      ],
+      {
+        executeGraphql: async () => ({
+          data: {
+            r0: {
+              p0: {
+                state: 'OPEN',
+                isDraft: false,
+                merged: false,
+                mergedAt: null,
+                title: 'Accessible internal PR',
+                url: 'https://github.com/acme/web/pull/1',
+                headRefName: 'feat/web',
+                headRefOid: 'abc123',
+                baseRefName: 'main',
+                mergeStateStatus: 'CLEAN',
+                mergeable: 'MERGEABLE',
+                reviewDecision: null,
+                reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+                comments: { totalCount: 0 },
+                commits: { nodes: [] },
+              },
+            },
+            r1: null,
+          },
+          errors: [{
+            type: 'FORBIDDEN',
+            path: ['r1'],
+            message: "Resource protected by organization SAML enforcement. The 'acme' organization has enabled or enforced SAML SSO.",
+          }],
+        }),
+        fetchRest,
+      },
+    );
+    expect(batch[0]).toMatchObject({ ok: true, remote: { title: 'Accessible internal PR' } });
+    expect(batch[1]).toMatchObject({ ok: false, error: { status: 403, code: 'GITHUB_SAML_SSO_REQUIRED' } });
+    expect(fetchRest).not.toHaveBeenCalled();
+
+    // 3) PrStatusService exposes gh-sso-required locally, masks to no-token remotely, and resets on focus invalidation.
+    const invalidateGithubTokenCache = vi.fn();
+    let blocked = true;
+    const fetchPr = vi.fn(async () => {
+      if (blocked) {
+        throw Object.assign(new Error('GITHUB_SAML_SSO_REQUIRED'), {
+          status: 403,
+          code: 'GITHUB_SAML_SSO_REQUIRED',
+          organization: 'acme',
+        });
+      }
+      return remote({ title: 'Unlocked after SSO' });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      invalidateGithubTokenCache,
+      fetchPr,
+    });
+    const [localRes] = await svc.getStatuses([Q]);
+    expect(localRes).toMatchObject({ ok: false, reason: 'gh-sso-required' });
+    expect(invalidateGithubTokenCache).toHaveBeenCalledOnce();
+    const [remoteRes] = await svc.getStatuses([Q], { remote: true });
+    expect(remoteRes).toMatchObject({ ok: false, reason: 'no-token' });
+
+    blocked = false;
+    svc.invalidateGithubAuthFailures();
+    expect(invalidateGithubTokenCache).toHaveBeenCalledTimes(2);
+    const [recovered] = await svc.getStatuses([Q]);
+    expect(recovered).toMatchObject({ ok: true, title: 'Unlocked after SSO' });
   });
 });

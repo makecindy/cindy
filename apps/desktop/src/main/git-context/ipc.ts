@@ -1,3 +1,5 @@
+import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { readGithubTokenDetailed } from './githubToken.desktop.js';
 import { glabCliTokenSource } from './glabCliTokenSource';
 import { createGitlabTokenChain, gitlabPluginToken } from './gitlabTokenChain';
@@ -110,6 +112,7 @@ import {
 import { changesBetween, PrFollowWatch } from './prFollowWatch';
 import { PrMergedAutoSync } from './prMergedAutoSync.js';
 import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js';
+import { isExistingDirectory } from '../worktree/existingDirectory.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 import {
@@ -253,12 +256,13 @@ async function findLocalBaseReposForPr(query: PrStatusQuery): Promise<string[]> 
       continue;
     }
     if (!row.workingDir || !path.isAbsolute(row.workingDir)) continue;
+    if (!(await isExistingDirectory(row.workingDir))) continue;
     try {
       const commonDir = (
         await gitExec(
           ['rev-parse', '--path-format=absolute', '--git-common-dir'],
           row.workingDir,
-          { timeoutMs: 3_000, extraEnv: { LC_ALL: 'C' } },
+          { timeoutMs: 3_000, repairSafeDirectory: false, extraEnv: { LC_ALL: 'C' } },
         )
       ).stdout.trim();
       if (commonDir) {
@@ -400,6 +404,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   });
   prStatusService = new PrStatusService({
     readToken: readGithubToken,
+    invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     // Account configured for the instance in the GitLab plugin first, then local glab sign-in.
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
     fetchGitlab: (token, query) => fetchGitlabMrStatus(token, query, outboundFetch),
@@ -457,6 +462,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   }
   app.on('browser-window-focus', () => {
     prStatusService?.invalidateGitlabAuthFailures();
+    prStatusService?.invalidateGithubAuthFailures();
   });
   githubReadService = createGithubReadService(prStatusService);
   setGithubReadRuntime({
@@ -822,6 +828,28 @@ export async function readSessionPrStatus(
 const MAX_TASK_ARCHIVE_PRS = 30;
 const PR_STATUS_BATCH = 10;
 
+/** Resolve an opted-in archive against the task's own PR references, including cards outside the message list. */
+export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskArchiveSnapshot> {
+  const refs = await listPrRefs(sessionId);
+  if (!refs.length || refs.length > MAX_TASK_ARCHIVE_PRS) return { status: 'disabled' };
+  const identities = new Set(Array.from(cardKeys, key => key.includes(':') ? key : `github:github.com/${key}`));
+  if (!refs.some(ref => identities.has(prStatusKey(ref)))) return { status: 'disabled' };
+  return readBlockingArchiveStatus(refs);
+}
+
+async function readBlockingArchiveStatus(refs: Awaited<ReturnType<typeof listPrRefs>>): Promise<TaskArchiveSnapshot> {
+  if (!prStatusService) return { status: 'waiting' };
+  for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
+    const batch = refs.slice(i, i + PR_STATUS_BATCH);
+    const statuses = await prStatusService.getStatuses(batch, { remote: true, waitForFresh: true });
+    if (statuses.some(status => status.ok && status.status === 'closed')) return { status: 'disabled' };
+    if (statuses.some(status => status.ok && (status.status === 'open' || status.status === 'draft')))
+      return { status: 'waiting', hasUnmergedPr: true };
+    if (statuses.length !== batch.length || !statuses.every(status => status.ok && status.status === 'merged')) return { status: 'waiting' };
+  }
+  return { status: 'ready' };
+}
+
 /**
  * 手机读插件卡片的归档按钮用：任务记录的每个 PR 都确认已合并才算完成(与电脑端任务页同一判据)。
  * 没有关联 PR、超过上限、任一 PR 查不到或失败都返回 false,卡片上不露出归档。
@@ -863,12 +891,7 @@ export async function readSessionPrsAllMerged(
       }
       return false;
     }
-    for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
-      const batch = refs.slice(i, i + PR_STATUS_BATCH);
-      const statuses = await prStatusService.getStatuses(batch, { remote: true });
-      if (statuses.length !== batch.length || !statuses.every((status) => status.ok && status.status === 'merged')) return false;
-    }
-    return true;
+    return (await readBlockingArchiveStatus(refs)).status === 'ready';
   } catch {
     return false;
   }

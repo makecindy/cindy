@@ -191,6 +191,22 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
     expect(uploadLocalFile).not.toHaveBeenCalled();
   });
 
+  // Security boundary: shared-task guests on an SSH-backed task must remain
+  // confined to the task workdir even after same-account outside-workdir reads open up.
+  it('keeps allowOutsideWorkdir false for shared-task guests fetching SSH media', async () => {
+    const url =
+      'xdt-file://open?path=%2Fhome%2Fu%2Fproj%2Fplot.png' +
+      '&sessionId=task&remoteHostId=host-1&workdir=%2Fhome%2Fu%2Fproj';
+    assertSharedTaskMedia.mockResolvedValueOnce({});
+    await shared(() => fetchLocalMediaToOss({ url }));
+    expect(materializeSshRemoteMedia).toHaveBeenCalledWith(
+      { remoteHostId: 'host-1', workdir: '/home/u/proj' },
+      url,
+      undefined,
+      { allowOutsideWorkdir: false, allowAnyMime: true },
+    );
+  });
+
   it('preserves upload size limits and isolates shared-task upload cache', async () => {
     const url = 'xdt-file://local?path=' + encodeURIComponent(path.resolve('work/a.png')) + '&maxBytes=100';
     let scope: string | undefined;
@@ -359,13 +375,11 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
     const result = await fetchLocalMediaToOss({ url });
 
     expect(getSessionFsSnapshot).toHaveBeenCalledWith('session-ssh');
-    // 不带 baseDir / maxBytes 的普通媒体取件:limits 必须是 undefined,
-    // 不能凑一个空对象出来(那会让 materialize 侧分不清"没要求"与"要求为空")。
     expect(materializeSshRemoteMedia).toHaveBeenCalledWith(
       { remoteHostId: 'host-1', workdir: '/home/u/proj' },
       url,
       undefined,
-      undefined,
+      { allowOutsideWorkdir: true, allowAnyMime: true },
     );
     expect(realpathMock).not.toHaveBeenCalled();
     expect(uploadLocalFile).toHaveBeenCalledWith('/cache/ssh/plot.png', {
@@ -460,18 +474,29 @@ describe('fetchLocalMediaToOss — 校验', () => {
     expect(await codeOf(() => fetchLocalMediaToOss({ url }))).toMatch(/上下文与会话记录不一致/);
     expect(materializeSshRemoteMedia).not.toHaveBeenCalled();
   });
-  it('SSH materialize 拒绝 → 保留状态语义且不上传', async () => {
+  it('SSH materialize 拒绝 → 403 带 [PERMISSION_DENIED]、404 带 [MEDIA_SOURCE_MISSING] 且不上传', async () => {
     materializeSshRemoteMedia.mockResolvedValueOnce({
       ok: false,
       status: 403,
-      message: '媒体路径不在 SSH 会话工作目录内',
+      message: '禁止访问敏感路径',
     });
     const url =
-      'xdt-file://open?path=%2Ftmp%2Fa.png' +
+      'xdt-file://open?path=%2Fetc%2Fpasswd' +
       '&sessionId=session-ssh&remoteHostId=host-1&workdir=%2Fhome%2Fu%2Fproj';
-    expect(await codeOf(() => fetchLocalMediaToOss({ url }))).toMatch(/SSH 媒体取回失败（403）/);
+    const err403 = await codeOf(() => fetchLocalMediaToOss({ url }));
+    expect(err403).toMatch(/\[PERMISSION_DENIED\]/);
+    expect(err403).toMatch(/SSH 媒体取回失败（403）/);
     expect(realpathMock).not.toHaveBeenCalled();
     expect(uploadLocalFile).not.toHaveBeenCalled();
+
+    materializeSshRemoteMedia.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      message: '远端文件不存在',
+    });
+    const err404 = await codeOf(() => fetchLocalMediaToOss({ url }));
+    expect(err404).toMatch(/\[MEDIA_SOURCE_MISSING\]/);
+    expect(err404).toMatch(/SSH 媒体取回失败（404）/);
   });
 });
 
@@ -690,6 +715,22 @@ describe('thumbnail inline 回包', () => {
       thumbnail: true,
     });
     expect(out.inlineBase64).toBe(Buffer.from([9]).toString('base64'));
+  });
+
+  it('prepareOnly:true + thumbnail:true 缩略图超内联上限时返回 transferRequired 供 filePeer 预览传输而不提前上传 OSS', async () => {
+    imageResolve.mockReturnValue({ absPath: '/cache/huge-thumb.png', mimeType: 'image/png' });
+    statMock.mockResolvedValue({ isFile: () => true, size: 500_000, mtimeMs: 1000 });
+    __testing.setThumbnailRenderer(async () => Buffer.alloc(__testing.THUMB_INLINE_MAX_BYTES + 1));
+    const out = await fetchLocalMediaToOss({
+      url: 'xdt-image://sess/huge-thumb.png',
+      prepareOnly: true,
+      thumbnail: true,
+    });
+    expect(out.transferRequired).toBe(true);
+    expect(out.ossKey).toBe('');
+    expect(out.size).toBe(500_000);
+    expect(out.version).toMatch(/^[a-f0-9]{64}$/);
+    expect(uploadLocalFile).not.toHaveBeenCalled();
   });
 });
 
@@ -910,7 +951,12 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
       { remoteHostId: 'host-1', workdir: '/home/u/proj' },
       url,
       undefined,
-      { baseDir: path.resolve('/home/u/proj/out'), maxBytes: 2097152 },
+      {
+        baseDir: '/home/u/proj/out',
+        maxBytes: 2097152,
+        allowOutsideWorkdir: true,
+        allowAnyMime: true,
+      },
     );
     // SSH 分支不得再走本机 realpath / 本机 stat 门禁(缓存文件不是被约束对象)。
     expect(realpathMock).not.toHaveBeenCalled();

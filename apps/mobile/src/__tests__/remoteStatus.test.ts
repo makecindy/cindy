@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import {
   connectionRecoverySyncRetryDelayMs,
   connectionIssueHint,
@@ -272,4 +273,19 @@ describe('remoteStatus', () => {
 it('old phone localizes the precondition sent in the existing IPC_ERROR envelope', () => {
   const error = new DeviceLinkError('IPC_ERROR' as never, '[PRECONDITION_FAILED] synthetic diagnostic');
   expect(humanizeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.preconditionFailed'));
+});
+
+it('localizes busy-archive precondition refusals distinctly from generic precondition errors', async () => {
+  const error = new DeviceLinkError('IPC_ERROR' as never, `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+  const previousLanguage = i18n.language;
+  try {
+    await i18n.changeLanguage('zh-CN');
+    expect(humanizeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.taskBusyArchiveBlocked'));
+    expect(humanizeRemoteError(error)).not.toBe(i18n.t('deviceLink.remoteError.preconditionFailed'));
+
+    await i18n.changeLanguage('en');
+    expect(humanizeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.taskBusyArchiveBlocked'));
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
 });

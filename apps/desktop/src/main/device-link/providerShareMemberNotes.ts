@@ -81,7 +81,7 @@ export function createProviderShareMemberNotesStore(options: {
       try {
         await store.updateAtomic(({ value }) => {
           assertCurrent();
-          const notes = { ...value.notes };
+          const notes: Record<string, string> = Object.assign(Object.create(null), value.notes);
           if (note) notes[memberId] = note;
           else delete notes[memberId];
           return { notes };
@@ -93,6 +93,11 @@ export function createProviderShareMemberNotesStore(options: {
     },
   };
 }
+
+export const providerShareReceivedNotes = createProviderShareMemberNotesStore({
+  filePath: () => ownerScopedUserDataPath('provider-share-received-notes.json'),
+  scopeKey: activeOwnerScopeKey,
+});
 
 export const providerShareMemberNotes = createProviderShareMemberNotesStore({
   filePath: () => ownerScopedUserDataPath('provider-share-member-notes.json'),

@@ -1,16 +1,19 @@
 import { eq, sql } from 'drizzle-orm';
+import { isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { AgentIslandSidebarVisibilityFallbackRules } from '../../shared/agentIsland.js';
 import { isTeammateTaskSession } from '../../shared/sessionSource.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
+import { IM_SESSION_CHANNEL_SQL } from '../localDb/sessionQueries.js';
 
 const LEGACY_SCHEDULE_TITLE_PREFIX = '[Schedule] ';
 
 /** Minimal persisted facts needed to apply sidebar hide rules before renderer sync catches up. */
 export interface AgentIslandSessionSidebarFacts {
   source: string | null;
+  imChannel?: string | null;
   title: string | null;
   pinnedAt: number | null;
   hasCreatedBySession: boolean;
@@ -26,6 +29,7 @@ export async function readAgentIslandSessionSidebarFacts(
     const [row] = await getDbClient()
       .drizzle.select({
         source: sessions.source,
+        imChannel: IM_SESSION_CHANNEL_SQL,
         title: sessions.title,
         pinnedAt: sessions.pinnedAt,
         createdBySession: sessions.createdBySession,
@@ -39,6 +43,7 @@ export async function readAgentIslandSessionSidebarFacts(
     if (!row) return null;
     return {
       source: row.source ?? null,
+      imChannel: row.imChannel ?? null,
       title: row.title ?? null,
       pinnedAt: row.pinnedAt ?? null,
       hasCreatedBySession: Boolean(row.createdBySession),
@@ -73,6 +78,16 @@ export function isLocalSessionHiddenByFallbackRules(
     ) {
       return true;
     }
+  }
+  if (
+    rules.hideIm
+    && isImSidebarSession({
+      source: facts.source,
+      imChannel: facts.imChannel,
+      companion: facts.companionRole ? { role: facts.companionRole } : null,
+    })
+  ) {
+    return true;
   }
   if (rules.hideTaskCreated && facts.hasCreatedBySession) {
     return true;

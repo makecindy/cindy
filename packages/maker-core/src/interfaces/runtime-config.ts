@@ -68,6 +68,7 @@ export interface AgentRuntimeConfig {
    * 开启(issue #2929)。静态对象形态语义不变。
    */
   behaviorFlags?: Record<string, string> | ((ctx: BehaviorFlagsContext) => Record<string, string>);
+  resolveClaudeToolSearch?: (ctx: BehaviorFlagsContext) => Promise<string>;
 
   /** Local Claude spawn policy for native Messages routes that reject system turns. */
   needsClaudeMidConversationSystemFallback?: (opts: {
@@ -191,6 +192,8 @@ export interface AgentRuntimeConfig {
    *
    * 运行时可通过 BaseAgent.setMemory(enabled) 改, 不必重启 host。
    */
+  /** Host runtime policy, evaluated when the engine consumes native memory settings. */
+  readNativeMemoryEnabled?(): boolean;
   memoryEnabled?: boolean;
 
   /**

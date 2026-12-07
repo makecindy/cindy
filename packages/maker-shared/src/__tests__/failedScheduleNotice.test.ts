@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   activeScheduleFailures,
+  classifyScheduleFailureReason,
   compareFailedScheduleRuns,
   formatScheduledUpstreamOverloadError,
   isAutoResumeFailureSupersededBySession,
   isScheduleFailureSupersededBySession,
   isScheduleModelOverloaded,
+  localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
   shouldShowFailedScheduleNotice,
@@ -207,6 +209,77 @@ describe('historical schedule failure notice', () => {
       ).toBe(false);
     }
   });
+
+  // Unit regression: an expired one-shot schedule has no future fire that could be blocked
+  // by a route/model/precheck error, so once the bound session completes a strictly newer
+  // clean turn the banner retires while active schedules keep surfacing persistent blockers.
+  it('retires expired schedule route/precheck failures after a newer clean turn while keeping active ones visible', () => {
+    const cleanSession = {
+      userSendAt: 170,
+      activeTurnStartedAt: 205,
+      lastTurnEndedAt: 290,
+      hasErrorTail: false,
+    };
+    const priorSession = {
+      userSendAt: 80,
+      activeTurnStartedAt: 85,
+      lastTurnEndedAt: 95,
+      hasErrorTail: false,
+    };
+    const routeFailureRun: RemoteScheduleRun = {
+      id: 'expired-route-fail',
+      scheduleId: 'one-shot',
+      sessionId: 's',
+      status: 'failed',
+      firedAt: 100,
+      finishedAt: 200,
+      readAt: 201,
+      errorMsg: 'schedule route unavailable: Antigravity 当前没有开放这个模型。请重新选择模型。',
+    };
+    const expiredLatest = buildSessionScheduleIndex(
+      [{ id: 'one-shot', name: 'One-shot review', status: 'expired', targetSessionId: 's' }],
+      new Map([['one-shot', [routeFailureRun]]]),
+    ).get('s')!.latestFailedRun!;
+    expect(expiredLatest.scheduleStatus).toBe('expired');
+    // Still shown before a newer clean turn completes, or if the newer turn is incomplete/errored.
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: expiredLatest, ...priorSession })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({
+      ...visible,
+      latestFailedRun: expiredLatest,
+      activeTurnStartedAt: 205,
+      lastTurnEndedAt: 200,
+    })).toBe(true);
+    expect(isScheduleFailureSupersededBySession(expiredLatest, { ...cleanSession, hasErrorTail: true })).toBe(false);
+    // Retired once a strictly newer turn completes cleanly.
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: expiredLatest, ...cleanSession })).toBe(false);
+    // Precheck failure on an expired schedule also retires after a clean turn.
+    expect(isScheduleFailureSupersededBySession(
+      { finishedAt: 200, failureKind: 'precheck', preRunBlocked: true, errorMsg: 'pre-run hook failed', scheduleStatus: 'expired' },
+      cleanSession,
+    )).toBe(true);
+    // Active schedules keep surfacing persistent route/precheck blockers across clean turns.
+    const activeLatest = buildSessionScheduleIndex(
+      [{ id: 'one-shot', name: 'Recurring review', status: 'active', targetSessionId: 's' }],
+      new Map([['one-shot', [routeFailureRun]]]),
+    ).get('s')!.latestFailedRun!;
+    expect(activeLatest.scheduleStatus).toBe('active');
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: activeLatest, ...cleanSession })).toBe(true);
+  });
+  it.each([
+    { errorMsg: 'scheduled task auto-resume failed: upstream 503' },
+    { errorMsg: 'scheduled task auto-resume failed: schedule route unavailable: provider disabled' },
+    { errorMsg: 'scheduled task auto-resume failed: TASK_ACTION_AUTHORIZATION_EXPIRED' },
+    { errorMsg: 'scheduled task auto-resume failed: pre-run hook failed', failureKind: 'precheck', preRunBlocked: true } as const,
+  ])('keeps an expired failure visible until a newer turn finishes: $errorMsg', (failure) => {
+    const latestFailedRun = { ...visible.latestFailedRun, ...failure, scheduleStatus: 'expired' as const, finishedAt: 200 };
+    const queued = { ...visible, latestFailedRun, userSendAt: 210, lastTurnEndedAt: 180 };
+    const started = { ...queued, activeTurnStartedAt: 220 };
+    expect(shouldShowFailedScheduleNotice(queued)).toBe(true);
+    expect(shouldShowFailedScheduleNotice(started)).toBe(true);
+    const completed = { ...started, lastTurnEndedAt: 230 };
+    expect(isScheduleFailureSupersededBySession(latestFailedRun, { ...completed, hasErrorTail: true })).toBe(false);
+    expect(shouldShowFailedScheduleNotice(completed)).toBe(false);
+  });
   it.each([
     ['Selected model is at capacity. Please try a different model.', true],
     ['scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.', true],
@@ -339,5 +412,107 @@ describe('historical schedule failure notice', () => {
         200,
       ),
     ).toBe('working');
+  });
+
+  // Classify schedule failure reasons (including subscription quota limits with resetAtMs
+  // and auto-resume wrapped envelopes) without letting precheck stderr hijack execution codes.
+  it.each([
+    [
+      'account subscription limit with future reset',
+      { failureKind: 'execution' as const, errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=2000000000000' },
+      { category: 'subscription-limited', errorCode: 'SUBSCRIPTION_ACCOUNT_LIMITED', resetAtMs: 2000000000000 },
+    ],
+    [
+      'pool subscription limit wrapped by auto-resume',
+      { failureKind: 'execution' as const, errorMsg: 'scheduled task auto-resume failed: [SUBSCRIPTION_POOL_MODEL_LIMITED] limit\nresetAtMs=2000000005000' },
+      { category: 'subscription-limited', errorCode: 'SUBSCRIPTION_POOL_MODEL_LIMITED', resetAtMs: 2000000005000 },
+    ],
+    [
+      'expired resetAtMs omitted',
+      { failureKind: 'execution' as const, errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=100' },
+      { category: 'subscription-limited', errorCode: 'SUBSCRIPTION_ACCOUNT_LIMITED' },
+    ],
+    [
+      'legacy subscription error cannot distinguish sign-in from exhausted quota',
+      { failureKind: 'execution' as const, errorMsg: 'scheduled task auto-resume failed: [IPC_ERROR] LAZY_CREATE_FAILED: The task subscription account requires login or quota reset' },
+      { category: 'subscription-ambiguous' },
+    ],
+    [
+      'subscription concurrency saturation is not quota exhaustion',
+      { failureKind: 'execution' as const, errorMsg: '[SUBSCRIPTION_ACCOUNTS_FULL] all accounts are busy' },
+      { category: 'execution', errorCode: 'SUBSCRIPTION_ACCOUNTS_FULL' },
+    ],
+    [
+      'subscription sign-in required',
+      { failureKind: 'execution' as const, errorMsg: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] re-auth' },
+      { category: 'subscription-auth', errorCode: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' },
+    ],
+    [
+      'missing plugin precheck',
+      { failureKind: 'precheck' as const, missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' } },
+      { category: 'missing-plugin' },
+    ],
+    [
+      'pr check auth failure',
+      { failureKind: 'precheck' as const, prCheckDiagnosis: { kind: 'auth' as const, device: 'Mac', failures: 1, retryAt: 5000 } },
+      { category: 'pr-check-auth' },
+    ],
+    [
+      'model selection unavailable',
+      { failureKind: 'execution' as const, errorMsg: '[MODEL_SELECTION_UNAVAILABLE] removed' },
+      { category: 'model-unavailable', errorCode: 'MODEL_SELECTION_UNAVAILABLE' },
+    ],
+    [
+      'one-time session rebuild keeps its run-now advice',
+      {
+        failureKind: 'execution' as const,
+        errorMsg: 'scheduled task auto-resume failed: schedule model switch requires rebuilding the session before dispatch (model "gpt-5"). The prompt was not sent. Use Run now to retry the automation.',
+      },
+      { category: 'session-rebuild' },
+    ],
+    [
+      'plugin-engine refusal is not a model outage',
+      { failureKind: 'execution' as const, errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+      { category: 'plugin-engine' },
+    ],
+    [
+      'unavailable route with disabled provider stays model-unavailable',
+      { failureKind: 'execution' as const, errorMsg: 'schedule route unavailable: provider "openai" is disabled for model "gpt-5" (explicit-source-disabled)' },
+      { category: 'model-unavailable' },
+    ],
+    [
+      'precheck stderr quoting subscription error stays precheck',
+      { failureKind: 'precheck' as const, preRunBlocked: true as const, errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] quoted in script stderr' },
+      { category: 'precheck' },
+    ],
+  ])('classifies failure cause upfront: %s', (_label, input, expected) => {
+    expect(classifyScheduleFailureReason(input, 1_000_000)).toEqual(expected);
+  });
+
+  it('localizes subscription errors on execution runs but ignores precheck output', () => {
+    const t = (key: string, opts?: { resetAt: string }) =>
+      opts?.resetAt ? `${key}:${opts.resetAt}` : key;
+    const futureReset = Date.now() + 3_600_000;
+    const localized = localizeScheduleSubscriptionError(
+      {
+        failureKind: 'execution',
+        errorMsg: `scheduled task auto-resume failed: [SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${futureReset}`,
+      },
+      t,
+      'en',
+    );
+    expect(localized).toMatch(/^chat\.subscriptionAccountError\.limitedUntil:/);
+
+    expect(
+      localizeScheduleSubscriptionError(
+        {
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] stderr text',
+        },
+        t,
+        'en',
+      ),
+    ).toBeNull();
   });
 });

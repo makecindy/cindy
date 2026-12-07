@@ -28,7 +28,7 @@ export interface AmbientReplyJudgeInput {
   botDescription: string;
   /** 群窗口前缀(最近几条别人说的话, 可空)。 */
   groupContext: string;
-  /** 发言人一行(含主人标记, 可空)。 */
+  /** 发言人一行(含用户标记, 可空)。 */
   speaker: string;
   /** 本条消息正文。 */
   text: string;

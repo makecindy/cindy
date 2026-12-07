@@ -45,10 +45,8 @@ function makeDeps(overrides: Partial<GitSnapshotCoordinatorDeps> = {}): GitSnaps
     detectRepoRoot: vi.fn().mockResolvedValue('/repo'),
     getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'claude-code' }),
     resolveAnchor: vi.fn().mockResolvedValue('msg-1'),
-    getLastUserPrompt: vi.fn().mockResolvedValue('update login'),
     createShadowSavepoint: vi.fn().mockResolvedValue(savepointResult('hash1')),
     createShadowMarker: vi.fn().mockResolvedValue('marker1'),
-    oneShot: vi.fn().mockResolvedValue('实现登录校验'),
     logger,
     ...overrides,
   };
@@ -220,15 +218,16 @@ describe('automatic snapshot total budget', () => {
     coordinator.onSessionClosed('s1');
   });
 
-  it('bounds after-edit label generation and never publishes its late result', async () => {
+  it('bounds stalled after-edit savepoints and never publishes a late result', async () => {
     vi.useFakeTimers();
     const entered = deferred<void>();
-    const label = deferred<string>();
+    const release = deferred<void>();
     const published = vi.fn();
-    const deps = makeDeps({ snapshotTimeoutMs: 50, oneShot: async () => { entered.resolve(); return label.promise; } });
+    const deps = makeDeps({ snapshotTimeoutMs: 50 });
     vi.mocked(deps.createShadowSavepoint).mockImplementation(async (_repo, input) => {
       if (typeof input.label === 'function') {
-        await input.label({ diffStat: 'a | 1 +', diffText: '+a' });
+        entered.resolve();
+        await release.promise;
         operationCheckpoint();
         published();
       }
@@ -240,7 +239,7 @@ describe('automatic snapshot total budget', () => {
     await entered.promise;
     await vi.advanceTimersByTimeAsync(50);
     await end;
-    label.resolve('late');
+    release.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(published).not.toHaveBeenCalled();
     expect(deps.createShadowMarker).not.toHaveBeenCalled();
@@ -302,7 +301,6 @@ describe('GitSnapshotCoordinator', () => {
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
     expect(deps.createShadowMarker).not.toHaveBeenCalled();
     expect(deps.resolveAnchor).toHaveBeenCalledOnce();
-    expect(deps.getLastUserPrompt).toHaveBeenCalledOnce();
     expect(deps.logger.info).toHaveBeenCalledWith(
       '[git-snapshot] turn-start baseline created',
       expect.objectContaining({ sessionId: 's1', repoRoot: '/repo', commit: 'hash1', anchor: 'msg-1' }),
@@ -704,7 +702,6 @@ describe('GitSnapshotCoordinator', () => {
       meta: { kind: 'rewind-blocked' },
     });
     expect(deps.resolveAnchor).not.toHaveBeenCalled();
-    expect(deps.getLastUserPrompt).not.toHaveBeenCalled();
     expect(deps.logger.debug).toHaveBeenCalledWith(
       '[git-snapshot] missing turn-start baseline, skip',
       { sessionId: 's1', repoRoot: '/repo' },
@@ -869,15 +866,15 @@ describe('GitSnapshotCoordinator', () => {
     expect(afterEditInput.meta).toMatchObject({ kind: 'after-edit', baselineCommit: 'hash-t2' });
   });
 
-  it('uses the turn-start anchor and prompt for the matching after-edit savepoint', async () => {
+  it('uses the turn-start anchor and deterministic label for the matching after-edit savepoint', async () => {
+    let label = '';
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       resolveAnchor: vi.fn().mockResolvedValueOnce('msg-1').mockResolvedValueOnce('msg-2'),
-      getLastUserPrompt: vi.fn().mockResolvedValueOnce('first prompt').mockResolvedValueOnce('second prompt'),
       createShadowSavepoint: vi.fn().mockImplementation(
         async (_repo: string, input: CreateShadowSavepointInput) => {
           if (typeof input.label === 'function') {
-            await input.label({ diffStat: ' a.ts | 1 +', diffText: '+x' });
+            label = await input.label({ diffStat: ' a.ts | 1 +', diffText: '+x' });
           }
           return savepointResult('hash');
         },
@@ -889,15 +886,13 @@ describe('GitSnapshotCoordinator', () => {
     await coordinator.onTurnEnd('s1');
 
     expect(deps.resolveAnchor).toHaveBeenCalledOnce();
-    expect(deps.getLastUserPrompt).toHaveBeenCalledOnce();
     const [, afterEditInput] = vi.mocked(deps.createShadowSavepoint).mock.calls[1] as [
       string,
       CreateShadowSavepointInput,
     ];
     expect(afterEditInput.sessionId).toBe('s1');
     expect(afterEditInput.meta).toMatchObject({ kind: 'after-edit', anchor: 'msg-1' });
-    expect(deps.oneShot).toHaveBeenCalledWith('codex', expect.stringContaining('first prompt'));
-    expect(deps.oneShot).not.toHaveBeenCalledWith('codex', expect.stringContaining('second prompt'));
+    expect(label).toBe('改动 a.ts');
   });
 
   it('only logs a debug skip when the worktree is unchanged since turn start', async () => {
@@ -1021,8 +1016,8 @@ describe('GitSnapshotCoordinator', () => {
     expect(deps.createShadowSavepoint).toHaveBeenCalledOnce();
   });
 
-  it('passes the label factory into createShadowSavepoint without eager evaluation', async () => {
-    let label = '';
+  it('passes a synchronous deterministic label factory into createShadowSavepoint', async () => {
+    let label: string | Promise<string> = '';
     const deps = makeDeps({
       createShadowSavepoint: vi
         .fn()
@@ -1030,20 +1025,19 @@ describe('GitSnapshotCoordinator', () => {
           if (typeof input.label !== 'function') {
             return savepointResult('hash-t1');
           }
-          // after-edit 的 label 是 factory:oneShot 延迟到内核调用时才发生。
-          expect(deps.oneShot).not.toHaveBeenCalled();
-          label = await input.label({ diffStat: ' a.ts | 1 +', diffText: '+x' });
+          label = input.label({
+            diffStat: ' src/a.ts | 1 +\n src/b.ts | 2 +-\n 2 files changed',
+            diffText: '+x',
+          });
           return savepointResult('hash-after');
         }),
     });
     const coordinator = new GitSnapshotCoordinator(deps);
 
     await coordinator.onTurnStart('s1');
-    expect(deps.oneShot).not.toHaveBeenCalled();
     await coordinator.onTurnEnd('s1');
 
-    expect(label).toBe('实现登录校验');
-    expect(deps.oneShot).toHaveBeenCalledWith('claude-code', expect.stringContaining('a.ts'));
+    expect(label).toBe('改动 2 个文件: a.ts, b.ts');
   });
 
   it('clears positive repo root cache on session close', async () => {

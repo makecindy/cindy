@@ -269,8 +269,9 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     );
     expect(panelSource).toContain('viewVisible={viewVisible}');
     expect(panelSource).toContain('chatRealtime={chatRealtime}');
-    expect(sessionViewSource).toContain(
-      'useCCAgentChat(confirmedSessionId, handleTitleUpdate, { chatRealtime })',
+    // 参数跨行排版不影响契约：只要求同一会话仍把 chatRealtime 交给聊天 Hook。
+    expect(sessionViewSource).toMatch(
+      /useCCAgentChat\(confirmedSessionId, handleTitleUpdate, \{\s*chatRealtime,/,
     );
     expect(sessionViewSource).toContain('key={sessionId}');
     expect(messageStreamSource).toContain('if (isNearBottomRef.current) {');

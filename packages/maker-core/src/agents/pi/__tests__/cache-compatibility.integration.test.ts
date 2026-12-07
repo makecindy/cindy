@@ -29,8 +29,8 @@ function responses() {
 // HTTP, covering #5878/#6570/#6649/#9785, both adapters, one transcript input and TTL.
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
   // #14305, integration: previous cache-only requests could not expose mixed
-  // strict serialization. Real Pi + generated MCP bridge, synthetic 12-tool
-  // set, actual read and follow-up; not the reporter's original 15-tool gateway.
+  // strict serialization. Real Pi + generated MCP bridge, platform-native tools plus MCP
+  // tools, actual read and follow-up; not the reporter's original 15-tool gateway.
   // Also cover exact 400 -> strict-free 502 -> Pi native retry: the previous
   // contrast-only case could not expose restoration of rejected strict flags.
   it.each([
@@ -112,8 +112,17 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       expect(JSON.stringify(received.at(-1).messages)).toContain('STRICT_FIXTURE_READ');
       expect(received[0].tools.some((tool: any) => tool.function.strict === true)).toBe(true);
       expect(received[0].tools.some((tool: any) => tool.function.strict === false)).toBe(true);
+      // #15419: Windows also exposes powershell. Preserve the entire first
+      // catalog across retries and follow-ups, including fixture-provided tools.
+      const toolNames = (payload: any) => payload.tools.map((tool: any) => tool.function.name);
+      const initialNames = toolNames(received[0]);
+      expect(initialNames).toEqual(expect.arrayContaining([
+        'read', 'bash', 'edit', 'write', 'ask_user_question', 'grep', 'find', 'ls',
+        'list_machines', 'cindy_mcp_list_tools', 'cindy_mcp_call_tool',
+        ...(process.platform === 'win32' ? ['powershell'] : []),
+      ]));
       for (const payload of received) {
-        expect(payload.tools).toHaveLength(12);
+        expect(toolNames(payload)).toEqual(initialNames);
         expect(payload.tools.find((tool: any) => tool.function.name === 'cindy_mcp_call_tool')
           .function.parameters.properties.args.additionalProperties).toBe(true);
       }

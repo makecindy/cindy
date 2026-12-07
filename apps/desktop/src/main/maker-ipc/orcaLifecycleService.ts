@@ -1,3 +1,4 @@
+import { createId } from '@paralleldrive/cuid2';
 import type { OrcaWorkerCreateRequest } from './orcaWorkerDefaults';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 
@@ -12,12 +13,22 @@ import type {
   OrcaWorkerCreationResult,
 } from './orcaWorkerCreationService.js';
 import {
+  resolveDefaultOrcaWorkerPermissionMode,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
 
 export const ORCA_WORKER_READY_MESSAGE =
   '[系统] Orca Worker 已就绪，当前没有待执行任务。不要调用任何工具来等待、观察或轮询 Lead。只回复一句简短确认并立即结束本轮；Lead 后续会主动发送任务。';
+
+function canRetryInitialTask(result: DispatchWorkerTaskResult | undefined): boolean {
+  if (!result || result.dispatched || result.queued) return false;
+  const outcome = result.dispatchOutcome;
+  if (outcome.kind === 'session-dispatch') return outcome.reason === 'provider-rejected-before-dispatch';
+  // SEND_FAILED also covers exceptions without a receipt. Never replay those.
+  return outcome.code === 'HOST_NOT_READY' || outcome.code === 'SESSION_RUNNING'
+    || outcome.code === 'SESSION_NOT_FOUND' || outcome.code === 'LAZY_CREATE_FAILED';
+}
 
 /** 开启协同时的一次性入参；负责把 UI/MCP 的 worker 偏好归一到 worker 创建内核。 */
 export interface OrcaEnableTeamParams {
@@ -43,6 +54,10 @@ export interface OrcaEnableTeamParams {
   /** 显式工作目录；本机可选项目，指定运行设备时为那台电脑上的路径。 */
   workingDir?: string;
   worktree?: OrcaWorkerCreateParams['worktree'];
+  /** 首个 Worker 绑定的已有伙伴 id（可选）。 */
+  botId?: string;
+  /** 从伙伴主对话发起协同时携带的来源上下文摘要（可选，注入首个 Worker 派单提示）。 */
+  sourceContextHandoff?: string;
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
 }
@@ -51,8 +66,10 @@ export interface OrcaEnableTeamParams {
 export interface OrcaStartTeamParams {
   leadSessionId: string;
   admittedLeadAgentKind?: EngineKind;
-  /** Worker 创建默认权限；缺省沿用当前偏好，显式值会更新偏好。 */
+  /** Worker 创建默认权限；缺省沿用当前偏好（完全访问 Lead 默认完全访问），显式值会更新偏好。 */
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  /** 为 false 时只对当前 Team 生效，不改写全局 Worker 创建偏好。 */
+  persistWorkerPermissionMode?: boolean;
 }
 
 /** lifecycle 内部统一使用 INTERNAL 承载依赖异常，adapter 再决定 IPC/MCP 如何翻译。 */
@@ -96,9 +113,13 @@ export type OrcaEnableTeamResult =
 export interface OrcaLifecycleDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
   createActiveTeam(leadSessionId: string): Promise<OrcaTeamSnapshot>;
+  /** 持久化团队创建时显式指定的 Worker 权限；null 清除。旧宿主可缺省。 */
+  setTeamWorkerPermissionMode?(teamId: string, mode: OrcaWorkerPermissionMode | null): Promise<void>;
   /** #3555:active team 是否为初始化中断遗留的孤儿(零 worker 行且无存活创建 reservation)。 */
   isOrphanedTeamInit(teamId: string): Promise<boolean>;
   getWorkerPermissionMode(): OrcaWorkerPermissionMode;
+  /** Lead 会话当前权限档；返回 `bypassPermissions` 时未显式指定权限的协同 Worker 默认完全访问。 */
+  getLeadPermissionMode?(leadSessionId: string): Promise<string | null | undefined> | string | null | undefined;
   /** Host-only per-call provenance, captured with the permission before lifecycle I/O. */
   getWorkerPermissionModeOverride?(leadSessionId: string): Promise<{
     permissionMode?: OrcaWorkerPermissionMode;
@@ -107,9 +128,11 @@ export interface OrcaLifecycleDeps {
   setWorkerPermissionMode(workerPermissionMode: OrcaWorkerPermissionMode): void | Promise<void>;
   createWorkerInTeam(params: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>,
     onCreated?: (assertCreatedCurrent: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult>;
+  notifyBotJoinedCollab?(params: { botId: string; leadSessionId: string; workerSessionId: string }): Promise<void>;
   dispatchWorkerTask(params: {
     targetSessionId: string;
     message: string;
+    initialTaskClientId?: string;
     imagePaths?: string[];
     dispatchMeta: {
       source: string;
@@ -142,6 +165,8 @@ export interface OrcaLifecycleDeps {
 
 /** 协同生命周期入口，集中处理 start_team、enable_collab_mode 和 create_worker 的补偿顺序。 */
 export interface OrcaLifecycleService {
+  /** 查询 Lead 当前权限档（供 start_team 权限门禁复用，与默认 Worker 权限解析同源）。 */
+  getLeadPermissionMode?(leadSessionId: string): Promise<string | null | undefined> | string | null | undefined;
   /** Host-only admission check; kept inside native work and its existing compensation. */
   startTeam(params: OrcaStartTeamParams, assertCurrent?: () => Promise<void>): Promise<OrcaStartTeamResult>;
   createWorker(params: OrcaWorkerCreateRequest): Promise<OrcaWorkerCreationResult>;
@@ -178,6 +203,7 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
       : {}),
     ...(params.workingDir !== undefined ? { workingDir: params.workingDir } : {}),
     ...(params.worktree ? { worktree: params.worktree } : {}),
+    ...(params.botId !== undefined ? { botId: params.botId } : {}),
     ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
   };
 }
@@ -216,20 +242,43 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
   const dispatchSource = 'maker-ipc/collab';
 
   async function workerPermissionModeForCreate(
+    leadSessionId: string,
     explicitMode: OrcaWorkerPermissionMode | undefined,
     override: Awaited<ReturnType<NonNullable<OrcaLifecycleDeps['getWorkerPermissionModeOverride']>>> | undefined,
+    options?: {
+      teamId?: string;
+      /** 团队记录里持久化的显式权限；跨重启仍生效。 */
+      teamWorkerPermissionMode?: OrcaWorkerPermissionMode | null;
+      persistPreference?: boolean;
+    },
   ): Promise<{ workerPermissionMode: OrcaWorkerPermissionMode; assertCurrent?: () => Promise<void> }> {
     if (override?.permissionMode !== undefined) return { workerPermissionMode: override.permissionMode, assertCurrent: override.assertCurrent };
-    if (explicitMode === undefined) return { workerPermissionMode: deps.getWorkerPermissionMode(), assertCurrent: override?.assertCurrent };
+    if (explicitMode === undefined) {
+      if (options?.teamWorkerPermissionMode) {
+        return { workerPermissionMode: options.teamWorkerPermissionMode, assertCurrent: override?.assertCurrent };
+      }
+      const leadPermissionMode = await deps.getLeadPermissionMode?.(leadSessionId);
+      await override?.assertCurrent();
+      return {
+        workerPermissionMode: resolveDefaultOrcaWorkerPermissionMode(
+          deps.getWorkerPermissionMode(),
+          leadPermissionMode,
+        ),
+        assertCurrent: override?.assertCurrent,
+      };
+    }
     const resolved = resolveOrcaWorkerPermissionMode(explicitMode);
     await override?.assertCurrent();
-    await deps.setWorkerPermissionMode(resolved);
+    if (options?.persistPreference !== false) {
+      await deps.setWorkerPermissionMode(resolved);
+    }
     return { workerPermissionMode: resolved, assertCurrent: override?.assertCurrent };
   }
 
   async function dispatchInitialTask(params: {
     workerSessionId: string;
     message: string | undefined;
+    initialTaskClientId?: string;
     imagePaths?: string[];
     context: string;
   }, assertCurrent?: () => Promise<void>): Promise<DispatchWorkerTaskResult | undefined> {
@@ -250,6 +299,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       const result = await deps.dispatchWorkerTask({
         targetSessionId: params.workerSessionId,
         message: params.message,
+        ...(params.initialTaskClientId ? { initialTaskClientId: params.initialTaskClientId } : {}),
         ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
         dispatchMeta: {
           source: dispatchSource,
@@ -281,7 +331,17 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     if (!team) {
       return { ok: false, errorCode: 'NOT_FOUND', message: 'no active team for this lead' };
     }
-    const { workerPermissionMode, assertCurrent } = await workerPermissionModeForCreate(params.workerPermissionMode, override);
+    const { workerPermissionMode, assertCurrent } = await workerPermissionModeForCreate(
+      params.leadSessionId,
+      params.workerPermissionMode,
+      override,
+      {
+        teamId: team.id,
+        teamWorkerPermissionMode: params.followsWorkerPermissionDefault
+          ? null
+          : (team.workerPermissionMode ?? null),
+      },
+    );
     const initialTask = hasNonEmptyInitialTask(params.initialTask) ? params.initialTask : undefined;
     let assertCreatedCurrent = assertCurrent;
     const created = await deps.createWorkerInTeam({
@@ -300,12 +360,29 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     let dispatchResult: DispatchWorkerTaskResult | undefined;
     try {
       if (initialTask) {
-        dispatchResult = await dispatchInitialTask({
+        const task = {
           workerSessionId: created.workerSessionId,
           message: initialTask,
+          ...(params.retryRejectedInitialTask ? { initialTaskClientId: createId() } : {}),
           ...(params.initialTaskImages ? { imagePaths: params.initialTaskImages } : {}),
           context: `create_worker/${created.workerSessionId}/initial_task`,
-        }, assertCreatedCurrent);
+        };
+        dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
+        // Only retry an explicit pre-dispatch rejection. An exception, remote
+        // acknowledgement loss, or queued input can all hide a successful send.
+        if (params.retryRejectedInitialTask && canRetryInitialTask(dispatchResult)) {
+          await assertCreatedCurrent?.();
+          dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
+        }
+        // SEND_FAILED is also used for exceptions after handing input to an
+        // adapter. A missing acknowledgement cannot prove the worker is idle.
+        if (params.retryRejectedInitialTask && dispatchResult?.dispatchOutcome.kind === 'host-send'
+          && dispatchResult.dispatchOutcome.code === 'SEND_FAILED' && !dispatchResult.dispatchOutcome.rejectedBeforeDispatch) {
+          dispatchResult = { dispatched: false, dispatchOutcome: {
+            ...dispatchResult.dispatchOutcome, code: 'DELIVERY_UNKNOWN',
+            message: 'Initial task delivery could not be confirmed.',
+          } };
+        }
       } else {
         await deps.sendWorkerReadyPlaceholder({
           workerSessionId: created.workerSessionId,
@@ -319,6 +396,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       return internalFailure(err);
     }
     await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
+    if (params.botId && !created.executionDeviceId) {
+      void deps.notifyBotJoinedCollab?.({
+        botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
+      }).catch(() => undefined);
+    }
     deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {
@@ -376,13 +458,25 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
   }
 
   async function startTeam(params: OrcaStartTeamParams, assertCurrent?: () => Promise<void>): Promise<OrcaStartTeamResult> {
-    const admission = await workerPermissionModeForCreate(params.workerPermissionMode, await deps.getWorkerPermissionModeOverride?.(params.leadSessionId));
+    const override = await deps.getWorkerPermissionModeOverride?.(params.leadSessionId);
+    const existing = await deps.getActiveTeamByLead(params.leadSessionId);
+    await assertCurrent?.();
+    await override?.assertCurrent();
+    const admission = await workerPermissionModeForCreate(
+      params.leadSessionId,
+      params.workerPermissionMode,
+      override,
+      {
+        teamId: existing?.id,
+        teamWorkerPermissionMode: existing?.workerPermissionMode ?? null,
+        persistPreference: params.persistWorkerPermissionMode,
+      },
+    );
     const { workerPermissionMode } = admission;
     const assertAdmission = async () => {
       await assertCurrent?.();
       await admission.assertCurrent?.();
     };
-    const existing = await deps.getActiveTeamByLead(params.leadSessionId);
     await assertAdmission();
     if (existing) {
       try {
@@ -390,6 +484,9 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         await assertAdmission();
       } catch (err) {
         return internalFailure(err);
+      }
+      if (params.workerPermissionMode !== undefined && override?.permissionMode === undefined) {
+        await deps.setTeamWorkerPermissionMode?.(existing.id, workerPermissionMode);
       }
       return { ok: true, teamId: existing.id, workerPermissionMode, reused: true };
     }
@@ -405,6 +502,9 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     } finally {
       initializingTeamIds.delete(team.id);
     }
+    if (params.workerPermissionMode !== undefined && override?.permissionMode === undefined) {
+      await deps.setTeamWorkerPermissionMode?.(team.id, workerPermissionMode);
+    }
     return { ok: true, teamId: team.id, workerPermissionMode };
   }
 
@@ -412,7 +512,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     const normalized = normalizeEnableParams(params);
     const validationFailure = validateEnableParams(normalized);
     if (validationFailure) return validationFailure;
-    const { workerPermissionMode, assertCurrent } = await workerPermissionModeForCreate(params.workerPermissionMode, await deps.getWorkerPermissionModeOverride?.(params.leadSessionId));
+    const { workerPermissionMode, assertCurrent } = await workerPermissionModeForCreate(
+      params.leadSessionId,
+      params.workerPermissionMode,
+      await deps.getWorkerPermissionModeOverride?.(params.leadSessionId),
+    );
     let assertCreatedCurrent = assertCurrent;
 
     const existing = await deps.getActiveTeamByLead(params.leadSessionId);
@@ -499,6 +603,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
             : buildUiAssignmentInitialTask({
                 leadSessionId: params.leadSessionId,
                 initialTask: normalized.initialTask,
+                ...(params.sourceContextHandoff ? { sourceContextHandoff: params.sourceContextHandoff } : {}),
               }),
           context: `enable_collab_mode/${created.workerSessionId}/delegate_task`,
         }, assertCreatedCurrent);
@@ -522,6 +627,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     }
 
     await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
+    if (params.botId && !created.executionDeviceId) {
+      void deps.notifyBotJoinedCollab?.({
+        botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
+      }).catch(() => undefined);
+    }
     deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {
@@ -537,6 +647,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
   }
 
   return {
+    ...(deps.getLeadPermissionMode ? { getLeadPermissionMode: deps.getLeadPermissionMode } : {}),
     startTeam,
     createWorker,
     enableTeam,

@@ -7,6 +7,7 @@ import { CLAUDE_QUOTA_STATE_READ } from '../../shared/claudeQuotaState';
  */
 
 import type { AgentKind } from '@cindy/maker-core';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import type {
   MobileCodexRateLimitResetResult,
   MobileCodexRateLimitsResult,
@@ -92,6 +93,7 @@ export interface MakerUsageHandlerDeps {
   readUsageHistory(opts?: UsageHistoryReadOptions): Promise<UsageHistoryPayload>;
   emptyUsageHistory(): UsageHistoryPayload;
   readUsageDeviceRows(request: { sinceDay: string | null }): Promise<UsageDeviceRowsResponse>;
+  readSubscriptionCapacity?(query: { providerId?: string | null; sessionId?: string | null }): SubscriptionCapacityEstimate[];
 }
 
 export function registerMakerUsageHandlers(
@@ -237,5 +239,16 @@ export function registerMakerUsageHandlers(
     const parsed = parseUsageDeviceRowsRequest(request);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'sinceDay must be YYYY-MM-DD');
     return await deps.readUsageDeviceRows(parsed);
+  });
+
+  // 本机订阅套餐容量估算 (只读, 严格限本机受信任主窗口)。
+  registry.handle(MAKER_INVOKE.USAGE_SUBSCRIPTION_CAPACITY, async (event, query: unknown) => {
+    deps.assertTrustedSender(event);
+    const raw = query && typeof query === 'object' && !Array.isArray(query)
+      ? (query as { providerId?: unknown; sessionId?: unknown })
+      : {};
+    const providerId = typeof raw.providerId === 'string' && raw.providerId.length <= 320 ? raw.providerId : null;
+    const sessionId = typeof raw.sessionId === 'string' && raw.sessionId.length <= 160 ? raw.sessionId : null;
+    return deps.readSubscriptionCapacity?.({ providerId, sessionId }) ?? [];
   });
 }

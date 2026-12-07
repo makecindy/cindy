@@ -1,7 +1,34 @@
 import type { DownloadProgress } from './downloadProgress';
 import type { GhostManifest, InstalledGhost } from './ghost';
-import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics } from '@cindy/plugin-protocol';
+import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics } from '@cindy/plugin-protocol';
 import { hasUserVisibleText } from './visibleText.js';
+
+
+/** Resolved by Main only after the user opens reviews. No credential or path leaves Main. */
+export type PluginReviewTargetRequest = { instanceId: string } | { pluginId: string };
+export interface PluginReviewTarget {
+  pluginId: string;
+  serverRoot: string;
+  ownerKey: string;
+  installedVersion: string | null;
+  canReadOwnReview?: boolean;
+}
+
+/** Local task card projection. Match inputs and publisher sorting data stay in Main. */
+export interface TaskPluginRecommendation {
+  pluginId: string;
+  releaseId: string;
+  name: string;
+}
+
+export interface TaskPluginRecommendationBatch {
+  taskId: string;
+  messageClientId: string;
+  items: TaskPluginRecommendation[];
+}
+
+/** Invalidate the displaying task on another owner-authorized Desktop. */
+export const PLUGIN_TASK_RECOMMENDATIONS_COLLECTION = 'plugin-task-recommendations';
 
 export type PluginMarketScope = 'public' | 'organization' | 'personal';
 export type PluginMarketInstallState =
@@ -15,6 +42,8 @@ export type PluginMarketItemSource = 'server' | 'git-market' | 'local-market';
 
 /** Renderer-safe Plugin 市场列表项；所有字段都来自协议或本地安装事实。 */
 export interface PluginMarketItem {
+  ratingStatistics?: PluginRatingStatistics;
+  reviewSource?: Pick<PluginReviewTarget, 'serverRoot' | 'ownerKey'>;
   usageStatistics?: PluginUsageStatistics;
   downloadStatistics?: PluginDownloadStatistics;
   /** Display value for the effective order of a server catalog page. */
@@ -27,6 +56,7 @@ export interface PluginMarketItem {
   description: string | null;
   author: string | null;
   /** Display identity from verified public publishing; never grants runtime trust. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   /** Main verified a public installation's market origin; attribution spans versions. */
   installedAuthor?: string | null;
@@ -82,6 +112,8 @@ export interface PluginMarketItem {
    * 不能据此推断可以静默更新。
    */
   updateRequiresConsent?: true;
+  /** 用户已选择「任务结束后更新」，当前等待该插件运行中的引擎任务回合归零后自动落位。 */
+  updateScheduled?: true;
 }
 /** 市场快照。服务不可用时 renderer 保留本地插件并只展示非阻断提示。 */
 export interface PluginMarketSnapshot {
@@ -266,9 +298,10 @@ export interface PluginMarketInstallOptions {
   allowSourceReplacement?: boolean;
 }
 
-/** 市场安装成功后返回已落位插件。 */
+/** 市场安装成功后返回已落位插件；deferred 表示已安排在运行中的引擎任务结束后自动更新。 */
 export interface PluginMarketInstallResult {
   ghost: InstalledGhost;
+  deferred?: true;
 }
 
 /**
@@ -281,6 +314,8 @@ export interface PluginMarketInstallProgress {
   download: DownloadProgress;
   /** The verified package is waiting for the user to confirm its permissions. */
   awaitingConsent?: true;
+  /** A scheduled update failed after the initial install request had already returned. */
+  deferredFailurePluginName?: string;
 }
 
 /* ------------------------------------------------------------------------ */

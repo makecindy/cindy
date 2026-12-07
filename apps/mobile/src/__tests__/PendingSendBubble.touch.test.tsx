@@ -25,6 +25,10 @@ const outbox = vi.hoisted(() => ({
   records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined),
   discardUnconfirmed: vi.fn(), alert: vi.fn(),
 }));
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
   mobileDurableOutbox: { update: outbox.update, discardUnconfirmed: outbox.discardUnconfirmed },
@@ -46,7 +50,7 @@ vi.mock('react-native', async () => {
     return createElement(tag, { 'data-testid': props.testID, onClick: props.disabled ? undefined : props.onPress }, props.children);
   };
   class AnimatedValue { setValue() {} interpolate() { return 0; } }
-  return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
+  return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: view('progress'), ScrollView: view('div'),
     Platform: { OS: 'ios' }, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Animated: { View: view('div'), Value: AnimatedValue, timing: () => ({ start() {}, stop() {} }) },
@@ -172,6 +176,34 @@ it('shows a localized reason for a stored Expo Android DNS failure', async () =>
 function flush() {
   act(() => { for (const [id, callback] of [...frames]) { frames.delete(id); callback(0); } });
 }
+// PR #13895, tier unit: buildPendingSendItems -> real PendingSendBubble.
+// Existing touch tests cannot detect a spinner left visible after a durable ACK.
+// Minimum failure: the same bubble receives ACK while history is still empty.
+// Keep its body/status-row mounted; remove the sending badge and preserve failure UI.
+it('removes the sending indicator on acceptance without replacing the message body', () => {
+  const snapshot = buildOutboxItem({ clientId: 'a', sessionId: 'session-a', text: 'hello',
+    permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] });
+  const renderDelivery = (deliveryAccepted: boolean, failed = false) => {
+    const [pending] = buildPendingSendItems({ queue: [], settling: [], editingClientId: null,
+      outbox: [{ ...outboxDisplayItem(snapshot), dispatching: true, deliveryAccepted, failed }],
+      hiddenClientIds: new Set(), sendingClientIds: new Set(), steeringClientIds: new Set(),
+      presentationByClientId: new Map() });
+    show(pending);
+  };
+  renderDelivery(false);
+  act(() => { vi.advanceTimersByTime(700); });
+  expect(host.querySelector('progress')).not.toBeNull();
+  const body = host.querySelector('[data-testid="pendingSend.body.a"]');
+  const statusRow = host.querySelector('[data-testid="pendingSend.statusRow.a"]');
+  renderDelivery(true);
+  expect(host.querySelector('progress')).toBeNull();
+  expect(host.querySelector('[data-testid^="pendingSend.badge."]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.body.a"]')).toBe(body);
+  expect(host.querySelector('[data-testid="pendingSend.statusRow.a"]')).toBe(statusRow);
+  renderDelivery(true, true);
+  expect(host.querySelector('[data-testid="pendingSend.badge.failed"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).not.toBeNull();
+});
 it.each([null, 'a'])('toggles the same message for selection %s, allowing finger jitter', (selected) => {
   show({}, selected); touch('Start'); touch('Move', 3, 2); touch('End', 3, 2);
   expect(select).not.toHaveBeenCalled(); flush(); flush();
@@ -421,6 +453,59 @@ it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeo
     await i18n.changeLanguage(previousLanguage);
   }
 });
+
+it.each(['confirming', 'unconfirmed', 'requested'] as const)(
+  'rechecks the latest pending-send state (%s) when the user confirms deletion',
+  async (next) => {
+    const initial: DurableOutboxRecord = {
+      version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'sending',
+      enqueueStarted: true, uploads: [],
+      item: buildOutboxItem({ clientId: 'a', sessionId: 'task', text: 'pending message',
+        readyAttachments: [], claimedUploads: [], permissionModeAtSend: 'plan' }),
+    };
+    outbox.records = [initial];
+    const clearSelection = vi.fn();
+    function Screen() {
+      const { removeOutboxItem } = usePendingOutboxActions({
+        deviceId: 'pc', deviceName: 'Computer', sessionId: 'task', router: { push: vi.fn() },
+        outboxSessionAliveRef: { current: 'task' }, setError: vi.fn(),
+        setQueueSelectedClientId: clearSelection, t: ((key: string) => key) as TFunction,
+      });
+      return <PendingSendBubble item={{ ...item, phase: 'sending', queueIndex: null, actions: null }}
+        actions={{ selectedClientId: 'a', onSelect: select, onRemove: remove, onBeginEdit: edit,
+          onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutboxItem }}
+        renderText={(body) => <span>{body}</span>} renderFile={() => null} renderImage={() => null} />;
+    }
+    try {
+      act(() => root.render(<Screen />));
+      act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
+      const [, body, buttons] = outbox.alert.mock.calls[0]!;
+      expect(body).toBe('session.outbox.deleteConfirmBody');
+      const latest: DurableOutboxRecord = next === 'confirming'
+        ? { ...initial, state: 'confirming' }
+        : { ...initial, state: 'failed', historyConfirmation: next };
+      outbox.records = [latest];
+      await act(async () => buttons[1].onPress());
+      if (next === 'confirming') {
+        expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latest, { state: 'confirming', cancelRequested: true });
+        expect(outbox.alert).toHaveBeenCalledOnce();
+      } else {
+        expect(outbox.update).not.toHaveBeenCalled();
+        expect(outbox.discardUnconfirmed).not.toHaveBeenCalled();
+        if (next === 'unconfirmed') {
+          const [, latestBody, latestButtons] = outbox.alert.mock.calls[1]!;
+          expect(latestBody).toBe('session.outbox.deleteUnconfirmedBody');
+          await act(async () => latestButtons[1].onPress());
+          expect(outbox.discardUnconfirmed).toHaveBeenCalledExactlyOnceWith(latest);
+        } else {
+          expect(outbox.alert).toHaveBeenCalledOnce();
+        }
+      }
+    } finally {
+      outbox.records = [];
+    }
+  },
+);
 
 // #7083 unit regression: the production hooks feed the real bubble. Existing
 // touch tests inject static callbacks, so they cannot catch callback churn or

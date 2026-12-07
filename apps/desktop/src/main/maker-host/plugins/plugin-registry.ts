@@ -191,10 +191,15 @@ export class PluginRegistry {
    * Set project-level override for a plugin. Essential plugins reject
    * silently (return false).
    */
-  async setProjectEnabled(pluginId: PluginId, workingDir: string, enabled: boolean): Promise<boolean> {
+  async setProjectEnabled(
+    pluginId: PluginId,
+    workingDir: string,
+    enabled: boolean,
+    options?: { assertWritable?: () => void },
+  ): Promise<boolean> {
     if (ESSENTIAL_PLUGIN_IDS.has(pluginId)) return false;
     if (GLOBAL_PLUGIN_IDS.has(pluginId)) {
-      return this.setEnabled(pluginId, enabled);
+      return this.setEnabled(pluginId, enabled, options);
     }
     const userValue = this.settingsReader.readGlobalPluginSetting(pluginId);
     const productDefaultEnabled = !DEFAULT_DISABLED_PLUGIN_IDS.has(pluginId);
@@ -202,34 +207,45 @@ export class PluginRegistry {
     // explicit override. Keep it so later user-default edits cannot silently
     // change this project. Only elide the stable product-default case.
     if (userValue === null && enabled === productDefaultEnabled) {
-      await this.settingsReader.clearProjectPluginSetting(workingDir, pluginId);
+      await this.settingsReader.clearProjectPluginSetting(workingDir, pluginId, options);
       return true;
     }
-    await this.settingsReader.writeProjectPluginSetting(workingDir, pluginId, enabled);
+    await this.settingsReader.writeProjectPluginSetting(workingDir, pluginId, enabled, options);
     return true;
   }
 
-  async clearProjectEnabled(pluginId: PluginId, workingDir: string): Promise<boolean> {
+  async clearProjectEnabled(
+    pluginId: PluginId,
+    workingDir: string,
+    options?: { assertWritable?: () => void },
+  ): Promise<boolean> {
     if (ESSENTIAL_PLUGIN_IDS.has(pluginId)) return false;
     if (GLOBAL_PLUGIN_IDS.has(pluginId)) {
-      return this.clearEnabled(pluginId);
+      return this.clearEnabled(pluginId, options);
     }
-    await this.settingsReader.clearProjectPluginSetting(workingDir, pluginId);
+    await this.settingsReader.clearProjectPluginSetting(workingDir, pluginId, options);
     return true;
   }
 
-  async setEnabled(pluginId: PluginId, enabled: boolean): Promise<boolean> {
+  async setEnabled(
+    pluginId: PluginId,
+    enabled: boolean,
+    options?: { assertWritable?: () => void },
+  ): Promise<boolean> {
     if (ESSENTIAL_PLUGIN_IDS.has(pluginId)) return false;
     // A toggle is an explicit user choice even when it currently matches the
     // product default. Only clearEnabled(), exposed as "Restore default" in
     // Settings, may remove that choice.
-    await this.settingsReader.writeGlobalPluginSetting(pluginId, enabled);
+    await this.settingsReader.writeGlobalPluginSetting(pluginId, enabled, options);
     return true;
   }
 
-  async clearEnabled(pluginId: PluginId): Promise<boolean> {
+  async clearEnabled(
+    pluginId: PluginId,
+    options?: { assertWritable?: () => void },
+  ): Promise<boolean> {
     if (ESSENTIAL_PLUGIN_IDS.has(pluginId)) return false;
-    await this.settingsReader.clearGlobalPluginSetting(pluginId);
+    await this.settingsReader.clearGlobalPluginSetting(pluginId, options);
     return true;
   }
 

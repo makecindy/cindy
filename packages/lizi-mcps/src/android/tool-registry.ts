@@ -1,4 +1,6 @@
+import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 import type { AndroidMcpErrorCode } from '../types.js';
 
 export type AndroidToolCategory = 'android';
@@ -69,6 +71,8 @@ export function androidBusinessError(
 }
 
 export class AndroidToolRegistry {
+  constructor(private readonly invalidArgs = new InvalidArgsFeedback()) {}
+
   private readonly tools = new Map<string, AndroidToolDef>();
 
   register<T extends z.ZodRawShape>(def: {
@@ -122,25 +126,15 @@ export class AndroidToolRegistry {
       );
     }
 
+    ensureZodDefaultLocale();
     const objSchema = z.strictObject(def.inputShape);
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
-      let jsonSchema: unknown;
-      try {
-        jsonSchema = z.toJSONSchema(objSchema);
-      } catch {
-        jsonSchema = '<schema serialization failed>';
-      }
       return androidTextResult(
         {
           ok: false,
           errorCode: 'INVALID_ARGS',
-          data: {
-            tool: name,
-            validation_errors: parsed.error.issues,
-            schema: jsonSchema,
-            hint: '请按 schema 修正参数后重试',
-          },
+          data: this.invalidArgs.describe(name, rawArgs, parsed.error.issues, objSchema),
         },
         true,
       );

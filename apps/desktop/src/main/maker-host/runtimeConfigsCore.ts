@@ -19,7 +19,7 @@ import {
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { readModelDisableOverrides } from './model-disable-store.js';
-import { claudeBehaviorFlagsForSpawn } from './claude-behavior-flags.js';
+import { claudeBehaviorFlagsForSpawn, claudeToolSearchMode } from './claude-behavior-flags.js';
 import { isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import { readUserTodoToolsOverride, readUserToolSearchOverride } from './claude-user-tool-search.js';
@@ -30,7 +30,7 @@ import businessOwnershipPrompt from './business-ownership-prompt.md?raw';
 import skillSourcePrecedencePrompt from './skill-source-precedence-prompt.md?raw';
 import piSystemPrompt from './pi-system-prompt.md?raw';
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../shared/modelContextLimit.js';
-import { readMemorySettings } from './memory-settings-store.js';
+import type { MemorySettings } from './memory-settings-store.js';
 import { readSubagentModelSettings } from './subagent-model-settings-store.js';
 import { auxiliaryRouteRefId } from '../../shared/auxiliaryModelChain.js';
 import { shouldKeepSubagentOverrideForParent } from './subagent-override-route.js';
@@ -43,6 +43,7 @@ import {
 
 /** Reads that differ between the Electron app and the Node Host. */
 export interface AgentRuntimeConfigPorts {
+  readMemorySettings(): MemorySettings;
   /** Absolute user-data root handed to maker-core. Desktop: app.getPath('userData'). */
   userDataPath(): string;
   /** Ordered directories that may hold the bundled ripgrep for `key` (`<platform>-<arch>`). */
@@ -71,13 +72,6 @@ function platformKey(): string {
 
 function ripgrepBinaryName(): string {
   return process.platform === 'win32' ? 'rg.exe' : 'rg';
-}
-
-// memorySettings 在 main 启动期已 ready (userData 同步可访问)。
-// 原生 auto-memory 与 Maker Memory 都从持久化 store 读, 重启后用户上次设置 100% 恢复。
-// 默认值由 memory-settings-store.ts 维护 (maker=false / claudeCode=true / codex=true)。
-function readMakerMemoryEnabled(): boolean {
-  return readMemorySettings().maker;
 }
 
 // behaviorFlags 拆到 claude-behavior-flags.ts(零依赖,可单测)。attribution 归因块
@@ -181,6 +175,7 @@ export function composePiSystemPrompt(hostPrompt: string, agentPrompt: string): 
 
 /** What the Pi runtime config reads from its host (Desktop: pi-host.ts). */
 export interface PiRuntimeConfigHost {
+  readMemorySettings(): MemorySettings;
   /** Absolute path of the bundled ripgrep, resolved once when the config is built. */
   ripgrepPath: string;
   /** Absolute user-data root handed to maker-core. */
@@ -227,11 +222,11 @@ export function buildPiRuntimeConfig(host: PiRuntimeConfigHost): AgentRuntimeCon
   });
   Object.defineProperties(config, {
     memoryEnabled: {
-      get: () => readMemorySettings().pi,
+      get: () => host.readMemorySettings().pi,
       enumerable: true,
     },
     makerMemoryEnabled: {
-      get: () => readMemorySettings().maker,
+      get: () => host.readMemorySettings().maker,
       enumerable: true,
     },
   });
@@ -313,43 +308,48 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       // behaviorFlags 用函数形态:env-builder 在每次 spawn 时传入凭证形态与来源。
       // gateway-key spawn 保持禁归因且不读钥匙串;Tool Search 仅对 XD/Anthropic 开启。
       // 会话中途连/断订阅只影响新 spawn —— 与 cc 子进程凭证冻结语义一致。
-      behaviorFlags: (ctx) => ({
-        ...claudeBehaviorFlagsForSpawn({
+      behaviorFlags: (ctx) => {
+        const provider = getActiveCatalog().providers.find(entry => entry.id === ctx.sessionProviderId);
+        const flags = claudeBehaviorFlagsForSpawn({
           credentialMode: ctx.credentialMode,
           providerId: ctx.sessionProviderId,
-          nativeAuth: getActiveCatalog().providers.find(p => p.id === ctx.sessionProviderId)?.auth.native,
+          nativeAuth: provider?.auth.native,
+          supportsDeferredTools: provider?.routing['claude-code']?.supportsDeferredTools,
           // 独立 Claude 账号已停用,只有本机 Claude Code 登录算「连了订阅」。
-          oauthConnected: () => getActiveCatalog().providers.find(p => p.id === ctx.sessionProviderId)?.auth.native === 'claude'
+          oauthConnected: () => provider?.auth.native === 'claude'
             ? false : hasClaudeNativeLogin(),
-          // 用户显式配置的 ENABLE_TOOL_SEARCH 压过来源默认值(#7524);只对本机 spawn 读,
-          // 多账号订阅按本次子进程实际使用的 CLAUDE_CONFIG_DIR 读取。
-          userToolSearch: ctx.spawnMode === 'remote'
-            ? undefined
-            : () => readUserToolSearchOverride(process.env, undefined, ctx.claudeConfigDir),
           // 用户显式配置的 CLAUDE_CODE_ENABLE_TODO_TOOLS 压过默认 '1';只对本机 spawn 读,
           // 多账号订阅按本次子进程实际使用的 CLAUDE_CONFIG_DIR 读取。
           userTodoTools: ctx.spawnMode === 'remote'
             ? undefined
             : () => readUserTodoToolsOverride(process.env, undefined, ctx.claudeConfigDir),
-        }),
+        });
         // 工具链限核 env(agent 资源占用治理):只对本机 spawn 注入 —— 值按本机
         // 核数算,远端机器的资源不归本设置管。设置关闭时为空对象,零影响。
-        ...(ctx.spawnMode === 'remote' ? {} : toolchainThreadCapEnv()),
-      }),
+        return ctx.spawnMode === 'remote' ? flags : { ...flags, ...toolchainThreadCapEnv() };
+      },
       // 代输入: sudo / ssh / git password prompts of this task go to the owner.
       taskShellEnv: inputHandoffTaskShellEnv,
+      resolveClaudeToolSearch: async ctx => {
+        const override = ctx.spawnMode === 'remote'
+          ? undefined
+          : await readUserToolSearchOverride(process.env, undefined, ctx.claudeConfigDir);
+        const provider = getActiveCatalog().providers.find(entry => entry.id === ctx.sessionProviderId);
+        return override ?? claudeToolSearchMode(ctx.sessionProviderId, ctx.credentialMode,
+          provider?.auth.native, provider?.routing['claude-code']?.supportsDeferredTools);
+      },
       // 产品身份 + Skill 来源优先级 + Claude 专属段，按顺序拼接后给 maker-core append。
       systemPrompt: composeHostPrompt(claudeSystemPrompt),
       answerDeliveryPrompt: ANSWER_DELIVERY_PROMPT,
       // Maker Memory 需要的 user-data 绝对路径 (maker-core 没 Electron 依赖, 必须 host 注入)。
       userDataPath: ports.userDataPath(),
       get memoryEnabled() {
-        return readMemorySettings().claudeCode;
+        return ports.readMemorySettings().claudeCode;
       },
       // main-side session starts can omit per-session makerMemoryEnabled. Keep the fallback live
       // so settings changed after app startup apply without requiring a restart.
       get makerMemoryEnabled() {
-        return readMakerMemoryEnabled();
+        return ports.readMemorySettings().maker;
       },
     };
     // 远端 cc-mgr 会话恒用真上游网关 —— 本地 endpoint 是 loopback proxy(远端够不到)。
@@ -430,11 +430,11 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       },
       userDataPath: ports.userDataPath(),
       get memoryEnabled() {
-        return readMemorySettings().codex;
+        return ports.readMemorySettings().codex;
       },
       // Keep this fallback live for main-side session starts that do not pass CreateOpts.makerMemoryEnabled.
       get makerMemoryEnabled() {
-        return readMakerMemoryEnabled();
+        return ports.readMemorySettings().maker;
       },
     };
   }

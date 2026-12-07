@@ -1,15 +1,17 @@
 /**
  * xdt-helper/create_workers.ts —— 确定性批量创建 Orca workers。
  *
- * 批次在一次 MCP 调用内顺序执行，因而能准确汇总逐项终态，并在首次命中
+ * 批次按序执行，慢调用提供可查询的进度，最终汇总逐项结果，并在首次命中
  * hard limit 后停止调用 host，避免同批剩余项继续产生无效重试。
  */
+
+import { randomUUID } from 'node:crypto';
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
-import { okPayload, errorPayload } from './_payload.js';
+import { okPayload, errorPayload, type ToolPayloadResult } from './_payload.js';
 import {
   createWorkerSpecSchema,
   validateCreateWorkerModelGroup,
@@ -47,14 +49,15 @@ const workersSchema = z
 const DESCRIPTION = [
   '在当前 workflow 内批量创建 2-32 个 Orca worker session。',
   '用户一次要求创建多个 Worker 时必须使用本工具，不要并行或连续多次调用 create_worker。',
+  '慢批次可返回 status=in_progress 和 batch_id，宿主继续按序创建；授权绑定当前回合时，调用保持至结算，期间仍可查询进度。调用超时或返回 in_progress 时，用 list_workers 的 creation_batches 查看每项创建和首单回执，切勿重新创建或派发。',
   '本工具按 workers 顺序创建并返回真实逐项终态；首次命中 WORKER_LIMIT_HARD_EXCEEDED 后立即停止，剩余项标记 skipped，不再调用 host。',
-  '结果包含 request_count / attempted_count / success_count / failure_count / skipped_count / not_created_count、hard limit 快照、确定生成的 user_report，以及每个 label 对应的 worker/session 或失败原因。success/failure/skipped 是互斥分区。',
+  '结果包含 request_count / attempted_count / success_count / failure_count / skipped_count / not_created_count、hard limit 快照、确定生成的 user_report，以及每个 label 对应的 worker/session 或失败原因。创建回执不明的项目单列 unknown_count，请勿重建。',
   '每个 initial_task 的正文要自包含：目标、背景、边界与交付要求写进正文，文件只作补充并给绝对路径。逐项结果的 file_access 说明该 Worker 能看到什么（lead_working_directory / own_worktree / explicit_directory / other_computer），initial_task_state 说明首条任务的真实状态（delivered 已送达 / queued 已排队 / unknown 送达未确认，请勿重派 / not_delivered 未送到 / none 未附任务）；创建成功不等于任务已完成。',
   'label 只需与团队里现有的 Worker 不同；已归档 Worker 的名字可以直接重新使用。Worker 只是出错时不必归档重建：它原样保留，可直接 send_to_worker 继续。',
   '工具返回后必须向用户逐字转告 user_report 并补充逐项结果；达到 hard limit 时同时转告 suggestions 中的调整设置、复用 Worker 或分批执行方案。',
   '每个 Worker 的 working_dir：可选，Worker 所在主机上已存在的绝对目录。省略时继承 Lead 任务记录的工作目录（启动时的目录），不会跟随之后 cd 进入的 worktree。希望共用你当前的 worktree（含 git worktree add 自建的）时，请显式传其绝对路径；需要独立的新 worktree 时用 new_worktree。显式 working_dir / new_worktree 按会话权限审批。指定 execution_device_id 时目录属于那台电脑，省略由那台分配；校验失败不回退。',
   '每个 Worker 可传 new_worktree: {} 新建自有 worktree，source_branch 可选，与 Lead 同一仓库时使用目标目录当前分支或提交，其他仓库默认先用仓库源分支记忆，失效退回当前分支，worktree_source 返回实际分支与原因；仅支持本机有提交的 Git 项目，不支持 SSH / execution_device_id。逐项成功结果的 working_dir 是实际启动目录，worktree 是归档时按普通任务规则回收的自有检出目录和新分支。',
-  '每项 agent 可省略：使用用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。也可传 model_group（取 list_available_models 的 model_groups[].id）由模型组自动选路并持续托管该 Worker（不能与 agent / model / provider_id / agent_device_id / execution_device_id 同传）。记忆不可用且无法确定 agent 时该项返回 INVALID_PARAMS，指定 agent 后重试即可；其他项继续创建。返回实际 agent/model/provider/位置与 defaults 来源和回退原因。',
+  '每项 agent 可省略：使用用户在创建 Worker 面板手工提交过的组合；没选过需指定 agent。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。当用户按路由名/用途派活或未指定具体模型且存在匹配的自定义路由时，优先传 model_group（取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id）由路由自动选路并持续托管该 Worker（支持搭配 execution_device_id / effort / fast，不能与 agent / model / provider_id / agent_device_id 同传）。记忆不可用且无法确定 agent 时该项返回 INVALID_PARAMS，指定 agent 后重试即可；其他项继续创建。返回实际 agent/model/provider/位置与 defaults 来源和回退原因。',
   'create_workers 建的是持久、UI 可见的 Orca workers，不是一次性 subagent。',
 ].join('\n');
 
@@ -85,7 +88,11 @@ interface FailedWorkerResult {
   hint: string;
 }
 
-type BatchWorkerResult = CreatedWorkerResult | FailedWorkerResult;
+type UnconfirmedWorkerResult = Omit<FailedWorkerResult, 'status'> & {
+  status: 'unknown';
+  initial_task_state: 'unknown' | 'none';
+};
+type BatchWorkerResult = CreatedWorkerResult | FailedWorkerResult | UnconfirmedWorkerResult;
 type BatchStopReason = 'WORKER_LIMIT_HARD_EXCEEDED' | 'HOST_NOT_READY';
 
 function baseResult(worker: CreateWorkerSpec) {
@@ -125,9 +132,11 @@ function buildUserReport(params: {
   stopReason: BatchStopReason | undefined;
   limit: WorkerLimitSnapshot | undefined;
   initialTaskStates: readonly InitialTaskState[];
+  unknownCount: number;
 }): string {
   const notCreatedCount = params.failureCount + params.skippedCount;
-  const base = `本批请求创建 ${params.requestCount} 个 Worker，实际创建成功 ${params.successCount} 个，创建失败 ${params.failureCount} 个，未尝试 ${params.skippedCount} 个，共 ${notCreatedCount} 个未创建`;
+  const unconfirmed = params.unknownCount ? `，另有 ${params.unknownCount} 个创建结果未确认，请勿重复创建` : '';
+  const base = `本批请求创建 ${params.requestCount} 个 Worker，实际创建成功 ${params.successCount} 个，创建失败 ${params.failureCount} 个，未尝试 ${params.skippedCount} 个，共 ${notCreatedCount} 个未创建${unconfirmed}`;
   // 提前结束的批次里，已创建的 Worker 同样要说明首条任务到了哪一步（Lead 逐字转告这句汇总）。
   const tasks = describeInitialTasks(params.initialTaskStates);
   if (params.stopReason === 'WORKER_LIMIT_HARD_EXCEEDED' && params.limit) {
@@ -139,9 +148,190 @@ function buildUserReport(params: {
   return `${base}。${tasks}`;
 }
 
+// Only slow calls need a retrievable receipt. Key by the authenticated Lead so a
+// replacement MCP connection can recover it without knowing the lost batch ID.
+type BatchReceipt = { batch_id: string; status: string; results: object[]; user_report: string };
+type StoredReceipt = BatchReceipt | { snapshot: () => BatchReceipt; settled: AbortSignal };
+type BatchStore = Map<string, Map<string, StoredReceipt>>;
+/** Construct once at host composition and share across MCP engines. A database
+ * owner generation identifies the receipt scope even when session IDs coincide. */
+export function createWorkerBatchStore(currentOwner: () => object | null) {
+  const owners = new WeakMap<object, BatchStore>();
+  return () => {
+    const owner = currentOwner();
+    if (!owner) return undefined;
+    let store = owners.get(owner);
+    if (!store) {
+      store = new Map();
+      owners.set(owner, store);
+    }
+    return store;
+  };
+}
+
+export interface WorkerBatchContext {
+  getWorkerBatchStore?: ReturnType<typeof createWorkerBatchStore>;
+  /** A mutation admitted for the current turn must finish before reporting back to it. */
+  requiresActiveBatchTurn?: () => boolean;
+}
+
+export function readWorkerCreationBatches(store: BatchStore | undefined, lead: string) {
+  return Array.from(store?.get(lead)?.values() ?? [], receipt => 'snapshot' in receipt ? receipt.snapshot() : receipt);
+}
+
+/** Wait on the existing batch, leaving room for MCP transport overhead. */
+export async function waitForWorkerCreationBatch(store: BatchStore | undefined, lead: string, id: string) {
+  const receipt = store?.get(lead)?.get(id);
+  if (!receipt || !('settled' in receipt) || receipt.settled.aborted) return;
+  await new Promise<void>(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      receipt.settled.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 25_000);
+    receipt.settled.addEventListener('abort', finish, { once: true });
+  });
+}
+
+async function runBatch(
+  deps: CreateWorkerDeps,
+  leadSessionId: string,
+  workers: CreateWorkerSpec[],
+  results: BatchWorkerResult[],
+) {
+  let attemptedCount = 0;
+  let successCount = 0;
+  let unknownCount = 0;
+  let skippedCount = 0;
+  let limit: WorkerLimitSnapshot | undefined;
+  let stopReason: BatchStopReason | undefined;
+
+  for (let index = 0; index < workers.length; index += 1) {
+    const worker = workers[index]!;
+    attemptedCount += 1;
+    const modelGroupError = validateCreateWorkerModelGroup(worker);
+    if (modelGroupError) {
+      results.push({
+        ...baseResult(worker),
+        status: 'failed',
+        error_code: 'INVALID_PARAMS',
+        hint: modelGroupError,
+      });
+      continue;
+    }
+    const result = await deps.createWorker({
+      leadSessionId,
+      role: worker.role,
+      ...(worker.bot_id !== undefined ? { botId: worker.bot_id } : {}),
+      agent: worker.agent,
+      model: worker.model,
+      providerId: worker.provider_id,
+      ...(worker.model_group !== undefined ? { modelGroup: worker.model_group } : {}),
+      effort: worker.effort,
+      fast: worker.fast,
+      label: worker.label,
+      ...(worker.working_dir !== undefined ? { workingDir: worker.working_dir } : {}),
+      ...(worker.images ? { initialTaskImages: worker.images } : {}),
+      ...(worker.new_worktree !== undefined ? { worktree: worker.new_worktree.source_branch === undefined ? {} : { sourceBranch: worker.new_worktree.source_branch } } : {}),
+      ...(worker.execution_device_id !== undefined ? { executionDeviceId: worker.execution_device_id } : {}),
+      ...toHostAgentDeviceId(worker.agent_device_id),
+      initialTask: worker.initial_task,
+      ...(worker.initial_task ? { retryRejectedInitialTask: true } : {}),
+    });
+    // Remote open can lose its acknowledgement after committing. The caller
+    // must inspect this item instead of treating it as an uncreated worker.
+    if (!result.ok && result.errorCode === 'DELIVERY_UNKNOWN') {
+      unknownCount += 1;
+      results.push({ ...baseResult(worker), status: 'unknown', initial_task_state: worker.initial_task ? 'unknown' : 'none',
+        error_code: result.errorCode, hint: result.message });
+      continue;
+    }
+    limit = result.limit ?? limit;
+
+    if (result.ok) {
+      successCount += 1;
+      results.push({
+        ...baseResult(worker),
+        ...workerCreationRoutePayload(result, worker.agent),
+        ...workerHandoffPayload(worker, result),
+        status: 'created',
+        worker_id: result.workerId,
+        worker_session_id: result.workerSessionId,
+        ...(result.workingDir !== undefined ? { working_dir: result.workingDir } : {}),
+        ...(result.worktree ? { worktree: result.worktree } : {}),
+        ...(result.dispatched !== undefined ? { dispatched: result.dispatched } : {}),
+        ...(result.dispatchOutcome ? { dispatch_outcome: result.dispatchOutcome } : {}),
+        ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
+        ...(result.softLimitExceeded ? { warning: 'WORKER_LIMIT_SOFT_EXCEEDED' as const } : {}),
+      });
+      continue;
+    }
+
+    results.push({
+      ...baseResult(worker),
+      status: 'failed',
+      error_code: result.errorCode,
+      hint: result.message,
+    });
+    if (
+      result.errorCode !== 'WORKER_LIMIT_HARD_EXCEEDED'
+      && result.errorCode !== 'HOST_NOT_READY'
+    ) continue;
+
+    stopReason = result.errorCode;
+    const skipped = workers.slice(index + 1);
+    skippedCount = skipped.length;
+    for (const pending of skipped) {
+      results.push({
+        ...baseResult(pending),
+        status: 'skipped',
+        error_code: result.errorCode,
+        hint: result.errorCode === 'WORKER_LIMIT_HARD_EXCEEDED'
+          ? '同批已达到 Worker hard limit，未再调用 host 创建。'
+          : `${BRAND_NAME} 主进程协同服务尚未就绪，未再调用 host 创建。`,
+      });
+    }
+    break;
+  }
+
+  const failureCount = attemptedCount - successCount - unknownCount;
+  const notCreatedCount = failureCount + skippedCount;
+  const userReport = buildUserReport({
+    requestCount: workers.length,
+    successCount,
+    failureCount,
+    unknownCount,
+    skippedCount,
+    stopReason,
+    limit,
+    initialTaskStates: results.flatMap((item) => (item.status === 'created' ? [item.initial_task_state] : [])),
+  });
+  const payload = {
+    request_count: workers.length,
+    attempted_count: attemptedCount,
+    success_count: successCount,
+    failure_count: failureCount,
+    skipped_count: skippedCount,
+    not_created_count: notCreatedCount,
+    ...(unknownCount ? { unknown_count: unknownCount } : {}),
+    stopped_early: stopReason !== undefined,
+    ...(stopReason ? { stop_reason: stopReason } : {}),
+    ...(limit ? { limit: toWorkerLimitPayload(limit) } : {}),
+    user_report: userReport,
+    results,
+    suggestions: stopReason === 'WORKER_LIMIT_HARD_EXCEEDED'
+      ? hardLimitSuggestions()
+      : stopReason === 'HOST_NOT_READY'
+        ? hostNotReadySuggestions()
+        : [],
+  };
+  return payload;
+}
+
 export function registerCreateWorkersTool(
   registry: XdtHelperToolRegistry,
-  deps: CreateWorkerDeps,
+  deps: CreateWorkerDeps & WorkerBatchContext,
 ): void {
   registry.register({
     name: 'create_workers',
@@ -162,128 +352,63 @@ export function registerCreateWorkersTool(
         );
       }
 
+      const lead = ctx.sessionId;
+      const slowBatches = deps.getWorkerBatchStore?.();
+      const holdCall = deps.requiresActiveBatchTurn?.();
       const results: BatchWorkerResult[] = [];
-      let attemptedCount = 0;
-      let successCount = 0;
-      let skippedCount = 0;
-      let limit: WorkerLimitSnapshot | undefined;
-      let stopReason: BatchStopReason | undefined;
-
-      for (let index = 0; index < workers.length; index += 1) {
-        const worker = workers[index]!;
-        attemptedCount += 1;
-        const modelGroupError = validateCreateWorkerModelGroup(worker);
-        if (modelGroupError) {
-          results.push({
-            ...baseResult(worker),
-            status: 'failed',
-            error_code: 'INVALID_PARAMS',
-            hint: modelGroupError,
-          });
-          continue;
-        }
-        const result = await deps.createWorker({
-          leadSessionId: ctx.sessionId,
-          role: worker.role,
-          agent: worker.agent,
-          model: worker.model,
-          providerId: worker.provider_id,
-          ...(worker.model_group !== undefined ? { modelGroup: worker.model_group } : {}),
-          effort: worker.effort,
-          fast: worker.fast,
-          label: worker.label,
-          ...(worker.working_dir !== undefined ? { workingDir: worker.working_dir } : {}),
-          ...(worker.images ? { initialTaskImages: worker.images } : {}),
-          ...(worker.new_worktree !== undefined ? { worktree: worker.new_worktree.source_branch === undefined ? {} : { sourceBranch: worker.new_worktree.source_branch } } : {}),
-          ...(worker.execution_device_id !== undefined ? { executionDeviceId: worker.execution_device_id } : {}),
-          ...toHostAgentDeviceId(worker.agent_device_id),
-          initialTask: worker.initial_task,
-        });
-        limit = result.limit ?? limit;
-
-        if (result.ok) {
-          successCount += 1;
-          results.push({
-            ...baseResult(worker),
-            ...workerCreationRoutePayload(result, worker.agent),
-            ...workerHandoffPayload(worker, result),
-            status: 'created',
-            worker_id: result.workerId,
-            worker_session_id: result.workerSessionId,
-            ...(result.workingDir !== undefined ? { working_dir: result.workingDir } : {}),
-            ...(result.worktree ? { worktree: result.worktree } : {}),
-            ...(result.dispatched !== undefined ? { dispatched: result.dispatched } : {}),
-            ...(result.dispatchOutcome ? { dispatch_outcome: result.dispatchOutcome } : {}),
-            ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
-            ...(result.softLimitExceeded ? { warning: 'WORKER_LIMIT_SOFT_EXCEEDED' as const } : {}),
-          });
-          continue;
-        }
-
-        results.push({
-          ...baseResult(worker),
-          status: 'failed',
-          error_code: result.errorCode,
-          hint: result.message,
-        });
-        if (
-          result.errorCode !== 'WORKER_LIMIT_HARD_EXCEEDED'
-          && result.errorCode !== 'HOST_NOT_READY'
-        ) continue;
-
-        stopReason = result.errorCode;
-        const skipped = workers.slice(index + 1);
-        skippedCount = skipped.length;
-        for (const pending of skipped) {
-          results.push({
-            ...baseResult(pending),
-            status: 'skipped',
-            error_code: result.errorCode,
-            hint: result.errorCode === 'WORKER_LIMIT_HARD_EXCEEDED'
-              ? '同批已达到 Worker hard limit，未再调用 host 创建。'
-              : `${BRAND_NAME} 主进程协同服务尚未就绪，未再调用 host 创建。`,
-          });
-        }
-        break;
-      }
-
-      const failureCount = attemptedCount - successCount;
-      const notCreatedCount = failureCount + skippedCount;
-      const userReport = buildUserReport({
-        requestCount: workers.length,
-        successCount,
-        failureCount,
-        skippedCount,
-        stopReason,
-        limit,
-        initialTaskStates: results.flatMap((item) => (item.status === 'created' ? [item.initial_task_state] : [])),
+      const batchId = randomUUID();
+      const progress = (interrupted = false): BatchReceipt => ({
+        batch_id: batchId,
+        status: interrupted ? 'interrupted' : 'in_progress',
+        results: workers.map((worker, index) => {
+          if (results[index]) return results[index]!;
+          const current = index === results.length;
+          const status = interrupted ? (current ? 'unknown' : 'skipped') : (current ? 'creating' : 'pending');
+          let initialTask = 'none';
+          if (worker.initial_task) initialTask = interrupted ? (current ? 'unknown' : 'not_delivered') : 'pending';
+          return { ...baseResult(worker), status, initial_task_state: initialTask };
+        }),
+        user_report: interrupted
+          ? '本批创建中断，最后尝试项的创建与首单结果未确认。请核对后再操作。'
+          : '本批仍在按序创建。请在本轮用 list_workers 的 wait_for_batch 参数传入本 batch_id，取得终态后汇报，请勿重复创建或派发。',
       });
-      const payload = {
-        request_count: workers.length,
-        attempted_count: attemptedCount,
-        success_count: successCount,
-        failure_count: failureCount,
-        skipped_count: skippedCount,
-        not_created_count: notCreatedCount,
-        stopped_early: stopReason !== undefined,
-        ...(stopReason ? { stop_reason: stopReason } : {}),
-        ...(limit ? { limit: toWorkerLimitPayload(limit) } : {}),
-        user_report: userReport,
-        results,
-        suggestions: stopReason === 'WORKER_LIMIT_HARD_EXCEEDED'
-          ? hardLimitSuggestions()
-          : stopReason === 'HOST_NOT_READY'
-            ? hostNotReadySuggestions()
-            : [],
-      };
-      if (stopReason === 'HOST_NOT_READY') {
-        return errorPayload(
-          'HOST_NOT_READY',
-          `${BRAND_NAME} 主进程协同服务尚未就绪。`,
-          payload,
-        );
-      }
-      return okPayload(payload);
+      // Keep the original per-item authority/context. Timing out the wait must
+      // neither cancel admission nor start a second loop.
+      let timer: ReturnType<typeof setTimeout>;
+      let receipts: Map<string, StoredReceipt> | undefined;
+      const settled = new AbortController();
+      const slow = new Promise<ToolPayloadResult>(resolve => {
+        timer = setTimeout(() => {
+          if (!slowBatches) return;
+          receipts = slowBatches.get(lead) ?? new Map();
+          slowBatches.set(lead, receipts);
+          const snapshot = progress();
+          receipts.set(batchId, { snapshot: progress, settled: settled.signal });
+          if (!holdCall) resolve(okPayload({ ...snapshot }));
+        }, 15_000);
+      });
+      const completion = runBatch(deps, lead, workers, results).then(payload => {
+        const final = { ...payload, batch_id: batchId, status: 'completed' };
+        receipts?.set(batchId, final);
+        return payload.stop_reason === 'HOST_NOT_READY'
+          ? errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`, payload)
+          : okPayload(payload);
+      }, () => {
+        const snapshot = progress(true);
+        receipts?.set(batchId, snapshot);
+        return errorPayload('INTERNAL', snapshot.user_report, { ...snapshot });
+      }).finally(() => {
+        settled.abort();
+        clearTimeout(timer);
+        if (receipts) {
+          const retained = receipts;
+          setTimeout(() => {
+            retained.delete(batchId);
+            if (!retained.size) slowBatches?.delete(lead);
+          }, 60 * 60_000).unref();
+        }
+      });
+      return Promise.race([slow, completion]);
     },
   });
 }

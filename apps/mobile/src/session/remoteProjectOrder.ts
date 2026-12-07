@@ -23,25 +23,52 @@ export type HostProjectOrderResult =
   | { kind: 'transient' };
 
 type ProjectOrderInvoke = (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+export const HOST_PROJECT_ORDER_FRESH_MS = 30_000;
 const pendingOrderReads = new Map<string, {
   invoke: ProjectOrderInvoke;
   accountGeneration: number;
   connectionEpoch: number;
   result: Promise<HostProjectOrderResult>;
 }>();
+const freshOrderReads = new Map<string, {
+  invoke: ProjectOrderInvoke;
+  accountGeneration: number;
+  connectionEpoch: number;
+  result: HostProjectOrderResult;
+  expiresAt: number;
+}>();
 
-/** Home and its drawer can be mounted together. Share only an outstanding read
- * from the same owner and connection, until newer order evidence arrives. */
+/** Home and its drawer can be mounted together. Share an outstanding read or a
+ * short-lived settled read from the same owner and connection, until newer
+ * order evidence arrives via push, write or reconnect. */
 export function fetchHostProjectOrder(
   invoke: ProjectOrderInvoke,
   deviceId: string,
   accountGeneration: number,
   connectionEpoch: number,
+  { force = false }: { force?: boolean } = {},
 ): Promise<HostProjectOrderResult> {
   const pending = pendingOrderReads.get(deviceId);
   if (pending?.invoke === invoke && pending.accountGeneration === accountGeneration
     && pending.connectionEpoch === connectionEpoch) return pending.result;
-  const result = readHostProjectOrder(invoke, deviceId).finally(() => {
+  const fresh = freshOrderReads.get(deviceId);
+  if (!force && fresh?.invoke === invoke && fresh.accountGeneration === accountGeneration
+    && fresh.connectionEpoch === connectionEpoch && fresh.expiresAt > Date.now()) {
+    return Promise.resolve(fresh.result);
+  }
+  freshOrderReads.delete(deviceId);
+  const result = readHostProjectOrder(invoke, deviceId).then((value) => {
+    if (pendingOrderReads.get(deviceId)?.result === result && (value.kind === 'ok' || value.kind === 'unavailable')) {
+      freshOrderReads.set(deviceId, {
+        invoke,
+        accountGeneration,
+        connectionEpoch,
+        result: value,
+        expiresAt: Date.now() + HOST_PROJECT_ORDER_FRESH_MS,
+      });
+    }
+    return value;
+  }).finally(() => {
     if (pendingOrderReads.get(deviceId)?.result === result) pendingOrderReads.delete(deviceId);
   });
   pendingOrderReads.set(deviceId, { invoke, accountGeneration, connectionEpoch, result });
@@ -97,11 +124,13 @@ const stampedRemoteProjectOrderDevices = new Set<string>();
 export function resetRemoteProjectOrderPushFence(deviceId?: string): void {
   if (deviceId) {
     pendingOrderReads.delete(deviceId);
+    freshOrderReads.delete(deviceId);
     remoteProjectOrderStamps.delete(deviceId);
     stampedRemoteProjectOrderDevices.delete(deviceId);
     return;
   }
   pendingOrderReads.clear();
+  freshOrderReads.clear();
   remoteProjectOrderStamps.clear();
   stampedRemoteProjectOrderDevices.clear();
 }
@@ -148,6 +177,7 @@ export function applyRemoteProjectOrderPush(
     remoteProjectOrderStamps.set(deviceId, incoming);
   }
   pendingOrderReads.delete(deviceId);
+  freshOrderReads.delete(deviceId);
   const snapshot = parseSyncedProjectOrderSnapshot(payload);
   for (const listener of remoteProjectOrderListeners) listener(deviceId, snapshot);
   return true;
@@ -167,6 +197,7 @@ export async function applyHostProjectOrder(
 ): Promise<HostProjectOrderResult> {
   if (!snapshot.ownerStamp) return { kind: 'transient' };
   pendingOrderReads.delete(deviceId);
+  freshOrderReads.delete(deviceId);
   try {
     const raw = await invoke<unknown>(deviceId, SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
       ...snapshot.ownerStamp,
@@ -178,6 +209,7 @@ export async function applyHostProjectOrder(
       projectOrder: snapshot.projectOrder,
     }]);
     pendingOrderReads.delete(deviceId);
+    freshOrderReads.delete(deviceId);
     return { kind: 'ok', snapshot: parseSyncedProjectOrderSnapshot(raw) };
   } catch (error) {
     if (isHostProjectOrderChannelMissing(error)) return { kind: 'unavailable' };

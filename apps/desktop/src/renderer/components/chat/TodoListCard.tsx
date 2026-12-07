@@ -8,9 +8,9 @@
  *   - 鼠标悬停时临时展开,移开即收起;点击/Enter 后固定展开,再次触发立即收起。
  *     浮层绝对定位(bottom-full),不改变 composer overlay 的实测高度,
  *     消息流不会因 hover 抖动。
- *   - 浮层行:completed 灰(check 圆圈),in_progress 高亮(「正在工作…」同款圆弧
- *     spinner,半径对齐空心圆 r=10;旋转挂 HTML wrapper、SVG 本体静态;
- *     reduced-motion 与会话空闲时静止),pending 正常前景色(空心圆圈)。
+ *   - 浮层行:completed 灰(check 圆圈),in_progress 高亮(与空心圆同径的圆环 +
+ *     环内光点;Agent 工作中光点 2.4s 原地呼吸,会话空闲常亮静止,reduced-motion 静止;
+ *     动画只挂 HTML 元素),pending 正常前景色(空心圆圈)。
  *   - 胶囊图标使用静态灰度进度圆环表达当前步骤位置(它表达"第几步",不是
  *     loading 语义,不旋转);进度变化只通过圆环长度的短过渡反馈。
  *
@@ -19,7 +19,7 @@
  *   --msg-tool-card-chevron: secondary(completed 置灰)
  */
 
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -31,7 +31,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { MessageRenderTodoItem } from '@cindy/maker-shared/message-render';
 
-import { Spinner, type SpinnerIconComponent } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
@@ -103,39 +102,11 @@ function ProgressRing({
 }
 
 /**
- * lucide LoaderCircle 是 r=9 的开口弧;计划行 Circle / CircleDot 是 r=10。
- * 不能 CSS scale(会连线宽一起放大)。保持同一 72° 缺口,把弧径收到 r=10。
- */
-const PlanLoaderArc: SpinnerIconComponent = function PlanLoaderArc({
-  size = 18,
-  strokeWidth = 1.5,
-  className,
-  ...props
-}) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={strokeWidth}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      data-plan-loader-arc="true"
-      {...props}
-    >
-      <path d="M22 12a10 10 0 1 1-6.91-9.51" />
-    </svg>
-  );
-}
-
-/**
- * 进行中步骤:「正在工作…」同款圆弧,半径对齐旁边空心圆。
- * 旋转挂 HTML wrapper,SVG 本体静态(DESIGN.md 常驻动画红线);
- * 会话空闲或 reduced-motion 时停转,不谎报还在执行。
+ * 进行中步骤:与旁边空心圆同径同粗的圆环(lucide 24 网格 r=10、描边 1.5,按 18px 缩放),
+ * 环内一颗光点。旋转弧线读起来像 loading,会把注意力从步骤文字上拽走;光点只在 Agent
+ * 确实在跑时(animated)原地柔和呼吸,会话停下后常亮静止,不谎报还在执行。
+ * 光点用边框画实心,浏览器强制配色时仍可见;呼吸只动 opacity / transform,挂在 HTML
+ * 元素上(SVG 常驻动画红线),reduced-motion 与窗口隐藏由 globals.css 统一冻结。
  */
 function PlanInProgressIcon({
   animated,
@@ -145,15 +116,26 @@ function PlanInProgressIcon({
   variant: 'flyout' | 'inline';
 }) {
   return (
-    <Spinner
-      icon={PlanLoaderArc}
-      size={18}
-      strokeWidth={1.5}
-      spinning={animated}
-      className="text-[var(--msg-tool-card-text)]"
+    <span
+      className="relative inline-flex size-[18px] shrink-0 items-center justify-center text-[var(--msg-tool-card-text)]"
       data-plan-step-active={variant === 'flyout' ? 'true' : undefined}
       data-inline-plan-step-active={variant === 'inline' ? 'true' : undefined}
-    />
+      data-plan-step-light={animated ? 'breathing' : 'steady'}
+    >
+      <span
+        aria-hidden="true"
+        data-plan-step-ring="true"
+        className="box-border size-[16.125px] rounded-full border-[1.125px] border-current"
+      />
+      <span
+        aria-hidden="true"
+        data-plan-step-light-dot="true"
+        className={cn(
+          'absolute inset-0 m-auto box-border size-1.5 rounded-full border-[3px] border-current',
+          animated && 'plan-step-light-breathing',
+        )}
+      />
+    </span>
   );
 }
 
@@ -164,12 +146,12 @@ function PlanInProgressIcon({
  * composer 上方的 TodoListCard 只在这张卡离开可见区域后接力。两者消费同一份
  * todos，但交互职责不同：流内卡负责阅读与历史，胶囊负责滚动后的轻量提醒。
  */
-export function InlinePlanCard({
+export const InlinePlanCard = memo(function InlinePlanCard({
   todos,
   animated = false,
 }: {
   todos: TodoItem[];
-  /** 只有会话确实在跑时，进行中行才慢转；失败/中断后的历史卡保持静止。 */
+  /** 只有会话确实在跑时，进行中行的光点才呼吸；失败/中断后的历史卡保持常亮静止。 */
   animated?: boolean;
 }) {
   const [expanded, setExpanded] = useState(true);
@@ -207,7 +189,7 @@ export function InlinePlanCard({
             <ChevronRight size={14} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
           )}
           <ListTodo size={16} className="shrink-0 text-[var(--msg-tool-card-text)]" />
-          <span className="shrink-0 font-mono text-13 font-medium leading-none text-[var(--msg-tool-card-text)]">
+          <span className="shrink-0 text-13 font-medium leading-none tabular-nums text-[var(--msg-tool-card-text)]">
             {completed}/{total}
           </span>
           <span className="shrink-0 text-13 leading-none text-[var(--msg-tool-card-chevron)]">
@@ -272,13 +254,13 @@ export function InlinePlanCard({
       </div>
     </div>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
-export function TodoListCard({
+export const TodoListCard = memo(function TodoListCard({
   todos,
   animated = false,
   maxWidth,
@@ -286,9 +268,7 @@ export function TodoListCard({
 }: {
   todos: TodoItem[];
   /**
-   * 会话是否真的在跑(调用方传 isStreaming)。只有它为真时,in_progress 行才慢转
-   * ——计划因停止/失败/中断留在屏幕上时会话已空闲,继续转等于谎报"这步还在
-   * 执行"。胶囊上的进度环与其它形态始终静态,不受此参数影响。
+   * 会话运行时进行中步骤的光点呼吸，停止、失败或中断时常亮。
    */
   animated?: boolean;
   /** Composer/chat column width. Keeps the flyout inside clipped compact panes. */
@@ -507,4 +487,4 @@ export function TodoListCard({
       </div>
     </div>
   );
-}
+});

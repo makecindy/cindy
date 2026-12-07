@@ -52,6 +52,13 @@ export interface RetainedToolResultPage {
   chars: number;
 }
 
+interface CompanionReader {
+  token: string;
+  pluginId: string;
+  grant: string;
+  isCurrent(): Promise<boolean>;
+}
+
 export interface ToolResultRetention {
   /** Pre-write check against the host-wide disk byte cap so over-cap originals skip disk writes. */
   canPut(
@@ -62,6 +69,8 @@ export interface ToolResultRetention {
   /** Store a handle; returns `false` without mutating or evicting other sessions if over the host byte cap. */
   put(token: string, entry: RetainedToolResult): boolean;
   meta(token: string): RetainedToolResult | undefined;
+  bindCompanionReader(token: string, reader: Omit<CompanionReader, 'token'>): string | undefined;
+  companionReader(alias: string): CompanionReader | undefined;
   read(token: string, offset?: number, limit?: number, ownerId?: string): RetainedToolResultPage;
   readFull(token: string, ownerId?: string): string | undefined;
   /** Remove entries for `(sessionId, point)` whose tokens are absent from `keepTokens` and unlink their files. */
@@ -118,6 +127,8 @@ export function createToolResultRetention(
   const maxTotalBytes = opts.maxTotalBytes ?? TOOL_RESULT_RETENTION_MAX_BYTES;
   const pageChars = opts.pageChars ?? TOOL_RESULT_READ_PAGE_CHARS;
   const entries = new Map<string, RetainedToolResult>();
+  const companionReaders = new Map<string, CompanionReader>();
+  const companionAliases = new WeakMap<RetainedToolResult, Map<string, string>>();
   // Per-session token buckets: `did-tool-result` uses per-session FIFO insertion order,
   // while `will-model-request` keeps the latest request's externalized set without a fixed count cap.
   const sessionToolResults = new Map<string, Set<string>>();
@@ -141,6 +152,7 @@ export function createToolResultRetention(
     const entry = entries.get(token);
     if (!entry) return false;
     entries.delete(token);
+    for (const alias of companionAliases.get(entry)?.values() ?? []) companionReaders.delete(alias);
     removeFromBucket(token, entry);
     chars -= entry.chars;
     totalBytes -= entry.chars * 2;
@@ -236,6 +248,27 @@ export function createToolResultRetention(
     meta(token) {
       return entries.get(token);
     },
+    bindCompanionReader(token, reader) {
+      const entry = entries.get(token);
+      if (!entry || entry.point !== 'will-model-request') return undefined;
+      let aliases = companionAliases.get(entry);
+      if (!aliases) {
+        aliases = new Map();
+        companionAliases.set(entry, aliases);
+      }
+      const previous = aliases.get(reader.pluginId);
+      if (previous && companionReaders.get(previous)?.grant === reader.grant) {
+        companionReaders.set(previous, { ...reader, token });
+        return previous;
+      }
+      if (previous) companionReaders.delete(previous);
+      let alias: string;
+      do { alias = randomBytes(8).toString('hex'); } while (entries.has(alias) || companionReaders.has(alias));
+      aliases.set(reader.pluginId, alias);
+      companionReaders.set(alias, { ...reader, token });
+      return alias;
+    },
+    companionReader(alias) { return companionReaders.get(alias); },
     read(token, offset, limit, ownerId) {
       const entry = entries.get(token);
       if (!entry || !ownerMatches(entry, ownerId)) return EMPTY;

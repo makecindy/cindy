@@ -1,4 +1,5 @@
 import { and, eq, gt, lt, gte, desc, isNull, or, inArray, sql } from 'drizzle-orm';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
 
@@ -50,7 +51,7 @@ export async function listMessagesForAgentHandoff(
 }
 
 type HistoryCursor = { createdAt: number; rowid: number };
-type HistoryRole = 'user' | 'authorization' | 'replay';
+type HistoryRole = 'user' | 'authorization' | 'replay' | 'visible-progress';
 
 export function readAutoReviewHistoryPage(sessionId: string) {
   return readHistoryPage(sessionId, { limit: 400, role: 'authorization', detectTruncation: true });
@@ -92,31 +93,45 @@ async function readHistoryPage(
     AND json_valid(${messages.agentMeta}) THEN CASE
       WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
       THEN 0 ELSE 1 END ELSE 1 END`;
+  const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
+    before && or(lt(messages.createdAt, before.createdAt),
+      and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))));
+  const replayRoleFilter = inArray(messages.role, ['user', 'assistant', 'thinking', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review']);
+  const answeredDelivery = and(eq(messages.role, 'user'),
+    sql`${messages.clientId} GLOB ${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX + '*'}`);
+  // Preserve Desktop's ordinary message window. Only decision cards, delivery
+  // identities and stop boundaries may connect events across its edge.
+  const decisionWindow = role === 'visible-progress' && limit !== null
+    ? or(inArray(messages.role, ['ask_user', 'plan_review', 'error']), answeredDelivery,
+      inArray(messageRowid, db.select({ rowid: messageRowid }).from(messages)
+        .where(and(scope, replayRoleFilter))
+        .orderBy(desc(messages.createdAt), desc(messageRowid)).limit(limit)))
+    : undefined;
   const query = db
     .select({
       rowid: messageRowid,
       clientId: messages.clientId,
       role: messages.role,
-      content: messages.content,
+      // An answered delivery contributes placement and identity only.
+      content: role === 'visible-progress' ? sql<string>`CASE WHEN ${answeredDelivery} THEN '' ELSE ${messages.content} END` : messages.content,
       createdAt: messages.createdAt,
       agentMeta: messages.agentMeta,
       toolUseId: messages.toolUseId,
     })
     .from(messages)
     .where(
-      and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
-        before && or(lt(messages.createdAt, before.createdAt),
-          and(eq(messages.createdAt, before.createdAt), lt(messageRowid, before.rowid))),
+      and(scope, decisionWindow,
         // A copied parent instruction is context, never authorization for a side task.
         role === 'authorization' && sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined,
         role === 'authorization' ? and(inArray(messages.role, ['user', 'ask_user', 'plan_review']), notScheduledExecution)
-          : role === 'replay'
-            ? inArray(messages.role, ['user', 'assistant', 'thinking', 'tool_use', 'tool_result', 'error', 'ask_user', 'plan_review'])
-            : role ? eq(messages.role, role) : undefined),
+          : role === 'visible-progress'
+            ? inArray(messages.role, ['user', 'assistant', 'error', 'ask_user', 'plan_review'])
+            : role === 'replay' ? replayRoleFilter
+              : role ? eq(messages.role, role) : undefined),
     )
     .orderBy(desc(role === 'authorization' ? authorityTime : messages.createdAt), desc(messageRowid));
-  const rows = await (limit === null ? query : query.limit(detectTruncation ? limit + 1 : limit));
-  const complete = limit === null || rows.length <= limit;
+  const rows = await (limit === null || decisionWindow ? query : query.limit(detectTruncation ? limit + 1 : limit));
+  const complete = !detectTruncation || limit === null || rows.length <= limit;
   if (!complete) rows.pop();
   const page = rows.reverse()
     .map((r) => {
@@ -135,10 +150,11 @@ async function readHistoryPage(
       if (agentMeta && typeof agentMeta.contextRebuild === 'object' && agentMeta.contextRebuild) {
         return null;
       }
-      // 任务导入的时间线标记只用于显示。
+      // 任务导入、换电脑继续的时间线标记只用于显示。
       if (agentMeta && typeof agentMeta.sessionImport === 'object' && agentMeta.sessionImport) {
         return null;
       }
+      if (agentMeta && typeof agentMeta.taskMove === 'object' && agentMeta.taskMove) return null;
       let content: unknown = r.content;
       if (r.role !== 'user') {
         try {
@@ -163,6 +179,7 @@ async function readHistoryPage(
         }
       }
       return {
+        ...(role === 'visible-progress' ? { rowid: r.rowid } : {}),
         clientId: r.clientId,
         role: r.role,
         content,

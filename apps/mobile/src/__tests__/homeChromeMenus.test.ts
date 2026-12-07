@@ -5,8 +5,6 @@ import type { NativePullDownAction } from "@/platform/chrome";
 import {
   buildHomeDisplayPullDownActions,
   buildHomeScopeMenuItems,
-  buildHomeScopePullDownActions,
-  parseHomeScopePullDownAction,
   homeDisplayActionPatch,
   type HomeDisplayMenuState,
 } from "@/session/homeChromeMenus";
@@ -33,45 +31,7 @@ describe("home chrome menus", () => {
     const filters = ["offline", "unknown", "access_revoked", "remote_disabled"].map((state) =>
       filter({ id: state, label: state, deviceId: state, available: false, state, sessionCount: 2 }));
     expect(buildHomeScopeMenuItems(filters, "All").map((item) => item.key)).toEqual(["offline", "unknown"]);
-    expect(buildHomeScopePullDownActions(filters, "All").map((item) => item.id)).toEqual(["offline", "unknown"]);
   });
-  it("selects native device scopes directly without a management submenu", () => {
-    const actions = buildHomeScopePullDownActions([
-      filter({ id: "all", label: "全部任务" }),
-      filter({ id: "mac", label: "MacBook", deviceId: "d1", selected: true }),
-      filter({ id: "offline", label: "旧电脑", deviceId: "d2", available: false }),
-    ], "全部任务");
-
-    expect(actions).toEqual([
-      { id: "all", title: "全部任务", state: "off" },
-      { id: "mac", title: "MacBook", state: "on" },
-    ]);
-    expect(actions.every((item) => !item.subactions)).toBe(true);
-  });
-
-  it("places host-advertised collections beside All Sessions", () => {
-    const actions = buildHomeScopePullDownActions(
-      [
-        filter({ id: "all", label: "全部任务", selected: true }),
-        filter({ id: "mac", label: "MacBook", deviceId: "d1" }),
-      ],
-      "所有任务",
-      [{ id: "teammates", title: "所有伙伴" }],
-    );
-
-    expect(actions.map((item) => item.id)).toEqual([
-      "all",
-      "scope.collection:teammates",
-      "mac",
-    ]);
-    expect(parseHomeScopePullDownAction("scope.collection:teammates")).toEqual({
-      kind: "collection",
-      collectionId: "teammates",
-    });
-    expect(actions[2]).toEqual({ id: "mac", title: "MacBook", state: "off" });
-    expect(parseHomeScopePullDownAction("mac")).toEqual({ kind: "select", filterId: "mac" });
-  });
-
   it("lists all-conversations and available devices, marking the selected one", () => {
     const items = buildHomeScopeMenuItems(
       [
@@ -166,6 +126,7 @@ describe("home chrome menus", () => {
     expect(find(inboxActions, "filter.projects")).toBeDefined();
     expect(find(inboxActions, "hide")?.subactions?.map((item) => [item.id, item.state, item.keepPresented])).toEqual([
       ["hide.automations", "off", true],
+      ["hide.im", "off", true],
       ["hide.taskCreated", "off", true],
       ["hide.teammates", "off", true],
     ]);
@@ -173,6 +134,7 @@ describe("home chrome menus", () => {
     const hiddenAll: HomeDisplayMenuState = {
       ...inboxState,
       ...homeDisplayActionPatch("hide.automations", inboxState),
+      ...homeDisplayActionPatch("hide.im", inboxState),
       ...homeDisplayActionPatch("hide.taskCreated", inboxState),
       ...homeDisplayActionPatch("hide.teammates", inboxState),
     };
@@ -180,6 +142,7 @@ describe("home chrome menus", () => {
     expect(find(hiddenActions, "hide")?.subtitle).toBe(
       [
         "devices.list.menu.hideOptions.automations",
+        "devices.list.menu.hideOptions.im",
         "devices.list.menu.hideOptions.taskCreated",
         "devices.list.menu.hideOptions.teammates",
       ].join("devices.list.menu.summarySeparator"),
@@ -214,12 +177,13 @@ describe("home chrome menus", () => {
       "taskInfo",
     ]);
 
-    // Grouping order: device → project → dialogue → automation with hints.
+    // Grouping order: device → project → dialogue → automation → im with hints.
     expect(find(actions, "group")?.subactions?.map((item) => [item.id, item.subtitle, !!item.keepPresented])).toEqual([
       ["group.device", "devices.list.menu.groupHint.device", true],
       ["group.project", undefined, false],
       ["group.dialogue", "devices.list.menu.groupHint.dialogue", true],
       ["group.automation", "devices.list.menu.groupHint.automation", true],
+      ["group.im", "devices.list.menu.groupHint.im", true],
     ]);
 
     // Merged Sort submenu: two titled inline sections (task sort + project order) with hints.
@@ -273,9 +237,12 @@ describe("home chrome menus", () => {
       ["taskInfo.meta", "devices.list.menu.taskInfoSection.meta", true],
     ]);
     expect(find(numbered, "taskInfo.identity")?.subactions?.map((item) => [item.id, item.state, item.subtitle, item.keepPresented])).toEqual([
-      ["taskInfo.harness", "on", undefined, true],
       ["taskInfo.project", "off", undefined, true],
+      ["taskInfo.projectName", "off", undefined, true],
+      ["taskInfo.harness", "on", undefined, true],
+      ["taskInfo.automation", "off", undefined, true],
       ["taskInfo.teammate", "off", undefined, true],
+      ["taskInfo.remote", "off", undefined, true],
     ]);
     expect(find(numbered, "taskInfo.meta")?.subactions?.map((item) => [item.id, item.state, item.subtitle, item.keepPresented])).toEqual([
       ["taskInfo.time", "on", "2", true],
@@ -393,9 +360,19 @@ describe("home chrome menus", () => {
     expect(find(orphanActions, "filter.vendor:acp-plugin:removed:eng")?.keepPresented).toBeUndefined();
   });
 
-  it("keeps the task info root row compact without listing every field outside", () => {
-    expect(find(build({ taskInfoFields: ["time", "harness", "project", "teammate"] }), "taskInfo")?.subtitle).toBe("");
-    expect(find(build({ taskInfoFields: [] }), "taskInfo")?.subtitle).toBe("");
+  it("summarizes selected task info fields on the root row and shows summaryNone when empty", () => {
+    expect(find(build({ taskInfoFields: ["time", "project"] }), "taskInfo")?.subtitle).toBe(
+      ["devices.list.menu.taskInfo.project", "devices.list.menu.taskInfo.time"].join("devices.list.menu.summarySeparator"),
+    );
+    expect(find(build({ taskInfoFields: ["time", "project", "harness", "cost"] }), "taskInfo")?.subtitle).toBe(
+      [
+        "devices.list.menu.taskInfo.project",
+        "devices.list.menu.taskInfo.harness",
+        "devices.list.menu.taskInfo.time",
+        "devices.list.menu.taskInfo.cost",
+      ].join("devices.list.menu.summarySeparator"),
+    );
+    expect(find(build({ taskInfoFields: [] }), "taskInfo")?.subtitle).toBe("devices.list.menu.summaryNone");
   });
 
   it("selects multiple teammates in Filter and hides all teammates via Hide", () => {

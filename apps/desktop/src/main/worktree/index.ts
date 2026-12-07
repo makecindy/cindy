@@ -11,7 +11,13 @@ import { createCheckoutHandler } from './checkoutHandler';
 import type { CheckoutActivity } from './checkout';
 import { readOriginDefaultBranch } from './branchSync';
 import { createBranchSyncHandlers } from './branchSyncHandlers';
+import originalFs from 'original-fs';
 import { readWorkspaceClutterSummary } from './workspaceClutter';
+import { configureWorktreeCleanupFs, configureWorktreeCleanupRuntimeGuard } from './idleWorktreeCleanup';
+import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
+// Bind the Desktop-only policy store (electron-store) and the real-disk fs before any Worktree
+// operation runs; the shared core stays importable by the Node Host.
+import './autoCleanupPolicyStore.desktop.js';
 import {
   cleanupIdleWorktrees,
   getWorktreeAutoCleanupPolicy,
@@ -33,6 +39,8 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { ipcMain as ipcMainType, type IpcMain, shell } from 'electron';
 // Bind the Desktop platform ports before any Worktree operation runs.
 import './WorktreeManagerPorts.desktop.js';
+configureWorktreeCleanupFs(originalFs.promises);
+configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
 import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
@@ -45,11 +53,19 @@ const log = createLogger('worktree');
 
 import type {
   CreateWorktreeReq,
+  CreateWorktreeResp,
   DetectCwdReq,
   ListBranchesReq,
   RevealReq,
   SuggestNameReq,
 } from './types';
+import { isInSystemTemporaryDirectory } from './temporaryLocation';
+
+/** Lets the window that asked warn the user; the check runs on the machine holding the repository. */
+async function withTemporaryLocation(resp: CreateWorktreeResp): Promise<CreateWorktreeResp> {
+  if (!resp.ok || !(await isInSystemTemporaryDirectory(resp.meta.baseRepo))) return resp;
+  return { ...resp, temporaryLocation: true };
+}
 
 export * as WorktreeManager from './WorktreeManager';
 export * as WorktreePool from './WorktreePool';
@@ -233,7 +249,7 @@ export function registerWorktreeIpc(
     return WorktreeManager.createWorktree(req, {
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
       ...(onProgress ? { onProgress } : {}),
-    });
+    }).then(withTemporaryLocation);
   });
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {

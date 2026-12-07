@@ -61,7 +61,9 @@
     "all": "Alle",
     "allHint": "Nur Personen",
     "label": "Freund erwähnen",
-    "avatarHint": "Erwähnt diesen Freund am Ende des Entwurfs.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Namen kopieren",
+    "avatarHint": "Öffnet das Mitgliedermenü. Gedrückt halten, um das Mitglied zu erwähnen.",
     "allBots": "Alle Freunde",
     "groupBuddyTag": "Gruppenfreund",
     "allBotsHint": "Nur Freunde"

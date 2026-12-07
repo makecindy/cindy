@@ -71,31 +71,40 @@ function resolveClaudeConfigDir(homeDir: string, configDir?: string): string {
   return trimmed || path.join(homeDir, '.claude');
 }
 
-function readClaudeSettingsEnv(configDir: string): Record<string, unknown> | undefined {
+function parseClaudeSettingsEnv(raw: string): Record<string, unknown> | undefined {
+  const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  const parsed: unknown = JSON.parse(stripJsonc(text));
+  const settingsEnv = (parsed as { env?: unknown } | null)?.env;
+  return settingsEnv && typeof settingsEnv === 'object' && !Array.isArray(settingsEnv)
+    ? (settingsEnv as Record<string, unknown>)
+    : undefined;
+}
+
+function readClaudeSettingsEnvSync(configDir: string): Record<string, unknown> | undefined {
   try {
-    const raw = fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8');
-    const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
-    const parsed: unknown = JSON.parse(stripJsonc(text));
-    const settingsEnv = (parsed as { env?: unknown } | null)?.env;
-    return settingsEnv && typeof settingsEnv === 'object' && !Array.isArray(settingsEnv)
-      ? (settingsEnv as Record<string, unknown>)
-      : undefined;
+    return parseClaudeSettingsEnv(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8'));
   } catch {
     return undefined;
   }
 }
 
-export function readUserToolSearchOverride(
+async function readClaudeSettingsEnvAsync(configDir: string): Promise<Record<string, unknown> | undefined> {
+  try {
+    return parseClaudeSettingsEnv(await fs.promises.readFile(path.join(configDir, 'settings.json'), 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function readUserToolSearchOverride(
   env: NodeJS.ProcessEnv = process.env,
   homeDir: string = os.homedir(),
   configDir?: string,
-): string | undefined {
+): Promise<string | undefined> {
   const fromEnv = normalizeByPattern(env.ENABLE_TOOL_SEARCH, TOOL_SEARCH_VALUE);
   if (fromEnv) return fromEnv;
-  return normalizeByPattern(
-    readClaudeSettingsEnv(resolveClaudeConfigDir(homeDir, configDir))?.ENABLE_TOOL_SEARCH,
-    TOOL_SEARCH_VALUE,
-  );
+  const settingsEnv = await readClaudeSettingsEnvAsync(resolveClaudeConfigDir(homeDir, configDir));
+  return normalizeByPattern(settingsEnv?.ENABLE_TOOL_SEARCH, TOOL_SEARCH_VALUE);
 }
 
 export function readUserTodoToolsOverride(
@@ -106,7 +115,7 @@ export function readUserTodoToolsOverride(
   const fromEnv = normalizeByPattern(env.CLAUDE_CODE_ENABLE_TODO_TOOLS, BOOLEAN_ENV_VALUE);
   if (fromEnv) return fromEnv;
   return normalizeByPattern(
-    readClaudeSettingsEnv(resolveClaudeConfigDir(homeDir, configDir))?.CLAUDE_CODE_ENABLE_TODO_TOOLS,
+    readClaudeSettingsEnvSync(resolveClaudeConfigDir(homeDir, configDir))?.CLAUDE_CODE_ENABLE_TODO_TOOLS,
     BOOLEAN_ENV_VALUE,
   );
 }

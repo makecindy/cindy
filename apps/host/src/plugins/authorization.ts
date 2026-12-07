@@ -77,16 +77,15 @@ export function createHostPluginAuthorization(options: {
       assertCurrent(); return task();
     });
   }
-  const connectionSource = (id: string) => {
-    const ghost = current() ? getGhost(id) : null;
-    return ghost?.enabled && ghost.approval?.state === 'approved'
-      ? { instanceKey: id, name: ghost.manifest.name, manifest: ghost.manifest } : null;
-  };
+  const approvedSource = (id: string, ghost: InstalledGhost | null) => ghost?.enabled && ghost.approval?.state === 'approved'
+    ? { instanceKey: id, name: ghost.manifest.name, manifest: ghost.manifest } : null;
+  const connectionSource = (id: string) => approvedSource(id, current() ? getGhost(id) : null);
   const connectionSources = () => !current() ? [] : options.list().flatMap(installed => {
     const instanceKey = installedGhostStoragePart(installed);
     const source = connectionSource(instanceKey);
     return source ? [source] : [];
   });
+  const brokerPublicUrl = (path: string) => `${account.endpoint('oauthBrokerApiBaseUrl').replace(/\/+$/, '')}${path}`;
   const oauth = new GhostOauthAccountManager({
     connectionSources, connectionSource,
     vault: { read: secret.readGhostSecret, readStrict: secret.readGhostSecretStrict,
@@ -105,7 +104,7 @@ export function createHostPluginAuthorization(options: {
         return account.post('oauthBrokerApiBaseUrl', path, body);
       }, logger: log,
     }),
-    resolveBrokerPublicUrl: path => `${account.endpoint('oauthBrokerApiBaseUrl').replace(/\/+$/, '')}${path}`,
+    resolveBrokerPublicUrl: brokerPublicUrl,
     captureConnectTarget: target,
     isConnectTargetCurrent: (id, key, decl, expected) => {
       if (!current() || (expected !== undefined && (target(id) === null || target(id) !== expected))) return false;
@@ -117,6 +116,35 @@ export function createHostPluginAuthorization(options: {
     onAccountConnected: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey),
     onAccountStatusChanged: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey), logger: log,
   });
+  /**
+   * Display-only OAuth reads (setup readiness) against the caller's read-only roster.
+   * Reused-account sources resolve exactly as `oauth` does on a healthy profile, but
+   * never through getGhost: its cache-miss fallback reconciles the instance registry
+   * and may rebuild or quarantine it while a desktop holds the profile. A source that
+   * declares tokenBroker is judged by the same first-party facts, read from that roster
+   * and the market ledger without repairing either. This view stores, removes, fetches,
+   * opens and repairs nothing.
+   */
+  const oauthReadOnly = (roster: {
+    lookup(id: string): InstalledGhost | null;
+    readFacts<T>(run: () => T): T;
+  }) => {
+    const { lookup } = roster;
+    const refused = () => { throw new Error('Read-only OAuth view'); };
+    const view = new GhostOauthAccountManager({
+      connectionSource: id => approvedSource(id, current() ? lookup(id) : null),
+      vault: { read: secret.readGhostSecret, store: () => false, remove: () => {} },
+      fetchImpl: refused as unknown as typeof fetch,
+      openExternal: refused,
+      resolveBrokerPublicUrl: brokerPublicUrl,
+      isTokenBrokerAuthorized: id => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup)),
+      logger: log,
+    });
+    return {
+      listAccounts: (id: string, key: string, decl?: Parameters<typeof view.listAccounts>[2]) => view.listAccounts(id, key, decl),
+      clientConfigured: (id: string, key: string, decl?: Parameters<typeof view.clientConfigured>[2]) => view.clientConfigured(id, key, decl),
+    };
+  };
   const connections = new GhostConnectionManager({ vault: {
     read: secret.readGhostSecret, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
     readTail: secret.readGhostSecretTail,
@@ -177,7 +205,8 @@ export function createHostPluginAuthorization(options: {
     executeInlineAction: async args => {
       assertCurrent();
       return executeGhostSetupInlineSubmission({ translate: i18n.t, getAssessment: assess,
-        getManifest: id => getGhost(id)?.manifest ?? null, storeSecret: secret.storeGhostSecret,
+        getManifest: id => getGhost(id)?.manifest ?? null,
+        storeSecret: (...secretArgs) => (held() ? false : secret.storeGhostSecret(...secretArgs)),
         emitChange: (id, key) => changed(id, 'secret', key), logger: log }, args);
     },
     timeoutMessage: () => i18n.t('newChat.pluginSetup.timeout'),
@@ -193,7 +222,7 @@ export function createHostPluginAuthorization(options: {
     });
   }
   return {
-    oauth, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
     changed,
     resolveSavedCredential(id: string, key: string) {
       return savedCredentialManager().resolve(id, key);

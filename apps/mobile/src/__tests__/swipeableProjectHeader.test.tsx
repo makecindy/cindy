@@ -9,15 +9,20 @@ import { PaneEdgeInsetProvider } from "@/session/SessionPaneDivider";
 
 const native = vi.hoisted(() => ({
   width: 400,
+  rowWidth: 400,
   props: null as any,
   offset: { value: 0 },
   close: vi.fn(),
   reset: vi.fn(),
 }));
 vi.mock("react-native", async () => {
-  const { createElement: el } = await import("react");
+  const { createElement: el, useLayoutEffect } = await import("react");
   return {
-    View: ({ children }: { children?: ReactNode }) => el("div", null, children),
+    View: ({ children, onLayout }: { children?: ReactNode; onLayout?: (e: { nativeEvent: { layout: { width: number } } }) => void }) => {
+      const width = native.rowWidth;
+      useLayoutEffect(() => onLayout?.({ nativeEvent: { layout: { width } } }), [onLayout, width]);
+      return el("div", null, children);
+    },
     Pressable: ({ children, accessibilityLabel, onPress }: any) =>
       el(
         "button",
@@ -122,6 +127,7 @@ function render(projectKey = "project-a", edgeInset = 0) {
 beforeEach(() => {
   vi.clearAllMocks();
   native.width = 400;
+  native.rowWidth = 400;
   native.offset.value = 0;
   registry = createSwipeRowRegistry();
   destination = "home";
@@ -142,7 +148,7 @@ describe("project header navigation and swipe lifecycle", () => {
   it("does not re-register gestures on refresh or rotation", () => {
     render();
     const initial = native.props;
-    native.width = 800;
+    native.rowWidth = 800;
     render("project-b");
     for (const key of ["onSwipeableOpenStartDrag", "onSwipeableClose", "onSwipeableWillOpen", "hitSlop"]) {
       expect(native.props[key]).toBe(initial[key]);
@@ -151,13 +157,24 @@ describe("project header navigation and swipe lifecycle", () => {
     // edge's 24pt drag band to resizing; a coarse drag there opened row actions.
     render("project-b", 24);
     expect(native.props.hitSlop).toEqual({ left: -24, right: -24 });
-    native.offset.value = -260;
+    // Wide row (800pt) raises threshold above 400pt's 220pt and caps ergonomically at 248pt.
+    native.offset.value = -235;
     act(() => native.props.onSwipeableWillOpen("left"));
     expect(destination).toBe("home");
-    native.offset.value = -500;
+    native.offset.value = -248;
     act(() => native.props.onSwipeableWillOpen("left"));
     expect(destination).toBe("new");
     expect(registry.closeOpenRow()).toBe(false);
+  });
+  it("measures actual row width in iPad split view and caps full-swipe on wide full-screen rows", () => {
+    native.width = 1194;
+    native.rowWidth = 400;
+    render("split-project", 24);
+    expect(native.props.fullSwipeLeftThreshold).toBeCloseTo(220);
+
+    native.rowWidth = 1024;
+    render("wide-project", 0);
+    expect(native.props.fullSwipeLeftThreshold).toBe(248);
   });
   it.each([
     ["left", -260, "new"],

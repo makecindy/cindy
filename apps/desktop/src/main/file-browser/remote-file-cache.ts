@@ -21,13 +21,13 @@ import { constants, promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
-import { activeOwnerScopeKey, dataOwnerStorageKey } from '../appSessionState.js';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../cindy-media/profileCachePaths.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('file-browser/remote-cache');
 
 const CACHE_DIR_NAME = 'remote-file-cache';
-const CHAT_ATTACHMENT_CACHE_DIR_NAME = 'chat-attachment-cache';
 /** LRU 字节上限:4GB——够放两个 2GB 文件,超出按最旧访问逐出。 */
 const MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024;
 
@@ -86,7 +86,7 @@ export async function writeVersionedRemoteFile(
 export interface RemoteFileIdentity {
   /** Capture before any await so a switched account cannot share an in-flight read. */
   scope?: string;
-  transport: 'ssh' | 'device';
+  transport: 'ssh' | 'device' | 'device-ssh';
   /** SSH hostId 或 device-link deviceId。 */
   endpointId: string;
   workdir: string;
@@ -100,6 +100,20 @@ export type FetchProgressFn = (
   total: number,
   phase?: 'upload' | 'download',
 ) => void;
+
+export function deviceSshCachePathIdentity(
+  deviceId: string,
+  ssh: { remoteHostId: string; sessionId: string; workdir: string },
+  absPath: string,
+  baseDir = '',
+): Pick<RemoteFileIdentity, 'transport' | 'endpointId' | 'workdir' | 'relPath'> {
+  return {
+    transport: 'device-ssh',
+    endpointId: JSON.stringify([deviceId, ssh.remoteHostId, ssh.sessionId, ssh.workdir]),
+    workdir: baseDir,
+    relPath: absPath,
+  };
+}
 
 /** 取回执行体:把远端文件完整写到 destPath(临时路径),完成返回。 */
 export type FetchExecutor = (
@@ -116,12 +130,8 @@ export function getRemoteFileCacheRoot(): string {
   return cacheDir();
 }
 
-function chatAttachmentCacheDir(): string {
-  return path.join(app.getPath('userData'), CHAT_ATTACHMENT_CACHE_DIR_NAME);
-}
-
 function chatAttachmentOwnerCacheDir(ownerId: string): string {
-  return path.join(chatAttachmentCacheDir(), dataOwnerStorageKey(ownerId));
+  return chatAttachmentOwnerCacheRoot(app.getPath('userData'), ownerId);
 }
 
 export function getChatAttachmentOwnerCacheRoot(ownerId: string): string {
@@ -133,7 +143,7 @@ export function getChatAttachmentOwnerCacheRoot(ownerId: string): string {
  * bounded remote-file LRU whose entries are disposable fetch copies.
  */
 export function getChatAttachmentCacheRoot(): string {
-  return chatAttachmentCacheDir();
+  return chatAttachmentCacheRoot(app.getPath('userData'));
 }
 
 function normalizePathForComparison(filePath: string): string {

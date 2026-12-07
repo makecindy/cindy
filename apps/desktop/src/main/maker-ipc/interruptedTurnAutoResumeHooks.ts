@@ -55,6 +55,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     rescheduleWaitingDelay?: AutoResumeBookkeeping['rescheduleWaitingDelay'];
   };
   resumeQuotaWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
+  resumeNetworkWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
   botFallbackInputs: { has(createOpts: object): boolean };
   modelGroupInputs?: {
     get(createOpts: object): 'enabled' | 'disabled' | undefined;
@@ -88,7 +89,13 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   providerGroupHeldErrors: { stash(sessionId: string, holdId: number, detail: unknown): void };
   providerGroupHeldTerminals: { stash(sessionId: string, holdId: number, terminal: unknown): void };
   pendingSchedulerAutoResumeRunBySession: {
-    get(sessionId: string): { runId: string; attemptToken: number; usageLimitToken?: number; retryClientId?: string } | undefined;
+    get(sessionId: string): {
+      runId: string;
+      attemptToken: number;
+      usageLimitToken?: number;
+      networkRecoveryToken?: number;
+      retryClientId?: string;
+    } | undefined;
   };
   notifySchedulerAutoResumeFailed(sessionId: string, runId: string, attemptToken?: number): void;
   autoResumeAttemptToken(item: AgentInputQueuedMessage): number | null;
@@ -105,7 +112,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
  * surface or flush the held error when no attempt runs. Shared by the desktop and the Node Host.
  */
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
-  inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
+  inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
@@ -335,6 +342,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);
+                } else if (released && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
+                  resumeNetworkWait?.(sessionId, item, signals);
                 }
                 return;
               }
@@ -349,7 +358,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               // replacement turn to release the guard. Retain the attempt budget.
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               // model-groups.md §4.6: say which source the group moved to and why, on the continuation's activity line.
-              const sourceSwitch = groupSwitch && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
+              const sourceSwitch = fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
               // Antigravity transient 404 requires a fresh ACP process + sdkSessionId resume.
               // Normally Session's 250ms terminal-error drain already closed the broken run; if
               // that exact failing runtime is still alive when this retry fires, close it now
@@ -369,7 +378,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,
-                ...(sourceSwitch ? [{ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } }] as const : []),
+                ...(sourceSwitch ? [{ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope ?? modelGroupFailureScope(signals)) } }] as const : []),
               );
               if (!attempt.isCurrent()) {
                 log.debug('interrupted-turn auto-resume completion superseded', {
@@ -458,19 +467,27 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
           })
           .catch(() => undefined);
       }
-      // 回传展示信息:coordinator 存进 autoResumePending → projection → 活动行
-      // (「重新连接中 attempt/maxAttempts」+ 展开详情里的原因与会话累计)。
+      // Preparation retries resume a local queue checkpoint without consulting the route.
+      const switching = groupSwitch || (requireRouteChange && !sameRouteRetryable);
+      const recoveryAction = reportPreparation || localPreparation || ordinaryReconnect ? undefined
+        : switching ? 'switch-source'
+        : groupScope !== null ? 'retry-source' : 'retry';
       return {
         ...(signals.message !== undefined ? { error: signals.message } : {}),
         ...(resumeReason !== undefined ? { reason: resumeReason } : {}),
+        ...(recoveryAction ? { recoveryAction } : {}),
         attempt: ordinaryReconnect ? 1 : decision.attempt,
-        maxAttempts: ordinaryReconnect ? 1 : decision.maxAttempts,
+        maxAttempts: ordinaryReconnect ? 1 : recoveryAction === 'retry-source'
+          ? Math.min(decision.maxAttempts, MODEL_GROUP_SAME_SOURCE_RETRIES) : decision.maxAttempts,
         sessionTotal: decision.sessionTotal,
       };
     },
     onUnconfirmedAutoResumeTurn: (sessionId, item) => {
       const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
-      if (pending?.usageLimitToken !== undefined && pending.retryClientId === item.clientId) {
+      if (
+        (pending?.usageLimitToken !== undefined || pending?.networkRecoveryToken !== undefined) &&
+        pending.retryClientId === item.clientId
+      ) {
         // Outcome is uncertain: settle the waiter without restoring/replaying input.
         notifySchedulerAutoResumeFailed(sessionId, pending.runId, pending.attemptToken);
       }

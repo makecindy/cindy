@@ -192,12 +192,13 @@ it('never treats a retired independent Claude account as a connected subscriptio
   configure('/tmp/xdt-maker-test-user-data');
   const readBuiltin = vi.fn(() => true);
   vi.doMock('../active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [
-    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' } },
+    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' }, routing: {} },
+    { id: 'custom-messages', auth: { method: 'none' }, routing: { 'claude-code': { supportsDeferredTools: true } } },
   ] }) }));
   vi.doMock('../claude-native-auth.js', () => ({ hasClaudeNativeLogin: readBuiltin }));
   // 不读开发机真实的 ~/.claude/settings.json(用户显式 ENABLE_TOOL_SEARCH /
   // CLAUDE_CODE_ENABLE_TODO_TOOLS 会改写断言)。
-  const readToolSearchOverride = vi.fn((): string | undefined => undefined);
+  const readToolSearchOverride = vi.fn(async (): Promise<string | undefined> => undefined);
   const readTodoToolsOverride = vi.fn((): string | undefined => undefined);
   vi.doMock('../claude-user-tool-search.js', () => ({
     readUserToolSearchOverride: readToolSearchOverride,
@@ -205,7 +206,7 @@ it('never treats a retired independent Claude account as a connected subscriptio
   }));
   try {
     const { buildDesktopClaudeRuntimeConfig } = await import('../runtime-configs.js');
-    const flags = buildDesktopClaudeRuntimeConfig(() => 'http://localhost').behaviorFlags;
+    const { behaviorFlags: flags, resolveClaudeToolSearch } = buildDesktopClaudeRuntimeConfig(() => 'http://localhost');
     if (typeof flags !== 'function') throw new Error('expected spawn flags');
     expect(flags({ credentialMode: 'provider-oauth', sessionProviderId: 'claude-work' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' });
@@ -214,17 +215,23 @@ it('never treats a retired independent Claude account as a connected subscriptio
     expect(flags({ credentialMode: 'oauth-bearer', sessionProviderId: 'anthropic' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '1', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' });
     expect(readBuiltin).toHaveBeenCalledTimes(1);
+    const messages = { credentialMode: 'provider-oauth', sessionProviderId: 'custom-messages' } as const;
+    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' });
+    readToolSearchOverride.mockResolvedValueOnce('false');
+    expect(await resolveClaudeToolSearch!(messages)).toBe('false');
     // issue #7524 / #14082 后续:用户显式的 ENABLE_TOOL_SEARCH 与 CLAUDE_CODE_ENABLE_TODO_TOOLS
-    // 经 runtime-configs 接线压过默认值,且只对本机 spawn 生效;远端 spawn 不读本机配置。
-    readToolSearchOverride.mockReturnValue('true');
+    // 经 runtime-configs 接线压过默认值,按 claudeConfigDir 读取且只对本机 spawn 生效;远端 spawn 不读本机配置。
+    readToolSearchOverride.mockResolvedValue('true');
     readTodoToolsOverride.mockReturnValue('0');
     const custom = { credentialMode: 'provider-oauth', sessionProviderId: 'openrouter-custom' };
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'local', claudeConfigDir: '/tmp/account-work' } as never)).toBe('true');
     expect(flags({ ...custom, spawnMode: 'local', claudeConfigDir: '/tmp/account-work' } as never))
-      .toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' });
+      .toMatchObject({ CLAUDE_CODE_ENABLE_TODO_TOOLS: '0' });
     expect(readToolSearchOverride).toHaveBeenLastCalledWith(process.env, undefined, '/tmp/account-work');
     expect(readTodoToolsOverride).toHaveBeenLastCalledWith(process.env, undefined, '/tmp/account-work');
     readToolSearchOverride.mockClear();
     readTodoToolsOverride.mockClear();
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'remote', claudeConfigDir: '/tmp/account-work' } as never)).toBe('false');
     expect(flags({ ...custom, spawnMode: 'remote', claudeConfigDir: '/tmp/account-work' } as never))
       .toMatchObject({ ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' });
     expect(readToolSearchOverride).not.toHaveBeenCalled();

@@ -60,6 +60,10 @@ describe('prefers-reduced-motion 覆盖面(globals.css)', () => {
     expect(reduceCss).not.toContain("[class*='animate-spinner']");
   });
 
+  it('keeps the Plan step dot steady under reduced motion', () => {
+    expect(reduceCss).toMatch(/\.plan-step-light-breathing,[^{}]*\{[^{}]*animation: none/);
+  });
+
   it('motion token 全档在 reduce 块里归零(变体形态的 animate-* 靠它失效)', () => {
     for (const token of [
       '--motion-instant',

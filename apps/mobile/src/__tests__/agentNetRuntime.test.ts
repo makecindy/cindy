@@ -59,7 +59,7 @@ vi.mock('@/device-link/agentNetNotifications', () => ({ clearMobileAgentNetNotif
   updateMobileAgentNetNotificationTrust: vi.fn(), sendMobileAgentNetNotification: vi.fn() }));
 vi.mock('@/device-link/agentNetLan', () => ({ mobileAgentNetDiscovery: vi.fn() }));
 vi.mock('@/device-link/agentNetProtocol', () => ({ verifyMobileAgentNetCertificate: fake.verifyCertificate, verifyMobileAgentNetDelegation: vi.fn() }));
-vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirectory: fake.readDirectory, writeMobileAgentNetDirectory: vi.fn() }));
+vi.mock('@/device-link/agentNetDirectoryCache', () => ({ readMobileAgentNetDirectory: fake.readDirectory, writeMobileAgentNetDirectory: vi.fn(async () => undefined) }));
 vi.mock('@/device-link/agentNetMode', () => ({ verifyMobileAgentNetModeProof: vi.fn() }));
 vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaTarget: fake.target, setMobileAgentNetPrivateSharingSupport: vi.fn() }));
 
@@ -67,7 +67,8 @@ import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
-  notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
+  isMobileAgentNetDirectoryPending, mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged,
+  stopMobileAgentNetRuntime, subscribeMobileAgentNetDirectory } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -87,6 +88,33 @@ beforeEach(() => {
 afterEach(() => setMobileAuthOwner(null));
 const deviceId = sharedTaskHostPeer('unit-shared-task', 'host');
 const candidate = { name: 'note.txt', size: 1, mimeType: 'text/plain' };
+
+it.each([false, true])('publishes only a live directory, including when it arrives during socket open (%s)', async duringOpen => {
+  fake.enabled = true;
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  let publishDirectory: PortableSocketOptions['onDirectory'];
+  fake.open.mockImplementation(async (options: PortableSocketOptions) => {
+    publishDirectory = options.onDirectory;
+    if (duringOpen) publishDirectory?.([]);
+    return socket;
+  });
+  const listener = vi.fn(() => isMobileAgentNetDirectoryPending());
+  const unsubscribe = subscribeMobileAgentNetDirectory(listener);
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    if (!duringOpen) {
+      expect(isMobileAgentNetDirectoryPending()).toBe(true);
+      expect(listener).not.toHaveBeenCalled();
+      publishDirectory?.([]);
+    }
+    expect(listener.mock.results.map(result => result.value)).toEqual([false]);
+    expect(isMobileAgentNetDirectoryPending()).toBe(false);
+  } finally {
+    unsubscribe();
+  }
+});
 
 // Unit: the actual attachment gate used to select OSS while the native socket or relay hello
 // was still opening. One cached peer can send while a second waits; a cancelled or stale
@@ -197,7 +225,12 @@ it('uses a cached peer during foreground refresh and keeps a replacement open in
     const replacement = Object.assign(new EventEmitter(), { close(this: EventEmitter) { this.emit('close', 1000); },
       restrictPeers() {}, certificateFor: (id: string) => id === 'replacement-peer' ? {} : undefined });
     fake.open.mockImplementationOnce(() => new Promise(resolve => { finishOpen = () => resolve(replacement); }));
+    const oldPathChanged = fake.open.mock.lastCall![0].onPathChanged;
+    oldPathChanged('cached', 'relay');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeTypeOf('number');
     const opening = openMobileAgentNetSocket(options);
+    oldPathChanged('cached', 'direct');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeNull();
     let available: boolean | undefined;
     const waiting = prepareMobileAgentNetMedia({ deviceId: 'replacement-peer' }).then(() => { available = canUploadEncryptedMobileMedia('replacement-peer'); });
     socket.close();
@@ -499,6 +532,8 @@ it('starts the official device-list check in parallel with identity setup and sc
     const second = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
     expect(openedOptions[1]?.deferRelay).toBe(true);
     expect(openedOptions[1]?.initialCandidates?.get('desktop-lan')).toEqual({ address: '192.168.1.10', port: 41000 });
+    // Public direct candidates remembered on Wi-Fi must also clear when the local route IP changes (e.g. Wi-Fi -> 5G).
+    openedOptions[1]?.onDirectAddress?.('desktop-lan', { address: '203.0.113.10', port: 41000 });
     second?.close();
 
     vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.2.88');
@@ -764,6 +799,160 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
     expect(captured.options?.resolveUdpServer).toBeUndefined();
     expect(captured.options?.webrtcRuntime).toBeUndefined();
   } finally {
+    stopMobileAgentNetRuntime();
+  }
+});
+
+// Regression: slow /api/device-link/devices must not stall Agent-Net socket open for 3 full seconds;
+// bounding pre-open wait to 1s still enforces peer restrictions and mid-open self-removal if the list arrives later.
+it('bounds pre-open device-list wait to 1s while still enforcing a late removal response', async () => {
+  vi.useFakeTimers();
+  fake.enabled = true;
+  fake.onlyEncrypted = true;
+  const mockIdentity = {
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { deviceId: 'phone', networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  };
+  fake.identity.mockResolvedValue(mockIdentity);
+
+  // Case 1: device list arrives AFTER socket finishes opening -> 1s bound triggers open, late list restricts peers.
+  let resolveDevices!: (value: { devices: { deviceId: string }[] }) => void;
+  fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
+    resolveDevices = resolve;
+  }));
+  const socket1 = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+  });
+  fake.open.mockResolvedValueOnce(socket1);
+  try {
+    const opening = openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fake.open).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(opening).resolves.toBe(socket1);
+    expect(fake.open).toHaveBeenCalledTimes(1);
+
+    resolveDevices({ devices: [{ deviceId: 'phone' }, { deviceId: 'mac-studio' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket1.restrictPeers).toHaveBeenLastCalledWith(expect.objectContaining({
+      allowed: ['phone', 'mac-studio'],
+    }));
+  } finally {
+    stopMobileAgentNetRuntime();
+  }
+
+  // Case 2: device list arrives WHILE openWithBindings is in flight and omits this phone -> post-open check closes with 4410.
+  let resolveDevices2!: (value: { devices: { deviceId: string }[] }) => void;
+  let resolveOpen2!: (value: unknown) => void;
+  fake.rawFetch.mockImplementationOnce(() => new Promise<{ devices: { deviceId: string }[] }>((resolve) => {
+    resolveDevices2 = resolve;
+  }));
+  const socket2 = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+  });
+  fake.open.mockImplementationOnce(() => new Promise((resolve) => { resolveOpen2 = resolve; }));
+  try {
+    const opening2 = openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    const outcome2 = opening2.catch((error) => error);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.open).toHaveBeenCalledTimes(2);
+    resolveDevices2({ devices: [{ deviceId: 'mac-studio' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    resolveOpen2(socket2);
+    expect(await outcome2).toBeInstanceOf(DeviceLinkRegistrationRemovedError);
+    expect(socket2.close).toHaveBeenCalledWith(4410);
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.useRealTimers();
+  }
+});
+
+// 测试价值（弱网优化 PR-5：移动端中转建连失败节流日志与恢复日志）
+// - 生产入口与可观察结果：`openMobileAgentNetSocket` 向 `AgentNetSocket.openWithBindings` 注册的 `onRelayConnectFailed` /
+//   `onRelayConnected` 回调将中转建连失败（仅脱敏错误码、尝试次数与退避时长）节流写入 `mobileDebugLog`（第 1、3、10、20... 次），
+//   恢复连接时写一条 `agent-net relay connected`，解决弱网全程 0 日志的盲区且避免日志风暴。
+// - Bug／规则依据：2026-12-07 航班弱网 iPhone 3 小时 0 条 agent-net 日志。
+// - 现有覆盖缺口：已有测试未覆盖中转建连失败节流与恢复连接诊断上报。
+// - 最小失败输入：连续触发 10 次 `onRelayConnectFailed` 与 1 次 `onRelayConnected`。tier：unit。
+it('logs throttled agent-net relay connect failures and recovery via mobileDebugLog', async () => {
+  fake.enabled = true;
+  fake.rawFetch.mockResolvedValueOnce({ devices: [{ deviceId: 'phone' }] });
+  const mockIdentity = {
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { deviceId: 'phone', networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn(async () => undefined) }),
+  };
+  fake.identity.mockResolvedValue(mockIdentity);
+  let capturedOptions: PortableSocketOptions | undefined;
+  const socket = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    useSessions: vi.fn(),
+    restrictPeers: vi.fn(),
+    knowsPeer: () => false,
+    supports: () => false,
+    relayRoute: () => ({ via: 'websocket' as const, rttMs: null }),
+  });
+  fake.open.mockImplementationOnce(async (opts: PortableSocketOptions) => {
+    capturedOptions = opts;
+    return socket;
+  });
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => {
+    logs.push({ level, scope, args });
+  });
+  try {
+    await expect(openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    })).resolves.toBe(socket);
+
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      capturedOptions?.onRelayConnectFailed?.('AGENT_NET_HANDSHAKE_TIMEOUT', attempt, attempt * 500);
+    }
+    capturedOptions?.onRelayConnected?.(11);
+
+    const failureLogs = logs.filter((entry) => entry.args[0] === 'agent-net relay connect failed');
+    expect(failureLogs.map((entry) => entry.args[1])).toEqual([
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 3, retryMs: 1_500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 10, retryMs: 5_000 },
+    ]);
+    const connectedLogs = logs.filter((entry) => entry.args[0] === 'agent-net relay connected');
+    expect(connectedLogs).toEqual([
+      {
+        level: 'info',
+        scope: 'device-link',
+        args: ['agent-net relay connected', { attempt: 11, via: 'websocket' }],
+      },
+    ]);
+  } finally {
+    setMobileDebugSink(undefined);
     stopMobileAgentNetRuntime();
   }
 });

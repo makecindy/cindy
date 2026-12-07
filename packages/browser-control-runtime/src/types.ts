@@ -162,8 +162,21 @@ export type BrowserControlErrorCode =
   | 'BROWSER_RUNTIME_INVALID_REQUEST'
   | 'BROWSER_RUNTIME_ACTION_FAILED';
 
+/** Per-call host options; never part of the public MCP request. */
+export interface BrowserControlCallOptions {
+  /**
+   * Host write/owner guard re-checked across the launch boundary: after
+   * queueing/probing awaits and immediately before irreversible profile
+   * writes or each new managed-browser process start.
+   */
+  assertBeforeStart?: () => void;
+}
+
 export interface BrowserControlRuntime {
-  call(request: BrowserControlRequest): Promise<BrowserControlResult>;
+  call(
+    request: BrowserControlRequest,
+    options?: BrowserControlCallOptions,
+  ): Promise<BrowserControlResult>;
 }
 
 export interface BrowserControlRuntimeFactoryOptions {

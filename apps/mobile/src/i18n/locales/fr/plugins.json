@@ -397,6 +397,13 @@
     "failed": "Impossible d'activer les pages interactives. Vérifiez la connexion et la version du plugin, puis réessayez."
   },
   "openLinkHost": "Ouvrir {{host}}",
+  "structuredStatusRunning": "En cours",
+  "structuredStatusQueued": "En file d’attente",
+  "structuredStatusSuccess": "Réussi",
+  "structuredStatusFailure": "Échec",
+  "structuredStatusWaiting": "En attente",
+  "structuredStatusCancelled": "Annulé",
+  "structuredStatusSkipped": "Ignoré",
   "prStatus": {
     "checksFailed": "En échec",
     "checksPending": "En attente",
@@ -425,6 +432,18 @@
   "market": {
     "title": "Marketplace de plugins",
     "installDestination": "Installer sur : {{device}}",
+    "categories": {
+      "label": "Filtrer les extensions par catégorie",
+      "all": "Toutes les catégories",
+      "productivity": "Productivité",
+      "communication": "Communication",
+      "creative": "Création",
+      "knowledge": "Recherche et savoir",
+      "development": "Développement",
+      "assistant": "Assistants IA",
+      "lifestyle": "Loisirs",
+      "other": "Autres"
+    },
     "filterLabel": "Filtrer les plugins par source",
     "filter": {
       "all": "Tous",

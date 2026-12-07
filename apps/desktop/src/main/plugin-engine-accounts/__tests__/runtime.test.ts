@@ -40,7 +40,7 @@ const h = vi.hoisted(() => ({
   root: '',
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, GhostHarnessUsage | null>(),
   usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
@@ -63,7 +63,8 @@ vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
   return { desktopMakerLogger: logger };
 });
-vi.mock('../../maker-host/override-settings-file.js', () => ({
+vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../maker-host/override-settings-file.js')>(),
   createOverrideSettingsFile: <T,>(options: { filePath: () => string; defaults: T; normalize: (raw: unknown) => T }) => {
     const read = (): T => options.normalize(h.files.get(options.filePath()) ?? structuredClone(options.defaults));
     return {
@@ -159,6 +160,44 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  // #15734 (unit): a failed settings retry lost the second account's badge despite retaining its email.
+  it('retains only the last identified plan across failed settings reads', async () => {
+    const a = { state: 'signed-in' as const, identity: { email: 'a@example.com' }, plan: 'Basic' };
+    const b = { state: 'signed-in' as const, identity: { email: 'b@example.com' }, plan: 'Pro' };
+    h.status.set(A, a);
+    h.status.set(B, b);
+    const read = async () => {
+      const { accounts } = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B });
+      expect(accounts.find(row => row.id === A)?.plan).toBe('Basic');
+      return accounts.find(row => row.id === B);
+    };
+    expect((await read())?.plan).toBe('Pro');
+    // The settings row may still have the previous spelling while the identity write settles.
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(row => row.id === B ? { ...row, lastConfirmedIdentity: 'B@example.com' } : row),
+    }));
+    h.status.delete(B);
+    expect(await read()).toMatchObject({ identity: 'B@example.com', plan: 'Pro', status: 'unavailable' });
+    h.status.set(B, { ...b, plan: 'Ultra' });
+    expect((await read())?.plan).toBe('Ultra');
+    h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    expect((await read())?.plan).toBeUndefined();
+    h.status.delete(B);
+    expect((await read())?.plan).toBeUndefined();
+    h.status.set(B, { ...b, verification: { url: 'https://example.com/check' } });
+    expect((await read())?.authIssue).toBe('verification-required');
+    h.status.delete(B);
+    expect((await read())?.plan).toBeUndefined();
+    h.status.set(B, b);
+    expect((await read())?.plan).toBe('Pro');
+    h.status.set(B, { state: 'signed-out' });
+    expect((await read())?.plan).toBeUndefined();
+    h.status.delete(B);
+    expect((await read())?.plan).toBeUndefined();
+    h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    expect((await read())?.plan).toBeUndefined();
+  });
   // #13766: within the five-second failure TTL, only the row explicitly retried may recover.
   it('rechecks only the requested plugin account inside the failure cache period', async () => {
     h.status.clear();
@@ -913,18 +952,19 @@ describe('plugin engine account pool', () => {
   // other@example.com after a re-login.
   it('names the expected account on a mismatch and refuses a sign-in the signed-in CLI cannot switch', async () => {
     h.files.clear();
-    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' }, plan: 'Pro' });
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     await vi.waitFor(() => expect(readPluginEnginePool(ENGINE)?.accounts.find(account => account.id === 'default')?.lastConfirmedIdentity)
       .toBe('me@example.com'));
     h.login.mockImplementationOnce(async () => {
-      h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' } });
+      h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' }, plan: 'Other' });
       return { ok: true };
     });
     await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
       .rejects.toThrow('account_mismatch');
 
     const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(view.accounts.find(account => account.id === 'default')?.plan).toBeUndefined();
     expect(view.accounts.find(account => account.id === 'default')).toMatchObject({
       identity: 'me@example.com', signedInIdentity: 'other@example.com', authIssue: 'account-mismatch', status: 'signed-out',
     });
@@ -943,6 +983,7 @@ describe('plugin engine account pool', () => {
     const after = await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k3', methodId: 'api-key', secret: 'sk' });
     expect(after.accounts.find(account => account.id === 'default')).toMatchObject({ identity: 'me@example.com', status: 'ready' });
     expect(after.accounts.find(account => account.id === 'default')?.authIssue).toBeUndefined();
+    expect(after.accounts.find(account => account.id === 'default')?.plan).toBeUndefined();
   });
 
   // Greptile review of #13824: cancel used to miss a re-login while its status pre-read was pending.
@@ -1695,4 +1736,55 @@ it('reads strategies an older version stored for a plugin engine pool under the 
     strategy: 'rotate', accounts: [{ id: 'default', weight: 3 }], providers: { ab12cd34: { strategy: 'weighted' } },
   });
   expect(file.engines['other:engine']?.strategy).toBe('expiring');
+});
+
+// 2026-12-04 规则依据(model-groups.md §3.5)：跨电脑展示插件引擎账号时，通过已核实指纹生成的 accountKey
+// 在本机与另一台同账号电脑间去重。公开/本地安装同一插件共享同一命名空间前缀，企业命名空间保持隔离，
+// 未登录或账号不匹配时不返回 accountKey。
+it('exposes only scoped digests for verified plugin engine logins, never the raw fingerprints', async () => {
+  const localEngine = '_ns__local__dsh-plugin:dsh';
+  const orgEngine = '_ns__acme__dsh-plugin:dsh';
+  h.harnesses.push(
+    { ...h.harnesses[0]!, key: localEngine, ghostId: '_ns__local__dsh-plugin', providerId: `acp-plugin:${localEngine}` },
+    { ...h.harnesses[0]!, key: orgEngine, ghostId: '_ns__acme__dsh-plugin', providerId: `acp-plugin:${orgEngine}` },
+  );
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1, reloginIdentity: 'expected@example.com' },
+    ],
+  }));
+  await updatePluginEnginePool(localEngine, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  await updatePluginEnginePool(orgEngine, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'same@example.com' }, fingerprint: 'fp-123' });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' }, fingerprint: 'fp-mismatch' });
+
+  const rootView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  const localView = await readPluginEnginePoolView(`acp-plugin:${localEngine}`, undefined, true);
+  const orgView = await readPluginEnginePoolView(`acp-plugin:${orgEngine}`, undefined, true);
+
+  const rootA = rootView.accounts.find(account => account.id === A)!;
+  const rootB = rootView.accounts.find(account => account.id === B)!;
+  const localA = localView.accounts.find(account => account.id === A)!;
+  const orgA = orgView.accounts.find(account => account.id === A)!;
+
+  expect(rootA.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(JSON.stringify(rootView)).not.toContain('fp-123');
+  expect(localA.accountKey).toBe(rootA.accountKey);
+  expect(orgA.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(orgA.accountKey).not.toBe(rootA.accountKey);
+  expect(rootB.accountKey).toBeUndefined();
+
+  h.status.set(B, { state: 'signed-in', identity: { email: 'expected@example.com' }, fingerprint: 'fp-other' });
+  const matchedView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  const matchedB = matchedView.accounts.find(account => account.id === B)!;
+  expect(matchedB.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
+  expect(matchedB.accountKey).not.toBe(rootA.accountKey);
 });

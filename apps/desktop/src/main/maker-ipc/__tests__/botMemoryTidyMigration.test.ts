@@ -27,6 +27,7 @@ import {
   MEMORY_REVIEW_CHECK_FILENAME,
   MEMORY_REVIEW_HOOK_COMMAND,
   MEMORY_REVIEW_STATE_FILENAME,
+  isBundledMemoryReviewCheckScript,
 } from '../botProjectMemoryReview.js';
 import { botProjectMemoryReview } from '../botProjectMode.js';
 import type { ProjectScheduleConfig } from '../../scheduler-host/project-automation-loader.js';
@@ -40,6 +41,36 @@ describe('botMemoryTidyMigration', () => {
 
   afterEach(async () => {
     if (root) await fs.rm(root, { recursive: true, force: true });
+  });
+
+  // #14979: changing the generated SQL must not strand the prior default hook
+  // outside retirement's fingerprint allowlist or overwrite owner customization.
+  // Existing tests only generated the current body. Tier: unit, temporary files.
+  it('recognizes the prior default script while preserving customized checks on refresh', async () => {
+    const workspace = path.join(root, 'bots', 'bot-old', 'workspace');
+    await fs.mkdir(workspace, { recursive: true });
+    const input = { botId: 'bot-old', workingDir: workspace, databasePath: path.join(root, 'db.sqlite') };
+    await ensureMemoryReviewHook(input);
+    const file = path.join(workspace, '..', MEMORY_REVIEW_CHECK_FILENAME);
+    const current = await fs.readFile(file, 'utf8');
+    const previous = current
+      .replace('  // Unary + excludes the low-selectivity rewind index without changing null filtering.\n', '')
+      .replace('+m.rewind_at', 'm.rewind_at')
+      .replace(/\n/g, '\r\n');
+    expect(isBundledMemoryReviewCheckScript(previous)).toBe(true);
+    const config = botProjectMemoryReview({ botId: input.botId, displayName: 'Old', timezone: 'UTC', title: '{{name}} · Review memory' });
+    expect(isUntouchedBundledMemoryReview(config, previous, { localTimezone: 'UTC' })).toBe(true);
+    await fs.writeFile(file, previous);
+    expect((await ensureMemoryReviewHook(input)).bundledCheck).toBe(true);
+    expect(await fs.readFile(file, 'utf8')).toBe(current);
+
+    const custom = previous + '\r\n// owner customization';
+    await fs.writeFile(file, custom);
+    expect(await ensureMemoryReviewHook({ ...input, previousCommand: 'node owner-check.cjs' })).toEqual({
+      command: 'node owner-check.cjs', timeoutMs: 10_000, bundledCheck: false,
+    });
+    expect(await fs.readFile(file, 'utf8')).toBe(custom);
+    expect(isUntouchedBundledMemoryReview(config, custom, { localTimezone: 'UTC' })).toBe(false);
   });
 
   it('distinguishes untouched bundled reviews from owner-customized reviews', async () => {

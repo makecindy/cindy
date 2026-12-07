@@ -2186,8 +2186,12 @@ export function ProviderConnectionDialog({
       const baseUrl = endpointTemplate?.includes('{')
         ? canonicalProviderEndpoint(endpointTemplate, typedBaseUrl) ?? typedBaseUrl
         : typedBaseUrl;
+      const savedClaude = initial?.runtimes['claude-code'];
       runtimes[a] = {
         baseUrl,
+        ...(a === 'claude-code' && rf.wireProtocol === 'anthropic-messages' && savedClaude?.supportsDeferredTools === true &&
+          savedClaude.baseUrl === baseUrl && (savedClaude.requestPath ?? '') === (requestPath ?? '')
+          ? { supportsDeferredTools: true } : {}),
         ...(rf.catalogPresetId ? { catalogPresetId: rf.catalogPresetId } : {}),
         ...(requestPath ? { requestPath } : {}),
         ...(savedWireProtocol ? { wireProtocol: savedWireProtocol } : {}),

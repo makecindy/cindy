@@ -315,6 +315,20 @@ export function buildMergedPickContext(
   };
 }
 
+export function applyDraftRouteTaskEffort<T extends void | boolean | Promise<void | boolean>>(
+  applied: T,
+  taskEffort?: string,
+  onTaskEffortChange?: (effort: string) => void,
+): T {
+  if (!taskEffort || !onTaskEffortChange) return applied;
+  const record = (ok: void | boolean) => {
+    if (ok !== false) onTaskEffortChange(taskEffort);
+  };
+  if (applied instanceof Promise) void applied.then(record);
+  else record(applied);
+  return applied;
+}
+
 export function applyDraftSourceRouteAttach<T extends void | boolean | Promise<void | boolean>>(
   applied: T,
   routeId: string,
@@ -665,9 +679,11 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       }
       return mapSelection(pluginEngines.active);
     })();
+    const routeTaskEffortOnChange = modelGroupsProp?.taskEffort?.onChange;
     const wrapPluginSelect = (
       selectDirect: PluginEnginesPickerProps['onSelect'],
       selectMerged: PluginEnginesPickerProps['onSelect'] = selectDirect,
+      effortOnly = false,
     ) => (selection: PluginEngineSelection) => {
       const hit = sourceRoutePluginEngines.hit(selection.providerId, selection.modelId);
       if (!hit) return selectDirect(selection);
@@ -677,6 +693,36 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           hit.route.id,
           selection.effort ? { effort: selection.effort, taskEffort: true } : {},
         );
+      }
+      // 当前已激活的合并插件引擎行仅调档时，由 onSelectEffort 单次写入档位并同步本窗口任务档位；
+      // 不再随后调 attachSourceRoute 二次写回 modelGroup / sourcePinned: false，避免取消另一窗口并发固定。
+      const activeEngineMatchesHitRoute =
+        effortOnly
+        && !customRouteActive
+        && activeSourceRoute
+        && effectiveModelGroupsActive?.id === hit.route.id
+        && Boolean(pluginEngines.active)
+        && Boolean(modelGroupsProp?.config)
+        && Boolean(
+          attachedSourceRouteForPluginEngine(
+            modelGroupsProp!.config,
+            { type: 'route', id: hit.route.id },
+            {
+              providerId: pluginEngines.active!.providerId,
+              modelId: pluginEngines.active!.modelId,
+              deviceId: pluginEngines.active!.deviceId,
+            },
+          ),
+        );
+      if (activeEngineMatchesHitRoute) {
+        const currentActive = pluginEngines.active!;
+        const applied = selectMerged({
+          ...selection,
+          providerId: currentActive.providerId,
+          modelId: currentActive.modelId,
+          ...(currentActive.deviceId ? { deviceId: currentActive.deviceId } : { deviceId: undefined }),
+        });
+        return applyDraftRouteTaskEffort(applied, selection.effort, routeTaskEffortOnChange);
       }
       const applied = selectMerged({
         ...selection,
@@ -692,12 +738,14 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       active,
       running: mapSelection(pluginEngines.running ?? null),
       onSelect: wrapPluginSelect(pluginEngines.onSelect),
-      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? pluginEngines.onSelect : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort) } : {}),
+      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? pluginEngines.onSelect : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort, true) } : {}),
     };
   }, [
     pluginEngines,
     sourceRoutePluginEngines,
     effectiveModelGroupsActive?.id,
+    modelGroupsProp?.config,
+    modelGroupsProp?.taskEffort?.onChange,
     pickMerged,
     attachSourceRoute,
     customRouteActive,

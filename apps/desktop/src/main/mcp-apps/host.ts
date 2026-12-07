@@ -202,6 +202,8 @@ export interface McpAppResourceBinding {
   serverRevision: string;
   resourceUri: string;
   assertCurrent(): void | Promise<void>;
+  /** Binding-local check without repeating config.plugin.assertCurrent() in the same sync turn. */
+  assertBindingCurrent?(): void | Promise<void>;
   /** Task lifetime is checked at open/operations, not on each pushed state update. */
   assertOperation?(): Promise<void>;
   projectContext?(context: McpUiHostContext): Record<string, unknown>;
@@ -1422,14 +1424,23 @@ export class McpAppsHost {
   }
 
   async assertViewAuthorized(caller: string, sessionId: string | null, id: string): Promise<void> {
-    await this.assertCurrentView(id, this.view(caller, sessionId, id));
+    await this.assertCurrentView(id, this.ownedView(caller, sessionId, id));
   }
 
-  private async assertCurrentView(id: string, view: View, localComposer?: boolean): Promise<void> {
-    this.view(view.caller, view.sessionId, id);
+  private async assertCurrentView(
+    id: string,
+    view: View,
+    localComposer?: boolean,
+    viewAlreadyChecked = false,
+  ): Promise<void> {
+    if (!viewAlreadyChecked) this.view(view.caller, view.sessionId, id);
     if (view.resourceBinding) {
-      await view.resourceBinding.assertCurrent();
-      this.view(view.caller, view.sessionId, id);
+      const checkBinding = view.resourceBinding.assertBindingCurrent ?? view.resourceBinding.assertCurrent;
+      const pending = checkBinding.call(view.resourceBinding);
+      if (pending && typeof (pending as PromiseLike<void>).then === 'function') {
+        await pending;
+        this.view(view.caller, view.sessionId, id);
+      }
       return;
     }
     if (!view.record || view.sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
@@ -1641,7 +1652,7 @@ export class McpAppsHost {
     await this.waitUntilActive(id, view, true);
     this.view(caller, sessionId, id);
     if (after > view.transport.seq) throw new Error('MCP_APP_INVALID_CURSOR');
-    await this.assertCurrentView(id, view);
+    await this.assertCurrentView(id, view, undefined, true);
     const events = await view.transport.poll(after);
     await this.waitUntilActive(id, view, true);
     await this.assertCurrentView(id, view);
@@ -1688,7 +1699,7 @@ export class McpAppsHost {
     linkId: string,
     url?: string,
   ): Promise<McpAppLinkAuthorization> {
-    const view = this.view(caller, sessionId, id);
+    const view = this.ownedView(caller, sessionId, id);
     await this.assertCurrentView(id, view);
     const link = view.links.get(linkId);
     if (!link) throw new Error('MCP_APP_LINK_UNAVAILABLE');

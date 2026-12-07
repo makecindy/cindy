@@ -40,6 +40,94 @@ describe('desktop auth session-expiry detection', () => {
   }).outputText;
 
   it.each([
+    [false, false, 'delegated-relay', false, true, false],
+    [true, false, 'self-hosted-relay', false, true, true],
+    [false, true, 'agent-net', false, false, false],
+    [true, true, 'agent-net', false, false, true],
+    [false, false, null, false, false, false],
+    [true, false, null, false, false, true],
+    [false, true, 'agent-net', true, true, false],
+    [true, true, 'agent-net', true, true, true],
+    [true, true, 'agent-net', false, true, false],
+    [false, true, 'agent-net', false, false, false, true],
+  ] as const)('selects a permitted daemon transport (self-hosted=%s, enrolled=%s, mode=%s, fallback=%s, legacy=%s, signed=%s)', async (
+    selfHosted, enrolled, expectedMode, fallback, allowsLegacy, signed, renewOfficial: boolean = false,
+  ) => {
+    const names = new Set(['buildDesktopRemoteDaemonEdgeConfig', 'decodeJwtExpiresAtMs']);
+    const source = linkSource.statements.filter((node) =>
+      ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text),
+    ).map((node) => node.getText(linkSource).replace(/^export /, '')).join('\n');
+    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    let certificate = { expiresAt: Date.now() + (renewOfficial ? -60_000 : 60_000), serial: 'initial' };
+    const ensureOfficialAgentNetClient = vi.fn(async () => {
+      certificate = { expiresAt: Date.now() + 60_000, serial: 'renewed' };
+    });
+    const ports = {
+      authManager: { getAuthState: () => ({ isAuthenticated: true }), getAccessToken: vi.fn(() => 'fixture-access'), refresh: vi.fn() },
+      isAppSessionBoundaryPending: () => false,
+      normalizeAgentNetReportedName: (name: string) => name,
+      deviceName: () => 'fixture',
+      activeSelfHostedRelay: () => selfHosted ? {
+        relayId: 'test-relay', baseUrl: 'https://relay.example.test', credential: 'fixture-relay',
+        deviceId: 'test-device', ownerPublicKey: 'test-public-key',
+        ...(signed ? { signingSeed: 'test-signing-seed' } : {}),
+      } : null,
+      agentNetAllowsLegacy: () => allowsLegacy,
+      isAgentNetActive: () => true,
+      readRelaySecrets: () => ({ agentNet: enrolled ? { certificate } : undefined }),
+      OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS: 86_400_000,
+      ensureOfficialAgentNetClient,
+      officialAgentNetBase: () => 'https://official.example.test',
+      officialAgentNetSlot: () => 'official',
+      officialWsUrl: () => 'wss://official.example.test',
+      wsUrl: () => 'wss://relay.example.test',
+    };
+    const build = new Function(...Object.keys(ports), code + '\nreturn buildDesktopRemoteDaemonEdgeConfig;')(...Object.values(ports));
+    const config = await build(renewOfficial);
+    expect(config?.mode ?? null).toBe(expectedMode);
+    expect(ensureOfficialAgentNetClient).toHaveBeenCalledTimes(renewOfficial ? 1 : 0);
+    if (renewOfficial) expect(config?.certificate.serial).toBe('renewed');
+    expect(Boolean(config?.fallbackWsUrl)).toBe(fallback);
+    if (selfHosted && fallback) expect(config.fallbackRelayIdentity).toEqual({
+      relayId: 'test-relay', deviceId: 'test-device', ownerPublicKey: 'test-public-key', signingSeed: 'test-signing-seed',
+    });
+    if (!allowsLegacy) expect(ports.authManager.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('drops a legacy config that finishes after encryption is required and withdraws the old edge without an encrypted identity', async () => {
+    const declaration = linkSource.statements.find((node) =>
+      ts.isFunctionDeclaration(node) && node.name?.text === 'syncDesktopEdgeConfigToDaemon',
+    )!;
+    const code = ts.transpileModule(declaration.getText(linkSource).replace(/^export /, ''), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    let allowsLegacy = true;
+    const legacyConfig = { mode: 'delegated-relay' };
+    let completeConfig!: (config: typeof legacyConfig) => void;
+    const inFlight = new Promise<typeof legacyConfig>((resolve) => { completeConfig = resolve; });
+    const send = vi.fn();
+    const ports = {
+      delegatedToDaemon: true,
+      isRemoteDesktopDelegatedToDaemon: () => true,
+      authManager: { getAuthState: () => ({ isAuthenticated: true }) },
+      isAppSessionBoundaryPending: () => false,
+      activeOwnerScopeKey: () => 'fixture-owner',
+      agentNetSelectionKey: () => allowsLegacy ? 'normal' : 'encrypted-only',
+      agentNetAllowsLegacy: () => allowsLegacy,
+      daemonEdgeState: null,
+      buildDesktopRemoteDaemonEdgeConfig: () => allowsLegacy ? inFlight : Promise.resolve(null),
+      syncEdgeConfigToRemoteDaemon: send,
+    };
+    const sync = new Function(...Object.keys(ports), code + '\nreturn syncDesktopEdgeConfigToDaemon;')(...Object.values(ports));
+    const stale = sync();
+    allowsLegacy = false;
+    await sync();
+    completeConfig(legacyConfig);
+    await stale;
+    expect(send.mock.calls).toEqual([[null]]);
+  });
+
+  it.each([
     ['official', false],
     ['official', true],
     ['self-hosted', false],
@@ -48,6 +136,7 @@ describe('desktop auth session-expiry detection', () => {
     ['torn-down', true],
     ['boundary', true],
     ['online', true],
+    ['daemon', true],
   ] as const)(
     'token refresh reconnects only current rejected official connections (%s, separate=%s)',
     (mode, separate) => {
@@ -58,7 +147,10 @@ describe('desktop auth session-expiry detection', () => {
         connectNow: vi.fn(),
         crossAccountConnection: (): unknown => (separate ? crossAccount : client),
       };
+      const syncDesktopEdgeConfigToDaemon = vi.fn();
       const run = new Function(
+        'delegatedToDaemon',
+        'syncDesktopEdgeConfigToDaemon',
         'client',
         'linkTornDown',
         'isAppSessionBoundaryPending',
@@ -66,6 +158,8 @@ describe('desktop auth session-expiry detection', () => {
         'activeSelfHostedRelay',
         reconnectCode + '\nreturn reconnectAfterAccessTokenRefresh;',
       )(
+        mode === 'daemon',
+        syncDesktopEdgeConfigToDaemon,
         client,
         mode === 'torn-down',
         () => mode === 'boundary',
@@ -73,6 +167,8 @@ describe('desktop auth session-expiry detection', () => {
         () => mode === 'self-hosted',
       );
       run();
+      expect(syncDesktopEdgeConfigToDaemon).toHaveBeenCalledTimes(mode === 'daemon' ? 1 : 0);
+      if (mode === 'daemon') expect(syncDesktopEdgeConfigToDaemon).toHaveBeenCalledWith(true);
       expect(client.connectNow).toHaveBeenCalledTimes(mode === 'official' ? 1 : 0);
       expect(crossAccount.connectNow).toHaveBeenCalledTimes(
         separate && ['official', 'self-hosted'].includes(mode) ? 1 : 0,

@@ -1,5 +1,9 @@
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth, type Catalog } from '@cindy/model-providers';
+
+import type { XdGatewayModelInfo } from '../../maker-host/active-catalog.js';
 
 type Handler = (...args: unknown[]) => unknown;
 const h = vi.hoisted(() => ({
@@ -8,12 +12,17 @@ const h = vi.hoisted(() => ({
   trusted: vi.fn(),
   emit: vi.fn(),
   append: vi.fn(),
+  queryOne: vi.fn(),
   boundary: false,
+  gatewayBaseUrl: 'https://gateway.test/v1',
   catalog: undefined as Catalog | undefined,
+  gatewayModels: [] as XdGatewayModelInfo[],
+  realtimeVoiceDefaults: null as { standard?: string; pro?: string } | null,
   oauthToken: vi.fn<() => string | null>(),
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
 }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ queryOne: h.queryOne }) }));
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (name: string, fn: Handler) => h.handlers.set(name, fn),
@@ -23,10 +32,23 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: h.trusted,
+  guardTrustedAppRendererIpcOnEvent: (event: unknown) => {
+    try {
+      h.trusted(event);
+      return true;
+    } catch {
+      return false;
+    }
+  },
 }));
 vi.mock('../../cindy-brain/index.js', () => ({ hasEnabledGhostAssistantHook: () => false }));
+vi.mock('../../model-access/index.js', () => ({
+  loadGatewayRealtimeGuide: async () => undefined,
+  peekGatewayRealtimeGuide: () => undefined,
+}));
 vi.mock('../../maker-host/active-catalog.js', () => ({
-  getXdGatewayModels: () => [],
+  getXdGatewayModels: () => h.gatewayModels,
+  getXdRealtimeVoiceDefaults: () => h.realtimeVoiceDefaults,
   getActiveCatalog: () => h.catalog ?? ({
     providers: [
       {
@@ -47,15 +69,19 @@ vi.mock('../../maker-host/generic-oauth.desktop.js', () => ({
   readGenericOAuthAccessToken: h.oauthRequestToken,
 }));
 vi.mock('../../model-access/effectiveEndpoint.js', () => ({
-  effectiveXdGatewayBaseUrl: () => 'https://gateway.test/v1',
+  effectiveXdGatewayBaseUrl: () => h.gatewayBaseUrl,
 }));
-vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
+vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
+  outboundFetch: vi.fn(),
+  createOutboundHttpAgent: async () => undefined,
+}));
 vi.mock('../../appCapabilities.js', () => ({
   getAppCapabilities: () => ({ canUseCindyGateway: true }),
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'test-owner',
   isAppSessionBoundaryPending: () => h.boundary,
+  onAppSessionInvalidated: vi.fn(() => () => {}),
 }));
 vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotRemoteResourceSource: async () => ({ hiddenAt: null, canonicalSessionId: 'canonical' }),
@@ -70,11 +96,18 @@ vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
   async end() {}
   async submit() { return true; }
   async promote() { return true; }
+  nativeContext() { return 'Cindy'; }
+  beginNativeTurn() {}
+  nativeTurn() { return true; }
+  async nativeHandoff() { return true; }
+  nativeInterrupt() {}
 } }));
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
-import { getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
+import { runAssistantReplyHook, type AssistantReplyHookDeps } from '../../cindy-brain/assistantReplyHook.js';
+import { VoiceConversationService } from '../service.js';
+import { getRemoteVoiceCallBridge, getVoiceSettingsHostApi, registerVoiceConversationIpc } from '../index.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 const sender = (id = 1) => ({ sender: { id, once: vi.fn(), on: vi.fn() } });
@@ -86,7 +119,9 @@ beforeEach(() => {
   h.trusted.mockReset();
   h.append.mockReset();
   h.boundary = false;
+  h.gatewayBaseUrl = 'https://gateway.test/v1';
   h.catalog = undefined;
+  h.gatewayModels = [];
   h.oauthToken.mockReset().mockReturnValue(null);
   h.oauthRequestToken.mockReset().mockImplementation(async () => h.oauthToken());
   h.readKey.mockReset().mockReturnValue(null);
@@ -125,6 +160,145 @@ const startInput = () => ({
   voice: 'alloy',
 });
 const start = () => call('start', startInput());
+
+// #15500, unit: exercise the registered DB reader. The bridge mock supplies plain text
+// and cannot detect dropped rich content or a rejected usage-only historical turn.
+it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
+  await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
+  const bridge = getRemoteVoiceCallBridge()!;
+  const open = { op: 'open-reply', callId: 'read', botId: 'bot', sessionId: 'canonical', messageId: 'history' };
+  const rich = ['```cindy-ui', JSON.stringify({
+    version: 1, seq: 1, op: 'create', id: 'reply', kind: 'text', props: { text: 'A saved answer' },
+  }), '```'].join('\n');
+  const usage = { turnUsageDetails: { totalTokens: 12 }, parentUuid: 'preceding-user-uuid' };
+  const row = { content: rich + '\n{"goal_status":"complete","reason":"ok"}', agentMeta: JSON.stringify(usage) };
+  h.queryOne.mockResolvedValueOnce({ ...row, agentMeta: JSON.stringify({ ...usage, failedSamplingAttempt: true }) })
+    .mockResolvedValueOnce({ ...row, agentMeta: JSON.stringify({ ...usage, parentUuid: 'toolu_child' }) })
+    .mockResolvedValueOnce(row);
+  const push = vi.fn();
+  await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow();
+  await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow('invalid_reply');
+  const speak = vi.spyOn(VoiceConversationService.prototype, 'speak').mockRejectedValueOnce(new Error('mock synthesis'));
+  try {
+    await expect(bridge.handleInvoke('phone', open, push)).resolves.toEqual({ count: 1 });
+    await expect(bridge.handleInvoke('phone', { op: 'read-segment', callId: 'read', index: 0 }, push))
+      .rejects.toThrow('mock synthesis');
+    expect(speak).toHaveBeenCalledWith('remote:phone', 'read', '0', 'A saved answer');
+  } finally {
+    speak.mockRestore();
+    await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, push);
+  }
+  expect(outboundFetch).not.toHaveBeenCalled();
+});
+
+// #15509, unit: canned query results cannot distinguish a stored row from a visible reply.
+// Exercise the registered reader against an in-memory database through both playback entries.
+it('only opens replies strictly after the session clear boundary', async () => {
+  const db = new DatabaseSync(':memory:');
+  const bridge = getRemoteVoiceCallBridge()!;
+  const open = { op: 'open-reply', callId: 'read', botId: 'bot', sessionId: 'canonical', messageId: 'reply' };
+  const desktop = () => call('start-playback', { ...startInput(), messageId: 'reply' });
+  const mobile = () => bridge.handleInvoke('phone', open, vi.fn());
+  try {
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+                             agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+      INSERT INTO sessions VALUES ('canonical', NULL);
+      INSERT INTO messages VALUES ('canonical', 'reply', 'assistant', 'Visible answer',
+                                   '{"turnCompleted":true}', 20, NULL);
+    `);
+    h.queryOne.mockImplementation((sql: string, params: string[]) => db.prepare(sql).get(...params));
+    await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
+    for (const boundary of [null, 19]) {
+      db.prepare('UPDATE sessions SET cleared_at = ?').run(boundary);
+      await expect(desktop()).resolves.toMatchObject({ replyText: 'Visible answer' });
+      await call('end', 'call');
+      await expect(mobile()).resolves.toEqual({ count: 1 });
+      await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, vi.fn());
+    }
+    for (const boundary of [20, 21]) {
+      db.prepare('UPDATE sessions SET cleared_at = ?').run(boundary);
+      await expect(desktop()).rejects.toThrow('Voice conversation is unavailable');
+      await expect(mobile()).rejects.toThrow('invalid_reply');
+    }
+    expect(outboundFetch).not.toHaveBeenCalled();
+  } finally {
+    h.queryOne.mockReset();
+    db.close();
+  }
+});
+
+// #15509: a hook can start and finish during a DB read. Only a fresh click may
+// synthesize the rewritten answer, even when the first query returns stale text.
+it('discards a reply read overlapping hook eligibility or rewrite persistence', async () => {
+  await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
+  const bridge = getRemoteVoiceCallBridge()!;
+  const invoke = (request: Record<string, unknown>) => bridge.handleInvoke('phone', { callId: 'read', ...request }, vi.fn());
+  const open = () => invoke({ op: 'open-reply', botId: 'bot', sessionId: 'canonical', messageId: 'history' });
+  const read = () => invoke({ op: 'read-segment', index: 0 });
+  const speak = vi.spyOn(VoiceConversationService.prototype, 'speak').mockRejectedValue(new Error('mock synthesis'));
+  const row = { content: 'Draft', agentMeta: '{"turnCompleted":true}' };
+  const eligible = Promise.withResolvers<boolean>();
+  const enteredRead = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  const hook: AssistantReplyHookDeps = {
+    ownerScope: () => 'test-owner', hasHook: () => true,
+    isEligible: () => eligible.promise,
+    screen: async () => ({ action: 'rewrite', ghostId: 'g', ghostName: 'G', text: 'Final answer' }),
+    persistRewrite: async (_session, _client, text) => { row.content = text; },
+    applyRenderCard: vi.fn(), broadcastRewritten: vi.fn(), setPending: vi.fn(),
+  };
+  const runHook = () => runAssistantReplyHook(hook, 'canonical', 'history', 'Draft');
+  try {
+    const checking = runHook();
+    await expect(open()).rejects.toThrow('busy');
+    expect(speak).not.toHaveBeenCalled();
+    // #15509, unit: a reloaded desktop window has no renderer-side pending flag.
+    const desktop = () => call('start-playback', { ...startInput(), messageId: 'history' });
+    await expect(desktop()).rejects.toThrow();
+    expect(outboundFetch).not.toHaveBeenCalled();
+    h.queryOne.mockResolvedValueOnce({ ...row, content: 'Earlier answer' });
+    await invoke({ op: 'open-reply', botId: 'bot', sessionId: 'canonical', messageId: 'earlier' });
+    await expect(read()).rejects.toThrow('mock synthesis');
+    expect(speak).toHaveBeenCalledExactlyOnceWith('remote:phone', 'read', '0', 'Earlier answer');
+    await invoke({ op: 'end' });
+    speak.mockClear();
+    eligible.resolve(false);
+    await checking;
+    h.queryOne.mockImplementationOnce(async () => {
+      const snapshot = { ...row };
+      enteredRead.resolve();
+      await releaseRead.promise;
+      return snapshot;
+    });
+    const stale = open();
+    await enteredRead.promise;
+    hook.isEligible = async () => true;
+    await runHook();
+    releaseRead.resolve();
+    await expect(stale).rejects.toThrow('busy');
+    await expect(read()).rejects.toThrow();
+    expect(speak).not.toHaveBeenCalled();
+
+    h.queryOne.mockResolvedValueOnce(row);
+    await expect(open()).resolves.toEqual({ count: 1 });
+    await expect(read()).rejects.toThrow('mock synthesis');
+    expect(speak).toHaveBeenCalledExactlyOnceWith('remote:phone', 'read', '0', 'Final answer');
+    await invoke({ op: 'end' });
+    h.queryOne.mockResolvedValueOnce(row);
+    await expect(desktop()).resolves.toMatchObject({ replyText: 'Final answer' });
+    await runHook();
+    speak.mockRestore();
+    await expect(call('speak', { callId: 'call', requestId: 'next', text: 'Final answer' })).rejects.toThrow();
+    expect(outboundFetch).not.toHaveBeenCalled();
+  } finally {
+    eligible.resolve(false);
+    releaseRead.resolve();
+    speak.mockRestore();
+    await invoke({ op: 'end' });
+  }
+});
 
 it('cancels only the matching window and realtime catalog request before fetching private voice details', async () => {
   const modelId = 'qwen-audio-3.1-realtime-flash';
@@ -273,6 +447,61 @@ it('keeps untrusted upstream errors generic rather than forwarding their text or
   );
 });
 
+it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA_EXCEEDED without leaking body text', async () => {
+  const quotaBody = JSON.stringify({
+    error: {
+      message: 'Quota exceeded: this request exceeds the available budget. private-key-hint',
+      type: 'budget_exceeded',
+      param: null,
+      code: '429',
+    },
+  });
+  const server = createServer();
+  server.on('upgrade', (_req, socket) => {
+    const body = Buffer.from(quotaBody, 'utf8');
+    socket.write(
+      'HTTP/1.1 429 Too Many Requests\r\n' +
+        'Content-Type: application/json\r\n' +
+        'x-should-retry: false\r\n' +
+        `Content-Length: ${body.length}\r\n` +
+        'Connection: close\r\n\r\n',
+    );
+    socket.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  h.gatewayBaseUrl = `http://127.0.0.1:${address.port}/v1`;
+  h.gatewayModels = [
+    {
+      id: 'cindy/realtime',
+      name: 'Cindy Realtime',
+      mode: 'realtime',
+      availability: 'available',
+      modalities: { input: ['audio'], output: ['audio'] },
+    },
+  ];
+  try {
+    const realtimeSelection = {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+      botId: 'bot',
+      sessionId: 'canonical',
+    };
+    await expect(
+      call('start', { ...realtimeSelection, callId: 'quota-ipc-call' }),
+    ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+    await expect(
+      call('preview', { ...realtimeSelection, previewId: 'quota-ipc-preview', text: 'Hi' }),
+    ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 it('patches playback without replacing the saved route and validates boolean overrides', async () => {
   const choice = { modelId: 'voice-test', voice: 'alloy', speed: 1.15 };
   const host = getVoiceSettingsHostApi()!;
@@ -333,6 +562,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
       } as unknown as Catalog['providers'][number],
     ],
   };
+  expect(await call('realtime-models')).toEqual([]);
+  const row = (id: string): XdGatewayModelInfo => ({
+    id, mode: 'realtime', availability: 'available',
+    modalities: { input: ['audio'], output: ['audio'] },
+  });
+  h.gatewayModels = ['cindy/realtime', 'cindy/realtime-pro'].map(row);
   const aliasOnly = await call('realtime-models');
   expect(aliasOnly).toEqual([
     expect.objectContaining({
@@ -373,40 +608,34 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
     realtimeSelection: proSelection,
   });
 
-  h.catalog = {
-    ...BUNDLED_CATALOG,
-    providers: [
-      {
-        id: 'xd',
-        name: 'Cindy AI',
-        audioModels: [
-          { id: 'gpt-realtime-mini', name: 'GPT Realtime Mini', mode: 'realtime', availability: 'available' },
-          { id: 'qwen3-asr-flash-realtime', name: 'ASR', mode: 'realtime', availability: 'available' },
-        ],
-      } as unknown as Catalog['providers'][number],
-    ],
-  };
+  h.gatewayModels = [row('gpt-realtime-mini')];
+  h.realtimeVoiceDefaults = { standard: 'gpt-realtime-mini' };
   const listed = await call('realtime-models');
   expect(listed).toEqual([
-    expect.objectContaining({
-      id: 'cindy/realtime',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
-    expect.objectContaining({
-      id: 'cindy/realtime-pro',
-      providerId: 'xd',
-      protocol: 'openai-realtime',
-      protocolLocked: true,
-    }),
     expect.objectContaining({
       id: 'gpt-realtime-mini',
       providerId: 'xd',
       protocol: 'openai-realtime',
       protocolLocked: true,
+      recommendedTier: 'standard',
     }),
   ]);
+  const tierPref = await call('set-global-realtime-tier', 'pro', { voice: 'cedar', speed: 1.15 });
+  expect(tierPref).toMatchObject({
+    realtimeTier: 'pro',
+    realtimeTierCustomized: true,
+    realtimeSelection: null,
+    realtimeTierVoicePreferences: { pro: { voice: 'cedar', speed: 1.15 } },
+  });
+  await expect(call('set-global-realtime-tier', 'invalid')).rejects.toThrow('PRECONDITION_FAILED');
+  await expect(call('set-global-realtime-tier', 'pro', { speed: 99 })).rejects.toThrow('PRECONDITION_FAILED');
+  const resetTier = await call('set-global-realtime-tier', null);
+  expect(resetTier).toMatchObject({
+    realtimeTier: 'standard',
+    realtimeTierCustomized: false,
+    realtimeSelection: null,
+  });
+  h.realtimeVoiceDefaults = null;
   expect(JSON.stringify(listed)).not.toContain('test-key');
   const gatewaySelection = {
     mode: 'realtime',
