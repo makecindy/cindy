@@ -293,7 +293,7 @@ test('an acknowledged visibility change reports a local registry failure and kee
 
 test('visibility does not invalidate the install expected by a pending ordinary publication', async t => {
   const f = await fixture(t);
-  const previousInstall = { ...row, catalogScope: 'market' };
+  const previousInstall = { ...row, catalogScope: 'market' as const };
   await registry.addInstall(name, f.absolutePath, previousInstall);
   const dir = path.join(f.work, 'publish-ordinary');
   fs.mkdirSync(dir, { recursive: true });
