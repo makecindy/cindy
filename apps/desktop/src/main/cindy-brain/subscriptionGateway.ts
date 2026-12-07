@@ -1420,7 +1420,12 @@ export class GhostTurnTranslator {
     if (ev.type === 'status') {
       const isRunning = readStatusIsRunning(ev) === true;
       if (isRunning) {
-        if (this.state === 'closing') this.finish(base, this.pendingEndReason ?? 'interrupted', undefined);
+        if (this.state === 'closing')
+          this.finish(
+            base,
+            this.pendingEndReason ?? 'interrupted',
+            mergeTurnUsage(this.continuationUsage, this.pendingUsage),
+          );
         if (this.state === 'idle') {
           this.state = 'running';
           this.startedAt = now();

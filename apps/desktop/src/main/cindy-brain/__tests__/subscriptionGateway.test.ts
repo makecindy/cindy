@@ -1800,12 +1800,22 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(ends).toHaveLength(1);
   });
 
-  it('挂起 error 期间新回合启动:先以 error 收尾再开新回合,新回合正常完成', () => {
+  it('挂起 error 期间新回合启动:先以 error 带回挂起用量收尾再开新回合,新回合正常完成', () => {
     const nowRef = { t: 100 };
     const { tr, starts, ends } = makeTranslator(nowRef);
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     nowRef.t = 2_600;
-    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    tr.handleEvent({
+      type: 'error',
+      data: {
+        isTerminal: true,
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          segments: [{ id: 'seg-acp', model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    });
     expect(ends).toHaveLength(0);
     nowRef.t = 2_650;
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
@@ -1816,6 +1826,11 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         model: 'opus',
         durationMs: 2_500,
         endReason: 'error',
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          requests: [{ id: 'seg-acp', model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
       },
     ]);
     expect(starts).toHaveLength(2);
