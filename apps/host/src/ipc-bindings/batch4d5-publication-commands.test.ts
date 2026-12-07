@@ -81,10 +81,12 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   let beforeToken: (() => void) | undefined;
   let pauseReply: (() => Promise<void>) | undefined;
   let pauseManagementRead: (() => Promise<void>) | undefined;
+  let pauseDeleteAck: (() => Promise<void>) | undefined;
   let pauseVisibilityAck: (() => Promise<void>) | undefined;
   let alterReply: 'drop' | 'attachment' | undefined;
   let hubFailure: 'drop' | 'empty' | number | undefined;
   let delete404: string | undefined;
+  let management404: string | undefined;
   let visibilityReply: object | undefined;
   let visibility: Visibility = 'private';
   let deleted = false;
@@ -102,6 +104,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
       const pause = pauseManagementRead;
       pauseManagementRead = undefined;
       if (pause) await pause();
+      if (management404 || deleted) return reply({ error: { code: management404 ?? 'SKILL_NOT_FOUND' } }, 404);
       return reply({ slug: name, version: '1.0.0', visibility: options.pendingVisibility ?? visibility,
         owner: { slug: authorId, name: 'Fixture' }, isMine: true });
     }
@@ -113,6 +116,9 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
       if (failure === 'drop') return res.destroy();
       if (typeof failure === 'number') return reply({}, failure);
       deleted = true;
+      const pause = pauseDeleteAck;
+      pauseDeleteAck = undefined;
+      if (pause) await pause();
       if (failure === 'empty') return res.writeHead(200).end();
       return reply({ deleted: true });
     }
@@ -205,6 +211,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
     switchOwner: () => commitVolatileAppSession('cloud', 'new-fixture-owner', true),
     onToken: (callback: () => void) => { beforeToken = callback; },
     reply404: (code: string) => { delete404 = code; },
+    replyManagement404: (code: string) => { management404 = code; },
     replyVisibility: (body: object) => { visibilityReply = body; },
     loseHostReply: (kind: typeof alterReply) => { alterReply = kind; },
     failHub: (kind: typeof hubFailure) => { hubFailure = kind; },
@@ -218,6 +225,11 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
     pauseManagementRead() {
       const pause = pausePoint(t);
       pauseManagementRead = pause.stop;
+      return pause;
+    },
+    pauseDeleteAck() {
+      const pause = pausePoint(t);
+      pauseDeleteAck = pause.stop;
       return pause;
     },
     pauseVisibilityAck() {
@@ -254,6 +266,77 @@ test('delete removes only the remote publication and creates no journal', async 
   assert.deepEqual(fs.readFileSync(snapshot), bytes);
   assert.equal((await registry.getInstall(name, f.absolutePath))?.version, row.version);
   assert.equal(fs.existsSync(f.work), false);
+});
+
+test('legacy delete recovery verifies absence after a hold without replaying DELETE', async t => {
+  const f = await fixture(t);
+  const file = oldVisibilityReceipt(f);
+  const other = oldVisibilityReceipt(f, { ownerId: 'other-author', suffix: 'other' });
+  const before = fs.readFileSync(file);
+  const otherBefore = fs.readFileSync(other);
+  const ack = f.pauseDeleteAck();
+  const deletion = capture(f.operate(deleteChannel));
+  await ack.entered;
+  f.hold(true);
+  ack.release();
+  assert.deepEqual(await deletion, { success: true, result: { deleted: true } });
+  assert.deepEqual(fs.readFileSync(file), before);
+  await f.refresh();
+  assert.deepEqual(f.requests, [{ method: 'DELETE' }]);
+
+  const watcher = fs.watch(f.work);
+  try {
+    f.hold(false);
+    await f.refresh();
+    const signal = AbortSignal.timeout(5000);
+    while (fs.existsSync(file)) await once(watcher, 'change', { signal });
+  } finally { watcher.close(); }
+  assert.deepEqual(fs.readFileSync(other), otherBefore);
+  assert.deepEqual(f.requests.slice(0, 2), [{ method: 'DELETE' }, { method: 'GET' }]);
+  assert.equal(f.requests.filter(request => request.method !== 'GET').length, 1);
+});
+
+test('legacy delete recovery keeps the receipt on an unrelated management 404', async t => {
+  const f = await fixture(t);
+  const file = oldVisibilityReceipt(f);
+  const before = fs.readFileSync(file);
+  f.replyManagement404('HUB_404');
+  await f.refresh();
+  assert.deepEqual(f.requests, [{ method: 'GET' }]);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('legacy delete recovery persists a terminal receipt if local removal fails', async t => {
+  const f = await fixture(t);
+  const file = oldVisibilityReceipt(f);
+  const dir = path.dirname(file);
+  const remove = fs.rmSync;
+  let failOnce = true;
+  t.mock.method(fs, 'rmSync', (target: fs.PathLike, options?: fs.RmOptions) => {
+    if (target === dir && failOnce) {
+      failOnce = false;
+      throw Object.assign(new Error('Fixture removal failed'), { code: 'EACCES' });
+    }
+    remove(target, options);
+  });
+  assert.equal((await capture(f.operate(deleteChannel))).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.equal(f.deleted(), true);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).terminal, 'deleted');
+  await f.refresh();
+  assert.equal(fs.existsSync(dir), false);
+  assert.deepEqual(f.requests, [{ method: 'DELETE' }]);
+});
+
+for (const channel of [deleteChannel, visibilityChannel] as const) test(channel + ' skips a malformed receipt without mutating it', async t => {
+  const f = await fixture(t);
+  const valid = oldVisibilityReceipt(f);
+  const file = oldVisibilityReceipt(f, { suffix: 'damaged' });
+  const damaged = channel === deleteChannel ? '{' : '{}';
+  fs.writeFileSync(file, damaged);
+  assert.equal((await capture(f.operate(channel))).success, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), damaged);
+  assert.equal(fs.existsSync(valid), false);
+  assert.equal(f.requests.length, 1);
 });
 
 for (const code of ['HUB_404', 'OTHER_NOT_FOUND', 'SKILL_NOT_FOUND']) {

@@ -9,6 +9,7 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { isActivePublishedReview, normalizePublishedStatus, type PublishedStatusSource } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
 import { physicalIdentity } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
@@ -28,6 +29,7 @@ import type { createSkillhubIpcService } from './skillhub-ipc-service.js';
 const slug = /^[a-z0-9][a-z0-9-]{0,127}$/;
 const hash = /^[a-f0-9]{64}$/;
 const stageName = /^publish-[A-Za-z0-9]+$/;
+const log = createLogger('host-skillhub-publication');
 const noSignal = new AbortController().signal;
 export const PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS = 100;
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -71,6 +73,7 @@ interface PendingVisibility {
 type Pending = PendingPublication | PendingVisibility;
 
 class PublicationSourceUnavailable extends Error {}
+class InvalidPublicationReceipt extends Error {}
 
 type PublicationProof = { mode: 'apply' | 'repair-only'; authorId: string };
 type VisibilityProof = { authorId: string; scope: PendingVisibility['previousScope'] };
@@ -138,14 +141,14 @@ function readReceipt(dir: string): Pending | null {
   try {
     const value = JSON.parse(readPublishFile(fs.realpathSync.native(dir), path.join(dir, 'publication.json'), 64 * 1024).toString());
     if (typeof value?.name !== 'string' || !slug.test(value.name)
-      || typeof value.authorId !== 'string') throw new Error('Invalid publication receipt');
+      || typeof value.authorId !== 'string') throw new InvalidPublicationReceipt();
     if (value.kind === 'visibility') {
       if (!['private', 'shared', 'public'].includes(value.visibility)
         || (value.previousScope !== undefined && !['market', 'team'].includes(value.previousScope))) {
-        throw new Error('Invalid visibility receipt');
+        throw new InvalidPublicationReceipt();
       }
       if ((value.terminal !== undefined && value.terminal !== 'rejected' && value.terminal !== 'deleted')
-        || (value.dispatched !== undefined && typeof value.dispatched !== 'boolean')) throw new Error('Invalid visibility receipt');
+        || (value.dispatched !== undefined && typeof value.dispatched !== 'boolean')) throw new InvalidPublicationReceipt();
       return value as PendingVisibility;
     }
     if (typeof value.folderHash !== 'string' || !hash.test(value.folderHash)
@@ -156,12 +159,17 @@ function readReceipt(dir: string): Pending | null {
       || typeof value.source !== 'string' || !path.isAbsolute(value.source)
       || (value.project !== null && typeof value.project !== 'string')
       || (value.terminal !== undefined && value.terminal !== 'rejected' && value.terminal !== 'deleted')
-      || (value.dispatched !== undefined && typeof value.dispatched !== 'boolean')) throw new Error('Invalid publication receipt');
+      || (value.dispatched !== undefined && typeof value.dispatched !== 'boolean')) throw new InvalidPublicationReceipt();
     return value as PendingPublication;
   } catch (error) {
     if (missing(error)) return null;
+    if (error instanceof SyntaxError) throw new InvalidPublicationReceipt();
     throw error;
   }
+}
+
+function isSkillNotFound(error: unknown): boolean {
+  return error instanceof ServerApiError && error.statusCode === 404 && error.code === 'SKILL_NOT_FOUND';
 }
 
 type GuardedFetch = ReturnType<typeof createOutboundTransport>['guardedOutboundFetch'];
@@ -388,8 +396,12 @@ export function createSkillhubPublication(
     retireReceipt(dir, check);
   }
 
-  async function proveVisibility(ctx: Context, receipt: PendingVisibility): Promise<VisibilityProof | null> {
-    const managed = await managementReader(ctx).info(receipt.name);
+  async function proveVisibility(ctx: Context, receipt: PendingVisibility): Promise<VisibilityProof | 'deleted' | null> {
+    const managed = await managementReader(ctx).info(receipt.name).catch(error => {
+      if (isSkillNotFound(error) && ports.owner().authorId === receipt.authorId) return 'deleted' as const;
+      throw error;
+    });
+    if (managed === 'deleted') return managed;
     if (!managed) return null;
     const review = managed.info.visibilityReview;
     const effective = review?.status === 'pending' ? review.requestedVisibility : managed.info.publishedVisibility;
@@ -406,15 +418,30 @@ export function createSkillhubPublication(
     };
   }
 
-  function listReceipts(work: string) {
+  function settleDeletedVisibility(dir: string, receipt: PendingVisibility, checkStage: () => void) {
+    const terminal = { ...receipt, terminal: 'deleted' as const };
+    writeReceipt(dir, terminal, bindReceipt(dir, receipt, checkStage));
+    retireReceipt(dir, bindReceipt(dir, terminal, checkStage));
+  }
+
+  function listReceipts(work: string, ignoreMalformed = false) {
     return fs.readdirSync(work, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && stageName.test(entry.name))
-      .map(entry => readReceipt(path.join(work, entry.name)));
+      .map(entry => {
+        try { return readReceipt(path.join(work, entry.name)); }
+        catch (error) {
+          if (ignoreMalformed && error instanceof InvalidPublicationReceipt) {
+            log.warn('Skipped a malformed SkillHub publication receipt', { code: 'INVALID_PUBLICATION_RECEIPT' });
+            return null;
+          }
+          throwIpcError('REMOTE_RESULT_UNKNOWN', 'A previous publication receipt could not be read');
+        }
+      });
   }
 
   function hasPendingPublication(ctx: Context, name: string, check: () => void) {
     const work = root(ctx, false, check);
-    return !!work && listReceipts(work).some(receipt => receipt?.name === name && !('kind' in receipt)
+    return !!work && listReceipts(work, true).some(receipt => receipt?.name === name && !('kind' in receipt)
       && receipt.dispatched !== false && !receipt.terminal);
   }
 
@@ -461,12 +488,13 @@ export function createSkillhubPublication(
           attemptedRecovery.set(dir, now);
           if ('kind' in receipt) {
             // The parent format remains recoverable. New commands create no entry.
-            const checkReceipt = bindReceipt(dir, receipt, () => {
+            const checkRecovery = () => {
               checkStage();
               if (managementWrites.has(receipt.name)) throw new Error('A management command superseded recovery');
-            });
+            };
             const proof = await proveVisibility(ownerCtx, receipt);
-            if (proof) await finalizeVisibility(dir, receipt, proof, checkReceipt);
+            if (proof === 'deleted') settleDeletedVisibility(dir, receipt, checkRecovery);
+            else if (proof) await finalizeVisibility(dir, receipt, proof, bindReceipt(dir, receipt, checkRecovery));
           } else {
             const proof = await provePublished(ownerCtx, receipt);
             if (proof) await finalize(ownerCtx, dir, receipt, checkStage, proof);
@@ -627,6 +655,9 @@ export function createSkillhubPublication(
           candidates.push(async target => {
             if (target && receipt.dispatched !== false && !receipt.terminal) {
               await finalizeVisibility(dir, receipt, { authorId, scope: target.scope }, checkReceipt);
+            } else if (!target) {
+              attemptedRecovery.delete(dir);
+              settleDeletedVisibility(dir, receipt, checkStage);
             } else {
               retireReceipt(dir, checkReceipt);
             }
@@ -635,9 +666,7 @@ export function createSkillhubPublication(
       }
     } catch { /* An unavailable journal cannot block remote management. */ }
     return async (target?: { scope: PendingVisibility['previousScope'] }) => {
-      for (const settle of candidates) {
-        try { await settle(target); } catch (error) { if (target) throw error; }
-      }
+      for (const settle of candidates) await settle(target);
     };
   }
 
@@ -671,6 +700,14 @@ export function createSkillhubPublication(
       }
       operation.removing = deleting;
       const settle = legacyVisibilitySettlement(ctx, name, authorId, check);
+      const settleDeletion = async () => {
+        try { await settle(); }
+        catch (error) {
+          service.assertCurrent(ctx);
+          if (isIpcError(error) && error.code === 'PRECONDITION_FAILED') return;
+          throwIpcError('REMOTE_RESULT_UNKNOWN', 'SkillHub confirmed deletion but local publication recovery is pending');
+        }
+      };
       let dispatched = false;
       const current = market(ctx, {
         check,
@@ -692,13 +729,13 @@ export function createSkillhubPublication(
       });
       try {
         const result = await run(current);
-        if (deleting) await settle();
+        if (deleting) await settleDeletion();
         return result;
       } catch (error) {
         if (!dispatched && error instanceof RequestNotSentError) throw error.cause;
         if (dispatched && error instanceof ServerApiError) {
-          if (deleting && error.statusCode === 404 && error.code === 'SKILL_NOT_FOUND') {
-            await settle();
+          if (deleting && isSkillNotFound(error)) {
+            await settleDeletion();
             return { success: true as const, result: { deleted: true } };
           }
           if (error.statusCode === 0 || error.statusCode === 408 || error.statusCode >= 500
