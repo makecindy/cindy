@@ -64,7 +64,6 @@ import {
   SettingsGroup,
   SettingsCardFill,
 } from '@/session/SettingsGroupRows';
-import { useSettingsDeviceDirectory } from '@/session/settingsDeviceDirectory';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { isHandheldModeSupported, useHandheldSettings } from '@/handheld/handheldMode';
 import { confirmLogout } from '@/session/confirmLogout';
@@ -141,16 +140,15 @@ export default function SettingsScreen() {
   const [languagePickerSnap, setLanguagePickerSnap] = useState<ContextSheetSnap>('half');
   const [classicalPicker, setClassicalPicker] = useState<ClassicalPicker | null>(null);
   const [classicalPickerSnap, setClassicalPickerSnap] = useState<ContextSheetSnap>('half');
-  const { selfDeviceName } = useSettingsDeviceDirectory();
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const paneLayout = useSessionPaneLayout();
   const split = paneLayout.persistent;
 
-  const systemDeviceName = buildMobileDeviceName({
+  // 首页只显示账号头部,不显示本机名称,所以不读设备清单;名称在「连接」页读取并修改。
+  const deviceName = buildMobileDeviceName({
     constantsDeviceName: Constants.deviceName,
     platform: Platform.OS,
   });
-  const deviceName = selfDeviceName ?? systemDeviceName;
   const overview = useMemo(
     () => buildMobileSettingsOverview({
       authBaseUrl: AUTH_API_BASE_URL,
@@ -559,8 +557,11 @@ export default function SettingsScreen() {
 
   if (split) {
     // 双栏:系统顶栏收起,两栏各自画标题行;整屏共用一张壁纸,两栏之间没有接缝。
+    // 与单栏同一套底边规则(iOS 由滚动视图自动避开底部安全区,其他平台连底边一起留出),
+    // 只是顶栏收起后由这里留出顶部;退出登录和右栏末行不会被导航栏挡住。
+    const sideEdges = simpleScrollScreenSafeAreaEdges();
     return (
-      <SafeAreaView edges={['top', 'left', 'right']} style={styles.safeArea} testID="settings.screen">
+      <SafeAreaView edges={sideEdges ? ['top', ...sideEdges] : undefined} style={styles.safeArea} testID="settings.screen">
         <Stack.Screen options={{ headerShown: false }} />
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
@@ -576,7 +577,8 @@ export default function SettingsScreen() {
                 {homeContent}
               </ScrollView>
             </View>
-            <View style={[styles.splitDivider, paneLayout.sidebarGap > 0 && { width: paneLayout.sidebarGap }]} />
+            {/* 折叠屏的折痕本身就是分隔:留出等宽空白,不画线。 */}
+            <View style={paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider} />
             <View style={styles.detail} testID="settings.detail">
               <SettingsPaneProvider value>
                 <CategoryPage category={selectedCategory} key={selectedCategory} />

@@ -46,6 +46,13 @@ describe('mobile settings overview', () => {
     expect(splitBranch).toContain('width: paneLayout.sidebarWidth');
     expect(splitBranch).toContain('<SettingsPaneProvider value>');
     expect(splitBranch).toContain('<CategoryPage category={selectedCategory} key={selectedCategory} />');
+    // Only iOS scroll views avoid the bottom inset themselves; elsewhere the split keeps every edge.
+    expect(splitBranch).toContain('const sideEdges = simpleScrollScreenSafeAreaEdges();');
+    expect(splitBranch).toContain("edges={sideEdges ? ['top', ...sideEdges] : undefined}");
+    // A hinge is already the separator: leave its width empty instead of painting the hairline across it.
+    expect(splitBranch).toContain('paneLayout.sidebarGap > 0 ? { width: paneLayout.sidebarGap } : styles.splitDivider');
+    // The home shows no device name, so it must not fetch the device list; Connection owns that read.
+    expect(source).not.toContain('useSettingsDeviceDirectory');
     // A category row selects the detail column on wide windows and pushes its page otherwise.
     for (const category of ['notifications', 'appearance', 'voice', 'connection', 'about']) {
       expect(source).toContain(`{...categoryRow('${category}')}`);
