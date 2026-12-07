@@ -33,14 +33,21 @@ const io = vi.hoisted(() => ({
   offlineDirect: vi.fn(() => false),
   localAccountPush: undefined as ((providerId?: 'anthropic' | 'openai', resetAccountId?: string, change?: 'usage' | 'load') => void) | undefined,
   accountPush: undefined as ((deviceId: string, channel: string, payload?: unknown) => void) | undefined,
+  poolUsage: undefined as ((providerId: string) => Promise<unknown>) | undefined,
+  boundary: false,
 }));
 
 // Keep the real account runtime; capture only its event subscription so both
 // local and remote invalidation exercise the production directory/cache owner.
-vi.mock('../../subscription-accounts/runtime.js', async importOriginal => ({
-  ...await importOriginal<Record<string, unknown>>(),
-  onSubscriptionAccountsChanged: (listener: typeof io.localAccountPush) => { io.localAccountPush = listener; return () => {}; },
-}));
+vi.mock('../../subscription-accounts/runtime.js', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const readPool = actual.readSubscriptionPoolUsage as (providerId: string) => Promise<unknown>;
+  return {
+    ...actual,
+    onSubscriptionAccountsChanged: (listener: typeof io.localAccountPush) => { io.localAccountPush = listener; return () => {}; },
+    readSubscriptionPoolUsage: (providerId: string) => (io.poolUsage ?? readPool)(providerId),
+  };
+});
 // The account runtime now statically imports route admission. These directory/cache tests never
 // dispatch accounts; keep that permission leaf fail-closed without loading share/fast-policy assembly.
 vi.mock('../../subscription-accounts/legacyAccountAccess.js', () => ({
@@ -51,7 +58,7 @@ vi.mock('../../subscription-accounts/legacyAccountAccess.js', () => ({
 vi.mock('../../appSessionState.js', async importOriginal => ({
   ...await importOriginal<Record<string, unknown>>(),
   activeOwnerScopeKey: () => owner,
-  isAppSessionBoundaryPending: () => false,
+  isAppSessionBoundaryPending: () => io.boundary,
 }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({ getReceivedShares: io.shares,
   captureProviderShareGroupRecovery: () => async () => undefined }));
@@ -93,6 +100,8 @@ const { captureProviderMetadataContinuityScope, invokeProviderMetadataContinuity
   typeof import('../../device-link/providerMetadataContinuity.js')>('../../device-link/providerMetadataContinuity.js');
 
 afterEach(() => {
+  io.poolUsage = undefined;
+  io.boundary = false;
   io.closeEpoch.mockReturnValue(0);
   io.endpoint.mockReturnValue('https://device-link.invalid');
   setProviderGroupClaudeUsageReader(null);
@@ -1057,6 +1066,39 @@ describe('provider group runtime quota account selection', () => {
     io.invoke.mockResolvedValue({ ok: true, result: { ...usage(), ...(echoed ? { providerId: echoed } : {}) } });
     const resolved = await h.read();
     expect(resolved[1].claudeUsage !== null).toBe(accepted);
+  });
+
+  /*
+   * 4G-6a 表征：组运行期搬到零 Electron 的 runtimeCore.ts（6b 的 Host 用同一个工厂）之前，下面两条没有测试。
+   * - 生产入口：runtime.ts 的组目录门面 resolveMembers，经 createProviderGroupRuntime 装配。
+   * - 最小失败输入：本机订阅账号池的连接不再记成账号池，额度改走单账号读取；会话边界进行中读到的本机连接
+   *   仍被采用并发起额度读取。
+   * - 依据：同一份用例在搬移前的 main 上通过（batch4g6a/red/）。tier：单元，进程内替身。
+   */
+  it('reads a local pooled connection through the account pool, not the single-account reader', async () => {
+    const h = harness();
+    io.local.mockResolvedValue([{ id: h.localId, connected: true, subscriptionAccountPool: 'anthropic',
+      auth: { method: 'oauth', native: 'claude' } } as unknown as ProviderView]);
+    const pool = vi.fn(async () => ({ claudeUsage: usage(), codexUsage: null }));
+    io.poolUsage = pool;
+    const single = vi.fn(async () => usage());
+    setProviderGroupClaudeUsageReader(single);
+    io.invoke.mockResolvedValue({ ok: true, result: { ...usage(), providerId: 'anthropic-second' } });
+    const resolved = await h.read();
+    expect(pool).toHaveBeenCalledWith(h.localId);
+    expect(single).not.toHaveBeenCalled();
+    expect(resolved[0].claudeUsage?.sevenDay?.utilization).toBe(45);
+  });
+
+  it('drops local connections and their quota reads while a session boundary is pending', async () => {
+    const h = harness();
+    const single = vi.fn(async () => usage());
+    setProviderGroupClaudeUsageReader(single);
+    io.invoke.mockResolvedValue({ ok: true, result: { ...usage(), providerId: 'anthropic-second' } });
+    io.boundary = true;
+    const resolved = await h.read();
+    expect(single).not.toHaveBeenCalled();
+    expect(resolved.every(member => member.claudeUsage == null)).toBe(true);
   });
 
   it('guards the outgoing request and discards the reply when the owner account changes', async () => {

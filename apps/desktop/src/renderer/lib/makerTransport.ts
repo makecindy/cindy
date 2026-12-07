@@ -382,11 +382,13 @@ export function agentCapabilitiesForDevice(
   supportsOrcaWorkerPermissionMode?: boolean;
   supportsDeferredOrcaUiAssignment?: boolean;
   supportsOrcaWorkerUpdate?: boolean;
+  supportsOrcaWorkerProject?: boolean;
 }> {
   return invokeRemote(deviceId, 'maker:get-capabilities', [agentKind]) as Promise<{
     supportsOrcaWorkerPermissionMode?: boolean;
     supportsDeferredOrcaUiAssignment?: boolean;
     supportsOrcaWorkerUpdate?: boolean;
+    supportsOrcaWorkerProject?: boolean;
   }>;
 }
 
@@ -1021,6 +1023,7 @@ export interface RoutableOrcaWorkflows {
   endTeam: FullOrca['endTeam'];
   getCollaborationSettings: FullOrca['getCollaborationSettings'];
   listExecutionDevices: FullOrca['listExecutionDevices'];
+  projectContext: FullOrca['projectContext'];
 }
 
 /**
@@ -1073,6 +1076,7 @@ function remoteOrcaWorkflows(deviceId: string): RoutableOrcaWorkflows {
       'maker:collaboration-settings:get',
     ) as FullOrca['getCollaborationSettings'],
     listExecutionDevices: t('maker:orca:execution-devices') as FullOrca['listExecutionDevices'],
+    projectContext: t('maker:worker:project-context') as FullOrca['projectContext'],
   };
 }
 

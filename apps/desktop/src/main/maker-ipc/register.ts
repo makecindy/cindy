@@ -1333,8 +1333,6 @@ import {
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
 import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
 import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
-import { publishTaskPluginRecommendations } from '../plugin-market/registerIpc.js';
-import { readDirectPluginSceneSubmission, readPluginSceneSignals, type PluginSceneSignals } from '../plugin-market/sceneRecommendations.js';
 import {
   containsManagedAttachment,
   createMakerSendTransaction,
@@ -9305,11 +9303,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return snapshotSessionBackgroundTasks(maker.getSession(sessionId));
   });
 
-  // 后台命令输出尾部(只读)。任务卡展开区据此显示「最近输出」与最后写入时间。
-  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话仍在运行的后台任务登记
-  // (SDK task_started 的 output_file),调用方(renderer / device-link 控制端)无法
-  // 指定任意路径。任务已终态、会话不活跃 → unavailable。SSH 远程工作区会话的 CLI
-  // 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
+  // 后台命令输出尾部(只读)。任务卡展开区与后台任务面板据此显示「最近输出」与最后写入时间。
+  // 入参只有 (sessionId, taskId):输出路径取自该活跃会话的后台任务登记(运行中,或本会话
+  // 最近结束的少量任务;SDK task_started 的 output_file),调用方(renderer / device-link
+  // 控制端)无法指定任意路径。任务不在登记里、会话不活跃 → unavailable。SSH 远程工作区
+  // 会话的 CLI 跑在远端,output_file 写在远端,本机读必落空 → 同样 unavailable。
   ipcMain.handle(
     MAKER_INVOKE.READ_BACKGROUND_TASK_OUTPUT_TAIL,
     async (event, sessionId: unknown, taskId: unknown) => {
@@ -9415,6 +9413,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 与 Lead 相同的位置，所以缺省 false 时控制端不提供。
       supportsOrcaWorkerAgentDevice: true,
       supportsOrcaWorkerModelGroup: true,
+      // 旧端会忽略/拒绝 Worker 项目字段；只有声明支持的被控端才能接收。
+      supportsOrcaWorkerProject: true,
       supportsSideChatChildId: true,
       // 新控制端只有看到此位，才对本机上的协同 Lead / 本机 Worker 列出其他电脑与分享、允许换 Agent
       // 所在电脑。v0.1.104–v0.1.110 的 host 会以 UNSUPPORTED_CAPABILITY 拒绝这类换位置，缺省 false
@@ -9777,7 +9777,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     qianfanQuotaConnection: async (providerId, action) => {
       const scope = captureDataOwnerBroadcastScope();
       const result = await readQianfanPersonalUsage({ providerId }, action);
-      if (result.status !== 'unsupported') broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+      if (result.status !== 'unsupported') {
+        broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
+        getQuotaOverviewService().rebuildLocalQuotaView();
+      }
       return result;
     },
     accountUsage: (input, allowLocalBailian) => readProviderAccountUsage(input, undefined, allowLocalBailian),
@@ -16229,6 +16232,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             );
           }
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
+            // This openSession callback runs before the new project's first row is persisted.
+            // Only its creator can attest a fresh ordinary task during remote startup.
+            isNewMakerTask: async () => {
+              assertCurrent();
+              if (row.source !== 'desktop' || row.workspaceKind !== 'project') return false;
+              const fresh = await getSessionRowSnapshotStrict(row.id).then(existing => existing === null, () => false);
+              assertCurrent();
+              return fresh;
+            },
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
             fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
@@ -17941,6 +17953,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.followThread(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_LISTTHREADS, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.listThreads ? chat.listThreads(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_READERS, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -20424,7 +20441,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return session;
     },
     getTeamByWorkerSession,
-    readContext: readWorkerProjectContext,
+    readContext: (lead, remote) => readWorkerProjectContext(lead, undefined, remote),
     probe: probeWorkerProject,
     remember: rememberWorkerProject,
     log,
@@ -20481,7 +20498,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: sessionId });
   });
 
-  // Local-only reads: intentionally absent from the device-link allowlist.
+  // Project context also serves same-account controllers; project-label remains local only.
   ipcMain.handle('maker:worker:project-context', workerProjectHandlers.context);
   ipcMain.handle('maker:worker:project-label', workerProjectHandlers.label);
 
@@ -24796,20 +24813,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const session = pageApprovalSessions.get(requestId);
     if (session?.id === sessionId) allowHostPagePermission(session, requestId);
   }, (win) => win === getDeepLinkMainWindow() || isSecondaryAppWindow(win));
-  const observeAcceptedPluginSceneInput = (sessionId: string, clientId: string, signals: PluginSceneSignals) => {
-    const session = maker.getSession(sessionId);
-    const owner = getCurrentDbClientSnapshot();
-    if (!session || !owner || session.agentDeviceId || session.remoteHostId) return;
-    const generation = inputCoordinator.getGeneration(sessionId);
-    const assertCurrent = () => {
-      if (owner !== getCurrentDbClientSnapshot() || maker.getSession(sessionId) !== session ||
-          session.agentDeviceId || session.remoteHostId || !inputCoordinator.isGenerationCurrent(sessionId, generation)) {
-        throwIpcError('PRECONDITION_FAILED', 'Task changed before plugin recommendations');
-      }
-    };
-    // Discovery never delays the accepted input or makes it retryable.
-    void publishTaskPluginRecommendations(sessionId, clientId, signals, assertCurrent).catch(() => undefined);
-  };
   registerMakerSessionSendHandler(
     {
       handle(channel, handler) {
@@ -24829,22 +24832,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const owner = getCurrentDbClientSnapshot();
         await withSessionPermissionChange(sessionId, async () => undefined);
         if (!owner || owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
-        const remote = isDeviceLinkInvoke();
-        const sent = await sendToAgentAccepted(
+        return sendToAgentAccepted(
           sessionId,
           message,
           createOpts,
           // 直连 maker:send 的设备来源只由 main 按 invoke context 盖章(wire 值已在
           // sessionSendHandler 边界剥掉);本机 renderer 不盖。
-          remote
+          isDeviceLinkInvoke()
             ? stampDirectSendSourceDevice(sendOpts, readDeviceLinkInvokeSourceDevice())
             : attachTrustedDesktopSendContext(message, sendOpts),
         );
-        if (!remote && sent?.accepted && owner === getCurrentDbClientSnapshot()) {
-          const submitted = readDirectPluginSceneSubmission(sendOpts);
-          if (submitted) observeAcceptedPluginSceneInput(sessionId, submitted.clientId, submitted.signals);
-        }
-        return sent;
       },
       assertRemoteInputControlBoundary: (sessionId, opts) =>
         assertRemoteInputControlBoundary(sessionId, isDeviceLinkInvoke(), opts),
@@ -25865,13 +25862,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
-    },
-    onFreshManualInputDispatched: (sessionId, item) => {
-      if (item.sharedTaskAuthor || item.sourcePlugin || item.botTaskCoordination) return;
-      const signals = readPluginSceneSignals({
-        ...item, text: typeof item.autoReviewUserText === 'string' ? item.autoReviewUserText : item.text,
-      }, true);
-      if (signals) observeAcceptedPluginSceneInput(sessionId, item.clientId, signals);
     },
     getSchedulerRunSignal: (sessionId, item) => schedulerQueueBridgeHolder?.runSignalFor(sessionId, item),
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
@@ -27204,8 +27194,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
             queueSteerDeferredSelection,
-            freshManualInput: !isPluginInput && !pluginLink?.sharedTask &&
-              !isAutomaticInputOriginKind(parsed.origin?.kind),
             onDuplicate: () => {
               duplicate = true;
             },
@@ -27534,11 +27522,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             attachmentOwnerId,
           );
         }
-        const runSteer = () => inputCoordinator.steer(sid, queued, {
-          ...steerOpts,
-          freshManualInput: !steeringStoredQueueItem && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
-            !getDeviceLinkInvokeContext()?.sharedTask && !(deviceLinkInvoke && parsed.createOpts.agentKind === 'acp'),
-        });
+        const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
         const accepted = await (deviceLinkInvoke
           ? runSteer()
           : trustedDesktopSteerText.run(queued.text, runSteer));

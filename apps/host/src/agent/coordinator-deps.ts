@@ -436,8 +436,6 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     // Orca queue notes; Orca tasks are refused at Host admission.
     describeQueueBehindDispatch: undefined,
-    // Plugin recommendations are presented by the desktop task message stream.
-    onFreshManualInputDispatched: undefined,
     // Agent Island (a desktop window surface): the Host has none.
     onQueueEmptied: undefined,
     previewQueuedUserTurn: undefined,

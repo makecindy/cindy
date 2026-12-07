@@ -110,7 +110,7 @@ describe('invoke result transfer encoding', () => {
   });
 
   // 门槛按 UTF-8 字节、与标签分开（INVOKE_TRANSFER_MIN_GZIP_BYTES）：正文复用 / 增量读取后的 1–4 KB 结果
-  // 原来原样发送并在可靠层被二次转义；现在压缩，但不带标签、不占控制端 32 条缓存。
+  // 原来原样发送并在可靠层被二次转义；现在压缩，但不带标签、不占控制端 128 条缓存。
   it.each([
     ['below the gzip threshold', 'x'.repeat(600), false],
     ['1–4 KB of JSON rows', JSON.stringify(Array.from({ length: 30 }, (_, i) => ({ id: `row-${i}`, status: 'idle' }))), true],
@@ -211,14 +211,43 @@ describe('invoke result transfer encoding', () => {
       .toMatchObject({ ok: false, error: { code: 'IPC_ERROR' } });
   });
 
-  it('bounds the controller cache by entry count', () => {
+  // 测试价值
+  // - 生产入口与可观察结果：InvokeResultCache.prepare/decode。缓存条数上限提升至 128 后，
+  //   交错查询 40–128 条列表/元数据不再互相挤出 ifNoneMatch，超过 128 条按 LRU 淘汰最旧条目，
+  //   同时 4 MiB 字符内存上限仍严格生效。
+  // - Bug／规则依据：航班弱网下 32 条缓存被快速挤出导致反复全量重拉；engineering-conventions.md 缓存有界约束。
+  // - 现有覆盖缺口：原测试仅插入 40 条校验 32 条上限，未验证 128 条保留、129 条 LRU 淘汰与 4 MiB 字符总上限。
+  // - 最小失败输入：129 条 5 KiB 条目验证条数上限 + 5 条 1 MiB 条目验证字符总上限。
+  // - tier：unit（纯内存编解码，<50ms）。
+  it('bounds the controller cache at 128 entries while enforcing the 4 MiB char memory ceiling', () => {
     const cache = new InvokeResultCache(codec);
-    for (let i = 0; i < 40; i += 1) {
+    const medium = { rows: 'a'.repeat(INVOKE_TRANSFER_MIN_CHARS + 512) };
+    const encodedMedium = encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: medium }, codec);
+    for (let i = 0; i < 128; i += 1) {
       const prepared = cache.prepare('desktop', { channel: 'c', args: [i] });
-      prepared.decode(encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: large }, codec));
+      prepared.decode(encodedMedium);
     }
-    expect(cache.prepare('desktop', { channel: 'c', args: [0] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    // All 128 distinct metadata/list queries stay cached (previously evicted past 32).
+    expect(cache.prepare('desktop', { channel: 'c', args: [0] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
     expect(cache.prepare('desktop', { channel: 'c', args: [39] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+    expect(cache.prepare('desktop', { channel: 'c', args: [127] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+
+    // 129th entry evicts the LRU oldest entry (args: [0]).
+    cache.prepare('desktop', { channel: 'c', args: [128] }).decode(encodedMedium);
+    expect(cache.prepare('desktop', { channel: 'c', args: [0] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(cache.prepare('desktop', { channel: 'c', args: [1] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+    expect(cache.prepare('desktop', { channel: 'c', args: [128] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
+
+    // Char ceiling (4 MiB) still bounds memory even when entry count << 128.
+    const bigCache = new InvokeResultCache(codec);
+    const oneMib = { rows: 'b'.repeat(1024 * 1024) };
+    const encodedOneMib = encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: oneMib }, codec);
+    for (let i = 0; i < 5; i += 1) {
+      bigCache.prepare('desktop', { channel: 'big', args: [i] }).decode(encodedOneMib);
+    }
+    expect(bigCache.prepare('desktop', { channel: 'big', args: [0] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(bigCache.prepare('desktop', { channel: 'big', args: [1] }).payload.transfer?.ifNoneMatch).toBeUndefined();
+    expect(bigCache.prepare('desktop', { channel: 'big', args: [4] }).payload.transfer?.ifNoneMatch).toEqual(expect.any(String));
   });
 
   it('host keeps a bounded record of request options', () => {

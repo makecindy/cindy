@@ -1,7 +1,21 @@
-import { copilotModelsUrl, providerOAuthContract, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
+import { copilotModelsUrl, githubCopilotDomain, normalizeGitHubEnterpriseDomain, providerOAuthContract, providerPresetOAuth, type AgentKind, type OAuthProviderDescriptor, type Provider } from '@cindy/model-providers';
 
 export const COPILOT_USAGE_ENDPOINT = 'https://api.github.com/copilot_internal/user';
 export const COPILOT_USAGE_DASHBOARD = 'https://github.com/settings/copilot';
+
+/** Account reads go to the API of the GitHub host the user signed in to. */
+export function copilotUsageEndpoint(oauth: OAuthProviderDescriptor): string {
+  const domain = githubCopilotDomain(oauth);
+  return domain && domain !== 'github.com' ? `https://api.${domain}/copilot_internal/user` : COPILOT_USAGE_ENDPOINT;
+}
+
+/** The settings page on the same GitHub host as the usage endpoint. */
+export function copilotUsageDashboard(endpoint: string): string | undefined {
+  if (endpoint === COPILOT_USAGE_ENDPOINT) return COPILOT_USAGE_DASHBOARD;
+  const host = /^https:\/\/api\.([^/]+)\/copilot_internal\/user$/.exec(endpoint)?.[1];
+  const domain = host && normalizeGitHubEnterpriseDomain(host);
+  return domain && domain === host ? `https://${domain}/settings/copilot` : undefined;
+}
 
 export interface CopilotUsageSnapshot {
   kind: 'copilot-quota';
