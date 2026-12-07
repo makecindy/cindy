@@ -35,6 +35,7 @@ export async function estimatedSessionValue(
   options?: { includeBreakdown?: boolean; clientId?: string },
 ): Promise<{
   costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
+  recordedTaskTokens?: number;
   totalValueMoney?: RegionalMoney | null;
   totalValueUsd?: number;
   entries: Array<{

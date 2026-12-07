@@ -10,9 +10,11 @@
  * - 最小失败输入：向群聊桶连续打开同一 `rootId` 话题、对已弹出 tab 再次打开、在群聊桶与任务桶下分别拉取创建菜单。
  * - #15651：用已保存的私聊话题挂载独立窗口的实际页签体和任务工作树读取，
  *   验证在没有工作树上下文和读权限时仍能显示回复框。
+ * - #15099：服务端支持话题索引、群详情无本地话题时，原生话题列表页签仍能显示服务端首屏、
+ *   按游标加载历史页，并搜索本地尚未加载的话题。已缓存群详情的隐藏页签保持停读，显示时继续查询。
  * - tier：unit（jsdom，纯内存 store 与 mock IPC，无真实等待）。
  */
-import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -127,13 +129,14 @@ import {
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
 import { ThreadPanel } from '@/features/bots/ThreadPanel';
+import { preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { __resetTabHostingForTest } from '../lib/tabHosting';
 import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
-import { GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
+import { GroupThreadListTabBody, GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 
 let offVisibility: (() => void) | null = null;
 
@@ -319,6 +322,74 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     // Toggling again reopens it.
     await toggleGroupThreadListTab('g2', true);
     expect(getBucket(sid).tabs).toHaveLength(1);
+  });
+
+  it('loads, paginates, and searches the server index from the native topic-list tab with an empty local index', async () => {
+    const groupId = 'g-indexed';
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: { id: groupId, serverBacked: true, supportsGroupThreadIndex: true, members: [], threads: [] },
+    }));
+    const thread = (rootId: string, rootText: string, lastReplySeq: string) => ({
+      rootId, rootText, lastReplySeq, rootAuthorName: 'Alice', rootAuthorBotId: null,
+      rootCreatedAt: Date.now(), replyCount: 1, lastReply: null, unread: { count: 0, mentioned: false },
+    });
+    const listThreads = vi.fn<NonNullable<Window['electronAPI']['maker']['chatServer']['listThreads']>>()
+      .mockResolvedValueOnce({
+        ok: true, threads: [thread('recent', 'Recent server topic', '20')], hasMore: true, nextBefore: '20',
+      })
+      .mockResolvedValueOnce({
+        ok: true, threads: [thread('older', 'Older server topic', '10')], hasMore: false, nextBefore: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true, threads: [thread('match', 'Unloaded archive match', '5')], hasMore: false, nextBefore: null,
+      });
+    Object.assign(window.electronAPI, { maker: { getBotGroup, listBotGroups: vi.fn(), chatServer: { listThreads } } });
+    setDataOwnerGeneration('indexed-topic-owner', 1);
+    await preloadBotGroupDetail(groupId, false);
+    getBotGroup.mockClear();
+    const state = { groupId, filter: 'all' as const };
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      tabId: 'topic-list',
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    const view = render(<GroupThreadListTabBody active={false} state={state} ctx={ctx} />);
+    expect(screen.getByTestId('bot-group-thread-list-panel')).toBeTruthy();
+    expect(getBotGroup).not.toHaveBeenCalled();
+    expect(listThreads).not.toHaveBeenCalled();
+    await act(async () => {
+      view.rerender(<GroupThreadListTabBody state={state} ctx={ctx} />);
+    });
+    expect(getBotGroup).toHaveBeenCalledExactlyOnceWith(groupId, { includeHistoricalThreads: true });
+    expect(listThreads).toHaveBeenCalledExactlyOnceWith({ groupId, scope: 'all', limit: 20 });
+    expect(screen.getByText('Recent server topic')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.thread.loadMore' }));
+    });
+    expect(screen.getByText('Older server topic')).toBeTruthy();
+    expect(listThreads).toHaveBeenNthCalledWith(2, { groupId, scope: 'all', before: '20', limit: 20 });
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByTestId('bot-group-thread-search'), { target: { value: 'archive' } });
+      view.rerender(<GroupThreadListTabBody state={state} ctx={ctx} shellVisible={false} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(listThreads).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        view.rerender(<GroupThreadListTabBody state={state} ctx={ctx} />);
+      });
+      expect(screen.getByText('Unloaded archive match')).toBeTruthy();
+      expect(listThreads).toHaveBeenLastCalledWith({ groupId, scope: 'all', query: 'archive', limit: 20 });
+      expect(listThreads).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('opens, deduplicates, and focuses popped-out windows for companion DM topic tabs', async () => {

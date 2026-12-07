@@ -19,10 +19,17 @@ export interface ComposerSheetProps {
   nativeHeader?: ReactNode;
   /**
    * Keep the native root list mounted while a secondary page is shown.
-   * `scrollResetKey`: the root list starts again from the top whenever this changes (switching the list to another
-   * source, for example). Without it the list keeps the previous content's scroll offset.
+   * `scrollResetKey`: changes only when the Form must reset scroll offset (scrolled away or iOS < 18).
+   * `scrollModifiers`: extra SwiftUI scroll modifiers (such as `onScrollPhaseChange`) applied to the root Form.
    */
-  nativeRoot?: { active: boolean; header?: ReactNode; content: ReactNode; initialScrollTargetId?: string; scrollResetKey?: string };
+  nativeRoot?: {
+    active: boolean;
+    header?: ReactNode;
+    content: ReactNode;
+    initialScrollTargetId?: string;
+    scrollResetKey?: string;
+    scrollModifiers?: unknown[];
+  };
   visible: boolean;
   onClose(): void;
   onClosed?(): void;

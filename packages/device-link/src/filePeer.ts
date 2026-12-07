@@ -25,10 +25,44 @@ export const FILE_PEER_IDLE_MS = 5 * 60_000;
 /** Local bridge batch only; wire frames remain 16 KiB for older peers. */
 export const FILE_PEER_WRITE_BATCH_BYTES = 256 * 1024;
 
+/** Opt-in WebP preview bounds for `open`: unknown/invalid inputs degrade to full original bytes. */
+export const FILE_PEER_PREVIEW_MIN_WIDTH = 128;
+export const FILE_PEER_PREVIEW_MAX_WIDTH = 1600;
+export const FILE_PEER_PREVIEW_DEFAULT_WIDTH = 1024;
+export type FilePeerPreviewFormat = "webp";
+export interface FilePeerPreview {
+  maxWidth?: number;
+  format?: FilePeerPreviewFormat;
+}
+export interface NormalizedFilePeerPreview {
+  maxWidth: number;
+  format: FilePeerPreviewFormat;
+}
+export function parseFilePeerPreview(value: unknown): NormalizedFilePeerPreview | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  let format: FilePeerPreviewFormat = "webp";
+  if (v.format !== undefined) {
+    if (v.format !== "webp") return undefined;
+    format = v.format;
+  }
+  let maxWidth = FILE_PEER_PREVIEW_DEFAULT_WIDTH;
+  if (v.maxWidth !== undefined) {
+    if (typeof v.maxWidth !== "number" || !Number.isFinite(v.maxWidth) || v.maxWidth <= 0) {
+      return undefined;
+    }
+    maxWidth = Math.min(
+      FILE_PEER_PREVIEW_MAX_WIDTH,
+      Math.max(FILE_PEER_PREVIEW_MIN_WIDTH, Math.round(v.maxWidth)),
+    );
+  }
+  return { maxWidth, format };
+}
+
 export type FilePeerRequest =
   | { action: "caps" }
   | { action: "offer"; sdp: string; sessionBound?: boolean; purpose?: "plugin-package" }
-  | { action: "open"; connection: string; url: string; range?: FilePeerRange }
+  | { action: "open"; connection: string; url: string; range?: FilePeerRange; preview?: NormalizedFilePeerPreview }
   | { action: "attachment"; connection: string; request: Record<string, unknown> }
   | { action: "close"; connection: string }
   | { action: "stream-open"; sessionBound?: boolean }
@@ -65,6 +99,8 @@ export interface FilePeerFile {
   size: number;
   mimeType: string;
   version?: string;
+  /** True only when the sender returned a transcoded preview instead of the original file. */
+  preview?: boolean;
 }
 
 export function parseFilePeerRequest(value: unknown): FilePeerRequest {
@@ -104,9 +140,17 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
     typeof v.url === "string" &&
     v.url.length > 0 &&
     v.url.length <= 16 * 1024
-  )
-    return { action: "open", connection: v.connection, url: v.url,
-      ...(v.range !== undefined ? { range: parseFilePeerRange(v.range) } : {}) };
+  ) {
+    const range = v.range !== undefined ? parseFilePeerRange(v.range) : undefined;
+    const preview = range === undefined ? parseFilePeerPreview(v.preview) : undefined;
+    return {
+      action: "open",
+      connection: v.connection,
+      url: v.url,
+      ...(range !== undefined ? { range } : {}),
+      ...(preview !== undefined ? { preview } : {}),
+    };
+  }
   throw new Error("INVALID_FILE_PEER_REQUEST");
 }
 
@@ -124,6 +168,11 @@ export function parseFilePeerFile(value: unknown): FilePeerFile {
     !/^[\w.+-]+\/[\w.+-]+$/.test(v.mimeType)
   )
     throw new Error("INVALID_FILE_PEER_FILE");
-  return { ticket: v.ticket, size: v.size, mimeType: v.mimeType,
-    ...(typeof v.version === 'string' && /^[a-f0-9]{64}$/.test(v.version) ? { version: v.version } : {}) };
+  return {
+    ticket: v.ticket,
+    size: v.size,
+    mimeType: v.mimeType,
+    ...(typeof v.version === 'string' && /^[a-f0-9]{64}$/.test(v.version) ? { version: v.version } : {}),
+    ...(v.preview === true ? { preview: true } : {}),
+  };
 }

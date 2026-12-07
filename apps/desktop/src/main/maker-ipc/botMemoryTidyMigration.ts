@@ -111,6 +111,8 @@ export interface UntouchedBundledReviewOptions {
   localTimezone?: string;
   /** Optional explicit expected localized title(s) in addition to the 12 bundled locale templates. */
   expectedNames?: readonly string[];
+  /** DB rows contain Loader-resolved defaults, rather than an explicit project declaration. */
+  savedSchedule?: boolean;
 }
 
 /**
@@ -156,13 +158,16 @@ export function isUntouchedBundledMemoryReview(
     for (const [key, value] of Object.entries(config.notify as Record<string, unknown>)) {
       if (value !== undefined && !KNOWN_NOTIFY_KEYS.has(key)) return false;
     }
-    if (config.notify.desktop || config.notify.feishu || config.notify.wecomGroup) return false;
+    const desktopChanged = options?.savedSchedule
+      ? config.notify.desktop !== true
+      : config.notify.desktop === true;
+    if (desktopChanged || config.notify.feishu || config.notify.wecomGroup) return false;
   }
 
   // Any explicit model/engine/provider/device override or opt-out of followTeammateModel => preserve.
   if (
     config.model
-    || config.agentKind
+    || (options?.savedSchedule ? config.agentKind !== 'claude-code' : config.agentKind)
     || config.modelAgentKind
     || config.modelAgentDeviceId
     || config.providerId
@@ -200,6 +205,8 @@ export interface LegacyReviewScheduleRow {
   workingDir: string | null;
   targetSessionId: string | null;
   projectConfigId: string | null;
+  /** Saved fields including Loader-resolved engine and desktop-notification defaults. */
+  savedDefinition?: Partial<ProjectScheduleConfig>;
 }
 
 export interface LegacyReviewRetirementDeps {
@@ -320,6 +327,15 @@ export async function retireLegacyTeammateMemoryReviews(
         summary.preservedCustom += 1;
       }
     } else if (checkContent !== null && !isBundledMemoryReviewCheckScript(checkContent)) {
+      customPreserved = true;
+      summary.preservedCustom += 1;
+    } else if (matchingDbRows.some((row) => row.savedDefinition
+      && !isUntouchedBundledMemoryReview(
+        { ...row.savedDefinition, id: LEGACY_REVIEW_CONFIG_ID },
+        checkContent,
+        { localTimezone: deps.localTimezone, savedSchedule: true },
+      ))) {
+      // Missing project files do not erase customization already saved in the DB.
       customPreserved = true;
       summary.preservedCustom += 1;
     }

@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "Question navigation",
+    "current": "Current",
+    "loadEarlier": "Load earlier questions",
+    "loading": "Loading…",
+    "count_one": "{{count}} question",
+    "count_other": "{{count}} questions",
+    "attachments_one": "{{count}} attachment",
+    "attachments_other": "{{count}} attachments",
+    "all": "All",
+    "mine": "Mine",
+    "showAll": "Show all questions",
+    "onlyMine": "Show only my questions"
+  },
   "githubPrs": {
     "status": {
       "open": "Open",
@@ -437,7 +451,9 @@
       "preparing": "Preparing…",
       "failed": "Switch failed",
       "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
-    }
+    },
+    "taskMoved": "This task now continues on {{name}}. This copy is read-only.",
+    "taskMoving": "Moving to {{name}}… It takes no new messages until the move ends."
   },
   "shareImage": {
     "title": "Share Conversation",

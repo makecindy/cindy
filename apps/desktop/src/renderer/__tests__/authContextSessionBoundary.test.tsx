@@ -79,6 +79,7 @@ vi.mock('@/lib/localCatalogSnapshot', () => ({
 vi.mock('@/lib/memorySettingsStore', () => ({
   setMemorySettingsOwner: mocks.setMemorySettingsOwner,
   bootstrapMemorySettingsFromMain: mocks.bootstrapMemorySettingsFromMain,
+  observeMemorySettingsChanges: () => () => {},
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),

@@ -228,21 +228,28 @@ function taskCreatorProjectKey(folder: string, deviceId?: string | null): string
   return JSON.stringify(['project', deviceId ?? null, folder]);
 }
 
+/** Companion-led collaboration Lead task: owned by its Leader companion (Workers stay hidden). */
+function isCompanionCollabLead(session: Session): boolean {
+  return session.companion?.role === 'collab' && session.orcaRole !== 'worker';
+}
+
 export function matchesTaskCreators(
   session: Session,
   selected: 'all' | 'none' | readonly string[],
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
   if (selected === 'all') return true;
-  // A task belongs to a teammate when it runs in the teammate's project or the teammate opened it.
+  // A task belongs to a teammate when it runs in the teammate's project, the teammate leads it, or the teammate opened it.
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
-  const creators = isTeammateTaskSession(session) && session.companion
+  const creators = (isTeammateTaskSession(session) || isCompanionCollabLead(session)) && session.companion
     ? index.get(`creator:${taskBotKey({ id: session.companion.id, deviceId: session.deviceLinkDeviceId })}`)
     : folder !== null
       ? index.get(taskCreatorProjectKey(folder, session.deviceLinkDeviceId))
       : (index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId))
         ?? index.get(taskCreatorAnyDeviceSessionKey(session.id)));
-  if (selected === 'none') return !isTeammateTaskSession(session) && folder === null && !creators?.size;
+  if (selected === 'none') {
+    return !isTeammateTaskSession(session) && !isCompanionCollabLead(session) && folder === null && !creators?.size;
+  }
   return selected.some(key => creators?.has(key));
 }
 
@@ -289,6 +296,13 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
         ? remote.find(bot => bot.deviceId === session.deviceLinkDeviceId && bot.id === session.companion!.id)
         : profiles.find(bot => bot.id === session.companion!.id && !bot.hiddenAt && bot.status !== 'deleting');
       return owner ? [{ ...owner, taskRelation: 'owned' as const }] : [];
+    }
+    if (isCompanionCollabLead(session) && session.companion
+      && (session.status === 'active' || session.status === 'archived')) {
+      const owner = session.deviceLinkDeviceId
+        ? remote.find(bot => bot.deviceId === session.deviceLinkDeviceId && bot.id === session.companion!.id)
+        : profiles.find(bot => bot.id === session.companion!.id && !bot.hiddenAt && bot.status !== 'deleting');
+      return owner ? [{ ...owner, taskRelation: 'created' as const }] : [];
     }
     if (!session.deviceLinkDeviceId) {
       const identities = new Map<string, TaskBotIdentity>(local.map(bot => [bot.id, bot]));

@@ -209,4 +209,26 @@ describe('ModelGroupsPickerSection', () => {
       setItemSpy.mockRestore();
     }
   });
+
+  // 回归：已有同步收藏记录 + 两个旧本机收藏 + 写满时，每次失败的写仍会通知订阅者；迁移不得被自己的写通知重入，
+  // 否则 dev / cheap 轮流顶掉对方、递归到爆栈，选择器卡死。Tier: unit。
+  it('does not re-enter the legacy migration on its own failed writes', () => {
+    localStorage.setItem(__STORAGE_KEY, JSON.stringify({ uidSeq: 1, items: [] }));
+    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev', 'cheap']));
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    try {
+      const picker = { config, active: null, onSelect: vi.fn() };
+      const view = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
+      // 每个旧收藏最多尝试写一次。
+      expect(setItemSpy.mock.calls.filter(([key]) => key === __STORAGE_KEY).length).toBeLessThanOrEqual(2);
+      expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(view.container.querySelector('[data-model-group-favorite="cheap"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem('cindy:modelGroupFavorites:v1:owner-a')).toBe(JSON.stringify(['dev', 'cheap']));
+      view.unmount();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
 });

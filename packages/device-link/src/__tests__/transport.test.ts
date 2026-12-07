@@ -168,4 +168,47 @@ describe('adaptive retransmit interval', () => {
     for (let i = 0; i < 20; i += 1) updateRetransmitEstimate(estimate, 300);
     expect(retransmitBaseMs(estimate, 2_000)).toBe(2_000);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：updateDeliveryEstimate + reliableRetryDelayMs。慢链路大消息经历
+  //   attempts > 1 后，仍保守吸收真实慢吞吐观测（冷启动立即学习、快→慢调和收敛、绝不借重传高估、
+  //   极端断流有下限保护），避免估速器永久停在默认乐观档导致后续大包持续重传。
+  // - Bug／规则依据：航班弱网（16–38 KB/s）首个大包重传后 deliveryBytesPerMs 永不更新的实测缺陷。
+  // - 现有覆盖缺口：此前仅测 attempts === 1 样本，未覆盖 attempts > 1 的冷启动学习、调和收敛、不抬高与下限钳制。
+  // - 最小失败输入：200 KiB 在 40s 确认且 attempts=2（冷启动 / 从 100 B/ms 降速 / 64 KiB 120s 极端断流）。
+  // - tier：unit（纯函数计算，<5ms）。
+  it('conservatively learns slow bandwidth from retransmitted deliveries without overestimating fast links', () => {
+    // Cold start on a slow ~5 KiB/s flight link: first 200 KiB delivery took 40s across 2 attempts.
+    const cold: RetransmitEstimate = { srttMs: null, rttVarMs: 0 };
+    updateDeliveryEstimate(cold, 200 * 1024, 40_000, 2);
+    expect(cold.deliveryBytesPerMs).toBeCloseTo((200 * 1024) / 40_000, 5);
+    expect(reliableRetryDelayMs(cold, 2_000, 13, 1, 200 * 1024)).toBe(60_000);
+
+    // Retransmitted samples must never raise an existing slower estimate.
+    const slowBaseline = cold.deliveryBytesPerMs!;
+    updateDeliveryEstimate(cold, 200 * 1024, 10_000, 2);
+    expect(cold.deliveryBytesPerMs).toBe(slowBaseline);
+
+    // Invalid attempts are ignored.
+    updateDeliveryEstimate(cold, 200 * 1024, 50_000, 0);
+    updateDeliveryEstimate(cold, 200 * 1024, 50_000, Number.NaN);
+    expect(cold.deliveryBytesPerMs).toBe(slowBaseline);
+
+    // Transition from a fast link (100 B/ms) to a slow link (5 KiB/s): harmonic blend converges
+    // within 2 samples instead of staying pinned near 100 B/ms, while a single transient loss on
+    // a fast link still recovers immediately on the next first-attempt ACK.
+    const degraded: RetransmitEstimate = { srttMs: null, rttVarMs: 0, deliveryBytesPerMs: 100 };
+    updateDeliveryEstimate(degraded, 200 * 1024, 40_000, 2);
+    expect(degraded.deliveryBytesPerMs).toBeLessThan(12);
+    expect(reliableRetryDelayMs(degraded, 2_000, 13, 1, 200 * 1024)).toBeGreaterThan(26_000);
+    // First-attempt fast delivery recovers upward.
+    const slowed = degraded.deliveryBytesPerMs!;
+    updateDeliveryEstimate(degraded, 200 * 1024, 2_000, 1);
+    expect(degraded.deliveryBytesPerMs).toBeGreaterThan(slowed);
+
+    // Extreme outage outlier on attempts > 1 is floored so one stall cannot pin goodput near zero.
+    const outage: RetransmitEstimate = { srttMs: null, rttVarMs: 0 };
+    updateDeliveryEstimate(outage, 64 * 1024, 120_000, 4);
+    expect(outage.deliveryBytesPerMs).toBe(2);
+  });
 });

@@ -59,41 +59,41 @@ export function CompanionListRow({
   const date = trailing.kind === 'time' && trailing.timestamp !== undefined ? new Date(trailing.timestamp) : undefined;
   const validDate = date && Number.isFinite(date.getTime()) ? date : undefined;
   const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
-  const rowContent = (
+  const hasInlineSuffix = Boolean(titleBadge || device);
+  const fillsTitleRow = !titleBadge || Boolean(device);
+  const bodyContent = (
     <>
-      <View style={styles.avatar}>{avatar}</View>
-      <View style={[styles.body, !trailingAction && !last && styles.divider]}>
-        <View style={styles.titleRow}>
-          <Text numberOfLines={1} style={styles.title}>{title}</Text>
-          {titleBadge}
-          {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
-          <View style={styles.spacer} />
-          <View style={styles.trailing}>
-            {trailing.kind === 'working'
-              ? <SessionRightSpinner testID="companion.row.working" />
-              : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
-          </View>
+      <View style={styles.titleRow}>
+        <Text numberOfLines={1} style={[styles.title, !hasInlineSuffix && styles.titleFill]}>{title}</Text>
+        {titleBadge}
+        {device ? <Text numberOfLines={1} style={[styles.device, styles.deviceFill]}>{`· ${device}`}</Text> : null}
+        <View style={fillsTitleRow ? styles.trailingGap : styles.spacer} />
+        <View style={styles.trailing}>
+          {trailing.kind === 'working'
+            ? <SessionRightSpinner testID="companion.row.working" />
+            : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
         </View>
-        <View style={styles.previewRow}>
-          {typeof preview === 'string'
-            ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
-              {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
-              {preview}
-            </Text>
-            : <View style={styles.previewSlot}>{preview}</View>}
-          {unread ? unreadCount !== undefined
-            ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
-              {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
-            </Text>
-            : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
-        </View>
+      </View>
+      <View style={styles.previewRow}>
+        {typeof preview === 'string'
+          ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
+            {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
+            {preview}
+          </Text>
+          : <View style={styles.previewSlot}>{preview}</View>}
+        {unread ? unreadCount !== undefined
+          ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
+            {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
+          </Text>
+          : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
     </>
   );
   if (!trailingAction) {
     return <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
       disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, pressed && !disabled && styles.pressed]} testID={testID}>
-      {rowContent}
+      <View style={styles.avatar}>{avatar}</View>
+      <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
     </Pressable>;
   }
   return (
@@ -101,32 +101,7 @@ export function CompanionListRow({
       <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
         disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
         <View style={styles.avatar}>{avatar}</View>
-        <View style={[styles.bodyWithAction, !last && styles.divider]}>
-          <View style={styles.titleRow}>
-            <Text numberOfLines={1} style={styles.title}>{title}</Text>
-            {titleBadge}
-            {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
-            <View style={styles.spacer} />
-            <View style={styles.trailing}>
-              {trailing.kind === 'working'
-                ? <SessionRightSpinner testID="companion.row.working" />
-                : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
-            </View>
-          </View>
-          <View style={styles.previewRow}>
-            {typeof preview === 'string'
-              ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
-                {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
-                {preview}
-              </Text>
-              : <View style={styles.previewSlot}>{preview}</View>}
-            {unread ? unreadCount !== undefined
-              ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
-                {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
-              </Text>
-              : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
-          </View>
-        </View>
+        <View style={[styles.bodyWithAction, !last && styles.divider]}>{bodyContent}</View>
       </Pressable>
       <View style={[styles.trailingActionSlot, !last && styles.divider]}>
         {trailingAction}
@@ -165,9 +140,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: lineHeight.listTitle },
   // Home list rhythm exception (mobile guide §3): 18/28 title, 15/26 preview, 13/22 metadata.
   title: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.medium },
+  // Fill remaining width when no inline badge/device suffix follows, avoiding zero-slack intrinsic truncation on Android Fabric.
+  titleFill: { flex: 1, minWidth: 0 },
   // Aligned to the title line (alignment exception): the name keeps its width, the computer name truncates first.
   device: { flexShrink: 3, color: colors.textTertiary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.regular },
+  deviceFill: { flexGrow: 1, minWidth: 0 },
   spacer: { flexGrow: 1, minWidth: spacing.sm },
+  trailingGap: { width: spacing.sm },
   trailing: { minWidth: COMPANION_ROW_DOT_SIZE, alignItems: 'flex-end', justifyContent: 'center' },
   time: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.regular, fontVariant: ['tabular-nums'] },
   previewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, height: lineHeight.subtitle },

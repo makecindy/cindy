@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "질문 탐색",
+    "current": "보는 중",
+    "loadEarlier": "이전 질문 불러오기",
+    "loading": "불러오는 중…",
+    "count_one": "{{count}}개",
+    "count_other": "{{count}}개",
+    "attachments_one": "첨부 {{count}}개",
+    "attachments_other": "첨부 {{count}}개",
+    "all": "전체",
+    "mine": "내 질문",
+    "showAll": "모든 질문 보기",
+    "onlyMine": "내 질문만 보기"
+  },
   "githubPrs": {
     "status": {
       "open": "열림",
@@ -331,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "이 작업은 이제 {{name}}에서 계속됩니다. 여기는 읽기 전용입니다.",
+    "taskMoving": "{{name}}(으)로 옮기는 중… 옮기기가 끝날 때까지 새 메시지를 받지 않습니다.",
     "thinking": "생각 중…",
     "replyStreaming": "생성 중…",
     "tokenCount": "{{tokens}} tok",

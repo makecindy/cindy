@@ -584,7 +584,7 @@ function isHookUserRow(message: MessageRenderSourceMessageLike): boolean {
  * 子代理归属判定:desktop 投影出顶层 parentToolUseId;mobile / main 原始行只有
  * agentMeta.parentUuid。二者任一存在即视为子代理内部消息。
  */
-function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
+export function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
   const explicit =
     message.parentToolUseId ??
     message.agentMeta?.parentToolUseId ??

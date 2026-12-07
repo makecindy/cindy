@@ -58,42 +58,55 @@ export function usePendingOutboxActions({
   const removeOutboxItem = useCallback((clientId: string) => {
     const record = findDurableOutboxRecord(clientId);
     if (!record || record.historyConfirmation === 'requested') return;
-    const unconfirmed = record.historyConfirmation === 'unconfirmed';
     const owner = getMobileAuthOwner();
     // Until creation succeeds, this row also owns the recovery form for every later message.
     if (hasUncreatedHostSession(record)) {
       setError(t('session.outbox.creationRecoveryRequired'));
       return;
     }
-    // 删除发送失败的消息不可撤销:先确认(破坏性按钮),确认后才真正移除。
-    const confirmRemove = () => {
-      if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId
-          || findDurableOutboxRecord(clientId) !== record) return;
-      setQueueSelectedClientId(null);
-      const remove = async () => {
-        if (unconfirmed) {
-          await mobileDurableOutbox.discardUnconfirmed(record);
-          endOutboxBackgroundSend(record);
-        } else if (isDurableOutboxUnsent(record)) {
-          endOutboxBackgroundSend(record);
-          await mobileDurableOutbox.update(record, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined });
-        } else {
-          endOutboxBackgroundSend(record);
-          await mobileDurableOutbox.update(record, { cancelRequested: true, state: 'confirming' });
+    const showConfirm = (unconfirmed: boolean) => {
+      const confirmRemove = () => {
+        if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+        // Delivery replaces the record as it progresses, even while the alert is open.
+        const latest = findDurableOutboxRecord(clientId);
+        if (!latest || latest.historyConfirmation === 'requested') return;
+        if (hasUncreatedHostSession(latest)) {
+          setError(t('session.outbox.creationRecoveryRequired'));
+          return;
         }
+        // Local-only discard and cancellation have different consequences.
+        const latestUnconfirmed = latest.historyConfirmation === 'unconfirmed';
+        if (latestUnconfirmed !== unconfirmed) {
+          showConfirm(latestUnconfirmed);
+          return;
+        }
+        setQueueSelectedClientId(null);
+        const remove = async () => {
+          if (unconfirmed) {
+            await mobileDurableOutbox.discardUnconfirmed(latest);
+            endOutboxBackgroundSend(latest);
+          } else if (isDurableOutboxUnsent(latest)) {
+            endOutboxBackgroundSend(latest);
+            await mobileDurableOutbox.update(latest, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined });
+          } else {
+            endOutboxBackgroundSend(latest);
+            await mobileDurableOutbox.update(latest, { cancelRequested: true, state: 'confirming' });
+          }
+        };
+        void remove().catch((err) => {
+          if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) setError(formatRemoteError(err));
+        });
       };
-      void remove().catch((err) => {
-        if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) setError(formatRemoteError(err));
-      });
+      Alert.alert(
+        t('session.outbox.deleteConfirmTitle'),
+        t(unconfirmed ? 'session.outbox.deleteUnconfirmedBody' : 'session.outbox.deleteConfirmBody'),
+        [
+          { text: t('session.common.cancel'), style: 'cancel' },
+          { text: t('session.common.delete'), style: 'destructive', onPress: confirmRemove },
+        ],
+      );
     };
-    Alert.alert(
-      t('session.outbox.deleteConfirmTitle'),
-      t(unconfirmed ? 'session.outbox.deleteUnconfirmedBody' : 'session.outbox.deleteConfirmBody'),
-      [
-        { text: t('session.common.cancel'), style: 'cancel' },
-        { text: t('session.common.delete'), style: 'destructive', onPress: confirmRemove },
-      ],
-    );
+    showConfirm(record.historyConfirmation === 'unconfirmed');
   }, [findDurableOutboxRecord, outboxSessionAliveRef, sessionId, setError, setQueueSelectedClientId, t]);
   return { findDurableOutboxRecord, retryOutboxItem, removeOutboxItem };
 }

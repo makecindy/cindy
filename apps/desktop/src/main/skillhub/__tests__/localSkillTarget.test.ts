@@ -95,6 +95,27 @@ describe('local Skill removal targets', () => {
       .toMatchObject({ operationPath: fs.realpathSync.native(source), linkOnly: false });
   });
 
+  it('keeps a discovered alias pending when its link is temporarily unreadable', () => {
+    const source = directory('.agents', 'skills', 'pending-alias');
+    const alias = path.join(root, '.claude', 'skills', 'nickname');
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    fs.symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const native = fs.realpathSync.native;
+    let injected = 0;
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((...args: Parameters<typeof native>) => {
+      if (args[0] === alias && !injected) {
+        injected++;
+        throw Object.assign(new Error('fixture read contention'), { code: 'EBUSY' });
+      }
+      return Reflect.apply(native, fs.realpathSync, args);
+    }) as typeof native);
+    try {
+      const target = inspectLocalSkillTarget(source, [source, alias]);
+      expect(target?.aliases).toEqual([source]);
+      expect(target?.pendingAliases).toEqual([alias]);
+    } finally { realpath.mockRestore(); }
+  });
+
   it('detects replacement of a directory after the confirmation snapshot', () => {
     const dir = directory('.claude', 'skills', 'replace');
     const target = inspectLocalSkillTarget(dir, [dir])!;
