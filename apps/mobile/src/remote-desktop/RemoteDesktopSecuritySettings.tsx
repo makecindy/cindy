@@ -45,9 +45,7 @@ export interface RemoteDesktopSecuritySettingsProps {
   onBiometricVerification(value: boolean): void;
   idleTimeoutMinutes?: number;
   idleTimeoutAvailable?: boolean;
-  /** The host applies its own away time (docs/product-rules/privacy-screen.md); no idle setting here. */
   hostIdle?: boolean;
-  /** How the host protects itself on exit; decides the wording. */
   exitProtection?: "privacy-screen" | "lock";
   onIdleTimeout?(minutes: number): void;
   lockOnExit?: boolean;
@@ -67,13 +65,11 @@ export interface RemoteDesktopSecuritySettingsProps {
   safetyNotice?: string | null;
 }
 
-/** Values are confirmed native vault state, never optimistic password-save state. */
 export function RemoteDesktopSecuritySettings(
   props: RemoteDesktopSecuritySettingsProps,
 ) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  // 说明档(13/18,二级字色);报错说明同字号改用 errorText。
   const hint = {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
@@ -249,7 +245,6 @@ export function RemoteDesktopSecuritySettings(
             )}
           </Text>
           {props.lockOnExitAvailable && props.exitProtection === "lock" && (
-            // The host offers a privacy screen but it is off: say where to turn it on.
             <Text style={hint}>{t("remoteDesktop.lockedEnablePrivacyHint")}</Text>
           )}
         </View>
@@ -264,7 +259,6 @@ export function RemoteDesktopSecuritySettings(
           />
         </View>
       </View>
-      {/* Hosts with their own away time decide idle protection themselves. */}
       {!props.hostIdle && (
         <View style={{ padding: spacing.md, gap: spacing.sm }}>
           <Text

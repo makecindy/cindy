@@ -1,20 +1,3 @@
-/**
- * One-time retirement of legacy per-teammate `teammate-memory-review` automations.
- *
- * Earlier V2 builds installed one `teammate-memory-review` project automation (running daily at
- * 03:30 with `persistentSession: true`) into every teammate's workspace. That produced N daily
- * schedules, N `.memory-review-check-v1.cjs` scripts, lingering review sessions in the sidebar,
- * and empty `Buddy <name>` project folders in `recentWorkdirs`.
- *
- * Replaced by the single host-managed, cadence-controlled Global Memory & Skill Tidy service
- * (`globalMemoryTidy.ts`). This migration safely cleans up only untouched bundled reviews:
- *  - removes `teammate-memory-review` from `workspace/.cindy/automations/schedules.json` and DB;
- *  - deletes untouched `.memory-review-check-v1.cjs` and `.memory-review-state-v1.json`;
- *  - archives pure automated review sessions (never touching canonical/thread/group/channel
- *    sessions or sessions with human user messages);
- *  - removes redundant empty teammate workspace entries from `recentWorkdirs` when no active
- *    project tasks remain there (leaving all workspace files, memories, skills and Git intact).
- */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -34,17 +17,17 @@ export const LEGACY_REVIEW_CONFIG_ID = 'teammate-memory-review';
 const BUNDLED_REVIEW_CRON = '30 3 * * *';
 const BUNDLED_HOOK_TIMEOUT_MS = 10_000;
 const BUNDLED_REVIEW_TITLE_SUFFIXES = [
-  'Review memory', // en
-  '整理记忆', // zh-CN
-  '整理記憶', // zh-TW
-  '理记', // zh-Hans-x-lzh
-  '理記', // zh-Hant-x-lzh
-  '記憶を整理', // ja
-  '기억 정리', // ko
-  'Erinnerungen ordnen', // de
-  'Ordenar memoria', // es
-  'Ranger la mémoire', // fr
-  'Organizar memória', // pt-BR, pt-PT
+  'Review memory',
+  '整理记忆',
+  '整理記憶',
+  '理记',
+  '理記',
+  '記憶を整理',
+  '기억 정리',
+  'Erinnerungen ordnen',
+  'Ordenar memoria',
+  'Ranger la mémoire',
+  'Organizar memória',
 ] as const;
 const KNOWN_PROJECT_SCHEDULE_KEYS = new Set([
   'id',
@@ -110,24 +93,12 @@ function isBundledMemoryReviewTitle(
 }
 
 export interface UntouchedBundledReviewOptions {
-  /** When known, require the entire generated prompt for this teammate. */
   botId?: string;
-  /** Machine local IANA timezone used when bundled schedules were created (defaults to host timezone). */
   localTimezone?: string;
-  /** Optional explicit expected localized title(s) in addition to the 12 bundled locale templates. */
   expectedNames?: readonly string[];
-  /** DB rows contain Loader-resolved defaults, rather than an explicit project declaration. */
   savedSchedule?: boolean;
 }
 
-/**
- * True ONLY when a `teammate-memory-review` config is still Cindy's untouched supplied review.
- *
- * Uses closed-set validation across every `ProjectScheduleConfig` field so any owner customization
- * made via `ScheduleFormDialog` or direct JSON edit (title, timezone, manual/recurring/expireAt,
- * worktree/session/silent flags, notify channels, model/engine routing, prompt, hook command or
- * timeout, or unknown future fields) causes the review to be preserved intact.
- */
 export function isUntouchedBundledMemoryReview(
   config: Partial<ProjectScheduleConfig> & { id: string },
   checkScriptContent: string | null,
@@ -135,17 +106,14 @@ export function isUntouchedBundledMemoryReview(
 ): boolean {
   if (config.id !== LEGACY_REVIEW_CONFIG_ID) return false;
 
-  // Reject any unknown defined property so future user-editable fields are conservatively preserved.
   for (const [key, value] of Object.entries(config as Record<string, unknown>)) {
     if (value !== undefined && !KNOWN_PROJECT_SCHEDULE_KEYS.has(key)) return false;
   }
 
-  // Prompt and title must match Cindy's bundled template (using the same teammate name).
   const promptName = extractBundledMemoryReviewPromptName(config.prompt, options?.botId);
   if (!promptName) return false;
   if (!isBundledMemoryReviewTitle(config.name, promptName, options?.expectedNames)) return false;
 
-  // Schedule timing, timezone, recurrence, expiry, and manual mode must remain untouched.
   if (config.cronExpr !== BUNDLED_REVIEW_CRON) return false;
   const localTimezone = options?.localTimezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   if (config.timezone !== undefined && config.timezone !== localTimezone) return false;
@@ -154,7 +122,6 @@ export function isUntouchedBundledMemoryReview(
   if (config.manual === true) return false;
   if (config.recurring === false) return false;
 
-  // Execution flags and notifications must remain at bundled defaults.
   if (config.useWorktree === true) return false;
   if (config.persistentSession === false) return false;
   if (config.silentWhenIdle === false) return false;
@@ -169,7 +136,6 @@ export function isUntouchedBundledMemoryReview(
     if (desktopChanged || config.notify.feishu || config.notify.wecomGroup) return false;
   }
 
-  // Any explicit model/engine/provider/device override or opt-out of followTeammateModel => preserve.
   if (
     config.model
     || (options?.savedSchedule ? config.agentKind !== 'claude-code' : config.agentKind)
@@ -196,11 +162,9 @@ export function isUntouchedBundledMemoryReview(
     const cmd = typeof config.preRunHook.command === 'string' ? config.preRunHook.command.trim() : '';
     const bundledCommand = cmd === MEMORY_REVIEW_HOOK_COMMAND || cmd === LEGACY_MEMORY_REVIEW_HOOK_COMMAND;
     if (!bundledCommand) return false;
-    // Missing script or exact untouched bundled script => safe to retire. Owner-edited script => preserve.
     if (checkScriptContent !== null && !isBundledMemoryReviewCheckScript(checkScriptContent)) return false;
     return true;
   }
-  // No preRunHook (earliest bundled version before hook existed): check script must not be owner-customized.
   if (checkScriptContent !== null && !isBundledMemoryReviewCheckScript(checkScriptContent)) return false;
   return true;
 }
@@ -210,28 +174,23 @@ export interface LegacyReviewScheduleRow {
   workingDir: string | null;
   targetSessionId: string | null;
   projectConfigId: string | null;
-  /** Saved fields including Loader-resolved engine and desktop-notification defaults. */
   savedDefinition?: Partial<ProjectScheduleConfig>;
 }
 
 export interface LegacyReviewRetirementDeps {
   ownerRoot: string;
   assertCurrent: () => void;
-  /** Every local-home teammate workspace directory (demoted copies excluded). */
   listLocalTeammateWorkspaces(): Promise<string[]>;
   loadProjectSchedules(workingDir: string): Promise<ProjectScheduleConfig[] | null>;
   removeProjectSchedule(workingDir: string, configId: string): Promise<void>;
   listLegacyReviewSchedules(): Promise<LegacyReviewScheduleRow[]>;
   listRunSessionIds(scheduleId: string): Promise<string[]>;
   deleteSchedule(scheduleId: string): Promise<void>;
-  /** Returns true only when the session is a pure automated review session safe to archive. */
   isSafeAutoReviewSession(sessionId: string): Promise<boolean>;
   archiveSession(sessionId: string): Promise<boolean>;
-  /** Returns true when the workspace still has at least one active non-bot project session. */
   hasActiveProjectTasks(workingDir: string): Promise<boolean>;
   removeRecentWorkdir(workingDir: string): Promise<boolean>;
   notifyRecentWorkdirsChanged?(workingDir: string): void;
-  /** Optional local IANA timezone override (primarily for deterministic tests). */
   localTimezone?: string;
   log?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
@@ -286,7 +245,6 @@ export async function retireLegacyTeammateMemoryReviews(
   const dbSchedules = await deps.listLegacyReviewSchedules();
   deps.assertCurrent();
 
-  // Union of all local teammate workspaces plus any teammate workspace referenced by a DB schedule row.
   const allWorkspaces = new Map<string, string>();
   for (const dir of workspaces) {
     const resolved = path.resolve(dir);
@@ -324,7 +282,6 @@ export async function retireLegacyTeammateMemoryReviews(
     const projectReview = configs?.find((c) => c.id === LEGACY_REVIEW_CONFIG_ID);
     const matchingDbRows = dbSchedules.filter((row) => sameDir(row.workingDir, workingDir));
 
-    // Decide whether this teammate has an untouched bundled review (or leftover orphaned check/DB row).
     let customPreserved = false;
     if (projectReview) {
       if (!isUntouchedBundledMemoryReview(projectReview, checkContent, { localTimezone: deps.localTimezone })) {
@@ -340,13 +297,11 @@ export async function retireLegacyTeammateMemoryReviews(
         checkContent,
         { localTimezone: deps.localTimezone, savedSchedule: true },
       ))) {
-      // Missing project files do not erase customization already saved in the DB.
       customPreserved = true;
       summary.preservedCustom += 1;
     }
 
     if (!customPreserved) {
-      // 1. Archive pure automated sessions created by the legacy review schedules.
       const candidateSessionIds = new Set<string>();
       for (const row of matchingDbRows) {
         if (row.targetSessionId) candidateSessionIds.add(row.targetSessionId);
@@ -374,7 +329,6 @@ export async function retireLegacyTeammateMemoryReviews(
         }
       }
 
-      // 2. Remove schedule from workspace/.cindy/automations/schedules.json and scheduler DB.
       if (projectReview) {
         try {
           await deps.removeProjectSchedule(workingDir, LEGACY_REVIEW_CONFIG_ID);
@@ -395,7 +349,6 @@ export async function retireLegacyTeammateMemoryReviews(
         }
       }
 
-      // 3. Remove untouched bundled check script and its state file.
       if (checkContent !== null && isBundledMemoryReviewCheckScript(checkContent)) {
         try {
           await fs.rm(checkFile, { force: true });
@@ -415,7 +368,6 @@ export async function retireLegacyTeammateMemoryReviews(
       }
     }
 
-    // 4. Clean up redundant empty teammate workspace entries from recentWorkdirs.
     let hasTasks = true;
     try {
       hasTasks = await deps.hasActiveProjectTasks(workingDir);

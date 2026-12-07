@@ -1,22 +1,16 @@
-//! Physical keyboard-set helpers shared by the hook and startup snapshot.
-//!
-//! The hook only sees later events. Helper start / restart must seed the same
-//! sets from the current physical key state, or an already-held ordinary key
-//! looks like "no other keys" and a later F-keydown is treated as a bare press.
-
 pub fn modifier_bit(vk: u32) -> u32 {
     match vk {
-        0x10 => 1 << 0,  // VK_SHIFT
-        0xA0 => 1 << 1,  // VK_LSHIFT
-        0xA1 => 1 << 2,  // VK_RSHIFT
-        0x11 => 1 << 3,  // VK_CONTROL
-        0xA2 => 1 << 4,  // VK_LCONTROL
-        0xA3 => 1 << 5,  // VK_RCONTROL
-        0x12 => 1 << 6,  // VK_MENU
-        0xA4 => 1 << 7,  // VK_LMENU
-        0xA5 => 1 << 8,  // VK_RMENU
-        0x5B => 1 << 9,  // VK_LWIN
-        0x5C => 1 << 10, // VK_RWIN
+        0x10 => 1 << 0,
+        0xA0 => 1 << 1,
+        0xA1 => 1 << 2,
+        0x11 => 1 << 3,
+        0xA2 => 1 << 4,
+        0xA3 => 1 << 5,
+        0x12 => 1 << 6,
+        0xA4 => 1 << 7,
+        0xA5 => 1 << 8,
+        0x5B => 1 << 9,
+        0x5C => 1 << 10,
         _ => 0,
     }
 }

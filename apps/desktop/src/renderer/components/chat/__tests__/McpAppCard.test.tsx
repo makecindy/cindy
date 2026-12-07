@@ -89,8 +89,6 @@ const allPluginUiRegions = {
 };
 const digest = webcrypto.subtle.digest.bind(webcrypto.subtle);
 const pendingDigests: Promise<ArrayBuffer>[] = [];
-// The real presenter owns demand: no visible View means no state subscription;
-// updates coalesce before IPC and leaving releases the source (unit).
 it('subscribes only for a live View and coalesces context without reopening it', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -127,8 +125,6 @@ it('subscribes only for a live View and coalesces context without reopening it',
   } finally { if (container.hasChildNodes()) await act(async () => root.unmount()); container.remove(); }
 });
 
-// Unit: the real card owns one isolated frame per native click. Its second
-// handshake must release the frame rather than rerunning a one-shot action.
 it('releases an inline composer action on a second handshake and keeps the editor unobscured', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -156,11 +152,6 @@ it('releases an inline composer action on a second handshake and keeps the edito
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// 测试价值
-// - 生产入口与结果：真实 McpAppCard iframe 挂载和主题/容器变化，观察外层 iframe 底色。
-// - Bug／规则依据：离开任务时子画面缺帧会露出 iframe 自身底色，底色应跟随最近的不透明卡片背景。
-// - 现有缺口：已有测试覆盖 iframe 生命周期，却没有覆盖缺帧时的背景兜底或主题切换。
-// - 最小输入与 tier：一张可见卡片、一次背景切换和一次无关上下文更新，renderer unit。
 it('paints the iframe backdrop from the nearest card background without recomputing on context updates', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -189,8 +180,6 @@ it('paints the iframe backdrop from the nearest card background without recomput
     await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
     const frame = container.querySelector('iframe')!;
     expect(frame.style.backgroundColor).toBe('rgb(18, 18, 18)');
-    // PR #12124, renderer unit: mount under a dark Cindy theme, then switch
-    // before App initialization. Reassigning src here would discard its document.
     expect(new URL(frame.src).searchParams.get('scheme')).toBe('dark');
     const setSrc = vi.spyOn(HTMLIFrameElement.prototype, 'src', 'set');
     const post = vi.spyOn(frame.contentWindow!, 'postMessage');
@@ -205,7 +194,6 @@ it('paints the iframe backdrop from the nearest card background without recomput
     expect(container.querySelector('iframe')).toBe(frame);
     expect(setSrc).not.toHaveBeenCalled();
 
-    // A same-mode theme switch changes only data-theme (ThemeService.applyTheme).
     container.style.backgroundColor = 'rgb(240, 236, 228)';
     await act(async () => {
       document.documentElement.dataset.theme = 'warm-light';
@@ -230,11 +218,6 @@ it('paints the iframe backdrop from the nearest card background without recomput
   }
 });
 
-// Renderer unit through the real card lifecycle. The fallback stays on the iframe
-// for the App's lifetime, so it must equal what is already visible behind it.
-// Painting the body color hid the wallpaper, and painting a translucent layer
-// doubled it. Minimal failing inputs: an active wallpaper canvas, a translucent
-// ancestor, and an image-backed ancestor.
 it('keeps the iframe transparent over wallpaper, translucent and image backgrounds', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -331,8 +314,6 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
-  // CI 41649027355: a prior card's asynchronous failure log can otherwise reach
-  // the next test's electronAPI spy. Drain real hashing before replacing globals.
   await Promise.all(pendingDigests);
   pendingDigests.length = 0;
   vi.useRealTimers();
@@ -349,9 +330,6 @@ afterEach(async () => {
   delete (window as Window & { __xdtHiddenAnimationGateLastHidden?: boolean }).__xdtHiddenAnimationGateLastHidden;
 });
 
-// Window visibility regression: document.visibilityState remains visible when
-// Electron disables background throttling. The existing controller cleanup is
-// the observable stop point for both local and remote cards.
 it('treats a hidden main window as offscreen for local and remote cards, then rebuilds on restore', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -386,14 +364,6 @@ it('treats a hidden main window as offscreen for local and remote cards, then re
   } finally { hiddenWindow.__xdtHiddenAnimationGateLastHidden = undefined; await act(async () => root.unmount()); container.remove(); }
 });
 
-// 测试价值
-// - 生产入口与结果：真实 McpAppCard iframe 生命周期；观察 opacity、pointer-events、aria-busy 和高度。
-// - Bug／规则依据：PR-A 闪屏规划与 engineering-conventions §7/§8；旧卡片在重建时立即暴露空框。
-// - 现有缺口：原有测试只验证 iframe 创建/销毁和高度回调，没有验证就绪前的可见性门。
-// - 最小输入与 tier：一次初始化、结果标记、尺寸通知和 150ms 假时钟；renderer unit。
-// PR-A readiness contract: the real card owns iframe visibility while the
-// sandbox supplies host-owned handshake/result markers. This prevents an empty
-// reconnect frame from being exposed without adding a second transport.
 it('keeps a reconnecting iframe inert until initialization, result, and size are ready', async () => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -502,7 +472,6 @@ it('reveals static pages quickly and enforces the total reveal deadline', async 
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// Review P1, unit: the real card and controller share the bound document lifecycle.
 it.each([undefined, 'document-load'] as const)('uses the bound Session readiness mode %s', async (readyWhen) => {
   vi.useFakeTimers();
   state.realController = true;
@@ -550,9 +519,6 @@ it.each([undefined, 'document-load'] as const)('uses the bound Session readiness
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// 2026-11-27 page chrome correction (unit): a visible task App uses the native
-// recovery action only when its provider becomes unavailable, with no View or
-// passive read confirmation left. The normal readiness tests do not cover this surface.
 it.each(['Disabled', 'Uninstalled'])('offers plugin management only when the page provider is %s', async (reason) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -608,9 +574,6 @@ it('restores remembered heights and evicts the oldest cards at the cache limit',
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// 7affa20c883 removed sidebar height reuse. The chat-cache tests do not render
-// plugin panels. Unit: mount a sidebar View, measure it, then reopen before
-// the fresh iframe reports a size. A second owner must start at the cold height.
 it('reopens the same sidebar section at its measured height in memory', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -662,9 +625,6 @@ it('reopens the same sidebar section at its measured height in memory', async ()
   }
 });
 
-// Regression for Windows reconnects: a pre-result size is a transient loading
-// layout and must not replace the remembered outer height or enter the cache.
-// Desktop history regression, unit: drop renderer modules but keep the profile storage.
 it('restores the measured height before opening a historical card in a fresh renderer at a matching width', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -685,7 +645,6 @@ it('restores the measured height before opening a historical card in a fresh ren
     await act(async () => root.render(<McpAppCard {...props} />));
     await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
     const page = state.controllers.at(-1)!;
-    // A same-account repair advances the generation while this card stays mounted.
     setDataOwnerGeneration('layout-account');
     await act(async () => {
       page.message({ method: 'ui/notifications/initialized' });
@@ -712,14 +671,10 @@ it('restores the measured height before opening a historical card in a fresh ren
   }
 });
 
-// Task reopen regression (unit): the session sets its message width in a parent
-// layout effect. The fresh-renderer coverage above gives the card a stable width.
 it('restores a page of historical cards at the settled message width before writing their heights', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
-  // jsdom has no layout. Model the measured 906px content before the session
-  // applies its column width, and the content box inside the card's 1px border.
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 920, 800));
   const heightsDuringSecondRead: string[] = [];
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
@@ -750,7 +705,6 @@ it('restores a page of historical cards at the settled message width before writ
   const root = createRoot(container);
   try {
     await act(async () => root.render(<Session />));
-    // Reading B after committing A would force a second synchronous layout.
     expect(heightsDuringSecondRead).toContain('320px');
     expect(heightsDuringSecondRead).not.toContain('446px');
     const mounts = [...container.querySelectorAll<HTMLElement>('dialog > div:last-child')];
@@ -763,8 +717,6 @@ it('restores a page of historical cards at the settled message width before writ
   }
 });
 
-// Unit: the old fallback collapsed the restored frame to a spinner at 650ms.
-// The page can also report the spinner again while loading its initial state.
 it.each([false, true])('keeps a tall restored card through a slow initial render (repeated report: %s)', async repeated => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(914);
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -805,8 +757,6 @@ it.each([false, true])('keeps a tall restored card through a slow initial render
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// Unit: original confirmation page reported 2px before its initial tool-result;
-// at 3.8s the layout appeared, after the old 2s fallback had persisted 80px.
 it.each(['unchanged', 'short', 'silent', 'unmount', 'hung'])('waits for a slow initial tool then settles the %s page', async outcome => {
   let width = 912;
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width);
@@ -924,7 +874,6 @@ it('accepts a shorter initial page by a fixed deadline and restores it on reopen
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// A card without a tool result still uses initialized as its readiness gate.
 it('applies initialized sizes immediately when no result is required', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -942,10 +891,6 @@ it('applies initialized sizes immediately when no result is required', async () 
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// #6432: the real card must release a mounted View without letting cleanup
-// escape React. Existing jsdom tests lack moveBefore and close immediately.
-// Unit tier models its connected-node constraint and delays close; the browser
-// experiment separately verifies Chromium preserves the actual App document.
 it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-api'])(
   'finishes bounded View cleanup after %s', async (scenario) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -988,10 +933,8 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
           controller.message({ method: 'ui/notifications/size-changed', params: { height: 294 } });
         });
         expect(frame.style.opacity).toBe('1');
-        // jsdom has no layout. Supply the visible card's box before deleting its message tree.
         vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(32, 64, 640, 294));
       }
-      // The ancestor sandbox must also allow the inner App's submit event (G5).
       expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-forms');
       if (scenario === 'disconnected') frame.remove();
       if (scenario === 'failure-retry') {
@@ -1004,7 +947,6 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
         expect(container.querySelector('iframe')).not.toBe(frame);
         expect(container.querySelector('[role="alert"]')).toBeNull();
       } else {
-        // Delete the ancestor message tree, as session switching/virtualization does.
         await act(async () => root.render(null));
       }
       expect(controller.close).toHaveBeenCalledOnce();
@@ -1014,7 +956,6 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
         expect(frame.isConnected).toBe(true);
       }
       if (scenario === 'unmount') {
-        // While teardown is pending, keep the outgoing surface at its last size and hide it from input and paint.
         const style = getComputedStyle(frame);
         expect([style.width, style.height]).toEqual(['640px', '294px']);
         expect(style.opacity).toBe('0');
@@ -1037,10 +978,6 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
   },
 );
 
-// Unit through the real card lifecycle. Main can deliver an attachment the user
-// requested while teardown is in flight; the listener used to stop at unmount,
-// so the staged file reached no composer. Minimal failing input: one delivery
-// after unmount and before close() settles.
 it('keeps a composer delivery that crosses card teardown', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1080,10 +1017,6 @@ it('keeps a composer delivery that crosses card teardown', async () => {
   }
 });
 
-// Unit through the real card lifecycle and owner-scoped draft store. The listener
-// outlives unmount, so a delivery can land after an account switch and used to
-// enter the new owner's draft of a shared task ID. Minimal failing input: owner
-// a opens the card, the renderer switches to owner b, then the payload arrives.
 it('drops a composer delivery that arrives after an account switch', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1337,7 +1270,6 @@ it.each(['light', 'dark'])('keeps saved text readable after App failures and ret
     expect(container.textContent).toContain(saved);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('mcpApps.loadFailed');
     expect(container.querySelector('iframe, script')).toBeNull();
-    // Retry must remain observable even after the empty iframe area collapses.
     expect(observed).toBe(container.querySelector('dialog'));
     state.openError = undefined;
     await act(async () => container.querySelector('button')!.click());
@@ -1377,8 +1309,6 @@ it.each(['light', 'dark'])('keeps the live App mounted while entering and leavin
     const dialog = container.querySelector('dialog')!;
     const frame = dialog.querySelector('iframe')!;
     const appWindow = frame.contentWindow;
-    // JSDOM has no native modal/top-layer implementation; this suite covers
-    // the retained document and controller lifecycle, not browser Tab traversal.
     const close = vi.fn(() => dialog.removeAttribute('open'));
     const showModal = vi.fn(() => dialog.setAttribute('open', ''));
     Object.defineProperties(dialog, { close: { value: close }, showModal: { value: showModal } });
@@ -1391,7 +1321,6 @@ it.each(['light', 'dark'])('keeps the live App mounted while entering and leavin
     expect(showModal).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(dialog.querySelector('[data-exit-fullscreen]'));
     expect(dialog.querySelector('[data-exit-fullscreen]')?.textContent).toBe('mcpApps.exitFullscreen');
-    // #10625: host drops the request.
     const logToMain = vi.fn();
     vi.stubGlobal('electronAPI', { logToMain });
     state.controllers[0].displayMode.mockImplementationOnce(async () => { throw new Error('IPC_TIMEOUT'); });
@@ -1428,9 +1357,6 @@ it.each(['light', 'dark'])('keeps the live App mounted while entering and leavin
   }
 });
 
-// unit: #7924 / 4422987779. The real card must follow incremental content growth
-// without echoing height-only context; the old test misclassified eight growing
-// notifications as feedback. Alternating sizes and the 5000px cap remain bounded.
 it.each(['rising', 'oscillating'])('follows %s sizes without echoing height-only context or closing the View', async pattern => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1471,8 +1397,6 @@ it.each(['rising', 'oscillating'])('follows %s sizes without echoing height-only
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// M05, unit: the public IPC failure must render a limitation, not a broken App.
-// The remote IPC entry/Host round-trip is covered in main/mcp-apps/ipc.test.ts.
 it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode', async mode => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1497,10 +1421,6 @@ it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode'
   } finally { await act(async () => root.unmount()); container.remove(); document.documentElement.classList.remove('dark'); }
 });
 
-// Unit regression: demo 5 showed only “load failed”, with no diagnostic in Main.
-// Existing card tests check UI/cleanup, not the real renderer→Main log boundary.
-// Minimum failure: a lifecycle error containing a code plus HTML, arguments, result
-// and a credential-bearing URL. Only a fixed code/stage and hashed card may cross IPC.
 it.each([
   ['open', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['open', 'MCP_APP_INVALID_CSP_DOMAIN', 'mcpApps.invalidCspDomain'],
@@ -1531,7 +1451,7 @@ it.each([
     if (stage !== 'open') await act(async () => {
       if (stage === 'initialize') container.querySelector('iframe')!.dispatchEvent(new Event('load'));
       state.controllers[0].fail(error);
-      state.controllers[0].fail(error); // Cleanup must prevent duplicate logging.
+      state.controllers[0].fail(error);
     });
     await vi.waitFor(() => expect(logToMain).toHaveBeenCalledOnce());
     const [level, scope, text] = logToMain.mock.calls[0];
@@ -1547,8 +1467,6 @@ it.each([
   }
 });
 
-// Card chrome / unit: real presenter, observed geometry and control requests.
-// Legacy coverage never measured a fill surface or offered Host fullscreen.
 it('fills a panel with nonzero dimensions and ignores App automatic heights without reopening', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -1602,8 +1520,6 @@ it.each([undefined, false, true])('offers fullscreen only after the Host explici
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// The public snapshot, rather than title/name matching, decides exception labels.
-// Minimal regression: a local plugin with the same name as a market plugin.
 it.each([
   [undefined, undefined], [{ kind: 'market' }, undefined], [{ kind: 'organization' }, undefined],
   [{ kind: 'local' }, 'mcpApps.source.local'], [{ kind: 'new-source' }, 'mcpApps.source.unknown'],
@@ -1617,7 +1533,6 @@ it.each([
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// R3 / unit: production card title uses the snapshot, and old cards remain readable.
 it.each([true, {}, { name: 42 }, { name: 'Team reports' }])('renders configured custom MCP names with a legacy fallback (%j)', async customMcp => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
@@ -1628,9 +1543,6 @@ it.each([true, {}, { name: 42 }, { name: 'Team reports' }])('renders configured 
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-// GLOBAL-96ZM-N6GP / unit: compute iframe backdrop before appendChild(frame) so
-// style reads run on the pre-mutation tree instead of forcing synchronous style
-// recalculation immediately after iframe insertion.
 it('computes initial iframe backdrop before appending the iframe to the DOM', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');

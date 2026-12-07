@@ -1,8 +1,3 @@
-/**
- * Codex ask_user 是 turn 间可存活交互：code-mode 可能在提问未答时就
- * turn/completed。done 不得把卡片标 expired；真正放弃仍走 dismissal。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
@@ -193,8 +188,6 @@ describe('ask_user 与 done 的时序', () => {
     vi.restoreAllMocks();
   });
 
-  // Regression: withdrawal must preserve a draft, show its reason, and keep supplemental sending explicit.
-  // Entry: real IPC subscription -> store -> input receipt path. Tier: unit.
   it.each([false, true])('withdraws an async card with edited=%s', async (edited) => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     const draft = { requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: 'Finished' };
@@ -215,8 +208,6 @@ describe('ask_user 与 done 的时序', () => {
     }
   });
 
-  // Regression: a withdrawn question's unsent supplement must outlive a question switch or a blocking preemption.
-  // Entry: real IPC subscription -> store. Tier: unit.
   it.each(['switched-away', 'preempted'] as const)('keeps a withdrawn supplement draft when %s', (mode) => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     const draft = { requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: 'Finished' };
@@ -256,7 +247,6 @@ describe('ask_user 与 done 的时序', () => {
     expect(queued.text.split('\n\n<cindy_question_context>')[0]).toBe('> Original?\n\nFinished');
     expect(queued.text).toContain('This is a delayed answer');
     expect(queued.text).toContain('do not repeat work already completed');
-    // The note is for the model only: the message people see is the question and the answer.
     expect(queued.chatMessage.content).toBe('> Original?\n\nFinished');
     expect(queued.persistedContent).not.toContain('cindy_question_context');
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-2');
@@ -287,7 +277,6 @@ describe('ask_user 与 done 的时序', () => {
       });
       vi.mocked(window.electronAPI.maker.input.enqueue).mockImplementationOnce(async () => {
         if (stage === 'enqueue') endTurn();
-        // A pre-terminal queue snapshot must not overwrite the newer state.
         return { ...emptyProjection(SESSION_ID), queuePaused: stage === 'enqueue' } as never;
       });
       makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
@@ -298,7 +287,6 @@ describe('ask_user 与 done 的时序', () => {
   );
 
   it('opens new async questions, preserves manual collapse, and snoozes only a matching nonblocking RPC', async () => {
-    // Regression: async delivery does not make a question optional or initially hidden.
     emitAskUserRequest('async-visible', [{ id: 'q', question: 'Continue?' }], 'async');
     expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserViewerState).toBe('expanded');
     makerChatStore.setAskUserViewerState(SESSION_ID, 'minimized');
@@ -357,7 +345,6 @@ describe('ask_user 与 done 的时序', () => {
       for (const id of others) makerChatStore.insertSystemCard(id, 'status', { label: id });
       expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserDraft).toBe(draft);
       expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
-      // Ordinary inactive tasks still get evicted.
       expect(makerChatStore.getSnapshot(others[0]).messages).toHaveLength(0);
     } finally {
       for (const id of others) makerChatStore.purgeSession(id);
@@ -436,7 +423,6 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUserQueue).toHaveLength(2);
     makerChatStore.selectAskUserQuestion(SESSION_ID, 'second');
     expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserDraft).toBeNull();
-    // Replaying an inactive request must not erase its saved draft.
     emitAskUserRequest('first', [{ question: 'Same title?' }], 'async');
     makerChatStore.selectAskUserQuestion(SESSION_ID, 'first');
     expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserDraft).toBe(draft);
@@ -491,7 +477,6 @@ describe('ask_user 与 done 的时序', () => {
     });
     makerChatStore.setAskUserViewerState(SESSION_ID, 'minimized');
     const before = makerChatStore.getSnapshot(SESSION_ID);
-    // A fresh IPC payload, including different object key order, is still the same question.
     const questions: AskUserQuestionItem[] = [{
       options: [{ description: 'First option', label: 'A' }],
       multiSelect: true,
@@ -505,14 +490,12 @@ describe('ask_user 与 done 的时序', () => {
 
     emitDone('codex');
 
-    // Wait for the actual async snapshot replay, not just the synchronous done reducer.
     await vi.waitFor(() => {
       expect(makerChatStore.getSnapshot(SESSION_ID).messages.find(
         (m) => m.askUserRequestId === 'ask-replay',
       )?.askUserQuestions).toBe(questions);
     });
     const after = makerChatStore.getSnapshot(SESSION_ID);
-    // The prompt restores local unsubmitted text/checkboxes whenever questions changes identity.
     expect(after.pendingAskUser).toBe(before.pendingAskUser);
     expect(after.askUserDraft).toBe(before.askUserDraft);
     expect(after.askUserViewerState).toBe('minimized');
@@ -571,9 +554,6 @@ describe('ask_user 与 done 的时序', () => {
     expect(pendingAskStatuses()).toEqual(['expired']);
   });
 
-  // #7144: the live IPC path must retain submitted answers after a stale close.
-  // Existing tests cover pending expiry, but not answered -> empty dismissal.
-  // Unit: two questions, one skipped, turn done before submitting the answer.
   it.each(['resolved-push', 'accepted-receipt'] as const)(
     'keeps an answered cross-turn card after an empty dismissal (%s)',
     async (completion) => {
@@ -606,7 +586,6 @@ describe('ask_user 与 done 的时序', () => {
       expect(answered?.askUserReply).toBe('First?: Custom answer\nSecond?: (skipped)');
       expect(updateMessageContent).not.toHaveBeenCalled();
 
-      // A real winning decision remains authoritative even for answered rows.
       const winningAnswers = { 'First?': 'Winning answer', 'Second?': '' };
       onInteractionDismissed?.({
         sessionId: SESSION_ID, requestId: 'answered-card', reason: 'resolved',
@@ -675,7 +654,6 @@ describe('ask_user 与 done 的时序', () => {
     emitDone('codex');
     const original = action === 'ask' ? makerChatStore.getSnapshot(SESSION_ID).pendingAskUser
       : makerChatStore.getSnapshot(SESSION_ID).pendingPlanReview;
-    // Rejection can mean execution is paused: the Host still owns this request.
     getPendingInteractions.mockResolvedValue([{ request: {
       kind: action === 'ask' ? 'ask_user_question' : 'plan_review', ...original,
     }, persistId: action === 'ask' ? 'persist-receipt' : 'receipt-message' }]);
@@ -754,10 +732,6 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
-  // Regression: Stop and terminal errors must keep retained async questions pending in messages,
-  // empty {} closes must mark bubbles expired (not answered), and followUpExpiredAskUser must
-  // focus a still-live card or send a delayed-context ordinary message when expired.
-  // Entry: makerChatStore event/stop/followUp methods; tier: unit.
   it('retains pending async bubble status across stop/error, marks empty close expired, and supports safe follow-up', async () => {
     makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex' });
     emitAskUserRequest('async-keep', [{ question: 'Keep alive?' }], 'async');
@@ -772,7 +746,6 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-keep');
     expect(pendingAskStatuses()).toEqual(['pending']);
 
-    // Follow-up against a still-pending question focuses the live card instead of sending duplicate.
     const focusedLive = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
       requestId: 'async-keep',
       questions: [{ question: 'Keep alive?' }],
@@ -781,7 +754,6 @@ describe('ask_user 与 done 的时序', () => {
     expect(focusedLive).toBe(true);
     expect(window.electronAPI.maker.input.enqueue).not.toHaveBeenCalled();
 
-    // Closing with empty answers must settle as expired, NOT answered.
     onInteractionDismissed?.({
       sessionId: SESSION_ID,
       requestId: 'async-keep',
@@ -790,7 +762,6 @@ describe('ask_user 与 done 的时序', () => {
     });
     expect(pendingAskStatuses()).toEqual(['expired']);
 
-    // Collaborator-answered card preserves skippedKeys and answeredBy metadata.
     emitAskUserRequest('async-collab', [{ question: 'Q1?' }, { question: 'Q2?' }], 'async');
     onInteractionDismissed?.({
       sessionId: SESSION_ID,
@@ -848,7 +819,6 @@ describe('ask_user 与 done 的时序', () => {
     });
     expect(syncSpy.mock.calls.at(-1)?.[0]).toContain(blobUrlA);
 
-    // Another window answers -> interaction_dismissed clears draft -> GC protection released.
     syncSpy.mockClear();
     onInteractionDismissed?.({
       sessionId: SESSION_ID,
@@ -859,7 +829,6 @@ describe('ask_user 与 done 的时序', () => {
     expect(syncSpy).toHaveBeenCalled();
     expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlA);
 
-    // Purging a session with an unsent draft also releases GC protection.
     emitAskUserRequest('req-gc-purge', [{ question: 'Another screenshot?' }]);
     makerChatStore.setAskUserDraft(SESSION_ID, {
       requestId: 'req-gc-purge',

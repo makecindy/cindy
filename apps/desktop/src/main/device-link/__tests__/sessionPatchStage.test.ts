@@ -70,11 +70,6 @@ describe('session patch backpressure', () => {
     expect(sent).toEqual([]);
   });
 
-  // Invariant (bounded fairness): while the peer is writable, a pending task patch is sent
-  // within one pass over the other pending tasks, however often those tasks are updated.
-  // Before the fix a task updated during its own send stayed at the head of the map and was
-  // re-sent forever, so another task's deletion waited behind it indefinitely.
-  // tier: unit (fake timers, in-memory send).
   it('does not let a task updated during its own send starve another task', async () => {
     const sentIds: string[] = [];
     let stage!: SessionPatchStage;
@@ -90,10 +85,6 @@ describe('session patch backpressure', () => {
     expect(sentIds.slice(0, 2)).toEqual(['busy', 'b']);
   });
 
-  // Model-based property (fast-check): arbitrary enqueue bursts issued while sends are in
-  // flight, over four tasks. Checked: (1) once a task is pending, at most one send attempt per
-  // other pending task happens before its own next attempt (round-robin bound);
-  // (2) every task's final merged fields are delivered exactly once the stage goes quiet.
   it('serves every task within one round under arbitrary concurrent updates', async () => {
     const keys = ['a', 'b', 'c', 'd'];
     await fc.assert(
@@ -103,7 +94,6 @@ describe('session patch backpressure', () => {
           let step = 0;
           const latest = new Map<string, Record<string, unknown>>();
           const delivered = new Map<string, Record<string, unknown>>();
-          // Sends of other tasks since each task's oldest undelivered enqueue.
           const waited = new Map<string, number>();
           const starved: string[] = [];
           let stage!: SessionPatchStage;
@@ -113,8 +103,6 @@ describe('session patch backpressure', () => {
             stage.enqueue({ sessionId: key, patch: { [`f${value % 3}`]: value } });
           };
           const send = async (item: SessionPatch, isCurrent: () => boolean) => {
-            // Every send attempt spends a slot, superseded or not: count it against the others.
-            // Recorded, not thrown: the stage reports send errors to `failed` and carries on.
             for (const [key, count] of waited) {
               if (key === item.sessionId) continue;
               if (count + 1 > keys.length - 1) starved.push(`${key} after ${count + 1} other sends`);

@@ -5,7 +5,6 @@ import {
 } from "@cindy/device-link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// Phone-local per-computer connection route choice; choosing "auto" clears the override.
 let writes: Promise<void> = Promise.resolve();
 const storageKey = (deviceId: string) =>
   `cindy.mobile.remote-desktop.route.v1.${encodeURIComponent(deviceId)}`;

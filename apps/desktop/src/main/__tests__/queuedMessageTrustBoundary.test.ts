@@ -4,7 +4,6 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { sanitizeSessionRefDevices } from '../../shared/agentInputQueue.js';
 
-// Execute the production validator without booting register.ts's Electron host.
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.Latest, true);
 let validator = '';

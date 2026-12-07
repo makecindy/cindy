@@ -1,19 +1,3 @@
-/**
- * The settings files the Desktop owns, read and written by the host.
- *
- * The browser client must show exactly what the Desktop shows, so this module is
- * not a second store: it reads the same paths the Desktop main process reads and
- * normalizes them with the same shared code the Desktop uses.
- *
- *   machine-wide preferences  <dataDir>/<file>
- *   account-scoped state      <dataDir>/owners/<sha256(owner)[0:20]>/<file>
- *
- * Missing or unreadable files fall back to the shared defaults in
- * `apps/desktop/src/shared`, which is what the Desktop renders in that case too.
- * Writes go to those same paths with tmp+rename, so the two clients converge on
- * one copy instead of drifting apart.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -57,7 +41,6 @@ function readJsonFile(file) {
   }
 }
 
-/** Same paths the Desktop derives for an explicit owner (see dataOwnerPath.ts). */
 export function profileSettingPaths(dataDir, ownerId) {
   const ownerRoot = ownerId
     ? path.join(dataDir, 'owners', dataOwnerStorageKey(ownerId))
@@ -89,11 +72,6 @@ function normalizeAnalytics(raw) {
   };
 }
 
-/**
- * Sidebar state normalization. The Desktop implementation
- * (`main/sidebarSettingsStore.ts`) imports Electron, so the host mirrors its
- * normalization rules rather than importing it — same shape, same limits.
- */
 function normalizeSidebar(raw) {
   const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const strings = (input, limit) => {
@@ -140,8 +118,6 @@ export function readProfileSettings(input) {
   sources.sidebar = { status: sidebarFile.status, file: paths.sidebar };
   sources.voiceInput = { status: voiceFile.status, file: paths.voiceInputData };
 
-  // `coerceLayout` already ships the Desktop's read-path behavior: a corrupt or
-  // missing archive falls back to the default tree instead of failing the UI.
   const layout = coerceLayout(layoutFile.value).layout;
 
   return {
@@ -165,11 +141,6 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(temporary, file);
 }
 
-/**
- * Merge a validated appearance patch into the Desktop's file and return the new
- * normalized settings. Unknown or malformed fields are dropped by the shared
- * normalizer, exactly like the Desktop's own parse step.
- */
 export function writeAppearanceSettingsPatch(input, patch) {
   const paths = profileSettingPaths(input.dataDir, input.ownerId);
   const current = readJsonFile(paths.appearance);

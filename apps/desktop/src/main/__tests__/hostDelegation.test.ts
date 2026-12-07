@@ -165,7 +165,6 @@ describe('host proxies', () => {
       body: { agentKind: 'codex', sessionId: 'task-1' },
     });
 
-    // The legacy send path maps onto the queue and reports acceptance.
     const accepted = await handlers.get('maker:send')!({} as IpcMainInvokeEvent, 'task-1', 'hello', {
       model: 'm1',
       workingDir: '/tmp',
@@ -254,11 +253,6 @@ describe('createHostClient', () => {
     expect(options.headers).toMatchObject({ 'x-cindy-host-instance': 'original' });
     expect(options.redirect).toBe('error');
   });
-  // Unit regression through the registered IPC boundary: the old contract
-  // returned a bare boolean for approval and an object for steer, opposite to
-  // what preload consumers expect. Also keep a successful refresh signed out.
-  // Existing proxy tests only covered request bodies; minimal false verdicts
-  // detect accidental success without an Electron process or real credentials.
   it('returns preload-compatible approval, steer and auth verdicts', async () => {
     const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
     registerHostDelegatedIpc({
@@ -321,7 +315,6 @@ describe('delegated failure exits', () => {
     const read = createHostGhostComposerRead({ client: { request: async () => { throw boom; } }, readOwner: () => owner });
     await expect(read('/proj')).rejects.toBe(boom);
 
-    // The reply lands after the account switched: the switch wins over the old owner's error.
     const switching = {
       request: async () => {
         owner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
@@ -378,7 +371,6 @@ describe('Host capability negotiation', () => {
   }
 
   it('leaves the local composer handler and mirrors alone when the Host does not advertise them', async () => {
-    // Base-point Host: attachment answers, neither optional route exists.
     const host = await hostReply((pathname) => pathname === '/control/attachment'
       ? { status: 200, body: { protocol: 1, instanceId: 'base-point-host', ready: true } }
       : { status: 404, body: { error: 'not_found' } });
@@ -394,7 +386,6 @@ describe('Host capability negotiation', () => {
     const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const };
     registerHostDelegatedIpc(deps);
     claimProxiedChannels(ipcMain, () => {}, [], deps.deferChannels);
-    // The desktop registers its own handler later (registerGhostIpc); it must survive.
     const desktopOwned = async () => [{ manifest: { id: 'desktop-owned', name: 'Owned' } }];
     ipcMain.handle('ghosts:composer-list', desktopOwned);
     expect(handlers.get('ghosts:composer-list')).toBe(desktopOwned);
@@ -484,7 +475,6 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     });
   });
 
-  /** Electron 42 order: invoke asks has() then get(); handle() asks has() before it registers. */
   function electronLikeIpcMain() {
     const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
     const ipcMain = {
@@ -531,7 +521,6 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     expect(() => ipcMain.handleOnce('maker:once', () => 'once')).not.toThrow();
     await expect(invoke('maker:open-session-in-new-window')).resolves.toBe('opened');
     await expect(invoke('maker:once')).resolves.toBe('once');
-    // A real duplicate registration still fails loudly.
     expect(() => ipcMain.handle('maker:open-session-in-new-window', () => 'again')).toThrow(/second handler/);
     expect(usage.report().channels).toEqual({});
   });
@@ -646,7 +635,6 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
       },
     });
 
-    // Wait for the stream events to process
     for (let i = 0; i < 20; i++) {
       if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -703,7 +691,6 @@ describe('forwardScheduleEvent', () => {
       send: out.send,
     })).toBe(true);
     expect(out.sent).toEqual([event]);
-    // The old local-generation comparison would have dropped this valid event.
     expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: 7 }, localGeneration)).toBe(false);
   });
 
@@ -754,8 +741,6 @@ describe('pushBelongsToOwner', () => {
   });
 });
 
-// Preserve the desktop settings sender gate even when the authoritative browser
-// runtime lives in Host. A later local registration must not shadow the proxy.
 it('delegates browser settings only from the trusted renderer and keeps Host authoritative', async () => {
   const handlers = new Map<string, (...args: any[]) => unknown>();
   const ipcMain = { removeHandler: (key: string) => handlers.delete(key), handle: (key: string, fn: (...args: any[]) => unknown) => { handlers.set(key, fn); } };
@@ -772,7 +757,6 @@ it('delegates browser settings only from the trusted renderer and keeps Host aut
   expect(local).not.toHaveBeenCalled();
 });
 
-// Unit: the project channel must never forward Renderer input to the generic owner write route.
 it('routes a delegated project mutation through its window-bound authorization adapter', async () => {
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
   const ipcMain = { removeHandler() {}, handle(channel: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) { handlers.set(channel, fn); } };
@@ -865,7 +849,6 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   const switchCall = calls.find((c) => c.path === '/api/auth/accounts/switch');
   expect(switchCall?.body).toEqual({ accountKey: '["global","b"]', interruptConfirmed: true });
 
-  // Verify auth:accounts:switch whitelists only interruptConfirmed === true and cannot override accountKey
   await handlers.get('auth:accounts:switch')!(trusted, '["global","target"]', {
     accountKey: '["global","hijack"]',
     interruptConfirmed: 'yes',
@@ -873,7 +856,6 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   });
   expect(calls.at(-1)?.body).toEqual({ accountKey: '["global","target"]' });
 
-  // Verify createHostClient decodes sanitized /api/auth/accounts/* error codes cleanly
   const fetchSpy = vi.spyOn(globalThis, 'fetch');
   try {
     const client = createHostClient({ baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: 'inst-1' });
@@ -918,7 +900,6 @@ it('clears and refreshes registerHostDelegatedSync caches on account switch and 
     ipcMain,
   });
 
-  // Listener is installed synchronously before initial fetch settles and returns fallback immediately
   expect(listeners.has('ghosts:list')).toBe(true);
   const preReadyEvt: { returnValue: unknown } = { returnValue: undefined };
   listeners.get('ghosts:list')!(preReadyEvt);
@@ -933,18 +914,15 @@ it('clears and refreshes registerHostDelegatedSync caches on account switch and 
   };
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-a' }] });
 
-  // Start an in-flight refresh under A, then clear for A -> B switch before A settles
   const staleRefresh = handle.refresh();
   handle.clear();
   expect(readSync()).toEqual({ ghosts: [] });
 
-  // Now refresh for B and resolve A's stale response afterwards: B's value must win
   await handle.refresh();
   resolveA([{ id: 'stale-ghost-a' }]);
   await staleRefresh;
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-b' }] });
 
-  // Signed-out / initial-fetch failure still installs listener and serves fallback without unhandled rejection
   const failedListeners = new Map<string, (event: { returnValue: unknown }) => void>();
   const failedHandle = registerHostDelegatedSync({
     channel: 'ghosts:list-signed-out',
@@ -997,24 +975,20 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
   expect(blocking).toBeTypeOf('function');
   expect(summary).toBeTypeOf('function');
 
-  // 1. Untrusted sender is rejected before touching local state or Host
   await expect(blocking(untrusted)).rejects.toThrow('PERMISSION_DENIED');
   await expect(summary(untrusted)).rejects.toThrow('PERMISSION_DENIED');
   expect(calls).toHaveLength(0);
 
-  // 2. Host idle -> false; silent flag sanitized strictly to boolean true
   await expect(blocking(trusted, { silent: true, extra: 'drop' })).resolves.toBe(false);
   expect(calls.at(-1)).toEqual({ path: '/api/relaunch/blocking-activity', body: { silent: true } });
   await expect(blocking(trusted, { silent: 'yes' })).resolves.toBe(false);
   expect(calls.at(-1)).toEqual({ path: '/api/relaunch/blocking-activity', body: {} });
 
-  // 3. Host busy summary forwards categories and companionNames; malformed response fails closed with empty arrays
   nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
   await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: ['companion'], companionNames: ['Alice'] });
   nextResponse = { busy: 'not-a-bool', categories: ['companion'], companionNames: ['Alice'] };
   await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
 
-  // 4. Local driver maintenance short-circuits both blocking-activity and blocking-summary (generic warning, no partial categories)
   localBusy = true;
   nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
   const callsBeforeLocal = calls.length;
@@ -1023,7 +997,6 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
   expect(calls.length).toBe(callsBeforeLocal);
   localBusy = false;
 
-  // 5. Local driver maintenance starting mid-flight during await flips idle Host responses to busy (generic warning)
   nextResponse = { busy: false, categories: [], companionNames: [] };
   flipLocalBusyDuringRequest = true;
   await expect(blocking(trusted)).resolves.toBe(true);
@@ -1033,7 +1006,6 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
   flipLocalBusyDuringRequest = false;
   localBusy = false;
 
-  // 6. All Host errors (network, start error, bare 409 owner_runtime_unavailable) fail closed unconditionally
   nextError = new Error('connect ECONNREFUSED');
   await expect(blocking(trusted)).resolves.toBe(true);
   await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
@@ -1041,7 +1013,6 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
   await expect(blocking(trusted)).resolves.toBe(true);
   await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
 
-  // 7. Main-process delegate covers readBlockingActivity / readActivityStatus / readBackgroundActivity + mid-flight localBusy
   const delegate = createHostRelaunchActivityClientDelegate(client, {
     isLocalBusy: () => localBusy,
   });
@@ -1059,7 +1030,6 @@ it('proxies update-relaunch:blocking-activity and blocking-summary with trusted 
   });
   await expect(delegate.readBackgroundActivity()).resolves.toEqual({ busy: false, reasons: [] });
 
-  // Mid-flight localBusy during delegate calls
   flipLocalBusyDuringRequest = true;
   await expect(delegate.readBlockingActivity()).resolves.toEqual({ busy: true, reasons: ['computer-driver-maintenance'] });
   localBusy = false;

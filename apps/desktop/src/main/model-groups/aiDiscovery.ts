@@ -1,9 +1,3 @@
-/**
- * 给 AI 模型发现接口（list_available_models、schedule_list_models、跨电脑 readModels）投影智能路由摘要：
- * - 自定义路由（!route.parent）与按供应商合并路由（!!route.parent）明确分离，让调用方把自定义路由置顶在可用模型同层最前；
- * - 只列未隐藏的路由（!route.hidden），绝不把已隐藏或退化的内部展开项塞给 AI；
- * - models 仅返回去重后的模型短显示名，绝不夹带供应商名、邮箱、账号槽位或设备名。
- */
 import { compactModelDisplayName, isModelSelectableForNewRoute, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isPluginEngineModelRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -56,11 +50,8 @@ export interface AiModelGroupDiscoveryResult {
 }
 
 export interface AiModelGroupDiscoveryOptions {
-  /** 本机已加载的供应商目录：用于解析模型短显示名与粗略判断本机候选是否可用。 */
   providers?: readonly ProviderView[];
-  /** 本机开放的插件执行引擎：用于解析 ACP 候选的显示名与可用性。 */
   pluginEngines?: readonly PluginEngineView[];
-  /** 可选额外可用性回调（true = 可用，false = 不可用，undefined = 未知）。 */
   isCandidateAvailable?: (candidate: ModelGroupCandidate) => boolean | undefined;
 }
 

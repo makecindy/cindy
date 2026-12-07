@@ -7,14 +7,7 @@ import { CindyAuthClient, parseAuthSessionRecord } from '@cindy/auth-client';
 
 import { runHostLogin } from './login.mjs';
 
-/**
- * The real account authorization needs the user; this drives the same code path
- * with a stub identity provider that redirects back to the host's loopback
- * listener, so PKCE, the callback parse, the code exchange and the credential
- * write are all exercised for real.
- */
 test('completes the loopback login against a stub provider and stores the session', async () => {
-  /** Redirects to the host callback exactly like the authorize endpoint would. */
   const provider = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const redirect = url.searchParams.get('redirect_uri') ?? '';
@@ -51,10 +44,8 @@ test('completes the loopback login against a stub provider and stores the sessio
       region: 'global',
       openBrowser: async (url) => {
         openedUrl = url;
-        // Follow the provider redirect into the host's own callback listener.
         await fetch(url, { redirect: 'follow' });
       },
-      // A removed Host registers again only with this sign-in's own token (auth/device-link-registration.mjs).
       onSignedIn: async (token) => { signedIn.push({ token, saved: written.size }); },
     });
 
@@ -63,7 +54,6 @@ test('completes the loopback login against a stub provider and stores the sessio
     assert.equal(exchanged.length, 1);
     assert.equal(exchanged[0].code, 'stub-authorization-code');
     assert.ok(exchanged[0].verifier.length >= 43, 'PKCE verifier is sent with the exchange');
-    // The challenge the provider received is S256 of the verifier used later.
     const challenge = new URL(openedUrl).searchParams.get('code_challenge');
     assert.equal(
       challenge,
@@ -144,16 +134,6 @@ test('refuses a callback whose state does not match the request', async () => {
   }
 });
 
-/*
- * H-1 (release table; user decision 2026-11-17 “和桌面版一致”): `cindy-host login` applies the
- * Desktop's cross-region rule (`canRestoreAuthSessionForMembership`) to the package region, the
- * `--region` realm and the account kind returned by the exchange.
- * Production entry: runHostLogin with the real CindyAuthClient against two fake auth servers on
- * loopback (one per region, each reporting its own region), as the region inventory did.
- * Gap: the tests above use client stubs without a membership and never cross regions.
- * Minimal failure: package global, --region=cn, personal account → must not be stored.
- * Tier: unit (loopback HTTP only).
- */
 async function fakeAuthServers(kind, logout = 'ok') {
   const hits = [];
   const servers = {};
@@ -212,11 +192,9 @@ test('login follows the Desktop rule: personal accounts stay in the package regi
         await assert.rejects(login, (error) => error.code === 'HOST_CROSS_REGION_PERSONAL_ACCOUNT'
           && error.message.includes(`"${region}" region`) && error.message.includes(`"${packageRegion}" region`), label);
         assert.equal(written.size, 0, `${label}: no session is saved`);
-        // The issued session is ended once, at the account's own region only (the Host addition).
         assert.deepEqual(fake.hits.filter((hit) => hit.endsWith('/api/auth/logout')), [`${region} /api/auth/logout`], label);
       }
       if (admitted) assert.equal(fake.hits.some((hit) => hit.endsWith('/api/auth/logout')), false, label);
-      // Every request went to the account's own region, admitted or not.
       assert.ok(fake.hits.length > 0 && fake.hits.every((hit) => hit.startsWith(`${region} `)), label);
     } finally {
       await fake.close();
@@ -224,9 +202,6 @@ test('login follows the Desktop rule: personal accounts stay in the package regi
   }
 });
 
-// The Host addition after a refusal: ending the issued session is best effort. A failing or hanging
-// sign-in service must not change the refusal or keep the command waiting, and the warning carries
-// neither the token nor the account. Minimal failure: logout answers 500, or never answers.
 test('a refused login ends its session at most best effort and stays refused', async () => {
   for (const logout of ['fail', 'hang']) {
     const fake = await fakeAuthServers('personal', logout);
@@ -249,11 +224,6 @@ test('a refused login ends its session at most best effort and stays refused', a
   }
 });
 
-// The package region of a release (区域单元, 甲 20): built for cn, run with CINDY_HOST_REGION unset,
-// the rule must judge against cn, not the source default global. Only a release has a build region,
-// so this runs one child process with the release constant the builder bakes in
-// (__CINDY_HOST_RELEASE__, runtime-layout.mjs). Minimal failure: hostPackageRegion() ignoring the
-// release and answering global.
 test('a cn release judges sign-in against cn with CINDY_HOST_REGION unset', async () => {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');

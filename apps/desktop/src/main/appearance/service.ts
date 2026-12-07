@@ -16,7 +16,6 @@ interface Dependencies {
   cleanupMedia?(): Promise<void>;
 }
 
-/** Existing settings owner with a rebuildable projection of the renderer's package choice. */
 export class AppearanceService {
   private projection: { selection: ThemeSelection; values: ThemeAppearanceDefaults } | undefined;
   private readonly preparing = new Set<Set<string>>();
@@ -33,7 +32,6 @@ export class AppearanceService {
   }
   private compose(raw: OverrideSettingsState<AppearanceSettings>): OverrideSettingsState<AppearanceSettings> {
     if (!this.hasThemeDefaults()) {
-      // Preserve the original settings value and customized-state shape.
       const media = this.deps.wallpaper();
       return { ...raw, value: { ...raw.value, customWallpaperUrl: media.url,
         ...(media.fallbackUrl ? { customWallpaperFallbackUrl: media.fallbackUrl } : {}),
@@ -117,7 +115,6 @@ export class AppearanceService {
     const refresh = ++this.refreshGeneration, generation = this.selectionGeneration;
     const prepared = await this.prepare(selection);
     try {
-      // Preparation may finish after a newer selection; never replace its defaults.
       if (refresh === this.refreshGeneration && generation === this.selectionGeneration &&
           this.projection && this.themeKey(this.projection.selection) === this.themeKey(selection))
         this.projection = { selection, values: prepared.values };

@@ -19,8 +19,6 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: 'cloud', dataOwnerId: 'owner-a' }),
 }));
-// Use the real stable snapshot/subscription contract, including discovery hooks
-// imported by the cloud provider wizard. A fresh object per read breaks useSyncExternalStore.
 vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>()),
   isDataOwnerGenerationCurrent: () => true,
@@ -37,7 +35,6 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
     },
   ],
 }));
-// Model pickers read the target catalog over DeviceLink; covered in model-settings.test.tsx.
 vi.mock('../CloudModelSettings', () => ({
   CloudAuxiliarySettings: () => null,
   CloudBotsSettings: () => null,
@@ -53,7 +50,6 @@ afterEach(() => {
   state.online = true;
   state.access = 'allowed';
 });
-// A cloud device deep link must not bypass the account's admission result.
 it.each(['checking', 'hidden'])(
   'does not connect or render cloud settings while access is %s',
   (access) => {
@@ -107,12 +103,10 @@ it('loads the plugin page for the selected instance only once its category is op
   expect(Plugins).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.ghosts' }));
   expect((await screen.findByTestId('plugins')).textContent).toBe(`${state.deviceId} Cloud A true`);
-  // The 「正在管理」 notice stays at the top, above the plugin page, as for every other category.
   const notice = screen.getByText('settings.ghosts.remote.managingTarget').closest('[role="status"]')!;
   expect(
     notice.compareDocumentPosition(screen.getByTestId('plugins')) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  // It stays mounted when another category is shown, so its page state is kept.
   fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
   await waitFor(() =>
     expect(screen.getByTestId('plugins').textContent).toBe(`${state.deviceId} Cloud A false`),
@@ -138,7 +132,6 @@ it.each([['tab=instance'], ['section=maintenance']])(
     expect(connect).not.toHaveBeenCalled();
   },
 );
-// General is shown, so its links stay there; Plugins is shown, so its links stay there too.
 it.each([
   ['ghosts', 'settings.tabs.ghosts'],
   ['general', 'settings.tabs.general'],
@@ -187,10 +180,6 @@ const cisView = (patch: Record<string, unknown>) => ({
   ...patch,
 });
 
-// A local relay stopped with device-removed, while CIS and the cloud runtime stay
-// healthy, is not a cloud outage: a missing DeviceLink directory must not hide the
-// settings. Unit tier: exercise the production route, with only CIS I/O replaced,
-// for independent relay state rather than only the remote-control flag.
 it('loads CIS settings without a local relay and disables them when CIS becomes unavailable', async () => {
   state.online = false;
   const client = createTrialCloudSettingsClient();
@@ -239,9 +228,6 @@ it.each(['stopped', 'login-required', 'unready', 'wrong-target'])(
     expect(connect).not.toHaveBeenCalled();
   },
 );
-// During an upgrade CIS can still report running/ready while the runtime is down; connecting then
-// gets CLOUD_SETTINGS_SCOPE_CHANGED from Main and a generic read failure. The page must say the
-// instance is upgrading and not try to connect.
 it.each([
   ['an active operation', true, { upgradeOperation: { operationId: 'op', phase: 'backup-running', active: true, updatedAtMs: 2_000 } }],
   ['a finished operation newer than the last observation, with DeviceLink offline', false, { observedAtMs: 1_000, upgradeOperation: { operationId: 'op', phase: 'completed', active: false, updatedAtMs: 2_000 } }],
@@ -261,9 +247,6 @@ it.each([
   expect(screen.queryByText('cloudSettings.targetUnavailable')).toBeNull();
   expect(connect).not.toHaveBeenCalled();
 });
-// The settings scope is fixed: a scope a dev build stored earlier does not change the page, and
-// the dev options offer no scope switch (only the entry to the scenario panel). Plugins is a
-// category, since the native client manages the instance's plugins. Through the real route.
 it('shows the released categories whatever scope a dev build stored, and offers no scope switch', async () => {
   localStorage.setItem('cloud-preview:settings-scope', 'all');
   Object.assign(window, { electronAPI: { cloudSettings: {} } });

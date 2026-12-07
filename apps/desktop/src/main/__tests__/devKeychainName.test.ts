@@ -1,18 +1,3 @@
-/**
- * devKeychainName — 隔离 dev 实例的钥匙串条目隔离语义(#871 候选 B 收窄)。
- *
- * 关键不变量:
- *  - 有标记按标记粘住;标记不可读/内容不可识别 = 身份不确定 → abort(静默回退
- *    默认身份会用错钥匙覆盖既有密文)。absent 仅代表确证 ENOENT。
- *  - 无标记且有真实数据(排除标记自身产物)→ 复查标记后判旧沙箱。
- *  - 无标记且为空 → 原子认领;输掉竞态以胜者完整标记为准;认领写失败(非 EEXIST)
- *    同样 abort——并发对手可能恰好认领成功,keep-default 会让同一 profile 双身份。
- *  - 覆写目录的非认领启动 = 观察模式:绝不认领 CindyDev,有标记依标记(不可读/
- *    不可识别同样 abort);空 profile 原子认领默认身份,输家依胜者标记——身份在
- *    两种模式下都原子落定,并发启动不分叉。
- *  - packaged / 无目录覆写的 dev 一律默认名。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -50,8 +35,6 @@ describe('resolveDevKeychainDecision', () => {
   });
 
   it('标记不可读(非 ENOENT)→ abort,不得静默回退默认身份(review 反馈 P1 第七轮)', () => {
-    // 沙箱可能已有按 CindyDev 主密钥加密的密文;暂时读不出标记时用默认身份写入
-    // 会用错钥匙覆盖它们。
     const d = resolveDevKeychainDecision({
       ...base,
       io: io({ readMarker: () => ({ kind: 'unreadable' }) }),
@@ -60,11 +43,6 @@ describe('resolveDevKeychainDecision', () => {
   });
 
   it('标记内容为空、不可识别或缺终止换行(写到一半的前缀)→ abort(身份不确定)', () => {
-    // 'Cindy' 无换行 = O_EXCL 回退里 "CindyDev\n" 写到第 5 字节的并发读快照,
-    // 也可能是完整默认标记缺了换行——两者读侧无法区分,统一按身份不确定 abort
-    // (review 反馈 P1 第十八轮:只 trim 会把该前缀当完整默认身份接受,双身份分裂)。
-    // 剥离规则严格到恰好一个末尾换行:多余换行/空白被 trim 洗成合法身份会让
-    // 损坏/手改内容的判定不再确定(review 反馈第二十轮)。
     for (const value of [
       '',
       'SomethingElse',
@@ -80,8 +58,6 @@ describe('resolveDevKeychainDecision', () => {
         io: io({ readMarker: () => ({ kind: 'present', value }) }),
       });
       expect(d.kind, JSON.stringify(value)).toBe('abort');
-      // 不回显原文:reason 只含元数据,不得把标记内容带进 stderr/日志
-      // (review 反馈 P2 第二十七轮)。
       if (d.kind === 'abort' && value.trim().length > 0) {
         expect(d.reason).not.toContain(value.trim());
       }
@@ -180,8 +156,6 @@ describe('resolveDevKeychainDecision', () => {
 });
 
 describe('覆写目录的非认领启动 = 观察模式(review 反馈 P1 第十四/十五轮)', () => {
-  // 裸 XDT_USER_DATA_DIR 指向已按 CindyDev 认领的 -dev2 沙箱是受支持形态:
-  // 缺隔离旗标不能成为跳过标记、以默认身份打开同一 profile 的理由。
   const observe = { isPackaged: false, isolated: false, hasDirOverride: true };
 
   it('目录已带 CindyDev 标记 → 依标记以 CindyDev 打开(先 flush 确认)', () => {
@@ -207,8 +181,6 @@ describe('覆写目录的非认领启动 = 观察模式(review 反馈 P1 第十�
   });
 
   it('空 profile → 原子认领默认身份,不与并发隔离启动分叉(review 反馈 P1 第十五轮)', () => {
-    // 若空 profile 直接 keep-default 而不落标记,并发隔离启动可在其后认领 CindyDev,
-    // 两个进程对同一 profile 以两种身份写密文。
     const claim = vi.fn<KeychainIdentityIo['claimMarker']>(() => 'claimed');
     expect(
       resolveDevKeychainDecision({ ...observe, io: io({ claimMarker: claim }) }),

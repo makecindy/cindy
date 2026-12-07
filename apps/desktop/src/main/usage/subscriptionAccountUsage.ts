@@ -29,8 +29,6 @@ export function setSubscriptionAccountUsageBroadcaster(
   clearInstantUsage = clear ?? (() => {});
 }
 
-// These are display caches. Credentials stay in the host credential store, and
-// existing reader factories retain their throttle, retry and stale-response rules.
 const readers = new Map<string, ReturnType<typeof createReader>>();
 addProviderSecretsClearedListener(() => readers.clear());
 function createReader(providerId: string) {
@@ -75,7 +73,6 @@ function createReader(providerId: string) {
   });
 }
 function reader(providerId: string) {
-  // 独立 Claude 账号已停用:没有凭证可用,也就没有余量可查。
   if (subscriptionAccountKind(providerId) !== 'xai') return null;
   const key = `${activeOwnerScopeKey()}:${providerId}`;
   let value = readers.get(key);

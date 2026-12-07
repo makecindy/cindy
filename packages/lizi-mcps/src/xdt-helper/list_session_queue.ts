@@ -1,12 +1,3 @@
-/**
- * xdt-helper/list_session_queue.ts —— 查询任意本机 session 的只读输入队列。
- *
- * 与 cindy_orca/get_worker_queue_status 的边界不同：本工具不要求 Lead 身份，本身只读；
- * 它只把 host 注入的队列快照压成有界摘要，供 agent 确认一条消息是否已经排队、
- * 位于什么位置、是否正在投递。修改 / 撤回 / 转插话 / 重排由 session_control 的
- * *_session_queued_message 工具承担。
- */
-
 import { z } from "zod";
 
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";

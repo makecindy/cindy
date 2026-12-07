@@ -10,28 +10,16 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 
-/** Same pace as Mobile's task page. */
 const REFRESH_MS = 15_000;
-/** Switching back and forth between windows does not ask again sooner than this. */
 const REFOCUS_MS = 3_000;
 const NONE: RemoteLiveScreen[] = [];
 
 export interface TaskLiveScreens {
   screens: RemoteLiveScreen[];
-  /** The list was just read from that computer: an empty one means no device, not "unknown". */
   loaded: boolean;
 }
 const UNKNOWN: TaskLiveScreens = { screens: NONE, loaded: false };
 
-/**
- * Plugin live screens (such as simulators) that the task's computer has bound
- * to this task, for the entries beside the remote desktop button. A computer
- * with two copies of one plugin lists a device once per copy. Only a
- * reachable computer advertising `liveScreens` is asked, and only while this
- * window is in front: every read makes that computer ask its plugins, so a
- * window left open in the background stays quiet and reads again once the user
- * returns to it. An older computer or a failed read shows no entry.
- */
 export function useTaskLiveScreens(
   deviceId: string | null | undefined,
   sessionId: string | null | undefined,
@@ -97,7 +85,6 @@ export function useTaskLiveScreens(
         }
         publish(taskLiveScreens(await invoke('screens'), sessionId));
       } catch {
-        // Ask again next time: the computer may have been busy or reconnecting.
         supported = null;
         publish(NONE, false);
       } finally {

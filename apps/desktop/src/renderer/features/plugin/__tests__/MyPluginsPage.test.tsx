@@ -171,7 +171,6 @@ async function selectPublishingPlugin(label: string) {
   fireEvent.click(option);
 }
 beforeEach(() => {
-  // Radix scrolls keyboard-focused options; jsdom has no layout implementation.
   Element.prototype.scrollIntoView = vi.fn();
   reviews.updates = []; reviews.refresh.mockReset(); reviews.markRead.mockReset();
   auth.owner = 'A';
@@ -281,9 +280,6 @@ describe('My Plugins facts', () => {
     expect(await screen.findByRole('button', { name: /My Plugin/ })).toBeTruthy();
   });
 
-  // Unit: the publishing list uses the summary's description and decision date.
-  // A current approved release and an older summary without a submission cover
-  // repeated market status and missing optional fields without opening detail.
   it('shows the published summary and date once, and keeps older list rows readable', async () => {
     const api = reader();
     const approvedAt = '2026-10-22T00:00:00.000Z';
@@ -408,14 +404,6 @@ describe('My Plugins facts', () => {
     expect(screen.getByRole('dialog')).toBe(picker);
   });
 
-  // Unit: closing used to clear the real picker while Radix kept it mounted for
-  // its exit animation, flashing Loading. Existing close/reopen cases unmounted
-  // immediately in jsdom and missed this interval. One loaded choice is enough.
-  // #1541: an organization identity picks "团队共享" or "公开市场" before choosing a plugin. Team
-  // sharing hands the chosen installation to Main (no public preview or submission); the public
-  // market keeps today's flow. Personal identities never see the choice (existing cases).
-  // Product prototype: an organization member's dialog opens on 团队共享 with the publishable
-  // plugins listed; picking one shows its name, version and description above 「下一步」.
   it('lets an organization member publish a local plugin to team sharing first', async () => {
     const api = reader();
     const onStart = vi.fn(async () => true);
@@ -447,11 +435,6 @@ describe('My Plugins facts', () => {
     await waitFor(() => expect(api.prepare).toHaveBeenCalled());
   });
 
-  // Product decision on #12495: the team list the page already read marks plugins with a version
-  // under review (「这个版本正在审核」, or the version under review when the local one differs), using
-  // the same pending rule as the team rows. Minimal failing input: a team plugin with a pending
-  // release whose local copy is offered — the row must be disabled with the reason, opening the
-  // dialog must not read anything, and an unread or failed list must mark nothing.
   it('marks team plugins with a version under review or already submitted from the list the page already read', async () => {
     const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [
       { id: 'team-1', ghostId: 'acme.expense', name: 'Expense Check', myRole: 'creator', status: 'disabled',
@@ -493,10 +476,8 @@ describe('My Plugins facts', () => {
       const router = within(picker).getByRole('button', { name: 'Ticket Router · 1.2.0 · router-instance' });
       expect(router).toHaveProperty('disabled', true);
       expect(within(router).getByText(`${prefix}.unavailable.teamOtherReviewing 1.1.0`)).toBeTruthy();
-      // A returned version is not under review: that plugin can be published.
       const weekly = within(picker).getByRole('button', { name: 'Weekly Report · 1.4.0 · weekly-instance' });
       expect(weekly).toHaveProperty('disabled', false);
-      // A version already submitted (here returned) cannot be reused: marked up front like the public market.
       const crm = within(picker).getByRole('button', { name: 'CRM Sync · 0.2.1 · crm-instance' });
       expect(crm).toHaveProperty('disabled', true);
       expect(within(crm).getByText(`${prefix}.errors.VERSION_ALREADY_SUBMITTED 0.2.1`)).toBeTruthy();
@@ -507,7 +488,6 @@ describe('My Plugins facts', () => {
       await waitFor(() => expect(onStart).toHaveBeenCalledWith('weekly-instance'));
       expect(listPlugins.mock.calls.length).toBe(reads);
 
-      // A failed team read marks nothing; the upload's PLUGIN_PENDING_RELEASE_EXISTS still refuses.
       cleanup();
       listPlugins.mockRejectedValue(new Error('[INTERNAL] offline'));
       view(reader(), false, {}, undefined, undefined, undefined, team);
@@ -522,7 +502,6 @@ describe('My Plugins facts', () => {
     }
   });
 
-  // Review fix: a team review result changing must not reload (and reset) the public list.
   it('reloads the public list for public review results only', async () => {
     const api = reader();
     const { rerender } = view(api, false);
@@ -536,9 +515,6 @@ describe('My Plugins facts', () => {
     expect(vi.mocked(api.list).mock.calls.length).toBe(before);
   });
 
-  // #1541: an organization member's page groups "公开市场" first and "团队共享" second, with counts;
-  // team rows follow the same filters and open the team plugin detail. Personal identities never
-  // read or show team plugins.
   it('groups public market and team shared plugins for an organization member', async () => {
     const third = { id: 'team-3', ghostId: 'expense-check', name: 'Expense Check', myRole: 'creator', status: 'active',
       currentRelease: { id: 'r7', version: '2.0.0', reviewStatus: 'approved' },
@@ -562,13 +538,10 @@ describe('My Plugins facts', () => {
       expect(within(teamGroup).getByText('Meeting Notes')).toBeTruthy();
       expect(within(teamGroup).getByText('Ticket Router')).toBeTruthy();
       expect(teamGroup.querySelector('img[src="https://cdn.example.test/icon.png"]')).not.toBeNull();
-      // A returned team plugin shows the same unread dot as public rows.
       const ticketRow = within(teamGroup).getByText('Ticket Router').closest('button')!;
       expect(within(ticketRow).getByRole('img', { name: `${prefix}.unreadReview` })).toBeTruthy();
       expect(within(within(teamGroup).getByText('Meeting Notes').closest('button')!).queryByRole('img', { name: `${prefix}.unreadReview` })).toBeNull();
-      // More team plugins remain: the count says so and the list continues instead of truncating.
       expect(within(teamGroup).getByRole('heading', { level: 2 }).textContent).toBe('settings.ghosts.page.origin.organization2+');
-      // A failed "load more" can be retried with the same cursor.
       listPlugins.mockRejectedValueOnce(new Error('[INTERNAL] offline'));
       fireEvent.click(within(teamGroup).getByRole('button', { name: `${prefix}.loadMore` }));
       expect(await within(teamGroup).findByRole('alert')).toBeTruthy();
@@ -578,7 +551,6 @@ describe('My Plugins facts', () => {
       const headings = screen.getAllByRole('heading', { level: 2 }).map(item => item.textContent);
       expect(headings.indexOf(`${prefix}.target.public1`)).toBeLessThan(headings.indexOf('settings.ghosts.page.origin.organization3'));
 
-      // Both groups follow the redesign's filter (#12773).
       fireEvent.click(screen.getByRole('combobox', { name: `${prefix}.filterLabel` }));
       fireEvent.click(await screen.findByRole('option', { name: `${prefix}.filter.pending` }));
       await waitFor(() => expect(within(teamGroup).queryByText('Meeting Notes')).toBeNull());
@@ -599,10 +571,6 @@ describe('My Plugins facts', () => {
     }
   });
 
-  // Greptile review on #12208: a first submission is pending, so it is not a review result and
-  // never changed the team list's refresh key. Minimal failing input: the change signal moves (or a
-  // team publish succeeds) while review results stay the same — the new plugin must appear, and
-  // the public list must not be read again.
   it('reads the team list again when the change signal moves or a team publish succeeds, not the public list', async () => {
     const fresh = { id: 'team-9', ghostId: 'new-plugin', name: 'New Plugin', myRole: 'creator', status: 'active',
       currentRelease: null, latestRelease: { id: 'r1', version: '0.1.0', reviewStatus: 'pending' },
@@ -639,10 +607,6 @@ describe('My Plugins facts', () => {
     }
   });
 
-  // Greptile review on #12469: the open team detail only read once, so after submitting from it
-  // the page still showed no pending version and offered the submit button again. Minimal failing
-  // input: a team publish succeeds (or the change signal moves) while the detail is open — the
-  // detail must read again and show the pending version without the submit button.
   it('reads the open team detail again after a team publish or a change signal', async () => {
     const base = { id: 'team-1', ghostId: 'meeting-notes', namespace: 'acme', name: 'Meeting Notes', description: '',
       myRole: 'creator', status: 'active', disabledByAdmin: false, latestReviewEvent: null,
@@ -665,8 +629,6 @@ describe('My Plugins facts', () => {
       const api = reader();
       const { rerender } = render(page(api));
       expect(await screen.findByRole('button', { name: `${detailCopy}.submitVersion 1.2.0` })).toBeTruthy();
-      // Same frame as the redesigned public detail (#12773): back and refresh live in the top bar,
-      // the header is the shared hero.
       const topBar = screen.getByTestId('plugin-detail-top-bar');
       expect(within(topBar).getByText(`${detailCopy}.backToPublish`)).toBeTruthy();
       expect(within(topBar).getByRole('button', { name: `${detailCopy}.refreshDetail` })).toBeTruthy();
@@ -689,10 +651,6 @@ describe('My Plugins facts', () => {
     }
   });
 
-  // Greptile review on #12495 (engineering-conventions §8.3): a publish finishing or a change signal
-  // while the window is hidden read the team list (up to 20 pages) and the open detail anyway.
-  // Minimal failing input: hide the window, let both signals move — no read; show it again — one
-  // merged read of the list, and of the open detail.
   it('does not read team data while the window is hidden and reads once when it is shown again', async () => {
     let hidden: ((value: boolean) => void) | null = null;
     const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [] as unknown[] }));
@@ -738,10 +696,6 @@ describe('My Plugins facts', () => {
     }
   });
 
-  // Product decision after #12773: no column header for either group; team rows use the redesigned
-  // row — the description, a facts line 「已上架 1.2.0 · 本机 1.3.0 · 创建者」 with the member's role,
-  // and the state column, where the listed version reads 「已上架 / 已下架」 with its version and
-  // date. Group headings keep their icon and count (product prototype).
   it('shows team rows in the redesigned row with the role and a delisted latest version as delisted', async () => {
     const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [
       { id: 'team-room', ghostId: 'room', name: 'Room Booking', description: 'Books rooms.', myRole: 'creator', status: 'disabled', disabledByAdmin: true,
@@ -760,7 +714,6 @@ describe('My Plugins facts', () => {
       const teamGroup = await screen.findByRole('region', { name: 'settings.ghosts.page.origin.organization' });
       const room = (await within(teamGroup).findByText('Room Booking')).closest('button')!;
       expect(within(room).getByText('Books rooms.')).toBeTruthy();
-      // The delisted listed version reads in the state column, not again in the facts line.
       expect(within(room).getByText(`${prefix}.market.disabled`)).toBeTruthy();
       expect(room.querySelector('.plugin-publish-list-revision-meta')?.textContent).toBe('0.8.0');
       expect(within(room).getByText(`${prefix}.localState.missing · ${prefix}.team.role.creator`)).toBeTruthy();
@@ -778,7 +731,6 @@ describe('My Plugins facts', () => {
   });
 
   it('retains the publishing choices and preview throughout the close animation', async () => {
-    // jsdom lacks CSS.escape; the simulated animation names are plain identifiers.
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     const computedStyle = window.getComputedStyle.bind(window);
     vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
@@ -906,8 +858,6 @@ describe('My Plugins facts', () => {
     expect(api.submit).not.toHaveBeenCalled();
   });
 
-  // Unit: the old picker navigated on selection. These cases exercise the real
-  // dialog lifecycle; ordinary page-entry tests did not cover close/reopen ABA.
   it('discards a snapshot that arrives after closing and reopening the same selection', async () => {
     const api = reader();
     vi.mocked(api.list).mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: at });
@@ -969,7 +919,7 @@ describe('My Plugins facts', () => {
       const picker = screen.getByRole('dialog');
       expect(within(picker).getByText(`${prefix}.${expected}`)).toBeTruthy();
       expect(within(picker).queryByText(`${prefix}.${absent}`)).toBeNull();
-      expect(within(picker).getAllByRole('button')).toHaveLength(1); // Close only.
+      expect(within(picker).getAllByRole('button')).toHaveLength(1);
       expect(open).not.toHaveBeenCalled();
       expect(api.prepare).not.toHaveBeenCalled();
       expect(api.submit).not.toHaveBeenCalled();
@@ -1027,7 +977,6 @@ describe('My Plugins facts', () => {
     expect(within(rail).getByRole('button', { name: /^2\.0\.0/ }).getAttribute('aria-current')).toBe('true');
     const older = await selectVersion('1.0.0', `${prefix}.event.disabled`);
     const technical = openVersionRecord(older, `${prefix}.technicalDetails`);
-    // All three events share a revision, but each remains visible in this version.
     for (const event of ['submitted', 'approved', 'disabled']) {
       expect(within(technical).getByText(`${prefix}.event.${event}`)).toBeTruthy();
     }
@@ -1412,12 +1361,6 @@ describe('My Plugins facts', () => {
 });
 
 
-// Greptile review on #12495 (server-channel-review: a hidden component stops reading). Minimal
-// failing inputs: opening a team detail directly read the public list, and a window focus or a public
-// review result while it stayed open read it again; showing a public detail and coming back re-read
-// the unchanged team list. A list hidden behind a detail reads once on return only when something
-// moved meanwhile or nothing was read yet; returning from a team detail reads the team list once,
-// because writes made there (delist, audience, maintainers) move no signal. Tier: jsdom.
 describe('lists hidden behind a detail', () => {
   const team1 = { id: 'team-1', ghostId: 'meeting-notes', name: 'Meeting Notes', myRole: 'creator', status: 'active',
     currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' },
@@ -1480,7 +1423,6 @@ describe('lists hidden behind a detail', () => {
     let publicReads = vi.mocked(api.list).mock.calls.length;
     let teamReads = listPlugins.mock.calls.length;
 
-    // Team detail, nothing new: the public list is not read on return; the team list once.
     fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
     await waitFor(() => expect(plugin).toHaveBeenCalled());
     await settle();
@@ -1492,7 +1434,6 @@ describe('lists hidden behind a detail', () => {
     expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
     expect(listPlugins.mock.calls.length).toBe(teamReads + 1);
 
-    // Team detail while a public review result arrives: one public read on return, none before.
     fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
     await waitFor(() => expect(screen.getByRole('button', { name: `${prefix}.backToPublish` })).toBeTruthy());
     publicResult('k2');
@@ -1504,7 +1445,6 @@ describe('lists hidden behind a detail', () => {
     await settle();
     expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads + 1);
 
-    // Public detail, nothing new for the team: the team list is not read on return.
     teamReads = listPlugins.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: /My Plugin/ }));
     await waitFor(() => expect(api.detail).toHaveBeenCalled());
@@ -1514,7 +1454,6 @@ describe('lists hidden behind a detail', () => {
     await settle();
     expect(listPlugins.mock.calls.length).toBe(teamReads);
 
-    // Public detail while a team publish and a change signal arrive: no team read before, one after.
     fireEvent.click(screen.getByRole('button', { name: /My Plugin/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: `${prefix}.backToPublish` })).toBeTruthy());
     publishing.publishedSignal = 1;
@@ -1531,11 +1470,6 @@ describe('lists hidden behind a detail', () => {
   });
 });
 
-// MagicLizi review on #12495 (findings 8–10). Minimal failing inputs on the old code: re-reading
-// the team list emptied it to 「正在加载…」 and dropped the publish dialog's marks, so a version
-// already submitted became selectable; a failed team list stayed failed after the network came
-// back; the team detail reused the list's scroll container, opening mid-page and returning the list
-// to the detail's offset. Tier: jsdom, through the real page and useTeamPlugins.
 describe('team list reads, recovery and scrolling', () => {
   const team1 = { id: 'team-1', ghostId: 'meeting-notes', name: 'Meeting Notes', myRole: 'creator', status: 'active',
     currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' },
@@ -1624,18 +1558,15 @@ describe('team list reads, recovery and scrolling', () => {
     expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
     await settle();
     const failedReads = listPlugins.mock.calls.length;
-    // Hidden: a recovery signal does nothing.
     act(() => hidden?.(true));
     act(() => { window.dispatchEvent(new Event('online')); });
     await settle();
     expect(listPlugins.mock.calls.length).toBe(failedReads);
-    // Shown again (no other event): one read.
     act(() => hidden?.(false));
     await waitFor(() => expect(listPlugins.mock.calls.length).toBe(failedReads + 1));
     await settle();
     expect(listPlugins.mock.calls.length).toBe(failedReads + 1);
     expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
-    // Still failed: several signals together read once more and recover the list.
     listPlugins.mockResolvedValue({ nextCursor: null, plugins: [team1] });
     act(() => {
       window.dispatchEvent(new Event('online'));
@@ -1645,7 +1576,6 @@ describe('team list reads, recovery and scrolling', () => {
     expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
     await settle();
     expect(listPlugins.mock.calls.length).toBe(failedReads + 2);
-    // Ready: recovery signals read nothing.
     act(() => { window.dispatchEvent(new Event('online')); });
     await settle();
     expect(listPlugins.mock.calls.length).toBe(failedReads + 2);
@@ -1657,7 +1587,6 @@ describe('team list reads, recovery and scrolling', () => {
     await settle();
     const list = screen.getByRole('main');
     fireEvent.scroll(list, { target: { scrollTop: 640 } });
-    // Coming back reads the team list once; it keeps showing the old rows meanwhile.
     const before = listPlugins.mock.calls.length;
     listPlugins.mockImplementationOnce(() => new Promise(() => undefined));
     fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
@@ -1734,10 +1663,6 @@ describe('review result indicators in My Plugins', () => {
 });
 
 
-// Value: Main's installation projection distinguishes missing from unreadable,
-// while published content must match the actual market release. Minimal inputs
-// are an absent projection or mismatched release. Shared counters use the existing
-// cumulative totals and hide missing metrics and unlisted plugins. Tier: unit; real component entry.
 describe('installation state and published content', () => {
   const publicDetail = (releaseId = 'old-release'): PluginMarketDetail => ({
     pluginId: 'plugin-1', ghostId: 'plugin', name: 'Public name', description: 'Published purpose',

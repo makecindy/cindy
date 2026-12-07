@@ -42,11 +42,9 @@ import { BOT_PACKAGE_IDS, applyNativeLocale, readNativeBotPackage } from './nati
 import { GROK_BOT_EXPORT_PROMPT, detectGrokBotInstallation, parseGrokBotExportFromFile, parseGrokBotExportFromText, renderGrokBotReviewMarkdown } from './grokBot.js';
 import type { BotMarketEntry, BotPackageIdentity } from '../../shared/botMarket.js';
 
-/** Bot tokens saved resolved, so delivery and the companion's own connection read the real value. */
 const IM_BOT_CREDENTIAL_FORMATS = new Set(['telegram', 'discord', 'feishu', 'wecom', 'dingtalk']);
 const GROK_REVIEW_FILENAME = 'grok-bot-migration-review.md';
 
-/** Publish a complete draft once. Retrying setup never edits a user-owned file. */
 async function createGrokReviewFile(directory: string, markdown: string, assertOwner: () => void) {
   const target = path.join(directory, GROK_REVIEW_FILENAME);
   const temporary = path.join(directory, `.${GROK_REVIEW_FILENAME}.${randomUUID()}.tmp`);
@@ -97,13 +95,11 @@ async function packageReceipts(root: string, assertOwner: () => void): Promise<I
   return receipts;
 }
 
-/** A routine failure or the user's memory-off choice must not keep a saved package teammate silent. */
 function nativeOpeningReady(result: CompanionImportResult): boolean {
   return result.saved === true && result.checks.every(check => check.status !== 'needs-attention'
     || check.entryId.startsWith('routine-') || check.message === 'MEMORY_DISABLED');
 }
 
-/** Desktop catalog of the packages bundled with the app. */
 export async function listNativeBotPackages(): Promise<BotMarketEntry[]> {
   const scope = owner();
   const receipts = await packageReceipts(scope.root, scope.assert);
@@ -115,35 +111,25 @@ export async function listNativeBotPackages(): Promise<BotMarketEntry[]> {
   return entries;
 }
 
-/** Package admission shares the import owner and its single durable receipt. */
 export async function inviteNativeBotPackage(input: BotPackageIdentity & { locale?: string }, controller: string): Promise<CompanionImportResult> {
   const scope = owner();
   if (!input || typeof input.packageId !== 'string') throw new CompanionImportError('INVALID_REQUEST');
   const pkg = await readNativeBotPackage(packageRoot(), input.packageId); scope.assert();
   if (input.packageVersion !== pkg.identity.packageVersion || input.packageHash !== pkg.identity.packageHash) throw new CompanionImportError('SELECTION_CHANGED');
-  // A single Main owns all windows. Admission remains locked until the original
-  // receipt is durable, so two first clicks cannot allocate two request IDs.
   return withBotProfileLocks([`package:${scope.scope}:${input.packageId}`], async () => {
     scope.assert();
     const existing = (await packageReceipts(scope.root, scope.assert)).find(receipt => receipt.nativePackage?.packageId === input.packageId);
     if (existing) {
       if (existing.nativePackage?.packageVersion === input.packageVersion && existing.nativePackage.packageHash !== input.packageHash) throw new CompanionImportError('SELECTION_CHANGED');
       if (existing.result.status === 'complete') return (await getCompanionImportResult(existing.result.requestId))!;
-      // An unfinished save always resumes its own request from the durable snapshot it stored,
-      // whatever version it was installed from. Without that checkpoint an older install is left as it is,
-      // unless it never got past the request index: nothing was created or copied yet, so it restarts with this package.
       const pending = (await companionEnvironmentStore.read(scope.root, existing.result.botId, scope.assert))?.pendingImport;
       scope.assert();
       if (pending) return startCompanionImport(pending.selection, controller);
       if (existing.nativePackage?.packageVersion !== input.packageVersion && (existing.checkpointSaved || existing.companionCreated)) return existing.result;
-      // The original checkpoint may not have committed. Reuse this request, not
-      // a second package progress ledger or another companion.
     }
-    // A reused request keeps the language it was made in: the profile name is part of its selection identity.
     const locale = existing ? existing.nativePackage?.locale : input.locale;
     const previewId = randomUUID();
     pkg.snapshot.nativePackage!.locale = locale;
-    // Profile name and description, the opening and the routine names follow the language the invite was made in.
     applyNativeLocale(pkg, locale);
     await retainPreview(previewId, { owner: scope.scope, controller, value: pkg.snapshot, createdAt: Date.now() }, scope.assert);
     return startCompanionImport({ previewId, requestId: existing?.result.requestId ?? randomUUID(),
@@ -163,8 +149,6 @@ function owned<T>(entries: Map<string, Owned<T>>, id: string, controller: string
 }
 
 function registerSource(source: ImportSource, controller: string, scopeKey: string): string {
-  // Handle identity is scoped to this host run and caller, independent of the
-  // display name and of whether a Grok export was picked or auto-discovered.
   const id = source.kind === 'grok-bot'
     ? fingerprint([grokSourceNamespace, scopeKey, controller, source.agentId])
     : randomUUID();
@@ -179,8 +163,6 @@ export async function listCompanionImportSources(controller: string, options: { 
   const found = await discoverImportSources(deps, reader); scope.assert();
   prune(sources);
   const result: CompanionImportSource[] = [];
-  // Only credential metadata contributes to the list; full snapshots are built
-  // for the selected preview. Name masking shares cached config/token reads.
   for (const source of found) {
     if (options.grokBot === false && source.kind === 'grok-bot') continue;
     const kind = migrationKind(source);
@@ -188,8 +170,6 @@ export async function listCompanionImportSources(controller: string, options: { 
     try {
       name = await reader.readName(source);
     } catch {
-      // An unreadable source remains selectable, but its unchecked name is not
-      // public. Preview reports the underlying failure through its usual path.
     }
     scope.assert();
     const id = registerSource(source, controller, scope.scope);
@@ -249,7 +229,6 @@ export async function importGrokBotExportText(text: string, controller: string):
   return registerGrokBotSources(parsed.sources, controller, scope.scope);
 }
 
-/** Keep at most one preview per controller, four total, within one snapshot byte budget. */
 async function retainPreview(id: string, entry: Owned<ImportSnapshot>, assertOwner: () => void, refresh = false) {
   let bytes = Buffer.byteLength(JSON.stringify({ ...entry.value, items: undefined }));
   const reserve = (size: number) => {
@@ -270,10 +249,6 @@ async function retainPreview(id: string, entry: Owned<ImportSnapshot>, assertOwn
   previews.set(id, { ...entry, bytes });
 }
 
-/**
- * `bots`: the controller renders the bots category (local UI, `import_agent`, remote clients that
- * advertise it). The retained snapshot keeps that choice in each item's category, through start and recovery.
- */
 export async function previewCompanionImport(sourceId: string, controller: string, bots = true): Promise<CompanionImportPreview> {
   const scope = owner();
   const source = owned(sources, sourceId, controller);
@@ -281,7 +256,6 @@ export async function previewCompanionImport(sourceId: string, controller: strin
   const snapshot = { ...inspected, items: inspected.items.map((item, index) => ({ ...item, sourceIndex: index })) };
   if (snapshot.avatarImageBase64) {
     const original = Buffer.from(snapshot.avatarImageBase64, 'base64');
-    // Tone map before resizing: the thumbnail below would otherwise misread PQ / HLG pixels as sRGB.
     const { buffer } = await toSdrAvatarImage({ buffer: original, mimeType: validateBotAvatarBuffer(original) });
     scope.assert();
     snapshot.avatarImageBase64 = (await getSharp()(buffer, { limitInputPixels: 40_000_000 }).resize(256, 256, { fit: 'cover' }).jpeg({ quality: 65 }).toBuffer()).toString('base64');
@@ -301,8 +275,6 @@ export async function previewCompanionImport(sourceId: string, controller: strin
     }) };
 }
 
-/** Freeze each public read while transferring it; never re-inspect a source between chunks.
- * UTF-16 slices are at most 1.5 MiB after JSON escaping, well below a 2 MiB frame. */
 export async function readRemoteCompanionImport(id: string, controller: string, chunked: boolean, bots = false, grokBot = false): Promise<Record<string, unknown>> {
   const scope = owner();
   const chunk = (token: string, text: string, offset: number) => ({
@@ -323,8 +295,6 @@ export async function readRemoteCompanionImport(id: string, controller: string, 
   if (!data) throw new CompanionImportError('INVALID_REQUEST');
   const text = JSON.stringify(data);
   if (!chunked) {
-    // Keep the original shape for older controllers, with room for the resource
-    // and invoke envelopes inside a 2 MiB frame. Never silently omit entries.
     if (Buffer.byteLength(text) > 1.5 * 1024 * 1024) throw new CompanionImportError('IMPORT_CLIENT_UPGRADE_REQUIRED');
     return data;
   }
@@ -342,8 +312,6 @@ export async function readRemoteCompanionImport(id: string, controller: string, 
   return chunk(token, text, 0);
 }
 
-/** No import side effects until the entire selection arrives. A reconnect replays
- * chunks from zero under the same request ID, then uses normal durable recovery. */
 export async function submitRemoteCompanionImport(input: CompanionImportSubmission, controller: string): Promise<CompanionImportResult | undefined> {
   const scope = owner();
   if (!input || typeof input !== 'object' || !('selectionChunk' in input)) return startCompanionImport(input as CompanionImportSelection, controller);
@@ -394,8 +362,6 @@ function isMemoryItem(item: ImportItem): boolean {
 
 function memoryFileEntries(item: ImportItem): Array<[string, string]> {
   if (!isMemoryItem(item)) return [];
-  // Managed media is owned by the ledger and referenced by imported memory.
-  // Failed attachments remain in pendingImport until they can be retried.
   return [...(item.asset ? [item.asset] : []), ...item.files ?? []]
     .filter(file => memoryFileContent({ ...file, executable: false }).kind !== 'attachment')
     .map(file => [file.name, file.bytes.toString('base64')]);
@@ -406,7 +372,6 @@ function receiptFile(root: string, requestId: string) {
   return path.join(root, 'companion-imports', `${requestId}.json`);
 }
 
-/** Reconcile only previously authorized, unfinished requests in the currently signed-in account. */
 export async function recoverCompanionImports(): Promise<void> {
   const scope = owner();
   await recoverCompanionEnvironmentRemovals();
@@ -431,13 +396,10 @@ async function saveReceipt(root: string, receipt: ImportReceipt) {
   return Buffer.byteLength(contents);
 }
 
-/** A definite DB rejection must not strand credentials without a deletable profile. */
 async function cleanRejectedCreation(root: string, receipt: ImportReceipt, assertOwner: () => void): Promise<never> {
   assertOwner();
   try {
     await getBotRemoteResourceSource(receipt.result.botId);
-    // Never erase credentials if creation actually committed (or its outcome is
-    // unknown). The rejection marker is written only after a confirmed absence.
     throw new CompanionImportError('REQUEST_ALREADY_USED');
   } catch (error) { if (!(error instanceof Error) || !error.message.includes('[NOT_FOUND]')) throw error; }
   assertOwner();
@@ -447,7 +409,6 @@ async function cleanRejectedCreation(root: string, receipt: ImportReceipt, asser
   throw new CompanionImportError(receipt.creationRejected!);
 }
 
-/** Called inside the lifecycle profile lock, after the active transfer pass has joined. */
 export async function prepareCompanionImportDeletion(botId: string): Promise<void> {
   const scope = owner();
   await pauseImportedAutomations(scope.root, botId, scope.assert);
@@ -456,14 +417,8 @@ export async function prepareCompanionImportDeletion(botId: string): Promise<voi
   scope.assert();
   await companionEnvironmentStore.stageRemoval(scope.root, botId, scope.assert);
   scope.assert();
-  // Keep the paused automations and history until the profile deletion commits;
-  // a failed DB write stays retryable.
 }
 
-/**
- * The project automations this teammate's imports created stop before their source tasks are given
- * back, so the two never run side by side.
- */
 async function pauseImportedAutomations(root: string, botId: string, assertOwner: () => void): Promise<void> {
   let files: string[];
   try { files = await fs.readdir(path.join(root, 'companion-imports')); }
@@ -478,7 +433,6 @@ async function pauseImportedAutomations(root: string, botId: string, assertOwner
   for (const id of routineIds) { await setRoutineAutomationsRunning(workingDir, id, false); assertOwner(); }
 }
 
-/** Called with the import's target automations paused, inside the lifecycle profile lock. */
 export async function cancelCompanionImportsForDeletion(botId: string): Promise<void> {
   const scope = owner();
   let files: string[];
@@ -492,9 +446,6 @@ export async function cancelCompanionImportsForDeletion(botId: string): Promise<
     receipt.result.checks = [...receipt.result.checks.filter(check => check.entryId !== 'import'),
       { entryId: 'import', status: 'needs-attention', message: 'IMPORT_CANCELLED' }];
     await saveReceipt(scope.root, receipt); scope.assert();
-    // Deletion has paused the target automations under the same profile
-    // lock. Restore only source tasks this import actually paused, before the
-    // profile/vault can be deleted; a failed handback remains visibly retryable.
     const environment = await companionEnvironmentStore.read(scope.root, botId, scope.assert);
     for (const [entryId, record] of Object.entries(receipt.routines)) {
       if (record.sourceRestored || !['pausing-source', 'source-paused', 'complete'].includes(record.phase)) continue;
@@ -516,7 +467,6 @@ export async function cancelCompanionImportsForDeletion(botId: string): Promise<
   }
 }
 
-/** The same idempotent file publication serves initial setup and completed recovery. */
 async function publishGrokReview(
   root: string, result: CompanionImportResult, draft: ImportSnapshot['grokBotReview'], items: ImportItem[], assertOwner: () => void,
 ): Promise<string | undefined> {
@@ -536,15 +486,12 @@ async function publishGrokReview(
     .replaceAll('{{file}}', GROK_REVIEW_FILENAME);
 }
 
-/** Caller holds the profile lock; acknowledge only after cleanup has committed. */
 async function clearCompletedCheckpoint(root: string, receipt: ImportReceipt, assertOwner: () => void) {
   if (receipt.cancelled || receipt.result.status !== 'complete' || receipt.checkpointCleared) return;
   const { botId, requestId } = receipt.result;
   const environment = await companionEnvironmentStore.read(root, botId, assertOwner);
   const pending = environment?.pendingImport;
   if (pending?.selection.requestId === requestId) {
-    // A process can exit after persisting complete and before publishing the
-    // draft. The checkpoint is the durable, already-redacted input.
     if (environment?.source?.kind === 'grok-bot' && receipt.result.canonicalSessionId) {
       const snapshot = await deserializeImportSnapshotAsync(pending.snapshotJson, assertOwner); assertOwner();
       const message = await publishGrokReview(root, receipt.result, snapshot.grokBotReview, snapshot.items, assertOwner);
@@ -570,8 +517,6 @@ export async function getCompanionImportResult(requestId: string): Promise<Compa
   const running = jobs.get(`${scope.scope}:${requestId}`);
   if (running) return receipt?.companionCreated || receipt?.environmentSaved ? receipt.result : running;
   if (receipt?.creationRejected) return withBotProfileLocks([receipt.result.botId], () => cleanRejectedCreation(scope.root, receipt!, scope.assert));
-  // The request index precedes the first vault write. If that write never
-  // published its binding, use the index to reclaim its otherwise orphaned key.
   if (receipt && !receipt.cancelled && !receipt.checkpointSaved && !receipt.companionCreated) await withBotProfileLocks([receipt.result.botId], async () => {
     receipt = await readReceipt(scope.root, requestId); scope.assert();
     if (!receipt || receipt.cancelled || receipt.checkpointSaved || receipt.companionCreated) return;
@@ -583,8 +528,6 @@ export async function getCompanionImportResult(requestId: string): Promise<Compa
     await companionEnvironmentStore.stageRemoval(scope.root, botId, scope.assert);
     await companionEnvironmentStore.finishRemoval(scope.root, botId, scope.assert);
   });
-  // Upgrade earlier import bindings only from a durable successful receipt.
-  // Failed/skipped active-source handovers must never become executable here.
   if (receipt && !receipt.cancelled && !receipt.handoverMarkers) await withBotProfileLocks([receipt.result.botId], async () => {
     receipt = await readReceipt(scope.root, requestId); scope.assert();
     if (!receipt || receipt.cancelled) return;
@@ -605,7 +548,6 @@ export async function getCompanionImportResult(requestId: string): Promise<Compa
     const environment = await companionEnvironmentStore.read(scope.root, receipt.result.botId, scope.assert);
     const pending = environment?.pendingImport;
     if (pending && pending.selection.requestId === requestId) {
-      // Recovery already has a durable checkpoint; do not retain another preview.
       return startCompanionImport(pending.selection, `recovery:${scope.scope}`, true);
     }
     await withBotProfileLocks([receipt.result.botId], async () => {
@@ -628,12 +570,9 @@ export async function getCompanionImportResult(requestId: string): Promise<Compa
 }
 
 function setupEntryNames(items: ImportItem[], redact: (text: string) => string): Record<string, string> {
-  // A display-only caption, never the original Skill/persona/file name. Redact
-  // before clipping so a partial credential cannot escape into the receipt.
   return Object.fromEntries(items.map(item => [item.view.id, redact(item.view.name).slice(0, 200)]));
 }
 
-/** Status uses public receipt metadata, not the encrypted source tree or attachment buffers. */
 export async function getCompanionImportSetupStatus(botId: string, root: string, assertOwner: () => void, offset: number) {
   assertOwner();
   const scope = owner();
@@ -644,8 +583,6 @@ export async function getCompanionImportSetupStatus(botId: string, root: string,
   assertOwner();
   if (receipt && receipt.result.botId !== botId) throw new CompanionImportError('INVALID_COMPANION');
   if (requestId === undefined || receipt && !receipt.entryNames) await withBotProfileLocks([botId], async () => {
-    // Legacy checkpoints pay this cost once. Recheck under the same lock used by
-    // import/retry so a status migration cannot overwrite a newer receipt.
     requestId = companionEnvironmentStore.readImportRequestId(root, botId, assertOwner);
     receipt = requestId ? await readReceipt(root, requestId) : undefined;
     assertOwner();
@@ -667,15 +604,12 @@ export async function getCompanionImportSetupStatus(botId: string, root: string,
         await saveReceipt(root, receipt); assertOwner();
       }
     } else requestId = null;
-    // Rewriting through the serialized store upgrades only metadata; the latest
-    // encrypted environment is preserved, including concurrent routine changes.
     if (environment) await companionEnvironmentStore.update(root, botId, assertOwner, () => {});
   });
   assertOwner();
   if (!requestId) return { complete: true };
   const result = await getCompanionImportResult(requestId); assertOwner();
   if (result && result.botId !== botId) throw new CompanionImportError('INVALID_COMPANION');
-  // Recovery may have refreshed names/checks. Read its durable public metadata.
   receipt = await readReceipt(root, requestId); assertOwner();
   if (receipt && receipt.result.botId !== botId) throw new CompanionImportError('INVALID_COMPANION');
   let total = 0;
@@ -687,7 +621,6 @@ export async function getCompanionImportSetupStatus(botId: string, root: string,
   return { status: result?.status, total, nextOffset: offset + items.length < total ? offset + items.length : undefined, items };
 }
 
-/** Main-owned work survives closing the import dialog. Repeated request IDs join the same work. */
 export async function startCompanionImport(selection: CompanionImportSelection, controller: string, reconcileOnly = false, resumeSetup = false): Promise<CompanionImportResult> {
   const scope = owner();
   if (!selection || typeof selection.previewId !== 'string') throw new CompanionImportError('INVALID_SELECTION');
@@ -696,7 +629,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   if (rejected?.creationRejected) return withBotProfileLocks([rejected.result.botId], () => cleanRejectedCreation(scope.root, rejected, scope.assert));
   let snapshot: ImportSnapshot;
   try {
-    // Once accepted, the durable selected snapshot is authoritative, including failed captures.
     if (rejected?.checkpointSaved && rejected.result.status !== 'complete') throw new CompanionImportError('PREVIEW_EXPIRED');
     snapshot = owned(previews, selection.previewId, controller);
   }
@@ -714,8 +646,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   if (selection.avatarImageBase64 !== undefined) {
     try { decodeBotAvatarImage(selection.avatarImageBase64); } catch { throw new CompanionImportError('INVALID_SELECTION'); }
   }
-  // A failed resource is read afresh on retry. Refresh masking metadata as well,
-  // without retaining unselected credential values that never occur in selected content.
   const freshMasks = !snapshot.nativePackage && snapshot.publicationRedactions && selected.some(item => item.captureIssue)
     ? await createImportSourceReader(readers()).readRedactions(snapshot.source) : {};
   scope.assert();
@@ -723,8 +653,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     : Object.fromEntries(Object.values(previewImportRedactions(snapshot.items)).map((value, index) => [`content_credential_${index}`, value]));
   const knownValues = new Set(Object.values(contentSecrets));
   let nextMask = 0;
-  // Review-only connectors can be absent from checkpoint items (including legacy
-  // checkpoints). Derive their masks from the draft before sanitizing it.
   const reviewMasks = snapshot.grokBotReview ? importedContentRedactions({
     env: {}, credentials: [],
     mcp: snapshot.grokBotReview.apps.flatMap(app => app.url ? [{ name: app.name, url: app.url, enabled: true }] : []),
@@ -737,7 +665,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   }
   let redactText = createEnvironmentRedactor(contentSecrets);
   const publicRoutine = (input: RoutineInput): RoutineInput => ({ ...input, name: redactText(input.name), prompt: redactText(input.prompt) });
-  // Resource capture finishes before saveCheckpoint; retain only selected embedded values.
   const publicationRedactions = (items: ImportSnapshot['items']) => retainedImportRedactions(items, contentSecrets);
   const reviewDraft = (): ImportSnapshot['grokBotReview'] => snapshot.grokBotReview && JSON.parse(JSON.stringify(
     snapshot.grokBotReview,
@@ -762,8 +689,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   };
   const prior = await readReceipt(scope.root, selection.requestId); scope.assert();
   if (prior?.cancelled) return prior.result;
-  // Completed entries may be skipped after a crash before environmentSaved.
-  // Partial entries contribute only documents completed during this attempt.
   const previouslyCopied = new Set(prior?.copied);
   const completedSkillIds = new Set(selected.filter(item => item.view.category === 'skills' && previouslyCopied.has(item.view.id)).map(item => item.view.id));
   const completedDocumentIds = new Set(selected.filter(item => previouslyCopied.has(item.view.id))
@@ -785,8 +710,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     const roleText = (role: 'identity' | 'user' | 'instructions', originals?: Record<string, string>) => {
       const text = redactText(items.flatMap(item => [...(item.role === role ? [originals ? originals[item.view.id] : item.text] : []), ...(item.documents ?? []).filter(document => document.role === role).map(document => originals ? originals[document.id] : document.text)]).filter((value): value is string => typeof value === 'string').join('\n\n'));
       if (Buffer.byteLength(text, 'utf8') <= BOT_PROFILE_TEXT_MAX_BYTES) return text;
-      // Keep the original profile text without synthesizing new system instructions.
-      // The entire source remains in personal memory and the encrypted document archive.
       let bytes = 0, end = 0;
       for (const char of text) {
         bytes += Buffer.byteLength(char, 'utf8');
@@ -820,7 +743,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
       item.skillArchive = ref; item.archiveRedactions = redactions; item.files = undefined;
     },
     async validateItems(items) {
-      // Repaired manifests can reveal credentials that were unavailable at preview time.
       const previousMaskCount = knownValues.size;
       for (const value of Object.values(selectedImportRedactions(items))) {
         if (knownValues.has(value)) continue;
@@ -828,7 +750,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
         contentSecrets[`content_retry_${nextMask++}`] = value; knownValues.add(value);
       }
       if (knownValues.size !== previousMaskCount) redactText = createEnvironmentRedactor(contentSecrets);
-      // Capturing lazily selected resources may grow even a rejected selection.
       const cached = previews.get(selection.previewId);
       if (cached?.value === snapshot) await retainPreview(selection.previewId, cached, scope.assert, true);
       for (const item of items.filter(item => item.view.category === 'skills' && !item.captureIssue && !item.skillArchive)) {
@@ -855,8 +776,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
       try {
         await createBotProfile({ id: botId, name: input.name, description: snapshot.nativePackage?.description ?? '', avatarImageBase64: input.avatarImageBase64, prepareInvitation: false });
       } catch (error) {
-        // Only a definite uniqueness conflict is retractable. Re-read the exact
-        // ID first so a committed create with a lost acknowledgement is preserved.
         if (!(error instanceof Error) || !error.message.includes('[ALREADY_EXISTS]')) throw error;
         try { await getBotRemoteResourceSource(botId); scope.assert(); return; }
         catch (lookupError) { if (!(lookupError instanceof Error) || !lookupError.message.includes('[NOT_FOUND]')) throw lookupError; }
@@ -879,7 +798,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           await importBotSkillFiles(scope.root, botId, slug, projected.files, scope.assert, item.view.enabled !== false, standard);
         }
       } else if (snapshot.nativePackage && item.role === 'identity') {
-        // Native identity belongs to SOUL, never reference/user memory.
         completedDocumentIds.add(item.view.id);
       } else if (isMemoryItem(item)) {
         if (snapshot.nativePackage && (await readBotProfileFolder(scope.root, botId)).config.memory === false) {
@@ -890,7 +808,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
         let firstFailure: unknown; let failedAttachments = 0;
         for (const file of attachments) {
           try {
-            // Old checkpoints may classify textual memory as an attachment.
             const content = memoryFileContent({ ...file, executable: false });
             if (content.kind === 'empty') continue;
             if (content.kind === 'text') {
@@ -929,8 +846,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
         if (firstFailure) {
           const error = firstFailure instanceof Error ? firstFailure : new CompanionImportError('IMPORT_ITEM_FAILED');
           pendingFailure = Object.assign(error, { importProgress: { saved, total } });
-          // Failed siblings remain in the encrypted checkpoint. Only documents
-          // saved in full may advance the profile projection and its baseline.
           persistedItem = { ...item, text: savedDocuments.has(item.view.id) ? item.text : undefined,
             documents: item.documents?.filter(document => savedDocuments.has(document.id)) };
         }
@@ -941,15 +856,10 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
         await applyProfile(botId, selected.map(candidate => candidate.view.id === item.view.id ? item : candidate), previous,
           { ...previous, ...Object.fromEntries(documentEntries(persistedItem)) });
       }
-      // Private references are committed after publication and before the copied
-      // receipt. Ordinary Skills need no per-item environment write.
       if (prior?.environmentSaved || needsPrivate) await companionEnvironmentStore.update(scope.root, botId, scope.assert, environment => {
-        // A formerly unreadable manifest may only now supply its own settings.
         if (item.env) environment.env = { ...environment.env, ...item.env };
         if (isMemoryItem(item)) {
           environment.memoryFiles = { ...environment.memoryFiles, ...Object.fromEntries(memoryFileEntries(item)) };
-          // A successful retry may upgrade an earlier mixed execution archive.
-          // Remove only the exact copy whose original has just been preserved.
           for (const file of [...(item.asset ? [item.asset] : []), ...item.files ?? []]) {
             if (environment.files?.[file.name] === file.bytes.toString('base64')) {
               delete environment.files[file.name];
@@ -984,8 +894,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
       const previous = await companionEnvironmentStore.read(scope.root, botId, scope.assert);
       const roleDocumentIds = new Set(items.flatMap(item => [...(item.role ? [item.view.id] : []),
         ...(item.documents ?? []).filter(document => document.role).map(document => document.id)]));
-      // Failed role originals remain in pendingImport, not in the applied
-      // profile or its retry baseline. Keep healthy children of partial items.
       const documents = Object.fromEntries(items.flatMap(documentEntries)
         .filter(([id]) => !roleDocumentIds.has(id) || completedDocumentIds.has(id)));
       const chosen = new Set(items.map(item => item.view.id));
@@ -1025,16 +933,12 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     async createConversation(botId) {
       const source = await getBotRemoteResourceSource(botId); scope.assert();
       if (source.canonicalSessionId) return source.canonicalSessionId;
-      // Installation is independent of model availability; the original invitation
-      // creates/opens the canonical task when its model is available.
       if (snapshot.nativePackage) return undefined;
       const result = await createBotCanonicalSession({ botId, expectedCanonicalSessionId: null, expectedProfileVersion: source.currentVersion });
       scope.assert(); return result.canonicalSessionId;
     },
     async createAutomation(botId, input, creationId, item) {
       if (!item.automation) throw new CompanionImportError('SOURCE_AUTOMATION_INVALID');
-      // Publish the handover binding first: deletion restores the source from it, and the
-      // takeover checks it before resuming the automations.
       if (snapshot.source.kind !== 'cindy') await companionEnvironmentStore.update(scope.root, botId, scope.assert, environment => {
         environment.automations ??= {};
         environment.automations[creationId] ??= { kind: snapshot.source.kind as CompanionImportSourceKind,
@@ -1042,9 +946,7 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           original: item.automation!.original, sourceId: item.automation!.sourceId, sourceRoot: snapshot.source.root, sourceWorkspace: snapshot.source.workspace, deliveries: item.automation!.deliveries,
           issues: [...(item.view.issues ?? []), ...(item.view.dependsOn?.some(id => !selected.some(item => item.view.id === id)) ? ['AUTOMATION_DEPENDENCY_NOT_SELECTED'] : [])] };
       });
-      // The job becomes paused automations of the teammate's project, named after creationId.
       const { workingDir, route } = await prepareTeammateRoutineProject(botId, scope.root, scope.assert); scope.assert();
-      // A replayed batch keeps what is already there, including the owner's edits.
       if ((await findRoutineAutomations(workingDir, creationId)).length) { scope.assert(); return creationId; }
       const now = Date.now();
       await writeRoutineAutomations(workingDir, { ...publicRoutine(input), enabled: false, id: creationId, botId, revision: 1, createdAt: now, updatedAt: now },
@@ -1055,7 +957,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     verifyAutomation: (botId, item) => verifyImportedAutomation(scope.root, botId, item, scope.assert, selected, snapshot.source.root),
     async connectImBot(botId, item) {
       if (!item.credential) return undefined;
-      // Loaded lazily so the import pipeline does not pull the IM runtime into its own module graph.
       const { connectImportedImBot } = await import('./imBotConnections.js'); scope.assert();
       const value = resolveImportReferences(item.credential.value, selectedImportEnvironment(selected));
       const issue = await connectImportedImBot(botId, { format: item.credential.format, value }); scope.assert();
@@ -1063,7 +964,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     },
     async takeOverImBot(botId, item, record, save) {
       if (!item.credential) return undefined;
-      // Loaded lazily so the import pipeline does not pull the IM runtime into its own module graph.
       const [{ importedImBotTarget }, { takeOverImportedBot }] = await Promise.all([import('./imBotConnections.js'), import('./botTakeover.js')]); scope.assert();
       const target = importedImBotTarget(botId, { format: item.credential.format, value: resolveImportReferences(item.credential.value, selectedImportEnvironment(selected)) });
       if (typeof target === 'string') return target;
@@ -1072,7 +972,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
       } catch (error) {
         scope.assert();
         if (error instanceof CompanionImportError && error.code === 'OWNER_CHANGED') throw error;
-        // The durable record stays as saved; an explicit retry resumes from it.
         return 'IMPORT_IM_BOT_CONNECT_FAILED';
       }
     },
@@ -1080,8 +979,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     resumeSource: (item, source) => changeSourceAutomationState(source.source, item, true, readers(), scope.assert, false, selectedImportEnvironment(selected)),
     async enableAutomation(botId, routineId, item) {
       const binding = (await companionEnvironmentStore.read(scope.root, botId, scope.assert))?.automations?.[routineId];
-      // The private activation committed even if its outer receipt was lost.
-      // Preserve edits made after that success instead of restoring the source.
       if (binding?.handover === 'ready') return;
       const { workingDir } = await prepareTeammateRoutineProject(botId, scope.root, scope.assert); scope.assert();
       const found = await findRoutineAutomations(workingDir, routineId); scope.assert();
@@ -1091,14 +988,11 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
       if (passed) throw new CompanionImportError('AUTOMATION_TIME_PASSED');
       if (!found.length) throw new CompanionImportError('AUTOMATION_NOT_FOUND');
       const expected = input && publicRoutine(input);
-      // Changed in the project meanwhile: not this import's to start.
       if (!expected || found.some(schedule => schedule.name !== expected.name || schedule.prompt !== expected.prompt)) {
         throw new CompanionImportError(running ? 'TARGET_HANDOVER_UNCERTAIN' : 'TARGET_AUTOMATION_CHANGED');
       }
-      // This private transaction is reached only after a confirmed source pause.
       try { await setRoutineAutomationsRunning(workingDir, routineId, true); scope.assert(); }
       catch (error) {
-        // A committed resume with a lost acknowledgement must not resume the source as well.
         const after = await findRoutineAutomations(workingDir, routineId).catch(() => { throw new CompanionImportError('TARGET_HANDOVER_UNCERTAIN'); }); scope.assert();
         if (after.some(schedule => schedule.status === 'active')) throw new CompanionImportError('TARGET_HANDOVER_UNCERTAIN');
         throw error;
@@ -1110,8 +1004,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           binding.handover = 'ready';
         });
       } catch {
-        // The target is running. Keep the source paused if this acknowledgement
-        // cannot be persisted; recovery reconciles it from the saved receipt.
         throw new CompanionImportError('TARGET_HANDOVER_UNCERTAIN');
       }
     },
@@ -1119,9 +1011,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   const task = (async () => {
     for (let pass = 0; ; pass++) {
       scope.assert();
-      // Share deletion's existing profile lock. It joins every write (including
-      // checkpoint cleanup) before removing the profile or its private environment.
-      // Release between reconciliation passes so deletion can cancel retries.
       const botId = `import_${fingerprint(selection.requestId).slice(0, 24)}`;
       const result = await withBotProfileLocks([botId], async () => {
         scope.assert();
@@ -1132,13 +1021,9 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           result.status = 'needs-attention';
         }
         const grok = snapshot.source.kind === 'grok-bot';
-        // Completed Grok notices always publish from the durable checkpoint in
-        // clearCompletedCheckpoint. Partial imports retain their live notice.
         if (!snapshot.nativePackage && (selection.deferSetup || grok) && result.saved && result.canonicalSessionId
           && !(grok && result.status === 'complete')) {
           const pending = result.checks.some(check => check.status === 'needs-attention');
-          // Keep the legacy setup ID across upgrades, but do not let its
-          // idempotency key swallow the later successful completion message.
           const savedIds = new Set(result.savedEntryIds);
           const reviewMessage = grok ? await publishGrokReview(scope.root, result, reviewDraft(), selected, scope.assert) : undefined;
           const unsaved = new Map(selected.filter(item => !savedIds.has(item.view.id)).map(item => [item.view.id, item]));
@@ -1162,8 +1047,6 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
         return result;
       });
       if (result.status !== 'running') return result;
-      // A native task can still be finishing when it is paused. Reconcile the
-      // durable handover on the host even if the mobile link/dialog closes.
       await new Promise(resolve => setTimeout(resolve, 5000));
     }
   })().catch(async error => {
@@ -1189,14 +1072,11 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
 }
 
 async function accepted(task: Promise<CompanionImportResult>, root: string, requestId: string): Promise<CompanionImportResult> {
-  // Acceptance requires a recoverable selection AND a created profile. Before
-  // that point definitive name conflicts must reject/unlock the existing form.
   let finished = false;
   void task.then(() => { finished = true; }, () => { finished = true; });
   const receipt = (async () => {
     while (!finished) {
       const value = await readReceipt(root, requestId);
-      // A retry must not acknowledge the previous attempt's terminal receipt.
       if (value?.result.status === 'running' && (value.companionCreated || value.environmentSaved)) return value.result;
       await new Promise(resolve => setTimeout(resolve, 40));
     }
@@ -1205,7 +1085,6 @@ async function accepted(task: Promise<CompanionImportResult>, root: string, requ
   return Promise.race([task, receipt]);
 }
 
-/** Continue only this companion's durable request; no source discovery or new selection. */
 export async function continueCompanionImport(botId: string, root: string, assertOwner: () => void) {
   const scope = owner();
   assertOwner();
@@ -1218,7 +1097,6 @@ export async function continueCompanionImport(botId: string, root: string, asser
   return getCompanionImportResult(pending.selection.requestId);
 }
 
-/** Explicit adoption of Cindy's runtime settings; source scheduling/data checks still apply. */
 export async function useCindyImportSettings(botId: string, root: string, entryIds: unknown, assertOwner: () => void): Promise<void> {
   const scope = owner(); assertOwner();
   if (scope.root !== root) throw new CompanionImportError('OWNER_CHANGED');

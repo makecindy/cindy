@@ -17,13 +17,6 @@ export interface HostRoutedPluginHarnessOption {
   onSelect: () => void;
 }
 
-/**
- * Harness choices for one model row, recommended first, then native protocols, then
- * compatibility routes. Shared by the configuration flyout and the panel's quick-config
- * footer so both list the same engines in the same order.
- * Candidate membership already reflects the executing device's settings and availability:
- * never restore compatibility routes the user has turned off.
- */
 export function harnessChoicesOf(
   entry: UnifiedModelEntry,
   value: UnifiedEngine,
@@ -39,7 +32,6 @@ export function harnessChoicesOf(
   return [...entry.candidates].sort((a, b) => rank(a) - rank(b)).map(engineOfAgentKind);
 }
 
-/** All available harnesses stay visible; protocol details do not compete with the choices. */
 export function ModelHarnessPicker({
   entry,
   value,
@@ -53,9 +45,7 @@ export function ModelHarnessPicker({
   value: UnifiedEngine;
   disabled?: boolean;
   locked?: boolean;
-  /** An explicit choice also submits a model with a single available Harness. */
   selectOnClick?: boolean;
-  /** Host-routed plugin harnesses compatible with this model row. */
   pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
   onChange: (engine: UnifiedEngine) => void;
 }) {
@@ -74,7 +64,6 @@ export function ModelHarnessPicker({
     return [
       labelOf(engine),
       api,
-      // A served interface needs no label; only Cindy's local conversion or missing metadata is named.
       capability?.protocolMode !== 'matching' &&
         t(`settings.providers.models.advanced.protocol.${capability?.protocolMode ?? 'unknown'}`),
       agent === entry.recommended && t('newChat.modelSelector.unified.recommended'),
@@ -95,8 +84,6 @@ export function ModelHarnessPicker({
           <div
             key={engine}
             className={cn(
-              // 8px 行高亮档;悬停与共享菜单同一灰。模型菜单是「选中 = 勾 + 500」的例外:
-              // 选中行保留整行底色和勾(DESIGN §4 Composer dropdown rows)。
               'relative flex min-h-7 items-center gap-1 rounded-lg pr-1',
               active && 'bg-sidebar-item-hover',
               interactive && 'hover:bg-sidebar-item-hover',

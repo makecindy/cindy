@@ -38,13 +38,10 @@ interface Rect {
 
 export type ComputerUseSystemWindowBounds = Rect;
 
-/** Switch center relative to the System Settings window's top-left corner. */
 export interface ComputerUseSwitchTarget {
   x: number;
   y: number;
-  /** Current AX checkbox value when the driver exposes it. */
   enabled: boolean | null;
-  /** Best-effort pane identity from the returned AX tree. */
   permission?: 'accessibility' | 'screenRecording';
 }
 
@@ -213,7 +210,6 @@ function findSystemSettingsWindow(
   return window ? { window, bounds } : null;
 }
 
-/** Resolve the exact branded row without confusing it with Codex Computer Use. */
 export function findComputerUseSwitchTarget(
   listWindowsResult: unknown,
   windowStateResult: unknown,
@@ -275,7 +271,7 @@ async function closeSwitchLocatorConnection(connection: SwitchLocatorConnection)
       'switch locator close',
     );
   } catch {
-    // Shutdown is best-effort; the cached connection has already been discarded.
+    return;
   }
 }
 
@@ -314,7 +310,6 @@ async function connectSwitchLocator(executable: string): Promise<SwitchLocatorCo
     const { tools } = await withTimeout(client.listTools(), TOOL_TIMEOUT_MS, 'switch locator tools');
     for (const tool of tools) {
       connection.toolSchemas.set(tool.name, tool.inputSchema);
-      // Keep the SDK guard for tools that require task-based execution.
       if (tool.outputSchema && tool.execution?.taskSupport !== 'required') {
         connection.outputValidators.set(tool.name, jsonSchemaValidator.getValidator(tool.outputSchema));
       }
@@ -373,10 +368,7 @@ async function locateComputerUseSwitchTargetSerialized(): Promise<ComputerUseSwi
         pid,
         window_id: windowId,
         include_screenshot: false,
-        // The locator consumes frames; 0.35+ defaults to Markdown without them.
         tree_format: 'elements',
-        // Match the stable app row instead of the localized permission-pane
-        // title, while avoiding a walk of the full 400-500 element tree.
         max_elements: 180,
         max_depth: 6,
         query: 'CuaDriver',
@@ -408,7 +400,6 @@ async function locateComputerUseSwitchTargetSerialized(): Promise<ComputerUseSwi
   }
 }
 
-/** Read-only probe through the phase-one CuaDriver identity. */
 export function locateComputerUseSwitchTarget(): Promise<ComputerUseSwitchLocationResult> {
   return serializeSwitchLocatorOperation(locateComputerUseSwitchTargetSerialized);
 }

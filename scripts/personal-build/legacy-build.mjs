@@ -1,4 +1,3 @@
-/** Compatibility for existing build-personal.sh callers; all work goes through the public CLI. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { main, configFrom } from '../personal-build.mjs';

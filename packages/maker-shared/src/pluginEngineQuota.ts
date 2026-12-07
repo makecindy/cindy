@@ -1,19 +1,9 @@
-/**
- * pluginEngineQuota — Shared presentation logic for plugin-provided task engine quotas.
- *
- * Aligns plugin engine quota selection, ordering, and formatting across Desktop (status chip,
- * hover card, model picker rail/headers/rows) and Mobile (model picker headers/sources/rows,
- * session menu usage summary), for both local and remote devices.
- *
- * Zero React/Electron/Expo runtime dependencies.
- */
 import { buildPluginEngineUsagePresentation, matchPluginEngineQuotaGroup, type PluginEngineQuotaGroup } from './pluginEngineUsage';
 import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from './quotaLevel';
 
 export interface PluginQuotaWindow {
   label: string;
   remainingPercent: number;
-  /** Unix epoch milliseconds (GhostHarnessUsage convention). */
   resetsAt?: number;
   windowMinutes?: number;
   models?: readonly string[];
@@ -37,42 +27,27 @@ export interface PluginQuotaModelRef {
 }
 
 export interface ParsedPluginQuotaWindowLabel {
-  /** Group prefix before ` · <period>` when present (e.g. "Gemini Models"), else null. */
   groupName: string | null;
-  /** Recognized period token (e.g. "5h", "weekly"), else null. */
   periodText: string | null;
-  /** Inferred window length in minutes from periodText, if recognized. */
   inferredMinutes: number | null;
 }
 
 export interface SelectedPluginQuotaWindows {
   windows: PluginQuotaWindow[];
-  /** True when the windows were narrowed to a specific model/group. */
   matchedModel: boolean;
-  /** True when all reported windows belong to one group (no multi-group ambiguity). */
   singleGroup: boolean;
-  /** Group name if all returned windows share one non-empty group prefix. */
   groupName: string | null;
 }
 
 export interface PluginEngineQuotaOverview {
-  /** Primary window for rail bar & header summary (weekly preferred, else tightest live window). */
   primary: PluginQuotaWindow | null;
-  /** Effective length in minutes of `primary`, if known. */
   primaryWindowMinutes: number | null;
-  /** Tightest short window (<= 6h) for low/exhausted warnings. */
   shortWindow: PluginQuotaWindow | null;
-  /** True when any live window is exhausted (remainingPercent <= 0). */
   limited: boolean;
-  /** Exhausted live window with the latest reset time when `limited` is true. */
   exhaustedWindow: PluginQuotaWindow | null;
-  /** Recovery timestamp (epoch ms) when all exhausted windows carry a future resetsAt. */
   recoveryResetsAt: number | null;
-  /** True when a short window is critically low (<= 10% left) without exhaustion. */
   shortLow: boolean;
-  /** All unexpired windows ordered cleanly (group-preserving, short before long). */
   liveWindows: PluginQuotaWindow[];
-  /** All expired windows. */
   expiredWindows: PluginQuotaWindow[];
 }
 
@@ -140,7 +115,6 @@ const PERIOD_UNIT_MINUTES: Readonly<Record<string, number>> = {
   週: PLUGIN_WEEKLY_WINDOW_MINUTES,
 };
 
-/** Generic descriptor words ignored when matching a model name against a quota group name. */
 const GENERIC_GROUP_TOKENS = new Set([
   'model',
   'models',
@@ -191,11 +165,6 @@ export function clampPluginQuotaPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
 }
 
-/**
- * Matches Desktop TodaySpendChip `formatPercent` and `sessionControls.formatRateLimitPercent`:
- * integers within ±0.05 round cleanly; non-integers keep 1 decimal; 99.5%-99.94% never rounds
- * up to 100% (avoids falsely reporting a full/exhausted boundary).
- */
 export function formatPluginQuotaPercent(value: number): string {
   const clamped = clampPluginQuotaPercent(value);
   if (clamped < 100 && clamped >= 99.5) {
@@ -219,11 +188,6 @@ function parsePeriodMinutes(text: string): number | null {
   return minutes >= 1 && minutes <= MAX_WINDOW_MINUTES ? minutes : null;
 }
 
-/**
- * Splits labels like "Gemini Models · 5h" or "Claude and GPT models · weekly" into
- * `{ groupName, periodText, inferredMinutes }`. Plain period labels like "5h" or "weekly"
- * return `groupName: null`.
- */
 export function parsePluginQuotaWindowLabel(label: string): ParsedPluginQuotaWindowLabel {
   const trimmed = label.trim();
   if (!trimmed) return { groupName: null, periodText: null, inferredMinutes: null };
@@ -336,22 +300,6 @@ function validWindows(windows: readonly PluginQuotaWindow[] | null | undefined):
   );
 }
 
-/**
- * Selects the quota windows applicable to `model` and sorts them from shortest window to longest
- * (e.g. 5h before weekly, matching Claude / Codex / Kimi / GLM chips).
- *
- * Resolution order:
- * 1. Explicit `window.models` declarations (authoritative when present).
- * 2. Single-group snapshots (all windows apply to every model of the engine).
- * 3. Multi-group snapshots without `models` (e.g. Antigravity v0.5.0 reporting "Gemini Models" and
- *    "Claude and GPT models"): match by model group / family tokens so a Gemini task never shows
- *    Claude/GPT quota.
- * 4. Fallback when no model match is found:
- *    - `strictModelMatch: true` (per-model picker rows) returns empty to avoid attaching another
- *      group's quota to an unmatched model;
- *    - `strictModelMatch: false` (task status bar / menu) returns the most constrained group's
- *      complete window set so short + weekly windows stay paired.
- */
 export function selectPluginWindowsForModel(
   rawWindows: readonly PluginQuotaWindow[] | null | undefined,
   model: PluginQuotaModelRef | null | undefined,
@@ -359,7 +307,6 @@ export function selectPluginWindowsForModel(
   options?: {
     strictModelMatch?: boolean;
     includeExpired?: boolean;
-    /** A known multi-pool engine may report just one named pool after other readings expire. */
     knownMultiPool?: boolean;
   },
 ): SelectedPluginQuotaWindows {
@@ -397,7 +344,6 @@ export function selectPluginWindowsForModel(
         groupName: null,
       };
     }
-    // Every window explicitly declares `models` and none includes this model.
     if (options?.strictModelMatch || (modelId && modelId !== 'default')) {
       return { windows: [], matchedModel: false, singleGroup: false, groupName: null };
     }
@@ -445,8 +391,6 @@ export function selectPluginWindowsForModel(
     };
   }
 
-  // Fallback for status surfaces when no model matched: pick the group containing the tightest live
-  // window (or tightest window overall if all are expired/pending) so paired windows stay together.
   const pickTightest = (list: readonly PluginQuotaWindow[]) =>
     list.reduce<PluginQuotaWindow | undefined>(
       (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
@@ -471,11 +415,6 @@ export function selectPluginWindowsForModel(
   };
 }
 
-/**
- * Orders all windows for a full usage card (Desktop QuotaHoverCard / Settings):
- * keeps every group visible, places the active model's group first, and orders each group
- * from shortest window to longest (e.g. 5h then weekly).
- */
 export function orderPluginUsageCardWindows(
   rawWindows: readonly PluginQuotaWindow[] | null | undefined,
   model?: PluginQuotaModelRef | null,
@@ -530,7 +469,6 @@ function isShortWindow(window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'
   return minutes !== null && minutes <= SHORT_WINDOW_MAX_MINUTES;
 }
 
-/** Bounded period classification for quota surfaces: only 6–8 day windows count as weekly. */
 export function pluginQuotaWindowKind(
   window: Pick<PluginQuotaWindow, 'label' | 'windowMinutes'>,
 ): 'week' | 'session' | 'other' {
@@ -551,11 +489,6 @@ function pickTightestWindow(windows: readonly PluginQuotaWindow[]): PluginQuotaW
   }, null);
 }
 
-/**
- * Engine-level overview used by Desktop rail bars, Desktop/Mobile group headers, and Mobile
- * Sources rows. Prefers weekly windows (matching built-in Claude/Codex/xAI weekly quota bars),
- * falling back to the tightest live window when an engine only reports non-weekly windows.
- */
 export function pickPluginEngineWeeklyQuota(
   usage: PluginQuotaSnapshot | null | undefined,
   nowMs: number,
@@ -598,13 +531,6 @@ export function pickPluginEngineWeeklyQuota(
   };
 }
 
-/**
- * Picks the single representative quota window for a model row in the model picker:
- * - `prefer: 'tightest'` (Desktop ModelSourceDetails): tightest live window across the model's
- *   applicable windows (e.g. 5h vs weekly, matching Claude/Codex in Desktop's model picker).
- * - `prefer: 'weekly'` (Mobile model rows): weekly window when present, else tightest live window
- *   (matching Mobile's `modelQuotaLabel` / `mobileWeeklyQuota`).
- */
 export function pickPluginModelPickerWindow(
   usage: PluginQuotaSnapshot | null | undefined,
   model: PluginQuotaModelRef | null | undefined,
@@ -630,7 +556,6 @@ export function pickPluginModelPickerWindow(
     return { primary: chosen, windows: selected.windows };
   }
 
-  // Tightest live window; on ties prefer the later (longer) window, matching ModelSourceDetails.
   const tightest = pool.reduce<PluginQuotaWindow | null>((best, row) => {
     if (!best) return row;
     return row.remainingPercent <= best.remainingPercent ? row : best;
@@ -639,21 +564,11 @@ export function pickPluginModelPickerWindow(
 }
 
 export interface PluginEngineQuotaPool {
-  /** Stable pool id within the snapshot (same as `PluginEngineQuotaGroup.id`). */
   id: string;
-  /** Compact pool label for narrow headers (e.g. "Gemini", "Claude & GPT"). */
   label: string;
-  /** Original pool name reported by the plugin (e.g. "Gemini Models"), if any. */
   rawName: string | null;
-  /** The pool's own weekly-first overview: never mixed with another pool's windows. */
   overview: PluginEngineQuotaOverview;
-  /** Rounded remaining percent of `overview.primary`. */
   remaining: number;
-  /**
-   * Severity for remaining quota display: exhausted pools stay `'normal'` (waiting on an
-   * automatic reset is not actionable and must not turn a healthy weekly percentage red);
-   * low short-window remaining raises the pool to at least `'warn'`.
-   */
   level: QuotaLevel;
 }
 
@@ -674,13 +589,6 @@ function summarizePluginEngineQuotaPool(group: PluginEngineQuotaGroup, nowMs: nu
   };
 }
 
-/**
- * Per-pool header readouts for engines that meter independent model pools in one snapshot
- * (Antigravity: "Gemini Models" vs "Claude and GPT models"). Each pool follows the same
- * weekly-first rules as `pickPluginEngineWeeklyQuota`, but only over its own windows, so a
- * Gemini pool never shows Claude/GPT quota. Returns null for single-pool engines, which keep
- * the single weekly summary.
- */
 export function pickPluginEngineQuotaPools(
   usage: PluginQuotaSnapshot | null | undefined,
   nowMs: number,
@@ -696,11 +604,6 @@ export function pickPluginEngineQuotaPools(
   return pools.length > 0 ? pools : null;
 }
 
-/**
- * Maps a single model row to its governing `PluginEngineQuotaPool`, using the same strict
- * model-scope and family-token rules as `matchPluginEngineQuotaGroup`. Only windows that apply
- * to this model and belong to the matched pool contribute to its summary.
- */
 export function matchPluginEngineQuotaPool(
   usage: PluginQuotaSnapshot | null | undefined,
   pools: readonly PluginEngineQuotaPool[] | null | undefined,
@@ -722,13 +625,6 @@ export function matchPluginEngineQuotaPool(
     : summarizePluginEngineQuotaPool({ ...group, windows }, nowMs);
 }
 
-/**
- * Picks the single focused pool for a multi-pool engine header so viewing Gemini models never
- * surfaces unrelated Claude & GPT balances or exhaustion. Prefers the active model's pool,
- * then the first visible concrete model. If that model has no live pool (e.g. its pool just
- * expired), return null rather than borrowing another model's pool. Falls back to `pools[0]`
- * only when no concrete models exist.
- */
 export function pickActivePluginEngineQuotaPool(
   usage: PluginQuotaSnapshot | null | undefined,
   pools: readonly PluginEngineQuotaPool[] | null | undefined,

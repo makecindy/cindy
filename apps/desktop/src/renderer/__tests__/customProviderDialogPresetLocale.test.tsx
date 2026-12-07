@@ -132,8 +132,6 @@ async function findReadyPresetTrigger() {
   const trigger = await screen.findByRole('button', {
     name: 'settings.providers.custom.presets.label',
   });
-  // The dialog moves focus in rAF after mounting. Opening the Radix Popover before
-  // that focus settles can immediately dismiss it and leave tests using a stale node.
   await waitFor(() => {
     expect(document.activeElement).toBe(
       screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'),
@@ -142,8 +140,6 @@ async function findReadyPresetTrigger() {
   return trigger;
 }
 
-// jsdom exposes keyCode as read-only. Testing Library's keyDown helper can recreate
-// the event and lose 229 on Windows, so dispatch the exact native event we configure.
 function dispatchEscape(
   target: Document | Element,
   init: { isComposing?: boolean; keyCode?: number } = {},
@@ -428,9 +424,6 @@ describe('ProviderConnectionDialog preset locale ownership', () => {
       }),
     ).not.toBeNull();
 
-    // Radix Popover 的退场 DismissableLayer 会短暂保留 document-capture
-    // listener。显式模拟它消费 Escape，确保 window-capture 的当前层 owner
-    // 先结算 picker，而不是被一个已关闭的菜单吞掉。
     const staleLayerListener = vi.fn((event: KeyboardEvent) => event.preventDefault());
     document.addEventListener('keydown', staleLayerListener, true);
     try {
@@ -484,8 +477,6 @@ describe('ProviderConnectionDialog preset locale ownership', () => {
 
 
 describe('ProviderConnectionDialog name search', () => {
-  // PR #8065: unit regression through the real form; existing cases did not hold
-  // createCustomProvider pending while a supplier option could suspend the form.
   it('keeps the form mounted until an in-flight save completes instead of navigating to a supplier', async () => {
     let completeSave!: () => void;
     vi.mocked(createCustomProvider).mockImplementationOnce(() => new Promise<Awaited<ReturnType<typeof createCustomProvider>>>(resolve => { completeSave = () => resolve({ ok: true }); }));
@@ -539,11 +530,6 @@ describe('ProviderConnectionDialog name search', () => {
   });
 });
 
-// Test value: the real edit dialog must submit only the selected engines' keys through
-// its existing update entry, preserving URLs, protocols, headers and model selections.
-// Scheme A adds save-time selection, which preset/new-provider tests did not exercise.
-// Minimal input: an existing three-engine connection, one edited key, one different key.
-// Tier: unit (jsdom + in-memory credential/update fakes; no real accounts or network).
 describe('ProviderConnectionDialog key replacement scope', () => {
   const initial: CustomProviderConfig = {
     id: 'key-scope-fixture', name: 'Key scope fixture', auth: { method: 'apiKey' },
@@ -579,7 +565,6 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     const scope = screen.getByRole('group', { name: scopeLabel });
     const targets = within(scope).getAllByRole('checkbox') as HTMLInputElement[];
     expect(targets.map(input => input.checked)).toEqual(source === 'pi' ? [false, false] : [true, false]);
-    // Select the different-key engine explicitly, or both targets when Pi is the source.
     for (const input of targets) if (!input.checked) fireEvent.click(input);
     save();
     const [config, keys] = await saved();
@@ -608,8 +593,6 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect((await saved())[1]).toEqual({ 'claude-code': 'fake-replacement-key', codex: 'fake-codex-draft' });
   });
 
-  // PR #14952 P1: editing Pi after selecting CC -> Codex used to discard
-  // that earlier selection. The save payload must honor both independent edits.
   it.each([true, false])('retains an earlier sync selection (%s) while independently editing Pi', async (selected) => {
     await open();
     fireEvent.change(keyInput(), { target: { value: 'fake-cc-new-key' } });
@@ -651,8 +634,6 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect(keys).toEqual({});
   });
 
-  // PR #14952 P1: changing a source URL could copy its new credential to the
-  // old target endpoint. The removed-source case above only covers empty URLs.
   it.each(['before', 'after'] as const)('saves only the source key when its URL changes %s the key edit', async (order) => {
     await open();
     const changeSourceUrl = () => fireEvent.change(screen.getByLabelText('settings.providers.custom.fields.baseUrl'), {

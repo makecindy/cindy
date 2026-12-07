@@ -7,7 +7,6 @@ import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 
 export type RouteTraces = ReadonlyMap<string, readonly ModelGroupTraceEntry[]>;
-// null = known usable, undefined = no reliable observation.
 type Availability = string | null | undefined;
 
 function quotaResetText(resetAt: number, t: TFunction) {
@@ -23,25 +22,21 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
   const pool = parent?.pool;
   const account = source.accountId ? pool?.accounts.find(item => item.id === source.accountId)
     : pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
-  // A local catalog or pool can confirm removal. An unread pool or remote device cannot.
   if (!source.agentDeviceId && (
     (source.accountId && pool && !account) ||
     (!option && !parent && localProvidersLoaded && !pluginEngineKeyFromProviderId(source.providerId))
   )) return t('modelGroups.settings.notConnected');
   if (account?.paused || option?.provider?.suspended || option?.pluginEngine?.suspended) return t('settings.remoteControl.v2.providers.status.paused');
-  // Imported keys also occur as standalone connection rows. Their existing pool view
-  // carries the last checks, scoped by harness. A partial hold cannot disable a whole source.
   const keyAccount = account?.apiKey ?? (!source.agentDeviceId && !source.accountId
     ? options.flatMap(item => item.pool?.accounts ?? []).find(item => item.apiKey?.connectionId === source.providerId)?.apiKey : undefined);
   const checks = keyAccount?.checks;
   const scoped = checks?.filter(check => check.agent === agent);
-  const relevant = scoped?.length ? scoped : checks;
-  // A temporary 429 can also mark a check or its pool account blocked. Only a
-  // confirmed billing or authentication hold on every applicable check disables the key.
-  if (relevant?.length && relevant.every(check => check.blocked
-    && (check.result?.code === 'QUOTA_EXCEEDED' || check.result?.code === 'AUTH_INVALID'))) {
-    if (relevant.every(check => check.result?.code === 'QUOTA_EXCEEDED')) return t('modelGroups.settings.billingRecovery');
-    if (relevant.every(check => check.result?.code === 'AUTH_INVALID')) return t('modelGroups.settings.invalidKey');
+  const poolChecks = scoped?.length ? scoped : checks;
+  const holds = poolChecks?.map(check => check.blocked ? check.result?.code : undefined)
+    ?? option?.keyChecks?.map(check => check.hold);
+  if (holds?.length && holds.every(code => code === 'QUOTA_EXCEEDED' || code === 'AUTH_INVALID')) {
+    if (holds.every(code => code === 'QUOTA_EXCEEDED')) return t('modelGroups.settings.billingRecovery');
+    if (holds.every(code => code === 'AUTH_INVALID')) return t('modelGroups.settings.invalidKey');
     return t('modelGroups.settings.temporarilyUnavailable');
   }
   if (account?.status === 'signed-out' || (option?.provider ?? parent?.provider)?.connected === false) {
@@ -50,8 +45,6 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
   if (account?.status === 'limited' && !account.apiKey) {
     const kind = pool?.kind ?? parent?.provider?.subscriptionAccountPool ?? pool?.providerId;
     if (kind === 'openai' || account.usage?.codex) {
-      // Smart routing gets account windows from codexSource, which projects only
-      // the generic bucket, even when there is a named bucket for this model.
       const now = Date.now();
       const bucket = matchCodexBucketForModel(account.usage?.codex?.buckets, undefined, now);
       const windows = [bucket?.primary, bucket?.secondary].flatMap(window =>
@@ -76,11 +69,8 @@ export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCan
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
     : modelGroupCandidateBaseKey(modelGroupCandidateKey(entry)) === key);
-  // Off entries carry no model health observation and may belong to a different reference.
   if (!entries?.length || entries.some(entry => entry.why === 'off')) return undefined;
   const now = Date.now();
-  // limitedUntilMs can come from either a temporary cooldown or quota exhaustion.
-  // Use the observed quota window's own usage and reset time, never the cooldown deadline.
   const reasons = entries.map(entry => {
     const window = entry.quota;
     const limited = entry.why === 'limited' || (entry.state === 'picked' && 'limitedUntilMs' in entry);

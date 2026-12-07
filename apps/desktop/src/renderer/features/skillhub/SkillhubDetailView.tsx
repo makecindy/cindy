@@ -1,21 +1,5 @@
 import { pickFileIcon } from '@/components/ui/file-type-icon';
 import { Button } from '@/components/ui/button';
-/**
- * SkillhubDetailView — local content controller inside the shared /skillhub/detail page.
- *
- * Layout (per prod spec v0.5 F4):
- *   ┌ Top toolbar (h-16) ─────────────────────────────────────────────┐
- *   │ ← Back | name | kind chip | scope chip | path                    │
- *   ├──────────────────────────────────────────────────────────────────┤
- *   │ Files + Usage    │  body markdown                                 │
- *   │ (280px)          │  fill                                          │
- *   └──────────────────┴───────────────────────────────────────────────┘
- *
- * v0.5 covers all three Claude Code customization kinds:
- *   - skill   → folder-based, left aside shows siblings + usage metrics
- *   - command → single .md file, FILES section hidden
- *   - agent   → single .md file, FILES section hidden
- */
 
 import { SkillDetailResizeHandle, SkillDetailPage, SkillDetailHeader, SkillDetailColumns, SkillDetailSidebar, SkillDetailContent } from './components/SkillDetailLayout';
 import { skillDetailReturnRoute, withSkillDetailReturn } from './lib/detailRoutes';
@@ -93,13 +77,8 @@ import { SkillPublishComparisonNotice } from './SkillPublishUpdateHint';
 
 const log = createLogger('SkillhubDetailView');
 
-// In-app .md edit support: only files this regex matches are eligible for
-// the WYSIWYG editor. Non-md files surface a tooltip on the disabled
-// button instead. Case-insensitive to match readSkillContent's gate.
 const MD_EXTENSION_RE = /\.md$/i;
 
-// 内容缓存被拎到 lib/skillContentCache.ts —— sidebar 点击 cell 时也要
-// 走 prefetch 写入这套缓存,避免首访闪「读取内容…」占位帧。
 import {
   deleteCachedContent,
   getCachedContent,
@@ -115,17 +94,12 @@ const KIND_LABEL: Record<SkillhubKind, string> = {
   agent: 'Agent',
 };
 
-// All three kinds use lucide glyphs of similar visual weight (squarish
-// outline shapes). SquareTerminal for command keeps the "command" semantic
-// while matching the rectangle-y feel of Package / Bot.
 const KIND_ICON: Record<SkillhubKind, LucideIcon> = {
   skill: Package,
   command: SquareTerminal,
   agent: Bot,
 };
 
-// Compact chip — tuned to sit cleanly to the right of the h2 title (text-lg).
-// h-5 + text-11 keeps the visual weight subdued so the title leads.
 function KindChip({ kind }: { kind: SkillhubKind }) {
   const Icon = KIND_ICON[kind];
   return (
@@ -136,9 +110,6 @@ function KindChip({ kind }: { kind: SkillhubKind }) {
       )}
     >
       <Icon size={11} className="shrink-0 text-[var(--settings-theme-icon)]" />
-      {/* relative top-[1px]: optical correction — Inter's cap sits high in
-          the line-box at small sizes, so text-only nudge gets it level
-          with the icon center without affecting layout. */}
       <span className="relative top-[0.5px] text-11 font-medium leading-none">{KIND_LABEL[kind]}</span>
     </span>
   );
@@ -162,28 +133,17 @@ function ScopeChip({ scope }: { scope: SkillhubScope }) {
   );
 }
 
-// Joins a directory path with a child name using whatever separator the
-// parent already uses. Scanner returns absolutePath in the platform's
-// native format (\\ on Windows, / elsewhere), so we mirror that to keep
-// the path readable when shown as a tooltip / passed to shell APIs.
 function joinPath(parent: string, child: string): string {
   const sep = parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
   return parent.endsWith(sep) ? `${parent}${child}` : `${parent}${sep}${child}`;
 }
 
-// Description value with a 6-line collapse + show more / show less toggle.
-// Line clamp lives on the inner div so the toggle button always renders
-// outside the clamped region. Only kicks in when the value is "tall enough"
-// to need clamping — otherwise show-more would look like a no-op.
 function ClampedText({ value }: { value: string }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const measureRef = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
-    // scrollHeight > clientHeight means the line-clamp is currently hiding
-    // content. Captured on initial mount; if the description rerenders
-    // (different entry), the ref re-fires and we re-measure.
     setOverflows(node.scrollHeight - node.clientHeight > 1);
   }, []);
   return (
@@ -191,10 +151,6 @@ function ClampedText({ value }: { value: string }) {
       <div
         ref={measureRef}
         className={cn(
-          // No font-mono here — JetBrains Mono lacks CJK glyphs, so
-          // Chinese characters fall back to the system sans font and
-          // visually drift apart from ASCII fields above (which DO
-          // render mono). Stick with Inter so Chinese + ASCII match.
           'whitespace-pre-wrap break-words text-sm leading-[1.5]',
           'text-[var(--msg-assistant-text)]',
           !expanded && 'line-clamp-6',
@@ -218,9 +174,6 @@ function ClampedText({ value }: { value: string }) {
   );
 }
 
-// Frontmatter 统一贴在正文上方。左栏现在只放使用表现和文件树,避免元信息
-// 与正文割裂;空值和解析错误仍内联展示,让用户能区分"没有 frontmatter"
-// 和"frontmatter 解析失败"。
 function FrontmatterPanel({ entry }: { entry: SkillhubSkill }) {
   const { t } = useTranslation();
   return (
@@ -235,9 +188,6 @@ function FrontmatterPanel({ entry }: { entry: SkillhubSkill }) {
       ) : entry.frontmatter && Object.keys(entry.frontmatter).length > 0 ? (
         <dl className="flex flex-col gap-3">
           {Object.entries(entry.frontmatter).map(([k, v]) => {
-            // description gets the clamp-with-show-more treatment; every
-            // other field is rendered inline since they're short enough
-            // (name, version, category, ...).
             const descriptionKey = k === 'description'
               ? builtInSkillDescriptionKey(entry)
               : undefined;
@@ -499,7 +449,6 @@ function SkillUsagePanel({
                 >
                   <button
                     type="button"
-                    // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
                     className="inline-block max-w-full cursor-help truncate rounded-sm bg-transparent p-0 text-right font-medium text-inherit underline decoration-[var(--cmd-palette-item-meta)] decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     {formatReadObservation(summary.readObservation)}
@@ -515,7 +464,6 @@ function SkillUsagePanel({
                 >
                   <button
                     type="button"
-                    // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
                     className="inline-block max-w-full cursor-help truncate rounded-sm bg-transparent p-0 text-right font-medium text-inherit underline decoration-[var(--cmd-palette-item-meta)] decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     {formatVersionComparison(versionComparison)}
@@ -859,17 +807,10 @@ function DiagnosisAgentOption({
   );
 }
 
-// One row in the FILES tree. Files swap the right pane to their own
-// content on click (markdown rendered, anything else wrapped in a code
-// fence). Folders toggle expansion + lazy-load children on first open.
-// Caret column is reserved on every row so file names line up under
-// folder names.
 interface FileTreeRowProps {
   entry: SkillhubFileEntry;
   parentDir: string;
   depth: number;
-  /** Absolute path of the file currently shown in the right pane — used to
-      highlight the matching row. */
   currentPath: string | null;
   onSelectFile: (filePath: string) => void;
 }
@@ -1000,17 +941,12 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
   const { skills, bootstrapped, loading: skillsLoading } = useSkillhub();
   const commandPath = searchParams.get('path');
   useEffect(() => {
-    // The palette can discover a newly added Skill before the SkillHub cache does.
     if (commandPath && !target) void refreshSkillhub();
   }, [commandPath, target === null]);
   const { createSession } = useCCSessions();
-  // 入口来源：market 卡片会带 state.from。详情页返回不走浏览器式历史，
-  // 而是退出到 SkillHub 一级页：market 来源回 market，其它入口回 local 欢迎页。
   const navState = location.state as { from?: string; resetHistory?: boolean; skillhubHome?: unknown } | null;
   const fromRoute = navState?.from ?? '/skillhub';
   const backTargetRoute = skillDetailReturnRoute(searchParams, fromRoute === '/skillhub/market' ? '/skillhub/market' : '/skillhub/local');
-  // 兼容旧 sessionStorage 栈：从外部入口进入时先清掉，避免老版本留下的
-  // detail 链影响后续返回语义。
   const shouldResetHistory = navState?.resetHistory === true;
   const shouldResetHistoryRef = useRef(shouldResetHistory);
   shouldResetHistoryRef.current = shouldResetHistory;
@@ -1024,21 +960,13 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     );
   }, [entryOverride, params, searchParams, skills]);
 
-  // 记录最近访问项供下次打开 SkillHub 时恢复；返回按钮会清掉它，避免用户
-  // 主动退出详情页后又被 welcome 自动带回同一条记录。
   useEffect(() => {
     if (!entry || target) return;
     if (shouldResetHistoryRef.current) clearHistory();
     setLastEntryId(entry.id);
-    // shouldResetHistory 故意不进 deps —— 它是入口时刻的一次性信号,后续 entry
-    // 切换不应该拿这个旧值再清一次栈。
   }, [entry]);
 
-  // 返回按钮：编辑态只退出编辑；阅读态直接退出详情页到来源页，不回放
-  // detail 内部访问历史。
   const goBack = async () => {
-    // 编辑态下「返回」语义是退出编辑，不真的离开当前 entry。
-    // dirty 时仍要走一次 leave-guard 让用户确认丢弃修改。
     if (editMode) {
       if (dirty) {
         const ok = await confirm({
@@ -1060,19 +988,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     navigate(backTargetRoute, { state: { skillhubHome: navState?.skillhubHome } });
   };
 
-  // ── v0.2.1: 4-state detection for kind === 'skill' ────────────────────────
   const isSkill = entry?.kind === 'skill';
 
-  // Publish dialog state (hoisted before onPublishProgress effect so ref can track it)
   const [publishOpen, setPublishOpen] = useState(false);
-  // 实时 scan 状态（由 scan-status 事件 / versions 兜底驱动，scan-result 到达时清除）
   const [liveScanStatus, setLiveScanStatus] = useState<{ status: string; version: string } | null>(null);
 
-  // Fetch server info once per entry — infoDedupe 同时承担并发去重 + SWR 缓存。
-  // 切 entry 时优先从 getCachedInfo 同步拿上次结果做 seed,后台 useEffect 仍照跑
-  // 拉新数据;publish 完成后通过 invalidateInfo + bump infoFetchTrigger 强刷。
-  // detailState 完全基于 infoResult 派生(不再用批量 syncResults),保证按钮永远
-  // 反映「这个 skill 在服务器上的真实状态」。
   const entryMarketName = entry?.registrySkillName ?? entry?.name;
   const publishSkill = useMemo(() => entry && entryMarketName
     ? { ...entry, name: entryMarketName } : entry, [entry, entryMarketName]);
@@ -1088,13 +1008,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
   const [infoFetchTrigger, setInfoFetchTrigger] = useState(0);
   const { comparison: publishComparison, refresh: comparisonRefresh } = useSkillPublishComparison(!target && infoResult?.isCreator === true ? entry : null);
 
-  // 同步重置:entry.name 变化时立刻把 infoResult 切到新 name 的缓存值。
-  // FadeSwitcher 按 feature 段(/skillhub)聚合 key,同 feature 内切 skill 不重挂,
-  // useEffect 在 commit 之后才跑——若不在 render 阶段重置,第一帧会拿
-  // 「新 entry + 旧 infoResult」算出错误的 detailState。
-  // 关键升级:不再无脑置 null(那会让按钮闪过一次"无版本号 → 有版本号"),
-  // 改成同步从 SWR 缓存取上次结果,缓存命中(常见的重访场景)时直接渲染最终态,
-  // 完全不闪;缓存 miss(首访)时才退回到 null + loading=true。
   const entryInfoKey = entryMarketName ? `${entryCatalogScope ?? 'default'}:${entryMarketName}` : null;
   const { result: scanResult, setResult: setScanResult } = usePublicationFeedback(entryInfoKey);
   const [trackedEntryInfoKey, setTrackedEntryInfoKey] = useState<string | null>(entryInfoKey);
@@ -1106,7 +1019,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       !target && entryMarketName && entryCatalogScope === 'team' ? getCachedInfo(entryMarketName) : null,
     );
     setLiveScanStatus(null);
-    // 有缓存就不显示 loading(SWR 后台静默刷),没缓存才进 loading 态
     setInfoLoading(isSkill && entry != null && cached === null);
   }
 
@@ -1167,8 +1079,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       return;
     }
     let cancelled = false;
-    // SWR:不再清空 infoResult。render 阶段已经 seed 过(缓存命中 → 旧值/缓存值;
-    // miss → null),这里只决定要不要显示 loading 态。后台 fetch 拿到新值再 setState。
     const cached = target ? null : getCachedInfo(remoteInfoRequest.name, remoteInfoRequest.catalogScope);
     if (cached === null) setInfoLoading(true);
     refreshRemoteInfo(remoteInfoRequest.name, remoteInfoRequest.catalogScope)
@@ -1186,8 +1096,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     return () => { cancelled = true; };
   }, [remoteInfoRequest, refreshRemoteInfo]);
 
-  // 组织目录条目可能来自只读代理，而发布始终写入原生 Hub。用无 scope
-  // 详情独立读取写入目标，避免拿组织目录的同名 Skill 判断首发/升级。
   useEffect(() => {
     if (target || !remoteInfoRequest || remoteInfoRequest.catalogScope !== 'team') {
       setPublishTargetLoading(false);
@@ -1208,19 +1116,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     return () => { cancelled = true; };
   }, [remoteInfoRequest]);
 
-  // Local folder hash — only meaningful for skill kind.
-  // force=true:每次切换 entry 都强制重算,bypass 30s cache,
-  // 与下方 getInfo 一起组成"切换 entry 时的原子刷新"。
   const { folderHash: localFolderHash, loading: hashLoading } = useSkillFolderHash(
     !target && isSkill ? (entry?.absolutePath ?? null) : null,
     { force: true },
   );
 
-  // Publish 成功后 main → renderer 推 done 事件,detail 也订阅一次:
-  //   1) invalidateInfo + invalidateHash + refreshSkillhub 确保 registryEntry/hash/infoResult 都刷新
-  //   2) bump trigger 触发上面的 useEffect 重跑,刷 infoResult
-  // 注意: dialog 打开期间不响应 done 事件(defer),否则 infoResult 更新会导致
-  // isFirstPublish 翻转,表单布局中途切换。dialog 关闭后再统一刷新。
   const publishOpenRef = useRef(false);
   const previousPublishOpenRef = useRef(publishOpen);
   const deferredDoneRef = useRef(false);
@@ -1275,8 +1175,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     return unsubscribe;
   }, [publishProgressTarget, setScanResult]);
 
-  // dialog 关闭后重新查一次当前 skill 远端状态。进入人工审核后不再自动轮询，
-  // 用户主动刷新时由常规 info 请求读取最新状态。
   useEffect(() => {
     const wasOpen = previousPublishOpenRef.current;
     previousPublishOpenRef.current = publishOpen;
@@ -1308,14 +1206,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       ? { version: reviewVersion, status: publishedStatus }
       : null);
 
-  // 按钮区/banner 数据就绪:info 落定 + hash 算完即可,不再依赖批量 sync。
-  // 仅 isSkill 场景需要 hash;command/agent 直接视为 ready。
   const hashReady = !!target || !isSkill || (!hashLoading && localFolderHash !== null)
     || publishComparison.status === 'same' || publishComparison.status === 'different'
     || publishComparison.status === 'unavailable';
   const detailReady = !isSkill || (!infoLoading && !effectivePublishLoading && hashReady);
 
-  // 三维度 detail state
   const marketDeleted = !target && !infoLoading && checkMarketDeleted(entryMarketName ?? '', entryCatalogScope);
   const detailState = useMemo<DetailState | null>(() => {
     const state = deriveDetailState(isSkill ? entry : null, infoResult, marketDeleted);
@@ -1327,7 +1222,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     deriveDetailState(isSkill ? entry : null, effectivePublishInfo, publishTargetDeleted)
   ), [isSkill, entry, effectivePublishInfo, publishTargetDeleted]);
 
-  // ── 从 detailState 派生互斥的 UI action state ──
   const registryEntry = entry?.registryEntry ?? null;
   const detailActionState = useMemo(
     () => deriveDetailActionState(
@@ -1353,31 +1247,19 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     canManage: !target && publishDetailState?.canManage === true,
   });
 
-  // Diff panel state — 点 mine-dirty banner 时打开,看本地跟上次发布版的逐文件 diff
   const [diffPanelOpen, setDiffPanelOpen] = useState(false);
 
-  // ── v0.2.2: in-app .md edit ─────────────────────────────────────────────
-  // editMode: false   → read-only MarkdownRenderer
-  // editMode: true    → PlaintextEditor swap-in for the right pane
-  // dirty: tracks whether the editor's current value differs from initial
-  // rawCache: raw .md content (frontmatter intact) — separate from view's
-  //           contentCache which strips frontmatter
   const [editMode, setEditMode] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Back-button tooltip / aria 文案 —— 反映 goBack 的实际去处。
-  // 必须放在 editMode 声明之后,否则触发 TDZ。
   const backLabel = editMode
     ? t('skillhub.detail.back.exitEdit')
     : fromRoute === '/skillhub/market'
       ? t('skillhub.detail.back.market')
       : t('skillhub.detail.back.skillhub');
   const plaintextEditorRef = useRef<PlaintextEditorHandle>(null);
-  // Raw initial content the editor was mounted with — used to compare on
-  // change for dirty detection AND to reset when leaving edit mode.
-  // Holds the raw file content (including frontmatter for Markdown files).
   const initialRawRef = useRef<string>('');
   const { confirm } = useConfirmDialog();
 
@@ -1405,8 +1287,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     void openPublish();
   }, [searchParams, setSearchParams, detailReady, publishComparison, effectivePublishInfo?.isCreator, identityPolicy.canWrite, entry?.builtIn, openPublish]);
 
-  // installed-from-market 视图的卸载/更新动作。
-  // 跟 SkillhubMarketListView 走同一条 IPC，保持后端逻辑唯一。
   const [marketActionRunning, setMarketActionRunning] = useState(false);
 
   const handleUpdateInstalled = useCallback(async (
@@ -1440,16 +1320,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         installPath: entry.absolutePath,
         version: latestVersion,
         catalogScope: entry.registryEntry?.catalogScope,
-        // 主动"更新到 vN":完整替换,但保留 Cindy 备份。即使 dirty 判定漏掉,
-        // 旧目录也不会在更新成功后被直接删除;替换失败会尽力恢复旧目录。
         force: true,
         skipBackup: false,
       });
       if (res.success) {
         toast.success(t('skillhub.detail.updatedToast', { name: entry.name, version: res.version }));
-        // install 已经把磁盘内容整盘替换,但 useSkillFolderHash 的 30s 缓存还
-        // 抓着旧 hash 不放——不主动 invalidate,按钮区会用旧 localHash 跟新
-        // serverHash 比对,误命中 isMineDirty 分支显示「发布新版本」。
         invalidateHash(entry.absolutePath);
         invalidateInfo(entry.registrySkillName ?? entry.name);
         setInfoFetchTrigger((n) => n + 1);
@@ -1462,20 +1337,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [entry, confirm, t, target]);
 
-  // viewingPath: which file's content is shown in the right pane.
-  //   - default = entry.mdPath (the SKILL.md / command / agent file)
-  //   - clicking a sibling file in the FILES list switches it
-  //   - changing entry resets it back to the new entry's mdPath
   const [viewingPath, setViewingPath] = useState<string | null>(entry?.mdPath ?? null);
   useEffect(() => {
     setViewingPath(entry?.mdPath ?? null);
   }, [entry]);
 
-  // liveFiles: 顶层 files 的"现拉"版本。entry.files 来自 useSkillhub 的 scan
-  // 快照,scan 之后用户在外部增删 skill 内文件不会反映出来。每次进 detail
-  // (或切到不同 skill) 时主动调一次 listChildren 同步当前目录的实际状态,
-  // 让 FILES 树跟磁盘对齐。子目录展开本来就走 listChildren,无需处理。
-  // null = 还在拉,渲染时 fallback 到 entry.files,避免空白闪烁。
   const [liveFiles, setLiveFiles] = useState<SkillhubFileEntry[] | null>(null);
   const liveFilesRequest = useMemo(() => {
     if (entry?.kind !== 'skill') return null;
@@ -1602,9 +1468,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [createSession, diagnosisStarting, entry, navigate, t, target === null]);
 
-  // Leave-guard wrapper for switching the viewing file. Used by the FILES
-  // tree row clicks. If editing with unsaved changes, prompt; otherwise
-  // pass through. Shared with the back-button handler.
   const requestLeaveEditMode = useCallback(async (): Promise<boolean> => {
     if (!editMode || !dirty) return true;
     const ok = await confirm({
@@ -1625,10 +1488,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     setViewingPath(filePath);
   }, [requestLeaveEditMode]);
 
-  // Enter edit mode — pulls the raw .md (frontmatter intact) via the v0.2.2
-  // read-raw IPC, then mounts PlaintextEditor. Disabled paths are gated upstream
-  // by `editButtonState` so the click handler can assume viewingPath is a
-  // valid .md.
   const enterEditMode = useCallback(async () => {
     if (target || !viewingPath) return;
     setSaveError(null);
@@ -1646,13 +1505,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [viewingPath, t, target === null]);
 
-  // Save the editor's current value back to disk. Re-validates frontmatter
-  // (warn-only — doesn't block save), invalidates folderHash to drive the
-  // v0.2.1 dirty-state recomputation, then exits edit mode.
-  // All files go through PlaintextEditor, so pull the value from
-  // plaintextEditorRef regardless of extension. The
-  // isMd flag still gates frontmatter cache-strip + validation below
-  // (those rules are tied to the FILE TYPE, not the editor used).
   const saveEdit = useCallback(async () => {
     if (target || !viewingPath || !entry || !plaintextEditorRef.current) return;
     const isMd = MD_EXTENSION_RE.test(viewingPath);
@@ -1668,15 +1520,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         setSaveError(res.error ?? t('skillhub.detail.saveFailedDefault'));
         return;
       }
-      // 不在 renderer 这边自己 strip frontmatter — 之前用 matter(next).content
-      // 在浏览器环境下行为不可靠(gray-matter 是 Node lib,Vite 兜底版本跟 main 进程
-      // 那份不完全等价),会出现"frontmatter 被当成正文显示"的 bug。
-      // 改为直接走 main 进程的同一条读取链路重新拉一次,跟首次进 detail 时的解析逻辑
-      // 保持完全一致。
-      // 同时调 refresh() 触发 skillhub 整体重扫,把 entry.frontmatter 也刷新,
-      // 否则顶部 FRONTMATTER 面板会一直显示旧值。
       deleteCachedContent(viewingPath);
-      // Invalidate folderHash so v0.2.1 dirty detection picks up the change.
       invalidateHash(entry.absolutePath);
 
       const [, readRes] = await Promise.all([
@@ -1691,20 +1535,15 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         setContent(body);
         setContentError(null);
       } else {
-        // 读取失败不阻断保存成功的事实,只把错误显示在 view 模式
         const msg = readRes.error ?? t('skillhub.detail.readFailedAfterSave');
         setContentErrorCache(viewingPath, msg);
         setContent('');
         setContentError(msg);
       }
-      // Frontmatter schema warnings — non-blocking, surface as a soft toast
-      // so the user notices missing required fields without losing the save.
-      // Only meaningful for .md files (others have no frontmatter). 解析+校验
-      // 都走 main 进程,避免 renderer 打包 gray-matter (eval 警告 + 浏览器/Node 行为差异)。
       if (isMd) {
         const kind = viewingPath === entry.mdPath
-          ? entry.kind                    // SKILL.md / command.md / agent.md
-          : 'sibling';                    // any other .md inside skill folder
+          ? entry.kind
+          : 'sibling';
         const res = await window.electronAPI.skillhub.validateFrontmatter({ content: next, kind });
         if (res.success && res.issues.length > 0) {
           toast.warning(t('skillhub.detail.savedWithIssuesToast', {
@@ -1729,7 +1568,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [viewingPath, entry, t, target === null]);
 
-  // Cancel — leave guard prompts on dirty, then drops back to view mode.
   const cancelEdit = useCallback(async () => {
     const ok = await requestLeaveEditMode();
     if (!ok) return;
@@ -1738,26 +1576,19 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     setSaveError(null);
   }, [requestLeaveEditMode]);
 
-  // Edit-button enable/disable + tooltip text. Kept as a single source of
-  // truth so the JSX below can read `state.disabled` / `state.tip` without
-  // re-doing the branching.
   const editButtonState = useMemo(() => {
     if (target || !entry || !viewingPath) {
       return { hidden: true, disabled: true, tip: '' };
     }
-    // v0.2.2 only ships skill + command edit. agent stays read-only — the
-    // entry won't appear in the sidebar yet, but be defensive.
     if (entry.kind === 'agent') {
       return { hidden: true, disabled: true, tip: '' };
     }
     if (entry.builtIn) {
       return { hidden: true, disabled: true, tip: '' };
     }
-    // 装的别人技能不允许编辑
     if (detailState?.isMine === false && detailState.origin === 'installed') {
       return { hidden: true, disabled: true, tip: '' };
     }
-    // outdated:有更新未拉取,编辑会被覆盖
     if (isOutdated) {
       return { hidden: false, disabled: true, tip: t('skillhub.detail.editTipUpdateFirst') };
     }
@@ -1773,9 +1604,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     };
   }, [entry, viewingPath, detailState, isOutdated, t, target === null]);
 
-  // Body content — fetched lazily per viewingPath. State initializes
-  // synchronously from contentCache so re-visiting a previously-loaded
-  // file renders without a loading frame.
   const cachedContent = viewingPath ? getCachedContent(viewingPath) : null;
   const cachedError = viewingPath ? getCachedContentError(viewingPath) : null;
   const [content, setContent] = useState<string | null>(cachedContent);
@@ -1802,9 +1630,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
 
     setLoadingContent(true);
     setContentError(null);
-    // Markdown files go through readSkill (frontmatter-stripped); everything
-    // else through readSiblingFile (raw text), which the renderer wraps in
-    // a code fence below.
     const isMarkdown = viewingPath.toLowerCase().endsWith('.md');
     const promise = isMarkdown
       ? api.readSkill({ mdPath: viewingPath })
@@ -1866,15 +1691,8 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     );
   }
 
-  // FILES panel only makes sense for kind=skill (folder-based). Commands and
-  // agents are single .md files with no siblings to list.
   const showFiles = entry.kind === 'skill';
 
-  // Whether the right pane should render a frontmatter strip above the body.
-  // All kinds now stack frontmatter into the right pane (skills used to park
-  // it in the left aside, but the aside now shows only the FILES tree —
-  // body + frontmatter belong together). When this is false we tighten the
-  // right pane's top padding so the body sits flush under the toolbar.
   const showInlineFrontmatter =
     !!entry.parseError ||
     (!!entry.frontmatter && Object.keys(entry.frontmatter).length > 0);
@@ -1933,9 +1751,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
             type="button"
             disabled={!!target}
             onClick={() => {
-              // Skill entries are folders → open the folder itself so the
-              // user lands inside it. Commands / agents are single .md files
-              // → reveal-in-folder so the file gets highlighted in its dir.
               if (entry.kind === 'skill') {
                 void window.electronAPI.openPath(entry.absolutePath);
               } else {
@@ -1943,8 +1758,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               }
             }}
             className={cn(
-              // Truncate at the chip row width; the underlying file path is
-              // long but the user mostly recognises the tail (filename).
               'block max-w-full truncate text-left font-mono text-xs',
               'text-[var(--cmd-palette-item-meta)] hover:text-[var(--msg-assistant-text)] hover:underline',
             )}
@@ -1958,9 +1771,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         backLabel={backLabel}
         onBack={() => { void goBack(); }}
         actions={<>
-      {/* v0.2.2 edit-mode actions: when editMode is on, show Cancel + Save
-            and hide everything else (publish UI / tag) to avoid ambiguity.
-            View-mode actions live in the else-branch below. */}
         {editMode ? (
           <div className="flex shrink-0 items-center gap-2" style={WINDOW_NO_DRAG_STYLE}>
             <Button
@@ -1990,9 +1800,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         ) : (
           (isSkill || entry.kind === 'command') && (
             <div className="flex shrink-0 items-center gap-2" style={WINDOW_NO_DRAG_STYLE}>
-              {/* relative top-[1px]: optical correction — Inter's cap sits high in
-                  the line-box at small sizes, so text-only nudge gets it level
-                  with the icon center without affecting layout. */}
             {entry.kind === 'command' && !editButtonState.hidden && (
               <Tip text={editButtonState.tip}>
                   <Button
@@ -2009,7 +1816,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               </Tip>
             )}
 
-            {/* skill 按钮组 — detailAction.status 保证市场状态/动作互斥 */}
             {isSkill && detailState && (
               <>
                   {entry && (
@@ -2023,7 +1829,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                 else navigate(backTargetRoute, { state: { skillhubHome: navState?.skillhubHome } });
               }} />
                   )}
-            {/* 编辑入口 */}
             {!editButtonState.hidden && (
               <Tip text={editButtonState.tip}>
                       <Button
@@ -2039,7 +1844,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                       </Button>
               </Tip>
             )}
-            {/* My published skill, local is clean. */}
                   {detailAction?.kind === 'published-tag' &&
                     (isPublishedReviewing && identityPolicy.canWrite ? (
                       <Button
@@ -2069,7 +1873,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                 </span>
               )
             )}
-            {/* Local registry fallback / foreign installed skill. */}
             {detailAction?.kind === 'installed-tag' && (
               <span className={cn(
                 'inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5',
@@ -2081,7 +1884,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               </span>
             )}
 
-            {/* My published skill has local changes. */}
             {detailAction?.kind === 'publish-new-version' && (
               <>
                 {isPublishedReviewing ? (
@@ -2135,9 +1937,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               </>
             )}
 
-                  {/* relative top-[1px]: optical correction — Inter's cap sits high in
-                      the line-box at small sizes, so text-only nudge gets it level
-                      with the icon center without affecting layout. */}
                   {detailAction?.kind === 'publish-to-market' && (
                     <Button
                       variant="cta"
@@ -2151,7 +1950,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                     </Button>
             )}
 
-            {/* Server confirms a newer version exists. */}
             {detailAction?.kind === 'update' && (
                     <Button
                       variant="cta"
@@ -2177,9 +1975,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       />
       {renderNavigation?.(requestLeaveEditMode, saving || marketActionRunning)}
 
-      {/* relative top-[1px]: optical correction — Inter's cap sits high in
-          the line-box at small sizes, so text-only nudge gets it level
-          with the icon center without affecting layout. */}
       {editMode && saveError && (
         <div className="shrink-0 pl-3 pr-8 pt-4">
           <div className={cn(
@@ -2194,12 +1989,9 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         </div>
       )}
 
-      {/* State banners — mine-dirty + unregistered-local/name-taken.
-          detailState is null until skill+infoResult arrive (detailReady guard). */}
       {!editMode && isSkill && detailReady && detailState && (
         <>
           <SkillPublishComparisonNotice comparison={publishComparison} isCreator={effectivePublishInfo?.isCreator} />
-          {/* mine + dirty: local changes not yet published */}
           {isMineDirty && (
             <div className="shrink-0 pl-3 pr-3 pt-4">
               <button
@@ -2222,7 +2014,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               </button>
             </div>
           )}
-          {/* outdated: 另一台设备发布了新版,本地版本号已落后 */}
           {isOutdated && effectivePublishInfo?.isCreator && entry.registryEntry && (
             <div className="shrink-0 pl-3 pr-3 pt-4">
               <button
@@ -2246,7 +2037,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               </button>
             </div>
           )}
-          {/* foreign + dirty: installed skill modified locally */}
           {showForeignDirtyBanner && (
             <div className="shrink-0 pl-3 pr-3 pt-4">
               <button
@@ -2267,7 +2057,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               </button>
             </div>
           )}
-          {/* unregistered: name may be taken by someone else */}
           {detailState.origin === null && effectivePublishInfo && !effectivePublishInfo.canManage && (
             <div className="shrink-0 pl-3 pr-3 pt-4">
               <div className={cn(
@@ -2284,35 +2073,16 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         </>
       )}
 
-      {/* ─── Body ────────────────────────────────────────────────
-          Layout depends on kind:
-          - skill: classic two-column (meta+files aside + content pane)
-          - command / agent: single-pane — frontmatter folds into the top
-            of the markdown column, since there are no sibling files to
-            list and the meta is small enough to coexist with the body. */}
       <SkillDetailColumns resizing={showFiles && !editMode && metaResize.isDragging}>
-        {/* Left aside (Files + Usage) — hidden in edit mode so the
-            text editor takes the full main area. Frontmatter stays in the
-            same source buffer instead of occupying a separate left column. */}
         {showFiles && !editMode && (
-          // 可调宽左栏。Frontmatter 已经移到右侧正文上方;这里保留文件树
-          // 和本机使用表现,让用户先定位文件,再看这个 skill 的实际表现。
-          // px-3 让文件树文字贴近 resize handle,左栏读起来更像紧凑导航。
           <SkillDetailSidebar width={metaResize.width}>
             <section className="flex flex-col gap-1">
               <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-[var(--cmd-palette-item-meta)]">
                 {t('skillhub.detail.filesTitle')}
               </h3>
               {(() => {
-                // 优先用 liveFiles(进 detail 时现拉),没拉到时 fallback 到
-                // scan 快照 entry.files,避免短暂空白。
                 const files = liveFiles ?? entry.files;
                 return files.length > 0 ? (
-                // entry.absolutePath is the skill folder; use it as the
-                // root parentDir so child paths resolve correctly.
-                // gap-[2px] adds a hairline rhythm between rows so the
-                // selected/hover backgrounds don't visually merge into
-                // a single block.
                 <div className="flex flex-col gap-0.5">
                   {files.map((f) => (
                     <FileTreeRow
@@ -2340,24 +2110,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               onDiagnose={openDiagnosisAgentPicker}
             />}
 
-            {/* Resize handle — same pattern as the main sidebar: 4px transparent
-                hit area, 1px highlight line on hover, double-click to reset. */}
             <SkillDetailResizeHandle resize={metaResize} />
           </SkillDetailSidebar>
         )}
 
-        {/* Right pane: file content (and the frontmatter strip prepended
-            for command / agent kinds). Same `Renderable` three-state
-            dispatch as TextLightbox (see lib/textPreview.ts). In edit mode
-            the pane drops its padding + scroll handling so PlaintextEditor can
-            use its own flex-fill layout and internal scrolling. */}
         <SkillDetailContent editing={editMode} compact={!showInlineFrontmatter && !showFiles}>
-          {/* In single-pane (command / agent) layout the frontmatter strip
-              only earns its real estate if it actually has something to
-              show — empty frontmatter just becomes wasted vertical space
-              + a stray divider above the body. Parse errors still render
-              so the user knows why fields are missing. Suppressed in edit
-              mode — the raw frontmatter is edited inline with the file. */}
           {!editMode && showInlineFrontmatter && (
             <div className="mb-6 select-text">
               <FrontmatterPanel entry={entry} />
@@ -2365,18 +2122,10 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
             </div>
           )}
           {editMode && viewingPath ? (
-            // All editable text formats share PlaintextEditor; Markdown keeps
-            // its frontmatter visible in the same source buffer.
             <PlaintextEditor
               key={viewingPath}
               ref={plaintextEditorRef}
               initialValue={initialRawRef.current}
-              // Pass an hljs language alias for code files so the editor
-              // uses CodeMirror's code 主题(行号 + 高亮)。detectRenderable
-              // returns { kind: 'code', lang } for known extensions; .md
-              // and unknown text files get no language → CodeMirror plain 主题
-              // (Inter sans,无行号无高亮)。两条路径都走 CodeMirror,搜索
-              // overlay decoration 表现一致。
               language={(() => {
                 const r = detectRenderable(viewingPath);
                 return r.kind === 'code' ? r.lang : undefined;
@@ -2391,32 +2140,15 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
             <p className="text-sm text-[var(--cmd-palette-item-meta)]">{contentError}</p>
           ) : (() => {
               const renderable = viewingPath ? detectRenderable(viewingPath) : { kind: 'markdown' as const };
-              // For skills the absolutePath IS the folder; for commands/agents
-              // it's the .md file itself, so its parent dir is the right
-              // anchor for relative @mentions inside the markdown.
               const workingDir =
                 entry.kind === 'skill'
                   ? entry.absolutePath
                   : entry.absolutePath.replace(/[\\/][^\\/]+$/, '');
               const body = content ?? '';
               if (renderable.kind === 'markdown') {
-                // Strip leading blank lines + an orphan `---` separator. Files
-                // with broken frontmatter (missing closing `---`, leading
-                // whitespace before the opening one) leave that delimiter in
-                // the body, where markdown renders it as a stray <hr> at the
-                // very top of the pane — a divider with nothing above it to
-                // divide from.
                 const cleaned = body
                   .replace(/^\s+/, '')
                   .replace(/^---\s*\n/, '');
-                // Wrap MarkdownRenderer in the SAME typography envelope
-                // that chat (AssistantMessage.tsx) uses — 15px / weight 400
-                // / line-height 1.6 / `--msg-assistant-text` color. This
-                // ensures headings, paragraphs, lists, etc. inherit the
-                // identical base used elsewhere in the app, instead of
-                // whatever the right-pane wrapper happens to provide.
-                // light + dark both flow through the --msg-* CSS variables
-                // defined globally in styles/globals.css.
                 return (
                   <div
                     className={cn(
@@ -2430,10 +2162,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                 );
               }
               if (renderable.kind === 'code') {
-                // Same chat typography envelope as the markdown branch +
-                // the chat-bubble code-block chrome stripping (we want
-                // the file content to fill the pane, not look like a
-                // chat code bubble).
                 return (
                   <div className={cn(
                     'w-full min-w-0',
@@ -2450,11 +2178,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                   </div>
                 );
               }
-              // 'text' — unknown extension. No syntax highlight, just a
-              // monospace pre block with soft wrapping so log/csv/.txt files
-              // don't force horizontal scroll. Font size + leading match
-              // the `code` branch's <pre> so toggling between a .py and a
-              // .log doesn't reflow the user's visual rhythm.
               return (
                 <pre className="select-text whitespace-pre-wrap break-words font-mono text-[length:var(--app-code-font-size)] leading-[1.5] text-[var(--msg-assistant-text)]">
                   {body}
@@ -2462,10 +2185,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               );
             })()}
         </SkillDetailContent>
-        {/* Diff panel — 浮层卡片(market 详情浮层同款),锚定在本 body 的
-            relative 容器内、贴正文区 inset 浮出,不吃顶栏高度。始终挂载让
-            滑入动画生效;切换 entry 时 DetailView 走 FadeSwitcher 整体重挂,
-            panel 自然 unmount。 */}
         {isSkill && entry?.absolutePath && (
           <SkillhubDiffPanel
             open={diffPanelOpen}
@@ -2478,7 +2197,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         )}
       </SkillDetailColumns>
 
-      {/* v0.2.1: PublishDialog — only rendered for skill kind */}
       {isSkill && entry && (
         <PublishDialog
           open={publishOpen}
@@ -2501,10 +2219,6 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
               : undefined
           }
           onLocalRenamed={(newAbsolutePath) => {
-            // skill 在本地被改名(目录 + frontmatter)。先清掉 history(旧 entry id 已失效)
-            // + 旧 name 的 info 缓存(让新 name 重新查),然后刷新 scanner,
-            // 最后导航到新 URL。先 await refresh 才 navigate,确保新 URL 落地时
-            // skills 已包含新 entry,免得短暂闪一下"未找到"。
             const owner = getDataOwnerGeneration();
             invalidateInfo(entry.registrySkillName ?? entry.name);
             invalidateHash(newAbsolutePath);
