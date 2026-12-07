@@ -147,6 +147,7 @@ export function createHostPluginAuthorization(options: {
   };
   const connections = new GhostConnectionManager({ vault: {
     read: secret.readGhostSecret, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
+    revision: secret.revision,
     readTail: secret.readGhostSecretTail,
   } });
   const connectionTokens = new ConnectionTokenProvider({ issue: async audience => {

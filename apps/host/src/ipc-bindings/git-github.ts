@@ -1,3 +1,4 @@
+import type { GithubReadMethod } from '@cindy/maker-shared';
 import { parseGithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -14,6 +15,7 @@ export function gitGithubReplyClaim(github: (ctx: HostAssemblyContext) => Github
   return {
     family: 'git-github',
     replyChannels: [
+      'git-context:github-item:resolve', 'git-context:github-read', 'git-context:pr-status', 'git-context:mr-status',
       'git-context:github-app:access', 'git-context:github-app:connect', 'git-context:github-app:disconnect',
       'git-context:github-app:install', 'git-context:github-app:status', 'git-context:github-setup:cancel',
       'git-context:github-setup:connection', 'git-context:github-setup:start', 'git-context:github-setup:status',
@@ -36,6 +38,14 @@ export function gitGithubIpcBindings({ github }: GitGithubDeps): Record<string, 
       }
     };
   return {
+    'git-context:github-read': call((ctx, [request]) => {
+      const { method, args } = request as { method: GithubReadMethod; args: unknown };
+      return github.pulls.read(ctx, method, args);
+    }),
+    'git-context:github-item:resolve': call((ctx, [repository, number]) =>
+      github.pulls.resolve(ctx, repository as string, number as number)),
+    'git-context:pr-status': call((ctx, [queries, options]) => github.pulls.statuses(ctx, queries, options)),
+    'git-context:mr-status': call((ctx, [queries, options]) => github.pulls.statuses(ctx, queries, options)),
     'git-context:github-app:access': call(ctx => github.appAccess(ctx)),
     'git-context:github-app:connect': call(ctx => github.appConnect(ctx)),
     'git-context:github-app:disconnect': call(ctx => github.appDisconnect(ctx)),

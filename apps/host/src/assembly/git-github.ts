@@ -6,6 +6,9 @@ import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 
 export interface HostGithubAssemblyPorts extends Pick<GithubHostDeps,
   'owner' | 'isBoundaryPending' | 'profileHoldGeneration' | 'held' | 'serverApi'> {
+  readonly deviceId: () => string;
+  readonly captureGitlabCredentialReader?: GithubHostDeps['captureGitlabCredentialReader'];
+  readonly readGitlabToken?: GithubHostDeps['readGitlabToken'];
   readonly realm: () => string | null | undefined;
   readonly onHold: (listener: () => void) => void;
   readonly onOwnerStop: (listener: () => void) => void;
@@ -21,6 +24,7 @@ function githubFor(ctx: HostAssemblyContext) {
   const github = createHostGithubService({
     owner: ports.owner, isBoundaryPending: ports.isBoundaryPending,
     profileHoldGeneration: ports.profileHoldGeneration, held: ports.held,
+    deviceId: ports.deviceId, readGitlabToken: ports.readGitlabToken, captureGitlabCredentialReader: ports.captureGitlabCredentialReader,
     profileDir: ctx.profileDir, assertWritable: ctx.assertWritable, serverApi: ports.serverApi,
     region() {
       const realm = ports.realm();

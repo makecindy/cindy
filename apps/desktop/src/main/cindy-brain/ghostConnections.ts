@@ -39,6 +39,8 @@ import { isValidGhostNetworkHostPattern } from '../../shared/ghost.js';
  */
 export interface GhostConnectionsVault {
   read(ghostId: string, storageKey: string): string | null;
+  /** Optional live identity of the encrypted record, without decrypting it. */
+  revision?(ghostId: string, storageKey: string): string | null;
   /** 返回 false = 写失败(safeStorage 不可用等),调用方折叠结构化错误。 */
   store(ghostId: string, storageKey: string, value: string): boolean;
   remove(ghostId: string, storageKey: string): void;
@@ -273,11 +275,47 @@ export class GhostConnectionManager {
    * (调用方按"凭证未配置"快速失败)。
    */
   resolveTokenByHost(ghostId: string, declKey: string, hostname: string): string | null {
+    return this.readTokenByHost(ghostId, declKey, hostname)?.token ?? null;
+  }
+
+  private readTokenByHost(ghostId: string, declKey: string, hostname: string) {
     const target = hostname.trim().toLowerCase();
     const manifest = parseManifest(this.deps.vault.read(ghostId, connectionsKey(declKey)));
     const row = manifest.connections.find((c) => c.host === target);
     if (!row) return null;
-    return this.deps.vault.read(ghostId, tokenKey(declKey, row.id));
+    const token = this.deps.vault.read(ghostId, tokenKey(declKey, row.id));
+    return token === null ? null : { id: row.id, token };
+  }
+
+  captureTokenByHost(ghostId: string, declKey: string, hostname: string) {
+    const vault = this.deps.vault;
+    const manifestKey = connectionsKey(declKey);
+    let manifestRevision = vault.revision?.(ghostId, manifestKey);
+    const target = hostname.trim().toLowerCase();
+    const readTarget = () => parseManifest(vault.read(ghostId, manifestKey)).connections.find(connection => connection.host === target);
+    const row = readTarget();
+    if (!row) return null;
+    const key = tokenKey(declKey, row.id);
+    const tokenRevision = vault.revision?.(ghostId, key);
+    const token = vault.read(ghostId, key);
+    if (!token) return null;
+    const isCurrent = () => {
+      if (!vault.revision) {
+        const latest = this.readTokenByHost(ghostId, declKey, hostname);
+        return latest?.id === row.id && latest.token === token;
+      }
+      const latestRevision = vault.revision(ghostId, manifestKey);
+      if (latestRevision === null || latestRevision !== manifestRevision) {
+        // A manifest rewrite can be a label, default or another host change.
+        // Only the connection actually selected by this request confers authority.
+        if (readTarget()?.id !== row.id || vault.revision(ghostId, manifestKey) !== latestRevision) return false;
+        manifestRevision = latestRevision;
+      }
+      return tokenRevision !== null
+        ? vault.revision(ghostId, key) === tokenRevision
+        : vault.read(ghostId, key) === token && vault.revision(ghostId, key) === null;
+    };
+    return !vault.revision || isCurrent() ? { token, isCurrent } : null;
   }
 
   private toView(

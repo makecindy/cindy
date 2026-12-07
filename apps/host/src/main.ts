@@ -3092,7 +3092,9 @@ const hostAssemblyContext = createHostAssemblyContext({
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
-    realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
+    realm: () => account.realm, deviceId: () => currentDeviceId ?? 'local',
+    captureGitlabCredentialReader: () => plugins?.captureGitlabCredentialReader() ?? null,
+    serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
   providerCustom: {
     ...hostProviderSettings,
