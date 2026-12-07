@@ -114,7 +114,9 @@ export function useSessionLinkTarget(href: string) {
     await resolveTargetRoute().then((route) => {
       if (!route || !active()) return;
       reportSessionNavigation?.(sessionId, getSessionRouteOwnerId(route) ?? sessionId);
-      if (target.receipt && !target.deviceId) requestOpenDeliveryReceipt(sessionId);
+      if (target.receipt && !target.deviceId && !getStickySessionDeviceId(sessionId)) {
+        requestOpenDeliveryReceipt(sessionId);
+      }
       navigate(
         route,
         target.messageClientId

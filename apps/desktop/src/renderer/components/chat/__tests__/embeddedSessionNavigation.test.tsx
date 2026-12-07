@@ -420,6 +420,14 @@ describe('sidebar-embedded session navigation boundary', () => {
     await waitFor(() => expect(mocks.openReceipt).toHaveBeenCalledWith('local-task'));
   });
 
+  it('does not open this result for an id-only link to a known remote task', async () => {
+    mocks.getSessionDeviceId.mockReturnValue('remote-mac');
+    render(<SessionLinkChip href="cindy://session/remote-task?receipt=1" label="Remote task" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Remote task' }));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalled());
+    expect(mocks.openReceipt).not.toHaveBeenCalled();
+  });
+
   it('keeps a link to this computer local', async () => {
     render(<SessionLinkChip href="cindy://session/local-task?device=this-mac" label="Local task" />);
     fireEvent.click(screen.getByRole('button'));
