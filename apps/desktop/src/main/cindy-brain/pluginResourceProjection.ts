@@ -5,6 +5,7 @@ import { ghostContentKeys, ghostFallbackDisplayAuthor, ghostPermissionItems, gho
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
+import { compactIconDataUrlForRemote, compactIconDataUrlForRemoteList } from './ghostIconCompaction.js';
 import { mobilePluginConfiguration } from './mobilePluginConfiguration.js';
 import { mobilePluginUsage } from './mobilePluginUsage.js';
 
@@ -22,10 +23,13 @@ interface PluginResourceProjection {
   showLocation: boolean;
 }
 
-/** Shared installed collection. Launchers only advertise surfaces they can open. */
 export function createPluginResourceProjection(deps: PluginResourceProjection, actions?: RemoteCollectionDescriptor['actions']): Required<Pick<RemoteResourceProvider, 'collection' | 'list' | 'get'>> {
   const t = deps.translate;
-  const projectItem = (ghost: InstalledGhost, order?: RemoteCollectionItem['pluginOrder']): RemoteCollectionItem => {
+  const projectItem = (
+    ghost: InstalledGhost,
+    order: RemoteCollectionItem['pluginOrder'] | undefined,
+    iconDataUrl: string | undefined,
+  ): RemoteCollectionItem => {
     const m = ghost.manifest;
     const id = installedGhostStoragePart(ghost);
     const mobile = deps.pages ? parsePluginMobileDeclaration(m.mobile) : null;
@@ -41,9 +45,9 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
         ...(unread
           ? { timestamp: unread.at, badges: [{ accessibilityLabel: 'Unread', tone: 'positive' }] }
           : {}),
-        ...(ghost.iconDataUrl
+        ...(iconDataUrl
           ? {
-              avatar: { kind: 'asset', value: ghost.iconDataUrl, fallbackText: m.name.slice(0, 1) },
+              avatar: { kind: 'asset', value: iconDataUrl, fallbackText: m.name.slice(0, 1) },
             }
           : {}),
         status: { label: ghost.enabled ? 'enabled' : 'disabled', tone: 'neutral' },
@@ -85,16 +89,22 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
       try {
         order = deps.listOrder?.();
       } catch {
-        /* Optional ordering cannot block the list. */
       }
       const q = request.query?.toLocaleLowerCase();
-      const items = (await deps.list())
-        .filter(
-          (g) =>
-            !q ||
-            `${g.manifest.name} ${g.manifest.description ?? ''}`.toLocaleLowerCase().includes(q),
-        )
-        .map((g) => projectItem(g, order?.get(installedGhostStoragePart(g))));
+      const filtered = (await deps.list()).filter(
+        (g) =>
+          !q ||
+          `${g.manifest.name} ${g.manifest.description ?? ''}`.toLocaleLowerCase().includes(q),
+      );
+      const items = await Promise.all(
+        filtered.map(async (g) =>
+          projectItem(
+            g,
+            order?.get(installedGhostStoragePart(g)),
+            await compactIconDataUrlForRemoteList(g.iconDataUrl),
+          ),
+        ),
+      );
       return {
         collectionId: PLUGIN_COLLECTION,
         revision: createHash('sha256').update(JSON.stringify(items)).digest('hex'),
@@ -104,9 +114,8 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
     get: async (_ctx, request) => {
       const ghost = deps.find(request.ref.id);
       if (!ghost) throw new RemoteResourceRegistryError('NOT_FOUND', 'Plugin page is no longer available');
-      const item = projectItem(ghost);
+      const item = projectItem(ghost, undefined, await compactIconDataUrlForRemote(ghost.iconDataUrl));
       const locale = resolvePreferredSystemLocale([request.client.locale ?? 'en']);
-      // Read-only declaration facts and copy shared with PC; no saved values leave Host.
       const permissionText = (key: string, args?: Record<string, string>) =>
         t(`settings.ghosts.perm.${key}`, locale).replace(
           /\{\{(\w+)\}\}/g,
@@ -192,7 +201,6 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
       try {
         assessment = deps.setupAssessment?.(installedGhostStoragePart(ghost));
       } catch {
-        // A failed read is unknown, never a fabricated missing configuration.
       }
       let configuration = mobilePluginConfiguration(ghost.manifest, undefined, assessment);
       try {
@@ -200,7 +208,6 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
           deps.configuration?.(installedGhostStoragePart(ghost), assessment) ??
           configuration;
       } catch {
-        // A failed configuration read retains declarations with unknown status.
       }
       return {
         ...item,
@@ -224,7 +231,6 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
               permissions,
               details: detailFacts,
               tasks: deps.pages && ghost.manifest.showTaskPreferences !== false && Boolean(ghost.manifest.agent?.tasks || ghost.manifest.agent?.errand || ghost.manifest.workspace),
-              // Content is fetched on demand with PLUGIN_README_ACTION; older phones ignore the flag.
               ...(deps.pages && ghost.manifest.readme ? { readme: true } : {}),
               mobile: deps.pages && parsePluginMobileDeclaration(ghost.manifest.mobile) !== null,
               usage: mobilePluginUsage(

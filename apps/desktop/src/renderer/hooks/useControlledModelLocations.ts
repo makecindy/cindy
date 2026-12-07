@@ -94,7 +94,6 @@ function evictRouteKey(route: string): void {
 
 interface RefreshRequest {
   destructive: boolean;
-  /** Revalidate already-cached routed catalogs that could have changed while detached. */
   refreshCachedRoutes: 'none' | 'self-only' | 'all';
 }
 
@@ -124,11 +123,6 @@ interface ControlledLocationsEntry {
 let entriesByOwner = new WeakMap<DataOwnerGeneration, Map<string, ControlledLocationsEntry>>();
 let globalCatalogPushWatchers = 0;
 
-/**
- * Called by the app-wide device-link remote-push subscriber (`useDeviceLinkRemoteProjects`)
- * so detached location entries know whether `CONTROLLED_MODEL_CATALOG_CHANGED` pushes are
- * continuously observed while no model picker / draft route is mounted.
- */
 export function registerControlledCatalogPushWatcher(): () => void {
   globalCatalogPushWatchers += 1;
   let active = true;
@@ -139,11 +133,6 @@ export function registerControlledCatalogPushWatcher(): () => void {
   };
 }
 
-/**
- * Invalidate cached routed catalogs and detached locations when `CONTROLLED_MODEL_CATALOG_CHANGED`
- * arrives while no `useControlledModelLocations` consumer is mounted for `deviceId`.
- * Mounted entries handle the same push directly through their own listener.
- */
 export function invalidateDetachedControlledModelLocations(
   deviceId: string,
   receivedChangeSequence?: number,
@@ -246,10 +235,6 @@ function createEntry(
     const isCurrent = (): boolean =>
       subscribers.size > 0 && request === revision && isDataOwnerGenerationCurrent(owner);
     try {
-      // A failed push refresh otherwise leaves this menu empty until another
-      // event. Use bounded read retries, not a per-hook polling/reconnect loop.
-      // Recheck the owner and revision before every attempt: a queued newer
-      // refresh, disconnect or unmount must retire the old read intent.
       const raw = await withTransientRemoteRetry(
         () => (isCurrent() && available
           ? link.invoke(deviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{ op: 'locations' }])
@@ -276,9 +261,6 @@ function createEntry(
         });
       const degraded = value.status === 'degraded';
       if (degraded) {
-        // Only device discovery failed. Shares in this response remain authoritative.
-        // Retain display names, never cached authorization or models; host reads still
-        // require a current location before and after forwarding the request.
         locations = [
           ...completeLocations.filter(
             (location) =>
@@ -291,9 +273,6 @@ function createEntry(
         completeLocations = locations;
       }
       const nextSourceIds = new Set(locations.map((location) => location.agentDeviceId));
-      // During non-destructive revalidation (focus / remount / neighbor presence),
-      // immediately retire any source that disappeared from the authoritative response
-      // while preserving cached catalogs for every healthy remaining source.
       if (!destructive && hasResolved) {
         for (const previousId of sourceIds) {
           if (nextSourceIds.has(previousId)) continue;
@@ -312,9 +291,6 @@ function createEntry(
         refreshDiscoveredCatalogRoutes(deviceId, recoveredCatalogs);
         recoveredCatalogs = undefined;
       } else if (refreshCachedRoutes !== 'none') {
-        // If catalog pushes could have been missed while detached (e.g. without a
-        // global remote-push watcher, or for local self-device sources), refresh
-        // already-cached routes in the background while retaining their display copies.
         const cachedRoutes = new Set([
           ...getCachedControlledDeviceProviderTargets(deviceId),
           ...getCachedControlledDeviceCapabilityTargets(deviceId),
@@ -333,7 +309,6 @@ function createEntry(
         if (pendingPluginFullGen === pendingFullGenAtStart) {
           pendingPluginFullCoveredSources.clear();
         }
-        // Only invalidate newly discovered sources not already covered when the unscoped `{}` push arrived.
         for (const sourceId of sourceIds) {
           if (pendingFullCoveredAtStart.has(sourceId)) continue;
           const route = modelCatalogKey(sourceId, deviceId);
@@ -352,8 +327,6 @@ function createEntry(
     } catch (error) {
       if (!isCurrent()) return;
       const code = extractIpcError(error)?.code;
-      // Old hosts keep their existing direct-read behavior. Network failures do
-      // not switch a previously supported host back to the controller's grants.
       if (
         !supported
         && (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
@@ -377,8 +350,6 @@ function createEntry(
           hasPendingPluginRevalidate()
           && (pendingPluginFullGen > pendingFullGenAtStart || pendingPluginSourceGen > pendingSourceGenAtStart)
         ) {
-          // Only reschedule automatically when a newer invalidation arrived while this request
-          // was in flight; a failed read keeps pending state for the next trigger without looping.
           schedulePendingPluginRevalidate();
         }
       }
@@ -416,9 +387,6 @@ function createEntry(
       ) {
         return;
       }
-      // Do not enqueue into `queuedRequest` while another locations read is in flight: `finally`
-      // will re-check current visibility and picker demand via `schedulePendingPluginRevalidate()`
-      // once the active request settles.
       if (activeRequest !== null) return;
       revalidate();
     }, DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
@@ -488,9 +456,6 @@ function createEntry(
     });
     const offPush = link.onRemotePush?.((event) => {
       if (readProviderMetadataContinuity(event.payload)?.remainingMs === 0) {
-        // A definitive denial/expiry is terminal for this metadata source.
-        // Retire only the affected direct key or routed alias; never reload the
-        // host, reopen the denied target or clear its healthy neighbors.
         if (event.deviceId === deviceId) {
           evictDeviceProviders(deviceId, { directOnly: true });
           evictDeviceCapabilities(deviceId, { directOnly: true });
@@ -542,9 +507,6 @@ function createEntry(
         if (route) notifyRemotePluginEnginesChanged(route);
       }
     });
-    // Stay synchronized when another path (e.g. PROVIDER_GROUP_IPC.CHANGED via
-    // refreshRemoteCatalogSnapshot, disconnect, or account eviction) advances the
-    // host's routed provider generation while this entry is mounted.
     const offRoutedInvalidation = subscribeRoutedProviderInvalidation((invalidatedDeviceId, options) => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (invalidatedDeviceId === null) {
@@ -556,12 +518,9 @@ function createEntry(
       if (invalidatedDeviceId !== deviceId) return;
       entry.routedGen = getRoutedProviderGeneration(deviceId);
       if (options?.retainDisplaySnapshot) {
-        // A retained host refresh (e.g. PROVIDER_GROUP_IPC.CHANGED) must keep
-        // the location list visible and recover quietly rather than blanking it.
         if (activeRequest === null) revalidate();
         return;
       }
-      // Disconnect / revoke / disable eviction clears cached locations until the host returns.
       revision += 1;
       queuedRequest = null;
       hasResolved = false;
@@ -570,8 +529,6 @@ function createEntry(
       sourceIds = new Set();
       setCurrent(EMPTY_LOCATIONS);
     });
-    // A does not receive its own broadcasts through B. Its local notifications
-    // must also refresh catalogs routed through B, without using A's local grants.
     const reloadLocalSource = (): void => {
       if (!isDataOwnerGenerationCurrent(owner) || selfDeviceIds.size === 0) return;
       if (!supported || [...selfDeviceIds.keys()].some((id) => sourceIds.has(id))) reload(true);
@@ -613,8 +570,6 @@ function createEntry(
     const revalidateOnFocus = (): void => {
       if (!available || !isDataOwnerGenerationCurrent(owner)) return;
       if (hasPendingPluginRevalidate()) schedulePendingPluginRevalidate();
-      // Keep healthy cached locations and routed catalogs across focus transitions;
-      // revalidate quietly after the shared freshness window to retire removed sources.
       if (hasResolved && lastConfirmedAt > 0 && Date.now() - lastConfirmedAt < REMOTE_CATALOG_FRESH_MS) return;
       revalidate();
     };
@@ -657,12 +612,8 @@ function createEntry(
         const returningAfterDetach = detached && hasResolved;
         detached = false;
         if (!hasResolved) {
-          // Route through revalidate() so a quick remount while the prior initial
-          // read is still settling queues a replacement read instead of dropping it.
           revalidate();
         } else if (returningAfterDetach) {
-          // Listeners were detached while unused; revalidate locations quietly and
-          // refresh any cached routes that could have missed pushes while away.
           revalidate(globalCatalogPushWatchers > 0 ? 'self-only' : 'all');
         }
       }
@@ -728,7 +679,6 @@ function unavailableSnapshot(): undefined {
   return undefined;
 }
 
-/** Test seam: clear module-level location cache and detach any remaining listeners. */
 export function resetControlledModelLocationsForTests(): void {
   const currentOwner = getDataOwnerGeneration();
   const map = entriesByOwner.get(currentOwner);
@@ -739,7 +689,6 @@ export function resetControlledModelLocationsForTests(): void {
   globalCatalogPushWatchers = 0;
 }
 
-/** The task host discovers sources; no intersection with the controller's shares/devices. */
 export function useControlledModelLocations(
   deviceId: string | null | undefined,
   selfDeviceId?: string | null,
@@ -755,8 +704,6 @@ export function useControlledModelLocations(
     if (!entry || !selfDeviceId) return undefined;
     return entry.addSelfDeviceId(selfDeviceId);
   }, [entry, selfDeviceId]);
-  // Until discovery completes, retain the saved source instead of temporarily
-  // calibrating its model against B's local catalog. Only proven old hosts fall back.
   return useSyncExternalStore(
     entry?.subscribe ?? subscribeDisabled,
     entry?.snapshot ?? unavailableSnapshot,

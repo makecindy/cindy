@@ -1,7 +1,3 @@
-/**
- * IM 软删行复活时撤回「已删除」墓碑与进行中的清理。
- * 实现绑定在 sessions.ts，避免 sessionRepo 静态拉整份 IPC 模块。
- */
 import path from 'node:path';
 
 import { getUserDataDir } from '../../userDataPath.js';

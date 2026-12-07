@@ -17,10 +17,7 @@ import {
 
 export type TaskWorkspacePhase = 'checking' | 'creating' | 'installing';
 
-/** What an unverified install may see of the environment: see `unverifiedPnpmEnv`. */
-
 export interface TaskWorkspaceDeps {
-  /** Toolchain PATH (system tools first, managed copies otherwise). */
   processEnvironment: NodeJS.ProcessEnv;
   git?: typeof runSourceGit;
   pnpm?: typeof runSourcePnpm;
@@ -35,12 +32,6 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/**
- * Create (or reuse) the per-task worktree: a fresh branch off the personal
- * baseline, checked out under `<root>/worktrees/<runId>`. Dependency installation
- * is a separate step after the task is visible. Reuse
- * keeps a retry after a crash from creating a second branch for the same task.
- */
 export async function createCindyMakeWorktree(
   userData: string,
   runId: string,
@@ -80,8 +71,6 @@ export async function createCindyMakeWorktree(
   const hasBranch = (await git(env, ['branch', '--list', branch], sourcePath, signal)).trim();
   const worktreeGitFile = path.join(worktreePath, '.git');
   if (await exists(worktreePath)) {
-    // A reused worktree must be the real one Git registered for this branch,
-    // not an unrelated directory or a symlink placed at the expected path.
     if ((await lstat(worktreePath)).isSymbolicLink() || !(await exists(worktreeGitFile))) {
       throw Object.assign(new Error('worktree path occupied'), { code: 'gitFailed' });
     }
@@ -107,7 +96,6 @@ export async function createCindyMakeWorktree(
       throw Object.assign(new Error('foreign worktree'), { code: 'gitFailed' });
     const tree = await contentRef(contentGit, sourcePath, taskContentRef(runId, 'base'));
     if (tree && !(await contentRef(contentGit, sourcePath, taskContentRef(runId, 'initialized')))) {
-      // Resume interrupted inheritance only when the task still has the original clean files.
       const currentTree = await snapshotContent(contentGit, worktreePath);
       const headTree = (await git(env, ['rev-parse', 'HEAD^{tree}'], worktreePath, signal)).trim();
       if (currentTree !== tree) {
@@ -124,14 +112,11 @@ export async function createCindyMakeWorktree(
       CINDY_PERSONAL_BRANCH
     )
       throw Object.assign(new Error('unexpected source branch'), { code: 'gitFailed' });
-    // Persist the file baseline before creation; never replace it on a retry.
     const baseRef = taskContentRef(runId, 'base');
     let tree = await contentRef(contentGit, sourcePath, baseRef);
     if (!tree && !hasBranch) tree = await snapshotContent(contentGit, sourcePath, baseRef);
     await mkdir(makeWorktreesRoot(userData), { recursive: true });
     if (hasBranch) {
-      // Branch survived a removed directory (e.g. a manual clean-up). Prune the
-      // stale registration and re-attach the branch rather than failing.
       await git(env, ['worktree', 'prune'], sourcePath, signal);
       await git(env, ['worktree', 'add', worktreePath, branch], sourcePath, signal);
     } else {
@@ -151,7 +136,6 @@ export async function createCindyMakeWorktree(
   return { path: worktreePath, branch, baseCommit: baseCommit.trim() };
 }
 
-/** Install dependencies in an already-created task worktree. */
 export async function installCindyMakeWorktree(
   userData: string,
   workspace: MakeTaskWorkspace,
@@ -159,7 +143,6 @@ export async function installCindyMakeWorktree(
   deps: TaskWorkspaceDeps,
   onPhase: (phase: TaskWorkspacePhase) => void = () => {},
   onProgress?: (progress: NonNullable<CindyMakeTaskPreparation['dependencies']>) => void,
-  /** `ignoreScripts`: the content is not verified yet; its lifecycle scripts do not run. */
   options: { ignoreScripts?: boolean } = {},
 ): Promise<MakeTaskWorkspace> {
   const pnpm = deps.pnpm ?? runSourcePnpm;
@@ -169,11 +152,6 @@ export async function installCindyMakeWorktree(
     throw Object.assign(new Error('invalid task workspace'), { code: 'gitFailed' });
   }
   if (options.ignoreScripts) {
-    // Unverified synced content must not point pnpm's write roots outside the
-    // worktree: a tracked `node_modules` symlink would have it install through
-    // the link, and content `.npmrc` / `pnpm-workspace.yaml` settings move the
-    // write roots outright. Every write root must be a real descendant of the
-    // worktree (see `pnpmWriteRoots`).
     await assertPnpmInstallContained(workspace.path);
   }
   const install = (environment: NodeJS.ProcessEnv) => pnpm(
@@ -201,14 +179,10 @@ export async function installCindyMakeWorktree(
   if (options.ignoreScripts) await withUnverifiedPnpmEnv(deps.processEnvironment, install);
   else await install(deps.processEnvironment);
   signal.throwIfAborted();
-  // The install populated the write roots the pre-install scan could not see
-  // into: whatever it linked must resolve inside the worktree (see
-  // `pnpmWriteRoots`).
   if (options.ignoreScripts) await assertPnpmInstallLinksContained(workspace.path);
   return workspace;
 }
 
-/** Backwards-compatible synchronous preparation used by existing callers/tests. */
 export async function prepareCindyMakeWorkspace(
   userData: string,
   runId: string,

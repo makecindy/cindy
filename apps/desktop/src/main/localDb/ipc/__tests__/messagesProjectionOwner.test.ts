@@ -134,8 +134,6 @@ describe('teammate projection owner broadcasts', () => {
     });
   });
 
-  // L343 / unit with SQLite. A refreshed existing row must reach local IPC,
-  // but the Device Link and task-event paths only see the original insertion.
   it('publishes a context recovery notice only to the original owner’s local windows', async () => {
     const owner = { ownerScopeKey: 'original', ownerStamp: { dataOwnerId: 'original', ownerGeneration: 1 } };
     h.ownerScope = owner;
@@ -210,9 +208,6 @@ describe('teammate projection owner broadcasts', () => {
 });
 
 
-// Persistence contract: the real Desktop wrapper must construct one atomic
-// rebuild marker with null/undefined distinctions intact; tx tests cover the
-// transaction itself but not this wrapper's metadata and timestamp choices.
 describe('context rebuild marker assembly', () => {
   it('uses one timestamp and preserves the rejected SDK and explicit null route fields', async () => {
     const transaction = vi.fn(async () => undefined);

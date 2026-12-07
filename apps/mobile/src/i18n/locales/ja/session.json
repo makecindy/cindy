@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "質問ナビゲーション",
+    "current": "閲覧中",
+    "loadEarlier": "以前の質問を読み込む",
+    "loading": "読み込み中…",
+    "count_one": "{{count}} 件",
+    "count_other": "{{count}} 件",
+    "attachments_one": "添付 {{count}} 件",
+    "attachments_other": "添付 {{count}} 件",
+    "all": "すべて",
+    "mine": "自分",
+    "showAll": "すべての質問を表示",
+    "onlyMine": "自分の質問だけ表示"
+  },
   "githubPrs": {
     "status": {
       "open": "オープン",
       "draft": "ドラフト",
       "merged": "マージ済み",
       "closed": "クローズ済み"
+    },
+    "details": {
+      "comments": "コメント",
+      "unresolvedCount": "未解決 {{count}} 件",
+      "approvals": "レビュー",
+      "approved": "承認済み",
+      "changesRequested": "変更をリクエスト",
+      "reviewRequired": "レビューが必要",
+      "running": "実行中",
+      "queued": "待機中",
+      "openProvider": "{{provider}} で開く",
+      "checks": "チェック",
+      "passed": "成功",
+      "failed": "失敗",
+      "skipped": "スキップまたは中立"
     },
     "statusUnavailable": "ステータスはまだ取得していません",
     "title": "PR リンクを管理",
@@ -316,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "このタスクは {{name}} で続いています。ここは読み取り専用です。",
+    "taskMoving": "{{name}} に移動中…移動が終わるまで新しいメッセージは受け付けません。",
     "thinking": "考えています…",
     "replyStreaming": "生成中…",
     "tokenCount": "{{tokens}} tok",
@@ -344,6 +375,8 @@
     "createFailedNotice": "セッションの作成に失敗しました：{{message}}",
     "backToEdit": "編集に戻る",
     "retry": "再試行",
+    "changeModel": "モデルを変更",
+    "useProjectFolder": "プロジェクトフォルダを使用",
     "firstMessageNotSent": "最初のメッセージは送信されませんでした。内容は入力欄に復元されました。",
     "attachmentsNotCarriedBack": "{{count}} 件の添付は復元できませんでした。もう一度追加してください。",
     "pendingAttachmentsNotCarriedBack": "選択中またはアップロード中の添付は復元できませんでした。もう一度追加してください。",
@@ -762,7 +795,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "選択したモデルは、そのプロバイダーで利用できなくなりました。設定で接続を確認するか、利用可能なモデルを選び直してください。",
     "MODEL_CATALOG_UNCONFIRMED": "モデル一覧を確認できませんでした。選択したモデルは保持されています。モデル一覧を更新して再試行してください。",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "安全のための記録を時間内に確認できなかったため、メッセージは送信されませんでした。",
-    "HARNESS_SWITCH_NOT_READY": "Harness の切り替えが完了していません。エラーの詳細を確認し、Harness の準備ができてから再試行してください。",
+    "HARNESS_SWITCH_NOT_READY": "Harness の切り替えがまだ完了していません。少し待ってから再試行してください。",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "このモデルを利用できるアカウントの使用量が上限に達しました。別のモデルに切り替えるか、クォータのリセット後に続行できます。",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "コンピューターグループ内のパソコンは現在このセッションを実行できません。オフライン、割り当て停止中、クールダウン中、またはこのモデルがない可能性があります。パソコンでこのプロバイダーの「リモートと共有」ページを確認してください。",
     "REMOTE_DAEMON_CLOSED": "リモート接続が切れました。更新中の可能性があります。このターンは終了したので、もう一度送信してください。",
@@ -1035,6 +1068,7 @@
   },
   "worktreeRestore": {
     "text": "このセッションの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+    "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
     "textPendingSnapshot": "このセッションの worktree「{{name}}」には未適用の変更スナップショットがあります。",
     "restoreAction": "worktree を復元",
     "applySnapshotAction": "変更を適用",

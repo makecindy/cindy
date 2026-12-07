@@ -78,7 +78,6 @@ export function useSessionSnooze(session: Session) {
       setSaving(false);
     }
   };
-  // Pinned tasks snooze like any other; the patch carries only the snooze, so the pin stays.
   return { snooze, saving };
 }
 
@@ -89,7 +88,6 @@ function SnoozeOptions({
   snooze,
   onCustom,
 }: {
-  /** The snooze fields only: a task, or a teammate's main conversation. */
   session: TaskInboxState;
   snooze: (until: string | null) => Promise<void>;
   onCustom: () => void;
@@ -108,7 +106,6 @@ function SnoozeOptions({
           key={option.id}
           className={cn(MENU_ITEM_CLASS, 'justify-between gap-4')}
           onSelect={() => {
-            // Save exactly the time shown when the menu opened.
             if (option.until.getTime() <= Date.now()) {
               setMenuNow(new Date());
               toast.error(t('ccAgent.sidebar.inbox.invalidTime'));
@@ -243,7 +240,6 @@ export function SessionSnoozeSubmenu({
   );
 }
 
-/** 快捷键触达的键盘友好稍后提醒选择器：上下键选择预设、回车确认、Esc 取消。 */
 export function SessionSnoozePickerDialog({
   session,
   action: { snooze, saving },
@@ -414,7 +410,6 @@ export function SessionSnoozePickerDialog({
   );
 }
 
-/** Inbox action in the existing row action slot; callers apply the row's write permissions. */
 export function SessionSnoozeAction({
   session,
   action,
@@ -431,7 +426,6 @@ export function SessionSnoozeAction({
   const [menuOpen, setMenuOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  // Keep the existing row action slot visible while either overlay owns focus.
   useEffect(() => onOpenChange(menuOpen || customOpen), [menuOpen, customOpen, onOpenChange]);
   return (
     <span

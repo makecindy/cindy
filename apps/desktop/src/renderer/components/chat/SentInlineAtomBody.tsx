@@ -1,12 +1,3 @@
-/**
- * Static projection of a sent message's structured inline atoms.
- *
- * Pending queue rows and clamped message bodies must keep the same chip
- * geometry as the final message, but their chips cannot own navigation,
- * lightbox, context-menu, or keyboard behaviour: the surrounding row or the
- * expand control owns the interaction while clipped content may sit behind a
- * line clamp.
- */
 import { useTranslation } from 'react-i18next';
 
 import type { AgentInputReference } from '../../../shared/agentInputQueue';

@@ -2,9 +2,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { PluginUsageBucketFormat } from '@cindy/plugin-protocol';
 import { PluginUsageBuckets } from '../buckets.js';
 
-// Unit uses the production scheduler with a clock and ACK sink. The previous
-// SQLite outbox tests could not cover two releases in one slice, sealed replay,
-// byte bounds or disable/re-enable while the original transport is pending.
 afterEach(() => vi.useRealTimers());
 
 it('coalesces calls by UTC window and release, then drains partial receipts with the same sealed increment', async () => {
@@ -36,14 +33,14 @@ it('coalesces calls by UTC window and release, then drains partial receipts with
   expect(send.mock.calls[1]![1]).toEqual(rows.slice(1));
 });
 
-function harness(resolveFormat?: ConstructorParameters<typeof PluginUsageBuckets>[0]['resolveFormat']) {
+function harness(resolveEncoding?: ConstructorParameters<typeof PluginUsageBuckets>[0]['resolveEncoding']) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   vi.setSystemTime(600_001);
   let scope: string | null = 'owner:global';
   const send = vi.fn<ConstructorParameters<typeof PluginUsageBuckets>[0]['send']>(
     async (_target, rows) => ({ accepted: rows.map(({ eventId, count }) => ({ eventId, count })), duplicate: [], rejected: [] }),
   );
-  const queue = new PluginUsageBuckets({ send, resolveFormat, scope: () => scope, jitter: () => 0 });
+  const queue = new PluginUsageBuckets({ send, resolveEncoding, scope: () => scope, jitter: () => 0 });
   const target = { serverRoot: 'https://market.example', ownerId: 'owner', pluginId: 'plugin', scope: 'public' as const, organizationId: null };
   return {
     queue, send, setScope: (value: string | null) => { scope = value; },
@@ -56,7 +53,7 @@ it.each(['usage-buckets-v1', 'usage-buckets-v2'] as const)(
   'keeps historical increments and freezes format/ID through an upgrade or old replica: %s',
   async initial => {
     let format: PluginUsageBucketFormat = initial;
-    const { queue, send, target } = harness(async () => format);
+    const { queue, send, target } = harness(async () => ({ format }));
     send.mockRejectedValueOnce({ statusCode: 400 });
     const admission = queue.admit();
     queue.add(admission, 'subject', target, 'release', 600_001, 'tool');
@@ -83,6 +80,46 @@ it.each(['usage-buckets-v1', 'usage-buckets-v2'] as const)(
     expect(send.mock.calls[1]![4]).toBe(initial);
   },
 );
+
+it.each([false, true])('seals observed failures only when negotiated (%s)', async failedCount => {
+  const { queue, send, target } = harness(async () => ({ format: 'usage-buckets-v2', failedCount }));
+  const admission = queue.admit();
+  queue.add(admission, 'subject', target, 'release', 600_001, 'tool', 'user', 0);
+  queue.add(admission, 'subject', target, 'release', 600_001, 'tool', 'user', 1);
+  queue.add(admission, 'subject', target, 'release', 600_001, 'tool', 'user');
+  send.mockRejectedValueOnce(new Error('lost reply'));
+  await vi.advanceTimersByTimeAsync(600_000);
+  const rows = send.mock.calls[0]![1];
+  const base = { eventId: expect.any(String), releaseId: 'release', bucketStart: '1970-01-01T00:10:00.000Z',
+    kind: 'tool', source: 'user' };
+  expect(rows).toEqual(failedCount
+    ? [{ ...base, count: 2, failedCount: 1 }, { ...base, count: 1 }]
+    : [{ ...base, count: 3 }]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(send.mock.calls[1]![1]).toEqual(rows);
+});
+
+it('keeps the outcome deadline when an earlier batch is still uploading', async () => {
+  const { add, queue, send, target } = harness(async () => ({ format: 'usage-buckets-v2', failedCount: true }));
+  let finishUpload!: () => void;
+  send.mockImplementationOnce(async (_target, rows) => {
+    await new Promise<void>(resolve => { finishUpload = resolve; });
+    return { accepted: rows.map(({ eventId, count }) => ({ eventId, count })), duplicate: [], rejected: [] };
+  });
+  add('first');
+  await vi.advanceTimersByTimeAsync(600_000);
+  const settle = queue.add(queue.admit(), 'subject', target, 'second', Date.now(), 'tool', 'user', undefined, vi.fn());
+  await vi.advanceTimersByTimeAsync(600_001);
+  expect(send).toHaveBeenCalledOnce();
+  settle!(1);
+  finishUpload();
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]?.[1]).toEqual([{
+    eventId: expect.any(String), releaseId: 'second', bucketStart: '1970-01-01T00:20:00.000Z',
+    kind: 'tool', source: 'user', count: 1,
+  }]);
+});
 
 it.each([
   { releaseLength: 20, batches: [100, 100, 5] },

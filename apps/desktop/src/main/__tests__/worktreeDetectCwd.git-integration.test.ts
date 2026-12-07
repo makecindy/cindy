@@ -21,6 +21,7 @@ vi.mock('../worktree/worktreeStore', () => ({
   set: async (id: string, meta: WorktreeMeta) => {
     metadata.set(id, meta);
   },
+  captureOwnerStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: 1 }),
   del: (id: string) => metadata.delete(id),
 }));
 vi.mock('../worktree/runtimeLeases', () => ({
@@ -35,10 +36,6 @@ vi.mock('../logger', () => ({
 const exec = promisify(execFile);
 let fixture: string | undefined;
 
-// #11157: createWorktree must preserve repository/inherited hooks and Git's unset
-// default. Mocked creation tests cannot observe shared config or hook execution.
-// Minimal failure: a repo with core.hooksPath=.custom-hooks, then one creation.
-// Real Git config + main/sibling/new-checkout commits belong in git-integration.
 it.each(['relative', 'absolute', 'inherited', 'unset'] as const)(
   'preserves hooks configuration and execution when creating a worktree: %s',
   async (mode) => {
@@ -187,9 +184,6 @@ it('preserves real Git snapshots for attached, detached, unborn, missing and nes
   }
 }, 30_000);
 
-// #6409: existing snapshots never crossed a directory symlink. Exercise detectCwd
-// with A/link -> B/workspace/project, where Git can mix absolute git-dir and
-// physical-cwd-relative common-dir. Real Git belongs in the git-integration tier.
 it.for(['unborn', 'committed'] as const)(
   'does not label a symlink into a %s ordinary repository as a linked worktree',
   async (state, context) => {
@@ -233,12 +227,6 @@ it.for(['unborn', 'committed'] as const)(
   },
 );
 
-// Rule C: Desktop creation refreshes its selected remote default before checkout;
-// automatic/mobile paths keep the old behavior. Existing detection tests never
-// exercised the created tree. Real Git + local bare remote, git-integration tier.
-// #11956 / git-integration: HEAD alone is insufficient. Have a synthetic
-// ACP endpoint read a file absent from the base checkout on its first prompt,
-// and exercise a real Git checkout error after ref resolution succeeds.
 it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as const)(
   'creates from the expected source with default refresh: %s',
   async (mode) => {
@@ -269,7 +257,6 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
     const latest = await git(seed, 'rev-parse', 'HEAD');
     if (mode === 'offline')
       await git(repo, 'remote', 'set-url', 'origin', path.join(fixture, 'missing.git'));
-    // A fork's upstream must never silently replace the selected origin default.
     await git(repo, 'remote', 'add', 'upstream', path.join(fixture, 'missing-upstream.git'));
     if (mode === 'checkout-fails') {
       await git(repo, 'config', 'filter.fixture-marker.smudge', 'false');
@@ -361,9 +348,6 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
   30_000,
 );
 
-// #14547 review: a cancelled native creation has no index yet and Git refuses
-// normal removal. Exercise the real create/rollback path with two occupied slots;
-// successful sparse creation alone cannot show a leaked registration or lost files.
 it.each([
   { sparse: false, userFile: false },
   { sparse: true, userFile: false },
@@ -415,8 +399,6 @@ it.each([
   }
 });
 
-// #14532: the existing createWorktree git-integration cases start with dense indexes.
-// A single excluded file must stay absent and tracked after either startup mode is ready.
 it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -432,8 +414,6 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   await git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
   await git(repo, 'sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
 
-  // #14547: read-tree must finish the same configured post-checkout hook as a path
-  // checkout before the caller can use the sparse tree, including when the hook fails.
   const hookDir = path.join(fixture, 'custom hooks');
   await fs.mkdir(hookDir);
   await git(repo, 'config', 'core.hooksPath', hookDir);
@@ -466,15 +446,6 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 Git 仓库下 createWorktree({ trackBackgroundCheckout: true }) +
-//   AcpAgent.startSession(session/new) + ensureBackgroundCheckoutReady + session.send(session/prompt)；
-//   验证本机 ACP 可在后台 full checkout 期间提前启动，并在首轮 prompt 前等到完整树落盘。
-// - 规则依据：#11956 叠加本机 ACP 延迟全量检出到 session/prompt 前。
-// - 现有覆盖缺口：上方用例走 awaitFullCheckout: true，未覆盖 trackBackgroundCheckout + ensureBackgroundCheckoutReady。
-// - 最小失败输入：仅通过 stageCheckout 创建 worktree 后，若不在 prompt 前等 ensureBackgroundCheckoutReady，
-//   或后台检出失败被吞掉，则 marker.txt 读取会缺文件或静默失败。
-// - tier：git-integration（真实 Git 仓库与 AcpAgent 传输层）。
 it('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -497,7 +468,6 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   );
   expect(created.ok).toBe(true);
   if (!created.ok) return;
-  // Startup instruction file is checked out synchronously during stageCheckout.
   expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
 
   const read = Promise.withResolvers<string>();
@@ -553,10 +523,6 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   }
 }, 30_000);
 
-// Orca Workers based on the origin default used to skip the refresh, so whole
-// batches started behind main. Tool calls name it as `origin/main`, which the
-// Desktop-only refresh did not recognize. Minimal failure: the remote advances
-// after the local fetch. Real Git + local bare remote, git-integration tier.
 it('creates an Orca Worker from the freshly fetched origin default', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worker-default-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -581,8 +547,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   await git(seed, 'push', remote, 'main');
   const latest = await git(seed, 'rev-parse', 'HEAD');
 
-  // #12391 P1: the Desktop source picker supplies a local short name while
-  // the Orca tool uses the same string as a remote default shorthand.
   const desktop = await createWorktree(
     { sessionId: 'desktop-local', baseRepo: repo, name: 'desktop-local', sourceBranch: 'origin/main' },
     { refreshDefaultSource: true, awaitFullCheckout: true },
@@ -593,8 +557,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   expect(desktop.meta.sourceBranch).toBe('refs/heads/origin/main');
   expect(await git(repo, 'rev-parse', 'refs/remotes/origin/main')).toBe(old);
 
-  // #12391 review: a colliding local branch made the short remote name
-  // ambiguous at checkout. A full local ref must still select the local branch.
   const localWorker = await createWorkerWorktree('orca-local', repo, 'refs/heads/origin/main');
   await awaitBackgroundCheckout('orca-local');
   expect(await git(localWorker, 'rev-parse', 'HEAD')).toBe(old);
@@ -606,8 +568,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   expect(await fs.readFile(path.join(workerDir, 'tracked.txt'), 'utf8')).toBe('new');
   expect(metadata.get('orca-worker')?.sourceBranch).toBe('refs/remotes/origin/main');
 
-  // #12391: once origin's default changes, keep the selected tracking ref
-  // and its local commit. The same-named local branch remains at the old commit.
   await git(repo, 'update-ref', 'refs/remotes/origin/trunk', latest);
   await git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
   await git(seed, 'commit', '--allow-empty', '-m', 'after the default changed');
@@ -623,10 +583,6 @@ it('creates an Orca Worker from the freshly fetched origin default', async () =>
   expect(metadata.has('orca-missing-remote')).toBe(false);
 }, 30_000);
 
-// #6792: createWorktree must populate the linked worktree's full index after
-// background checkout. Existing checks use ordinary repositories. Reproduce
-// with a local submodule and inherited recursion before its linked gitdir exists.
-// Real Git configuration and index behavior belong in git-integration.
 it('completes staged checkout with inherited submodule recursion', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-submodule-trial-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -662,16 +618,6 @@ it('completes staged checkout with inherited submodule recursion', async () => {
   expect(await git(repo, 'config', '--local', 'submodule.recurse')).toBe('true');
 });
 
-// 测试价值
-// - 生产入口与可观察结果：prepareHandoffWorktree（send_to_session 与 create_task_worktree 的 base_ref
-//   共用入口）+ 真实 resolveExplicitSourceRef + createWorktree；观察新 worktree 的 HEAD、登记的源引用、
-//   是否回报「没能刷新」，以及解析不了时的报错。
-// - 规则依据：2026-11-28 多机协作复盘。工作分支不是默认分支的项目里，新任务只能从默认分支起步再
-//   整树切一次分支；另一台电脑刚 push 的分支在任务电脑上还没 fetch 时，本地引用缺失或停在旧提交。
-// - 现有覆盖缺口：单测把 git 换成 mock，看不到 fetch 是否真的取回刚 push 的提交、git 对「远端没有
-//   这条分支」的报错是否被识别、同名本地分支是否仍然优先。
-// - 最小失败输入：一个 bare 远端、一份在 push 之前克隆的仓库、另一份负责 push 的仓库。
-// - tier：git-integration（真实 Git 引用与 fetch 语义；远端是本地路径，不联网）。
 it('cuts a task worktree from an explicit base, fetching a remote branch another computer just pushed', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-explicit-base-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -690,7 +636,6 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   await git(seed, 'commit', '-m', 'base');
   const remote = path.join(fixture, 'remote.git');
   await git(fixture, 'clone', '--bare', seed, remote);
-  // `repo` 是任务所在电脑的检出；`other` 是另一台电脑。
   const repo = path.join(fixture, 'repo');
   const other = path.join(fixture, 'other');
   await git(fixture, 'clone', remote, repo);
@@ -714,7 +659,6 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
     resolveExplicitSource: resolveExplicitSourceRef,
   }, undefined, repo, { sourceRef });
 
-  // 任务电脑拿到过旧提交，之后另一台电脑又 push 了一次：必须从新提交切出。
   await push('team/work', 'first push');
   await git(repo, 'fetch', 'origin');
   const latest = await push('team/work', 'second push');
@@ -726,16 +670,13 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   expect(created.staleBaseReason).toBeUndefined();
   expect(await git(created.meta.path, 'rev-parse', 'HEAD')).toBe(latest);
   expect(await fs.readFile(path.join(created.meta.path, 'tracked.txt'), 'utf8')).toBe('second push');
-  // 主检出不动：仍在默认分支，没有被切走。
   expect(await git(repo, 'branch', '--show-current')).toBe('main');
 
-  // 任务电脑从没见过的分支：fetch 之后才存在。
   const fresh = await push('team/fresh', 'never fetched');
   expect(await resolveExplicitSourceRef(repo, 'origin/team/fresh'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/fresh', fetched: true });
   expect(await git(repo, 'rev-parse', 'refs/remotes/origin/team/fresh')).toBe(fresh);
 
-  // 解析不了的基线不回退默认分支，也不留下工作区；报错带下一步。
   const before = metadata.size;
   const bare = await prepare('team/fresh');
   expect(bare.ok === false && bare.message).toContain('pass it as "origin/<branch>"');
@@ -743,21 +684,17 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   expect(missing.ok === false && missing.message).toContain('The remote has no such branch');
   expect(metadata.size).toBe(before);
 
-  // 远端已删除、本机还留着旧副本：沿用副本，并说明原因。
   await git(repo, 'update-ref', 'refs/remotes/origin/team/gone', latest);
   expect(await resolveExplicitSourceRef(repo, 'origin/team/gone'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/gone', fetched: false, reason: 'not-on-remote' });
 
-  // 本地分支、提交和同名本地分支按 git 自己的解析顺序使用，不联网、不改写。
   await git(repo, 'branch', 'origin/team/work', 'main');
   for (const ref of ['main', latest, 'origin/team/work', 'refs/heads/main', 'origin/HEAD', 'origin/team/fresh~0']) {
     expect(await resolveExplicitSourceRef(repo, ref)).toEqual({ sourceBranch: ref });
   }
-  // 写全名时仍指远端分支。
   expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: true });
 
-  // 远端连不上：沿用本机副本并回报没能刷新，不阻塞创建。
   await git(repo, 'remote', 'set-url', 'origin', path.join(fixture, 'unreachable.git'));
   expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: false, reason: 'fetch-failed' });

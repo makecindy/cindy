@@ -13,7 +13,6 @@ type DoctorApi = Pick<
 > & {
   onCindyMakeState?: (listener: (state: CindyMakeGlobalState) => void) => () => void;
 };
-/** Runs Main-owned diagnostics; the caller owns their placement in chat or Settings. */
 export function startMakeDoctor(
   onReport: (report: MakeDoctorReport) => void,
   api: DoctorApi = window.electronAPI.maker,
@@ -100,7 +99,6 @@ export function startMakeDoctor(
   };
   if (options.signal?.aborted) return runId;
   try {
-    // Subscribe before invocation so even the first platform snapshot cannot be missed.
     unsubscribe = api.onDesktopCommandTriggered((event) => {
       if (event.command === command) accept(event.doctorReport);
     });

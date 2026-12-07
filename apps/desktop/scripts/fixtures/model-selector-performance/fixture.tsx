@@ -29,7 +29,6 @@ const sources = new Map([20, 79, 200, 600, 2000].map(count => [count, providers(
 const keyboardSources = providers(200, true);
 const offlineDevice = { deviceId: 'fixture-offline', name: 'Offline desktop' };
 const ready = { status: 'ready' as const, refresh: () => {} };
-// Another computer that allows remote use of its sources and has its own modes (model-groups.md §6.3).
 const studio = (long: boolean) => ({
   deviceId: 'desk-2', name: long ? 'Mac Studio in the design team meeting room' : 'Mac Studio',
   config: { routes: [

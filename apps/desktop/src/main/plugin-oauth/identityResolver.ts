@@ -5,7 +5,6 @@ import {
 } from '@cindy/device-link';
 import type { OauthIdentityScope } from './identityStore.js';
 
-/** A peer that has not implemented this bridge must never trigger a weaker fallback. */
 export class RemotePluginOauthUnsupportedError extends Error {
   constructor() {
     super('REMOTE_PLUGIN_OAUTH_UNSUPPORTED');
@@ -13,7 +12,6 @@ export class RemotePluginOauthUnsupportedError extends Error {
   }
 }
 
-/** Descriptor comes only from the authorized account route; it is pinned after signature verification. */
 export async function resolveOauthPeerIdentity(
   deps: {
     scope(): OauthIdentityScope | null;

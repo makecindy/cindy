@@ -1,14 +1,6 @@
-// Bundle src/bin/pi-manager.ts into a self-contained ESM file deployable to
-// remote SSH machines. Mirrors packages/maker-cc-manager/build.mjs — the
-// pattern is intentionally copied (not shared) to keep cc-mgr's build
-// byte-identical and its behavior untouched.
-
 import * as esbuild from 'esbuild';
 import { readFile } from 'node:fs/promises';
 
-// Cross-platform deterministic bundle plugin: force LF line endings so
-// Windows/macOS checkouts produce byte-identical bundles (see cc-mgr build.mjs
-// comment for the empirical hash mismatch history).
 const normalizeEolPlugin = {
   name: 'normalize-eol-lf',
   setup(build) {
@@ -37,7 +29,7 @@ await esbuild.build({
   banner: { js: '#!/usr/bin/env node' },
   external: [],
   legalComments: 'none',
-  minify: false, // keep stack traces readable in production logs
+  minify: false,
   sourcemap: false,
   plugins: [normalizeEolPlugin],
 });

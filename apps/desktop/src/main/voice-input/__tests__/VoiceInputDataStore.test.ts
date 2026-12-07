@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const mocks = vi.hoisted(() => {
   const onHandlers = new Map<string, (...args: unknown[]) => unknown>();
+  const invokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const window = {
     isDestroyed: vi.fn(() => false),
     webContents: { send: vi.fn() },
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => {
   return {
     dataDir: '',
     window,
-    onHandlers,
+    onHandlers, invokeHandlers, generation: 0,
     appGetPath: vi.fn(() => mocks.dataDir),
   };
 });
@@ -21,7 +22,9 @@ vi.mock('electron', () => ({
   app: { getPath: mocks.appGetPath },
   BrowserWindow: { getAllWindows: vi.fn(() => [mocks.window]) },
   ipcMain: {
-    handle: vi.fn(),
+    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      mocks.invokeHandlers.set(channel, handler);
+    }),
     on: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       mocks.onHandlers.set(channel, handler);
     }),
@@ -31,6 +34,14 @@ vi.mock('electron', () => ({
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+  isTrustedTopLevelCindyRendererEvent: (event: { trusted: boolean }) => event.trusted,
+}));
+vi.mock('../../appSessionState.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../appSessionState.js')>();
+  return { ...actual, getActiveAppSession: () => ({ ...actual.getActiveAppSession(), generation: mocks.generation }) };
+});
 
 import {
   onVoiceInputDictionaryChanged,
@@ -40,6 +51,9 @@ import {
 } from '../VoiceInputDataStore.js';
 import { companionVoicePreference, updateCompanionVoicePreference, updateSentencePlaybackPreference } from '../../voice-conversation/preferences.js';
 import { createVoiceInputHistoryEntry, getDefaultVoiceInputSettings } from '../../../shared/voiceInputData.js';
+import type { WebContents } from 'electron';
+
+const isOverlaySender = (sender: WebContents) => Object.is(sender, mocks.window.webContents);
 
 describe('VoiceInputDataStore persistence', () => {
   let dataDir: string;
@@ -100,15 +114,12 @@ describe('VoiceInputDataStore persistence', () => {
       store.updateSettings({ dictionarySyncEnabled: false });
       expect(listener).toHaveBeenCalledWith({ immediate: true });
       listener.mockClear();
-      // 「恢复默认」传 null:有效值从 false 翻回当前默认值,必须与普通开关翻转
-      // 同样立刻广播,否则早已在线的设备会一直保留旧词典状态。
       const next = store.updateSettings({ dictionarySyncEnabled: null });
       expect(next.dictionarySyncEnabled).toBe(
         getDefaultVoiceInputSettings(process.platform).dictionarySyncEnabled,
       );
       expect(listener).toHaveBeenCalledWith({ immediate: true });
       listener.mockClear();
-      // 有效值没有跨越边界就不广播(例如重复恢复默认)。
       store.updateSettings({ dictionarySyncEnabled: null });
       expect(listener).not.toHaveBeenCalled();
     } finally {
@@ -161,7 +172,7 @@ describe('VoiceInputDataStore persistence', () => {
   });
 
   it('always completes sync history update and delete IPC calls', () => {
-    registerVoiceInputDataStoreIpc();
+    registerVoiceInputDataStoreIpc(isOverlaySender);
 
     const recordEvent: { returnValue?: unknown } = {};
     mocks.onHandlers.get('voice-input:history:record')?.(recordEvent, '原始语音文本');
@@ -191,8 +202,36 @@ describe('VoiceInputDataStore persistence', () => {
     expect(invalidDeleteEvent.returnValue).toBe(true);
   });
 
+  it('uses the stored ID for duplicate history and rejects untrusted or old-account writes', () => {
+    registerVoiceInputDataStoreIpc(isOverlaySender);
+    const record = mocks.invokeHandlers.get('voice-input:history:record-async')!;
+    const update = mocks.invokeHandlers.get('voice-input:history:update-async')!;
+    const overlay = { sender: mocks.window.webContents, trusted: true };
+    const subframe = { ...overlay, trusted: false };
+    const otherWindow = { ...overlay, sender: {} };
+    for (const caller of [subframe, otherWindow]) {
+      expect(() => record(caller, 'injected')).toThrow('PERMISSION_DENIED');
+      expect(() => update(caller, {})).toThrow('PERMISSION_DENIED');
+    }
+    expect(() => record(overlay, { id: 'caller-selected', text: 'duplicate' })).toThrow('INVALID_PARAMS');
+    const originalId = voiceInputDataStore.recordHistory('duplicate');
+    const receipt = record(overlay, 'duplicate') as { id: string; ownerGeneration: number };
+    expect(receipt.id).toBe(originalId);
+    update(overlay, { ...receipt, text: 'refined', rawText: 'duplicate' });
+    mocks.generation++;
+    try {
+      expect(() => update(overlay, { ...receipt, text: 'stale' })).toThrow('PERMISSION_DENIED');
+      expect(voiceInputDataStore.getHistory()).toEqual([
+        expect.objectContaining({ id: originalId, text: 'refined', rawText: 'duplicate' }),
+      ]);
+    } finally {
+      mocks.generation--;
+    }
+    expect(mocks.invokeHandlers.has('voice-input:history:delete-async')).toBe(false);
+  });
+
   it('returns a decodable INTERNAL result from sync history IPC on write failure', () => {
-    registerVoiceInputDataStoreIpc();
+    registerVoiceInputDataStoreIpc(isOverlaySender);
     voiceInputDataStore.getSnapshot();
     const longText = '历史记录'.repeat(80);
     const internal = voiceInputDataStore as unknown as {
@@ -215,15 +254,6 @@ describe('VoiceInputDataStore persistence', () => {
     });
   });
 
-  // Production entry: VoiceInputDataStore.load / updateSettings on Linux X11 & Wayland.
-  // Basis: Legacy Linux versions forced shortcut=null onto disk; upgrading to Linux X11
-  // must migrate legacy null once to Ctrl+Shift+Space with a persisted marker, while
-  // preserving an explicit user-cleared null afterwards and leaving Wayland unmigrated.
-  // Gap: Previously Linux X11 users with a legacy voice-input-data.v1.json containing
-  // shortcut:null stayed stuck with no default shortcut after upgrade.
-  // Minimal failing input: persisted voice-input-data.v1.json with settings.shortcut=null
-  // and no linuxX11DefaultShortcutMigrated marker under Linux X11 env.
-  // Tier: unit (< 100ms, temp dir, mocked platform/env).
   it('migrates legacy Linux shortcut:null once on X11 and preserves subsequent manual clears', () => {
     const prevDisplay = process.env.DISPLAY;
     const prevSessionType = process.env.XDG_SESSION_TYPE;
@@ -261,7 +291,6 @@ describe('VoiceInputDataStore persistence', () => {
         modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
       });
 
-      // After migration, an explicit user clear to null must stick across restarts.
       firstLoad.updateSettings({ shortcut: null });
       const reopenedAfterClear = new VoiceInputDataStore();
       expect(reopenedAfterClear.getSettings().shortcut).toBeNull();
@@ -295,7 +324,6 @@ describe('VoiceInputDataStore persistence', () => {
         'utf-8',
       );
 
-      // First open on Wayland: stays null and must not stamp the X11 migration flag.
       process.env.DISPLAY = ':0';
       process.env.XDG_SESSION_TYPE = 'wayland';
       process.env.WAYLAND_DISPLAY = 'wayland-0';
@@ -307,7 +335,6 @@ describe('VoiceInputDataStore persistence', () => {
       };
       expect(persistedWayland.linuxX11DefaultShortcutMigrated).toBeUndefined();
 
-      // Later open on X11: still unmigrated, so adopts default Ctrl+Shift+Space once.
       process.env.XDG_SESSION_TYPE = 'x11';
       delete process.env.WAYLAND_DISPLAY;
       const x11Store = new VoiceInputDataStore();
@@ -327,17 +354,6 @@ describe('VoiceInputDataStore persistence', () => {
     }
   });
 
-  // Production entry: VoiceInputDataStore.migrateLegacyRendererStorage on Linux X11 when
-  // voice-input-data.v1.json does not exist yet (ENOENT).
-  // Basis: Legacy users upgrading straight from renderer localStorage only have settingsRaw
-  // containing shortcut:null and no main-process data file yet. load() must not stamp
-  // linuxX11DefaultShortcutMigrated before legacy settings are imported, otherwise migration
-  // is skipped and the user stays stuck with shortcut:null.
-  // Gap: ENOENT load() previously set linuxX11DefaultShortcutMigrated=true in memory before
-  // migrateLegacyRendererStorage parsed legacy settingsRaw.
-  // Minimal failing input: missing voice-input-data.v1.json + migrateLegacyRendererStorage({
-  // settingsRaw: JSON.stringify({ shortcut: null }) }) under Linux X11 env.
-  // Tier: unit (< 100ms, temp dir, mocked platform/env).
   it('migrates legacy renderer localStorage shortcut:null when no main data file exists yet on X11', () => {
     const prevDisplay = process.env.DISPLAY;
     const prevSessionType = process.env.XDG_SESSION_TYPE;
@@ -374,7 +390,6 @@ describe('VoiceInputDataStore persistence', () => {
       expect(persisted.linuxX11DefaultShortcutMigrated).toBe(true);
       expect(persisted.settings.shortcut).toEqual(expectedDefault);
 
-      // Subsequent manual clear to null must persist across restarts.
       store.updateSettings({ shortcut: null });
       const reopened = new VoiceInputDataStore();
       expect(reopened.getSettings().shortcut).toBeNull();

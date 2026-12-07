@@ -4,8 +4,6 @@ import { createCompressionStatsLog, desktopTransferCodec } from '../transferCode
 import { decodeGzipBase64TextBounded } from '../../../../../mobile/src/utils/gzipBase64';
 
 describe('desktop device-link transfer codec', () => {
-  // Protocol regression: the shared Node compressor must retain both desktop
-  // zlib and mobile pako compatibility. No native Mobile dependency changes.
   it.each([
     ['desktop', desktopTransferCodec],
     ['mobile', { gunzipBase64: decodeGzipBase64TextBounded }],
@@ -28,14 +26,11 @@ describe('desktop device-link transfer codec', () => {
     const bomb = desktopTransferCodec.gzipBase64!('a'.repeat(1_000_000));
     expect(desktopTransferCodec.gunzipBase64!(bomb, 1_000_000)).toHaveLength(1_000_000);
     expect(() => desktopTransferCodec.gunzipBase64!(bomb, 100_000)).toThrow();
-    // Multi-byte text is measured in JS string length, not UTF-8 bytes.
     const cjk = desktopTransferCodec.gzipBase64!('弱'.repeat(1_000));
     expect(desktopTransferCodec.gunzipBase64!(cjk, 1_000)).toHaveLength(1_000);
     expect(() => desktopTransferCodec.gunzipBase64!(cjk, 999)).toThrow();
   });
 
-  // Log-noise regression: one DEBUG line per compressed reply (~16k/day) becomes one
-  // windowed summary; a slow synchronous compression is still reported on its own.
   it('aggregates compression stats per window and reports slow calls immediately', () => {
     const emit = vi.fn();
     let now = 0;

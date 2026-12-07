@@ -123,7 +123,6 @@ describe('windowNavigationGestures', () => {
     win.emit('swipe', {}, 'left');
     expect(guest.goForward).toHaveBeenCalledTimes(1);
 
-    // Guest belonging to a different window must not be hijacked by this window.
     focused = otherGuest as unknown as WebContents;
     win.emit('app-command', { preventDefault }, 'browser-backward');
     expect(otherGuest.goBack).not.toHaveBeenCalled();
@@ -133,7 +132,6 @@ describe('windowNavigationGestures', () => {
       source: 'app-command',
     });
 
-    // Guest input-event forwards scroll lifecycle to guest preload.
     guest.emit('input-event', {}, { type: 'gestureScrollBegin' });
     guest.emit('input-event', {}, { type: 'gestureScrollEnd' });
     expect(guest.send.mock.calls).toEqual([
@@ -167,7 +165,6 @@ describe('windowNavigationGestures', () => {
       win as unknown as BrowserWindow,
     );
 
-    // Chromium input-event is suppressed while native AppKit watcher owns scroll phases.
     win.webContents.emit('input-event', {}, { type: 'gestureScrollBegin' });
     guest.emit('input-event', {}, { type: 'gestureScrollBegin' });
     expect(win.webContents.send).not.toHaveBeenCalled();
@@ -206,5 +203,87 @@ describe('windowNavigationGestures', () => {
     expect(sidebarWin.webContents.send).toHaveBeenCalledExactlyOnceWith('rsb:browser-command', {
       command: 'go-back',
     });
+  });
+
+  it('ignores input-event, app-command, swipe, and native scroll phases when win.webContents is null during teardown', () => {
+    const win = createFakeWindow(7);
+    const detachedContents = win.webContents;
+    installWindowNavigationGestures(win as unknown as BrowserWindow, {
+      role: 'main',
+      platform: 'win32',
+      getFocusedWebContents: () => detachedContents as unknown as WebContents,
+    });
+
+    (win as unknown as { webContents: WebContents | null }).webContents = null;
+
+    expect(() => {
+      detachedContents.emit('input-event', {}, { type: 'gestureScrollBegin' });
+      win.emit('app-command', { preventDefault: vi.fn() }, 'browser-backward');
+      win.emit('swipe', {}, 'right');
+    }).not.toThrow();
+    expect(detachedContents.send).not.toHaveBeenCalled();
+
+    const macWin = Object.assign(createFakeWindow(8), {
+      getNativeWindowHandle: () => Buffer.alloc(8),
+    });
+    const macDetachedContents = macWin.webContents;
+    const watcher: { emit: ((phase: string) => void) | null } = { emit: null };
+    const unwatchScrollPhase = vi.fn();
+    installWindowNavigationGestures(macWin as unknown as BrowserWindow, {
+      role: 'main',
+      platform: 'darwin',
+      loadNativeAddon: () => ({
+        watchScrollPhase: (_handle, cb) => {
+          watcher.emit = cb;
+          return 99;
+        },
+        unwatchScrollPhase,
+      }),
+      getFocusedWebContents: () => macDetachedContents as unknown as WebContents,
+    });
+
+    (macWin as unknown as { webContents: WebContents | null }).webContents = null;
+    expect(() => watcher.emit?.('begin')).not.toThrow();
+    expect(macDetachedContents.send).not.toHaveBeenCalled();
+
+    Object.defineProperty(macWin, 'id', {
+      configurable: true,
+      get() {
+        throw new Error('Object has been destroyed');
+      },
+    });
+    expect(() => macWin.emit('closed')).not.toThrow();
+    expect(unwatchScrollPhase).toHaveBeenCalledExactlyOnceWith(99);
+  });
+
+  it('ignores teardown events when reading win.webContents throws Object has been destroyed', () => {
+    const win = createFakeWindow(9);
+    const detachedContents = win.webContents;
+    installWindowNavigationGestures(win as unknown as BrowserWindow, {
+      role: 'main',
+      platform: 'win32',
+      getFocusedWebContents: () => detachedContents as unknown as WebContents,
+    });
+
+    Object.defineProperty(win, 'webContents', {
+      configurable: true,
+      get() {
+        throw new Error('Object has been destroyed');
+      },
+    });
+
+    expect(() => {
+      detachedContents.emit('input-event', {}, { type: 'gestureScrollEnd' });
+      win.emit('app-command', { preventDefault: vi.fn() }, 'browser-forward');
+      win.emit('swipe', {}, 'left');
+    }).not.toThrow();
+    expect(detachedContents.send).not.toHaveBeenCalled();
+
+    expect(() => {
+      installWindowNavigationGestures(win as unknown as BrowserWindow, {
+        role: 'main',
+        platform: 'win32',
+      });
+    }).not.toThrow();
   });
 });

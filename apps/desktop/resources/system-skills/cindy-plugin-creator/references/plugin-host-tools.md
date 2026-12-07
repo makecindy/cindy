@@ -79,7 +79,7 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 
 整体安装批准有效、已启用且 manifest 声明对应组时，插件直接进入同一个 Host 工具处理器，不套用 Agent 的 MCP Full/Auto/Ask 逐次策略，也不自动弹出确认框或权限卡。真实 Agent 执行继续使用它自己的权限机制。调用仍核对账号、安装目录与批准版本、启用状态和声明组；停用、卸载、撤销安装批准或账号变化使旧请求失效，Host 原有业务准入与写入检查继续执行。
 
-本入口仅支持表中服务的已声明组。插件管理（`ghost_*` 等）、主人代输入或 `ask_owner`、应用更新和反馈不开放。Node 子进程不提供此 API；应由声明的插件 Node 工作进程调用。
+本入口仅支持表中服务的已声明组。插件管理（`ghost_*` 等）、用户代输入或 `ask_owner`、应用更新和反馈不开放。Node 子进程不提供此 API；应由声明的插件 Node 工作进程调用。
 
 其他 AI 工具历史的 `scan_importable_sessions`、`get_session_import_status`、`import_sessions` 对插件统一返回 `UNSUPPORTED_CAPABILITY`，即使已批准 `control` 或 `history`。扫描和状态查询会触发宿主既有的中断导入恢复，因此本入口不将它们作为只读查询开放；Agent 和设置页保留原行为。
 
@@ -244,7 +244,7 @@ const document = await cindy.host.call('cindy_docs', 'make_docx', {
 浏览器使用用户已选择的后端；切换到「我的浏览器」、recipe、upload 等保留现有参数与业务校验，插件不追加风险确认。
 插件没有任务归属，选中侧边栏 `rsb-webview` 时返回 `BROWSER_RUNTIME_ACTION_FAILED` 并明确不支持；
 不会借用当前界面任务。专用浏览器与「我的浏览器」仍可用，原 Agent 和 UI 行为不变。
-页面中的主人私密输入保护保持生效，插件不能调用代输入确认或取得秘密。依赖真实任务的文件授权
+页面中的用户私密输入保护保持生效，插件不能调用代输入确认或取得秘密。依赖真实任务的文件授权
 仍须由原工具确认上下文；缺少上下文时保留其错误，不借用正在前台的任务。
 电脑观察快照按插件实例保留，停用、换版或账号变化后失效。录制等文件操作和文档工具的根目录
 为本插件私有文件目录；文档不能用路径参数越界。需要读取产物字节时另声明 `fs:true`，
@@ -338,7 +338,17 @@ await cindy.host.call('cindy_helper', 'set_provider_share_model_access', {
 模型名单 `null` 跟随供应商范围，`[]` 禁止所有模型；不改成员预算等其它设置。调用超时或失败可能已产生
 副作用，先查询，不自动重发。插件不借用任务身份，也不新增逐次审批或分项补批；受邀者不能通过该入口
 获得分享者的管理权限。未装配供应商分享服务的 Host 不提供这些工具。
-共享任务中的 Agent 按任务权限可管理主人的分享成员。
+共享任务中的 Agent 按任务权限可管理用户的分享成员。
+
+`settings` 组还提供供应组与供应商级开关，规则与设置页相同，改的是供应商所在电脑上的全局设置：
+`configure_provider_group({providerId,device?,change})` 的 `change.action` 为 `get`、`candidates`、
+`save`(选法 `expiring`/`order`、`autoSwitch`、`allowFast`、`add` 候选 key、`remove`、`update` 成员的
+`paused`/`limit`/`weight`、`order`)或 `delete`。`save` 与 `delete` 按刚读到的组条件写入，期间组被改过时返回
+`PROVIDER_GROUP_CHANGED` 且不写入；提交前被拒绝的修改返回 `INVALID_CHANGE`。
+`configure_provider_policy({providerId,device?,change})` 用 `{action:'get'}` 读取 `allowFast` 与
+`shareVisibility`，用 `{action:'set',setting:'allowFast',value}` 或
+`{action:'set',setting:'shareVisibility',value:{quota?,usage?}}` 修改；供应商没有 Fast 开关时返回
+`UNSUPPORTED_CAPABILITY`。返回给插件的组视图与候选沿用 `get_provider_group` 的投影，不含订阅账号身份。
 
 ### 读取订阅用量
 
@@ -571,7 +581,7 @@ Agent 导入传 `file_path`，
 项目任务还可传 `working_dir` 和 `use_worktree`；相对路径按调用任务的本机工作目录解析，SSH 路径不支持。
 导入复用原生校验、事务、资源补偿和通知，默认不覆盖；`overwrite:true` 表示按原生规则替换冲突任务，须明确有此意图。
 
-加密包，或未提供目标目录的项目包，会打开同一个原生导入向导，由主人填写密码或选择目录。
-此时返回 `status: 'awaiting_user'` 和 `reason`，不代表已导入；向导里的目录、模型、worktree 与覆盖选择以主人实际填写为准。
-工具不收密码、不代替主人确认。直接导入完成才返回 `status: 'imported'`、`session_id`、`fidelity`、`notes` 和 `orca_workers`。
+加密包，或未提供目标目录的项目包，会打开同一个原生导入向导，由用户填写密码或选择目录。
+此时返回 `status: 'awaiting_user'` 和 `reason`，不代表已导入；向导里的目录、模型、worktree 与覆盖选择以用户实际填写为准。
+工具不收密码、不代替用户确认。直接导入完成才返回 `status: 'imported'`、`session_id`、`fidelity`、`notes` 和 `orca_workers`。
 引用失效返回 `HANDOFF_UNAVAILABLE`；冲突返回 `SHARE_CONFLICT`，不会自动覆盖或重试。结果不明时先查任务历史，避免重复导入。

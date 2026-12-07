@@ -1,10 +1,3 @@
-/**
- * RouteChoicePanel —— 卡片里的「线路选择」区：直连与中转各占一行写最近测得的延迟，
- * 正在用的那条带绿点；可切换时下面跟「自动 / 直连 / 中转」三档。
- * 设备连接拓扑（DeviceNodePopover）与远程供应商拓扑（RemoteProviderTopology）共用一份，
- * 用户要求 2026-11-26：远程供应商卡片的路径与延迟改成和设备卡片同一种写法。
- */
-
 import { useTranslation } from 'react-i18next';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -62,14 +55,11 @@ export function RouteChoicePanel({
   onValueChange,
   disabled = false,
 }: {
-  /** 当前实际走的线路；还没建链时为 null，两行都不带绿点。 */
   activePath: 'direct' | 'relay' | null;
   directRttMs: number | null;
   relayRttMs: number | null;
-  /** 中转站名称；不知道时只写「中转」。 */
   relayName: string | null;
   value: DeviceLinkPeerPathPreference;
-  /** 不传时只展示两条线路，不给切换。 */
   onValueChange?: (next: DeviceLinkPeerPathPreference) => void;
   disabled?: boolean;
 }) {

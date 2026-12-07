@@ -1,10 +1,3 @@
-/**
- * Production entry & observable result: `createTurnNotificationRegistry`, `isEventMarkedSilentCompletion`,
- * `isSilencedTurnEvent`, and `buildSilentTurnWireNote` (turn-level silent notification core shared by Desktop
- * Main and Node Host). Verifies preset silence, dynamic silence/notify toggles, fail-safe error/abort
- * restoration, human intervention cancellation, auto-resume preservation, generation fencing, and wire notes.
- * Tier: unit (pure in-memory state, no I/O, no timers).
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -106,7 +99,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-2',
     });
 
-    // Dynamic silence on an ordinary turn.
     reg.beginTurn('s-3', { mode: 'notify', presetSilent: false });
     expect(reg.isSilenced('s-3')).toBe(false);
     reg.setMode('s-3', 'silent');
@@ -175,11 +167,9 @@ describe('createTurnNotificationRegistry', () => {
       isProjectKeyMuted: (key) => mutedProjects.has(key),
     });
 
-    // Normal turn inside a muted project is silenced dynamically.
     reg.beginTurn('s-proj', { mode: 'notify', presetSilent: false, projectKey: 'local:/quiet' });
     expect(reg.isSilenced('s-proj')).toBe(true);
 
-    // Toggling project DND off mid-turn immediately un-silences the turn; toggling back on re-silences.
     mutedProjects.delete('local:/quiet');
     expect(reg.isSilenced('s-proj')).toBe(false);
     mutedProjects.add('local:/quiet');
@@ -190,7 +180,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-proj',
     });
 
-    // Error / abort fail-safe: NEVER silenced even when project DND is enabled.
     reg.beginTurn('s-proj-err', { mode: 'notify', projectKey: 'local:/quiet' });
     expect(reg.settleTurn('s-proj-err', 'error')).toEqual({
       silenced: false,
@@ -204,7 +193,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-proj',
     });
 
-    // Explicit `notify_current_turn` overrides project DND for that single turn.
     reg.beginTurn('s-proj-notify', { mode: 'notify', projectKey: 'local:/quiet' });
     reg.setMode('s-proj-notify', 'notify');
     expect(reg.isSilenced('s-proj-notify')).toBe(false);
@@ -214,7 +202,6 @@ describe('createTurnNotificationRegistry', () => {
       turnToken: 'tok-proj',
     });
 
-    // Human takeover cancels quietArchive on a preset-silent task, but project DND still silences normal completion.
     reg.beginTurn('s-proj-human', {
       mode: 'silent',
       presetSilent: true,
