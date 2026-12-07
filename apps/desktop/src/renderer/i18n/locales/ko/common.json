@@ -9517,14 +9517,14 @@
       "unsetGroup": {
         "expand": "미설정 명령 {{count}}개 더 보기",
         "collapse": "미설정 명령 접기",
-        "hint": "선택 사항"
+        "optionalTag": "선택 사항"
       },
       "jumpNav": {
         "aria": "단축키 그룹으로 이동"
       },
       "resetAllConfirm": {
-        "title": "모든 단축키를 기본값으로 재설정할까요?",
-        "description": "사용자 지정한 {{count}}개의 단축키가 기본 조합으로 복원됩니다."
+        "heading": "모든 단축키를 기본값으로 재설정할까요?",
+        "message": "사용자 지정한 {{count}}개의 단축키가 기본 조합으로 복원됩니다."
       }
     },
     "ghosts": {

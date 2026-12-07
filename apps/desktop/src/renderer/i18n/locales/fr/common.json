@@ -9674,14 +9674,14 @@
       "unsetGroup": {
         "expand": "{{count}} commandes non attribuées",
         "collapse": "Masquer les commandes non attribuées",
-        "hint": "Facultatif"
+        "optionalTag": "Facultatif"
       },
       "jumpNav": {
         "aria": "Aller au groupe de raccourcis"
       },
       "resetAllConfirm": {
-        "title": "Rétablir tous les raccourcis par défaut ?",
-        "description": "Cela restaure {{count}} raccourcis personnalisés à leur combinaison par défaut."
+        "heading": "Rétablir tous les raccourcis par défaut ?",
+        "message": "Cela restaure {{count}} raccourcis personnalisés à leur combinaison par défaut."
       }
     },
     "ghosts": {

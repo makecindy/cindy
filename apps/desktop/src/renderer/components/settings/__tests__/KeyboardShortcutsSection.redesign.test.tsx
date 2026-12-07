@@ -382,7 +382,7 @@ describe('KeyboardShortcutsSection redesign', () => {
       // Clicking Reset all opens ConfirmDialog without calling resetAll immediately.
       fireEvent.click(screen.getByRole('button', { name: 'settings.shortcuts.resetAll' }));
       expect(resetAll).not.toHaveBeenCalled();
-      expect(screen.getByText('settings.shortcuts.resetAllConfirm.title')).toBeTruthy();
+      expect(screen.getByText('settings.shortcuts.resetAllConfirm.heading')).toBeTruthy();
 
       const confirmButtons = screen.getAllByRole('button', { name: 'settings.shortcuts.resetAll' });
       fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
@@ -474,5 +474,32 @@ describe('KeyboardShortcutsSection redesign', () => {
     fireEvent.keyDown(window, { code: 'Backspace', key: 'Backspace' });
     await waitFor(() => expect(storeState.overrides).toEqual({}));
     expect(setOverride).not.toHaveBeenCalled();
+  });
+
+  it('preserves punctuation main keys in voice preview and avoids modifier-alias substring leaks in search', () => {
+    storeState.voiceShortcut = {
+      trigger: 'keyboard',
+      code: 'Slash',
+      key: '/',
+      modifiers: { meta: false, ctrl: true, alt: false, shift: false, fn: false },
+    };
+    render(<KeyboardShortcutsSection />);
+
+    // Voice shortcut preview must preserve "/" as a discrete keycap rather than splitting it away.
+    const voiceRow = document.getElementById('settings-shortcut-related-voice-input')!;
+    const voiceCaps = Array.from(voiceRow.querySelectorAll('kbd')).map((el) => el.textContent);
+    expect(voiceCaps[voiceCaps.length - 1]).toBe('/');
+
+    // Secondary shortcut combos must use opaque semantic tone classes rather than opacity-70.
+    const prevTabRow = document.getElementById('settings-shortcut-right-tab-prev')!;
+    expect(prevTabRow).not.toBeNull();
+    expect(prevTabRow.innerHTML).not.toContain('opacity-70');
+    expect(prevTabRow.querySelectorAll('kbd').length).toBeGreaterThanOrEqual(5);
+
+    // Searching "cmd m" must not falsely match ⌘K (command-palette) via "command"/"meta" alias letters.
+    const searchInput = screen.getByPlaceholderText('settings.shortcuts.searchPlaceholder');
+    fireEvent.change(searchInput, { target: { value: 'cmd m' } });
+    expect(document.getElementById('settings-shortcut-command-palette')).toBeNull();
+    expect(document.getElementById('settings-shortcut-toggle-sidebar')).toBeNull();
   });
 });

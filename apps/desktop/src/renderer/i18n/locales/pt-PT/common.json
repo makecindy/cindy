@@ -9674,14 +9674,14 @@
       "unsetGroup": {
         "expand": "{{count}} comandos por definir",
         "collapse": "Ocultar comandos por definir",
-        "hint": "Opcional"
+        "optionalTag": "Opcional"
       },
       "jumpNav": {
         "aria": "Ir para o grupo de atalhos"
       },
       "resetAllConfirm": {
-        "title": "Repor todos os atalhos predefinidos?",
-        "description": "Isto repõe {{count}} atalhos personalizados para a combinação predefinida."
+        "heading": "Repor todos os atalhos predefinidos?",
+        "message": "Isto repõe {{count}} atalhos personalizados para a combinação predefinida."
       }
     },
     "ghosts": {

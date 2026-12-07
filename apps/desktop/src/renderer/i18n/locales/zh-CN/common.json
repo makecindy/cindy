@@ -9517,14 +9517,14 @@
       "unsetGroup": {
         "expand": "还有 {{count}} 项未设置命令",
         "collapse": "收起未设置命令",
-        "hint": "按需配置"
+        "optionalTag": "按需配置"
       },
       "jumpNav": {
         "aria": "快速跳转快捷键分组"
       },
       "resetAllConfirm": {
-        "title": "恢复全部默认快捷键？",
-        "description": "这会还原已自定义的 {{count}} 项快捷键，恢复为默认组合。"
+        "heading": "恢复全部默认快捷键？",
+        "message": "这会还原已自定义的 {{count}} 项快捷键，恢复为默认组合。"
       }
     },
     "ghosts": {

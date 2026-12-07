@@ -9578,14 +9578,14 @@
       "unsetGroup": {
         "expand": "{{count}} unset commands",
         "collapse": "Hide unset commands",
-        "hint": "Optional"
+        "optionalTag": "Optional"
       },
       "jumpNav": {
         "aria": "Jump to shortcut group"
       },
       "resetAllConfirm": {
-        "title": "Reset all shortcuts to defaults?",
-        "description": "This restores {{count}} customized shortcuts to their default key combinations."
+        "heading": "Reset all shortcuts to defaults?",
+        "message": "This restores {{count}} customized shortcuts to their default key combinations."
       }
     },
     "ghosts": {

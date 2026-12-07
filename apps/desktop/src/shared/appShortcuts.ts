@@ -1172,40 +1172,148 @@ export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: s
   return platform === 'darwin' ? labels.join('') : labels.join('+');
 }
 
-/** 非显式 code 名的额外检索别名（code 本体已由 getAppShortcutSearchText 直接纳入）。 */
-const CODE_SEARCH_ALIASES: Record<string, string> = {
-  Period: 'dot',
-  Backquote: 'backtick',
-  Equal: '+ plus',
-  Enter: 'return',
-  Escape: 'esc',
-  Backspace: 'delete',
-  Delete: 'del',
-  PageUp: 'pgup',
-  PageDown: 'pgdn',
-  NumpadAdd: 'num+ +',
-  NumpadSubtract: 'num- -',
-  Numpad0: 'num0 0',
+/** 非显式 code 名的额外检索别名（供按键查询按词元匹配，不与修饰键别名混拼）。 */
+const CODE_SEARCH_ALIASES: Record<string, readonly string[]> = {
+  Period: ['dot'],
+  Backquote: ['backtick'],
+  Equal: ['+', 'plus'],
+  Enter: ['return'],
+  Escape: ['esc'],
+  Backspace: ['delete'],
+  Delete: ['del'],
+  ArrowUp: ['up'],
+  ArrowDown: ['down'],
+  ArrowLeft: ['left'],
+  ArrowRight: ['right'],
+  PageUp: ['pgup'],
+  PageDown: ['pgdn'],
+  NumpadAdd: ['num+', '+'],
+  NumpadSubtract: ['num-', '-'],
+  Numpad0: ['num0', '0'],
 };
 
+const MODIFIER_QUERY_ALIAS_MAP: ReadonlyMap<string, keyof AppShortcutModifiers> = new Map([
+  ['cmd', 'meta'],
+  ['command', 'meta'],
+  ['meta', 'meta'],
+  ['super', 'meta'],
+  ['win', 'meta'],
+  ['⌘', 'meta'],
+  ['ctrl', 'ctrl'],
+  ['control', 'ctrl'],
+  ['⌃', 'ctrl'],
+  ['alt', 'alt'],
+  ['opt', 'alt'],
+  ['option', 'alt'],
+  ['⌥', 'alt'],
+  ['shift', 'shift'],
+  ['⇧', 'shift'],
+]);
+
+const MAC_MODIFIER_GLYPH_CHARS = new Set(['⌃', '⌥', '⇧', '⌘']);
+
+function parseShortcutQueryTokens(rawQuery: string): string[] {
+  const normalized = rawQuery.trim().toLowerCase();
+  if (!normalized) return [];
+  const rawSegs = normalized.split(/\s+/).filter(Boolean);
+  const tokens: string[] = [];
+
+  for (let i = 0; i < rawSegs.length; i += 1) {
+    let seg = rawSegs[i];
+    // 保留独立的 "+" 按键查询（如 "cmd +" / "ctrl + +"），仅剥离位于修饰键与后续键之间的 "+" 连接符。
+    if (
+      seg === '+' &&
+      i > 0 &&
+      i < rawSegs.length - 1 &&
+      MODIFIER_QUERY_ALIAS_MAP.has(rawSegs[i - 1])
+    ) {
+      continue;
+    }
+    while (seg.length > 0 && MAC_MODIFIER_GLYPH_CHARS.has(seg[0])) {
+      tokens.push(seg[0]);
+      seg = seg.slice(1);
+    }
+    while (seg.length > 1) {
+      const plusIdx = seg.indexOf('+');
+      if (plusIdx <= 0) break;
+      const prefix = seg.slice(0, plusIdx);
+      if (!MODIFIER_QUERY_ALIAS_MAP.has(prefix)) break;
+      tokens.push(prefix);
+      seg = seg.slice(plusIdx + 1);
+    }
+    if (seg) tokens.push(seg);
+  }
+  return tokens;
+}
+
+function getComboKeySearchTokens(comboValue: AppShortcutCombo, platform: string): Set<string> {
+  const tokens = new Set<string>();
+  tokens.add(displayKeyForCode(comboValue.code, comboValue.key, platform).toLowerCase());
+  // KeyX / DigitN 的前缀 "key" 含字母 k，不纳入键名集合，避免污染字母检索。
+  if (!/^(?:Key|Digit)/.test(comboValue.code)) {
+    tokens.add(comboValue.code.toLowerCase());
+  }
+  if (comboValue.key && comboValue.key.length === 1 && comboValue.key !== ' ') {
+    tokens.add(comboValue.key.toLowerCase());
+  }
+  const aliases = CODE_SEARCH_ALIASES[comboValue.code];
+  if (aliases) {
+    for (const alias of aliases) tokens.add(alias);
+  }
+  return tokens;
+}
+
 /**
- * 生成可检索的快捷键文本: 除平台展示文本外补齐可键盘输入的修饰键与按键别名
- * (如 macOS 下输入 cmd / command / opt / option / shift / ctrl 均可命中 ⌘/⌥/⇧/⌃)。
+ * 判断单个快捷键组合是否命中按键检索（修饰键与主键分别匹配，避免 "cmd m" 因
+ * 修饰键别名 "command/meta" 含字母 m 而误中其它 ⌘ 快捷键）。
  */
-export function getAppShortcutSearchText(comboValue: AppShortcutCombo, platform: string): string {
-  const parts: string[] = [
-    formatAppShortcutCombo(comboValue, platform),
-    displayKeyForCode(comboValue.code, comboValue.key, platform),
-  ];
-  // KeyX / DigitN 的前缀 "key" 含字母 k，会污染单字母检索（如 "cmd k" 误中 KeyB），仅纳入非前缀键名。
-  if (!/^(?:Key|Digit)/.test(comboValue.code)) parts.push(comboValue.code);
-  if (comboValue.meta) parts.push('cmd command meta super win ⌘');
-  if (comboValue.ctrl) parts.push('ctrl control ⌃');
-  if (comboValue.alt) parts.push('alt opt option ⌥');
-  if (comboValue.shift) parts.push('shift ⇧');
-  const alias = CODE_SEARCH_ALIASES[comboValue.code];
-  if (alias) parts.push(alias);
-  return parts.join(' ');
+export function matchesAppShortcutComboQuery(
+  comboValue: AppShortcutCombo,
+  query: string,
+  platform: string,
+): boolean {
+  const tokens = parseShortcutQueryTokens(query);
+  if (tokens.length === 0) return false;
+
+  const requiredMods = new Set<keyof AppShortcutModifiers>();
+  const keyTerms: string[] = [];
+  for (const token of tokens) {
+    const mod = MODIFIER_QUERY_ALIAS_MAP.get(token);
+    if (mod) requiredMods.add(mod);
+    else keyTerms.push(token);
+  }
+
+  for (const mod of requiredMods) {
+    if (!comboValue[mod]) return false;
+  }
+  if (keyTerms.length === 0) return requiredMods.size > 0;
+
+  const keyTokens = getComboKeySearchTokens(comboValue, platform);
+  return keyTerms.every((term) => {
+    if (term.length === 1) return keyTokens.has(term);
+    for (const candidate of keyTokens) {
+      if (candidate === term || candidate.startsWith(term)) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * 统一快捷键搜索判定：要么所有词元命中名称/说明/ID 文本，要么命中任一绑定组合的按键检索。
+ * 两者独立判定，避免 "cmd m" 在修饰键命中组合的同时用字母 "m" 误中命令 ID。
+ */
+export function matchesAppShortcutSearch(
+  query: string,
+  textHaystack: string,
+  combos: readonly AppShortcutCombo[],
+  platform: string,
+): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  const terms = normalized.split(/\s+/).filter(Boolean);
+  const lowerText = textHaystack.toLowerCase();
+  if (terms.every((term) => lowerText.includes(term))) return true;
+  return combos.some((comboValue) => matchesAppShortcutComboQuery(comboValue, normalized, platform));
 }
 
 function displayKeyForCode(code: string, key?: string, platform?: string): string {

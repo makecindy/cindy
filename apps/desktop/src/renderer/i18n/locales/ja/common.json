@@ -9517,14 +9517,14 @@
       "unsetGroup": {
         "expand": "未設定のコマンド（{{count}}件）を表示",
         "collapse": "未設定のコマンドを折りたたむ",
-        "hint": "任意"
+        "optionalTag": "任意"
       },
       "jumpNav": {
         "aria": "ショートカットグループへ移動"
       },
       "resetAllConfirm": {
-        "title": "すべてのショートカットをデフォルトに戻しますか？",
-        "description": "カスタマイズした {{count}} 件のショートカットが初期設定に戻ります。"
+        "heading": "すべてのショートカットをデフォルトに戻しますか？",
+        "message": "カスタマイズした {{count}} 件のショートカットが初期設定に戻ります。"
       }
     },
     "ghosts": {

@@ -9674,14 +9674,14 @@
       "unsetGroup": {
         "expand": "{{count}} comandos sin asignar",
         "collapse": "Ocultar comandos sin asignar",
-        "hint": "Opcional"
+        "optionalTag": "Opcional"
       },
       "jumpNav": {
         "aria": "Ir al grupo de atajos"
       },
       "resetAllConfirm": {
-        "title": "¿Restablecer todos los atajos predeterminados?",
-        "description": "Se restaurarán {{count}} atajos personalizados a su combinación predeterminada."
+        "heading": "¿Restablecer todos los atajos predeterminados?",
+        "message": "Se restaurarán {{count}} atajos personalizados a su combinación predeterminada."
       }
     },
     "ghosts": {

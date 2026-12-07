@@ -11,11 +11,12 @@ import {
   findYieldedAppShortcutReason,
   formatAppShortcutCombo,
   getAppShortcutDefinition,
-  getAppShortcutSearchText,
   getEffectiveAppShortcuts,
   isAppShortcutAvailableOnPlatform,
   isAppShortcutComboBindable,
   isAppShortcutModifierCode,
+  matchesAppShortcutComboQuery,
+  matchesAppShortcutSearch,
   matchesElectronInput,
   matchesKeyboardEvent,
   normalizeAppShortcutCombo,
@@ -554,7 +555,7 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
     expect(upgraded.get('open-model-picker')).toEqual([]);
   });
 
-  it('tokenizes combos into discrete keycaps and exposes typable search aliases on macOS and Windows', () => {
+  it('tokenizes combos into discrete keycaps and matches modifier/key queries without alias substring leaks', () => {
     const macDelete = combo('Backspace', { meta: true, shift: true });
     expect(tokenizeAppShortcutCombo(macDelete, 'darwin')).toEqual([
       { label: '⇧', isSymbol: true },
@@ -567,16 +568,33 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
       { label: 'P', isSymbol: false },
     ]);
 
-    const macSearch = getAppShortcutSearchText(combo('KeyK', { meta: true }), 'darwin').toLowerCase();
-    expect(macSearch).toContain('⌘k');
-    expect(macSearch).toContain('cmd');
-    expect(macSearch).toContain('command');
-    expect(macSearch).toContain('k');
+    const cmdK = combo('KeyK', { meta: true });
+    const cmdM = combo('KeyM', { meta: true });
+    const optUp = combo('ArrowUp', { alt: true });
+    const ctrlBackquote = combo('Backquote', { ctrl: true });
+    const ctrlSlash = combo('Slash', { ctrl: true });
+    const ctrlEqual = combo('Equal', { ctrl: true });
+    const ctrlHome = combo('Home', { ctrl: true });
 
-    const optUpSearch = getAppShortcutSearchText(combo('ArrowUp', { alt: true }), 'darwin').toLowerCase();
-    expect(optUpSearch).toContain('opt');
-    expect(optUpSearch).toContain('option');
-    expect(optUpSearch).toContain('up');
+    expect(matchesAppShortcutComboQuery(cmdK, '⌘K', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd k', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'command+k', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd', 'darwin')).toBe(true);
+    // Regression: single-letter key queries must never match substrings inside modifier aliases
+    // ("command"/"meta" contains "m" and "c") or inside command IDs ("command-palette").
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd m', 'darwin')).toBe(false);
+    expect(matchesAppShortcutComboQuery(cmdK, 'cmd c', 'darwin')).toBe(false);
+    expect(matchesAppShortcutComboQuery(cmdM, 'cmd m', 'darwin')).toBe(true);
+    expect(matchesAppShortcutSearch('cmd m', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(false);
+    expect(matchesAppShortcutSearch('cmd k', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(true);
+    expect(matchesAppShortcutSearch('command palette', 'Command Palette command-palette', [cmdK], 'darwin')).toBe(true);
+
+    expect(matchesAppShortcutComboQuery(optUp, 'opt up', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(optUp, 'option arrowup', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlBackquote, 'ctrl backtick', 'darwin')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlSlash, 'ctrl + /', 'win32')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlEqual, 'ctrl + +', 'win32')).toBe(true);
+    expect(matchesAppShortcutComboQuery(ctrlHome, 'ctrl home', 'win32')).toBe(true);
 
     expect(
       tokenizeAppShortcutModifiers({ ctrl: true, alt: false, shift: true, meta: true }, 'darwin'),
@@ -585,12 +603,6 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
       { label: '⇧', isSymbol: true },
       { label: '⌘', isSymbol: true },
     ]);
-    expect(getAppShortcutSearchText(combo('Backquote', { ctrl: true }), 'darwin').toLowerCase()).toContain(
-      'backtick',
-    );
-    expect(getAppShortcutSearchText(combo('Home', { ctrl: true }), 'win32').toLowerCase()).toContain(
-      'home',
-    );
 
     expect(isAppShortcutModifierCode('MetaLeft')).toBe(true);
     expect(isAppShortcutModifierCode('ShiftRight')).toBe(true);

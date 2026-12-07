@@ -9503,7 +9503,7 @@
         }
       },
       "cheatsheetButton": "速查表",
-      "clearBinding": "清除綁定",
+      "clearBinding": "清除快速鍵",
       "customizedBadge": "已自訂",
       "recordingHint": "Esc 取消 · ⌫ 清除",
       "recordingHintUnset": "Esc 取消",
@@ -9517,14 +9517,14 @@
       "unsetGroup": {
         "expand": "還有 {{count}} 項未設定命令",
         "collapse": "收合未設定命令",
-        "hint": "按需設定"
+        "optionalTag": "按需設定"
       },
       "jumpNav": {
         "aria": "快速跳轉快速鍵分組"
       },
       "resetAllConfirm": {
-        "title": "恢復全部預設快速鍵？",
-        "description": "這會還原已自訂的 {{count}} 項快速鍵，恢復為預設組合。"
+        "heading": "恢復全部預設快速鍵？",
+        "message": "這會還原已自訂的 {{count}} 項快速鍵，恢復為預設組合。"
       }
     },
     "ghosts": {

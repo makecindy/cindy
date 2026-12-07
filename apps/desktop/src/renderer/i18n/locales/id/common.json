@@ -9564,14 +9564,14 @@
       "unsetGroup": {
         "expand": "{{count}} perintah belum diatur",
         "collapse": "Sembunyikan perintah belum diatur",
-        "hint": "Opsional"
+        "optionalTag": "Opsional"
       },
       "jumpNav": {
         "aria": "Lompat ke grup pintasan"
       },
       "resetAllConfirm": {
-        "title": "Atur ulang semua pintasan ke bawaan?",
-        "description": "Ini mengembalikan {{count}} pintasan kustom ke kombinasi bawaannya."
+        "heading": "Atur ulang semua pintasan ke bawaan?",
+        "message": "Ini mengembalikan {{count}} pintasan kustom ke kombinasi bawaannya."
       }
     },
     "ghosts": {

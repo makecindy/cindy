@@ -9517,14 +9517,14 @@
       "unsetGroup": {
         "expand": "尚有 {{count}} 项未设之令",
         "collapse": "收起未设之令",
-        "hint": "随需而设"
+        "optionalTag": "随需而设"
       },
       "jumpNav": {
         "aria": "速赴各捷径分组"
       },
       "resetAllConfirm": {
-        "title": "尽复常例捷径乎？",
-        "description": "此举将还原已自定之 {{count}} 项捷径，悉复初设。"
+        "heading": "尽复常例捷径乎？",
+        "message": "此举将还原已自定之 {{count}} 项捷径，悉复初设。"
       }
     },
     "ghosts": {

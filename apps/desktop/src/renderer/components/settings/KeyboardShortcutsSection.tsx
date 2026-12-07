@@ -8,8 +8,8 @@ import { SearchInput } from '@/components/ui/search-input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   ShortcutCombo,
-  ShortcutLabelCaps,
   ShortcutModifierPreview,
+  ShortcutTokenGroups,
 } from '@/components/ui/shortcut-combo';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
@@ -53,18 +53,19 @@ import {
   findYieldedAppShortcutReason,
   formatAppShortcutCombo,
   getAppShortcutDefinition,
-  getAppShortcutSearchText,
   isAppShortcutAvailableOnPlatform,
   isAppShortcutComboBindable,
   isAppShortcutId,
   isAppShortcutModifierCode,
   isCompanionShortcutId,
   isGlobalAppShortcutComboUsable,
+  matchesAppShortcutSearch,
   type AppShortcutCombo,
   type AppShortcutDefinition,
   type AppShortcutGroup,
   type AppShortcutId,
   type AppShortcutModifiers,
+  type ShortcutKeyToken,
   type YieldedAppShortcutReason,
 } from '../../../shared/appShortcuts';
 import { isSystemReservedShortcut } from '../../../shared/keyboardReserved';
@@ -78,12 +79,9 @@ import {
 } from '@/lib/appShortcutStore';
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
-import {
-  getComposerSendShortcutLabel,
-  useComposerSendShortcutPreference,
-} from '@/hooks/useComposerSendShortcutPreference';
+import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
-import { formatVoiceInputShortcut } from '@/voice-input/shortcut';
+import { tokenizeVoiceInputShortcut } from '@/voice-input/shortcut';
 import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
 import { useVimModeEnabled } from '@/lib/vimModePreference';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
@@ -391,8 +389,23 @@ export function KeyboardShortcutsSection({
   );
 
   const voiceShortcut = getVoiceInputSettings().shortcut;
-  const voiceShortcutDisplay = formatVoiceInputShortcut(voiceShortcut);
-  const sendShortcutDisplay = getComposerSendShortcutLabel(sendShortcutPreference, platform);
+  const voiceShortcutTokens = tokenizeVoiceInputShortcut(voiceShortcut);
+  const sendShortcutTokenGroups: ShortcutKeyToken[][] = (() => {
+    const enterGroup: ShortcutKeyToken[] = [{ label: 'Enter', isSymbol: false }];
+    const modEnterGroup: ShortcutKeyToken[] =
+      platform === 'darwin'
+        ? [
+            { label: '⌘', isSymbol: true },
+            { label: 'Enter', isSymbol: false },
+          ]
+        : [
+            { label: 'Ctrl', isSymbol: false },
+            { label: 'Enter', isSymbol: false },
+          ];
+    if (sendShortcutPreference === 'modifier-enter') return [modEnterGroup];
+    if (sendShortcutPreference === 'smart') return [enterGroup, modEnterGroup];
+    return [enterGroup];
+  })();
   const voiceCombosForYield = useMemo<AppShortcutCombo[]>(() => {
     const combo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
     return combo ? [combo] : [];
@@ -582,11 +595,14 @@ export function KeyboardShortcutsSection({
       if (filterMode === 'customized' && !(def.id in overrides)) return false;
       if (filterMode === 'unset' && combos.length > 0) return false;
       if (searchTerms.length === 0) return true;
-      const comboText = combos.map((c) => getAppShortcutSearchText(c, platform)).join(' ');
-      const haystack = `${itemLabel(def)} ${t(def.descriptionKey, { defaultValue: '' })} ${def.id} ${comboText}`.toLowerCase();
-      return searchTerms.every((term) => haystack.includes(term));
+      return matchesAppShortcutSearch(
+        searchQuery,
+        `${itemLabel(def)} ${t(def.descriptionKey, { defaultValue: '' })} ${def.id}`,
+        combos,
+        platform,
+      );
     },
-    [filterMode, itemLabel, overrides, platform, searchTerms, t],
+    [filterMode, itemLabel, overrides, platform, searchQuery, searchTerms.length, t],
   );
 
   const quickSwitchDefs = SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter(
@@ -707,39 +723,6 @@ export function KeyboardShortcutsSection({
   const hasLiveModifiers =
     liveModifiers.ctrl || liveModifiers.alt || liveModifiers.shift || liveModifiers.meta;
 
-  const renderClearButton = ({
-    id,
-    label,
-    settingId,
-    searchAction,
-    compact = false,
-  }: {
-    id: AppShortcutId;
-    label: string;
-    settingId?: string;
-    searchAction?: string;
-    compact?: boolean;
-  }) => (
-    <Tip text={t('settings.shortcuts.clearBinding')}>
-      <Button
-        data-setting-id={settingId}
-        data-settings-search-action={searchAction}
-        variant="secondary"
-        tone="quiet"
-        size={compact ? 'xs' : 'sm'}
-        type="button"
-        onClick={() => handleClearOne(id)}
-        className={cn(
-          compact ? 'w-6 px-0' : 'w-7 px-0',
-          'text-[var(--text-tertiary)] hover:text-[var(--text-danger)]',
-        )}
-        aria-label={t('settings.shortcuts.deleteAria', { name: label })}
-      >
-        <X size={compact ? 12 : 14} aria-hidden />
-      </Button>
-    </Tip>
-  );
-
   const renderShortcutRow = ({ def, yieldedReason }: ShortcutRowEntry) => {
     const setting = appShortcutSettings[def.id];
     const controlSetting =
@@ -779,7 +762,7 @@ export function KeyboardShortcutsSection({
         id={setting?.targetId}
         key={def.id}
         className={cn(
-          'group/row flex flex-col px-4 transition-colors duration-[var(--motion-fast)]',
+          'group/row scroll-mt-28 flex flex-col px-4 transition-colors duration-[var(--motion-fast)]',
           showHint ? 'py-3' : 'py-2.5',
           isRecording ? 'bg-[var(--surface-hover)]' : 'hover:bg-[var(--surface-hover)]',
           SETTINGS_PAGE_DIVIDER,
@@ -882,7 +865,20 @@ export function KeyboardShortcutsSection({
                     {t('settings.shortcuts.none')}
                   </span>
                 )}
-                {renderClearButton({ id: def.id, label: labelText, settingId: controlSetting.id })}
+                <Tip text={t('settings.shortcuts.clearBinding')}>
+                  <Button
+                    data-setting-id={controlSetting.id}
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    type="button"
+                    onClick={() => handleClearOne(def.id)}
+                    className="w-7 px-0 text-[var(--text-tertiary)] hover:text-[var(--text-danger)]"
+                    aria-label={t('settings.shortcuts.deleteAria', { name: labelText })}
+                  >
+                    <X size={14} aria-hidden />
+                  </Button>
+                </Tip>
               </>
             ) : !def.rebindable ? (
               <div className="inline-flex items-center gap-1.5">
@@ -906,12 +902,22 @@ export function KeyboardShortcutsSection({
                         onClick={() => handleResetOne(def.id)}
                       />
                     )}
-                    {hasBinding &&
-                      renderClearButton({
-                        id: def.id,
-                        label: labelText,
-                        settingId: controlSetting.id,
-                      })}
+                    {hasBinding && (
+                      <Tip text={t('settings.shortcuts.clearBinding')}>
+                        <Button
+                          data-setting-id={controlSetting.id}
+                          variant="secondary"
+                          tone="quiet"
+                          size="sm"
+                          type="button"
+                          onClick={() => handleClearOne(def.id)}
+                          className="w-7 px-0 text-[var(--text-tertiary)] hover:text-[var(--text-danger)]"
+                          aria-label={t('settings.shortcuts.deleteAria', { name: labelText })}
+                        >
+                          <X size={14} aria-hidden />
+                        </Button>
+                      </Tip>
+                    )}
                   </div>
                 )}
 
@@ -1004,7 +1010,7 @@ export function KeyboardShortcutsSection({
     return (
       <div
         id={keyboardShortcutsSettings.quickSwitchRange.targetId}
-        className={cn('flex flex-col', SETTINGS_PAGE_DIVIDER)}
+        className={cn('scroll-mt-28 flex flex-col', SETTINGS_PAGE_DIVIDER)}
       >
         <button
           data-setting-id={keyboardShortcutsSettings.quickSwitchRange.id}
@@ -1060,7 +1066,7 @@ export function KeyboardShortcutsSection({
                   <div
                     key={slotDef.id}
                     id={`settings-shortcut-${slotDef.id}`}
-                    className="group/slot flex flex-col gap-1 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--surface-hover)]"
+                    className="group/slot scroll-mt-28 flex flex-col gap-1 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--surface-hover)]"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-12 font-medium tabular-nums text-[var(--text-secondary)]">
@@ -1082,13 +1088,24 @@ export function KeyboardShortcutsSection({
                                 onClick={() => handleResetOne(slotDef.id)}
                               />
                             )}
-                            {slotCombos.length > 0 &&
-                              renderClearButton({
-                                id: slotDef.id,
-                                label: slotName,
-                                searchAction: 'Clear this quick task switch slot binding',
-                                compact: true,
-                              })}
+                            {slotCombos.length > 0 && (
+                              <Tip text={t('settings.shortcuts.clearBinding')}>
+                                <Button
+                                  data-settings-search-action="Clear this quick task switch slot binding"
+                                  variant="secondary"
+                                  tone="quiet"
+                                  size="xs"
+                                  type="button"
+                                  onClick={() => handleClearOne(slotDef.id)}
+                                  className="w-6 px-0 text-[var(--text-tertiary)] hover:text-[var(--text-danger)]"
+                                  aria-label={t('settings.shortcuts.deleteAria', {
+                                    name: slotName,
+                                  })}
+                                >
+                                  <X size={12} aria-hidden />
+                                </Button>
+                              </Tip>
+                            )}
                           </div>
                         )}
                         {slotRecording ? (
@@ -1240,6 +1257,7 @@ export function KeyboardShortcutsSection({
       {/* sentinel 与 sticky 同级以支持跨全页吸顶，且切换不透明背底防透底。 */}
       <div ref={toolbarSentinelRef} aria-hidden="true" className="-mb-9 h-px w-full" />
       <div
+        data-settings-sticky-header
         className={cn(
           'sticky top-0 z-raised -mx-2 flex flex-col gap-2 rounded-xl border px-2.5 py-2 transition-colors duration-[var(--motion-fast)]',
           toolbarStuck
@@ -1328,6 +1346,7 @@ export function KeyboardShortcutsSection({
               <button
                 key={target.id}
                 type="button"
+                data-settings-search-action="Jump to shortcut category section"
                 onClick={() =>
                   document
                     .getElementById(target.id)
@@ -1347,7 +1366,14 @@ export function KeyboardShortcutsSection({
           <SettingsBlock className="flex flex-col items-center gap-2.5 py-8 text-center text-13 text-[var(--text-secondary)]">
             <span>{t('settings.shortcuts.emptyFilter')}</span>
             {isFiltering && (
-              <Button type="button" variant="secondary" size="sm" compact onClick={resetFilters}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                compact
+                data-settings-search-action="Clear active shortcut search and status filters"
+                onClick={resetFilters}
+              >
                 {t('settings.shortcuts.emptyFilterReset')}
               </Button>
             )}
@@ -1360,7 +1386,7 @@ export function KeyboardShortcutsSection({
             <SettingsSection
               key={section.group}
               id={`settings-shortcuts-group-${section.group}`}
-              className="scroll-mt-24"
+              className="scroll-mt-28"
               title={t(`settings.shortcuts.groups.${section.group}`)}
               count={section.count}
             >
@@ -1372,7 +1398,7 @@ export function KeyboardShortcutsSection({
                   <button
                     type="button"
                     aria-expanded={unsetExpanded}
-                    data-settings-search-action={`Toggle unset shortcuts in ${section.group}`}
+                    data-settings-search-action="Toggle optional unset shortcuts in group"
                     onClick={() =>
                       setExpandedUnsetGroups((prev) => ({
                         ...prev,
@@ -1404,7 +1430,7 @@ export function KeyboardShortcutsSection({
                     </span>
                     {!unsetExpanded && (
                       <span className="text-11 font-normal text-[var(--text-tertiary)]">
-                        {t('settings.shortcuts.unsetGroup.hint')}
+                        {t('settings.shortcuts.unsetGroup.optionalTag')}
                       </span>
                     )}
                   </button>
@@ -1417,12 +1443,13 @@ export function KeyboardShortcutsSection({
 
       <SettingsSection
         id="settings-shortcuts-group-compatibility"
-        className="scroll-mt-24"
+        className="scroll-mt-28"
         title={t('settings.shortcuts.compatibility.title')}
       >
         <SettingsCard>
           <SettingsRow
             id={keyboardShortcutsSettings.terminalPreferCtrlShortcuts.targetId}
+            className="scroll-mt-28"
             title={t('settings.shortcuts.compatibility.terminalPreferCtrl.label')}
             hint={t('settings.shortcuts.compatibility.terminalPreferCtrl.description')}
             trailing={
@@ -1436,6 +1463,7 @@ export function KeyboardShortcutsSection({
           />
           <SettingsRow
             id={keyboardShortcutsSettings.vimMode.targetId}
+            className="scroll-mt-28"
             title={t('settings.shortcuts.compatibility.vimMode.label')}
             hint={t('settings.shortcuts.compatibility.vimMode.description')}
             trailing={
@@ -1449,12 +1477,13 @@ export function KeyboardShortcutsSection({
           />
           <SettingsRow
             id={keyboardShortcutsSettings.relatedVoiceInputShortcut.targetId}
+            className="scroll-mt-28"
             data-setting-id={keyboardShortcutsSettings.relatedVoiceInputShortcut.id}
             title={t('settings.shortcuts.compatibility.voiceInput.label')}
             hint={t('settings.shortcuts.compatibility.voiceInput.description')}
             value={
-              voiceShortcutDisplay ? (
-                <ShortcutLabelCaps label={voiceShortcutDisplay} />
+              voiceShortcutTokens.length > 0 ? (
+                <ShortcutTokenGroups groups={[voiceShortcutTokens]} />
               ) : (
                 t('settings.shortcuts.none')
               )
@@ -1465,16 +1494,18 @@ export function KeyboardShortcutsSection({
           />
           <SettingsRow
             id={keyboardShortcutsSettings.relatedMessageSendShortcut.targetId}
+            className="scroll-mt-28"
             data-setting-id={keyboardShortcutsSettings.relatedMessageSendShortcut.id}
             title={t('settings.shortcuts.compatibility.messageSend.label')}
             hint={t('settings.shortcuts.compatibility.messageSend.description')}
-            value={<ShortcutLabelCaps label={sendShortcutDisplay} />}
+            value={<ShortcutTokenGroups groups={sendShortcutTokenGroups} />}
             chevron
             disabled={!onSelectTab}
             onClick={onSelectTab ? () => onSelectTab('general') : undefined}
           />
           <SettingsRow
             data-setting-id={keyboardShortcutsSettings.shortcutsAccessoriesTitle.id}
+            className="scroll-mt-28"
             onClick={() => openHardwarePane('accessories')}
             data-testid="settings-shortcuts-accessories"
             aria-label={t('settings.shortcuts.accessories.openAria')}
@@ -1484,7 +1515,10 @@ export function KeyboardShortcutsSection({
               </span>
             }
             title={
-              <span id={keyboardShortcutsSettings.shortcutsAccessoriesTitle.targetId}>
+              <span
+                id={keyboardShortcutsSettings.shortcutsAccessoriesTitle.targetId}
+                className="scroll-mt-28"
+              >
                 {t(keyboardShortcutsSettings.shortcutsAccessoriesTitle.titleKey)}
               </span>
             }
@@ -1497,8 +1531,8 @@ export function KeyboardShortcutsSection({
       <ConfirmDialog
         open={resetAllConfirmOpen}
         onOpenChange={setResetAllConfirmOpen}
-        title={t('settings.shortcuts.resetAllConfirm.title')}
-        description={t('settings.shortcuts.resetAllConfirm.description', {
+        title={t('settings.shortcuts.resetAllConfirm.heading')}
+        description={t('settings.shortcuts.resetAllConfirm.message', {
           count: customizedCount,
         })}
         confirmText={t('settings.shortcuts.resetAll')}

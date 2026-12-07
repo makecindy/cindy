@@ -9579,14 +9579,14 @@
       "unsetGroup": {
         "expand": "{{count}} nicht belegte Befehle anzeigen",
         "collapse": "Nicht belegte Befehle ausblenden",
-        "hint": "Optional"
+        "optionalTag": "Optional"
       },
       "jumpNav": {
         "aria": "Zu Tastenkürzel-Gruppe springen"
       },
       "resetAllConfirm": {
-        "title": "Alle Tastenkürzel zurücksetzen?",
-        "description": "Dadurch werden {{count}} angepasste Tastenkürzel auf die Standardbelegung zurückgesetzt."
+        "heading": "Alle Tastenkürzel zurücksetzen?",
+        "message": "Dadurch werden {{count}} angepasste Tastenkürzel auf die Standardbelegung zurückgesetzt."
       }
     },
     "ghosts": {

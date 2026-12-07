@@ -8,8 +8,8 @@ import {
   APP_SHORTCUT_DEFINITIONS,
   APP_SHORTCUT_GROUPS,
   SWITCH_SESSION_SHORTCUT_IDS,
-  getAppShortcutSearchText,
   isAppShortcutAvailableOnPlatform,
+  matchesAppShortcutSearch,
   type AppShortcutCombo,
   type AppShortcutGroup,
   type AppShortcutId,
@@ -88,12 +88,12 @@ function ShortcutCheatSheetContent({ onClose }: { onClose: () => void }) {
         if (terms.length === 0) continue;
       }
       const combos = getAppShortcutCombos(def.id);
-      const searchComboText = combos.map((c) => getAppShortcutSearchText(c, platform)).join(' ');
       const label = t(def.labelKey, { defaultValue: def.id });
       const description = t(def.descriptionKey, { defaultValue: '' });
       if (terms.length > 0) {
-        const haystack = `${label} ${description} ${def.id} ${searchComboText}`.toLowerCase();
-        if (!terms.every((term) => haystack.includes(term))) continue;
+        if (!matchesAppShortcutSearch(query, `${label} ${description} ${def.id}`, combos, platform)) {
+          continue;
+        }
       } else if (combos.length === 0) {
         // Default-unset items stay visible when searching, keeping the overview scannable.
         continue;

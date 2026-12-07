@@ -9674,14 +9674,14 @@
       "unsetGroup": {
         "expand": "{{count}} comandos sem atalho",
         "collapse": "Ocultar comandos sem atalho",
-        "hint": "Opcional"
+        "optionalTag": "Opcional"
       },
       "jumpNav": {
         "aria": "Ir para grupo de atalhos"
       },
       "resetAllConfirm": {
-        "title": "Redefinir todos os atalhos para o padrão?",
-        "description": "Isso restaura {{count}} atalhos personalizados para a combinação padrão."
+        "heading": "Redefinir todos os atalhos para o padrão?",
+        "message": "Isso restaura {{count}} atalhos personalizados para a combinação padrão."
       }
     },
     "ghosts": {
