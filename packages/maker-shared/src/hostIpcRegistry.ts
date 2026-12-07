@@ -92,8 +92,8 @@ export interface HostIpcHandlerContext {
   readonly nativeHostInstance?: string;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
-  /** Registers a synchronous check at the last reply boundary for this request. */
-  readonly checkBeforeReply?: (check: () => void) => void;
+  /** Prepares a synchronous check to run immediately before writing the reply. */
+  readonly checkBeforeReply?: (prepare: () => Promise<() => void>) => void;
 }
 
 /**

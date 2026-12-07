@@ -188,14 +188,19 @@ export function createHostIpcRoute(deps) {
     async handle(request) {
       const started = now();
       const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, ...admitted } = await admit(request);
-      const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (() => {
+      const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (check => {
         if ((replyOwnerIsCurrent && !replyOwnerIsCurrent()) || (replyScopeIsCurrent && !replyScopeIsCurrent())) {
           return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
         }
-        try { checkReply?.(); } catch (error) { return handlerFailure(error); }
+        try { check?.(); } catch (error) { return handlerFailure(error, request.signal); }
         return admitted;
       });
-      const response = finalizeReply?.() ?? admitted;
+      const prepareReply = finalizeReply && (async () => {
+        let check;
+        try { check = await checkReply?.(); } catch (error) { check = () => { throw error; }; }
+        return () => finalizeReply(check);
+      });
+      const response = prepareReply ? (await prepareReply())() : admitted;
       if (!silentChannels.has(request.channel)) deps.log?.({
         channel: byChannel.has(request.channel) ? request.channel : '(unregistered)',
         caller: callerAudience(request.caller),
@@ -205,7 +210,7 @@ export function createHostIpcRoute(deps) {
       });
       // Scope-sensitive results must be rechecked after the HTTP server awaits
       // this route (including any wrappers), immediately before writing bytes.
-      return finalizeReply ? { ...response, finalizeReply } : response;
+      return prepareReply ? { ...response, prepareReply } : response;
     },
   };
 }

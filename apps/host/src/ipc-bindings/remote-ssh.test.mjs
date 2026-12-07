@@ -1282,6 +1282,39 @@ for (const phase of ['install receipt', 'HTTP reply']) {
   });
 }
 
+for (const [edit, change, expected] of [
+  ['SSH comment', f => fs.appendFile(f.config, '# unrelated comment\n'), 'READY'],
+  ['unrelated pin', f => fs.writeFile(f.knownHosts, JSON.stringify({ [f.pin]: f.fingerprint, other: f.fingerprint })), 'READY'],
+  ['target pin removal', f => fs.writeFile(f.knownHosts, '{}'), 'RESULT_UNKNOWN'],
+  ['identity file replacement', f => fs.writeFile(f.keyPath, HOST_KEY.private), 'RESULT_UNKNOWN'],
+]) {
+  test(`Install r2: ${edit} before HTTP delivery yields ${expected}`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (channel === INSTALL_ENTRY.channel && reply.body.ok) await change(f);
+      },
+    });
+    await f.pinHost();
+    assert.equal(await installDisposition(f.installCodex()), expected);
+    assert.equal(remote.installs.length, 1);
+  });
+}
+
+test('Install r2: a dropped connection after a ready probe is not an internal error', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller('ready');
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel && reply.body.ok) await f.disconnect();
+    },
+  });
+  await f.pinHost();
+  await assert.rejects(f.installCodex(), { code: 'SSH_NOT_CONNECTED' });
+  assert.equal(remote.installs.length, 0);
+});
+
 test('Install r2: host key identities with the same address do not share a receipt', { timeout: 20_000 }, async t => {
   const remote = remoteInstaller();
   const f = await fixture(t, { onRemoteExec: remote.exec });

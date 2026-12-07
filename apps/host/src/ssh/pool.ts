@@ -10,7 +10,7 @@ import type { SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 
 type PoolDeps = ConstructorParameters<typeof ConnectionPool>[0];
 
-function pathRevision(file: string) {
+export function pathRevision(file: string) {
   try {
     const target = realpathSync(file);
     const stat = statSync(target, { bigint: true });

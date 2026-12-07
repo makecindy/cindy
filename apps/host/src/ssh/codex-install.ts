@@ -3,7 +3,8 @@ import {
   type RemoteHost,
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import type { createHostSshPool } from './pool.js';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { pathRevision, type createHostSshPool } from './pool.js';
 
 const installed = () => ({
   ok: true as const,
@@ -140,12 +141,14 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
     }
   }
 
-  return async (id: string, signal?: AbortSignal, checkBeforeReply?: (check: () => void) => void) => {
+  return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => {
     const assertAdmitted = pool.captureAdmission();
     const host = await waitForAction(connecting, id, signal, shared => pool.connectForInstall(id, shared));
     assertAdmitted();
     signal?.throwIfAborted();
     const config = host.config;
+    const identityFile = config.authMethod === 'key' ? config.identityFile : undefined;
+    const identityRevision = identityFile ? pathRevision(identityFile) : null;
     const assertConfigured = await pool.captureInstallTarget(config);
     const key = await host.captureReadyHostKey().catch(error => {
       if ((error as { code?: string })?.code === 'SSH_HOST_UNVERIFIED') {
@@ -153,11 +156,13 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       }
       throw error;
     });
-    const assertTarget = () => {
-      if (pool.get(id) !== host) throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
-      key.assertCurrent();
-      assertConfigured();
+    const assertConnection = () => {
+      try {
+        if (pool.get(id) === host) { key.assertCurrent(); return; }
+      } catch {}
+      throw createIpcError('SSH_NOT_CONNECTED', 'The SSH connection changed');
     };
+    const assertTarget = () => { assertConnection(); assertConfigured(); };
     assertAdmitted();
     assertTarget();
     const target = JSON.stringify([connectionIdentity(config), key.fingerprint]);
@@ -165,11 +170,30 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
       run(host, assertAdmitted, assertTarget, shared));
     assertAdmitted();
     signal?.throwIfAborted();
+    let assertReceiptConfig = assertConfigured;
+    const receiptError = (error: unknown) => dispatched ? unknownReceipt() : error;
     const check = () => {
-      try { assertTarget(); } catch (error) { throw dispatched ? unknownReceipt() : error; }
+      try { assertConnection(); assertReceiptConfig(); } catch (error) { throw receiptError(error); }
     };
-    check();
-    checkBeforeReply?.(check);
+    const prepareReply = async () => {
+      try {
+        assertConnection();
+        try { assertReceiptConfig(); } catch {
+          const refreshed = await pool.captureInstallTarget(config);
+          if (identityFile && pathRevision(identityFile) !== identityRevision) {
+            throw createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
+          }
+          try { await host.assertReadyHostKeyCurrent(); } catch {
+            assertConnection();
+            throw createIpcError('SSH_HOST_UNVERIFIED', 'SSH host key was not confirmed');
+          }
+          assertReceiptConfig = refreshed;
+        }
+        return check;
+      } catch (error) { throw receiptError(error); }
+    };
+    (await prepareReply())();
+    checkBeforeReply?.(prepareReply);
     return installed();
   };
 }
