@@ -81,6 +81,7 @@ it('replays a failed-write choice to renderers that open later', async () => {
   vi.stubGlobal('BroadcastChannel', FakeChannel);
   // 先重置模块再导入：模块级通道必须在本测试的注册表里创建，否则收不到
   // 晚开进程的 snapshot-request。
+  // reset-modules: 模拟第一个独立渲染进程，让模块级通道注册到当前测试的消息总线。
   vi.resetModules();
   const mod1 = await import('./useUsageChipCollapsed');
   mod1.__resetUsageChipCollapsedForTests();
@@ -100,6 +101,7 @@ it('replays a failed-write choice to renderers that open later', async () => {
 
   // 全新模块实例 = 晚开的渲染进程：其通道打开即请求快照，mod1 回发带 revision
   // 的 memory，mod2 经同一门禁采纳 —— 尽管 storage 仍写着展开。
+  // reset-modules: 模拟晚开的独立渲染进程，验证新通道请求并接收现有窗口快照。
   vi.resetModules();
   const mod2 = await import('./useUsageChipCollapsed');
   const view2 = renderHook(() => mod2.useUsageChipCollapsed());
@@ -116,6 +118,7 @@ it('replays a failed-write choice to renderers that open later', async () => {
 it('keeps local revisions monotonic when the OS clock moves backward', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
+  // reset-modules: 模拟全新渲染进程，令模块级通道连接此测试的消息总线。
   vi.resetModules();
   const { useUsageChipCollapsed, __resetUsageChipCollapsedForTests } = await import('./useUsageChipCollapsed');
   __resetUsageChipCollapsedForTests();
