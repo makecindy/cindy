@@ -134,6 +134,8 @@ export interface SessionControlLiveSession {
   getTurnGeneration(): number;
   requestGracefulStop(): Promise<SessionGracefulStopResult>;
   getTurnControlSnapshot(): SessionTurnControlSnapshot;
+  /** 运行期用量快照；只读其中的工作窗口（get_session_context_window 以实际生效的值为准）。 */
+  getUsageSnapshot?(): { contextWindow: number };
 }
 
 export interface SessionSteerTurnIdentity {
@@ -284,7 +286,10 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     if (!source) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This task has no model route with a context window yet.' };
     }
-    return { ok: true, contextWindow: projectSessionContextWindow(source) };
+    const runtimeWindow = deps.getLiveSession(params.targetSessionId)?.getUsageSnapshot?.().contextWindow;
+    return { ok: true, contextWindow: projectSessionContextWindow(
+      runtimeWindow === undefined ? source : { ...source, runtimeWindow },
+    ) };
   }
 
   async function setSessionContextWindow(params: {

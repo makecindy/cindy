@@ -84,6 +84,7 @@ import { EventLog, waitForAny } from '../eventLog';
 import { createExecServerShortcut, type ExecServerShortcutLayout } from './execServerShortcut';
 import { createExecServerStartupBatch } from './execServerStartupBatch';
 import { createGuestUsageMeter, type GuestUsageSample } from './guestUsage';
+import { hostedContextWindowBudget, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
 import {
   GROUP_SWITCH_STATE_KEY,
   newGroupSwitchToken,
@@ -294,6 +295,8 @@ export interface RemoteAgentHostDeps {
     start(input: PluginEngineHostedStartInput): Promise<AgentSessionHandle>;
   };
   startHosted(input: HostedStartInput): Promise<AgentSessionHandle>;
+  /** 本机线路上的任务预算收敛(换模型时用；启动时由 startHosted 自己收敛)。缺省 = 原样转给引擎。 */
+  settleContextWindowBudget?: HostedContextWindowBudgetResolver;
   forkHosted?(kind: RemoteAgentKind, options: ForkSdkSessionOptions): Promise<ForkSdkSessionResult>;
   /** Scope only synchronous common guest checks; per-task leases still run independently. */
   withPollAuthorizationSnapshot?<T>(read: () => T): T;
@@ -3884,6 +3887,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             nextProviderId = resolved;
             callArgs = [args[0], { ...(optsObject ?? {}), providerId: resolved }, ...args.slice(2)];
           }
+        }
+      }
+      // 控制端随换模型下发的任务预算：按本机这条线路再收敛一次(与启动同一口径，hostedStartOptions.ts)，
+      // 不越过执行端线路的上限；收敛不出值时清掉，引擎回退本机默认窗口。插件引擎自己管窗口。
+      if (method === 'setModel' && !pluginEngineRun && deps.settleContextWindowBudget) {
+        const opts = callArgs[1];
+        if (opts && typeof opts === 'object' && !Array.isArray(opts)
+          && typeof (opts as { contextWindowBudget?: unknown }).contextWindowBudget === 'number') {
+          const settled = hostedContextWindowBudget(
+            { model: String(callArgs[0]), contextWindowBudget: (opts as { contextWindowBudget: number }).contextWindowBudget },
+            builtinKindOf(run.kind), nextProviderId ?? run.providerId ?? null, deps.settleContextWindowBudget,
+          );
+          callArgs = [callArgs[0], { ...opts, contextWindowBudget: settled.contextWindowBudget ?? null }, ...callArgs.slice(2)];
         }
       }
       let isAsyncQuestionAnswer = false;

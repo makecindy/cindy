@@ -3096,6 +3096,9 @@ export function getMaker(): Maker {
     installRemoteAgentHost({
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
+      // 同账号另一台电脑带来的任务预算按本机线路收敛，与本机任务启动同一口径。
+      settleContextWindowBudget: (kind, providerId, model, budget) =>
+        resolveConfiguredContextWindow(getActiveCatalog(), kind, providerId, model, budget),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     });

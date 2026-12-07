@@ -283,7 +283,7 @@ export interface RemoteHandleDeps {
   /** 本机 MCP 身份引用的 vendorOptions 同步更新。 */
   onVendorOptions?: (patch: Record<string, unknown>) => void;
   /** 模型 / 推理强度 / 快速模式 / 思考开关变化(连回对方时按最新值打开)。 */
-  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort }) => void;
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
   onEffort?: (effort: Effort) => void;
   onFastMode?: (enabled: boolean | 'ultrafast') => void;
   onThinkingEnabled?: (enabled: boolean) => void;

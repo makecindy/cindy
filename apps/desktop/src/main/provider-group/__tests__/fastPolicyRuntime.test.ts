@@ -338,7 +338,7 @@ async function installDirectHost() {
   // Host snapshot preparation persists the membership baseline before admission.
   // Use the real ledger on initial install and restart; never bypass its cleanup fence.
   await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
-  installRemoteAgentHost({ userDataDir: path.join(temporary, state.owner),
+  installRemoteAgentHost({ settleContextWindowBudget: () => null, userDataDir: path.join(temporary, state.owner),
     getMaker: () => { throw Error('Allocation must not start an agent on O'); } });
 }
 const allocate = (sessionId: string) => state.hostDeps!.directGuestExecution!.allocate(guestPeer,
@@ -1429,7 +1429,7 @@ describe('directRoutes capacity governance and observability', () => {
     state.direct = true;
     state.usage = createProviderShareUsageStore(usageFile());
     await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
-    installRemoteAgentHost({
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
       userDataDir: path.join(temporary, state.owner),
       getMaker: () => { throw Error('Allocation must not start an agent on O'); },
       directRouteLimits: { maxStandbyRoutesPerExecutor: 1 },
@@ -1463,7 +1463,7 @@ describe('directRoutes capacity governance and observability', () => {
       state.direct = true;
       state.usage = createProviderShareUsageStore(usageFile());
       await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
-      installRemoteAgentHost({
+      installRemoteAgentHost({ settleContextWindowBudget: () => null,
         userDataDir: path.join(temporary, state.owner),
         getMaker: () => { throw Error('Allocation must not start an agent on O'); },
         directRouteLimits: { maxRoutes: 3, maxStandbyRoutes: 2 },
@@ -1534,7 +1534,7 @@ describe('directRoutes capacity governance and observability', () => {
     };
     state.usage = createProviderShareUsageStore(usageFile());
     await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
-    installRemoteAgentHost({
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
       userDataDir: path.join(temporary, state.owner),
       getMaker: () => { throw Error('Allocation must not start an agent on O'); },
       directRouteLimits: { maxRoutes: 10, maxStandbyRoutes: 4, maxStandbyRoutesPerExecutor: 1 },
@@ -1561,7 +1561,7 @@ describe('directRoutes capacity governance and observability', () => {
     // receipt ledger still holds the unexpired standby grant; standby headroom must stay enforced.
     const delegateCallsBeforeRestart = state.delegateCalls.length;
     disposeRemoteAgentHost();
-    installRemoteAgentHost({
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
       userDataDir: path.join(temporary, state.owner),
       getMaker: () => { throw Error('Allocation must not start an agent on O'); },
       directRouteLimits: { maxRoutes: 10, maxStandbyRoutes: 4, maxStandbyRoutesPerExecutor: 1 },
@@ -1582,7 +1582,7 @@ describe('directRoutes capacity governance and observability', () => {
     state.direct = true;
     state.usage = createProviderShareUsageStore(usageFile());
     await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
-    installRemoteAgentHost({
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
       userDataDir: path.join(temporary, state.owner),
       getMaker: () => { throw Error('Allocation must not start an agent on O'); },
       directRouteLimits: { maxRoutes: 2, maxStandbyRoutes: 1 },
@@ -1657,7 +1657,7 @@ describe('directRoutes capacity governance and observability', () => {
     };
     state.usage = createProviderShareUsageStore(usageFile());
     await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
-    installRemoteAgentHost({
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
       userDataDir: path.join(temporary, state.owner),
       getMaker: () => { throw Error('Allocation must not start an agent on O'); },
       directRouteLimits: { maxRoutes: 10, maxStandbyRoutes: 4, maxStandbyRoutesPerExecutor: 1 },
@@ -1737,7 +1737,7 @@ describe('directRoutes capacity governance and observability', () => {
       markDirectReceiptRouteRevoked: async (route: any) => { routes.delete(`${route.sessionId}:${route.generation}`); },
       flush: async () => {},
     } as unknown as ProviderShareUsageStore;
-    installRemoteAgentHost({
+    installRemoteAgentHost({ settleContextWindowBudget: () => null,
       userDataDir: path.join(temporary, state.owner),
       getMaker: () => { throw Error('Allocation must not start an agent on O'); },
     });

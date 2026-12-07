@@ -728,6 +728,8 @@ async function prepareAndStartRemoteAgentSession(
   let effort = opts.effort;
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;
+  /** 任务预算：换模型时按目标路由重新下发过就用新值，不退回启动时的旧值。 */
+  let contextWindowBudget = opts.contextWindowBudget;
   let libraryRoot: string | null | undefined;
   let autoReviewFallback = false;
   /** setVendorOptions 改过的内容：对方进程里的状态，连回后再告诉它一次。 */
@@ -1282,6 +1284,7 @@ async function prepareAndStartRemoteAgentSession(
       effort: typeof state.effort === 'string' ? state.effort as Effort : effort,
       fastMode: (typeof state.fastMode === 'boolean' || state.fastMode === 'ultrafast') ? state.fastMode : fastMode,
       thinkingEnabled,
+      contextWindowBudget,
       permissionMode,
       planMode: typeof state.planMode === 'boolean' ? state.planMode : planMode,
       ...openedDirs,
@@ -1289,7 +1292,7 @@ async function prepareAndStartRemoteAgentSession(
       resumeSessionId: resumeId,
       codexHistoryHasProductPrompt: historyHasProductPrompt,
     };
-    for (const key of ['resumeSessionId', 'codexHistoryHasProductPrompt', 'effort', 'fastMode', 'thinkingEnabled', 'providerId'] as const) {
+    for (const key of ['resumeSessionId', 'codexHistoryHasProductPrompt', 'effort', 'fastMode', 'thinkingEnabled', 'providerId', 'contextWindowBudget'] as const) {
       if (next[key] === undefined) delete next[key];
     }
     return next;
@@ -1728,6 +1731,8 @@ async function prepareAndStartRemoteAgentSession(
           model = next;
           if (modelOpts?.providerId !== undefined) providerId = modelOpts.providerId;
           if (modelOpts?.effort) effort = modelOpts.effort;
+          // null = 目标路由不带预算(回到默认窗口)。
+          if (modelOpts?.contextWindowBudget !== undefined) contextWindowBudget = modelOpts.contextWindowBudget ?? undefined;
         },
         onEffort: (next) => {
           effort = next;

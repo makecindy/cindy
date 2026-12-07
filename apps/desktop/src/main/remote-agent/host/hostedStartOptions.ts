@@ -1,5 +1,32 @@
 import { LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
+import type { RemoteAgentKind } from '@cindy/device-link';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import type { HostedStartInput } from './runHost.js';
+
+/** This computer's settlement of a budget for one of its routes (null = it cannot settle one). */
+export type HostedContextWindowBudgetResolver = (
+  kind: RemoteAgentKind,
+  providerId: string | null,
+  model: string,
+  budget: number,
+) => number | null;
+
+/**
+ * 控制端带来的任务预算 → 本机内置引擎实际用的预算：按本机为这个任务绑定的线路和本机目录再收敛一次，
+ * 与本机任务启动同一口径(sessionContextBudgetCore.ts)，不越过这条线路的上限。收敛不出值时不带，
+ * 引擎回退本机默认窗口。插件引擎自己管窗口，不走这里。
+ */
+export function hostedContextWindowBudget(
+  options: Pick<HostedStartInput['options'], 'contextWindowBudget' | 'model'>,
+  kind: RemoteAgentKind,
+  providerId: string | null,
+  resolve: HostedContextWindowBudgetResolver,
+): { contextWindowBudget?: number } {
+  const requested = normalizeContextWindowBudget(options.contextWindowBudget);
+  if (requested === null) return {};
+  const settled = normalizeContextWindowBudget(resolve(kind, providerId, options.model, requested));
+  return settled === null ? {} : { contextWindowBudget: settled };
+}
 
 /** 对方任务的启动选项 → 本机 Agent 的启动选项(工作目录是影子目录，工具经隧道回到对方)。 */
 export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): StartSessionOptions {
