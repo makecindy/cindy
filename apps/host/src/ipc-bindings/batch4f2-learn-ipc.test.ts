@@ -10,6 +10,7 @@ import { deliverHostPluginPush } from '../../../desktop/src/main/hostPluginPushD
 import { createLearnPorts } from '../agent/learn-ports.js';
 import { captureHostLearnStorage } from '../agent/learn-storage.js';
 import { readHostMemorySettings } from '../agent/memory-settings.js';
+import { recoverSkillInstalls } from '../../../desktop/src/main/skillhub/installTransaction.js';
 import { withLock as withSkillRegistryLock } from '../../../desktop/src/main/skillhub/registry/lock.js';
 import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
 import { computeProposalFingerprint } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
@@ -109,7 +110,8 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
       market: () => async () => assert.fail('unexpected network call'),
       pendingHandoff: { peek: async () => null, consume() {} },
       insertMessage: createHostMessageStore({ getOwner: () => database, publish() {}, commitMediaRefs: async () => null }),
-      sessionCreated() {}, getAppLocale: () => 'zh-CN', recoverInstalls: () => undefined,
+      sessionCreated() {}, getAppLocale: () => 'zh-CN',
+      recoverInstalls: stamp => recoverSkillInstalls(stamp.dataOwnerId, gate, error => { throw error; }),
   };
   const learn = createHostLearnRuntime({
     ...storageDeps,
@@ -517,22 +519,30 @@ test('a same-owner hold after the durable install keeps the applied receipt', { 
   const f = await fixture(t);
   const skillName = 'hold-after-install';
   const proposal = f.proposal(skillName, skillName);
+  const legacy = path.join(f.home, '.claude', 'skills', skillName);
+  fs.mkdirSync(legacy, { recursive: true });
+  const original = 'Original Claude Skill';
+  fs.writeFileSync(path.join(legacy, 'SKILL.md'), original);
   const fingerprint = computeProposalFingerprint((await collectLearnProposalFiles(proposal)).files);
   f.seed({ ...seedRun(skillName, 'awaiting-review'), skillName, proposalFingerprint: fingerprint });
   await f.invoke('get-proposal-diff', { runId: skillName });
   const holdStarted = Promise.withResolvers<void>();
+  let heldOnce = false;
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
     rename(from, to);
-    if (String(to).includes('install-switches') && String(to).endsWith('.json')
+    if (!heldOnce && String(to).includes('install-switches') && String(to).endsWith('.json')
       && JSON.parse(fs.readFileSync(to, 'utf8')).entry) {
+      heldOnce = true;
       queueMicrotask(() => { holdStarted.resolve(); void f.hold(); });
     }
   });
-  const result = await f.invoke<{ absolutePath: string }>('apply', { runId: skillName });
+  const result = await f.invoke<{ absolutePath: string; replacedBackupPath?: string }>('apply', { runId: skillName });
   await holdStarted.promise;
   assert.equal(f.status(), 200);
   assert.match(fs.readFileSync(path.join(result.absolutePath, 'SKILL.md'), 'utf8'), /Release checks/);
+  assert.equal(result.replacedBackupPath?.startsWith(path.join(path.dirname(f.history), 'backups') + path.sep), true);
   await f.release();
   assert.equal((await list(f)).runs[0]?.status, 'applied');
+  assert.equal(fs.readFileSync(path.join(result.replacedBackupPath!, 'SKILL.md'), 'utf8'), original);
 });

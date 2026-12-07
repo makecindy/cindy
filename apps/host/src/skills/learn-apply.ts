@@ -76,6 +76,9 @@ export function createHostLearnApply(scope: Storage, authorId: string) {
       verifyProposal(copied, reviewedProposalFingerprint);
     };
     const installedAt = Math.floor(Date.now() / 1000);
+    const result = (backup?: string): ApplyProposalResult => ({
+      name: skillName, absolutePath: target, ...(backup ? { replacedBackupPath: backup } : {}),
+    });
     const backup = await runInstallTransaction({
       ownerId: scope.ownerId,
       original,
@@ -97,11 +100,11 @@ export function createHostLearnApply(scope: Storage, authorId: string) {
       version: '0.1.0', origin: 'learned', authorId, folderHash, installedAt, updatedAt: installedAt, provenance,
     }), {
       name: skillName, preserveLearnLegacy: true,
-      onCommit: () => {
+      onCommit: backupPath => {
         committed = true;
-        onCommit?.({ name: skillName, absolutePath: target });
+        onCommit?.(result(backupPath));
       },
     });
-    return { name: skillName, absolutePath: target, ...(backup ? { replacedBackupPath: backup } : {}) };
+    return result(backup);
   };
 }
