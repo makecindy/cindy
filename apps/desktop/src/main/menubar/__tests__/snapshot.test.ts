@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
-import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
+import { ANTIGRAVITY_LOGO, familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
 import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
   allModelsDiffer,
@@ -15,7 +15,8 @@ import {
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
 import { codexSource, pluginEngineSource } from '../collect';
-import { buildAgentIslandQuota } from '../../agent-island/quota';
+import { getAgentIslandQuotaChipWidth, getAgentIslandQuotaTextWidth } from '../../../shared/agentIsland';
+import { buildAgentIslandQuota, buildAgentIslandQuotaForOverview } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
 const NOW = Date.UTC(2026, 9, 11, 3, 0, 0);
@@ -2244,4 +2245,261 @@ describe('buildMenubarView All models tab', () => {
     expect(distant).toMatchObject({ fill: 0.5 });
     expect(distant?.cycleFill).toBeUndefined();
   });
+});
+
+it('projects dual-period windows by selected model group without borrowing across groups', () => {
+  const window = (label: string, windowMinutes: number, usedPercent: number, resetsAtMs = NOW + HOUR) => ({
+    kind: windowMinutes === 10_080 ? 'week' as const : 'session' as const,
+    label, windowMinutes, usedPercent, resetsAtMs,
+  });
+  const agy = (id: string, windows: MenubarSubscriptionInput['windows']) =>
+    codex(id, 0, { family: 'plugin', logoSvg: ANTIGRAVITY_LOGO, windows });
+  const data = input([
+    agy('agy-one', [
+      { ...window('Gemini Models · 5h', 300, 24), windowMinutes: 0 },
+      window('Gemini Models · weekly', 10_080, 60),
+      window('Claude and GPT Models · 5h', 300, 95),
+      window('Claude and GPT Models · weekly', 10_080, 100),
+    ]),
+    agy('agy-two', [
+      window('Gemini · 5h', 300, 91),
+      window('Gemini · weekly', 10_080, 37),
+    ]),
+    agy('agy-expired', [
+      window('Gemini Models · 5h', 300, 100, NOW),
+      window('Gemini Models · weekly', 10_080, 27),
+      window('Claude and GPT Models · 5h', 300, 50),
+      window('Claude and GPT Models · weekly', 10_080, 40),
+    ]),
+    codex('codex', 21, { windows: [window('5h', 300, 2), window('weekly', 10_080, 21)] }),
+  ]);
+  const defaultView = buildMenubarView(data);
+  // Without an explicit group preference, multi-pool accounts follow MenubarDetail.defaultGroupId
+  // instead of hardcoding Gemini.
+  const defaultItems = buildAgentIslandQuotaForOverview(defaultView, data);
+  expect(defaultItems.find(({ id }) => id === 'agy-one')?.text).toBe('5/0%');
+
+  // When a shared model-group preference (#14447) selects Gemini in MenubarDetail, the island
+  // projects that group's 5h/weekly windows, never borrows another group's 5h window, and still
+  // preserves the menu bar's lowest source identity and short compactText fallback.
+  const preferredView = {
+    ...defaultView,
+    details: {
+      ...defaultView.details,
+      'agy-one': { ...defaultView.details['agy-one'], defaultGroupId: 'gemini models' },
+      'agy-expired': { ...defaultView.details['agy-expired'], defaultGroupId: 'gemini models' },
+    },
+  };
+  const items = buildAgentIslandQuotaForOverview(preferredView, data);
+  expect(items.map(({ id, text }) => [id, text])).toEqual([
+    ['agy-one', '76/40%'],
+    ['agy-two', '9/63%'],
+    ['agy-expired', '–/73%'],
+    ['codex', '98/79%'],
+  ]);
+  const three = items.filter(({ id }) => id !== 'agy-expired');
+  expect(three.reduce((width, item) => width + item.width, 2 * 8)).toBeLessThanOrEqual(328 - 44);
+  expect(three[2]?.accessibilityLabel).toContain('5-hour 98% · Weekly 79%');
+  expect(items[0]?.periodLevels).toEqual({ fiveHours: 'white', week: 'normal' });
+  const baseLowest = buildAgentIslandQuota(preferredView).find(({ lowest }) => lowest);
+  const projectedLowest = items.find(({ lowest }) => lowest);
+  expect(projectedLowest?.id).toBe(baseLowest?.id);
+  expect(projectedLowest?.compactText).toBe(defaultView.statusTextByMode.lowest);
+  expect(items[1]?.periodLevels).toEqual({ fiveHours: 'error', week: 'white' });
+  expect(items[1]?.resetLabel).toMatch(/^5-hour resets/);
+  expect(items[2]?.resetLabel).toMatch(/^Weekly resets/);
+  expect(items[3]?.resetLabel).toMatch(/^5-hour resets/);
+  expect(defaultView.sources.find(({ id }) => id === 'agy-one')?.value).toBe('0');
+  const hidden = input(data.sources, { settings: { hidden: ['agy-two'] } });
+  expect(buildAgentIslandQuotaForOverview(buildMenubarView(hidden), hidden).some(({ id }) => id === 'agy-two')).toBe(false);
+});
+
+it('keeps the short single-percentage compactText and textWidth for narrow notch fallback', () => {
+  const data = input([
+    codex('codex', 92, {
+      windows: [
+        { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 91, resetsAtMs: NOW + HOUR },
+        { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 92, resetsAtMs: NOW + DAY },
+      ],
+    }),
+  ]);
+  const [item] = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+  expect(item).toMatchObject({
+    text: '9/8%',
+    lowest: true,
+    compactText: '8%',
+    width: getAgentIslandQuotaChipWidth('9/8%'),
+    textWidth: getAgentIslandQuotaTextWidth('8%'),
+  });
+  expect(item!.textWidth).toBeLessThanOrEqual(25);
+});
+
+it('parses bullet and pipe pool separators and retains reset metadata on reserve-backed accounts', () => {
+  const pluginBullet = codex('agy-bullet', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: 'Gemini • 5h', windowMinutes: 0, usedPercent: 20, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'Gemini • weekly', windowMinutes: 10_080, usedPercent: 40, resetsAtMs: NOW + DAY },
+      { kind: 'session', label: 'Claude | 5h', windowMinutes: 0, usedPercent: 95, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'Claude | weekly', windowMinutes: 10_080, usedPercent: 10, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const reserveCodex = codex('codex-reserve', 100, {
+    credits: 61_800,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 100, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 100, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const data = input([pluginBullet, reserveCodex]);
+  const view = buildMenubarView(data);
+  const preferredView = {
+    ...view,
+    details: {
+      ...view.details,
+      'agy-bullet': { ...view.details['agy-bullet'], defaultGroupId: 'gemini' },
+    },
+  };
+  const items = buildAgentIslandQuotaForOverview(preferredView, data);
+  expect(items.find(({ id }) => id === 'agy-bullet')?.text).toBe('80/60%');
+  const reserveItem = items.find(({ id }) => id === 'codex-reserve');
+  expect(reserveItem).toMatchObject({
+    text: '61.8K credits',
+    accountLabel: 'codex-reserve',
+  });
+  expect(reserveItem?.resetLabel).toMatch(/^5-hour resets/);
+  expect(reserveItem?.periodLevels).toBeUndefined();
+});
+
+it('isolates windows by explicit models scope and shows reading age instead of stale reset times', () => {
+  const scopedPlugin = codex('plugin-models', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 80, resetsAtMs: NOW + HOUR, models: ['model-a'] },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 30, resetsAtMs: NOW + DAY, models: ['model-b'] },
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 99, resetsAtMs: NOW + HOUR, models: [] },
+    ],
+  });
+  const staleRemote = codex('remote-codex', 25, {
+    device: { id: 'mac-mini', name: 'Mac mini' },
+    lastSeenAtMs: NOW - 2 * HOUR,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 10, resetsAtMs: NOW + 3 * HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 25, resetsAtMs: NOW + 4 * DAY },
+    ],
+  });
+  const data = input([scopedPlugin, staleRemote]);
+  const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+
+  // model-b weekly is primary; model-a's 5h window and empty-models window must not pair with it.
+  expect(items.find(({ id }) => id === 'plugin-models')?.text).toBe('–/70%');
+
+  // Offline remote reading keeps its reading age instead of presenting a stale future reset date.
+  const staleItem = items.find(({ id }) => id === 'remote-codex');
+  expect(staleItem).toMatchObject({ text: '90/75%', stale: true });
+  expect(staleItem?.resetLabel).toMatch(/^Updated /);
+  expect(staleItem?.resetLabel).not.toMatch(/resets/i);
+});
+
+it('retains shared windows alongside scoped models and keeps stale age when non-5h/weekly windows remain', () => {
+  const sharedPlusScoped = codex('plugin-shared-scoped', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 15, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 45, resetsAtMs: NOW + DAY, models: ['model-a'] },
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 95, resetsAtMs: NOW + HOUR, models: ['model-b'] },
+    ],
+  });
+  const staleMonthly = codex('remote-monthly', 35, {
+    device: { id: 'mac-studio', name: 'Mac Studio' },
+    lastSeenAtMs: NOW - 2 * DAY,
+    windows: [
+      { kind: 'custom', label: 'Monthly', windowMinutes: 43_200, usedPercent: 35, resetsAtMs: NOW + 10 * DAY },
+    ],
+  });
+  const staleExpired = codex('remote-expired', 35, {
+    device: { id: 'mac-studio', name: 'Mac Studio' },
+    lastSeenAtMs: NOW - 2 * DAY,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 10, resetsAtMs: NOW - HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 35, resetsAtMs: NOW - HOUR },
+    ],
+  });
+  const data = input([sharedPlusScoped, staleMonthly, staleExpired]);
+  const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+
+  // Shared 5h (85%) pairs with primary model-a weekly (55%), while unrelated model-b 5h is excluded.
+  expect(items.find(({ id }) => id === 'plugin-shared-scoped')?.text).toBe('85/55%');
+
+  // Stale remote accounts without 5h/weekly windows still keep their reading age.
+  const staleMonthlyItem = items.find(({ id }) => id === 'remote-monthly');
+  expect(staleMonthlyItem).toMatchObject({ stale: true, accountLabel: 'remote-monthly · Mac Studio' });
+  expect(staleMonthlyItem?.resetLabel).toMatch(/^Updated /);
+
+  // Fully expired remote windows produce fill: null in MenubarView and stay omitted on the island.
+  expect(items.find(({ id }) => id === 'remote-expired')).toBeUndefined();
+});
+
+it('falls back to weekly reset when 5-hour window has not started, and keeps unlabeled shared windows / case-sensitive model scopes', () => {
+  const unstartedShort = codex('codex-unstarted-5h', 50, {
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 0, resetsAtMs: null },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 50, resetsAtMs: NOW + 3 * DAY },
+    ],
+  });
+  const bothUnstarted = codex('codex-both-unstarted', 0, {
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 0, resetsAtMs: null },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 0, resetsAtMs: null },
+    ],
+  });
+  const sharedUnlabeledShort = codex('plugin-shared-5h', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 12, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'Gemini · weekly', windowMinutes: 10_080, usedPercent: 40, resetsAtMs: NOW + DAY },
+      { kind: 'week', label: 'Claude · weekly', windowMinutes: 10_080, usedPercent: 20, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const caseSensitiveModels = codex('plugin-case-models', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 85, resetsAtMs: NOW + HOUR, models: ['Foo'] },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 30, resetsAtMs: NOW + DAY, models: ['foo'] },
+    ],
+  });
+  const sharedWeeklyWithScopedShort = codex('plugin-shared-week', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 25, resetsAtMs: NOW + HOUR, models: ['model-a'] },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 40, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const data = input([unstartedShort, bothUnstarted, sharedUnlabeledShort, caseSensitiveModels, sharedWeeklyWithScopedShort]);
+  const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+
+  // Unstarted 5h window (resetsAtMs: null) falls back to the weekly window's real reset date.
+  expect(items.find(({ id }) => id === 'codex-unstarted-5h')?.resetLabel).toMatch(/^Weekly resets · \d/);
+  // When neither window has started, show localized "Starts on use" instead of a dash.
+  expect(items.find(({ id }) => id === 'codex-both-unstarted')?.resetLabel).toBe('5-hour resets · Starts on use');
+  // Unlabeled shared 5h window stays paired with the selected named weekly pool (Gemini 60%).
+  expect(items.find(({ id }) => id === 'plugin-shared-5h')?.text).toBe('88/60%');
+  // Case-distinct model IDs ("Foo" vs "foo") are kept separate and never paired across scopes.
+  expect(items.find(({ id }) => id === 'plugin-case-models')?.text).toBe('–/70%');
+  // Shared weekly window stays paired with a model-scoped 5h window instead of dropping it.
+  expect(items.find(({ id }) => id === 'plugin-shared-week')?.text).toBe('75/60%');
+});
+
+it.each([
+  [51, 'white'], [50.4, 'white'], [50, 'normal'], [31, 'normal'], [30.4, 'normal'], [30, 'warn'], [11, 'warn'], [10.4, 'warn'], [10, 'error'],
+] as const)('uses the four island colors at %s%% remaining', (remaining, level) => {
+  const data = input([codex('codex', 100 - remaining)]);
+  const [item] = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+  expect(item?.periodLevels?.week).toBe(level);
 });
