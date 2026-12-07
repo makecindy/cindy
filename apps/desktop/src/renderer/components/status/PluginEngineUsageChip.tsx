@@ -80,7 +80,15 @@ function interpolateRemaining(text: string, remaining: React.ReactNode): React.R
   );
 }
 
-function renderSegmentedLabel(segments: React.ReactNode[]): React.ReactNode {
+function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.ReactNode {
+  if (wrap) return segments.map((seg, i) => (
+    <span key={i} className="inline-flex min-h-5 items-center whitespace-nowrap tabular-nums">
+      {seg}
+      {i < segments.length - 1 && (
+        <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
+      )}
+    </span>
+  ));
   return segments.map((seg, i) => (
     <React.Fragment key={i}>
       {i > 0 && (
@@ -112,14 +120,17 @@ export function PluginEngineUsageChip({
   modelId,
   modelName,
   mixedBalance = null,
+  compact = false,
   sessionInitialMoney = null,
   sessionInitialCostUsd = null,
   sessionInitialUsdApproximate = false,
   sessionInitialTokens = null,
   routingContext = null,
 }: {
-  /** 任务绑着路由、或这个引擎在本机有几个账号时，它成员的混合余额(任务视图读好交进来)：给了就写平均余额。 */
+  /** 任务绑着路由、或这个引擎在本机有几个账号时，它成员的混合余额(任务视图读好交进来)：宽窗展开成员，窄窗收起成综合百分比。 */
   mixedBalance?: RouteBalance | null;
+  /** 窄窗/紧凑面板（如 360px 副窗或 compact rail）下收起多账号并列展开，退回单个综合百分比。 */
+  compact?: boolean;
   engineKey: string;
   /** Task provider ID for usage attribution, including any host provider suffix. */
   providerId?: string | null;
@@ -539,9 +550,9 @@ export function PluginEngineUsageChip({
           </span>,
         ]
       : [];
-  // 路由或有几个账号的引擎：只写成员的平均余额，这一个账号各窗口的数不写(哪个快用完由路由去换)。
+  // 路由或有几个账号的引擎：宽窗展开显示各成员剩余百分比，窄窗收起成综合百分比，不写单个账号的各窗口明细(哪个快用完由路由去换)。
   const chipSegments = mixed
-    ? mixedBalanceSegments(mixed, t, now)
+    ? mixedBalanceSegments(mixed, t, now, { compact })
     : windowSegments.length > 0
       ? windowSegments
       : balanceSegments.length > 0
@@ -585,8 +596,11 @@ export function PluginEngineUsageChip({
     }
   }
 
+  const canWrapSegments = Boolean(mixed);
   const buttonClass = cn(
-    'inline-flex h-5 shrink-0 items-center',
+    canWrapSegments
+      ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
+      : 'inline-flex h-5 shrink-0 items-center',
     'text-12 font-medium leading-none tabular-nums',
     'text-[var(--msg-tool-card-chevron)] hover:text-foreground',
     'border-0 bg-transparent p-0 m-0',
@@ -595,7 +609,10 @@ export function PluginEngineUsageChip({
   );
 
   return (
-    <div ref={chipRef} className="inline-flex h-5 shrink-0 items-center gap-3">
+    <div
+      ref={chipRef}
+      className={cn('inline-flex items-center gap-3', canWrapSegments ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
+    >
       <Popover
         open={popoverOpen}
         onOpenChange={(open) => {
@@ -637,7 +654,7 @@ export function PluginEngineUsageChip({
             aria-label={t('quotaCard.usageTitle')}
             data-testid="task-usage-trigger"
           >
-            {renderSegmentedLabel(chipSegments)}
+            {renderSegmentedLabel(chipSegments, canWrapSegments)}
           </button>
         </PopoverTrigger>
         <div ref={setPopoverPortalHost} className="contents" />

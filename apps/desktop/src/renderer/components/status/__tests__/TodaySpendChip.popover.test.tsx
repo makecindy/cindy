@@ -1975,13 +1975,14 @@ describe('TodaySpendChip Claude subscription popover', () => {
   });
 });
 
-// 2026-11-30 用户裁决：任务选的是一条路由(或有几个账号的供应商)时，右下角只写这条路由一共「剩余 N%」——不写「平均」、不写
-// 重置时间，也不写任务此刻落在的那个账号的窗口；哪个账号快用完由路由去换、不提醒，只在有额度可以尽情用(快重置、还用不完)时多一个小饼图。
-// 悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额，再是全部来源。
+// 2026-11-30 用户裁决 + 任务右下角分账号展开：任务选的是一条路由(或有几个账号的供应商)时，右下角按成员并列写出各来源的
+// 剩余百分比(「剩余 80% · 4%」)——不写「平均」、不写重置时间，也不写任务此刻落在的那个账号的窗口；哪个账号快用完由路由去换、
+// 不在外面弹「暂时受限」，仅在有额度可以尽情用(快重置、还用不完)时多一个小饼图。悬停卡片最上面是路由的数，下面仍是正在用的
+// 这个账号和它各窗口的余额，再是全部来源。
 // 真实入口：TodaySpendChip 的 mixedBalance(余额由任务视图读好交进来，算法另有 routeBalances.test.tsx 约束)。
-// 覆盖缺口：此前指示器只会写单个账号的窗口。最小失败输入：一个 5 小时窗口已用完(被拒)的 Claude 账号 + 一份混合余额；
-// 再换成没给、读不到数的。失效后果：路由还有余量时指示器仍标红「暂时受限」，悬停看不到正在用的是哪个账号，
-// 或没有混合余额可写时把账号自己的窗口也弄丢。Tier: unit。
+// 覆盖缺口：此前指示器只写平均单数，把 80% 与 4% 混成「剩余 42%」。最小失败输入：一个 5 小时窗口已用完(被拒)的 Claude 账号
+// + 两成员混合余额(80%、4%)；再换成只有一个可读成员、以及没给/读不到数的情况。失效后果：多账号仍被折叠成误导性平均值，
+// 或路由还有余量时指示器标红「暂时受限」，或没有混合余额可写时把账号自己的窗口弄丢。Tier: unit。
 describe('TodaySpendChip mixed balance', () => {
   const exhausted: ClaudeSubscriptionUsageSnapshot = {
     source: 'oauth-endpoint',
@@ -2000,14 +2001,16 @@ describe('TodaySpendChip mixed balance', () => {
   };
   const props = { vendorKey: 'cc' as const, providerId: 'anthropic', modelId: 'claude-opus-5[1m]', sessionId: 'session-1' };
 
-  it('states what the route has left instead of the one account the task is on, and marks only quota about to expire unused', () => {
+  it('lists each member remaining percent instead of the route average, and marks only quota about to expire unused', () => {
     mocks.claudeSnapshot = exhausted;
     render(<TodaySpendChip {...props} mixedBalance={balance} />);
 
     const trigger = screen.getByTestId('task-usage-trigger');
-    expect(within(trigger).getByTestId('task-usage-mixed').getAttribute('data-mixed-remaining')).toBe('42');
-    // 只写「剩余 N%」：不写「平均」，不写重置时间。
-    expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
+    const mixedEl = within(trigger).getByTestId('task-usage-mixed');
+    expect(mixedEl.getAttribute('data-mixed-remaining')).toBe('42');
+    // 多成员按来源并列显示各自剩余百分比，不写「平均」和重置时间；仅低余量成员自身着色。
+    expect(mixedEl.textContent).toBe('剩余 80% · 4%');
+    expect([...mixedEl.querySelectorAll('[class*="quota-bar-crit"]')].map((el) => el.textContent)).toEqual(['4%']);
     expect(within(trigger).getByTestId('task-usage-expiring').textContent).toBe('modelGroups.balance.expiringShort');
     // 这个账号自己的窗口和「暂时受限」都不写在外面：换账号是路由的事。
     expect(trigger.textContent).not.toContain('5h');
@@ -2037,5 +2040,26 @@ describe('TodaySpendChip mixed balance', () => {
     expect(screen.queryByTestId('task-usage-mixed')).toBeNull();
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
     expect(openCardFromHover().card.querySelector('[data-testid="mixed-balance-header"]')).toBeNull();
+  });
+
+  it('collapses per-member expansion in narrow panes and allows non-Claude mixed balance chips to wrap', () => {
+    mocks.codexSnapshot = { primary: { usedPercent: 30 }, secondary: { usedPercent: 40 } };
+    render(
+      <TodaySpendChip
+        vendorKey="codex"
+        providerId="openai"
+        modelId="gpt-5.4"
+        sessionId="session-1"
+        mixedBalance={balance}
+        compact
+      />,
+    );
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
+    expect(within(trigger).getByTestId('task-usage-expiring').textContent).toBe('modelGroups.balance.expiringShort');
+    expect(trigger.className).toContain('flex-wrap');
+    expect(trigger.className).not.toContain('shrink-0');
+    expect(trigger.parentElement?.className).not.toContain('shrink-0');
   });
 });

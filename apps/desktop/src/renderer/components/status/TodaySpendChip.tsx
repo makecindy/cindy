@@ -946,6 +946,8 @@ interface TodaySpendChipProps {
    * features/model-groups/TaskMixedBalance.tsx)：给了就写平均余额，不写任务此刻落在的那一个账号。
    */
   mixedBalance?: RouteBalance | null;
+  /** 窄窗/紧凑面板（如 360px 副窗或 compact rail）下收起多账号并列展开，退回单个综合百分比。 */
+  compact?: boolean;
   /** 当前模型的显示名，用于智能路由归属头与模型切换消耗分组。 */
   modelName?: string | null;
   /** 智能路由托管与最近切换上下文，供悬浮卡片呈现选路归属、回退提示与跨供应商消耗。 */
@@ -966,6 +968,7 @@ export function TodaySpendChip({
   deviceLinkDeviceId,
   usageAccount = TASK_USAGE_ACCOUNT,
   mixedBalance = null,
+  compact = false,
   routingContext = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
@@ -2308,9 +2311,12 @@ export function TodaySpendChip({
   }
 
   if (mixed) {
-    // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
+    // 路由或有几个账号的供应商：宽窗按成员并列写出各来源剩余百分比和任务价值，窄窗收起成综合百分比，单个账号的窗口、限流与「快用完」不写在外面
     // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
-    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
+    labelNode = renderSegmentedLabel(
+      [...mixedBalanceSegments(mixed, t, windowLabelNowMs, { compact }), ...(sessionSegment ? [sessionSegment] : [])],
+      true,
+    );
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
@@ -2376,8 +2382,10 @@ export function TodaySpendChip({
 
   // 与 ContextCapacityRing 视觉对齐 (h-5 = 20px) + reset button UA 默认 padding/border。
   // tabular-nums 让 "$306 / $1.2k" 这类数字段的字符宽度等宽, 段间数字落点对齐。
+  // 混合余额（多账号展开 / 长语言文案 + 快过期 + 会话价值）与 Claude 订阅一样允许在窄行折行，不以 shrink-0 顶出底栏。
+  const canWrapSegments = isClaudeSubscription || Boolean(mixed);
   const buttonClass = cn(
-    isClaudeSubscription
+    canWrapSegments
       ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
       : 'inline-flex h-5 shrink-0 items-center',
     'text-12 font-medium leading-none tabular-nums',
@@ -2392,7 +2400,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', isClaudeSubscription ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
+      className={cn('inline-flex items-center gap-3', canWrapSegments ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         // Focusing Retry inside the portal must not start a read and disable

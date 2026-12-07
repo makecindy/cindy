@@ -15,20 +15,26 @@ export default {
     const label = async (id) => (await scenario(id).getByTestId('task-usage-trigger').textContent()) ?? '';
     const remaining = (percent) => ui.t('quotaCard.remainingPercent', { percent });
     await scenario('calm').getByTestId('task-usage-mixed').waitFor();
-    // 2026-11-30 user decision: one number, "N% left"; no "average", no reset time on the label.
-    assert.ok((await label('calm')).startsWith(await remaining(72)), `the label reads what is left: ${await label('calm')}`);
+    // Task bottom-right lists per-member remaining percents (no "average", no reset time); >4 members collapse to 3 + "+N".
+    assert.ok((await label('calm')).includes('70% · 82% · 64%'), `the label lists each member: ${await label('calm')}`);
+    assert.ok((await label('many-expiring')).includes('71% · 64% · 80% · +3'), `>4 members collapse to +N: ${await label('many-expiring')}`);
+    assert.ok((await label('pool')).includes('35% · 61%'), `the pool label lists active members: ${await label('pool')}`);
     for (const id of ['calm', 'current-low', 'one-expiring', 'little-expiring', 'many-expiring', 'pool', 'route-low']) {
       assert.doesNotMatch(await label(id), /\d\s*(小时|分钟|天)/, `no countdown on the label of ${id}`);
     }
-    // An account running low is the route's business: no mark outside, the number keeps its colour.
+    // An account running low adds no expiring/rail warning; only its own percentage carries the crit tint in the task indicator.
     assert.equal(await scenario('current-low').getByTestId('task-usage-expiring').count(), 0);
     assert.equal(await scenario('current-low').locator('[data-rail-item] [data-quota-warning], [data-rail-item] [data-pool-reset-soon]').count(), 0);
-    assert.equal(await scenario('current-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar"]').count(), 0);
-    // Only the whole route running out colours the number.
-    assert.equal(await scenario('route-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar-crit"]').count(), 1);
+    assert.deepEqual(
+      await scenario('current-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar-crit"]').allTextContents(),
+      ['6%'],
+    );
+    // Every member in route-low (4%, 12%, 5%) carries its own quota level color.
+    assert.equal(await scenario('route-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar-crit"]').count(), 2);
+    assert.equal(await scenario('route-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar-warn"]').count(), 1);
     // Quota that will still be left when it refills: the same single mark whether it is one share or six. The mark is a
     // small pie whose teal slice is the part still unused (its share of the pool), so a glance tells how much there is to
-    // use freely; nothing is yellow or red anywhere: this invites the user to go ahead, it is not an alarm (2026-12-05).
+    // use freely; nothing on the use-freely mark itself is yellow or red: this invites the user to go ahead, it is not an alarm (2026-12-05).
     for (const [id, left] of [['one-expiring', 65], ['little-expiring', 22], ['many-expiring', 70], ['pool', 61]]) {
       const mark = scenario(id).getByTestId('task-usage-expiring');
       assert.equal(await mark.count(), 1);
@@ -46,7 +52,14 @@ export default {
       assert.equal(await header.getAttribute('data-quota-left-pie'), String(left));
       assert.equal((await header.boundingBox()).width, 8);
       assert.equal((await mark.locator('[data-quota-left-pie]').boundingBox()).width, 8);
-      assert.equal(await scenario(id).locator('[class*="quota-bar-crit"], [class*="quota-bar-warn"]').count(), 0, `nothing yellow or red on ${id}`);
+      assert.equal(await mark.locator('[class*="quota-bar-crit"], [class*="quota-bar-warn"]').count(), 0, `nothing yellow or red on expiring mark of ${id}`);
+      assert.equal(await scenario(id).locator('[data-rail-item] [class*="quota-bar-crit"], [data-rail-item] [class*="quota-bar-warn"], [data-mixed-balance-summary] [class*="quota-bar-crit"], [data-mixed-balance-summary] [class*="quota-bar-warn"]').count(), 0, `nothing yellow or red on rail/summary of ${id}`);
+      if (id === 'little-expiring') {
+        assert.deepEqual(await scenario(id).getByTestId('task-usage-mixed').locator('[class*="quota-bar-warn"]').allTextContents(), ['22%']);
+        assert.equal(await scenario(id).getByTestId('task-usage-mixed').locator('[class*="quota-bar-crit"]').count(), 0);
+      } else {
+        assert.equal(await scenario(id).locator('[class*="quota-bar-crit"], [class*="quota-bar-warn"]').count(), 0, `nothing yellow or red on ${id}`);
+      }
       assert.equal(await mark.locator('[class*="quota-bar-spare"]').count(), 1, `the pie of ${id} is the use-freely teal`);
       assert.equal(await scenario(id).locator('svg.lucide-hourglass').count(), 0);
     }
