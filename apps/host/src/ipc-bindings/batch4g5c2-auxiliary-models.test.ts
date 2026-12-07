@@ -38,6 +38,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -108,7 +109,7 @@ function treeFingerprint(root: string): string[] {
 }
 
 /** A local Cindy AI gateway: records each chat request and answers as the scenario says. */
-async function mockGateway(t: TestContext) {
+async function mockGateway(onCleanup: (cleanup: () => Promise<void>) => void) {
   const requests: { path: string | undefined; model: unknown }[] = [];
   let onRequest: (body: unknown, count: number) => Promise<Reply> = async () => ({ status: 200 });
   const server = http.createServer((req, res) => {
@@ -125,8 +126,15 @@ async function mockGateway(t: TestContext) {
     });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  onCleanup(() => closeServer(server));
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, requests, set(fn: typeof onRequest) { onRequest = fn; } };
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
 }
 
 /**
@@ -135,17 +143,26 @@ async function mockGateway(t: TestContext) {
  */
 async function createHarness(t: TestContext, options: { realRoutes?: boolean; claudeBinary?: string } = {}) {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-'));
-  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  const cleanups: Array<() => void | Promise<void>> = [];
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups.reverse()) {
+      try { await cleanup(); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Host auxiliary model fixture cleanup failed');
+  });
+  cleanups.push(() => fs.rmSync(profileDir, { recursive: true, force: true }));
   configureUserDataDir(profileDir);
   configureHostOwner({ userDataDir: profileDir, ownerId: OWNER });
-  t.after(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
+  cleanups.push(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
   // Model Access v3 always names its models (active-catalog.ts).
   setXdGatewayModels([
     { id: 'fixture/first', name: 'Fixture First', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
     { id: 'fixture/second', name: 'Fixture Second', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
   ]);
-  t.after(() => setXdGatewayModels([]));
-  const gateway = await mockGateway(t);
+  cleanups.push(() => setXdGatewayModels([]));
+  const gateway = await mockGateway(cleanup => { cleanups.push(cleanup); });
   getModelAccessCredentialsStore().setServerCredentials(gateway.url);
 
   const queue = createInputQueue({ getMaker: () => null, hub: { publish() {} }, sent() {}, readSession: async () => null });
@@ -159,7 +176,7 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     });
     const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
     setCurrentDbClient(client, OWNER);
-    t.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+    cleanups.push(async () => { clearCurrentDbClient(client); await client.dispose(); });
   }
   const providerConfig = createHostProviderConfig({
     profileDir, ownerId: OWNER, credentials: credentialStore,
@@ -168,7 +185,7 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     profileHoldGeneration: () => queue.profileHoldGeneration(),
     ...(options.claudeBinary ? { getClaudeBinary: () => options.claudeBinary! } : {}),
   });
-  t.after(async () => { await providerConfig.close().catch(() => undefined); });
+  cleanups.push(() => providerConfig.close());
   const pushes: Push[] = [];
   let review: ReturnType<typeof createHostAutoReview> | null = null;
   // The Maker one-shot path (codex-responses profiles) and a wrapper around the one-shot requests.
@@ -193,7 +210,7 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     createDbMessage: async () => undefined,
     isProfileHeld: () => queue.isHeldForDesktop(),
   }) : null;
-  if (groups) t.after(() => groups.dispose());
+  if (groups) cleanups.push(() => groups.dispose());
   const aux = createHostAuxiliaryModels({
     userDataDir: profileDir,
     expandRouteRef: routeId => groups?.expandAuxiliaryRouteRef(routeId) ?? [],
@@ -272,7 +289,7 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   const hostRequests: string[] = [];
   server.on('request', (req: http.IncomingMessage) => hostRequests.push(req.url ?? ''));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); });
+  cleanups.push(() => closeServer(server));
   const proxy = createHostIpcProxy({
     baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}`, token: TOKEN, instanceId: 'host-batch4g5c2',
     readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }), applyAuthState: () => undefined,
@@ -609,15 +626,26 @@ test('on the Maker one-shot path the agent gets a synchronous admission for its 
 for (const when of ['before the first launch', 'between two launches'] as const) {
   test(`a hold ${when} of the Claude status probe launches nothing more`, { timeout: TEST_TIMEOUT_MS }, async t => {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-cli-'));
-    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const originalNodeOptions = process.env.NODE_OPTIONS;
+    t.after(() => {
+      if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = originalNodeOptions;
+      fs.rmSync(bin, { recursive: true, force: true });
+    });
     const marker = path.join(bin, 'launches');
     // Each launch records itself, then waits for `go` (an explicit latch the test opens) before answering.
     const go = path.join(bin, 'go');
-    const script = path.join(bin, 'claude');
-    fs.writeFileSync(script, `#!/bin/sh\necho launch >> '${marker}'\nwhile [ ! -f '${go}' ]; do sleep 0.01; done\n`
-      + `echo '{"loggedIn":true,"authMethod":"claude.ai","email":"fixture@example.invalid","orgName":"Fixture org"}'\n`, { mode: 0o755 });
+    const script = path.join(bin, 'claude-status.mjs');
+    fs.writeFileSync(script, `import { appendFileSync, existsSync, writeSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
+appendFileSync(${JSON.stringify(marker)}, 'launch\\n');
+while (!existsSync(${JSON.stringify(go)})) await setTimeout(10);
+writeSync(1, JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email: 'fixture@example.invalid', orgName: 'Fixture org' }));
+process.exit(0);
+`);
+    process.env.NODE_OPTIONS = [originalNodeOptions, `--import=${pathToFileURL(script).href}`].filter(Boolean).join(' ');
     const launches = () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean).length : 0);
-    const h = await createHarness(t, { realRoutes: true, claudeBinary: script });
+    const h = await createHarness(t, { realRoutes: true, claudeBinary: process.execPath });
     // No cached status from another test: the probe must decide to launch.
     h.providerConfig.claudeNative.resetClaudeNativeCliForTest();
     t.after(() => h.providerConfig.claudeNative.resetClaudeNativeCliForTest());
@@ -632,13 +660,16 @@ for (const when of ['before the first launch', 'between two launches'] as const)
       },
       refresh: async maxAgeMs => {
         const probe = read(maxAgeMs);
-        if (when === 'between two launches') {
-          // The first launch is running; the hold lands before it answers and the probe launches again.
-          await waitFor(() => launches() === 1);
-          h.hold();
+        try {
+          if (when === 'between two launches') {
+            // The first launch is running; the hold lands before it answers and the probe launches again.
+            await waitFor(() => launches() === 1);
+            h.hold();
+          }
+        } finally {
+          fs.writeFileSync(go, '');
+          await probe;
         }
-        fs.writeFileSync(go, '');
-        await probe;
       },
     });
     assert.equal(h.queue.isHeldForDesktop(), true);
