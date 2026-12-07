@@ -11,6 +11,7 @@
  *  - 被控端仍报 running / needs-interaction → 镜像保留(不误熄正在跑的任务,#14938 的口径);
  *  - 相位拉不到 / 被控端没提到这条会话 → 镜像保留(宁可多转一会儿,也不误熄);
  *  - 未读终态(绿点 / 红点)不受对账影响;被控端报的是未读终态时补一条未读终态,别把绿点一起抹掉;
+ *  - 运行时从完整快照里消失时,补出来的未读终态仍然留着(未读归属被控端,运行时没了≠已读);
  *  - 相位读在飞期间又来过新推送 → 那份相位快照已过期,不动镜像(评审 P1);
  *  - 相位读撞上「访问已被撤销」→ 这一轮按 revoked 收口,不当成普通读失败(评审 P2)。
  */
@@ -457,6 +458,52 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
 
     await refreshRemoteDeviceSessions(DEVICE);
     expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：相位读把残留的运行中补成未读终态(绿点)之后，即使被控端的
+   *   运行时随后从完整快照里消失(会话关闭 / 主机重启)，这条补出来的未读终态仍然留着 ——
+   *   运行时没了不等于那边已读，绿点不会被对账悄悄抹掉。
+   * - 规则依据：评审 P2 —— 被控端收尾(agent 进程关闭 / 临时会话跑完)时会**故意保留**
+   *   未读终态快照(handleSessionClosed 的 reason='process-closed' →
+   *   closeAgentIslandSessionPreservingUnread)，完整快照里缺席只说明「那边没有这个运行时了」。
+   * - 现有覆盖缺口：上一条只覆盖「被控端说已读(attention=false)时清掉」，没有覆盖
+   *   「被控端那边会话已经不在活跃列表里」这一支。
+   * - 最小失败输入：补出未读终态后被控端回 { format:'active-sessions-v2', sessions: [] }，
+   *   对账后条目消失(绿点没了，而被控端那边还留着未读完成)。
+   * - tier：unit（进程内 DI + 真实 store / 真实对账函数）。
+   * - 实测耗时：见 PR 描述。
+   */
+  it('完整快照里没有这条会话时保留补出来的未读终态', async () => {
+    let phaseReads = 0;
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseReads += 1;
+        // 第一拍:未读完成(丢的就是这一帧);第二拍:运行时已经不在列表里(会话关闭 / 主机重启)。
+        return Promise.resolve(phaseReads === 1
+          ? { format: 'active-sessions-v2', sessions: [hostActiveRow('remote-task', 'completed', true)] }
+          : { format: 'active-sessions-v2', sessions: [] });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.recovered).toBe(true);
+
+    await refreshRemoteDeviceSessions(DEVICE);
+    const activity = getRemoteSessionActivity('remote-task', DEVICE);
+    expect(activity?.phase).toBe('completed');
+    expect(activity?.attention).toBe(true);
+    expect(activity?.recovered).toBe(true);
   });
 
   /**

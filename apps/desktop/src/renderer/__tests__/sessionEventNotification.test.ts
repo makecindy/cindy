@@ -7,7 +7,7 @@ import {
   isReviewSessionNotificationTarget,
   sendSessionEventNotification,
 } from '@/lib/sessionEventNotification';
-import { applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity, reconcileRemoteSessionActivityWithHostPhase } from '@/features/device-link/remoteSessionActivityStore';
 import { SessionActivityRelay } from '../../main/agent-island/sessionActivityRelay';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
@@ -56,6 +56,21 @@ describe('shared session event notifications', () => {
     notify();
     applyRemoteSessionActivity('host', { sessionId: 'remote-silent', phase: 'completed', attention: true });
     expect(showSessionEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['before-recovered', 'after-recovered'])('does not notify for a recovered terminal completion (%s)', order => {
+    gates.feishu = true;
+    const notify = () => sendSessionEventNotification('remote-task', 'Task', 'done', { remoteDevice: true, remoteDeviceId: 'host' });
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'running', attention: false });
+    if (order === 'after-recovered') notify();
+    // 相位探测补出来的未读终态:不是被控端发来的完成事件。被控端的「这次完成要不要
+    // 通知」不在相位里(maker:list-active 只投 phase / attention),控制端不能替它发通知。
+    reconcileRemoteSessionActivityWithHostPhase('host', new Map([
+      ['remote-task', { phase: 'completed', attention: true }],
+    ]));
+    if (order === 'before-recovered') notify();
+    expect(getRemoteSessionActivity('remote-task', 'host')).toMatchObject({ phase: 'completed', attention: true, recovered: true });
+    expect(showSessionEvent).not.toHaveBeenCalled();
   });
 
   beforeEach(() => {

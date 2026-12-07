@@ -395,6 +395,9 @@ export interface RemoteHostActivityPhase {
  * (`active-sessions-v2` 明确「只有选择加入的控制端才能把缺席的运行时当成空闲」,
  * 手机端 `setActiveSessionSnapshots` 就是这么用的)。老被控端回的是数组,缺席保持原义
  * (不能当终态),否则会把正在跑的任务误熄。
+ *
+ * 缺席只清「还在转圈」的残留(running / needs-interaction):未读终态不在缺席时清 ——
+ * 未读归属被控端,运行时没了不等于那边已读(被控端收尾时故意保留未读终态快照)。
  */
 export function reconcileRemoteSessionActivityWithHostPhase(
   deviceId: string,
@@ -412,9 +415,12 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       if (!absentMeansInactive) continue;
       // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
       if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
-      // 只清「还在转圈」的残留,以及我们自己补出来的未读终态;
-      // 推送收到的未读终态留着 —— 那是被控端真发过的完成信号。
-      if (activity.phase === 'running' || activity.phase === 'needs-interaction' || activity.recovered) {
+      // 只清「还在转圈」的残留。
+      // 补出来的未读终态(recovered)也留着 —— 运行时缺席**不等于**被控端那边已读:
+      // 被控端收尾(agent 进程关闭 / 临时会话跑完)时会故意保留未读终态快照
+      // (handleSessionClosed 的 reason='process-closed' → closeAgentIslandSessionPreservingUnread),
+      // 缺席只说明「那边没有这个运行时了」,不是「那边已读」。推送收到的未读终态同理(评审 P2)。
+      if (activity.phase === 'running' || activity.phase === 'needs-interaction') {
         removeRemoteSessionActivityEntry(sessionId, deviceId);
       }
       continue;

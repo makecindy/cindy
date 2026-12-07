@@ -132,6 +132,7 @@ function sendRemoteCompletionNotification(sessionId: string, deviceId: string, d
   if (pendingRemoteCompletions.has(key)) return;
   const activity = getRemoteSessionActivity(sessionId, deviceId);
   if (!activity) return;
+  if (activity.recovered) return;
   if (activity.phase === 'completed' && (activity.completionNotification === 'teammate' || activity.completionNotification === 'silent')) return;
   if (activity?.phase === 'error' || activity?.phase === 'needs-interaction') return;
   if (activity.phase === 'completed' && activity.completionNotification !== 'pending') {
@@ -150,7 +151,7 @@ function sendRemoteCompletionNotification(sessionId: string, deviceId: string, d
     if (latest?.phase === 'running' && !sawPendingCompletion) return;
     cancel();
     pendingRemoteCompletions.delete(key);
-    if (latest?.phase === 'completed' && latest.completionNotification !== 'teammate' && latest.completionNotification !== 'silent') deliver();
+    if (latest?.phase === 'completed' && latest.completionNotification !== 'teammate' && latest.completionNotification !== 'silent' && !latest.recovered) deliver();
   });
   pendingRemoteCompletions.set(key, cancel);
 }
