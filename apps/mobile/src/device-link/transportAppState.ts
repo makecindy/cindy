@@ -1,4 +1,7 @@
-import { AppState } from 'react-native';
+import {
+  getEffectiveAppState,
+  subscribeAppForegroundState,
+} from '@/platform/appForegroundState';
 import { BACKGROUND_STOP_GRACE_MS } from './backgroundConnection';
 
 /** Keep a live transport through interruptions. iOS may suspend JS before the timer runs. */
@@ -31,7 +34,8 @@ export function observeTransportAppState(
       expire();
     }
   }
-  const subscription = AppState.addEventListener('change', change);
-  if (AppState.currentState) change(AppState.currentState);
+  const subscription = subscribeAppForegroundState(change);
+  const current = getEffectiveAppState();
+  if (current) change(current);
   return () => { subscription.remove(); clearTimeout(timer); };
 }

@@ -22,6 +22,7 @@ import { useEffect, useState } from 'react';
 
 interface SessionBindingState {
   attached: boolean;
+  unavailable?: boolean;
   /** identity 信息 — UI 显示"被 [user] 接管"用; 未 attached 时为 null */
   identity: {
     channel: string;
@@ -34,44 +35,51 @@ interface SessionBindingState {
 
 const INITIAL: SessionBindingState = { attached: false, identity: null, displayName: null };
 
+const UNAVAILABLE: SessionBindingState = { ...INITIAL, unavailable: true };
+
 export function useSessionBinding(sessionId: string | undefined): SessionBindingState {
-  const [state, setState] = useState<SessionBindingState>(INITIAL);
+  const clientMode = window.electronAPI?.hostClientMode === true;
+  const [snapshot, setSnapshot] = useState<{ sessionId: string; state: SessionBindingState } | null>(null);
 
   useEffect(() => {
     if (!sessionId) {
-      setState(INITIAL);
+      setSnapshot(null);
       return;
     }
     let cancelled = false;
+    let revision = 0;
 
     const refresh = async () => {
+      const request = ++revision;
       try {
         const r = await window.electronAPI.binding.resolveSession(sessionId);
-        if (cancelled) return;
-        setState({
-          attached: r.attached,
-          identity: r.identity ?? null,
-          displayName: r.displayName ?? null,
-        });
+        if (cancelled || request !== revision) return;
+        setSnapshot({ sessionId, state: { attached: r.attached, identity: r.identity ?? null, displayName: r.displayName ?? null } });
       } catch {
-        if (cancelled) return;
-        setState(INITIAL);
+        if (cancelled || request !== revision) return;
+        setSnapshot({ sessionId, state: clientMode ? UNAVAILABLE : INITIAL });
       }
     };
 
-    void refresh();
-
     // 任何 binding:changed event 都触发一次 refresh — 无脑重拉简单可靠,
     // 频率不高 (用户级操作), 不需要按 sessionId 过滤。
-    const unsubscribe = window.electronAPI.binding.onChanged(() => {
+    const unsubscribe = window.electronAPI.binding.onChanged((payload) => {
+      if (clientMode) setSnapshot({ sessionId, state: UNAVAILABLE });
+      if (payload && 'unavailable' in payload) {
+        // Retire the in-flight result. Reconnect triggers a fresh read.
+        revision++;
+        return;
+      }
       void refresh();
     });
+    void refresh();
 
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [sessionId]);
+  }, [sessionId, clientMode]);
 
-  return state;
+  if (snapshot && snapshot.sessionId === sessionId) return snapshot.state;
+  return sessionId && clientMode ? UNAVAILABLE : INITIAL;
 }

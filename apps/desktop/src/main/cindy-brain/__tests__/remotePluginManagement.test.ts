@@ -21,25 +21,6 @@ function operationIdFrom(result: Record<string, unknown>): string {
   return result.operation_id;
 }
 
-// D6/D7: a same-account controller reads the existing local projection. A
-// shared-task guest never gets to read it, and controller revocation fences mute.
-it('binds task recommendations and muting to the current owner controller', async () => {
-  const f = fixture();
-  const batch = { taskId: 'task', messageClientId: 'accepted', items: [
-    { pluginId: 'fixture', releaseId: 'release', name: 'Fixture' },
-  ] };
-  f.deps.market.taskRecommendations = vi.fn(() => batch);
-  f.deps.market.muteTaskRecommendation = vi.fn(async (_task, _id, assertCurrent) => { assertCurrent(); });
-  expect(await f.invoke('task-recommendations', { taskId: 'task' })).toEqual(batch);
-  await f.invoke('mute-task-recommendation', { taskId: 'task', pluginId: 'fixture' });
-  expect(f.deps.market.muteTaskRecommendation).toHaveBeenCalledOnce();
-  await expect(f.invoke('task-recommendations', { taskId: 'task' }, sharedTaskGuestPeer('task', 'member', 'device'))).rejects.toThrow();
-  f.revoke('desktop-a');
-  await expect(f.invoke('mute-task-recommendation', { taskId: 'task', pluginId: 'fixture' })).rejects.toThrow();
-  expect(f.deps.market.muteTaskRecommendation).toHaveBeenCalledTimes(1);
-  expect(f.deps.market.taskRecommendations).toHaveBeenCalledTimes(1);
-});
-
 function fixture() {
   let owner = 'owner-a',
     epoch = 0;

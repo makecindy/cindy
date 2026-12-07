@@ -86,6 +86,15 @@ export interface HandoffResult {
   ambiguousTitles?: string[];
   /** A QR code from the agent's own screenshot: the owner reports the scan, Cindy cannot see it. */
   scanned?: true;
+  /**
+   * What the card last offered the owner while it waited, so an unanswered request says where it stood:
+   * a form of fields, a screenshot, a code to scan, a sign-in code, or nothing.
+   */
+  shown?: 'form' | 'picture' | 'qr' | 'code' | 'nothing';
+  /** The agent's fields could not be matched to the page one to one, so the owner got no form of them. */
+  fieldPlanUnmatched?: true;
+  /** The owner opened the live view of the window from another device. */
+  liveViewOpened?: true;
 }
 
 /** The window a live view shows, located by the host when the owner opens it. */
@@ -125,6 +134,14 @@ export interface HandoffSessionOptions {
 }
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** What a waiting card offers the owner; a sign-in on the window still shows its form when the agent named the fields. */
+function shownOf(snapshot: InputHandoffSnapshot): NonNullable<HandoffResult['shown']> {
+  if (snapshot.qr) return 'qr';
+  if (snapshot.picture) return 'picture';
+  if (snapshot.deviceCode) return 'code';
+  return snapshot.controls.some((control) => control.kind === 'text') ? 'form' : 'nothing';
+}
 
 /**
  * Handoffs move keyboard focus; only one may act on the desktop at a time.
@@ -250,6 +267,20 @@ const formFields = (step: ExtractedStep): string => JSON.stringify(step.shown
   .sort());
 const askingNothing = (step: ExtractedStep): ExtractedStep => ({ ...step, shown: [] });
 
+/**
+ * The same form came back after an answer: what the page says now that it did not say when the form was first
+ * asked ("The password does not match…") is why, though the page did not mark it as an alert. Shown to the owner
+ * only, never the agent; the page's own error lines are already there.
+ */
+function withNewMessages(step: ExtractedStep, before: ReadonlySet<string>): ExtractedStep {
+  const labels = new Set(step.controls.flatMap((control) => (control.kind === 'note' ? [] : [control.label])));
+  const shownErrors = new Set(step.shown.flatMap((control) => (control.kind === 'note' ? [control.text] : [])));
+  const fresh = [...new Set(step.texts)].filter((text) =>
+    !before.has(text) && !labels.has(text) && !shownErrors.has(text) && text.length >= 8).slice(0, 2);
+  if (!fresh.length) return step;
+  return { ...step, shown: [...fresh.map((text, i) => ({ id: `said${i}`, kind: 'note' as const, tone: 'error' as const, text })), ...step.shown] };
+}
+
 /** What the owner would be asked, ignoring what they typed; the ids bind an open form to its fields. */
 const fieldShape = (step: ExtractedStep): string =>
   JSON.stringify(step.shown.map((control) => (control.kind === 'text'
@@ -321,6 +352,11 @@ export class InputHandoffSession {
   private signInMode = false;
   private fieldPlanSurface: string | undefined;
   private fieldPlanRetired = false;
+  private fieldPlanUnmatched = false;
+  /** What the page said when each form was first asked, so a message it shows after an answer can be told apart. */
+  private readonly formTexts = new Map<string, Set<string>>();
+  private shownLast: HandoffResult['shown'];
+  private liveViewOpened = false;
   /** The owner has been asked something, so a screen with nothing to ask means they finished it. */
   private asked = false;
   /** The last step that asked the owner for something: shown again while the agent's completion hint is pending. */
@@ -410,8 +446,9 @@ export class InputHandoffSession {
       ...(picture ? { picture: true as const } : {}),
       ...(this.liveViewOffered() ? { liveView: true as const } : {}),
       ...(this.directSignInOffered() ? { directSignIn: true as const } : {}),
-      ...(this.directSignInOffered() && this.options.fields && !this.fieldPlanRetired
-        ? { preferRemoteForm: true as const } : {}),
+      // From another device the owner answers a sign-in in the form, step after step (a code after the password too);
+      // the live view of the window stays a way in, not the first one.
+      ...(this.directSignInOffered() ? { preferRemoteForm: true as const } : {}),
       ...(!picture && !qr && this.phase === 'ready' && step?.deviceCode ? { deviceCode: { ...step.deviceCode } } : {}),
       ...(qr ? { qr } : {}),
     };
@@ -451,6 +488,7 @@ export class InputHandoffSession {
     const raised = await withDesktopTurn(() => driver.raise!(target)).catch(() => null);
     // A window macOS would not bring forward can be watched but not worked in: no live view of it.
     if (!raised || 'error' in raised || raised.activated === false || this.ended || this.target !== target) return null;
+    this.liveViewOpened = true;
     return {
       pid: target.pid,
       app: target.app,
@@ -602,7 +640,10 @@ export class InputHandoffSession {
         this.publish('ready');
         return true;
       }
-      const next = settledForm(settled, current) ? askingNothing(settled) : settled;
+      const next = settledForm(settled, current) ? askingNothing(settled)
+        : ok && actionable(settled) && formFields(settled) === formFields(current)
+          ? withNewMessages(settled, this.formTexts.get(formFields(current)) ?? new Set(current.texts))
+          : settled;
       if (outcome !== 'origin_changed') this.stepNumber++;
       if (!ok) this.failure = outcome === 'origin_changed' ? 'origin_changed' : 'action_failed';
       if (outcome === 'origin_changed' && !actionable(next)) {
@@ -734,7 +775,9 @@ export class InputHandoffSession {
   private publish(phase: InputHandoffPhase): void {
     this.phase = phase;
     this.revision++;
-    this.options.publish(this.snapshot());
+    const snapshot = this.snapshot();
+    if (phase === 'ready') this.shownLast = shownOf(snapshot);
+    this.options.publish(snapshot);
   }
 
   /** The owner types a password straight into this page: the agent's page reads pause there, as after a form. */
@@ -773,7 +816,10 @@ export class InputHandoffSession {
       return;
     }
     this.asked = true;
-    if (actionable(step)) this.askedStep = step;
+    if (actionable(step)) {
+      this.askedStep = step;
+      if (!this.formTexts.has(formFields(step))) this.formTexts.set(formFields(step), new Set(step.texts));
+    }
     if (this.stepNumber === 0) this.stepNumber = 1;
     if ((!suppressAutoFinish || this.doneOutside) && this.shouldFinish(step)) {
       this.finishingUntil = this.now() + (this.options.finishingDelayMs ?? 3000);
@@ -1370,6 +1416,9 @@ export class InputHandoffSession {
       ...(this.step?.source.origin ? { finalOrigin: this.step.source.origin } : {}),
       ...(this.answeredOn ? { answeredOn: { ...this.answeredOn } } : {}),
       ...(this.ambiguousTitles ? { ambiguousTitles: this.ambiguousTitles } : {}),
+      ...(this.shownLast ? { shown: this.shownLast } : {}),
+      ...(this.fieldPlanUnmatched ? { fieldPlanUnmatched: true as const } : {}),
+      ...(this.liveViewOpened ? { liveViewOpened: true as const } : {}),
     });
   }
 
@@ -1462,15 +1511,15 @@ export class InputHandoffSession {
       this.fieldPlanSurface ??= surface;
       if (surface === this.fieldPlanSurface && applyFieldPlan(step, this.options.fields)) {
         // Keep the same logical fields through validation errors and repeated reads.
-      } else if (this.submissions === 0 && !this.directSignInOffered()) {
-        // Rejecting the plan must not discard the page's verified source or
-        // leave picture input unprotected while later AX reads are unavailable.
-        this.unreadablePage = { source: step.source, url: step.url, signIn: step.signIn };
-        this.guardSignInPage(this.unreadablePage);
-        throw new Error('Field plan no longer matches the screen');
+        this.fieldPlanUnmatched = false;
       } else {
-        // The owner can advance on the original window without submitting our form.
-        this.fieldPlanRetired = true;
+        // The plan only names and joins fields: when it does not fit, the owner gets the window's own fields, as with
+        // no plan, never a screenshot. The agent learns from the result that its names did not fit (only before
+        // anything was answered: a page that moved on is no mismatch).
+        if (this.submissions === 0) this.fieldPlanUnmatched = true;
+        // Until the card has asked, the page may still be drawing its form and a later read may fit. From then on the
+        // plan is retired, so the card's fields cannot switch between the two while the owner answers.
+        if (this.asked || this.submissions > 0) this.fieldPlanRetired = true;
       }
     }
     // A browser builds its page for accessibility only when asked, and the next read sees it.
@@ -1686,8 +1735,11 @@ export class InputHandoffSession {
     const primary = step.controls.find((control) => control.kind === 'button' && control.primary);
     const button = primary && step.bindings.get(primary.id);
     if (button?.kind === 'press') return this.pressSettled(button);
-    const field = lastText ?? [...step.bindings.values()].find((b): b is ControlBinding & { kind: 'text' } => b.kind === 'text');
-    return !!field && this.act(field, 'key', 'return');
+    // The complete binding set also contains fields outside the card. Return
+    // must stay in a field the owner was actually asked to answer.
+    const firstShown = step.shown.find((control) => control.kind === 'text');
+    const field = lastText ?? (firstShown && step.bindings.get(firstShown.id));
+    return !!field && field.kind === 'text' && this.act(field, 'key', 'return');
   }
 
   /**

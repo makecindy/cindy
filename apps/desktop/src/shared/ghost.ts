@@ -30,7 +30,7 @@ import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-p
 import { parseGhostRoutineEvents, type GhostRoutineEvents } from '@cindy/plugin-protocol';
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from '@cindy/plugin-protocol';
 import { activeGhostHarnesses, parseGhostHarnesses, type GhostHarnessDecl } from '@cindy/plugin-protocol';
-import { ghostFileOpenerWithinCap, parseGhostFileOpener, parseGhostLinkHosts, type GhostFileOpenerDecl } from '@cindy/plugin-protocol';
+import { ghostFileOpenerWithinCap, parseGhostFileOpener, type GhostFileOpenerDecl } from '@cindy/plugin-protocol';
 export type { GhostFileOpenerDecl } from '@cindy/plugin-protocol';
 export type { GhostHarnessDecl } from '@cindy/plugin-protocol';
 export type { GhostModelRoute } from '@cindy/plugin-protocol';
@@ -1977,8 +1977,6 @@ export interface GhostManifest {
    * 路径并回报是否打开,失败或超时回落系统默认应用。安装/更新确认单列 `file-opener` 权限项。
    */
   fileOpener?: GhostFileOpenerDecl;
-  /** 供推荐匹配的 v3 精确 hostname 声明。 */
-  linkHosts?: string[];
   /**
    * 网络能力与范围。
    * 域名白名单 + 凭证声明,插件详情逐项展示,运行期主机代发并守门。
@@ -2130,6 +2128,8 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 
 /** 已装入主机的插件(批准清单 + 安装位置 + 启用态)。 */
 export interface InstalledGhost {
+  /** Verified Host default, never read from the plugin manifest. */
+  defaultSidebarPlacement?: 'top';
   /** Host-derived display provenance, independent of trust and publishing authority. */
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
   /** Read-only Host provenance, not authorship or publication permission. Missing is unknown. */
@@ -4877,10 +4877,6 @@ function validateGhostManifestInput(
   if (!preparation.ok) return preparation;
   const prepared = preparation.prepared;
   const raw = prepared.raw;
-  if (!preserveHistoricalParameterSize && prepared.schemaVersion === 3 && raw.linkHosts !== undefined &&
-      parseGhostLinkHosts(raw.linkHosts) === null) {
-    return { ok: false, reason: 'linkHosts 必须是 1–32 个精确 hostname' };
-  }
   if (raw.mail !== undefined && raw.mail !== true) return { ok: false, reason: 'mail 出现时必须是 true' };
   const mailReader = raw.mailReader === undefined ? undefined : parseMailReader(raw.mailReader);
   if (raw.mailReader !== undefined && !mailReader) {

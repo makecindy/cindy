@@ -1,7 +1,7 @@
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
-
+import { resolveDefaultInstallSubject } from '../plugin-market/defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
 import { readGithubAppToken } from '../git-context/githubAppAuthorization.desktop.js';
@@ -24,7 +24,7 @@ import { ghostPermissionItems } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
-import { isGhostHostUiSettingValue, type PluginUsageSource } from '@cindy/plugin-protocol';
+import { isGhostHostUiSettingValue, type PluginUsageOperationFact, type PluginUsageSource } from '@cindy/plugin-protocol';
 import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
 import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntime.js';
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
@@ -44,7 +44,7 @@ import { projectPluginWorkdir, resolvePluginWorkdir } from './remotePluginProjec
 import { takePeerAttachment } from '../device-link/peerAttachmentStore.js';
 import { parsePeerAttachmentRef } from '@cindy/device-link';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
-import { projectPluginPublishingSource, projectPluginInstallationSource } from './pluginPublishingSource.js';
+import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement } from './pluginPublishingSource.js';
 import { readMobilePreview } from './mobilePreview.js';
 import { createMailReader, mailReaderRemoteProvider } from './mailReader.js';
 import { resolveForgeInstallTarget, ghostInstallTargetContext } from './ghostInstallTarget.js';
@@ -791,12 +791,20 @@ import {
   resolvePluginSessionInstallationKey,
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
-import { currentPluginUsageService } from '../plugin-usage/current.js';
+import {
+  capturePluginUsageOperationReporter,
+  currentPluginUsageService,
+  initializePluginUsageForegroundAdmission,
+  invalidatePluginUsageEnabledSample,
+  sampleEnabledPluginsOnForegroundInput,
+  shouldSamplePluginUsageForegroundInput,
+} from '../plugin-usage/current.js';
+import { installPluginUsageForegroundInput } from '../plugin-usage/foregroundInput.js';
 import { parsePluginViewUsageActivation, type PluginUsageEntryKind, type PluginUsageHandle, type PluginUsageOutcome } from '../../shared/pluginUsage.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { PluginInvocations, type InvocationSource, type PluginInvocationObserver } from '../plugin-usage/invocations.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { pluginUsageIdentity } from '../plugin-usage/identity.js';
+import { collectEnabledPluginUsageSample, pluginUsageIdentity } from '../plugin-usage/identity.js';
 import {
   ghostManifestDigest,
   PluginMarketLedger,
@@ -834,6 +842,7 @@ import {
   toGhostSessionContextSnapshot,
 } from '../../shared/ghost.js';
 import type { PrRef } from '../git-context/prRefExtractor.js';
+import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { setTaskChangeListener } from '../localDb/taskEvents.js';
 import {
   GhostExternalLinkGate,
@@ -2455,27 +2464,39 @@ export function getGhostManager(): GhostManager {
         }
       },
       sourcesForInstance: (record, receipt) => {
-        let lookup: ReturnType<ReturnType<typeof getPluginMarketLedger>['lookupInstallationForAuthorization']>;
         try {
-          lookup = getPluginMarketLedger().lookupInstallationForAuthorization({ ghostId: record.ghostId, namespace: record.namespace });
+          const snapshot = getPluginMarketLedger().createListingLookup();
+          const lookup = snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace });
+          const subject = resolveDefaultInstallSubject(getActiveAppSession());
+          return {
+            publishingSource: projectPluginPublishingSource(record, receipt, lookup),
+            installationSource: projectPluginInstallationSource(record, receipt, lookup),
+            defaultSidebarPlacement: subject === null ? undefined
+              : projectPluginDefaultSidebarPlacement(record, receipt, lookup,
+                id => snapshot.isDefaultInstallSuppressed(subject, id)),
+          };
         } catch {
-          lookup = { kind: 'invalid' };
+          return {
+            publishingSource: projectPluginPublishingSource(record, receipt, { kind: 'invalid' }),
+            installationSource: projectPluginInstallationSource(record, receipt, { kind: 'invalid' }),
+          };
         }
-        return {
-          publishingSource: projectPluginPublishingSource(record, receipt, lookup),
-          installationSource: projectPluginInstallationSource(record, receipt, lookup),
-        };
       },
       prepareListingSources: () => {
         try {
           const snapshot = getPluginMarketLedger().createListingLookup();
+          const subject = resolveDefaultInstallSubject(getActiveAppSession());
           return {
-            project: (record, receipt) => ({
-              publishingSource: projectPluginPublishingSource(record, receipt,
-                snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace })),
-              installationSource: projectPluginInstallationSource(record, receipt,
-                snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace })),
-            }),
+            project: (record, receipt) => {
+              const lookup = snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace });
+              return {
+                publishingSource: projectPluginPublishingSource(record, receipt, lookup),
+                installationSource: projectPluginInstallationSource(record, receipt, lookup),
+                defaultSidebarPlacement: subject === null ? undefined
+                  : projectPluginDefaultSidebarPlacement(record, receipt, lookup,
+                    id => snapshot.isDefaultInstallSuppressed(subject, id)),
+              };
+            },
             isCurrent: snapshot.isCurrent,
           };
         } catch {
@@ -2627,7 +2648,7 @@ function createPluginUsageObserver(
     },
     accepted: (callId: string, kind: PluginUsageEntryKind, at: number) =>
       service.accept(handle, callId, source.operation ?? kind, source.sessionId ?? null, at, kind,
-        undefined, source.origin),
+        undefined, source.origin, kind === 'tool'),
     settled: (callId: string, outcome: PluginUsageOutcome) =>
       service.settle(handle, callId, outcome),
   };
@@ -2698,7 +2719,7 @@ function observePluginUsageForTarget(
       try {
         if (event.kind === 'accepted')
           service.accept(current, event.callId, source.operation ?? event.eventKind,
-            source.sessionId ?? null, event.at, event.eventKind, event.admission, source.origin);
+            source.sessionId ?? null, event.at, event.eventKind, event.admission, source.origin, event.eventKind === 'tool');
         else service.settle(current, event.callId, event.outcome);
       } catch { /* usage reporting is best-effort */ }
     }
@@ -3158,20 +3179,23 @@ export function setGhostAgentTurnRunner(runner: GhostAgentTurnRunner | null): vo
   getGhostAgentSlot().setRunner(runner);
 }
 
-const ghostAgentModelsCache = createGhostAgentModelsCache();
+const ghostAgentModelsCache = createGhostAgentModelsCache({ accessRevision: id => ghostPeerAccessRevision?.(id) });
 let listGhostAgentLocations: (() => Promise<GhostAgentLocationsReadResult>) | null = null;
+let ghostPeerAccessRevision: ((deviceId?: string) => string) | undefined;
 let readGhostAgentRemoteViews: ((agentDeviceId: string) => Promise<ProviderView[]>) | null = null;
 let readGhostAgentRemotePluginEngines: ((agentDeviceId: string) => Promise<readonly PluginEngineView[]>) | null = null;
 let readGhostAgentRemoteStatus: RemotePluginRouteAgentStatus | null = null;
 
 /** maker-ipc 注入设备列表与跨设备目录读取；静态 import device-link 会成环。 */
 export function setGhostAgentModelLocationSources(sources: {
+  peerAccessRevision: (deviceId?: string) => string;
   listLocations: () => Promise<GhostAgentLocationsReadResult>;
   readRemoteViews: (agentDeviceId: string) => Promise<ProviderView[]>;
   readRemotePluginEngines?: (agentDeviceId: string) => Promise<readonly PluginEngineView[]>;
   readRemoteStatus?: RemotePluginRouteAgentStatus;
 } | null): void {
   listGhostAgentLocations = sources?.listLocations ?? null;
+  ghostPeerAccessRevision = sources?.peerAccessRevision;
   readGhostAgentRemoteViews = sources?.readRemoteViews ?? null;
   readGhostAgentRemotePluginEngines = sources?.readRemotePluginEngines ?? null;
   readGhostAgentRemoteStatus = sources?.readRemoteStatus ?? null;
@@ -4149,6 +4173,8 @@ async function applyGhostAssistantRenderCard(
     });
   });
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
+  // 出口钩子卡在 assistant 消息落库之后才写,消息那次登记看不到它,这里补登卡片声明的 PR。
+  trackCardPrRefs({ sessionId, html: sanitized.html });
   broadcastGhostWindowPush(
     GHOST_CARD_UPDATED_CHANNEL,
     {
@@ -4607,6 +4633,27 @@ function readPluginUsageIdentity(ghost: InstalledGhost) {
       result.ok ? installedMarketManifestIdentity(result.snapshot) : null,
       pluginUsageServerRoot());
   } catch { return null; }
+}
+
+function captureManagedPluginOperation(ghost: InstalledGhost) {
+  const report = capturePluginUsageOperationReporter();
+  const identity = report && readPluginUsageIdentity(ghost);
+  if (!report || !identity) return undefined;
+  return (fact: PluginUsageOperationFact) => report(identity, fact);
+}
+
+export function bindPluginUsageForegroundInput(win: BrowserWindow): void {
+  initializePluginUsageForegroundAdmission();
+  installPluginUsageForegroundInput(win, observePluginUsageForegroundInput, shouldSamplePluginUsageForegroundInput);
+}
+
+function observePluginUsageForegroundInput(): void {
+  sampleEnabledPluginsOnForegroundInput(async current => {
+    const ghosts = await listAvailableGhostsAsync();
+    if (!current()) return { identities: [], complete: false };
+    const ledger = getPluginMarketLedger().createListingLookup();
+    return collectEnabledPluginUsageSample(ghosts, ledger.lookup, pluginUsageServerRoot());
+  });
 }
 
 function pluginUsageServerRoot(): string {
@@ -9682,6 +9729,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       // 所有前置校验(保留前缀/能力上限/签名/解压上限)都会作用在旧字节上。
       // 本地 .cindy 装入通道已强制此对账,市场通道同一口径。
       const installedGhost = await installAndDock(manager, cindyFilePath, {
+        notify: false,
         manifestSource: expected.pendingMarketRecord?.source === 'market' ? 'stored-release' : undefined,
         ghostId: expected.ghostId,
         enable: true,
@@ -9746,6 +9794,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       // Enter the manager lane before any credential lock. Source archival
       // releases its own lock before it acquires consumers' credential locks.
       result = await manager.update(cindyFilePath, {
+          notify: false,
           withCredentialMutation: expected.sourceChanged ? undefined
             : run => withActiveOwnerGhostOauthMutationLock(installedGhostStoragePart(installed), run),
           manifestSource: expected.pendingMarketRecord?.source === 'market' ? 'stored-release' : undefined,
@@ -9851,8 +9900,8 @@ async function installOrUpdateMarketGhostPackageLocked(
     }
   } finally {
     releaseBrowserUpdate?.();
-    // The manager's package-change event precedes the provenance ledger commit.
-    // Publish the completed facts, including failures/rollback, while the owner lease is held.
+    // Publish the package and its committed ledger together, or the actual roster
+    // after a failure/rollback. Keep the owner lease until publication finishes.
     try { if (releaseMutation) broadcastGhostsChanged(getGhostManager().list()); }
     finally {
       releaseSync?.();
@@ -9941,6 +9990,7 @@ async function uninstallGhostAndCleanupLocked(
     // must follow that directory, not the namespaced logical identity.
     const relId = installedGhostPhysicalRelId(ghost);
     const storagePart = installedGhostStoragePart(ghost);
+    const reportRemoval = captureManagedPluginOperation(ghost);
     getBotAuthorizationService()?.invalidatePlugin(storagePart);
     const completeLedger =
       options?.skipMarketLedger === true
@@ -9964,6 +10014,7 @@ async function uninstallGhostAndCleanupLocked(
       options?.assertCurrent?.();
       const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
       if ('rejection' in result) throwUninstallError(result.rejection);
+      reportRemoval?.({ kind: 'uninstall' });
     }, pageSourceKey));
     try { await currentPluginUsageService()?.detach(storagePart); }
     catch { log.warn('plugin usage uninstall binding unavailable'); }
@@ -10169,7 +10220,26 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       await getGhostLibrarySlot().disposeGhost(storagePart);
     },
     persist: async (relId, next, approval, check) => {
-      const result = await getGhostManager().setEnabled(relId, next, approval, check, async () => {
+      const manager = getGhostManager();
+      let checked = false;
+      let reportDisable: ReturnType<typeof captureManagedPluginOperation>;
+      const checkBeforeWrite = () => {
+        check?.();
+        // Called inside the manager's exclusive mutation lane. Concurrent no-op
+        // disables must observe the new disabled state, not the earlier UI read.
+        if (next || checked) return;
+        checked = true;
+        try {
+          const ghost = findGhostForPhysicalStoragePart(id);
+          if (ghost?.enabled) reportDisable = captureManagedPluginOperation(ghost);
+        } catch { /* Telemetry must not interrupt the receipt write. */ }
+      };
+      const result = await manager.setEnabled(relId, next, approval, checkBeforeWrite, async () => {
+        try {
+          if (reportDisable && manager.readApprovedInstallReceipt(relId)?.enabled === false) {
+            reportDisable({ kind: 'disable' });
+          }
+        } catch { /* The feature remains disabled if telemetry is unavailable. */ }
         try {
           const ghost = findGhostForPhysicalStoragePart(id);
           if (!ghost) return;
@@ -10478,12 +10548,10 @@ export function registerGhostIpc(
       return () => { const settings = readDeviceLinkSettings(); return !isSharedTaskPeer(peer) && !isProviderSharePeer(peer) && settings.remoteControlEnabled && !settings.revokedControllers.includes(peer) && isDataOwnerBroadcastScopeCurrent(scope); };
     },
     market: {
+      installSource: true,
       snapshot: legacy => requireRemotePluginManagementServices().market.snapshot(legacy),
       query: input => requireRemotePluginManagementServices().market.query!(input),
       recommendations: publishers => requireRemotePluginManagementServices().market.recommendations!(publishers),
-      taskRecommendations: taskId => requireRemotePluginManagementServices().market.taskRecommendations?.(taskId) ?? null,
-      muteTaskRecommendation: async (taskId, pluginId, assertCurrent) =>
-        requireRemotePluginManagementServices().market.muteTaskRecommendation?.(taskId, pluginId, assertCurrent),
       detail: id => requireRemotePluginManagementServices().market.detail(id),
       install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
         requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope, remoteOperation),
@@ -10589,6 +10657,7 @@ export function registerGhostIpc(
   };
   setGhostAgentModelsProvider(async (instanceId, agentDeviceId) => {
     const owner = activeOwnerScopeKey();
+    const revision = ghostPeerAccessRevision?.(agentDeviceId);
     if (!findGhostForInstanceId(instanceId)?.enabled) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     }
@@ -10598,7 +10667,7 @@ export function registerGhostIpc(
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model catalog unavailable' };
       }
       const catalog = await ghostAgentModelsCache.catalog(owner, agentDeviceId, () => readRemote(agentDeviceId));
-      if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled) {
+      if (owner !== activeOwnerScopeKey() || revision !== ghostPeerAccessRevision?.(agentDeviceId) || !findGhostForInstanceId(instanceId)?.enabled) {
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
       }
       return withGhostModelDescriptions(catalog, describeGhostModel);
@@ -10630,7 +10699,7 @@ export function registerGhostIpc(
     if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     }
-    return { ...projected, supportsRemoteRoutes: true, ...withGroups, ...(locations ? { locations } : {}) };
+    return { ...projected, supportsRemoteRoutes: true, ...withGroups, ...(locations && revision === ghostPeerAccessRevision?.() ? { locations } : {}) };
   });
   // agent.modelPreferences:收藏读写/最近使用只读,复用 device-link 同一条 owner 围栏的
   // renderer 收藏桥(maker-ipc/modelFavoritesSync),不建第二份收藏或最近使用存储。
@@ -13394,8 +13463,8 @@ function broadcastGhostProvisioning(active: boolean): void {
  * 否则会把用户的未读整批误清。缺省 false = 保守。
  */
 /** Re-publish the roster after a ledger-only change (a failed source replacement restoring its route). */
-export function republishGhostRoster(): void {
-  broadcastGhostsChanged(getGhostManager().list());
+export function republishGhostRoster(opts?: { projectionOnly?: boolean }): void {
+  broadcastGhostsChanged(getGhostManager().list(), false, opts);
 }
 
 function broadcastGhostsChanged(
@@ -13411,6 +13480,7 @@ function broadcastGhostsChanged(
   },
 ): void {
   if (!opts?.projectionOnly) {
+    invalidatePluginUsageEnabledSample();
     setRuntimePluginDefaultsFrom(ghosts);
     if (hasPluginHostTools()) reconcilePluginHostTools(new Map(ghosts.filter(ghost => hasPluginHostToolGroupApproval(ghost, 'computer'))
       .map(ghost => [installedGhostStoragePart(ghost), ghostInstallApprovalToken(ghost.approval)])));

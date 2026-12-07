@@ -20,6 +20,11 @@ import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAck
 import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { receiveHostTaskActivity } from '../widgets/foregroundTaskActivity';
 import { AppState, Platform } from 'react-native';
+import {
+  getEffectiveAppState,
+  reconcileForegroundStateFromNative,
+  subscribeAppForegroundState,
+} from '@/platform/appForegroundState';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { dispatchCredentialSwitchOutcome } from '@/session/credentialSwitchOutcome';
 import { mobileRuntimeIdentity } from '@/debug/mobileRuntimeIdentity';
@@ -1118,7 +1123,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         || connectionEpochFor(deviceId) !== connectionEpoch
         || backgroundReleaseGenerationRef.current !== releaseGeneration
         || backgroundReleaseInFlightRef.current
-        || AppState.currentState !== 'active'
+        || getEffectiveAppState() !== 'active'
         || !canUsePeerData(client, deviceId)
         || revokedDevicesStore.has(deviceId)
         || client.isOutboundExplicitlyClosed(deviceId)
@@ -1384,8 +1389,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     );
     if (!plan) return { retry: false };
 
-    // 只失效当前 peer 的旧成功快照和瞬时链路失败，避免 A 的恢复改变 B 的节流状态。
-    invalidateScheduleIndexesAfterLinkRecovery(targetDeviceId);
     const result = await rehydrateDeviceLinkPeer(plan, {
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
@@ -1427,13 +1430,19 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       createDeviceSendCohort: (deviceId) => createDeviceSendCohort(deviceId),
       openLink: (deviceId) => sendOpenLinkOnce(client, deviceId),
       subscribe: (deviceId, topics) => sendTrackedSubscribe(client, deviceId, topics),
-      requestSessionsReseed: (deviceId) => remoteSessionStore.requestReseed(deviceId),
+      requestSessionsReseed: (deviceId) => {
+        invalidateScheduleIndexesAfterLinkRecovery(deviceId);
+        remoteSessionStore.requestReseed(deviceId);
+      },
       onDeviceReachable: (deviceId) => {
         // 重连后没有全量 presence；目标端真实应答足以收口上一代遗留清理，
         // 但不伪造 available=true，仍服从之后到达的权威 presence。
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
         remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
         invalidateOfflineScheduleIndexFailureFor(deviceId);
+        // 仅在目标 peer 真正恢复可达后（且受每设备恢复冷却窗节流）失效该 peer 的旧成功快照，
+        // 避免弱网下失败重连退避循环在对端尚未恢复时反复清缓存并引发全量重拉。
+        invalidateScheduleIndexesAfterLinkRecovery(deviceId);
         if (sharedTaskOfflinePeersRef.current.delete(deviceId) && isSharedTaskPeer(deviceId)) {
           bumpAvailabilityVersion();
         }
@@ -1881,7 +1890,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     })) : routed;
     if (sessionLinks) {
       sessionUpgrade = createMobileAgentNetSessionUpgradeController({
-        isForeground: () => AppState.currentState === 'active' && !backgroundReleaseInFlightRef.current,
+        isForeground: () => getEffectiveAppState() === 'active' && !backgroundReleaseInFlightRef.current,
         isEligiblePeer: (peer) => !disposed
           && client === clientRef.current
           && scopeCurrent()
@@ -1964,7 +1973,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       () => connectionEpochRef.current,
     );
     recoveryDiagnostics.set(client, diagnostics);
-    if (AppState.currentState === 'active') diagnostics.foreground();
+    if (getEffectiveAppState() === 'active') diagnostics.foreground();
     let networkPathChanged = false;
     let lastConnectedNetworkType: string | undefined;
     let lastLocalIpSignature: string | undefined;
@@ -2027,11 +2036,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         lastLocalIpSignature = signature;
         if (!changed || !shouldRecover) return;
         networkPathChanged = true;
+        const effectiveAppState = getEffectiveAppState();
         mobileDebugLog('info', 'device-link', 'network route changed via local ip', {
           appState: AppState.currentState,
+          ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
           addresses: ips?.length ?? 0,
         });
-        if (AppState.currentState === 'active') recoverNetwork(true);
+        if (effectiveAppState === 'active') recoverNetwork(true);
       }).catch(() => { /* Keep existing route evidence when native interface lookup fails. */ });
     };
     const offIssue = client.onConnectionIssue(setConnectionIssue);
@@ -2632,7 +2643,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       return releases;
     };
     const backgroundConnection = createBackgroundConnection({
-      isBackground: () => AppState.currentState === 'background',
+      isBackground: () => getEffectiveAppState() === 'background',
       releaseTopics: releaseHeavyTopics,
       pendingTransitions: () => [...backgroundTransitions.current],
       // 同一 client 的结果缓存跨后台保留；通知动作的 hold / reconnect 逻辑沿用主干。
@@ -2652,9 +2663,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       report: (event) => mobileDebugLog('debug', 'device-link', 'background lifecycle', event),
     });
     backgroundConnectionRef.current = backgroundConnection;
-    if (AppState.currentState) {
-      noteAppLifecycleState(AppState.currentState);
-      setMobileAppForegroundForPluginEngines(AppState.currentState === 'active');
+    const initialAppState = getEffectiveAppState();
+    if (initialAppState) {
+      noteAppLifecycleState(initialAppState);
+      setMobileAppForegroundForPluginEngines(initialAppState === 'active');
     }
     // 只有真正离开过 App(`background`)的那次回归才有推送可能丢失；`inactive`(控制中心、
     // 系统权限弹层、App 切换器)回来时目录无需作废。
@@ -2663,7 +2675,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // 不可用。和 `backgroundReleaseInFlightRef` 一样，标记一直留到真正 `active`。
     let wasBackground = AppState.currentState === 'background';
     let refreshNetworkState = () => {};
-    const sub = AppState.addEventListener('change', (next) => {
+    const sub = subscribeAppForegroundState((next) => {
       // 先于下面的恢复动作记账:回前台后 rehydrate 新发的请求属于新生命周期。
       noteAppLifecycleState(next);
       if (next === 'background') wasBackground = true;
@@ -2706,7 +2718,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
         }
       }
-      if (next === 'background') enterBackground();
+      if (next === 'background') {
+        enterBackground();
+        void reconcileForegroundStateFromNative('appstate-background', { force: true });
+      }
     });
     function enterBackground() {
       diagnostics.background();
@@ -2729,7 +2744,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // 通知按钮会让 App 直接在后台启动,这时不会再收到「进入后台」事件。照后台处理:不订阅、
     // 不恢复，宽限后断开(有按钮操作在进行时由它保持到做完)，否则连接会一直留在后台，
     // 电脑还会以为手机在看任务而压掉推送。回到前台时由上面的 active 分支照常恢复。
-    if (AppState.currentState === 'background') enterBackground();
+    if (getEffectiveAppState() === 'background') {
+      enterBackground();
+      void reconcileForegroundStateFromNative('device-link-init', { force: true });
+    }
 
     // Loaded inside the authenticated lifecycle; old native builds keep their
     // existing heartbeat fallback if the optional runtime module is unavailable.
@@ -2768,12 +2786,23 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           resetDeviceResponsivenessTracking();
         }
         previousNetwork = network;
-        mobileDebugLog('debug', 'device-link', 'network path notification', { type: network.type, connected: network.isConnected, reachable: network.isInternetReachable, appState: AppState.currentState, urgent });
+        const effectiveAppState = getEffectiveAppState();
+        mobileDebugLog('debug', 'device-link', 'network path notification', {
+          type: network.type,
+          connected: network.isConnected,
+          reachable: network.isInternetReachable,
+          appState: AppState.currentState,
+          ...(effectiveAppState !== AppState.currentState ? { effectiveAppState } : {}),
+          urgent,
+        });
+        if (effectiveAppState === 'background' && network.isConnected === true) {
+          void reconcileForegroundStateFromNative('network-path');
+        }
         // Native lookup failures can report UNKNOWN with isConnected=false.
         // They neither prove route loss nor consume an earlier confirmed loss.
         // Connected UNKNOWN on iOS (VPN/TUN) uses local interface IP changes as route evidence.
         if (!network.type || network.type === 'UNKNOWN') {
-          if (AppState.currentState === 'active') client.notifyNetworkChanged({ urgent });
+          if (effectiveAppState === 'active') client.notifyNetworkChanged({ urgent });
           if (network.type === 'UNKNOWN' && network.isConnected === true && network.isInternetReachable !== false) {
             inspectLocalIpRoute({ triggerRecovery: true, force: explicit, now });
           }
@@ -2791,7 +2820,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             inspectLocalIpRoute({ triggerRecovery: false, force: true, now });
           }
         }
-        if (AppState.currentState !== 'active' || network.isConnected === false) return;
+        if (effectiveAppState !== 'active' || network.isConnected === false) return;
         recoverNetwork(urgent);
       };
       networkSubscription = addNetworkStateListener((network) => onNetworkState(network, false));
@@ -2945,7 +2974,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
   const recoverWaitingPeer = useCallback(async (deviceId: string): Promise<boolean> => {
     const client = clientRef.current;
-    if (!client || AppState.currentState !== 'active' || !canUsePeerData(client, deviceId)
+    if (!client || getEffectiveAppState() !== 'active' || !canUsePeerData(client, deviceId)
       || isScopedPeer(deviceId) || revokedDevicesStore.has(deviceId)
       || presenceAvailableByDeviceRef.current.get(deviceId) !== true
       || rehydrateSuppressedDeviceIds.has(deviceId)

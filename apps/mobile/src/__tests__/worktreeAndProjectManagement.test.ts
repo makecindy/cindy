@@ -58,7 +58,7 @@ describe('worktreeRestoreBannerModel', () => {
         worktreePath: '/repo/.cindy-worktrees/wt-1',
         hasSnapshot: true,
       }),
-    ).toEqual({ variant: 'missing', worktreePath: '/repo/.cindy-worktrees/wt-1' });
+    ).toEqual({ variant: 'missing', worktreePath: '/repo/.cindy-worktrees/wt-1', autoRestoreFailed: false });
 
     expect(
       resolveWorktreeRestoreBannerVariant({
@@ -66,11 +66,21 @@ describe('worktreeRestoreBannerModel', () => {
         worktreePath: '/repo/.cindy-worktrees/wt-1',
         hasSnapshot: true,
       }),
-    ).toEqual({ variant: 'pending', worktreePath: '/repo/.cindy-worktrees/wt-1' });
+    ).toEqual({ variant: 'pending', worktreePath: '/repo/.cindy-worktrees/wt-1', autoRestoreFailed: false });
 
     expect(resolveWorktreeRestoreBannerVariant({ state: 'present', worktreePath: '/repo/.cindy-worktrees/wt-1', hasSnapshot: false })).toBeNull();
     expect(resolveWorktreeRestoreBannerVariant({ state: 'no-worktree' })).toBeNull();
     expect(resolveWorktreeRestoreBannerVariant({ state: 'gone', worktreePath: '/repo/.cindy-worktrees/wt-1' })).toBeNull();
+  });
+
+  // 2026-12: a recycled worktree that sending can rebuild needs no prompt; only a failed
+  // automatic rebuild does. Computers without the field keep the older prompt (case above).
+  it('hides a rebuildable recycled worktree and surfaces a failed automatic rebuild', () => {
+    const recycled = { state: 'restorable', worktreePath: '/repo/.cindy-worktrees/wt-1', hasSnapshot: false } as const;
+    expect(resolveWorktreeRestoreBannerVariant({ ...recycled, autoRestoreFailed: false })).toBeNull();
+    expect(resolveWorktreeRestoreBannerVariant({ ...recycled, autoRestoreFailed: true })).toEqual({
+      variant: 'missing', worktreePath: '/repo/.cindy-worktrees/wt-1', autoRestoreFailed: true,
+    });
   });
 
   it('persists dismissal per (deviceId, sessionId, signature) and clears on restore', async () => {

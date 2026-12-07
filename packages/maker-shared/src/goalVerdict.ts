@@ -12,8 +12,12 @@
  * (块内不含嵌套花括号时成立;note/reason 里若含 `{` `}` 会漏剥,与原 goal_status 行为一致。)
  */
 
-const TRAILING_FENCED_BLOCK = /\n?\s*```(?:json|jsonc)?\s*\{[^{}]*"goal_(?:status|setup)"[^{}]*\}\s*```\s*$/i;
-const TRAILING_BARE_BLOCK = /\n?\s*\{[^{}]*"goal_(?:status|setup)"[^{}]*\}\s*$/i;
+const FENCE_OPEN_SUFFIX = /```(?:json|jsonc)?$/i;
+
+function hasGoalVerdictKey(inner: string): boolean {
+  const lower = inner.toLowerCase();
+  return lower.includes('"goal_status"') || lower.includes('"goal_setup"');
+}
 
 export function stripGoalVerdictBlock(content: string): string {
   if (
@@ -23,11 +27,23 @@ export function stripGoalVerdictBlock(content: string): string {
   ) {
     return content;
   }
-  if (TRAILING_FENCED_BLOCK.test(content)) {
-    return content.replace(TRAILING_FENCED_BLOCK, '').trimEnd();
+  const trimmed = content.trimEnd();
+  const openBrace = trimmed.lastIndexOf('{');
+  if (openBrace < 0) return content;
+  const closeBrace = trimmed.indexOf('}', openBrace + 1);
+  if (closeBrace < 0) return content;
+  const inner = trimmed.slice(openBrace + 1, closeBrace);
+  if (!hasGoalVerdictKey(inner)) return content;
+  const afterClose = trimmed.slice(closeBrace + 1);
+  if (afterClose.endsWith('```') && afterClose.slice(0, -3).trim() === '') {
+    const beforeBrace = trimmed.slice(0, openBrace).trimEnd();
+    const fenceOpen = FENCE_OPEN_SUFFIX.exec(beforeBrace);
+    if (fenceOpen) {
+      return beforeBrace.slice(0, fenceOpen.index).trimEnd();
+    }
   }
-  if (TRAILING_BARE_BLOCK.test(content)) {
-    return content.replace(TRAILING_BARE_BLOCK, '').trimEnd();
+  if (afterClose === '') {
+    return trimmed.slice(0, openBrace).trimEnd();
   }
   return content;
 }

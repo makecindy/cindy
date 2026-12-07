@@ -307,7 +307,7 @@ export function GoogleGeminiSubscriptionStep({
 
       const approval =
         needsUpdate && activeGhost ? ghostInstallApprovalToken(activeGhost.approval) : undefined;
-      const result = await installReviewedMarketRelease(detail, approval);
+      const result = await installReviewedMarketRelease(detail, 'gemini_subscription_setup', approval);
       if (trackingPluginId) succeedPluginInstallProgress(trackingPluginId);
       if (!isCurrent()) return;
 

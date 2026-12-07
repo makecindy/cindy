@@ -19,9 +19,8 @@ import type {
   PluginMarketQuery,
   PluginMarketPage,
   PluginMarketItem,
-  TaskPluginRecommendationBatch,
 } from '../../shared/pluginMarket.js';
-import { projectInstalledOperationAttribution, type InstalledInstanceFacts } from '../../shared/pluginMarket.js';
+import { isPluginMarketInstallEntry, projectInstalledOperationAttribution, type InstalledInstanceFacts } from '../../shared/pluginMarket.js';
 import {
   AGENT_PLUGIN_OPERATION_TIMEOUT_MS,
   type PluginManagementProject,
@@ -106,11 +105,10 @@ export interface RemotePluginManagementDeps {
   agentOperation?(ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean): Promise<Record<string, unknown>>;
   prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   market?: {
+    installSource?: true;
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
     recommendations?(publishers: PluginRecommendationPublishers): Promise<PluginMarketItem[]>;
-    taskRecommendations?(taskId: string): TaskPluginRecommendationBatch | null;
-    muteTaskRecommendation?(taskId: string, pluginId: string, assertCurrent: () => void): Promise<void>;
     detail(id: string): Promise<PluginMarketDetail>;
     install(
       id: string,
@@ -427,24 +425,6 @@ export class RemotePluginManagement {
     this.prune();
     const input = request.input ?? {};
     const result = (value: unknown): RemoteActionInvokeResponse => ({ effects: [], result: value });
-    if (request.actionId === 'management:task-recommendations' || request.actionId === 'management:mute-task-recommendation') {
-      const market = this.deps.market;
-      if (!market?.taskRecommendations || !market.muteTaskRecommendation) {
-        throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Task plugin recommendations unavailable');
-      }
-      const current = this.deps.capture(peer);
-      const assertCurrent = () => { if (!current()) return unavailable(); };
-      assertCurrent();
-      const taskId = str(input.taskId, 256);
-      if (request.actionId === 'management:task-recommendations') {
-        if (Object.keys(input).some(k => k !== 'taskId')) return invalid();
-        return result(market.taskRecommendations(taskId));
-      }
-      if (Object.keys(input).some(k => k !== 'taskId' && k !== 'pluginId')) return invalid();
-      await market.muteTaskRecommendation(taskId, str(input.pluginId, 64), assertCurrent);
-      assertCurrent();
-      return result(null);
-    }
     if (request.actionId.startsWith('management:publish-')) return result(await this.publish(peer, request));
     if (request.actionId === 'management:ui-consent') {
       if (Object.keys(input).length) return invalid();
@@ -464,6 +444,7 @@ export class RemotePluginManagement {
       const marketService = this.deps.market;
       if (read === 'capabilities') return result({
         catalogPaging: !!marketService?.query && !!marketService.recommendations,
+        ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.agentOperation ? { agentPluginManagement: true, agentPluginWriteReceipts: true } : {}),
         ...(this.deps.prepareAgentPluginUninstall ? { agentPluginUninstall: true } : {}),
       });
@@ -531,6 +512,7 @@ export class RemotePluginManagement {
         ghosts: projectedGhosts,
         ...(this.deps.ui ? { uiCapabilityApproval: true } : {}),
         market,
+        ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
         ...(this.deps.settingsPage ? { settingsPage: true } : {}),
         ...(this.deps.advertiseFileInstall ? { installFile: !!this.deps.installFile } : {}),
@@ -679,6 +661,7 @@ export class RemotePluginManagement {
             'projectId',
             'expectedProjectRevision',
             'agentRequest',
+            'installSource',
           ].includes(k),
       )
     )
@@ -697,6 +680,10 @@ export class RemotePluginManagement {
         : (!this.deps.agentOperation || !agentRequest?.success || !isAgentWrite(agentRequest.data))) :
       input.agentRequest !== undefined) return invalid();
     if (kind === 'install' && !market) return unavailable();
+    const installSource = input.installSource;
+    if (installSource !== undefined && (
+      kind !== 'install' || !market?.installSource || !isPluginMarketInstallEntry(installSource)
+    )) return invalid();
     if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1) return invalid();
     if (['approve-ui', 'defer-ui'].includes(kind) && (!this.deps.ui || input.uiConsentVersion !== 1)) return invalid();
     const projectId = input.projectId === undefined ? undefined : str(input.projectId);
@@ -839,6 +826,7 @@ export class RemotePluginManagement {
               {
                 expectedReleaseId: releaseId!,
                 allowSourceReplacement: false,
+                ...(installSource !== undefined ? { installSource } : {}),
                 ...(installedApproval ? { expectedInstalledApproval: installedApproval } : {}),
                 ...(input.expectedManifest
                   ? { expectedManifest: input.expectedManifest as PluginMarketDetail['manifest'] }

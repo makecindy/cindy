@@ -24,6 +24,8 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPreDispatchAccountSwitchError,
+  isPreDispatchFallbackCandidateError,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 
@@ -239,6 +241,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: rebuilds,
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -279,6 +283,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => true,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn },
       settleTimeoutMs: 10,
       settlePollMs: 2,
@@ -301,6 +307,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -436,6 +444,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => false,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
     });
     expect(await runFallback('bot-sess', {
@@ -552,5 +562,127 @@ describe('createChannelModelGroupOverloadFallback', () => {
       canSwitchAccount: true,
       modelGroupAutoSwitch: false,
     })).toEqual({ action: 'stop' });
+  });
+
+  // Production entry: isPreDispatchFallbackCandidateError + decideChannelFallbackRecovery +
+  // createChannelModelGroupOverloadFallback.
+  // Gap: offline remote computers at startup must switch Smart Routing immediately with locationUnavailable=true,
+  // while unconfirmed REMOTE_AGENT_TIMEOUT and local preparation/session-closed errors must never switch. Tier: unit.
+  it('switches Smart Routing off an offline remote computer with locationUnavailable while blocking unconfirmed/local startup errors', async () => {
+    const offlineErr = new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
+    const timeoutErr = new Error('[REMOTE_AGENT_TIMEOUT] peer did not reply in time');
+    const closedErr = Object.assign(new Error('session closed'), { code: 'SESSION_CLOSED' });
+
+    expect(isPreDispatchFallbackCandidateError(offlineErr)).toBe(true);
+    expect(isPreDispatchFallbackCandidateError(new Error('[REMOTE_AGENT_SHARE_PAUSED] paused'))).toBe(true);
+    expect(isPreDispatchFallbackCandidateError(timeoutErr)).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(closedErr)).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(new Error('SQLITE_BUSY: database is locked'))).toBe(false);
+
+    for (const errorData of [new Error('connect ECONNRESET'), { errorStatus: 503, message: 'gateway error' }]) {
+      expect(isPreDispatchFallbackCandidateError(errorData)).toBe(false);
+      for (const modelGroupAutoSwitch of [true, false]) {
+        expect(decideChannelFallbackRecovery({
+          errorData,
+          sameSourceAttempt: 0,
+          hasOutput: false,
+          hadInTurnOverloadRetry: false,
+          canSwitchAccount: false,
+          modelGroupAutoSwitch,
+          botFallback: true,
+          fromStartupFailure: true,
+        })).toEqual({ action: 'stop' });
+      }
+    }
+
+    const decision = decideChannelFallbackRecovery({
+      errorData: offlineErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      fromStartupFailure: true,
+    });
+    expect(decision).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      locationUnavailable: true,
+      cause: 'unavailable',
+    });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: timeoutErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toEqual({ action: 'stop' });
+
+    const maybeApply = vi.fn(async () => ({ session: null, outcome: 'switched' as const }));
+    const runFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
+      log: { warn: vi.fn() },
+    });
+    await runFallback('sess-offline', {
+      hasImages: false,
+      accountUnavailable: true,
+      locationUnavailable: true,
+      fallbackReason: 'unavailable',
+    });
+    expect(maybeApply).toHaveBeenCalledWith(
+      'sess-offline',
+      1,
+      expect.any(Number),
+      true,
+      expect.any(Function),
+      expect.objectContaining({
+        accountUnavailable: true,
+        locationUnavailable: true,
+      }),
+      'unavailable',
+      undefined,
+    );
+
+    const runBotFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => false,
+      canUseBotFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
+      log: { warn: vi.fn() },
+    });
+    await runBotFallback('bot-offline', { hasImages: false, allowBotFallback: true, locationUnavailable: true });
+    expect(maybeApply).toHaveBeenLastCalledWith(
+      'bot-offline', 1, expect.any(Number), true, expect.any(Function),
+      expect.objectContaining({ locationUnavailable: true, botOnly: true }), 'fallback', undefined,
+    );
+  });
+
+  // #16251 invariant: pre-dispatch recovery predicates must accept structured subscription/provider
+  // unavailability while strictly rejecting local IPC/control/busy/closed/unknown errors.
+  it.each([
+    ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
+    ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
+    ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
+    ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
+    ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
+    ['BotRouteWaitingForIdleError', Object.assign(new Error('waiting for idle'), { name: 'BotRouteWaitingForIdleError' }), false, false],
+    ['ScheduledModelSelectionBusyError', Object.assign(new Error('busy'), { name: 'ScheduledModelSelectionBusyError' }), false, false],
+    ['HARNESS_SWITCH_NOT_READY', Object.assign(new Error('pending'), { code: 'HARNESS_SWITCH_NOT_READY' }), false, false],
+  ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
+    expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
+    expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
   });
 });

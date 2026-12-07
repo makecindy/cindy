@@ -75,6 +75,10 @@ const liveTaskCard = z.object({
    * retry is the same message.
    */
   outbox: z.array(z.object({ op: z.string(), kind: z.enum(['reply', 'result']), text: z.string(),
+    /** Set only on results enqueued with deduplication; unmarked legacy entries keep their old body. */
+    deduplicateRequester: z.literal(true).optional(),
+    /** The result text fixed before the first post, so a retry sends the same body. */
+    postText: z.string().optional(),
     attempts: z.number().int().nonnegative().optional(), retryAt: z.number().optional() })).optional(),
   /** The task that opened this card's task: its answers to word the task sends back go to the group. */
   openerTaskId: z.string().optional(),

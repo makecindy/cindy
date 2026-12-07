@@ -441,6 +441,7 @@ export async function exerciseHostCompanion(t, ready) {
     unsentInput: { clientId: entry.item.clientId, generation: entry.generation, action },
   }];
   let afterRuntimeClosed;
+  const retiredTaskStates = [];
   const createAssembly = () => createHostCompanionAssembly({
     facts: () => ({ owner: activeOwnerScopeKey(), device: 'node-fixture', endpoint, realm: 'cn',
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: true, authenticated: current,
@@ -461,7 +462,7 @@ export async function exerciseHostCompanion(t, ready) {
       validateTaskModel: async () => true, memory: () => null, remoteControlEnabled: () => true,
       insertHistory: persistMessage, onSessionCreated() {},
       deleteProjectSchedules: scheduler.deleteCompanionProjectSchedules,
-      onRetiredTasksChanged() {},
+      onRetiredTasksChanged(states) { retiredTaskStates.push(...states); },
       onProjectAliasesChanged: () => hub.publish({ type: 'project_aliases_changed' }),
       projectIo: createCompanionProjectIo({
         async prepareProject(id, check) {
@@ -478,7 +479,7 @@ export async function exerciseHostCompanion(t, ready) {
       listDevices: deviceLink.listCompanionDevices, receiveVersion: deviceLink.getCompanionReceiveVersion, uploadAvatar: async () => { throw new Error('This fixture uses an emoji avatar'); },
     },
     supportsProjectAutomation: () => projectAutomation && scheduler.supportsProjectAutomation(),
-    changed: () => hub.publish({ type: 'companion_roster_changed' }), log,
+    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, log,
   });
   t.after(async () => {
     current = false;
@@ -1043,10 +1044,19 @@ export async function exerciseHostCompanion(t, ready) {
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const assertClean = async (id, fixture) => {
+  // #16278 / #10688: a companion that was never used leaves a blank task behind,
+  // which is soft-deleted as source='bot' rather than archived as desktop history.
+  const blankTask = { status: 'deleted', source: 'bot' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
-    assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'archived', source: 'desktop' });
+    assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
+    await until(() => retiredTaskStates.some(state => state.id === fixture.taskId), 'retired task was not announced');
+    assert.deepEqual(
+      retiredTaskStates.find(state => state.id === fixture.taskId),
+      { id: fixture.taskId, ...expectedTask },
+      'retired-task announcement must carry each task\'s committed state and source',
+    );
     const { items } = await loadAgentInputQueueSnapshotState(fixture.taskId);
     assert.equal(items.filter(item => !item.unsentGeneration).length, 0, 'archiving leaves no runnable input');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM schedules WHERE id=?').get(fixture.scheduleId).count, 0);
@@ -1211,7 +1221,7 @@ export async function exerciseHostCompanion(t, ready) {
       slowDeletionPlan = undefined;
       await run;
     }
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {
@@ -1233,7 +1243,7 @@ export async function exerciseHostCompanion(t, ready) {
     entry.invalidate();
     assembly.refresh();
     runtime = assembly.runtime();
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   // #14116, cloud-companions §3, integration: the real merge disables its

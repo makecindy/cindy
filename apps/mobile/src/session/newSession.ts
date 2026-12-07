@@ -281,6 +281,10 @@ export interface NewSessionStoredPreferences {
    */
   pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
   /**
+   * 每台被控电脑上次成功提交/选择的内置运行配置（用于长时间离线时兜底，不取代在线目录校验）。
+   */
+  runtimeByDevice?: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }>;
+  /**
    * 每台被控电脑上次在新建页选中的本机自定义路由（不含一次性任务强度覆盖）；
    * 选回内置模型、远程模型或插件引擎时清掉。按账号保存，并与支持同步的主机默认双向对齐。
    */

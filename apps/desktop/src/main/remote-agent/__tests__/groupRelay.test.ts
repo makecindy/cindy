@@ -53,6 +53,7 @@ interface Started {
   input: HostedStartInput;
   sends: unknown[];
   modelChanges: unknown[][];
+  modelProbes: unknown[][];
   /** 让这台上的 Agent 发出一个事件。 */
   emit(event: AgentEvent): void;
   /** 这台上是否正在运行一轮(写进状态)。 */
@@ -105,6 +106,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
         input,
         sends: [],
         modelChanges: [],
+        modelProbes: [],
         running: false,
         emit(event) {
           queue.push(event);
@@ -131,6 +133,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
         },
         async steer() {},
         async setModel(...args: unknown[]) { record.modelChanges.push(args); },
+        requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
         async abort() {},
         isTurnRunning: () => record.running,
         async close() {},
@@ -514,6 +517,14 @@ describe('provider group relay for shared users', () => {
     try {
       const { client, started } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
       if (operation === 'model') {
+        await expect(client.call('requiresModelSwitchRebuild', ['not-shared', { contextWindowBudget: null }]))
+          .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+        await expect(client.call('requiresModelSwitchRebuild', ['claude-sonnet', {
+          providerId: 'shared-provider', contextWindowBudget: null,
+        }])).resolves.toBe(false);
+        expect(env.memberStarted.mini[0].modelProbes).toEqual([
+          ['claude-sonnet', { providerId: 'anthropic-2', contextWindowBudget: null }],
+        ]);
         await expect(client.call('setModel', ['not-shared', {}])).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
         expect(env.memberStarted.mini[0].modelChanges).toHaveLength(0);
         await client.call('setModel', ['claude-sonnet', {}]);

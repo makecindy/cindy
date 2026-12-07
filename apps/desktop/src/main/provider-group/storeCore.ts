@@ -163,15 +163,16 @@ function notifyProviderGroupChanged(providerId: string): void {
 } function listProviderGroupBindingCleanups(): Readonly<Record<string, ProviderGroupBindingCleanup>> {
   store.invalidateIfChanged();
   return store.read().bindingCleanups ?? {};
-} async function completeProviderGroupBindingCleanup(providerId: string, token: string): Promise<void> {
+} async function completeProviderGroupBindingCleanup(providerId: string, token: string, assertCaller?: () => void): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
   await store.updateAtomic(({ value }) => {
     assertCurrent();
+    assertCaller?.();
     if (value.bindingCleanups?.[providerId]?.token !== token) return {};
     const bindingCleanups = { ...value.bindingCleanups };
     delete bindingCleanups[providerId];
     return { bindingCleanups };
-  });
+  }, assertCaller ? { assertWritable: assertCaller } : undefined);
   assertCurrent();
 } async function updateProviderGroup(
   providerId: string,

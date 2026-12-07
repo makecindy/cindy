@@ -373,6 +373,8 @@
     "createFailedNotice": "Sitzung konnte nicht erstellt werden: {{message}}",
     "backToEdit": "Zurück zum Bearbeiten",
     "retry": "Erneut versuchen",
+    "changeModel": "Modell wechseln",
+    "useProjectFolder": "Projektordner verwenden",
     "firstMessageNotSent": "Die erste Nachricht wurde nicht gesendet. Ihr Inhalt wurde im Eingabefeld wiederhergestellt.",
     "attachmentsNotCarriedBack": "{{count}} Anhänge konnten nicht wiederhergestellt werden – füge sie bitte erneut hinzu.",
     "pendingAttachmentsNotCarriedBack": "Anhänge, die noch ausgewählt oder hochgeladen wurden, konnten nicht wiederhergestellt werden. Füge sie bitte erneut hinzu.",
@@ -1069,6 +1071,7 @@
   },
   "worktreeRestore": {
     "text": "Der Worktree „{{name}}“ dieser Sitzung wurde bereinigt (Verzeichnis fehlt).",
+    "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
     "textPendingSnapshot": "Der Worktree „{{name}}“ dieser Sitzung enthält einen noch nicht angewendeten Änderungs-Snapshot.",
     "restoreAction": "Worktree wiederherstellen",
     "applySnapshotAction": "Änderungen anwenden",

@@ -6,6 +6,9 @@ import {
   type BillingCreateTaxInvoiceResult,
   type BillingPurchasedGiftCardCode,
   type BillingSendGiftCardEmailResult,
+  type BillingCancelRefundRequestResult,
+  type BillingCreateRefundRequestResult,
+  MAX_REFUND_REASON_LENGTH,
   type BillingSubscriptionPortalResult,
   type CreateBillingGiftCardOrderRequest,
   type CreateBillingSubscriptionRequest,
@@ -23,6 +26,7 @@ import {
   projectBillingGiftCardRedemption,
 } from './giftCard.js';
 import {
+  MAX_PAYMENT_HISTORY_ID_LENGTH,
   projectBillingCatalog,
   projectBillingCurrentSubscription,
   projectGiftCardPurchasePolicy,
@@ -31,6 +35,7 @@ import {
   isPurchasedGiftCardId,
   projectPurchasedGiftCardList,
   projectSentPurchasedGiftCard,
+  projectBillingRefundRequest,
   projectBillingOrderList,
   projectBillingPaymentHistory,
   projectBillingPortalSession,
@@ -52,6 +57,8 @@ const GIFT_CARD_AMOUNT_PATTERN = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 /** 收件邮箱只挡明显不是单个地址的输入（空白、逗号分隔的多个地址等）；服务端按自己的规则再校验。 */
 const SINGLE_EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 const MAX_EMAIL_LENGTH = 254;
+const REFUND_REQUEST_ERROR_CODES = ['REFUND_REQUEST_NOT_AVAILABLE', 'REFUND_REQUEST_NOT_FOUND', 'NOT_FOUND'];
+
 const GIFT_CARD_EMAIL_ERROR_CODES = [
   'GIFT_CARD_RECIPIENT_INVALID',
   'GIFT_CARD_NOT_FOUND',
@@ -208,8 +215,8 @@ function assertOnlyKeys(
   if (unknownKey) throwIpcError('INVALID_PARAMS', `${name}.${unknownKey} is not allowed`);
 }
 
-function requireBoundedString(value: unknown, name: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > ID_MAX_LENGTH) {
+function requireBoundedString(value: unknown, name: string, maxLength = ID_MAX_LENGTH): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
     throwIpcError('INVALID_PARAMS', `${name} must be a non-empty string`);
   }
   return value;
@@ -806,6 +813,67 @@ export function createBillingHandlers(
       } satisfies BillingSendGiftCardEmailResult;
     }),
     /**
+     * 应用内退款申请（服务端 docs §6.4）：由 AI 运营核查处理。服务端还没上线该接口时返回
+     * UNSUPPORTED，界面退回原来的邮件申请；订单不在可退范围返回 NOT_AVAILABLE。
+     */
+    [BILLING_INVOKE.CREATE_REFUND_REQUEST]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(payload, ['sourceType', 'sourceId', 'reason'], 'payload');
+      if (payload.sourceType !== 'CREDIT_TOPUP' && payload.sourceType !== 'SUBSCRIPTION_INVOICE' && payload.sourceType !== 'GIFT_CARD') {
+        throwIpcError('INVALID_PARAMS', 'sourceType is invalid');
+      }
+      const sourceId = requireBoundedString(payload.sourceId, 'sourceId', MAX_PAYMENT_HISTORY_ID_LENGTH);
+      const reason = typeof payload.reason === 'string' ? payload.reason.trim() : '';
+      if (!reason || reason.length > MAX_REFUND_REASON_LENGTH) {
+        throwIpcError('INVALID_PARAMS', `reason must be 1-${MAX_REFUND_REASON_LENGTH} characters`);
+      }
+      let response: unknown;
+      try {
+        response = await fetch<unknown>('/api/billing/refund-requests', {
+          method: 'POST',
+          body: { sourceType: payload.sourceType, sourceId, reason },
+          timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+          redactErrorDetails: true,
+          allowedRedactedErrorCodes: REFUND_REQUEST_ERROR_CODES,
+          expectedErrors: [{ status: 404 }, { status: 409 }],
+          baseUrl: getBaseUrl,
+        });
+      } catch (error) {
+        // 旧服务端没有这条路由，走通用 404 兜底；界面退回邮件申请。
+        if (error instanceof ServerApiError && error.statusCode === 404 && error.code !== 'REFUND_REQUEST_NOT_FOUND') {
+          return { ok: false, reason: 'UNSUPPORTED' } satisfies BillingCreateRefundRequestResult;
+        }
+        if (error instanceof ServerApiError && error.code === 'REFUND_REQUEST_NOT_AVAILABLE') {
+          return { ok: false, reason: 'NOT_AVAILABLE' } satisfies BillingCreateRefundRequestResult;
+        }
+        throwBillingFetchError(error);
+      }
+      return { ok: true, request: projectResponse(response, refundRequestOf) } satisfies BillingCreateRefundRequestResult;
+    }),
+    [BILLING_INVOKE.CANCEL_REFUND_REQUEST]: protect(async (raw) => {
+      const payload = requireObject(raw);
+      assertOnlyKeys(payload, ['requestId'], 'payload');
+      const requestId = requireBoundedString(payload.requestId, 'requestId', MAX_PAYMENT_HISTORY_ID_LENGTH);
+      let response: unknown;
+      try {
+        response = await fetch<unknown>(`/api/billing/refund-requests/${encodeURIComponent(requestId)}/cancel`, {
+          method: 'POST',
+          timeoutMs: BILLING_REQUEST_TIMEOUT_MS,
+          redactErrorDetails: true,
+          allowedRedactedErrorCodes: REFUND_REQUEST_ERROR_CODES,
+          expectedErrors: [{ status: 404 }, { status: 409 }],
+          baseUrl: getBaseUrl,
+        });
+      } catch (error) {
+        // 已开始退款不能撤回，或申请已不存在：界面刷新后显示最新进度。
+        if (error instanceof ServerApiError && (error.statusCode === 404 || error.statusCode === 409)) {
+          return { ok: false, reason: 'NOT_AVAILABLE' } satisfies BillingCancelRefundRequestResult;
+        }
+        throwBillingFetchError(error);
+      }
+      return { ok: true, request: projectResponse(response, refundRequestOf) } satisfies BillingCancelRefundRequestResult;
+    }),
+    /**
      * 提交个人/企业增值税发票申请。参数不合法、订单不可开票或旧服务端尚未上线该接口
      * 作为结果返回，由界面就地说明或降级；其它网络/服务端失败走统一错误。
      */
@@ -934,6 +1002,10 @@ export function createBillingHandlers(
       } satisfies BillingCancelTaxInvoiceResult;
     }),
   };
+}
+
+function refundRequestOf(value: unknown) {
+  return projectBillingRefundRequest(value !== null && typeof value === 'object' ? (value as { request?: unknown }).request : undefined);
 }
 
 export function registerBillingIpc(deps: BillingIpcDependencies): void {
