@@ -810,6 +810,27 @@ describe('Maker user prompt generation fence', () => {
     expect(session.id).toBe('local-bot');
     await vi.waitFor(() => expect(session.getStatus()).toBe('active'));
     expect(handle.close).not.toHaveBeenCalled();
+    expect(maker.isIsolatedBotSession('local-bot')).toBe(true);
+    session.close();
+    await vi.waitFor(() => expect(maker.isIsolatedBotSession('local-bot')).toBe(false));
+  });
+
+  it('marks ordinary sessions as non-isolated-bot for the retirement sweep', async () => {
+    const handle = createHandle({ id: 'cx-plain', agentKind: 'codex' });
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    const session = await maker.createSession({
+      id: 'local-plain',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+    });
+    await vi.waitFor(() => expect(session.getStatus()).toBe('active'));
+    expect(maker.isIsolatedBotSession('local-plain')).toBe(false);
+    expect(maker.isIsolatedBotSession('unknown-id')).toBe(false);
   });
 
   it('publishes a local codex startup when the user-prompt generation stays unchanged', async () => {

@@ -84,6 +84,21 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     }
   });
 
+  it('excludes isolated bot sessions from retirement and cold marker sweeps', async () => {
+    const maker = {
+      ...fakeMaker([fakeSession('pi-1', 'pi'), fakeSession('bot-1', 'pi')]),
+      isIsolatedBotSession: (id: string) => id === 'bot-1',
+    } as unknown as Parameters<typeof invalidateLocalUserPromptRuntimes>[0];
+    listCodexMarker.mockResolvedValueOnce(['bot-1']);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(result.requestedSessionIds).toEqual(['pi-1']);
+    expect(result.deferredSessionIds).toEqual([]);
+    expect(result.failedSessionIds).toEqual([]);
+    expect(maker.closeCalls.map((call) => call.id)).toEqual(['pi-1']);
+    expect(writeCodexMarker).not.toHaveBeenCalled();
+    expect(result.coldMarkersCleared).toBe(0);
+  });
+
   it('counts deferred runtimes (mid-turn) without treating them as failures', async () => {
     const maker = fakeMaker([fakeSession('busy-1', 'pi')], {}, 'deferred');
     const result = await invalidateLocalUserPromptRuntimes(maker);

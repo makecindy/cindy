@@ -401,6 +401,7 @@ export class Maker {
   protected readonly logger: Logger;
   protected readonly lifecycleHooks: SessionLifecycleHooks;
   protected readonly activeSessions = new Map<string, Session>();
+  private readonly isolatedBotSessionIds = new Set<string>();
   protected readonly listeners = new Set<MakerEventListener>();
   private readonly inFlightSessionCreations = new Map<
     string,
@@ -1127,6 +1128,7 @@ export class Maker {
         if (deferredSdkSessionCommit) void this.discardDeferredSdkSessionId(meta.id, deferredSdkSessionCommit);
         codexThreadClaim?.release();
         this.activeSessions.delete(meta.id);
+        this.isolatedBotSessionIds.delete(meta.id);
         const close = this.getSessionCloseFacts(session);
         this.emit({
           type: 'session:closed',
@@ -1149,6 +1151,8 @@ export class Maker {
     });
 
     this.activeSessions.set(meta.id, session);
+    if (isolatedBotProfile(opts.botRuntimeProfile)) this.isolatedBotSessionIds.add(meta.id);
+    else this.isolatedBotSessionIds.delete(meta.id);
     this.emit({ type: 'session:created', session });
     if (
       localUserPromptGeneration !== null
@@ -1261,6 +1265,10 @@ export class Maker {
 
   getSession(id: string): Session | undefined {
     return this.activeSessions.get(id);
+  }
+
+  isIsolatedBotSession(id: string): boolean {
+    return this.isolatedBotSessionIds.has(id);
   }
 
   getSessionRuntimeCapabilities(id: string): PiRuntimeCapabilityManifest | undefined {

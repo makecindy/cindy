@@ -22,6 +22,7 @@ type UserPromptInvalidationMaker = Pick<
   | 'listActiveSessions'
   | 'getSessionMeta'
   | 'closeSessionIfCurrent'
+  | 'isIsolatedBotSession'
 >;
 
 const STARTUP_PROMPT_AGENT_KINDS: ReadonlySet<Session['agentKind']> = new Set([
@@ -76,7 +77,13 @@ async function runUserPromptInvalidation(
         if (liveIds.has(id)) continue;
         try {
           const meta = await maker.getSessionMeta(id);
-          if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
+          if (
+            meta
+            && !meta.remoteHostId
+            && !meta.agentDeviceId
+            && !meta.reviewMode
+            && maker.isIsolatedBotSession?.(id) !== true
+          ) {
             await writeCodexHistoryHasProductPrompt(id, false);
             coldMarkersCleared += 1;
           }
@@ -102,7 +109,13 @@ async function runUserPromptInvalidation(
     candidates.map(async (session: Session) => {
       try {
         const meta = await maker.getSessionMeta(session.id);
-        return Boolean(meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode);
+        return Boolean(
+          meta
+          && !meta.remoteHostId
+          && !meta.agentDeviceId
+          && !meta.reviewMode
+          && maker.isIsolatedBotSession?.(session.id) !== true,
+        );
       } catch (error) {
         metadataFailures.add(session.id);
         log.warn(
