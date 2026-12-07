@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
     status: 'active',
   })),
   resolveSessionMessageText: vi.fn(async () => 'Target message\nfull text'),
+  openReceipt: vi.fn(),
   listSessions: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
@@ -72,6 +73,9 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 }));
 vi.mock('@/lib/sessionMessageText', () => ({
   resolveSessionMessageText: mocks.resolveSessionMessageText,
+}));
+vi.mock('@/features/cc-agent/sidebar/deliveryReceiptRequest', () => ({
+  requestOpenDeliveryReceipt: mocks.openReceipt,
 }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({
   resolveSessionRoute: mocks.resolveSessionRoute,
@@ -401,6 +405,19 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.merge.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.resolveSessionRoute.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('does not open this result when the link names a device', async () => {
+    render(<SessionLinkChip href="cindy://session/archived-task?device=remote-mac&receipt=1" />);
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/archived-task', undefined));
+    expect(mocks.openReceipt).not.toHaveBeenCalled();
+  });
+
+  it('opens this result from a link that does not name a device', async () => {
+    render(<SessionLinkChip href="cindy://session/local-task?receipt=1" label="Local task" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Local task' }));
+    await waitFor(() => expect(mocks.openReceipt).toHaveBeenCalledWith('local-task'));
   });
 
   it('keeps a link to this computer local', async () => {
