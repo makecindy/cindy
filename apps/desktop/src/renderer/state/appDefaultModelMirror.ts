@@ -21,13 +21,6 @@ import type { AppDefaultModelSelection } from '../../shared/appDefaultModelSelec
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import type { Effort } from '@/lib/userPreferences.types';
 
-/**
- * Construct the renderer -> main mirror payload for `syncNewMakerDraft`.
- *
- * Keeps `selectedRoute` strictly on the last selected local built-in route while
- * mirroring the active application default (local / remote built-in / ACP) separately
- * in `selectedAppDefaultRoute`, along with overlay state and per-device tuning memory.
- */
 export function buildNewMakerDraftMirrorPayload(options: {
   ownerStamp: DataOwnerPushStamp;
   draft?: NewMakerDraft | null;
@@ -94,10 +87,6 @@ export function buildNewMakerDraftMirrorPayload(options: {
   };
 }
 
-/**
- * Apply an explicit app-default selection to the draft store and synchronize
- * the matching per-device or local model tuning memory (including explicit effort clears).
- */
 export function applyAppDefaultModelSelectionAndSyncMemory(selection: AppDefaultModelSelection): boolean {
   if (!applyAppDefaultModelSelection(selection)) return false;
   const route = selection.route;

@@ -1,18 +1,3 @@
-/**
- * profile.ts —— learn 的用户画像证据层(Maker Memory 分片 → prompt 画像块)。
- *
- * 与 evidence.ts(按主题检索历史会话片段)互补:画像回答"这个用户是谁、
- * 偏好什么、在做什么",让蒸馏产物真正为该用户改写,而不是程序化裁剪。
- *
- * 来源边界(防跨项目张冠李戴 —— 实测踩过:把别的项目的 build 禁令写进
- * Cindy skill):
- *   - user_* 分片:person 级事实,取自**所有** workdir 的 memory 目录
- *   - feedback_* / project_* 分片:项目域规则,只取**触发会话所在 workdir**
- *     的 memory 目录,且格式化时标注来源,prompt 里禁止跨项目移植
- *
- * 规则 9:取哪些分片、多少、什么顺序、怎么截断全部代码钉死;每条过 redact。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
@@ -26,28 +11,19 @@ import { redactSensitive } from './redaction';
 
 const log = createLogger('learn-host:profile');
 
-/** 单分片正文字符上限(超出截尾)。 */
 export const PROFILE_PER_SHARD_CHAR_CAP = 1200;
-/** 画像块总字符预算。 */
 export const PROFILE_TOTAL_CHAR_BUDGET = 6000;
-/** 分片数上限(user 优先,其次 feedback,再 project;组内按 mtime 新→旧)。 */
 export const PROFILE_MAX_SHARDS = 12;
 
 export interface ProfileShard {
-  /** 'user' | 'feedback' | 'project'(其余 memory type 不进画像)。 */
   type: string;
-  /** frontmatter title(缺失回退 slug)。 */
   title: string;
-  /** 正文(已 redact、已截断)。 */
   body: string;
-  /** 来源 workdir 的展示名('user' 类为空 —— person 级,与项目无关)。 */
   sourceLabel: string;
 }
 
 export interface ProfileBundle {
-  /** 渲染进 prompt 的画像块(空串 = 无画像)。 */
   block: string;
-  /** 是否实际注入了画像内容(⇒ provenance.personal,与会话证据同责)。 */
   used: boolean;
 }
 
@@ -59,7 +35,6 @@ function redactProfileLabel(value: string): string {
   return redactSensitive(value).text.trim();
 }
 
-/** 读一个分片文件 → ProfileShard(解析失败返 null,画像是尽力而为)。 */
 async function readShard(filePath: string, type: string, sourceLabel: string): Promise<ProfileShard | null> {
   try {
     const raw = await fs.readFile(filePath, 'utf8');
@@ -84,7 +59,6 @@ async function readShard(filePath: string, type: string, sourceLabel: string): P
   }
 }
 
-/** 列出某 memory 目录下指定前缀的分片路径(mtime 新→旧)。 */
 async function listShardFiles(dir: string, prefixes: string[]): Promise<Array<{ file: string; mtime: number }>> {
   let entries: string[];
   try {
@@ -101,13 +75,11 @@ async function listShardFiles(dir: string, prefixes: string[]): Promise<Array<{ 
       const stat = await fs.stat(full);
       out.push({ file: full, mtime: stat.mtimeMs });
     } catch {
-      /* skip */
     }
   }
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
-/** 纯格式化:分片 → prompt 画像块(供单测;空分片返回空串)。 */
 export function formatProfileBlock(shards: ProfileShard[]): string {
   if (shards.length === 0) return '';
   const sections: string[] = [];
@@ -124,10 +96,6 @@ export function formatProfileBlock(shards: ProfileShard[]): string {
   return sections.join('\n\n');
 }
 
-/**
- * 收集用户画像:全局 user 分片 + 触发 workdir 的 feedback/project 分片。
- * 任何 IO 失败静默降级(画像缺失不阻断蒸馏)。
- */
 export async function collectUserProfile(originWorkdir: string | null): Promise<ProfileBundle> {
   try {
     if (!readMemorySettings().maker) return { block: '', used: false };
@@ -142,14 +110,12 @@ export async function collectUserProfile(originWorkdir: string | null): Promise<
       return { block: '', used: false };
     }
 
-    // user_* 来自所有 workdir(person 级);组内 mtime 新→旧
     const userFiles: Array<{ file: string; mtime: number }> = [];
     for (const dir of dirs) {
       userFiles.push(...(await listShardFiles(dir, ['user'])));
     }
     userFiles.sort((a, b) => b.mtime - a.mtime);
 
-    // feedback_* / project_* 只来自触发 workdir 的 memory 目录
     const scopedFiles: Array<{ file: string; mtime: number }> = [];
     let scopedLabel = '';
     if (originWorkdir) {

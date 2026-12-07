@@ -23,14 +23,17 @@
   `xdt_image_urls`，取数组第一项(例如 `const selectedImageUrl = result.xdt_image_url ?? result.xdt_image_urls?.[0]`)。
   仅当它是 `cindy-media://` 地址时，才把它原样交给本次要调用的终点工具：缺省为
   `ghost_forge_pack({ dir, icon_source: selectedImageUrl })`；用户已明确要求直接安装时为
-  `ghost_forge_install({ dir, icon_source: selectedImageUrl })`。主机会转成 1024×1024 PNG
-  并嵌入安装包。根据工具回执的 `note` 报告是否嵌入。处理失败时使用原图标或默认符号。
+  `ghost_forge_install({ dir, icon_source: selectedImageUrl })`。主机会转成跨端兼容 PNG
+  （≤ 180 KiB，优先保留 1024×1024，超限时自动缩放压缩以保证手机端正常显示）并嵌入安装包。
+  根据工具回执的 `note` 报告是否嵌入。处理失败时使用原图标或默认符号。
   `icon_source` 只对本次产物生效。后续重新打包或安装时，继续传入已选图片的可用引用。
   需要随源码维护时，用经授权取得的原图替代临时引用，保存为包内图片并在清单中声明。
   对于已有签名的源码，pack 会保留原图标和原签名。需要改包时走发布流水线重新签名。
 - **上传图片**：让用户提供图片，保存到 `assets/icon.png`，并同步把
   `ghost.json` 的 `icon` 字段设为 `assets/icon.png` 后继续；不要要求用户先把图片
-  处理成圆角，宿主负责最终显示形态。
+  处理成圆角，宿主负责最终显示形态。包内图标文件体积不得超过 **180 KiB**（推荐 256×256–512×512
+  压缩 PNG 或 WebP）；`ghost_forge_pack`、`ghost_forge_install` 与公开市场审核都会拦截超限图标，
+  避免旧版手机端因 data URL 超长而退化为默认拼图。
 用户明确要求暂不设置图标时，保持 `icon` 缺省，使用客户端默认符号继续；不要把默认
 符号或纯色色块写成插件包内的图片。缺图不新增打包或安装校验限制，存量插件照常可用。
 

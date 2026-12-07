@@ -104,7 +104,6 @@ describe('releaseNotesService', () => {
 
     expect(await fetchOnce()).toBeNull();
     expect(await fetchOnce()).toBeNull();
-    // 两次都真正发起了请求——坏 payload 没有进程级缓存,CDN 修正后可生效。
     expect(requestMock).toHaveBeenCalledTimes(2);
   });
 
@@ -195,15 +194,11 @@ describe('releaseNotesService', () => {
       requestMock.mockReturnValueOnce(req1).mockReturnValueOnce(req2);
 
       const promise = fetchReleaseNotes('0.2.1');
-      // 第一次：网络错误（retryable）
       req1.emit('error', new Error('ECONNRESET'));
 
-      // 推进重试延迟 1s + 让微任务执行
       await vi.advanceTimersByTimeAsync(1_000);
-      // 再多推进一帧确保 fetchCdnJsonOnce 的 Promise 链已执行到 requestMock()
       await vi.advanceTimersByTimeAsync(0);
 
-      // 第二次：成功
       req2.emit('response', resp2);
       resp2.emit('data', Buffer.from(JSON.stringify({
         version: '0.2.1',
@@ -241,7 +236,6 @@ describe('releaseNotesService', () => {
       vi.useFakeTimers();
       const { fetchReleaseNotes } = await import('../releaseNotesService');
 
-      // 4 次全部网络错误（首次 + 3 次重试 = 4 次）
       const reqs = Array.from({ length: 4 }, () => new MockRequest());
       reqs.forEach((r) => requestMock.mockReturnValueOnce(r));
 
@@ -249,9 +243,7 @@ describe('releaseNotesService', () => {
 
       for (let i = 0; i < 4; i++) {
         reqs[i].emit('error', new Error('ETIMEDOUT'));
-        // 推进重试延迟（最后一次不需要，但无害）
         if (i < 3) {
-          // 指数退避：1s, 2s, 4s
           const delay = 1000 * 2 ** i;
           await vi.advanceTimersByTimeAsync(delay);
           await vi.advanceTimersByTimeAsync(0);
@@ -276,13 +268,10 @@ describe('releaseNotesService', () => {
 
       const promise = fetchReleaseNotes('0.2.4');
 
-      // 快进到 15s 超时
       await vi.advanceTimersByTimeAsync(15_000);
-      // 推进重试延迟 1s
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(0);
 
-      // 第二次成功
       req2.emit('response', resp2);
       resp2.emit('data', Buffer.from(JSON.stringify({
         version: '0.2.4',

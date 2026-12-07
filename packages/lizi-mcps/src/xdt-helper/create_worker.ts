@@ -1,7 +1,3 @@
-/**
- * xdt-helper/create_worker.ts —— 在 active workflow 内创建新 worker session。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -11,7 +7,6 @@ import { okPayload, errorPayload } from './_payload.js';
 
 const WORKER_LABEL_PATTERN = /^[a-z0-9_-]+$/i;
 
-/** Worker 数量闸的结构化快照；批量编排据此生成稳定汇总。 */
 export interface WorkerLimitSnapshot {
   workerHardLimit: number;
   occupiedSlots: number;
@@ -27,6 +22,7 @@ type CreateWorkerErrorCode =
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'NO_PROVIDER_FOR_AGENT'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'DEVICE_LINK_ACCESS_REVOKED'
   | 'REMOTE_AGENT_DEVICE_UNREACHABLE'
   | 'REMOTE_AGENT_SHARE_PAUSED'
   | 'REMOTE_AGENT_SHARE_REMOVED'
@@ -40,19 +36,13 @@ type CreateWorkerErrorCode =
   | 'REMOTE_WORKDIR_UNAVAILABLE'
   | 'DELIVERY_UNKNOWN';
 
-/** agent_device_id 里表示「这台电脑」(任务所在电脑)的取值。 */
 export const LOCAL_AGENT_DEVICE = 'local';
 
-/** MCP 的 agent_device_id → host 的 agentDeviceId：`local` = null(任务所在电脑)，省略 = 不带(跟 Lead)。 */
 export function toHostAgentDeviceId(value: string | undefined): { agentDeviceId?: string | null } {
   if (value === undefined) return {};
   return { agentDeviceId: value === LOCAL_AGENT_DEVICE ? null : value };
 }
 
-/**
- * Resolve `provider_device_id` + compat alias `agent_device_id` into host `agentDeviceId`
- * (`"local"` → `null`; omitted → `undefined`). Rejects blank strings or conflicting values.
- */
 export function resolveProviderDevicePatch(
   providerDeviceId: string | undefined,
   agentDeviceId: string | undefined,
@@ -116,6 +106,7 @@ export interface CreateWorkerDeps {
   createWorker: (params: {
     leadSessionId: string;
     role: string;
+    botId?: string;
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
@@ -126,20 +117,13 @@ export interface CreateWorkerDeps {
     workingDir?: string;
     worktree?: { sourceBranch?: string };
     executionDeviceId?: string;
-    /** Worker 的 Agent 所在位置：null = 任务所在电脑；省略 = 跟 Lead。 */
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
+    retryRejectedInitialTask?: boolean;
   }) => Promise<CreateWorkerControlResult>;
 }
 
-/**
- * 图片地址列表的共享形状（send_to_worker / create_worker / create_workers 共用）。
- * 要求扁平字符串数组；实测两类误传形态自愈而不是报参数错（glm 等 openai-completions 兼容层
- * 把数组参数序列化成 <item> 重复标签，单元素时会折叠成标量）：
- * 1. 多套一层：[[a],[b]] → 拍平；
- * 2. XML 风格包装：{item:[a,b]} → 取 item；单元素折叠 {item:a} → [a]；裸标量 a → [a]。
- */
 export const imagesListSchema = z.preprocess(
   (value) => {
     if (Array.isArray(value)) {
@@ -159,7 +143,6 @@ export const imagesListSchema = z.preprocess(
   z.array(z.string().min(1)).max(8),
 );
 
-/** 单个 worker 的稳定输入 schema；create_worker/create_workers 共用。 */
 export const createWorkerSpecSchema = z.object({
   role: z
     .string()
@@ -224,11 +207,12 @@ export const createWorkerSpecSchema = z.object({
     .describe('可选，运行设备：同账号另一台电脑的设备 id，只能取 get_workspace_info 返回的 execution_devices 中 supported=true 的 device_id。指定后 Worker 的任务、目录、命令与文件都在那台电脑；省略则与 Lead 同一台。那台离线、未开启远程控制或版本过旧时创建失败，不会回退到本机。'),
   agent_device_id: z.string().trim().min(1).max(128).optional()
     .describe('可选，Worker 的 Agent 位置：取 list_available_models 的 locations[].agent_device_id；"local" 为 Worker 工作电脑。指定 execution_device_id 时省略用那台的默认；否则优先使用适用的手工组合，没有适用记忆时跟 Lead。'),
+  bot_id: z.string().trim().min(1).max(128).optional()
+    .describe('可选，直接指定已有伙伴 id（来自 list_agents 或队友名册）作为本次 Worker 上岗，复用该伙伴的模型配置、记忆、Skill 与能力。不传则建普通临时 Worker。'),
 }).strict();
 
 export type CreateWorkerSpec = z.infer<typeof createWorkerSpecSchema>;
 
-/** 校验 create_worker / create_workers 里的 model_group 互斥约束（允许与 execution_device_id 同传，由运行设备按其本地路由解析）。 */
 export function validateCreateWorkerModelGroup(
   spec: Pick<CreateWorkerSpec, 'model_group' | 'agent' | 'model' | 'provider_id' | 'agent_device_id' | 'execution_device_id'>,
 ): string | null {
@@ -244,7 +228,6 @@ export function validateCreateWorkerModelGroup(
   return null;
 }
 
-/** 满载时可行动作：批量与单条创建共用同一份建议，避免两套口径。 */
 export function hardLimitSuggestions(): string[] {
   return [
     '在协同设置中提高 Worker hard limit 后，只重试未创建项。',
@@ -253,12 +236,10 @@ export function hardLimitSuggestions(): string[] {
   ];
 }
 
-/** 满载创建失败时给用户的现成句子：既有 Worker 不受影响，说明剩余与可行动作。 */
 export function hardLimitUserReport(limit: WorkerLimitSnapshot): string {
   return `已到 Worker 数量上限 ${limit.workerHardLimit}（已占用 ${limit.occupiedSlots} 个槽位，剩余 ${limit.remainingSlots} 个）。既有 Worker 不受影响，可以继续通过 send_to_worker 派活；要再加 Worker，需在协同设置里提高上限，或归档不再需要的 Worker 释放名额。`;
 }
 
-/** MCP payload 使用 snake_case，host 内部继续使用 camelCase。 */
 export function toWorkerLimitPayload(limit: WorkerLimitSnapshot | undefined): Record<string, number> | undefined {
   if (!limit) return undefined;
   return {
@@ -302,6 +283,7 @@ const DESCRIPTION = [
   '- 选了 tier=budget (openai-codex/ 或 codex/ 前缀模型) 但当前 Codex 不在 API key 模式 → 返 BUDGET_MODEL_REQUIRES_API_MODE: 应如实告知用户「该模型需切换到 API key 模式才能使用」, 不要擅自改用官方版顶替 (除非用户明确同意)。',
   '- 该 agent 没有任何已连接的模型供应商 (provider) → 返 NO_PROVIDER_FOR_AGENT: 应如实把 message 转告用户 (去「设置 → 模型供应商」连接一个支持该 agent 的供应商), 或按 message 建议改用「已连接供应商的另一个 agent」创建 worker; 不要反复重试同一 agent。',
   '- Worker 解析出的精确 provider + model 路由当前不可用 → 返 PROVIDER_ROUTE_UNAVAILABLE: 应如实把 message 转告用户并调整模型或供应商; 不要按“完全没有供应商”处理，也不要反复重试同一路由。',
+  '- DEVICE_LINK_ACCESS_REVOKED 表示模型电脑已撤销任务电脑的访问权限。请告知用户可在模型电脑上重新允许访问后重试。',
   '- 指定的运行设备或 agent_device_id 那台离线 / 未开启远程控制 → 返 REMOTE_AGENT_DEVICE_UNREACHABLE(分享来的供应商不可用 → REMOTE_AGENT_SHARE_*)；运行设备版本过旧 → 返 UNSUPPORTED_CAPABILITY。都不会改在本机创建：如实告知用户，由用户决定换设备或改在本机。',
 ].join('\n');
 
@@ -314,7 +296,7 @@ export function registerCreateWorkerTool(
     category: 'control',
     description: DESCRIPTION,
     inputShape: createWorkerSpecSchema.shape,
-    handler: async ({ role, agent, model, provider_id, model_group, effort, fast, label, initial_task, images, working_dir, new_worktree, execution_device_id, agent_device_id }) => {
+    handler: async ({ role, bot_id, agent, model, provider_id, model_group, effort, fast, label, initial_task, images, working_dir, new_worktree, execution_device_id, agent_device_id }) => {
       const ctx = deps.getSessionContext?.() ?? deps;
       if (!ctx.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
@@ -339,6 +321,7 @@ export function registerCreateWorkerTool(
       const result = await deps.createWorker({
         leadSessionId: ctx.sessionId,
         role,
+        ...(bot_id !== undefined ? { botId: bot_id } : {}),
         agent,
         model,
         providerId: provider_id,
@@ -386,7 +369,6 @@ export function registerCreateWorkerTool(
   });
 }
 
-/** 首条任务的真实状态；创建成功不等于任务已经在跑，更不等于完成。 */
 export type InitialTaskState = 'none' | 'delivered' | 'queued' | 'unknown' | 'not_delivered';
 
 export function initialTaskState(
@@ -399,10 +381,9 @@ export function initialTaskState(
   const sessionDispatched = outcome?.kind === 'session-dispatch' && outcome.dispatched;
   if (result.queuedMessageId || (sessionDispatched && outcome.wakeKind === 'queued')) return 'queued';
   if (result.dispatched === true || sessionDispatched) return 'delivered';
-  return 'not_delivered';
+  return result.dispatched === false || outcome ? 'not_delivered' : 'unknown';
 }
 
-/** Worker 能看到 Lead 的哪些文件；按创建参数与实际落点判定，不猜。 */
 export type WorkerFileAccess =
   | 'lead_working_directory'
   | 'own_worktree'
@@ -420,10 +401,6 @@ const HANDOFF_HINTS: Record<Exclude<WorkerFileAccess, 'lead_working_directory'>,
     'text, and hand code over through a pushed branch.',
 };
 
-/**
- * 交接事实：首条任务的状态，以及这个 Worker 与 Lead 的文件关系。2026-11-10 现场：五个 Worker
- * 创建成功即被说成「在跑」，随后全部因读不到任务说明文件而受阻。
- */
 export function workerHandoffPayload(
   spec: { initial_task?: string; working_dir?: string },
   result: CreateWorkerSuccessData,
@@ -442,7 +419,6 @@ export function workerHandoffPayload(
   };
 }
 
-/** Both tools expose the host's actual route, never echo a guessed model or Agent. */
 export function workerCreationRoutePayload(result: CreateWorkerSuccessData, requestedAgent?: ControlWorkerEngine) {
   return {
     agent: result.resolved?.agent ?? requestedAgent,

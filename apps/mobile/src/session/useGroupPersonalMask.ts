@@ -8,7 +8,6 @@ import { useChatClient } from '@/chat/useChatServer';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 
 type RemoteAct = (action: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
-/** One account/room controller shared by settings, composer and catch-up. Reads never participate. */
 export function useGroupPersonalMask(groupId: string, deviceId: string, enabled: boolean, act: RemoteAct, change: unknown) {
   const api = useChatClient(), focused = useIsFocused();
   const { getPresenceAvailability } = useDeviceLink();
@@ -22,7 +21,6 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
   const state = data.key === key ? data.state : null, mentions = data.key === key ? data.mentions : [];
   const stateRef = useRef(state); stateRef.current = state;
   const [saving, setSaving] = useState(false), [error, setError] = useState(false), [connectionLost, setConnectionLost] = useState(false);
-  // Settings changes show at once; each stays until its save answers (the answer then carries it) or fails.
   const [drafts, setDrafts] = useState<{ key: string; byOperation: ReadonlyMap<string, Partial<ChatMaskSettings>> }>({ key, byOperation: new Map() });
   const shownDrafts = drafts.key === key ? [...drafts.byOperation.values()] : [];
   const endDraft = useCallback((retryKey: string, draft: Partial<ChatMaskSettings> | undefined) => {
@@ -101,8 +99,6 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
     setError(false); setSaving(false); setConnectionLost(false); setDrafts({ key, byOperation: new Map() });
     if (!enabled) { stateRef.current = null; setData({ key, state: null, mentions: [] }); }
   }, [key, enabled]);
-  // What the last read was started for. Opening the screen reads once; afterwards only a
-  // change of the group itself asks again (plus the interval and a return to the foreground).
   const readFor = useRef<{ reload: typeof reload; change: unknown } | null>(null);
   useEffect(() => {
     if (!enabled || !focused) { readFor.current = null; return; }
@@ -133,7 +129,6 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
         if (operations.current.get(retryKey) === send && !failed.current.has(retryKey)) operations.current.delete(retryKey);
       } }
     };
-    // New intent supersedes only the same operation, never another setting/read.
     failed.current.delete(retryKey); operations.current.set(retryKey, send);
     if (draft) setDrafts(old => ({ key, byOperation: new Map(old.key === key ? old.byOperation : undefined).set(retryKey, draft) }));
     queue.current = queue.current.then(send, send);
@@ -143,7 +138,6 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
     run(retryKey, async valid => {
       if (!stateRef.current || !valid()) return;
       value ??= make(stateRef.current);
-      // Queued/retried participation must honor the latest saved trigger.
       if (value.type === 'participate' && (!stateRef.current.settings.enabled || stateRef.current.settings.trigger === 'always')) return;
       try {
         const response = await call('mask', { action: value, operationId });

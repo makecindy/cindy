@@ -1,4 +1,3 @@
-// Report execution independently of worker delivery, timeout or cancellation.
 const Database = require('better-sqlite3');
 const { parentPort } = require('node:worker_threads');
 module.exports = class extends Database {

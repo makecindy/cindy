@@ -367,13 +367,13 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
 本插件声明 `showTaskPreferences:false` 时，其卡片配置完全无效，不作为上限；插件自行传参，未传为 ask。
 包括完全访问在内均按插件参数执行，不增加独立权限上限或逐次宿主确认。
 此选择不影响其它插件或全局设置。两类都须 Host 批准任务能力，并在创建、投递及排队接受时复核归属和 Session/Plan。
-既有 requestWriteAccess 仅支持 acceptEdits/auto；启用卡片保留原写回规则，隐藏时只改目标 Session。
+requestWriteAccess 支持 acceptEdits/auto；`capabilities().fullAccessWriteRequest === true` 时还支持 `bypassPermissions`，宿主弹出独立的完全访问确认，不沿用 Auto 文案。启用卡片保留原写回规则，隐藏时只改目标 Session。
 不接受自报 confirmed。权限参与幂等摘要，同键修改返回冲突；缺省旧请求可重放，旧 Host 未声明支持时不发新参数。
 
 原有 `cindy.tasks` 的归属限制不变。先调用 `capabilities()` 获取实际支持操作。当前仅支持本插件创建的本机普通任务：
 `models`、`create`、`get`、`setModel`、`list`、`send`、`getRun`、`listRuns`、`readMessages`、`cancel`、`setHidden`、`archive`。
 `archive({taskId})` 归档自有的空闲任务（忙时 `TASK_BUSY`），用户可恢复，没有删除接口；按视频等开新任务的插件，切换时归档上一条。
-可对自有任务调用 `startTeam({taskId})` 启用 Orca 主任务，并用 `getTeam({taskId})` 读取实际协同状态。通过此插件 API 启用团队需经用户授权 Auto；开启团队不创建 Worker，也不改写全局 Worker 权限偏好，后续 Worker 使用普通 Orca 创建权限流程。
+可对自有任务调用 `startTeam({taskId})` 启用 Orca 主任务，并用 `getTeam({taskId})` 读取实际协同状态。通过此插件 API 启用团队需经用户授权 Auto；`capabilities().teamWorkerPermissions === true` 时主任务也可以是完全访问。开启团队不创建 Worker，也不改写全局 Worker 权限偏好；未指定时后续 Worker 使用普通 Orca 创建权限流程。同一能力下 `startTeam({taskId, workerPermissionMode})` 可为本团队指定 Worker 权限 `auto` 或 `bypassPermissions`，只作用于本团队、不写全局偏好；`bypassPermissions` 要求主任务已是完全访问，否则返回 PERMISSION_DENIED。`getTeam` 的每个 Worker 带 `permissionMode`，插件按它记录实际权限。
 插件直接调用的 `cindy.tasks` 仍只能管理本插件创建的任务；这些任务及其 Worker 中的 Agent 则按普通任务权限使用 `cindy_helper`、`cindy_memory` 等已连接工具，包括账号级历史、跨任务操作和个人插件投稿。协调仍可使用独立 Orca 工具，插件通过 `readMessages/getTeam` 读取自己的结果。任务创建来源不参与 Agent 工具授权；插件消息标签不额外收窄任务权限，原本要求用户当场输入的操作仍按通用规则判断。卸载撤销归属后，插件不能继续管理旧任务；保留任务中的 Agent 仍按任务权限工作。撤销不保证停止已接受执行，也不构成通用执行沙箱。
 若插件需要记录批次，可在首次派发前调用 `setTeamPlan({taskId,plan:{concurrency,task,items}})`；每项包含 `label, workingDir, route, task`。`task` 是插件自己的说明，不是用户原话，也不会改变 Agent 的 Auto 审阅或工具权限。计划登记后不可改写。`releaseWorker({taskId,workerId,completedAt})` 按 Worker ID 和成功完成凭据归档自有团队中的空闲 Worker，改名不影响释放；插件按 Worker ID 保存自己的结果和批次进度。没有计划的任务及 Worker 照常使用普通任务权限。
 
@@ -469,7 +469,8 @@ await cindy.tasks.setHidden({ taskId: bg.taskId, hidden: false });
 // requestWriteAccess({taskId, mode: 'auto'}) 请求宿主原生确认，不能替用户确认。
 // 拒绝或失败后，同一账号代际/安装修订/任务在当前宿主进程不再自动弹窗（更换 mode 也不重置）。
 // 用户可从本机任务权限菜单“重新确认插件写权限”恢复原请求；插件不能清除拒绝记录。
-// 省略 mode 保留 acceptEdits；通过 cindy.tasks.startTeam 创建的 Worker 使用 Auto，不改全局权限。
+// 省略 mode 保留 acceptEdits；mode: 'bypassPermissions' 弹完全访问确认（需 capabilities().fullAccessWriteRequest）。
+// startTeam 不改全局权限；要固定 Worker 权限时传 workerPermissionMode（需 capabilities().teamWorkerPermissions）。
 
 const task = await cindy.tasks.create({ requestKey: 'experiment-1-create', title: 'My evaluation' });
 const run = await cindy.tasks.send({ taskId: task.taskId, expectedRevision: task.revision,

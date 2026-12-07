@@ -12,7 +12,6 @@ it('charges retained targets plus replacement growth without double charging par
     await cache.reserve(root, dir, 100);
     await fs.writeFile(path.join(dir, 'artifact'), Buffer.alloc(100));
     cache.release(dir);
-    // A cache hit still fits; a miss must reserve the retained target as well.
     await cache.reserve(root, dir, 100);
     await cache.reserve(root, dir, 100, true);
     await fs.writeFile(path.join(dir, 'artifact.part'), Buffer.alloc(60));
@@ -59,8 +58,6 @@ it('shares quota across plugins, protects reserved/pinned files, and revokes evi
     const retainedToken = await cache.issue(a, 'owner', 'p', 'approved');
     cache.release(b);
     await fs.writeFile(path.join(b, 'artifact'), Buffer.alloc(80000));
-    // Filesystem timestamp resolution differs across CI hosts. Establish LRU
-    // order explicitly instead of assuming these writes occur in distinct ticks.
     const newer = new Date(Date.now() + 60000);
     await fs.utimes(path.join(b, 'artifact'), newer, newer);
     await cache.reserve(root, c, 4000);

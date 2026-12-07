@@ -1,23 +1,3 @@
-/**
- * 代码块语法着色的轻量词法分析器。
- *
- * **为什么不用 highlight.js**:`apps/mobile/package.json` 的依赖是 runtime
- * fingerprint 输入,加一个高亮库会触发冷更(见 docs/dev-rules/mobile-development.md
- * 的「冷更边界」)—— 在只需轻量高亮的场景下没必要为此引入新依赖,所以词法在仓内
- * 自己做:本文件是 `src/` 源码,不进依赖表,指纹不变。
- *
- * 因此它**刻意不追求 hljs 的精确度**,只覆盖"扫一眼能看出结构"所需的 6 类:
- * 注释 / 字符串 / 数字 / 关键字 / 函数名 / 属性名。语言未知或不在表内时退化为
- * 通用词法(仍能高亮字符串、数字与 `//`、`#` 注释),不会整块变纯文本。
- *
- * 属性名(`key:` 形态)这一类是必须有的:配置、样式对象、YAML、JSON 这类内容里
- * 属性名占绝大多数,少了它们整块几乎全是 plain —— 桌面 hljs 把它们归入 `attr`
- * 并着蓝色,是那类代码块最主要的视觉信号。
- *
- * 输出与颜色解耦:只给 kind,配色由 theme 的 syntax* token 决定(对齐桌面所用的
- * GitHub highlight.js 主题)。
- */
-
 export type CodeTokenKind =
   | 'plain'
   | 'keyword'
@@ -25,7 +5,6 @@ export type CodeTokenKind =
   | 'comment'
   | 'number'
   | 'function'
-  /** `key:` 形态的属性名 / 字段名(对齐 hljs 的 attr,GitHub 主题着蓝)。 */
   | 'property';
 
 export interface CodeToken {
@@ -33,7 +12,6 @@ export interface CodeToken {
   readonly kind: CodeTokenKind;
 }
 
-/** 注释与字符串的语法家族 —— 决定用哪套定界符扫描。 */
 type SyntaxFamily = 'c' | 'hash' | 'sql' | 'css' | 'markup' | 'json' | 'generic';
 
 const C_KEYWORDS = [
@@ -92,13 +70,11 @@ const YAML_KEYWORDS = ['false', 'no', 'null', 'true', 'yes'];
 interface LanguageSpec {
   readonly family: SyntaxFamily;
   readonly keywords: readonly string[];
-  /** 关键字是否区分大小写(SQL 惯例大写,故不区分)。 */
   readonly caseSensitive?: boolean;
 }
 
 const C_LIKE: LanguageSpec = { family: 'c', keywords: C_KEYWORDS, caseSensitive: true };
 
-/** 语言别名 → 规格。键一律小写。 */
 const LANGUAGES: Readonly<Record<string, LanguageSpec>> = {
   bash: { family: 'hash', keywords: SHELL_KEYWORDS, caseSensitive: true },
   c: C_LIKE,
@@ -153,15 +129,12 @@ const LANGUAGES: Readonly<Record<string, LanguageSpec>> = {
 
 const GENERIC_SPEC: LanguageSpec = { family: 'generic', keywords: [], caseSensitive: true };
 
-/** 未知语言退化为通用词法(仍高亮字符串 / 数字 / `//` 与 `#` 注释)。 */
 function resolveSpec(language: string | undefined): LanguageSpec {
   if (!language) return GENERIC_SPEC;
   const key = language.trim().toLowerCase();
   return LANGUAGES[key] ?? GENERIC_SPEC;
 }
 
-// Language specs are module-owned constants: cache only their keyword sets,
-// never message/code contents. Aliases share the same set, with bounded memory.
 const keywordSets = new WeakMap<LanguageSpec, ReadonlySet<string>>();
 function keywordsFor(spec: LanguageSpec): ReadonlySet<string> {
   let keywords = keywordSets.get(spec);
@@ -173,50 +146,22 @@ function keywordsFor(spec: LanguageSpec): ReadonlySet<string> {
   return keywords;
 }
 
-// ASCII lexical rules, exactly matching the former regex classes. Native regex
-// calls and per-character comment callbacks are costly in Hermes while opening
-// or scrolling code-heavy messages. Unicode stays in the lossless plain path.
 function isDigit(code: number): boolean { return code >= 48 && code <= 57; }
 function isIdentifierStart(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
 }
 const NUMBER_BODY = /[0-9a-fA-FxXoObB_.]/;
 
-/**
- * 着色预算 —— 超出就退回纯文本(整块或剩余部分并成一个 plain token)。
- *
- * 这不是性能洁癖,是渲染层的硬约束:每个非 plain token 在聊天流都会变成一个嵌套
- * 原生 Text(iOS 的 selectable 路径上是 UITextView 家族子节点),外层横向 ScrollView
- * **不做虚拟化**,所以挂载成本直接等于 token 数;而流式输出期间整块会随每个 chunk
- * 重新分词并重新挂载。一个几千行的日志或生成文件因此能同步挂出上万个原生节点,
- * 卡住 JS / UI 线程。
- *
- * 超预算时退回的正是**本 PR 之前的形态** —— 纯文本代码块,底色与描边都还在,不是
- * 不显示。而且屏幕上本来也只看得见几十行,超过这个量级的着色没有可感知收益。
- *
- * 两个维度都要卡:`maxSource` 挡住长块(连分词都不做),`maxTokens` 挡住"短但 token
- * 极密"的病态输入(比如一行几千个 `a:1,b:2,…`)。
- */
 export const CODE_HIGHLIGHT_LIMITS = {
   maxSource: 20_000,
   maxTokens: 2_000,
 } as const;
 
-/** 整块退回纯文本。空串保持返回空数组(与主路径一致)。 */
 function plainOnly(source: string): CodeToken[] {
   return source ? [{ text: source, kind: 'plain' }] : [];
 }
 
-/**
- * 把源码切成带 kind 的 token 序列。
- *
- * 单趟扫描,优先级:注释 > 字符串 > 数字 > 标识符。相邻同 kind 的片段会合并,
- * 减少渲染层要创建的 Text 节点数。超出 CODE_HIGHLIGHT_LIMITS 时退回纯文本。
- *
- * 无论走哪条分支,输出重新拼接后必须与输入逐字节相等(由测试的 assertLossless 守卫)。
- */
 export function tokenizeCode(source: string, language?: string): CodeToken[] {
-  // 长块直接退回:流式期间每个 chunk 都会重跑本函数,所以这里连分词都不做。
   if (source.length > CODE_HIGHLIGHT_LIMITS.maxSource) return plainOnly(source);
 
   const spec = resolveSpec(language);
@@ -240,7 +185,6 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
 
   const { family } = spec;
   const lineComment = family === 'c' ? '//' : family === 'hash' ? '#' : family === 'sql' ? '--' : null;
-  // json5 / jsonc 的 family 已经是 'c',由第一个分支覆盖,不单列。
   const blockComment = family === 'c' || family === 'css' || family === 'sql'
     ? (['/*', '*/'] as const)
     : family === 'markup'
@@ -249,17 +193,11 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
 
   let i = 0;
   while (i < source.length) {
-    // token 预算用尽:剩余源码整段并入 plain 收尾(仍然无损)。
-    // 计数要带上还没 flush 的 plain,否则一轮里 flush() + push() 会连推两个 token,
-    // 上界变成 maxTokens + 2。带上之后每轮"有效 token 数"最多 +1,收口后 out 至多
-    // 为 maxTokens + 1(那个 +1 是收尾的 plain)。
     if (out.length + (plain ? 1 : 0) >= CODE_HIGHLIGHT_LIMITS.maxTokens) {
       plain += source.slice(i);
       break;
     }
 
-    // Indentation/newlines are always plain. Consume a run at once instead of
-    // testing every space against comment, string, number and identifier rules.
     const ch = source[i];
     if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
       let end = i + 1;
@@ -273,12 +211,6 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
       continue;
     }
 
-    // 前缀判定一律用 source.startsWith(mark, i),不要先 source.slice(i) 再判。
-    // 澄清一个容易想当然的点:slice 在 V8 里返回 SlicedString(O(1) 引用,不拷贝
-    // 字符),所以它**不是** O(n²) —— 实测 20k 字符 0.6ms vs 0.3ms、1MB 3.4ms vs
-    // 1.3ms,只是 2~3x 常数因子加一堆短命对象。之所以还是照改:同等正确、更快、
-    // 更少垃圾,而这段是同步跑在渲染路径上。真正的规模保护是上面的 token 预算。
-    // 块注释
     if (blockComment && source.startsWith(blockComment[0], i)) {
       const end = source.indexOf(blockComment[1], i + blockComment[0].length);
       const stop = end === -1 ? source.length : end + blockComment[1].length;
@@ -286,7 +218,6 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
       i = stop;
       continue;
     }
-    // 行注释
     const hitLine = lineComment ? source.startsWith(lineComment, i)
       : family === 'generic' && (source.startsWith('//', i) || source[i] === '#');
     if (hitLine) {
@@ -296,7 +227,6 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
       i = stop;
       continue;
     }
-    // 字符串(未闭合时吃到行尾,避免整块串味)
     if (ch === '"' || ch === '\'' || ch === '`') {
       let j = i + 1;
       let closed = false;
@@ -308,13 +238,10 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
         j += 1;
       }
       const stop = closed ? j : Math.min(j, source.length);
-      // 带引号的 key(JSON / JS 对象字面量)算属性名,不算普通字符串 —— 与 hljs
-      // 把 JSON key 归到 attr 一致,否则 JSON 里键值同色、读不出结构。
       push(source.slice(i, stop), closed && isPropertyKey(source, stop) ? 'property' : 'string');
       i = stop;
       continue;
     }
-    // 数字
     const code = source.charCodeAt(i);
     if (isDigit(code)) {
       let j = i;
@@ -323,7 +250,6 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
       i = j;
       continue;
     }
-    // 标识符 → 关键字 / 函数名 / 普通
     if (isIdentifierStart(code)) {
       let j = i + 1;
       while (j < source.length) {
@@ -352,20 +278,12 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
   return out;
 }
 
-/** 标识符后跳过空格是否紧跟 `(` —— 粗略的函数名判定。 */
 function isCallSite(source: string, from: number): boolean {
   let k = from;
   while (k < source.length && (source[k] === ' ' || source[k] === '\t')) k += 1;
   return source[k] === '(';
 }
 
-/**
- * 标识符 / 字符串后跳过空格是否紧跟单个 `:` —— 粗略的属性名判定。
- *
- * 排除 `::`(C++ / Rust 作用域符)。三元表达式的 `a ? b : c` 会把 b 误判成属性名,
- * 这是刻意接受的误差:代价只是多一处蓝色,而正确覆盖对象/YAML/JSON 属性名的收益
- * 远大于此(要真正区分得做表达式级解析,那是 hljs 的量级)。
- */
 function isPropertyKey(source: string, from: number): boolean {
   let k = from;
   while (k < source.length && (source[k] === ' ' || source[k] === '\t')) k += 1;

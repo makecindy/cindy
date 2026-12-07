@@ -10,7 +10,6 @@ if (!output || !path.isAbsolute(output)) {
 }
 fs.mkdirSync(output, { recursive: true });
 
-// Fixed absolute compiler paths only — never resolve from PATH.
 const COMPILERS = ['/usr/bin/cc', '/usr/bin/gcc', '/usr/bin/clang'];
 const compiler = COMPILERS.find((candidate) => {
   try {

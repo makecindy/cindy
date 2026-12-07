@@ -1,5 +1,4 @@
 export interface DbTransport {
-  /** A preSend guard stays in the caller and runs synchronously at dispatch. */
   send<R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void): Promise<R>;
 
   on(event: 'log', cb: (payload: LogEvent) => void): void;
@@ -43,8 +42,6 @@ export interface DbTransportTerminationInfo {
   error?: Error;
 }
 
-// The worker and the caller on timeout both exchange the same shared word.
-// Only the side that observes zero may start SQL or confirm its cancellation.
 export function startDbRequest(state?: Int32Array): void {
   if (state && Atomics.exchange(state, 0, 1) !== 0) {
     throw new Error('db worker RPC cancelled before execution');
@@ -58,7 +55,6 @@ export interface RpcRequest {
   args?: unknown;
 }
 
-/** Epoch-aligned monotonic timestamps; never includes SQL or parameters. */
 export interface RpcTiming { startedAt: number; finishedAt: number }
 
 export type RpcResponse = (

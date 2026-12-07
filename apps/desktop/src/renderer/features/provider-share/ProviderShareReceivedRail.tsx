@@ -1,12 +1,6 @@
+import { ProviderAccountHeader } from '@/components/settings/ProviderAccountHeader';
+import { useProviderTaskHeader, type ProviderTaskUsage } from '@/components/settings/ProviderTasksInUse';
 import { ProviderShareInsightsSection } from './ProviderShareInsightsSection';
-/**
- * 设置 → 模型供应商里「分享给我的」(受邀者)。别人分享给我的供应商与自己的供应商同在左栏，
- * 单独成组(没有分享时整组不显示)、用分享者头像标明来自谁；点开后右栏显示状态、「凭证操作不再
- * 确认」开关(只对这台电脑生效，provider-sharing.md §9 第 7 条)、可用的模型与「退出」。输入分享
- * 链接的入口在页面右上角(ProviderSharePasteButton)。
- *
- * 模型清单读分享者电脑上分享给我的那份目录(`share:<id>`)，只读：开关与排序由分享者决定。
- */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -70,10 +64,6 @@ function StatusDot({ status }: { status: ReceivedStatus }) {
   );
 }
 
-/**
- * 左栏的「分享给我的供应商」一组；没有分享时整组不显示。被我另一台电脑的供应商组收进去的分享
- * 不再单独列出(provider-groups.md §3、§10)，正在查看的那一项保留。
- */
 export function ProviderShareReceivedRailGroup({
   selectedShareId,
   onSelect,
@@ -84,14 +74,12 @@ export function ProviderShareReceivedRailGroup({
   hiddenShareIds?: ReadonlySet<string>;
 }) {
   const { t } = useTranslation();
-  // Another device's shares (cloud instance page) replace this device's list.
   const source = useProviderShareSource();
   const local = useProviderShareReceived();
   const { received: all } = source?.received ?? local;
   const received = hiddenShareIds?.size
     ? all.filter((share) => share.shareId === selectedShareId || !hiddenShareIds.has(share.shareId))
     : all;
-  // 按全部分享编号，收起一部分后序号也不变。
   const names = useProviderShareDisplayNames(all, t);
   if (received.length === 0) return null;
 
@@ -105,7 +93,6 @@ export function ProviderShareReceivedRailGroup({
       </span>
       {received.map((share) => {
         const status = receivedStatus(share);
-        // 只写来自谁，不写分享者的电脑名(provider-sharing.md §6)。
         const owner = names.get(share.shareId) ?? '';
         const selected = selectedShareId === share.shareId;
         return (
@@ -151,16 +138,11 @@ export function ProviderShareReceivedRailGroup({
   );
 }
 
-/**
- * 这个分享在本机的「信任 {分享者}」偏好：null = 还没读到(开关先不可点)。保存期间保持已生效的
- * 状态，成功后再切换；避免关闭尚未落盘时把仍在生效的信任显示为关闭。失败时保留原值并提示。
- */
 function useCredentialConsent(shareId: string) {
   const { t } = useTranslation();
   const [skip, setSkip] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const revision = useRef(0);
-  // Trust is per device: another device's page asks that device.
   const source = useRef(useProviderShareSource());
   const command: Window['electronAPI']['providerShare']['command'] = (value) =>
     (source.current?.command ?? window.electronAPI.providerShare.command)(value);
@@ -205,7 +187,6 @@ export function ProviderShareReceivedCatalogRetry({ shareId }: { shareId: string
     try {
       await retryProviderShareCatalog(providerShareAgentDeviceId(shareId));
     } catch {
-      // The unavailable view remains visible and allows another manual retry.
     } finally {
       setRetrying(false);
     }
@@ -224,8 +205,7 @@ export function ProviderShareReceivedCatalogRetry({ shareId }: { shareId: string
   );
 }
 
-/** 右栏：一条分享给我的供应商。 */
-export function ProviderShareReceivedDetail({ share }: { share: ProviderShareReceived }) {
+export function ProviderShareReceivedDetail({ share, taskUsage }: { share: ProviderShareReceived; taskUsage?: ProviderTaskUsage }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [leaving, setLeaving] = useState(false);
@@ -289,7 +269,6 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
     }
   };
 
-  // 只写来自谁；分享者建了供应商组时补一句组里有几台，不写是哪几台(provider-sharing.md §6)。
   const localReceived = useProviderShareReceived();
   const { received: allReceived } = source?.received ?? localReceived;
   const noteOwner = useReceivedShareNoteOwner();
@@ -310,8 +289,6 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
     else if (!pluginEngine) body = t('providerShare.received.modelsRefused');
     else if (models.length === 0) body = t('providerShare.received.modelsEmpty');
   } else if (catalog.error) {
-    // 分享者电脑拒绝(关了远程控制 / 允许被远程调用，或那边还没加载好分享)与连不上要分开说；
-    // 其余错误带上错误代码，截图就能看出卡在哪一步。
     const code = extractIpcError(new Error(catalog.error))?.code ?? null;
     body = code === 'REMOTE_AGENT_SHARE_UNAVAILABLE'
       ? t('providerShare.received.modelsRefused')
@@ -320,20 +297,12 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
   else if (catalog.loading) body = t('providerShare.received.modelsLoading');
   else if (models.length === 0) body = t('providerShare.received.modelsEmpty');
 
+  const taskHeader = useProviderTaskHeader(taskUsage, { provider: provider ?? undefined, providerName: share.providerLabel, pluginModels: isPluginEngine ? models : undefined });
   return (
-    <div data-testid="provider-share-received-detail" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="shrink-0 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-3 gap-y-2">
-          <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                backgroundColor: 'var(--settings-integration-avatar-bg)',
-                border: '1px solid var(--settings-integration-avatar-border)',
-                color: 'var(--settings-integration-avatar-icon)',
-              }}
-            >
-              {isPluginEngine ? (
+    <div ref={taskHeader.rootRef} data-testid="provider-share-received-detail" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <ProviderAccountHeader
+        title={share.providerLabel} subtitle={owner}
+        icon={<>{isPluginEngine ? (
                 <PluginEngineIcon
                   size={18}
                   iconDataUrl={
@@ -347,37 +316,12 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
                 <span className="text-15 font-medium leading-none">
                   {providerMonogram(share.providerLabel)}
                 </span>
-              )}
-            </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="min-w-0 truncate text-14 font-medium leading-tight"
-                  style={{ color: 'var(--settings-section-title)' }}
-                >
-                  {share.providerLabel}
-                </span>
-                {isPluginEngine && (
-                  <PluginHarnessTag
-                    engine={{
-                      ghostId: pluginEngine?.ghostId,
-                      providerId: share.providerId,
-                      name: share.providerLabel,
-                      iconDataUrl: pluginEngine?.iconDataUrl,
-                    }}
-                  />
-                )}
-              </div>
-              <span
-                className="truncate text-13 leading-tight"
-                style={{ color: 'var(--settings-integration-subtitle)' }}
-              >
-                {owner}
-              </span>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2.5">
-            {noteOwner.dataOwnerId && (
+              )}</>}
+        badges={isPluginEngine ? <PluginHarnessTag engine={{
+          ghostId: pluginEngine?.ghostId, providerId: share.providerId, name: share.providerLabel, iconDataUrl: pluginEngine?.iconDataUrl,
+        }}/> : undefined}
+        usageStatus={taskHeader.usageStatus}
+        actions={<>{!source?.readOnly && noteOwner.dataOwnerId && (
               <ReceivedShareNoteButton
                 key={JSON.stringify([noteOwner.dataOwnerId, noteOwner.generation, share.shareId])}
                 owner={noteOwner}
@@ -392,7 +336,7 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
                   : STATUS_LABEL_KEY[status],
               )}
             </span>
-            <Button
+            {(source?.allows?.('leave') ?? !source?.readOnly) && <Button
               variant="secondary"
               size="md"
               loading={leaving}
@@ -403,10 +347,11 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
               onClick={() => void leave()}
             >
               {t('providerShare.received.leave')}
-            </Button>
-          </div>
-        </div>
-      </div>
+            </Button>}</>}
+        overflowMenu={taskHeader.overflowOnly}
+        overflowOnlyWhenCollapsed
+      />
+      {taskHeader.dialog}
 
       <div
         className="flex shrink-0 items-start gap-3 border-t px-5 py-3"
@@ -418,7 +363,6 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
         </p>
       </div>
 
-      {/* 与自己供应商详情里「允许被远程调用」同一行式：左边标题与说明，右边开关。 */}
       <div
         data-testid="provider-share-credential-consent"
         className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t px-5 py-3"
@@ -435,7 +379,7 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
         <div className="ml-auto flex shrink-0 items-center">
           <Switch
             checked={credentialConsent.skip === true}
-            disabled={credentialConsent.skip === null || credentialConsent.saving}
+            disabled={!(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
             aria-label={t('providerShare.received.credentialConsent.ariaLabel', {
               name: share.owner.displayName,
               provider: share.providerLabel,

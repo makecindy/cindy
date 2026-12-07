@@ -28,8 +28,6 @@ vi.mock('../GhostCardModelSelect', () => ({ GhostCardModelSelect: () => null }))
 vi.mock('../GhostCardSessionLink', () => ({ GhostCardSessionLink: () => null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-// User regression (unit): syncing between pointerdown/click lost Send, and
-// sending changed the editor key. Existing tests never rerendered these states.
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   let finish!: (result: { ok: boolean }) => void;
@@ -58,15 +56,12 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(1);
   view.rerender(<MailCardEditor {...props} html={renderMailCard(mail)} />);
-  // A save echo must retain both visual feedback and the delivery lock.
   expect(send.style.opacity).toBe('0.5');
   expect(send.style.pointerEvents).toBe('none');
   fireEvent.click(send);
   await act(async () => {});
   expect(dispatch).toHaveBeenCalledTimes(1);
   await act(async () => finish({ ok: true }));
-  // Another view can cancel preparation by editing. The acked view must
-  // remain editable even if the provider only publishes syncing/draft again.
   const changed = { ...mail, fields: mail.fields.map(f => f.name === 'subject' ? { ...f, value: 'Other view edit' } : f) };
   view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...changed, state: 'syncing' })} />);
   expect((screen.getByLabelText('subject') as HTMLInputElement).disabled).toBe(false);
@@ -92,7 +87,6 @@ it('keeps the send target and HTML preview alive across sync and send states', a
   }
 });
 
-// Regression: an old useId must not block chat after the failed editor is gone.
 it('releases a failed view on unmount and allows the remounted editor to sync', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
@@ -115,8 +109,6 @@ it('releases a failed view on unmount and allows the remounted editor to sync', 
   expect(pendingGhostCardFormDelivery(props.sessionId)).toBeUndefined();
 });
 
-// User regression (unit): a transient failed mail:change previously left Send
-// silently dead in the same editor view even though Send carries the full form.
 it('still delivers Send with full form values after a transient edit sync failure in the same view', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
@@ -139,8 +131,6 @@ it('still delivers Send with full form values after a transient edit sync failur
   expect(pendingGhostCardFormDelivery('retry-send-session')).toBeUndefined();
 });
 
-// Regression boundary (unit): two views of one draft. Form-only tests do not
-// cover the send bridge: sending from the stale view must use the delivered edit.
 it('sends the latest delivered text when the other view has not repainted yet', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const mail: MailCardData = { accountId: 'account', draftId: 'draft', key: '10000000-0000-0000-0000-000000000000',
@@ -175,10 +165,6 @@ it('sends the latest delivered text when the other view has not repainted yet', 
   expect(dispatch.mock.calls[1][3].body).toBe('Edited in sidebar');
 });
 
-// #9118 (unit): exercise the shared production GhostCardCanvas through its
-// existing editor entry. Prior tests only loaded complete iframe documents.
-// A Document with no root during srcdoc replacement must not crash the task;
-// the subsequent load must still bind actions exactly once.
 it('waits for the iframe root and body and binds actions after each document loads', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValue({ ok: true });
@@ -211,9 +197,6 @@ it('waits for the iframe root and body and binds actions after each document loa
   }
 });
 
-// Review of PR 9147: a card replaced in place by content without any PR marker must withdraw its own
-// auto-archive eligibility, or the task-level "pending" and "seen" state outlives the card's declaration.
-// Production entry: the card canvas, rerendered with the new card HTML (card-update).
 it('withdraws auto-archive when the card is replaced by content without PR markers', () => {
   prStatuses.set('octo/repo#9', { ok: true, owner: 'octo', repo: 'repo', prNumber: 9, status: 'merged', title: 'T', htmlUrl: '', branch: 'b', unresolvedCount: 0, checks: { total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 } });
   const disable = enableGhostCardTaskAutoArchive('review-session');
@@ -234,9 +217,6 @@ it('withdraws auto-archive when the card is replaced by content without PR marke
   prStatuses.clear();
 });
 
-// Rule (2026-11-14): the PR card's copy button matches the title-bar PR popover. The plugin hides it, the host
-// reveals it, and a click copies the declared link on the host side without dispatching to the plugin.
-// Production entry: the card canvas with sanitizer-shaped HTML.
 it('reveals the copy-link button and copies its link without dispatching a card action', async () => {
   const writeText = vi.fn(() => Promise.resolve());
   const dispatch = vi.fn();
@@ -256,9 +236,6 @@ it('reveals the copy-link button and copies its link without dispatching a card 
   expect(dispatch).not.toHaveBeenCalled();
 });
 
-// PR #10521 regression (unit): existing copy coverage never combined open-only with copy-link
-// or changed the language on a live iframe. The real editor must preserve visibility across
-// merged/closed → open → merged and update accessible labels without duplicating copy events.
 it.each(['merged', 'closed'])('keeps copy visibility under PR status control (%s) and refreshes labels', async (ended) => {
   const props = { callId: 'copy-status', sessionId: 'copy-status-session', height: 80,
     html: '<button data-ghost-pr-open-only="octo/repo#9" data-ghost-copy-link="https://github.com/octo/repo/pull/9" style="display:none"></button>' };
@@ -292,9 +269,6 @@ it.each(['merged', 'closed'])('keeps copy visibility under PR status control (%s
   }
 });
 
-// Performance optimization (unit): non-mail cards (e.g. PR settings toggle) must update the loaded
-// iframe DOM in place without changing srcdoc, clear the click lock immediately on card-update, and
-// preserve filled Lucide icons on untouched header buttons.
 it('reconciles non-mail card updates in place without reloading srcdoc and clears click locks', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const dispatch = vi.fn().mockResolvedValue({ ok: true });
@@ -327,8 +301,6 @@ it('reconciles non-mail card updates in place without reloading srcdoc and clear
   expect(dispatch).toHaveBeenLastCalledWith('pr-fast-card', 'prset:scope:repo');
 });
 
-// Unit regression (#14199): reusing a card image node must keep the click aligned with the
-// task gallery. A second image appended to a live iframe used to reopen the first one.
 it('opens the appended card image at its current position in the task gallery', () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const callId = 'photo-card';
@@ -359,10 +331,6 @@ it('opens the appended card image at its current position in the task gallery', 
   }
 });
 
-// Regression: clicking an external web link in a plugin card must open directly in the system
-// browser without showing a confirmation modal. Gap: previous desktop card tests only tested the
-// deleted confirmation component in isolation. Minimal failing input: clicking a non-GitHub
-// data-ghost-link opened an alertdialog instead of calling electronAPI.openExternal. Tier: unit.
 it('opens plugin card external web links directly without confirmation dialog', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const openExternal = vi.fn().mockResolvedValue({ success: true });

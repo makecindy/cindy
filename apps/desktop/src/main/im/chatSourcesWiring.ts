@@ -1,7 +1,3 @@
-/**
- * 「群聊」总表的群名单来源：设置页那份个人机器人各登记一份（见 shared/chatSources.ts）。
- */
-
 import { isDiscordLaneEnabled } from '@cindy/im';
 
 import { discordChannelAccessStore } from './discord/channelAccessStore';
@@ -26,13 +22,11 @@ export function registerPersonalImChatSources(): void {
     botId: () => telegramIm.botContextId || null,
     connected: () => telegramIm.getStatus().kind === 'connected',
     known: async (botId) => windowEntries(await listTelegramKnownGroups(botId)),
-    // 「群成员也能提问」= 群准入(你邀请的群自动批准, 别人拉的群在私聊卡里批准)。
     members: {
       get: (chatId) => telegramIm.groupApprovalOf(chatId) === 'approved',
       set: (chatId, on, name) => telegramIm.setGroupApproval(chatId, on, name),
     },
   });
-  // Discord: 机器人所在服务器里、白名单开着的文字频道(服务器频道页管「在哪里工作」, 这里管每个频道怎么回)。
   registerImChatSource('discord', {
     botId: () => discordIm.botContextId || null,
     connected: () => discordIm.getStatus().kind === 'connected',

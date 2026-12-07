@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Tier 1: video export must hand a local copy to the OS, preserve its format,
-// and never open a late share sheet after leaving the video/account.
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -39,23 +37,16 @@ it('exports a local copy with the video format and disables unresolved media', a
   expect(h.download).toHaveBeenCalledWith('file:///clip.mov', 'video/quicktime', 'video.mov', expect.any(AbortSignal), expect.any(Function));
   expect(h.share).toHaveBeenCalledWith('file:///share/video.mov', { mimeType: 'video/quicktime' });
 });
-// Unit: opaque file-channel URLs must export the resolved format, not default MP4.
 it('exports an extensionless stream using its explicit WebM type', async () => {
   render('http://127.0.0.1:10000/opaque', true, 'video/webm'); await click();
   expect(h.download).toHaveBeenCalledWith('http://127.0.0.1:10000/opaque', 'video/webm', 'video.webm', expect.any(AbortSignal), expect.any(Function));
   expect(h.share).toHaveBeenCalledWith('file:///share/video.mov', { mimeType: 'video/webm' });
 });
-// Unit #8085: a data URL has no filename extension; retain its declared video
-// MIME so the OS receives a playable MOV rather than a mislabeled MP4.
 it('preserves the MIME and extension declared by a data-video source', async () => {
   render('data:video/quicktime;base64,AAAA'); await click();
   expect(h.download).toHaveBeenCalledWith('data:video/quicktime;base64,AAAA', 'video/quicktime', 'video.mov', expect.any(AbortSignal), expect.any(Function));
   expect(h.share).toHaveBeenCalledWith('file:///share/video.mov', { mimeType: 'video/quicktime' });
 });
-// Unit #8085 review r4429624618: the OS must not receive a streaming playlist
-// mislabeled as a video file. Existing format tests only cover complete files.
-// The smallest failing input is a playable HLS URL; DASH and MIME-only sources
-// cover the other metadata paths to the same file-export boundary.
 it.each([
   ['https://media.invalid/stream.M3U8?token=private', undefined],
   ['https://media.invalid/stream.mpd', undefined],

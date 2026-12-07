@@ -33,13 +33,8 @@ interface MarketPluginDetailViewProps {
   installedVersion?: string;
   installedControls?: { enable: ReactNode; use?: ReactNode };
   busy: boolean;
-  /**
-   * Show this window's install of the plugin as a ring in place of the button. Only the local
-   * Plugin page turns it on; a remote computer's market view is not about installs here.
-   */
   showInstallProgress?: boolean;
   remote?: boolean;
-  showAuthorUsage?: boolean;
   onBack: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -47,7 +42,6 @@ interface MarketPluginDetailViewProps {
   onInstall?: () => void;
   onIconLoadError: () => void;
 }
-/** 尚未安装的市场 Plugin 详情；只展示协议事实，不创建 renderer 侧安装逻辑。 */
 export function MarketPluginDetailView({
   detail,
   error,
@@ -59,7 +53,6 @@ export function MarketPluginDetailView({
   busy,
   showInstallProgress = false,
   remote = false,
-  showAuthorUsage = false,
   onBack,
   backLabel,
   relatedCatalog,
@@ -100,7 +93,6 @@ export function MarketPluginDetailView({
   const presentationOrigin = pluginPresentationOrigin(detail);
   const installProgress = usePluginInstallProgress(showInstallProgress ? detail.pluginId : null);
   const installFailed = installProgress?.download.phase === 'failed';
-  // 进行中与完成时圆环替换按钮;失败时圆环停在原处,按钮回来供重试。
   const installRing = installProgress && (!installFailed || onInstall) ? installProgress : null;
   const actionKey =
     detail.installState === 'update-available'
@@ -112,7 +104,6 @@ export function MarketPluginDetailView({
           : 'settings.ghosts.market.install';
   const installAction = installedControls && detail.installState === 'installed' ? undefined : onInstall;
   const actionDisabled = busy || refreshing || Boolean(error) || !manifest || detail.installState === 'installed';
-  // 同 id 已装时仍展示明确的替换语义；用户点击后才会进入真实包事务。
   const replacementDescriptionId = useId();
   const replacementDescription =
     detail.installState === 'conflict' ? t('settings.ghosts.market.replaceDescription') : undefined;
@@ -165,7 +156,6 @@ export function MarketPluginDetailView({
           version={detail.version}
           marketItem={detail}
           onReviews={openReviews}
-          showAuthorUsage={showAuthorUsage && Boolean(manifest) && !error}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
           iconContainerRef={marketIcon.containerRef}
@@ -241,7 +231,6 @@ export function MarketPluginDetailView({
   );
 }
 
-/** Body content stays mounted when only the install freshness indicator changes. */
 const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions }: {
   detail: PluginMarketItem | PluginMarketDetail;
   error?: string | null;

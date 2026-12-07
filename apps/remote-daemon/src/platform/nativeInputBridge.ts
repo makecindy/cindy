@@ -56,42 +56,18 @@ export interface NativeInputBridgeOptions {
   binaryPath?: string;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
-  /** Optional static CLI args when spawning the helper. */
   serveArgs?: string[];
-  /** Optional per-display CLI args resolver (e.g. `['--x11', x, y, w, h]` or `['--gnome', connector]`). */
   resolveServeArgs?: (display: NativeInputDisplayBounds) => string[] | null;
-  /** Optional CLI args resolver for `--check` (e.g. `['--x11', '--check']` on Linux). */
   resolveCheckArgs?: () => string[] | null;
-  /**
-   * Coordinate space expected by the native input helper:
-   * - `'screen-points'` (macOS logical points, Windows physical virtual screen pixels)
-   * - `'normalized'` (Linux `cindy-linux-desktop-input`, `[0, 1]`)
-   */
   coordinateMode?: 'screen-points' | 'normalized';
-  /** Optional transform for normalized coordinates (e.g. Hyprland multi-monitor logical layout). */
   mapNormalizedPoint?: (
     display: NativeInputDisplayBounds,
     x: number,
     y: number,
   ) => { x: number; y: number } | null;
-  /** Resolve the active display bounds for coordinate mapping & validation. */
   resolveDisplay: (displayId: string) => Promise<NativeInputDisplayBounds | null>;
 }
 
-/**
- * Pure-Node, Electron-free native input & lock-screen bridge for Cindy Remote Daemon.
- * Speaks the exact stdio JSON-line contract implemented by Cindy's existing native helpers:
- *   - `cindy-macos-desktop-input` (`macos-input.swift`)
- *   - `cindy-windows-desktop-input.exe` (`windows-input`)
- *   - `cindy-linux-desktop-input` (`linux-input`)
- *
- * Wire contract:
- *   - `--check`       -> stdout `ready` | `permission` | `chosen-apps`
- *   - `--lock-state`  -> stdout `locked` | `unlocked`
- *   - `--lock-screen` -> stdout `locked` | `lock-failed <reason>`
- *   - stdin line:  `[{"kind":"move","x":...,"y":...}, ...]\n`
- *   - stdout line: `ok\n`
- */
 export class NativeInputBridge {
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
@@ -207,8 +183,6 @@ export class NativeInputBridge {
       this.activeDisplay = null;
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
-    // Matches Desktop inputHost.ts: macos-input / windows-input take `[]` by default;
-    // Linux helpers receive `--x11 <x> <y> <w> <h>` / `--gnome <connector>` / `[]` via `resolveServeArgs`.
     const child = spawn(bin, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.env,
@@ -232,8 +206,6 @@ export class NativeInputBridge {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        // Consume the initial startup banner (`ready\n`) emitted by macos-input / windows-input
-        // even if `inject()` already queued a write before the helper finished starting.
         if (!seenReady && line === 'ready') {
           seenReady = true;
           continue;
@@ -249,7 +221,6 @@ export class NativeInputBridge {
     child.on('error', fail);
     child.on('exit', fail);
 
-    // Keep macos-input's 5s stdin-silence `releaseAll()` watchdog alive while a session is active.
     this.heartbeatTimer = setInterval(() => {
       if (this.generation !== generation || this.child !== child) return;
       if (this.queuedBytes > 0) return;

@@ -11,8 +11,6 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('list_available_models tool', () => {
-  // Unit: choosing a remote Worker must discover from its work host rather
-  // than the Lead's model computer; unsupported peers retain their error code.
   it.each([['execution_device_id', 'agent_device_id'], ['device', 'provider_device_id']])('forwards locations via %s/%s and preserves version errors', async (workKey, modelKey) => {
     const listAvailableModels = vi.fn(async () => ({ ok: false as const,
       errorCode: 'UNSUPPORTED_CAPABILITY', message: 'update work host' }));
@@ -49,7 +47,6 @@ describe('list_available_models tool', () => {
       providers: [{ provider_id: 'xd', provider_name: 'XD Gateway' }],
       default_provider_id: 'xd',
     }]);
-    // 没有调用方任务时参数与原来完全一致。
     expect(listAvailableModels).toHaveBeenCalledWith({ agent: 'codex' });
   });
 
@@ -88,7 +85,6 @@ describe('list_available_models tool', () => {
 
     const result = parse(await registry.call('list_available_models', { agent: 'codex', agent_device_id: 'local' }));
 
-    // "local" = 任务所在电脑(host 侧 null)。
     expect(listAvailableModels).toHaveBeenCalledWith({ agent: 'codex', agentDeviceId: null });
     expect(result.agent_device_id).toBe('local');
     expect(result.locations).toEqual([
@@ -112,8 +108,6 @@ describe('list_available_models tool', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_AGENT_SHARE_PAUSED' });
   });
 
-  // 2026-11-27: callers discovering plugin engines for send_to_session can filter directly with agent="acp"
-  // and receive plugin_engines (including an explicit empty array when none are offered).
   it('filters plugin engines with agent="acp" and documents send_to_session usage', async () => {
     const listAvailableModels = vi.fn(async () => ({
       ok: true as const,
@@ -160,8 +154,6 @@ describe('list_available_models tool', () => {
     expect(description).toContain('model_groups');
   });
 
-  // 2026-12-01 回归：list_available_models 须将宿主返回的本机 modelGroups 暴露为 model_groups，供 Agent 传 model_group。
-  // 生产入口：registerListAvailableModelsTool；最小输入：含 modelGroups 的宿主目录快照；tier: unit。
   it('exposes local model_groups summary for model_group discovery', async () => {
     const listAvailableModels = vi.fn().mockResolvedValue({
       ok: true as const,
@@ -183,8 +175,6 @@ describe('list_available_models tool', () => {
     });
   });
 
-  // 2026-12-02 回归：custom_routes 与 selection_guidance 必须排在普通具体模型之前，且与 merged_provider_routes 清晰分离。
-  // 生产入口：registerListAvailableModelsTool；最小输入：同时含 customRoutes、mergedProviderRoutes 与 codex 的宿主回包；tier: unit。
   it('surfaces custom_routes and selection_guidance before concrete models and separates merged_provider_routes', async () => {
     const listAvailableModels = vi.fn().mockResolvedValue({
       ok: true as const,

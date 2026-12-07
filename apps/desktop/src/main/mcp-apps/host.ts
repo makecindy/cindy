@@ -41,20 +41,13 @@ import {
 } from './protocol.js';
 import { OwnerScopedAppResourceCache } from './appResourceCache.js';
 
-// A fixed total budget: server progress may renew the View's idle timer, but
-// must not keep a Main-owned tool request alive indefinitely.
 const MCP_APP_TOOL_TIMEOUT_MS = 30 * 60_000;
 export const MCP_APP_COMPOSER_ATTACHMENT_KEY = 'cindy/composer-attachment';
 export const MCP_APP_COMPOSER_ATTACHMENT_METHOD = 'cindy/composer-attachment/add';
 export const MCP_APP_COMPOSER_ATTACHMENT_MAX_BYTES = 64 * 1024 * 1024;
-// A manual page can add several files in a minute, while ten attempts per
-// View keeps a loop or a repeated click from turning into an MCP read flood.
 const MCP_APP_COMPOSER_ATTACHMENT_RATE_LIMIT = 10;
 const MCP_APP_COMPOSER_ATTACHMENT_WINDOW_MS = 60_000;
-// Successful no-ops are free and can arrive far faster than actual additions.
 const MAX_COMPOSER_DUPLICATE_RECEIPTS = 512;
-// Pages may add without a gesture, so the rolling rate alone would keep
-// staging files for as long as a card stays open. Reopening resets the View.
 const MCP_APP_COMPOSER_ATTACHMENTS_PER_VIEW = 32;
 const MCP_APP_COMPOSER_ATTACHMENT_BYTES_PER_VIEW = 512 * 1024 * 1024;
 
@@ -141,7 +134,6 @@ export interface McpAppsHostDeps {
   pluginFiles?: PluginFileAccess;
   owner(): object | undefined;
   config(id: string): AppServerConfig | undefined;
-  /** Desktop injects an owner-scoped vault key so revisions survive restarts. */
   revisionKey?(): string;
   viewState?(owner: object, sessionId: string, clientId: string, record: McpAppRecord): ViewStateStorage;
   readCard(sessionId: string, clientId: string, localComposer?: boolean): Promise<McpAppRecord>;
@@ -161,9 +153,7 @@ export interface McpAppsHostDeps {
     files?: AgentInputSerializedFile[],
   ): Promise<void>;
   downloadFile?(input: Omit<Parameters<typeof saveAppDownload>[0], 'showSaveDialog'>): Promise<{ isError?: boolean }>;
-  /** Main-owned local composer handoff. Never exposed to remote callers. */
   composerDrag?: (sessionId: string) => boolean | Promise<boolean>;
-  /** Whether the opening renderer shows the task composer that receives attachments. */
   composerCaller?: (caller: string) => boolean;
   hasComposerAttachment?(input: { caller: string; sessionId: string; viewId: string; resourceKey: string;
     signal: AbortSignal; assertCurrent(): Promise<void> }): Promise<boolean>;
@@ -183,18 +173,15 @@ export interface McpAppsHostDeps {
   audit?(method: string): void;
 }
 
-/** A send consumes only the captured updates, after the Agent accepts its input. */
 export interface McpAppModelContext {
   text: string;
   assertCurrent(): Promise<void>;
   consume(): void;
 }
 
-/** Main-owned authority for a declared resource opened independently of a tool. */
 export interface McpAppResourceBinding {
   pluginSession?: true;
   readyWhen?: McpAppDocument['readyWhen'];
-  /** Main-owned plugin config; legacy tool-card servers remain in their registry. */
   config?: AppServerConfig;
   id: string;
   title: string;
@@ -202,12 +189,9 @@ export interface McpAppResourceBinding {
   serverRevision: string;
   resourceUri: string;
   assertCurrent(): void | Promise<void>;
-  /** Binding-local check without repeating config.plugin.assertCurrent() in the same sync turn. */
   assertBindingCurrent?(): void | Promise<void>;
-  /** Task lifetime is checked at open/operations, not on each pushed state update. */
   assertOperation?(): Promise<void>;
   projectContext?(context: McpUiHostContext): Record<string, unknown>;
-  /** A visible View owns its context source, independently of iframe reloads. */
   observeContext?(changed: () => void, signal: AbortSignal): Promise<() => void>;
   hostTools?: Tool[];
   callHostTool?(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult>;
@@ -219,7 +203,7 @@ class ViewTransport implements Transport {
   onclose?: Transport['onclose'];
   seq = 0;
   readonly events: import('../../shared/mcpApps.js').McpAppHostEvent<JSONRPCMessage>[] = [];
-  private bytes = 2; // The serialized array's brackets also count toward the budget.
+  private bytes = 2;
   private wake?: () => void;
   private failed = false;
   private localFilesUnavailable = false;
@@ -229,7 +213,6 @@ class ViewTransport implements Transport {
   constructor(private readonly maxBytes: number, private readonly localFilesAllowed = true) {}
   async start(): Promise<void> {}
   async send(message: JSONRPCMessage): Promise<void> {
-    // Always tag events: viewers treat a missing generation as a legacy Host.
     this.enqueue({ seq: ++this.seq, generation: this.generation, message });
   }
   openLink(id: string, url: string): void {
@@ -291,7 +274,6 @@ class ViewTransport implements Transport {
     return events.filter(event => event.seq > this.discardedThrough);
   }
   async close(): Promise<void> {
-    // Revocation can win after Host authorization but before poll installs its wake.
     this.closed = true;
     this.wake?.();
     this.onclose?.();
@@ -346,14 +328,11 @@ interface View {
   composerAttachmentResources: Set<string>;
   composerAttachmentInFlight: boolean;
   composerAttachmentTimes: number[];
-  /** Attachments this View delivered over its lifetime; never refunded. */
   composerAttachmentTotal: { count: number; bytes: number };
   composerAttachmentReceipts: Set<string>;
   composerDuplicateReceipts: Set<string>;
 }
 
-// Standalone, non-persistent Hosts still need a private key. Desktop supplies
-// its persistent vault key through revisionKey; this default never leaves Main.
 const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
@@ -362,7 +341,6 @@ export function appServerRevision(config: AppServerConfig, key = transientRevisi
     .digest('hex');
 }
 
-/** One official AppBridge per View; all requests are bound to a host-verified card. */
 export class McpAppsHost {
   private readonly views = new Map<string, View>();
   private readonly opening = new Map<
@@ -407,7 +385,6 @@ export class McpAppsHost {
     return owner;
   }
 
-  /** Installed native entries use the original main.js runner and source ticket. */
   async callPluginAction(_caller: string, sessionId: string | null, source: {
     config: AppServerConfig; id: string; title: string; attachmentBytes?: Uint8Array; assertCurrent(): void | Promise<void>;
   }, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
@@ -519,8 +496,6 @@ export class McpAppsHost {
   async cancelOpen(caller: string, sessionId: string | null, openId: string): Promise<void> {
     const key = JSON.stringify([caller, sessionId, openId]);
     this.pruneCancelledOpens();
-    // Cancellation may win the IPC authorization race before open reaches Host.
-    // Keep a bounded tombstone longer than the complete control-side budget.
     if (this.cancelledOpens.size >= 512)
       this.cancelledOpens.delete(this.cancelledOpens.keys().next().value!);
     this.cancelledOpens.set(key, { owner: this.captureOwner(), until: Date.now() + 180_000 });
@@ -541,8 +516,6 @@ export class McpAppsHost {
   async releaseCaller(caller: string): Promise<void> {
     for (const pending of this.opening.values())
       if (pending.caller === caller) pending.abort.abort(new Error('MCP_APP_OPEN_CANCELLED'));
-    // The renderer and its iframes are already gone. Revoke Views synchronously,
-    // without waiting for teardown or the idle sweep, before its replacement opens.
     await Promise.allSettled(
       [...this.views]
         .filter(([, view]) => view.caller === caller)
@@ -592,9 +565,6 @@ export class McpAppsHost {
     const connectionId = record?.connectionId;
     const registered = connectionId ? this.connections.get(connectionId) : undefined;
     const detached = !registered || registered.owner !== owner || registered.connection.isClosed;
-    // An unknown connection belongs to a previous Host lifetime. Its original
-    // call cannot finish here, and replaying it could repeat a side effect.
-    // Persist the terminal state before reconnecting, even if loading later fails.
     if (record && !registered && !record.result && !record.cancelled) {
       record = { ...record, cancelled: 'Tool execution interrupted before completion' };
       await this.updateResult(sessionId!, clientId, record, owner);
@@ -639,7 +609,6 @@ export class McpAppsHost {
       const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
       await resourceBinding?.assertCurrent();
       if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
-      // Recheck after async resource loading so simultaneous opens share the limit.
       if (
         [...this.views.values()].filter((view) => view.caller === caller).length >=
         (caller.startsWith('device:') ? 4 : 16)
@@ -659,16 +628,10 @@ export class McpAppsHost {
         ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
           ? { readyWhen: resourceBinding.readyWhen } : {}),
       };
-      // Use bytes already held by the viewer before optional SDK bytes compete
-      // with the page budget. The resolver is local, never part of hostContext.
       const sdkRef = remote && document.sdk ? resolveSdkRef?.(document.sdk) : undefined;
       if (sdkRef) { document.sdkRef = sdkRef; delete document.sdk; }
-      // The optional runtime must not reduce the budget of an installed page.
-      // With no source detection, a missing SDK can only fail that page's import.
       if (remote && document.sdk && Buffer.byteLength(JSON.stringify(document)) > MCP_APPS_MAX_REMOTE_BYTES) {
-        // Optional addons never displace an official SDK that would fit on its own.
         document.sdk = { source: document.sdk.source };
-        // A previous boundary-sized page may have cached this reduced variant.
         const reducedSdkRef = resolveSdkRef?.(document.sdk);
         if (reducedSdkRef) { document.sdkRef = reducedSdkRef; delete document.sdk; }
       }
@@ -694,11 +657,9 @@ export class McpAppsHost {
         availableDisplayModes:
           hostContext.platform === 'mobile' ? ['inline'] : ['inline', 'fullscreen'],
       };
-      // Private restoration data is execution-host owned, including on the first open.
       delete context[VIEW_STATE_KEY];
       delete context.viewState;
       delete context['cindy/host-controls'];
-      // Independently opened resources have no persisted card to own a snapshot.
       const stateStorage = sessionId !== null && record
         ? this.deps.viewState?.(owner, sessionId, clientId, record) : undefined;
       const capabilities = client.getServerCapabilities();
@@ -744,7 +705,6 @@ export class McpAppsHost {
         documentReady: Promise.resolve(),
         initializeState: async () => {},
         restartDocument: async () => {
-          // Revoke before closing the old SDK Protocol, including its error replies.
           view.composerDrag?.invalidate();
           view.generation++;
           view.initialized = false;
@@ -757,7 +717,6 @@ export class McpAppsHost {
           await old.close();
           if (this.views.get(viewId) !== view || view.generation !== generation) return;
           await connectDocument(next);
-          // A page can initialize again without replacing the DOM or its SDK bindings.
           if (view.composerDrag && this.views.get(viewId) === view && view.generation === generation)
             await transport.send({ jsonrpc: '2.0', method: DRAG_TICKETS_INVALIDATED });
         },
@@ -816,7 +775,6 @@ export class McpAppsHost {
           if (!stateStorage) return;
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            // Capture only already accepted batches. Reads never flush or create rows.
             const barriers = [...this.stateWriters].filter(item => item.owner === owner &&
               item.sessionId === sessionId && item.clientId === clientId).map(item => item.writer.barrier());
             const value = await Promise.race([
@@ -829,7 +787,7 @@ export class McpAppsHost {
               this.view(caller, sessionId, viewId);
               restored = { value };
             }
-          } catch { /* Missing capability prevents overwriting a snapshot the page did not receive. */ }
+          } catch { }
           finally { clearTimeout(timer); }
         };
         if (writer && pendingWriter) bridge.setRequestHandler(
@@ -882,8 +840,6 @@ export class McpAppsHost {
             await transport.send(message);
             const closing = view.closingState;
             if (closing && !('method' in message) && 'id' in message && message.id === closing.id) {
-              // Coalesced saves receive the same commit receipt as the latest one,
-              // just like the normal single-flight writer's pending batch.
               for (const id of closing.aliases) await transport.send({ ...message, id });
               view.closingState = undefined;
               closing.complete();
@@ -896,15 +852,12 @@ export class McpAppsHost {
           await check();
           signal.throwIfAborted();
           const current = await connection.getClient(signal);
-          // Reconnecting can outlive a cancellation, card clear or owner change.
           await check();
           signal.throwIfAborted();
           return current;
         };
         const currentResult = async <T>(pending: Promise<T>, signal: AbortSignal, check = assertCurrent): Promise<T> => {
           const result = await pending;
-          // Authorization can change while the server is working. Discard the late
-          // result before AppBridge can send it; never replay the upstream request.
           await check();
           signal.throwIfAborted();
           return result;
@@ -912,7 +865,6 @@ export class McpAppsHost {
         bridge.oninitialized = () => {
           if (view.initialized || !bridge.getAppCapabilities()) return;
           view.initialized = true;
-          // Host-generated presentation fact. Page requests cannot forge this key.
           const appModes = bridge.getAppCapabilities()?.availableDisplayModes;
           view.context = { ...view.context, 'cindy/host-controls': {
             fullscreenButton: resource.hostFullscreenButton && view.context.availableDisplayModes?.includes('fullscreen') === true &&
@@ -958,8 +910,6 @@ export class McpAppsHost {
           const tools = await currentResult(connection.tools(extra.signal), extra.signal);
           const target = tools.find((item) => item.name === params.name);
           if (!target || !toolVisibleTo(target, 'app')) throw new Error('MCP_APP_TOOL_NOT_VISIBLE');
-          // Named plugin pages use installation authority. Legacy tool-card pages
-          // and external MCP Apps retain their existing Agent approval flow.
           if (!resourceBinding || !config.plugin) {
             if (sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
             await this.deps.authorizeTool(sessionId, target, params.arguments ?? {}, extra.signal,
@@ -976,8 +926,6 @@ export class McpAppsHost {
                 client.callTool(params, CallToolResultSchema, {
                   signal: extra.signal,
                   timeout: MCP_APP_TOOL_TIMEOUT_MS,
-                  // The SDK allocates a connection-scoped token when onprogress is
-                  // registered. View-local tokens can collide on this shared client.
                   onprogress:
                     token === undefined
                       ? undefined
@@ -986,8 +934,6 @@ export class McpAppsHost {
                           pendingProgress = update;
                           if (forwarding) return;
                           forwarding = true;
-                          // Retain only the latest update while authorization is
-                          // checked, rather than queueing unbounded server progress.
                           void (async () => {
                             try {
                               while (active && !extra.signal.aborted && pendingProgress) {
@@ -999,11 +945,9 @@ export class McpAppsHost {
                                   method: 'notifications/progress',
                                   params: { ...latest, progressToken: token },
                                 };
-                                // AppBridge 1.7's helper type omits core MCP progress.
                                 await scopedTransport.send({ jsonrpc: '2.0', ...notification });
                               }
                             } catch {
-                              // Revoked Views must not receive late progress.
                               pendingProgress = undefined;
                             } finally {
                               forwarding = false;
@@ -1028,8 +972,6 @@ export class McpAppsHost {
             await assertCurrent();
             extra.signal.throwIfAborted();
             progressSignal.throwIfAborted();
-            // AppBridge's notification union omits this base MCP notification.
-            // Use its bound transport, retaining the standard wire shape and token.
             await scopedTransport.send({ jsonrpc: '2.0', method: 'notifications/progress', params: { ...value, progressToken: token! } });
           });
           const closeProgress = () => progress.close();
@@ -1070,7 +1012,6 @@ export class McpAppsHost {
             assertGranted(uri);
             view.composerAttachmentInFlight = true;
             try {
-              // Keep the identity across View remounts, without copying a resource URI into the draft.
               const resourceKey = createHash('sha256').update(JSON.stringify([sessionId, clientId, uri])).digest('hex');
               if (this.deps.hasComposerAttachment) {
                 const present = await this.deps.hasComposerAttachment({ caller, sessionId, viewId, resourceKey, signal, assertCurrent: check });
@@ -1101,7 +1042,6 @@ export class McpAppsHost {
                 const rejected = !response.ok ? 'MCP_APP_COMPOSER_ATTACHMENT_RESOURCE_NOT_FOUND'
                   : Number(response.headers.get('content-length')) > MCP_APP_COMPOSER_ATTACHMENT_MAX_BYTES ? 'MCP_APP_COMPOSER_ATTACHMENT_TOO_LARGE' : undefined;
                 if (rejected) {
-                  // Release the file stream that an unread body would keep open.
                   await response.body?.cancel().catch(() => {});
                   throw new Error(rejected);
                 }
@@ -1142,7 +1082,6 @@ export class McpAppsHost {
             async request => {
               const { uri, name } = resource(request.params);
               const signal = drag.signal;
-              // A suspended View must fail a drop immediately, never wait for its lease to resume.
               const check = async () => {
                 signal.throwIfAborted();
                 if (view.composerDrag !== drag || view.closing || view.suspended || view.generation !== generation)
@@ -1200,8 +1139,6 @@ export class McpAppsHost {
             }
           }
           await assertCurrent();
-          // Preparation still belongs to this document. Once accepted, queued
-          // input belongs to the card/View and keeps only its current file grants.
           let accepted = false;
           const assertMessageCurrent = async () => {
             for (const file of files) await view.files!.describeGranted(file.url!);
@@ -1242,7 +1179,6 @@ export class McpAppsHost {
           const key = `${sessionId}:${clientId}`;
           if (this.contexts.size >= 256 && !this.contexts.has(key)) {
             await this.pruneModelContexts();
-            // Pruning reads other cards and can outlive this View's authorization.
             await assertCurrent();
           }
           const next = {
@@ -1266,8 +1202,6 @@ export class McpAppsHost {
             await assertCurrent();
             bytes = aggregateBytes();
           }
-          // Recompute from the live map after cleanup; no await may separate the
-          // final budget checks from publishing, or a concurrent update can overfill it.
           if (bytes > 512_000) throw new Error('MCP_APP_CONTEXT_TOO_LARGE');
           if (this.contexts.size >= 256 && !this.contexts.has(key))
             throw new Error('MCP_APP_CONTEXT_LIMIT');
@@ -1301,7 +1235,6 @@ export class McpAppsHost {
                 if (claimed) throw new Error('MCP_APP_LINK_ALREADY_AUTHORIZED');
                 claimed = true;
                 clearTimeout(timer);
-                // The pending request cannot fail at its old deadline while the grant travels.
                 timer = setTimeout(() => finish(false), MCP_APP_LINK_GRANT_MS);
               },
               resolve: finish,
@@ -1324,7 +1257,6 @@ export class McpAppsHost {
           bridge.setHostContext(view.context);
           return { mode };
         };
-        // Accept application logging without persisting user data to the host diagnostic log.
         bridge.onloggingmessage = () => {};
         view.unlisten.push(
           connection.listen((message) => {
@@ -1346,8 +1278,6 @@ export class McpAppsHost {
       };
       try {
         await (view.documentReady = connectDocument(bridge));
-        // Register before rereading: tool completion during loading must reach this
-        // View, and a clear or configuration change must prevent publishing it.
         if (resourceBinding) {
           await resourceBinding.assertCurrent();
           await resourceBinding.assertOperation?.();
@@ -1365,8 +1295,6 @@ export class McpAppsHost {
           latest.tool.name !== record!.tool.name
         )
           throw new Error('MCP_APP_CARD_UNAVAILABLE');
-        // A completion delivered while the database read was pending is newer
-        // than that read's snapshot; never replace it with an unfinished record.
         if (view.record && !view.record.result && !view.record.cancelled) view.record = latest;
       } catch (error) {
         await this.disposeView(viewId, view);
@@ -1397,8 +1325,6 @@ export class McpAppsHost {
           if (view.inputSent) await this.sendResult(id, view);
         }
     } catch (error) {
-      // Persistence and card-wide authorization failures revoke every matching View.
-      // Caller-local closure and transport failures are isolated inside sendResult.
       await Promise.allSettled(
         [...this.views]
           .filter(
@@ -1460,7 +1386,6 @@ export class McpAppsHost {
       throw new Error('MCP_APP_CARD_UNAVAILABLE');
   }
 
-  /** Called only by the local protocol after Chromium frame verification. */
   async readPluginFile(viewId: string, token: string, request: Request): Promise<Response> {
     const view = this.views.get(viewId);
     if (!view?.files) return new Response(null, { status: 404 });
@@ -1475,12 +1400,9 @@ export class McpAppsHost {
     try {
       await this.assertCurrentView(id, view);
     } catch (error) {
-      // A caller can close while its card read is pending. The saved result
-      // still belongs to active peers; only shared authorization failures escape.
       if (this.views.get(id) !== view) return;
       throw error;
     }
-    // Initialization and completion can both wait on the same authorization read.
     if (view.resultSent || view.generation !== generation) return;
     try {
       if (view.record.result) {
@@ -1494,7 +1416,6 @@ export class McpAppsHost {
         await bridge.sendToolCancelled({ reason: view.record.cancelled });
       }
     } catch {
-      // A broken transport cannot invalidate a successfully persisted card.
       if (view.generation === generation) await this.disposeView(id, view).catch(() => {});
     }
   }
@@ -1534,15 +1455,12 @@ export class McpAppsHost {
     if (this.views.get(id) !== view || view.owner !== this.deps.owner() || view.closing && !closingPoll && !view.closingSave) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
   }
 
-  /** Local Renderer control only; neither device callers nor App frames can pause another View. */
   async setSuspended(caller: string, sessionId: string | null, id: string, suspended: boolean): Promise<void> {
     if (!caller.startsWith('renderer:')) throw new Error('MCP_APP_OWNER_ONLY');
     const view = this.ownedView(caller, sessionId, id);
     if (view.closing || view.suspended === suspended) return;
     if (suspended) { view.composerDrag?.invalidate(); view.suspended = true; return; }
     view.resuming = true;
-    // Revalidate before releasing any queued calls. Their normal handlers still
-    // enforce current owner, revision, document generation and tool approval.
     try { await this.assertCurrentView(id, view); }
     catch (error) { await this.disposeView(id, view); throw error; }
     view.suspended = false;
@@ -1581,8 +1499,6 @@ export class McpAppsHost {
         await view.transport.send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'MCP_APP_COMPOSER_DRAG_INVALID' } });
         return;
       }
-      // Queue before any card/database read or SDK handler. A hostile page cannot
-      // retain an unbounded number of RPC bodies during its five-second lease.
       const serialized = JSON.stringify(message);
       const bytes = Buffer.byteLength(serialized);
       if (view.suspendedMessages.length >= 32 || view.suspendedBytes + bytes > 1024 * 1024) {
@@ -1599,7 +1515,6 @@ export class McpAppsHost {
   private async dispatchActive(id: string, view: View, message: JSONRPCMessage): Promise<void> {
     const { caller, sessionId } = view;
     this.view(caller, sessionId, id);
-    // The stable spec used one content block; newer official SDKs use an array.
     if (
       'method' in message &&
       message.method === 'ui/message' &&
@@ -1634,7 +1549,6 @@ export class McpAppsHost {
       if (view.generation !== generation) return;
       this.view(caller, sessionId, id);
     }
-    // Sandbox messages are reserved for the trusted outer proxy, never for an App.
     if ('method' in message && message.method.startsWith('ui/notifications/sandbox-')) return;
     if ('method' in message && 'id' in message) {
       const known =
@@ -1656,8 +1570,6 @@ export class McpAppsHost {
     const events = await view.transport.poll(after);
     await this.waitUntilActive(id, view, true);
     await this.assertCurrentView(id, view);
-    // An authorization read may straddle a new initialize after poll has already
-    // taken a snapshot. Do not return that snapshot's old-document replies.
     return view.transport.currentEvents(events);
   }
 
@@ -1665,7 +1577,6 @@ export class McpAppsHost {
     const view = this.ownedView(caller, sessionId, id);
     if (!view.suspended && !view.resuming) this.view(caller, sessionId, id);
     const old = view.context;
-    // Tool identity and granted capabilities are host-owned, never renderer overrides.
     const allowed = [
       'theme',
       'styles',
@@ -1726,7 +1637,6 @@ export class McpAppsHost {
   ): void {
     const view = this.view(caller, sessionId, id);
     const appModes = view.bridge.getAppCapabilities()?.availableDisplayModes;
-    // Inline is always allowed.
     if (
       mode !== 'inline' &&
       (!view.context.availableDisplayModes?.includes(mode) ||
@@ -1777,14 +1687,11 @@ export class McpAppsHost {
         });
       }
       view.closingStateInvalid = invalidSaves;
-      // Normal closure preserves only the last private snapshot. Revocation uses
-      // disposeView directly and never releases queued writes or tool requests.
       view.suspendedMessages = []; view.suspendedBytes = 0;
       view.suspended = false;
       view.resumeWaiters.forEach(waiter => waiter.reject(new Error('MCP_APP_VIEW_UNAVAILABLE'))); view.resumeWaiters.clear();
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Final save and the existing handshake share ONE deadline, not two waits.
     try {
       await Promise.race([
         (async () => {
@@ -1798,7 +1705,6 @@ export class McpAppsHost {
         new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); }),
       ]);
     } catch {
-      /* A failed save or unresponsive App must not block leaving a task. */
     } finally {
       view.closingSave = false;
       view.closingStateInvalid = undefined;
@@ -1815,7 +1721,6 @@ export class McpAppsHost {
       try {
         await view.bridge.teardownResource({}, { timeout: 1_000 });
       } catch {
-        /* Reclaim the View even when its teardown handshake times out. */
       }
     }
     this.views.delete(id);
@@ -1840,8 +1745,6 @@ export class McpAppsHost {
   }
 
   private async pruneModelContexts(): Promise<void> {
-    // Context survives a closed View until the next model turn. Reclaim revoked
-    // cards, archived tasks and obsolete configurations before refusing a new one.
     for (const [key, item] of [...this.contexts]) {
       let current = false;
       if (item.owner === this.deps.owner()) {
@@ -1853,10 +1756,8 @@ export class McpAppsHost {
             (item.assertSource !== undefined || !!config && this.serverRevision(config) === item.revision) &&
             (!card || card.serverId === item.serverId && card.serverRevision === item.revision);
         } catch {
-          // Unavailable cards cannot contribute model context.
         }
       }
-      // A concurrent update may have replaced the value while readCard waited.
       if (!current && this.contexts.get(key) === item) this.contexts.delete(key);
     }
   }
@@ -1869,7 +1770,6 @@ export class McpAppsHost {
     const removals: Array<() => void> = [];
     for (const [key, item] of [...this.contexts]) {
       if (item.owner !== owner || item.sessionId !== sessionId) continue;
-      // Validation and dispatch can overlap another App update. Never remove its replacement.
       const remove = () => {
         if (this.contexts.get(key) === item) this.contexts.delete(key);
       };
@@ -1927,8 +1827,6 @@ export class McpAppsHost {
   }
 
   async revokePluginConnections(instance?: string): Promise<void> {
-    // A disabled service has already left the registry, but its process may
-    // still be stopping. Keep uninstall/account cleanup bound to owned clients.
     const ids = new Set([...this.connections.values()]
       .filter(({ connection }) => connection.config.plugin &&
         (instance === undefined || connection.config.plugin.instance === instance))
@@ -1943,8 +1841,6 @@ export class McpAppsHost {
       if (!ids.has(entry.connection.config.id)) continue;
       if (!entry.revoking) {
         const views = [...this.views].filter(([, view]) => view.connection === entry.connection);
-        // Keep the registry and explicit stop on the same cleanup until both
-        // the connection and its Views are gone.
         entry.revoking = Promise.all([
           ...views.map(([viewId, view]) => this.disposeView(viewId, view, 'MCP_PLUGIN_UNAVAILABLE')),
           entry.connection.close(),
@@ -1952,8 +1848,6 @@ export class McpAppsHost {
       }
       closing.push(entry.revoking);
     }
-    // Package replacement must observe a failed stop; allSettled would let an
-    // old process keep executing files while the installation is replaced.
     await Promise.all(closing);
   }
 
@@ -1973,7 +1867,6 @@ export class McpAppsHost {
         try {
           if (view.initialized && !view.suspended) await view.bridge.teardownResource({}, { timeout: 1_000 });
         } catch {
-          /* Owner reset must finish even when an App no longer responds. */
         }
         await this.disposeView(id, view);
       }),
@@ -1983,15 +1876,13 @@ export class McpAppsHost {
 
   private async sweep(): Promise<void> {
     for (const [id, view] of this.views) {
-      // Retained local Views have their five-second Renderer lease; invalidation
-      // is pushed by the registry/owner lifecycle, not by hidden reads.
       if (view.suspended && view.owner === this.deps.owner()) continue;
       let config: AppServerConfig | undefined;
       try {
         const current = view.resourceBinding?.config ?? this.deps.config(view.serverId);
         current?.plugin?.assertCurrent(view.sessionId ?? undefined);
         config = current;
-      } catch { /* Reclaim resources whose installed instance has been revoked. */ }
+      } catch { }
       const sameOwner = view.owner === this.deps.owner();
       const serverChanged = !config || this.serverRevision(config) !== view.serverRevision;
       if (!sameOwner || serverChanged || Date.now() - view.lastUsed > 60_000) {
