@@ -1,7 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current.js';
-import { sessions } from './schema.js';
+import { messages, sessions } from './schema.js';
 
 export type CodexPlanLifecycle = 'active' | 'interrupted' | 'sealed';
 
@@ -213,6 +213,69 @@ export async function readCodexPlanState(
   } catch {
     return null;
   }
+}
+
+/**
+ * 账本重算:删除 / rewind 会挖掉计划 tool_use 行,而快照只是这些行的派生物。
+ * 不重算的话,已删除的未完成计划会在下一轮对账里反复复活,或反过来把历史里
+ * 仍然有效的计划清掉提醒。从 messages 里按时间倒序找最新的存活主线程计划行
+ * (rewind 排除、/clear 边界排除、子代理行经 parseSessionPlanUpdate 拒绝),
+ * 重放 writeCodexPlanUpdate;没有任何存活计划行则清空快照。
+ */
+export async function rebuildSessionPlanStateFromLedger(sessionId: string): Promise<void> {
+  const db = getDbClient().drizzle;
+  const current = await readCodexPlanState(sessionId);
+  const [session] = await db
+    .select({ clearedAt: sessions.clearedAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!session) return;
+  const clearedAt = typeof session.clearedAt === 'number' ? session.clearedAt : null;
+  const rows = await db
+    .select({
+      content: messages.content,
+      agentMeta: messages.agentMeta,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'tool_use'),
+        isNull(messages.rewindAt),
+        ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
+        // 快路径:只捞计划工具行,避免在长会话上展开全部 tool_use。
+        sql`json_valid(${messages.content}) AND json_extract(${messages.content}, '$.toolName') IN ('TodoWrite','update_plan')`,
+      ),
+    )
+    // 同毫秒写入序由 rowid 保持(见 schema idxCreatedAtId 注释)。
+    .orderBy(desc(messages.createdAt), sql`rowid DESC`)
+    .limit(200);
+  for (const row of rows) {
+    let data: CodexPlanUpdateData | undefined;
+    let meta: SessionPlanUpdateMeta | null = null;
+    try {
+      const parsed = JSON.parse(row.content) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as CodexPlanUpdateData;
+      }
+      if (typeof row.agentMeta === 'string' && row.agentMeta.length > 0) {
+        const parsedMeta = JSON.parse(row.agentMeta) as unknown;
+        if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+          const parentUuid = (parsedMeta as Record<string, unknown>).parentUuid;
+          meta = { parentUuid };
+        }
+      }
+    } catch {
+      data = undefined;
+    }
+    const update = parseSessionPlanUpdate(data, meta);
+    if (!update) continue;
+    if (current?.turnId === update.turnId) return; // 快照仍来自这行,保持生命周期状态不动
+    await writeCodexPlanUpdate(sessionId, update);
+    return;
+  }
+  if (current) await writeCodexPlanUpdate(sessionId, { turnId: '', plan: [] });
 }
 
 export async function clearSealedCodexPlanState(

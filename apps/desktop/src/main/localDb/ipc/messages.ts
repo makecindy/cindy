@@ -1,5 +1,6 @@
 import { projectHandoffPreview, type HandoffCoverage } from '../../maker-ipc/agentHandoff.js';
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
+import { rebuildSessionPlanStateFromLedger } from '../codexPlanState.js';
 import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
 import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry } from '../messageMutations.js';
@@ -1061,6 +1062,19 @@ export async function commitMessageDeletion(
   }
 
   void recomputePrRefsForSession(sessionId).catch(() => undefined);
+
+  // 计划快照是这些行的派生物:删除/rewind 挖掉计划 tool_use 行后必须随账本重算,
+  // 否则已删的未完成计划在下一轮对账里复活,或历史里仍有效的计划丢失提醒。
+  // 失败不阻断删除(删除事务已提交),只留日志。
+  try {
+    await rebuildSessionPlanStateFromLedger(sessionId);
+  } catch (error) {
+    log.warn('session plan snapshot rebuild failed after deletion', {
+      sessionId,
+      deletedClientIds: clientIds,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 
   // sessions:patched 的消费者只做 shallow merge，不会主动重拉。删除后同步带出 canonical
   // preview，避免其它窗口 / device-link 控制端继续显示已删除的末条消息。preview 口径与
