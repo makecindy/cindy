@@ -1,6 +1,6 @@
 /**
- * RunningIndicator — 运行状态栏左侧的状态动画(闪光 / 光球 / 像素猫),设置在 外观 → 回复动效。
- * 三种样式都按运行阶段换动作,完成时各自收尾;登记见 exceptions/motion.md Running indicator styles。
+ * RunningIndicator — 运行状态栏左侧的状态动画(闪光 / 光球 / 点阵 / 像素猫),设置在 外观 → 回复动效。
+ * 四种样式都按运行阶段换动作,完成时各自收尾;登记见 exceptions/motion.md Running indicator styles。
  * 只在状态栏运行期挂载,减少动效时停在静态画面,窗口隐藏时暂停。
  *
  * - 闪光:RunningSparkle 拆成大星与两颗小星,各包两层 HTML span(外层主运动、内层叠加运动),
@@ -10,6 +10,9 @@
  *   球外一圈柔光(颜色见 runningIndicatorPalette)。各阶段只改参数,参数逐帧逼近目标,阶段之间
  *   连续过渡。canvas 逐帧重绘不是 compositor-only,窗口隐藏时必须显式暂停(任务运行期间 main
  *   关闭了后台节流,rAF 照常触发)。
+ * - 点阵:7×7 LED 点阵屏(canvas),每个阶段一种图案(思考方框向内收、干活光点追着闪烁点游走、写回复
+ *   逐格打字……),亮点带余辉拖尾,过曝的点发光;等待时中心呼吸并荡开光波,完成时写出对勾并迸出一圈光。
+ *   点取 --status-bar-accent(可换色,文字同色,见 RunningStatusText),与光球同样在窗口隐藏时暂停。
  * - 像素猫:项目自有像素素材(设计负责人提供并授权开源),横排逐帧 PNG,按每帧时长用 Web Animations
  *   逐帧平移(Chromium 里同一张 GIF 再次挂载不会从头播,做不到隔一会儿再播一遍)。各段按坐姿身体
  *   中心与脚底对齐;减少动效或窗口隐藏时停在待机第 0 帧。
@@ -22,8 +25,12 @@ import { cn } from '@/lib/utils';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { HIDDEN_ANIMATION_ATTR, isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { RunningSparklePart } from '@/components/icons/RunningSparkle';
-import { orbColorRamp, orbGlow, resolveOrbStops } from './lib/runningIndicatorPalette';
-import { useOrbColorPreference, type RunningIndicatorStyle } from '@/hooks/useRunningIndicatorPreference';
+import { orbColorRamp, orbGlow, resolveAccentColor, resolveOrbStops } from './lib/runningIndicatorPalette';
+import {
+  useMatrixColorPreference,
+  useOrbColorPreference,
+  type RunningIndicatorStyle,
+} from '@/hooks/useRunningIndicatorPreference';
 import type { RunningIndicatorPhase } from './lib/runningIndicatorPhase';
 
 import catIdle from '@/assets/running-cat/cat-idle.png';
@@ -613,6 +620,430 @@ function CatIndicator({ phase, still }: { phase: RunningIndicatorPhase; still: b
 }
 
 // ---------------------------------------------------------------------------
+// 点阵:7×7 LED 点阵屏,每个阶段一种图案
+// ---------------------------------------------------------------------------
+
+/**
+ * 每格有一个亮度,逐帧按余辉时间常数衰减;当前图案给出各格的目标亮度,亮度取两者较大值。
+ * 余辉留下拖尾,也让换阶段时旧图案自然熄灭、新图案亮起,不用另做过渡。
+ * 亮度可以超过 1(「过曝」):点本身已经全亮,多出来的部分画成更大更亮的光晕(深色再叠一层加亮),
+ * 用在光点头部、命中、完成等需要「闪一下」的地方。
+ */
+type MatrixPattern = 'rings' | 'type' | 'snake' | 'scan' | 'sparks' | 'squeeze' | 'sonar' | 'orbit' | 'check';
+
+const MATRIX_PATTERN: Record<RunningIndicatorPhase, MatrixPattern> = {
+  thinking: 'rings',
+  writing: 'type',
+  tool: 'snake',
+  searching: 'scan',
+  editing: 'snake',
+  image: 'sparks',
+  delegating: 'snake',
+  compacting: 'squeeze',
+  waiting: 'sonar',
+  background: 'orbit',
+  done: 'check',
+};
+
+/**
+ * 各图案的余辉时间常数(s):越长拖尾越长。2026-12-03 负责人觉得整体偏快,步长整体放慢约 1.3 倍,
+ * 余辉随之加长,拖尾相对长度不变。
+ */
+const MATRIX_AFTERGLOW: Record<MatrixPattern, number> = {
+  rings: 0.2,
+  type: 0.15,
+  snake: 0.35,
+  scan: 0.25,
+  sparks: 0.38,
+  squeeze: 0.12,
+  sonar: 0.15,
+  orbit: 0.5,
+  check: 0.17,
+};
+
+const MATRIX_GRID = 7;
+const MATRIX_CELLS = MATRIX_GRID * MATRIX_GRID;
+const MATRIX_MID = 3;
+// 2026-12-03 负责人:点要够大,但整块占了太多地方——于是点保持大、格子收紧、画布缩小:20px 画布放 7×7,
+// 点 2.1px、间距 2.6px(缝 0.5px,点之间看得清,不会糊成一块)。四周留白按剩余宽度均分。
+const MATRIX_SIZE = 20;
+const MATRIX_PITCH = 2.6;
+const MATRIX_DOT = 2.1;
+const MATRIX_INSET = (MATRIX_SIZE - ((MATRIX_GRID - 1) * MATRIX_PITCH + MATRIX_DOT)) / 2;
+/** 熄灭的点保留的底亮度:看得出点阵屏的格子,又不抢亮点(浅色底上太亮会糊成一块淡色方块)。 */
+const MATRIX_BASE_ALPHA = { dark: 0.13, light: 0.07 };
+
+/** 最外一圈 24 格,顺时针,给后台的环绕用。 */
+const MATRIX_OUTER_RING: readonly number[] = (() => {
+  const last = MATRIX_GRID - 1;
+  const ring: number[] = [];
+  for (let c = 0; c < last; c += 1) ring.push(c);
+  for (let r = 0; r < last; r += 1) ring.push(r * MATRIX_GRID + last);
+  for (let c = last; c > 0; c -= 1) ring.push(last * MATRIX_GRID + c);
+  for (let r = last; r > 0; r -= 1) ring.push(r * MATRIX_GRID);
+  return ring;
+})();
+
+const cellAt = (col: number, row: number) => row * MATRIX_GRID + col;
+const colOf = (i: number) => i % MATRIX_GRID;
+const rowOf = (i: number) => Math.floor(i / MATRIX_GRID);
+const inGrid = (col: number, row: number) => col >= 0 && col < MATRIX_GRID && row >= 0 && row < MATRIX_GRID;
+
+/** 对勾的笔画,按书写顺序逐格点亮。 */
+const MATRIX_CHECK: readonly number[] = [
+  [0, 3], [1, 4], [2, 5], [3, 4], [4, 3], [5, 2], [6, 1],
+].map(([col, row]) => cellAt(col, row));
+
+/** 固定种子的伪随机数,保证同一阶段每次看起来一样自然、但不是机械重复。 */
+function createRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const PLUS_DIRECTIONS: readonly (readonly [number, number])[] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+
+interface MatrixEngine {
+  /** 前进 dt 秒;pattern 变化时该图案从头开始,点阵亮度保留(旧图案余辉熄灭)。 */
+  advance(dt: number, pattern: MatrixPattern): void;
+  draw(ctx: CanvasRenderingContext2D, color: string, isDark: boolean): void;
+}
+
+function createMatrixEngine(): MatrixEngine {
+  const level = new Float32Array(MATRIX_CELLS);
+  const target = new Float32Array(MATRIX_CELLS);
+  let pattern: MatrixPattern | null = null;
+  let clock = 0;
+  let step = -1;
+  let random = createRandom(1);
+  // 游走光点:位置、方向与它要去「吃」的那颗闪烁的点。
+  const snake = { col: MATRIX_MID, row: MATRIX_MID, dir: 0, foodCol: 0, foodRow: 0, ateAt: -1 };
+  // 搜索:每扫一个来回藏几颗「命中」点,扫到时闪亮。
+  let hits: number[] = [];
+
+  const lift = (i: number, value: number, into = target) => {
+    if (value > into[i]) into[i] = value;
+  };
+  /** 写回复第 pass 页哪些格子上有字:只由页号决定,所以循环交界处能重建上一页让它淡出。 */
+  const pageMask = (pass: number): boolean[] => {
+    const words = createRandom(pass + 7);
+    return Array.from({ length: MATRIX_CELLS }, () => words() < 0.78);
+  };
+  /** 以 (col, row) 为中心、半径 radius 的一圈光,宽度约一格。 */
+  const ripple = (col: number, row: number, radius: number, strength: number) => {
+    if (strength <= 0) return;
+    for (let i = 0; i < MATRIX_CELLS; i += 1) {
+      const d = Math.hypot(colOf(i) - col, rowOf(i) - row);
+      lift(i, strength * Math.max(0, 1 - Math.abs(d - radius) / 0.75));
+    }
+  };
+  /** 一颗十字小星:中心过曝,上下左右半亮。默认写目标亮度;一闪即灭的直接写进亮度。 */
+  const star = (col: number, row: number, peak: number, into = target) => {
+    lift(cellAt(col, row), peak, into);
+    for (const [dc, dr] of PLUS_DIRECTIONS) {
+      if (inGrid(col + dc, row + dr)) lift(cellAt(col + dc, row + dr), peak * 0.4, into);
+    }
+  };
+
+  const placeFood = () => {
+    do {
+      snake.foodCol = Math.floor(random() * MATRIX_GRID);
+      snake.foodRow = Math.floor(random() * MATRIX_GRID);
+    } while (Math.abs(snake.foodCol - snake.col) + Math.abs(snake.foodRow - snake.row) < 3);
+  };
+
+  const moveSnake = () => {
+    const options = PLUS_DIRECTIONS.map((_, i) => i).filter(
+      (i) => i !== (snake.dir + 2) % 4 && inGrid(snake.col + PLUS_DIRECTIONS[i][0], snake.row + PLUS_DIRECTIONS[i][1]),
+    );
+    const closer = options.filter((i) => {
+      const [dc, dr] = PLUS_DIRECTIONS[i];
+      return Math.abs(snake.foodCol - snake.col - dc) + Math.abs(snake.foodRow - snake.row - dr) <
+        Math.abs(snake.foodCol - snake.col) + Math.abs(snake.foodRow - snake.row);
+    });
+    // 多半朝那颗点走,偶尔随便拐,看起来像在找东西而不是走直线。
+    const pool = closer.length > 0 && random() < 0.7 ? closer : options;
+    snake.dir = pool.includes(snake.dir) && random() < 0.5 ? snake.dir : pool[Math.floor(random() * pool.length)];
+    snake.col += PLUS_DIRECTIONS[snake.dir][0];
+    snake.row += PLUS_DIRECTIONS[snake.dir][1];
+    if (snake.col === snake.foodCol && snake.row === snake.foodRow) {
+      snake.ateAt = clock;
+      placeFood();
+    }
+  };
+
+  /** 按图案写出各格目标亮度;离散图案按「步」推进。 */
+  const fillTarget = () => {
+    target.fill(0);
+    switch (pattern) {
+      case 'rings': {
+        // 方框一圈圈向中心收,收到中心闪一下,再淡淡地向外回弹到最外圈,直接接下一轮——
+        // 全程没有空拍,循环看起来是连续的呼吸;每步 0.17s,一轮 1.2s。
+        const s = Math.floor(clock / 0.17) % 7;
+        if (s === 3) {
+          star(MATRIX_MID, MATRIX_MID, 1.7);
+          break;
+        }
+        const ring = s < 3 ? MATRIX_MID - s : s - 3;
+        const value = s < 3 ? 1 : 0.45 - (s - 4) * 0.1;
+        for (let i = 0; i < MATRIX_CELLS; i += 1) {
+          if (Math.max(Math.abs(colOf(i) - MATRIX_MID), Math.abs(rowOf(i) - MATRIX_MID)) === ring) lift(i, value);
+        }
+        break;
+      }
+      case 'type': {
+        // 光标(过曝)逐格从左上写到右下,写过的格子像字一样留半亮(随机留空当词间隔);
+        // 写满后整页亮 4 步,接着从第一格重新写。新一页开头,上一页的字还亮着,被新字一格一格盖掉,
+        // 所以循环交界不会出现空页。
+        const s = Math.floor(clock / 0.08);
+        const span = MATRIX_CELLS + 4;
+        const pass = Math.floor(s / span);
+        const cursor = s % span;
+        const words = pageMask(pass);
+        const page = cursor < MATRIX_CELLS ? 0.5 : 1;
+        const carrying = cursor < 12 ? 0.45 * (1 - cursor / 12) : 0;
+        if (carrying > 0) {
+          const previous = pageMask(pass - 1);
+          for (let i = 0; i < MATRIX_CELLS; i += 1) if (previous[i]) lift(i, carrying);
+        }
+        for (let i = 0; i < Math.min(cursor, MATRIX_CELLS); i += 1) if (words[i]) lift(i, page);
+        if (cursor < MATRIX_CELLS) lift(cursor, 1.4);
+        break;
+      }
+      case 'snake': {
+        // 光点(头部过曝)朝一颗闪烁的点游走,每 0.12s 一格,追到时迸出一圈光,再换一个位置。
+        const s = Math.floor(clock / 0.12);
+        while (step < s) {
+          moveSnake();
+          step += 1;
+        }
+        lift(cellAt(snake.foodCol, snake.foodRow), Math.floor(clock / 0.24) % 2 === 0 ? 0.75 : 0.3);
+        lift(cellAt(snake.col, snake.row), 1.4);
+        const sinceEat = snake.ateAt < 0 ? Infinity : clock - snake.ateAt;
+        if (sinceEat < 0.32) ripple(snake.col, snake.row, sinceEat * 7, 1.2 * (1 - sinceEat / 0.32));
+        break;
+      }
+      case 'scan': {
+        // 一列竖线左右来回扫(每 0.13s 一格),每个来回藏三颗「命中」点,扫到时闪亮。
+        const s = Math.floor(clock / 0.13);
+        const sweep = (MATRIX_GRID - 1) * 2;
+        if (s !== step) {
+          if (s % sweep === 0 || hits.length === 0) {
+            hits = Array.from({ length: 3 }, () => Math.floor(random() * MATRIX_CELLS));
+          }
+          step = s;
+        }
+        const k = s % sweep;
+        const col = k < MATRIX_GRID ? k : sweep - k;
+        for (let row = 0; row < MATRIX_GRID; row += 1) lift(cellAt(col, row), 0.9);
+        for (const hit of hits) if (colOf(hit) === col) star(col, rowOf(hit), 1.7);
+        break;
+      }
+      case 'sparks': {
+        // 到处冒出十字小星,一闪即灭,每 0.15s 一颗。
+        const s = Math.floor(clock / 0.15);
+        while (step < s) {
+          step += 1;
+          star(Math.floor(random() * MATRIX_GRID), Math.floor(random() * MATRIX_GRID), 1.6, level);
+        }
+        break;
+      }
+      case 'squeeze': {
+        // 上下两行向中间挤,在中线合成一行时闪亮,再撑开回到原处,接着挤下一轮;每步 0.18s,
+        // 一轮 1.26s,来回都有动作,不会停在空画面。
+        const s = Math.floor(clock / 0.18) % 7;
+        const offset = s <= MATRIX_MID ? s : 6 - s;
+        const value = s === MATRIX_MID ? 1.6 : 1;
+        for (let col = 0; col < MATRIX_GRID; col += 1) {
+          lift(cellAt(col, offset), value);
+          lift(cellAt(col, MATRIX_GRID - 1 - offset), value);
+          if (s === MATRIX_MID) {
+            lift(cellAt(col, MATRIX_MID - 1), 0.35);
+            lift(cellAt(col, MATRIX_MID + 1), 0.35);
+          }
+        }
+        break;
+      }
+      case 'sonar': {
+        // 等你:中心一颗慢慢呼吸,亮到最高时过曝发光;同时一圈光波一直在向外荡,下一个峰值刚好
+        // 接上新的光波——中间没有停顿,看起来像一直被呼唤;2.4s 一次。
+        const period = 2.4;
+        const t = (clock % period) / period;
+        const breath = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
+        star(MATRIX_MID, MATRIX_MID, 0.7 + 0.9 * breath);
+        ripple(MATRIX_MID, MATRIX_MID, 0.8 + t * 3.9, 1.0 * (1 - t * 0.85));
+        break;
+      }
+      case 'orbit': {
+        // 后台:一颗彗星沿最外圈慢慢绕(尾巴长),对面再有一颗暗一些的跟着绕,首尾相接、
+        // 不会在某一侧显得空掉;每 0.2s 一格,一圈 4.8s。
+        const ring = MATRIX_OUTER_RING.length;
+        const s = Math.floor(clock / 0.2) % ring;
+        lift(MATRIX_OUTER_RING[s], 1.15);
+        lift(MATRIX_OUTER_RING[(s + ring / 2) % ring], 0.55);
+        break;
+      }
+      case 'check': {
+        // 完成:对勾按笔画逐格写出(每格 0.05s,刚写下的格子过曝),写完从对勾中心迸出一圈光,
+        // 再有一道高光沿笔画扫过;最后对勾留在全亮。整段约 1s,落在状态栏完成后的停留里。
+        const drawn = Math.min(MATRIX_CHECK.length, Math.floor(clock / 0.05) + 1);
+        for (let i = 0; i < drawn; i += 1) lift(MATRIX_CHECK[i], 1 + 0.6 * Math.max(0, 1 - (clock - i * 0.05) / 0.2));
+        const burst = (clock - 0.35) / 0.5;
+        if (burst > 0 && burst < 1) ripple(3, 3.5, 0.6 + burst * 4.2, 0.9 * (1 - burst));
+        const shine = (clock - 0.5) / 0.055;
+        for (let i = 0; i < MATRIX_CHECK.length; i += 1) {
+          const glow = 0.8 * Math.max(0, 1 - Math.abs(shine - i) / 1.5);
+          if (glow > 0) lift(MATRIX_CHECK[i], 1 + glow);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  return {
+    advance(dt, next) {
+      if (next !== pattern) {
+        pattern = next;
+        clock = 0;
+        step = -1;
+        // 固定种子:换回同一阶段时从同样的起点走。
+        random = createRandom(1);
+        hits = [];
+        if (next === 'snake') {
+          Object.assign(snake, { col: MATRIX_MID, row: MATRIX_MID, dir: 0, ateAt: -1 });
+          placeFood();
+        }
+      } else {
+        clock += dt;
+      }
+      const fade = Math.exp(-dt / MATRIX_AFTERGLOW[next]);
+      for (let i = 0; i < MATRIX_CELLS; i += 1) level[i] *= fade;
+      fillTarget();
+      for (let i = 0; i < MATRIX_CELLS; i += 1) level[i] = Math.max(level[i], target[i]);
+    },
+    draw(ctx, color, isDark) {
+      /** 第 i 格的点,向四周放大 grow(光晕用)。 */
+      const dot = (i: number, alpha: number, grow = 0, radius = 0.7) => {
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.roundRect(
+          MATRIX_INSET + colOf(i) * MATRIX_PITCH - grow,
+          MATRIX_INSET + rowOf(i) * MATRIX_PITCH - grow,
+          MATRIX_DOT + grow * 2,
+          MATRIX_DOT + grow * 2,
+          radius,
+        );
+        ctx.fill();
+      };
+      ctx.clearRect(0, 0, MATRIX_SIZE, MATRIX_SIZE);
+      ctx.fillStyle = color;
+      const base = isDark ? MATRIX_BASE_ALPHA.dark : MATRIX_BASE_ALPHA.light;
+      // 光晕先画在底下。深色:亮度 > 0.55 的点就有一圈淡光晕,过曝时更大更亮;浅色底上大光晕会显脏,
+      // 只在过曝(闪一下)的瞬间给一圈贴身的淡晕。
+      for (let i = 0; i < MATRIX_CELLS; i += 1) {
+        const over = Math.min(1, Math.max(0, level[i] - 1));
+        const alpha = isDark ? 0.3 * Math.min(1, Math.max(0, (level[i] - 0.55) / 0.45)) + 0.3 * over : 0.2 * over;
+        if (alpha > 0.01) dot(i, Math.min(0.6, alpha), isDark ? 0.8 + 1.1 * over : 0.5 + 0.4 * over, 1.6);
+      }
+      for (let i = 0; i < MATRIX_CELLS; i += 1) dot(i, base + (1 - base) * Math.min(1, level[i]));
+      // 深色里过曝的点再叠一层加亮,读作更白更烫的灯芯。
+      if (isDark) {
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < MATRIX_CELLS; i += 1) {
+          if (level[i] > 1.02) dot(i, 0.75 * Math.min(1, (level[i] - 1) / 0.6));
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      }
+    },
+  };
+}
+
+/**
+ * 静止画面:从头模拟这么久再画,拖尾、写到一半的字都在,不是空屏。1.5s 时各图案都落在醒目的一帧
+ * (思考是亮框收向中心,不是回弹的淡框),完成的对勾已写完、迸光已散。
+ */
+const MATRIX_STILL_SECONDS = 1.5;
+
+function MatrixIndicator({ phase, still }: { phase: RunningIndicatorPhase; still: boolean }) {
+  const isDark = useIsDarkMode();
+  // 颜色来自 设置 → 外观 → 状态动画。
+  const { color: colorChoice } = useMatrixColorPreference();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const patternRef = useRef(MATRIX_PATTERN[phase]);
+  patternRef.current = MATRIX_PATTERN[phase];
+  // 点阵状态跨渲染保留:换阶段只换图案,点阵本身不重建,旧图案按余辉熄灭。
+  const engineRef = useRef<MatrixEngine | null>(null);
+  engineRef.current ??= createMatrixEngine();
+  const colorRef = useRef('');
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
+  const renderStillRef = useRef<(() => void) | null>(null);
+  // 静止画面要随阶段重画;转动时每帧读 patternRef,不必为换阶段重启循环。
+  const stillPhase = still ? phase : null;
+
+  // 点的颜色直接按偏好解析,不读页面样式:状态栏只在有文字状态时才写入 --status-bar-accent,
+  // 聊天栏折叠时挂载的画布读到的会是默认橙色,展开后又不会重读。默认橙(解析为 null)才取画布文字色。
+  // 换色或深浅色变化后重算,静止画面重画。
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    colorRef.current = resolveAccentColor(colorChoice, isDark) ?? getComputedStyle(canvas).color;
+    renderStillRef.current?.();
+  }, [colorChoice, isDark]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = MATRIX_SIZE * dpr;
+    canvas.height = MATRIX_SIZE * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    if (still) {
+      const engine = createMatrixEngine();
+      for (let t = 0; t < MATRIX_STILL_SECONDS; t += 1 / 60) engine.advance(1 / 60, patternRef.current);
+      const render = () => engine.draw(ctx, colorRef.current, isDarkRef.current);
+      renderStillRef.current = render;
+      render();
+      return () => {
+        renderStillRef.current = null;
+      };
+    }
+
+    const engine = engineRef.current!;
+    let frame = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      engine.advance(dt, patternRef.current);
+      engine.draw(ctx, colorRef.current, isDarkRef.current);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [still, stillPhase]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden
+      // 20px 画布放进 14px 图标位:上下各收 3px,行高不变。
+      className="-my-[3px] block shrink-0 text-[var(--status-bar-accent)]"
+      style={{ width: MATRIX_SIZE, height: MATRIX_SIZE }}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
 
 export function RunningIndicator({
   variant,
@@ -627,6 +1058,7 @@ export function RunningIndicator({
   const heldPhase = useHeldPhase(phase);
   const still = reducedMotion || appHidden;
   if (variant === 'orb') return <OrbIndicator phase={heldPhase} still={still} />;
+  if (variant === 'matrix') return <MatrixIndicator phase={heldPhase} still={still} />;
   if (variant === 'cat') return <CatIndicator phase={heldPhase} still={still} />;
   // 闪光的循环是 CSS 动画,窗口隐藏由 globals.css 冻结清单暂停,保留进度;这里只看减少动效。
   if (heldPhase === 'done') return <SparkleDone still={reducedMotion} />;

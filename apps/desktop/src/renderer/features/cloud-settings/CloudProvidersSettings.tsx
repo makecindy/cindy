@@ -18,6 +18,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
+import { isCloudDeviceId } from '@cindy/device-link';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,6 +34,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { isProviderLogoKind } from '@cindy/model-providers/branding';
+import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderListEntry } from '@/components/settings/ProviderListEntry';
@@ -141,11 +144,16 @@ export function cloudRailProviders(providers: readonly ProviderView[]): Provider
   });
 }
 
+/** Same mark as this computer's provider list (ProvidersSection): the user's own icon, then the chosen brand kind. */
 function providerIcon(p: ProviderView, size: number): ReactNode {
-  return hasProviderLogo(p.id, p.routing) ? (
-    <ProviderLogoMark providerId={p.id} routing={p.routing} size={size} />
-  ) : (
-    <span className="text-15 font-medium leading-none">{providerMonogram(p.name)}</span>
+  return (
+    <CustomProviderIcon svg={p.customIcon} size={size}>
+      {isProviderLogoKind(p.logoKind) || hasProviderLogo(p.id, p.routing) ? (
+        <ProviderLogoMark providerId={p.id} routing={p.routing} logoKind={p.logoKind} size={size} />
+      ) : (
+        <span className="text-15 font-medium leading-none">{providerMonogram(p.name)}</span>
+      )}
+    </CustomProviderIcon>
   );
 }
 
@@ -1156,11 +1164,16 @@ function CloudProviderCatalogPage({
                         className="px-2.5 pb-1 pt-3 text-11 font-medium"
                         style={{ color: 'var(--text-tertiary)', letterSpacing: '0.5px' }}
                       >
-                        {t('cloudSettings.cliDetect.groupLabel')}
+                        {t(
+                          isCloudDeviceId(deviceId)
+                            ? 'cloudSettings.cliDetect.groupLabel'
+                            : 'cloudSettings.cliDetect.groupLabelDevice',
+                        )}
                       </span>
                       {suggestions.map((s) => (
                         <SuggestionRow
                           key={s.detection.cli}
+                          onCloud={isCloudDeviceId(deviceId)}
                           detection={s.detection}
                           provider={s.provider}
                           disabled={!online}
@@ -1425,13 +1438,16 @@ function KeyForm({
 }
 
 /** The detection row: the instance's CLI is installed and its provider is not connected. The local
- * page's copy says "this computer", which here would mean the wrong one. */
+ * page's copy says "this computer" as the one in hand, so a managed desktop says it as the one shown
+ * (the page names it) and a cloud instance names Cloud Cindy. */
 function SuggestionRow({
+  onCloud,
   detection,
   provider,
   disabled,
   onClick,
 }: {
+  onCloud: boolean;
   detection: LocalCliDetection;
   provider: ProviderView;
   disabled: boolean;
@@ -1446,8 +1462,8 @@ function SuggestionRow({
       disabled={disabled}
       title={t(
         detection.loggedIn
-          ? 'cloudSettings.cliDetect.hintLoggedIn'
-          : 'cloudSettings.cliDetect.hintInstalled',
+          ? onCloud ? 'cloudSettings.cliDetect.hintLoggedIn' : 'cloudSettings.cliDetect.hintLoggedInDevice'
+          : onCloud ? 'cloudSettings.cliDetect.hintInstalled' : 'cloudSettings.cliDetect.hintInstalledDevice',
         { cli: cliName },
       )}
       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"

@@ -1,3 +1,4 @@
+import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -20,6 +21,8 @@ type LiveSession = {
   agentKind?: string;
   workDir?: string | null;
   remoteHostId?: string | null;
+  sessionReadHint?: AgentSessionReadHint;
+  hasAcceptedMcpServer?(name: string): boolean | undefined;
   capabilities?: { sameTurnSteer?: { supported: boolean } };
   isTurnRunning?(): boolean;
   getTurnGeneration?(): number | null;
@@ -402,6 +405,22 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
     // Host sessions are not stamped with a reconciled send_to_session route, so no hint is projected.
     sendToSessionHint: undefined,
+    // Host sessions mount cindy_helper's local get_chat_history (no get_task_digest, no outbound Device Link).
+    sessionReadHint: id => {
+      const live = deps.getMaker()?.getSession(id);
+      if (!live) return undefined;
+      if (live.sessionReadHint !== undefined) return live.sessionReadHint;
+      const agentKind = makerKind(live.agentKind);
+      return resolveAgentSessionReadHint({
+        agentKind,
+        remoteHostId: live.remoteHostId,
+        supportsRemote: false,
+        supportsTaskDigest: false,
+        hasHelperMcp: agentKind === 'acp'
+          ? live.hasAcceptedMcpServer?.('cindy_helper') === true
+          : undefined,
+      });
+    },
     // The usage-limit and desktop network-outage recovery waits arrive with the third batch (release table).
     onUsageLimitedTurnError: undefined,
     onNetworkRecoverableError: undefined,
@@ -417,6 +436,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     // Orca queue notes; Orca tasks are refused at Host admission.
     describeQueueBehindDispatch: undefined,
+    // Plugin recommendations are presented by the desktop task message stream.
+    onFreshManualInputDispatched: undefined,
     // Agent Island (a desktop window surface): the Host has none.
     onQueueEmptied: undefined,
     previewQueuedUserTurn: undefined,

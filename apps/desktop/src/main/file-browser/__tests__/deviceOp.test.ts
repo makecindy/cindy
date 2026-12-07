@@ -21,6 +21,7 @@ import {
   type RemoteFileTreeEvent,
 } from '@cindy/remote-file-service';
 import { FILE_BROWSER_EVENT_CHANNEL } from '@cindy/device-link';
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import type { RemoteWorkingDirCheckResult } from '../../device-link/remote-workdir-guard.js';
 
 const pushSpy = vi.fn();
@@ -1482,6 +1483,50 @@ describe('file-browser device-op', () => {
       expect(res.ok).toBe(false);
       expect(res.code).toBe('THUMB_UNSUPPORTED');
       expect(sshRequestMock).not.toHaveBeenCalled();
+    });
+  });
+
+  // Unit: when checkRemoteWorkingDir expands a ~/ workdir locally, remote-op and fs-watch must operate on the resolved path and check expanded SSH ambiguity.
+  describe('展开后的本机 ~/ workdir 透传与歧义保护', () => {
+    it('handleRemoteOp 使用 guard 返回的绝对 workingDir 执行本地操作，并在展开路径存在 SSH 归属时拒为歧义', async () => {
+      guardMock.mockResolvedValue({ allowed: true, source: 'filesystem', workingDir: workdir });
+      const entries = (await handleRemoteOp({ op: 'listDir', workdir: '~/repo' })) as Array<{
+        name: string;
+      }>;
+      expect(entries.map((e) => e.name)).toContain('src');
+      expect(dbWhereMock).toHaveBeenCalled();
+      expect(
+        hasDeepValue(dbWhereMock.mock.calls.at(-1)?.[0], normalizeWorkingDirForStorage(workdir)),
+      ).toBe(true);
+
+      dbRowsMock.mockReturnValueOnce([{ remoteHostId: 'host-a' }]);
+      await expect(
+        handleRemoteOp({ op: 'listDir', workdir: '~/repo' }),
+      ).rejects.toThrow(/ambiguous/i);
+    });
+
+    it('fs-watch 监听展开后的绝对目录、释放时按同一目录停止，并保留原订阅 workdir 路由事件', async () => {
+      guardMock.mockResolvedValue({ allowed: true, source: 'filesystem', workingDir: workdir });
+      const startSpy = vi.spyOn(WorkdirWatchManager.prototype, 'start');
+      const stopSpy = vi.spyOn(WorkdirWatchManager.prototype, 'stop');
+      try {
+        await onFsWatchSubscribed('~/repo');
+        expect(startSpy).toHaveBeenCalledWith(workdir, { hideMetaFiles: true });
+
+        await fsWriteFile(path.join(workdir, 'src', 'tilde-watch.txt'), 'hi');
+        await vi.waitFor(() => {
+          expect(pushSpy).toHaveBeenCalledWith(
+            FILE_BROWSER_EVENT_CHANNEL,
+            expect.objectContaining({ workdir: '~/repo' }),
+            ownerStampState.current,
+          );
+        });
+      } finally {
+        onFsWatchReleased('~/repo');
+        expect(stopSpy).toHaveBeenCalledWith(workdir);
+        startSpy.mockRestore();
+        stopSpy.mockRestore();
+      }
     });
   });
 });

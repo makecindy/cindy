@@ -419,7 +419,8 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (e: unknown) =
 vi.mock('@/auth/AuthContext', () => ({
   useAuth: () => ({ accountGeneration: 1, apiFetch: vi.fn() }),
 }));
-vi.mock('@/auth/authOwnerGeneration', () => ({
+vi.mock('@/auth/authOwnerGeneration', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/auth/authOwnerGeneration')>(),
   getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'u1', generation: 1 }),
   isMobileAuthOwnerCurrent: () => true,
 }));

@@ -27,7 +27,7 @@ import {
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js';
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
-import { SchedulerQueuedPreparationError } from './schedulerQueuedPreparation.js';
+import { SchedulerQueuedPreparationError, taskMoveBlockFromRejection } from './schedulerQueuedPreparation.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
@@ -138,7 +138,10 @@ import {
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
-import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import type {
+  AgentSendToSessionHint,
+  AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendRecoveryCheckpointPrompt,
@@ -421,6 +424,8 @@ export interface AgentInputCoordinatorDeps {
    * Undefined when that runtime's identity is not known.
    */
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
+  /** Host-verified on-demand session-reading capability (`cindy_helper`) of the receiving runtime. */
+  sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   /** The run owner can stop admitting new turns while existing work settles. */
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   /** Recheck a restored Orca assignment at the same gate as other host-owned inputs. */
@@ -758,6 +763,8 @@ export interface AgentInputCoordinatorDeps {
    * per-clientId turn-start bookkeeping here rather than running it.
    */
   onSteerAccepted?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
+  /** A new input submitted at a trusted composer boundary and accepted by the provider. */
+  onFreshManualInputDispatched?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   /** Host-verified Worker inputs eligible for event-stream recovery. */
   workerInputs?: WeakSet<object>;
   /**
@@ -1417,6 +1424,8 @@ interface SteerObservation {
 }
 
 interface SteerOptions {
+  /** Main stamps this only for a new explicit composer input. */
+  freshManualInput?: boolean;
   /** Host-only authority check after async preparation and before native injection. */
   beforeMutation?: () => Promise<void>;
   removeFromQueue?: boolean;
@@ -1830,6 +1839,7 @@ export class AgentInputCoordinator {
   /** Presentation only, owned by the exact pending input, never by its successor. */
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
+  private readonly freshManualInputs = new WeakSet<AgentInputQueuedMessage>();
   private readonly priorityInputs = new WeakSet<AgentInputQueuedMessage>();
   /**
    * Host-confirmed owner manual retries (and their provider-group continuations)
@@ -2818,6 +2828,7 @@ export class AgentInputCoordinator {
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
       queueSteerDeferredSelection?: AgentInputQueuedMessage['queueSteerDeferredSelection'];
+      freshManualInput?: boolean;
       onDuplicate?: () => void;
       [startupInterruptedContinuation]?: true;
     },
@@ -2846,6 +2857,7 @@ export class AgentInputCoordinator {
     if (opts?.queueSteerDeferredSelection) {
       item.queueSteerDeferredSelection = { ...opts.queueSteerDeferredSelection };
     }
+    if (opts?.freshManualInput) this.freshManualInputs.add(item);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
     }
@@ -3497,10 +3509,14 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     opts: SteerOptions | undefined,
   ): Promise<SteerObservation & { accepted: boolean }> {
+    const generation = this.getGeneration(sessionId);
     const observation: SteerObservation = { providerAccepted: null, policyBlocked: false };
     const accepted = await this.steerWithinBoundary(sessionId, item, opts, observation);
     if (observation.providerAccepted) {
       await this.notifySteerAccepted(sessionId, observation.providerAccepted);
+      if (accepted && this.isGenerationCurrent(sessionId, generation)) {
+        this.notifyFreshManualInputDispatched(sessionId, observation.providerAccepted);
+      }
     }
     return { ...observation, accepted };
   }
@@ -3518,6 +3534,20 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
         error: errorMessage(err),
       });
+    }
+  }
+
+  private notifyFreshManualInputDispatched(sessionId: string, item: AgentInputQueuedMessage): void {
+    // Main also attaches the legacy desktop receipt, which isn't a wire origin.
+    const origin = item.origin as { kind: string } | undefined;
+    if (!this.freshManualInputs.has(item) ||
+        this.restoredQueueItems.has(item) || item.autoResume || item.originalSyntheticTrigger ||
+        item.retrySourceClientId || item.supersedesUserClientId || item.directSessionRecovery ||
+        (origin && origin.kind !== 'desktop')) return;
+    try {
+      this.deps.onFreshManualInputDispatched?.(sessionId, item);
+    } catch {
+      // Optional observers cannot fail, retry or disclose the accepted input.
     }
   }
 
@@ -3611,6 +3641,7 @@ export class AgentInputCoordinator {
     // composer steer has no host-owned row yet, so stamp it before any async
     // screening/dispatch work begins.
     if (!itemAlreadyOwnedByHost) item = stampHostAcceptedAt(item, steerClearBoundaryMs);
+    if (!steersStoredQueueItem && opts?.freshManualInput) this.freshManualInputs.add(item);
     if (
       state.steeringQueueClientIds.length > 0 ||
       state.queueAbortPending ||
@@ -3901,6 +3932,7 @@ export class AgentInputCoordinator {
       }
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
         sendToSession: this.deps.sendToSessionHint?.(sessionId, 'live'),
+        sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       }), {
         ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
           try { await opts.beforeMutation!(); }
@@ -3924,6 +3956,7 @@ export class AgentInputCoordinator {
         ...(typeof item.persistedContent === 'string' ? { [REPLY_QUOTE_SOURCE_CONTENT]: item.persistedContent } : {}),
         messageUuid,
         userName: item.userName,
+        ...(item.toolsDisabled === true ? { toolsDisabled: true } : {}),
         signal: AbortSignal.any([inputBoundarySignal, steerAbort.signal]),
         expectedClearBoundaryMs: steerClearBoundaryMs,
         expectedInputGeneration: steerGeneration,
@@ -5460,6 +5493,7 @@ export class AgentInputCoordinator {
     trustedSessionReferenceContexts?: AgentInputSessionReferenceContext[],
     requireTrustedSnapshot = false,
     finalizeUpdatedMessage?: (updated: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+    sessionRefDevices?: AgentInputQueuedMessage['sessionRefDevices'],
   ): AgentInputProjection {
     const trimmed = newText.trim();
     if (!trimmed) return this.getProjection(sessionId);
@@ -5473,7 +5507,7 @@ export class AgentInputCoordinator {
       // as "no refs" is fail-closed; otherwise updateQueuedMessageText would
       // re-parse remote text and resolve links in the target device's DB.
       const refsForUpdate = requireTrustedSnapshot && sessionRefs === undefined ? [] : sessionRefs;
-      const updated = updateQueuedMessageText(entry, newText, refsForUpdate);
+      const updated = updateQueuedMessageText(entry, newText, refsForUpdate, sessionRefDevices);
       if (requireTrustedSnapshot && updated.sessionRefs && updated.sessionRefs.length > 0) {
         updated.sessionReferencesRequireTrustedSnapshot = true;
         if (trustedSessionReferenceContexts) {
@@ -5598,6 +5632,9 @@ export class AgentInputCoordinator {
       if (this.restoredQueueItems.has(current)) this.restoredQueueItems.add(replacement);
       if (this.manualUiInputs.has(current) && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
         this.manualUiInputs.add(replacement);
+      }
+      if (this.freshManualInputs.has(current) && !syntheticTriggerKind(replacement.text)) {
+        this.freshManualInputs.add(replacement);
       }
       if (this.ownerManualCompanionFailoverItems.has(current) && !replacement.sharedTaskAuthor) {
         this.ownerManualCompanionFailoverItems.add(replacement);
@@ -7809,6 +7846,7 @@ export class AgentInputCoordinator {
         item.persistedContent = attachSessionReferenceMetadata(item.persistedContent, referenceContexts);
         const message = buildMakerUserMessage(item, referenceContexts, {
           sendToSession: this.deps.sendToSessionHint?.(sessionId, 'send'),
+          sessionRead: this.deps.sessionReadHint?.(sessionId, 'send'),
         });
         makerMessages.set(item, this.restoredUnconfirmedBatch.has(item)
           ? appendNoteToMakerUserMessage(message, orcaDuplicateNotice(item)) : message);
@@ -8122,6 +8160,7 @@ export class AgentInputCoordinator {
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);
       this.cancelRemoteStartupLease(dispatchedState);
+      this.notifyFreshManualInputDispatched(sessionId, head);
       // vendor dispatch 已不可逆：此时再 durable-ack 旧中断。onAccepted 仍可能
       // cancelled-before-dispatch，过早 ack 会在无新 started 时抹掉中断提示。
       for (const item of items) {
@@ -8218,12 +8257,14 @@ export class AgentInputCoordinator {
         return;
       }
       if (!active.persisted) {
-        if (head.origin?.kind === 'scheduler' && err instanceof SchedulerQueuedPreparationError) {
+        const moveBlock = !deliveryUncertain && !head.autoResume && taskMoveBlockFromRejection(errorMessage(err));
+        if (head.origin?.kind === 'scheduler' && (err instanceof SchedulerQueuedPreparationError || moveBlock)) {
           // The scheduler already settled this run as failed. Do not restore its
           // prompt without the one-shot route/window preparation it required.
           latest.activeTurn = null;
           this.clearCredentialSwitchWait(latest);
           this.notifyRejectedUserTurn(sessionId, head);
+          if (moveBlock) this.notifyPersistedSendRejected(sessionId, moveBlock.message, head);
           this.deps.onDiscardedQueuedMessage?.(sessionId, head);
           this.emit(sessionId);
           this.scheduleDrain(sessionId, 'scheduler-preparation-failed');

@@ -32,6 +32,7 @@ export interface ManagedMarketItem {
   description: string | null;
   author: string | null;
   /** Optional display identity of a public release; older Hosts omit it. Never a trust grant. */
+  marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;
   scope: 'public' | 'organization' | 'personal';
   organizationId: string | null;
@@ -224,6 +225,8 @@ function safeMarketItem<T extends ManagedMarketItem>(v: T): T {
   // This target-local icon lookup key must never resolve against the controller's filesystem.
   const safe = { ...v } as T & { customIconKey?: unknown };
   delete safe.customIconKey;
+  if (safe.scope !== 'public' || safe.sourceType !== 'server' || typeof safe.marketCategory !== 'string'
+    || !/^[a-z][a-z0-9-]{0,31}$/.test(safe.marketCategory)) delete safe.marketCategory;
   // Additive display field: an unknown value degrades to "no publisher label" instead of rejecting the page.
   if (safe.publisherKind !== undefined && safe.publisherKind !== null && !oneOf(safe.publisherKind, ['official', 'personal']))
     delete safe.publisherKind;

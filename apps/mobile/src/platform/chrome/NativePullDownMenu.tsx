@@ -129,6 +129,7 @@ export function NativePullDownMenu({
   actions,
   children,
   disabled = false,
+  keepMountedWhenDisabled = false,
   longPress = false,
   onAction,
   onPress,
@@ -141,6 +142,12 @@ export function NativePullDownMenu({
   children: ReactNode;
   /** 触发控件禁用时不挂菜单:菜单接管整块点按。子元素自带 disabled 时也会读取。 */
   disabled?: boolean;
+  /**
+   * Android 在触发器临时禁用（如 `keepPresented` 快捷菜单异步写入期间 `busy`）时保持
+   * `AnchoredPullDownMenu` 挂载，避免菜单被卸载收起；默认 `false`，直接返回 `children`
+   * 以保留调用方的回退点击（如 `PreviewChrome` 的 `sheetMenu`）。
+   */
+  keepMountedWhenDisabled?: boolean;
   longPress?: boolean;
   onAction(id: string): void;
   /**
@@ -157,8 +164,11 @@ export function NativePullDownMenu({
 }) {
   const { colors } = useTheme();
   const reminderImage = useNativeMenuReminderImage(usesFilterReminder(actions));
-  if (disabled || childDisabled(children) || !usesNativePullDownMenu())
+  const isDisabled = disabled || childDisabled(children);
+  if (!usesNativePullDownMenu()) return children;
+  if (isDisabled && !(Platform.OS === "android" && keepMountedWhenDisabled)) {
     return children;
+  }
   // 一项能点的都没有(空列表或全部禁用)时不挂菜单,触发控件也显示为禁用:
   // 调用方在有菜单时把自己的 onPress 置空,不禁用就会留下一个点了没反应的按钮。
   if (!hasActionablePullDownChoice(actions))
@@ -170,6 +180,7 @@ export function NativePullDownMenu({
       <AnchoredPullDownMenu
         accessibilityLabel={accessibilityLabel}
         actions={actions}
+        disabled={isDisabled}
         longPress={longPress}
         onAction={onAction}
         onPress={onPress}
