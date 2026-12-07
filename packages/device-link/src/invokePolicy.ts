@@ -101,6 +101,7 @@ export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): 
  * optimistically and nobody waits on their round trip.
  */
 const INTERACTIVE_INVOKE_CHANNELS = new Set([
+  'maker:create-session',
   'maker:send',
   'maker:abort-session',
   'maker:input:enqueue',

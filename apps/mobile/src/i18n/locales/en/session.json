@@ -373,6 +373,8 @@
     "createFailedNotice": "Session creation failed: {{message}}",
     "backToEdit": "Back to Edit",
     "retry": "Retry",
+    "changeModel": "Change Model",
+    "useProjectFolder": "Use Project Folder",
     "firstMessageNotSent": "The first message wasn't sent; its content has been restored to the input box.",
     "attachmentsNotCarriedBack": "{{count}} attachment(s) couldn't be brought back. Add them again.",
     "pendingAttachmentsNotCarriedBack": "Attachments still being selected or uploaded couldn't be brought back. Add them again.",

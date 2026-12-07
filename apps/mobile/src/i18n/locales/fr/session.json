@@ -375,6 +375,8 @@
     "createFailedNotice": "Échec de la création de la session : {{message}}",
     "backToEdit": "Revenir à la modification",
     "retry": "Réessayer",
+    "changeModel": "Changer de modèle",
+    "useProjectFolder": "Utiliser le dossier du projet",
     "firstMessageNotSent": "Le premier message n'a pas été envoyé ; son contenu a été restauré dans la zone de saisie.",
     "attachmentsNotCarriedBack": "{{count}} pièce(s) jointe(s) n'ont pas pu être récupérée(s). Veuillez les ajouter à nouveau.",
     "pendingAttachmentsNotCarriedBack": "Les pièces jointes encore en cours de sélection ou d'envoi n'ont pas pu être récupérées. Veuillez les ajouter à nouveau.",
