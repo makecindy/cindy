@@ -61,8 +61,14 @@
 .rich-answer-send[data-choice] > button svg {
   color: var(--text-secondary);
 }
-.rich-answer-send[data-choice] > .rich-answer-send-preview {
+.rich-answer-choice-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
   padding-inline: var(--space-3);
+}
+.rich-answer-choice-details:empty {
+  display: none;
 }
 /* Model-authored action labels may exceed a narrow column; wrap and grow vertically
  * inside the pill frame instead of overflowing neighboring columns (DESIGN.md §4). */
@@ -91,25 +97,26 @@
 /* Let the label choose its column before wrapping the words. A long send
    preview can fold and must not force an otherwise short choice onto a new row. */
 @container (width > 600px) {
-  /* Fixed columns share a title row so each preview starts below the tallest button. */
-  .rich-answer-grid:not([data-flow-choices]) > .rich-answer-send[data-choice] {
+  /* Every cell spans the same title and detail tracks, including expandable choices. */
+  .rich-answer-grid[data-choice-layout="fixed"] > *,
+  .rich-answer-grid[data-choice-layout="fixed"] > .rich-answer-expandable > .rich-answer-send {
     display: grid;
     grid-row: span 2;
     grid-template-rows: subgrid;
   }
-  [data-flow-choices] {
+  [data-choice-layout="flow"] {
     display: flex;
     flex-wrap: wrap;
     gap: var(--rich-gap, var(--space-3));
   }
-  [data-flow-choices] > .rich-answer-send {
+  [data-choice-layout="flow"] > .rich-answer-send {
     flex: 1 1 max-content;
     max-width: 100%;
   }
-  .rich-answer-grid[data-flow-choices] > .rich-answer-send {
+  .rich-answer-grid[data-choice-layout="flow"] > .rich-answer-send {
     min-width: calc((100% + var(--rich-gap, var(--space-3))) / var(--rich-columns) - var(--rich-gap, var(--space-3)));
   }
-  [data-flow-choices] > .rich-answer-send > .rich-answer-send-preview {
+  [data-choice-layout="flow"] > .rich-answer-send > .rich-answer-choice-details {
     contain: inline-size;
   }
 }

@@ -10,6 +10,7 @@ const nodes = [
   { id: 'send', kind: 'button', props: { label: '请帮我安排', send: { op: 'concat', args: ['请安排周末去', { ref: 'where' }, '。', { ref: 'note' }] } } },
 ];
 function answerSource(scenario: string) {
+  if (scenario.startsWith('weighted-options')) return choiceSource(previewOptions, [1, 2], scenario.endsWith('expandable'));
   if (scenario.startsWith('side-by-side-options')) return sideBySideOptionsSource(scenario === 'side-by-side-options-fixed');
   if (scenario === 'long-options-preview') return choiceSource(previewOptions);
   if (scenario.startsWith('long-options')) return optionSource;
@@ -72,10 +73,13 @@ function sideBySideOptionsSource(fixedColumns: boolean) {
   })).join('\n');
 }
 const invalidImageSource = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'image', kind: 'image', props: { src: 'cindy-media://__SCALE__', alt: '图片对比' } });
-function choiceSource(options: { label: string; send: string }[]) {
+function choiceSource(options: { label: string; send: string }[], weights?: number[], expandFirst = false) {
   return [
-    { id: 'options', kind: 'grid', props: { columns: 3 } },
-    ...options.map((props, index) => ({ id: `option-${index}`, parent: 'options', kind: 'button', props })),
+    { id: 'options', kind: 'grid', props: { columns: weights?.length ?? 3, weights } },
+    ...options.map((props, index) => ({
+      id: `option-${index}`, parent: 'options', kind: 'button',
+      props: expandFirst && index === 0 ? { ...props, expand: true } : props,
+    })),
   ].map((node, i) => JSON.stringify({ version: 1, seq: i + 1, op: 'create', ...node })).join('\n');
 }
 const optionSource = choiceSource([
@@ -91,10 +95,15 @@ const previewOptions = [
 
 function Example({ scenario }: { scenario: string }) {
   const readOnly = scenario.endsWith('readonly');
-  const maxWidth = scenario.startsWith('side-by-side-options') ? 760 : scenario.startsWith('long-options') ? 720 : 560;
+  const maxWidth = scenario.startsWith('side-by-side-options') ? 760 : /^(long|weighted)-options/.test(scenario) ? 720 : 560;
   const [messages, setMessages] = useState<string[]>([]);
+  async function send(text: string) {
+    if (scenario.startsWith('weighted-options') && text === previewOptions[1].send) return false;
+    setMessages(current => [...current, text]);
+    return true;
+  }
   return <main style={{ padding: 16, maxWidth, margin: '0 auto' }}>
-    <SessionQuickSendProvider value={readOnly ? null : { send: async text => { setMessages(current => [...current, text]); return true; } }}>
+    <SessionQuickSendProvider value={readOnly ? null : { send }}>
       <RichAnswer source={answerSource(scenario)} complete stateKey={scenario} renderMarkdown={text => <p>{text}</p>} />
     </SessionQuickSendProvider>
     <div data-testid="sent-messages">{messages.map((text, i) => <p key={i}>{text}</p>)}</div>

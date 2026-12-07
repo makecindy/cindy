@@ -321,6 +321,12 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
   const preview = text && <RichSendPreview text={text} id={previewId} />;
   const label = richString(node, 'label', richString(node, 'text')) || t('richAnswer.send');
   const feedback = status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : '';
+  const messages = <>
+    {ready && sender && issue && <p className="rich-answer-caption" role="status">
+      {t(`richAnswer.${issue}`, { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
+    </p>}
+    {status === 'failed' && <p className="rich-answer-caption" role="alert">{t('richAnswer.sendFailed')}</p>}
+  </>;
   return <div className="rich-answer-layout rich-answer-stack rich-answer-send" data-choice={choice || undefined} style={style}>
     {!choice && preview}
     <Button type="button" variant="secondary" className="rich-answer-button" disabled={disabled} aria-busy={status === 'sending' || undefined}
@@ -330,11 +336,7 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
       {choice && (status === 'sent' ? <Check size={14} aria-hidden="true" /> : <CornerDownLeft size={14} aria-hidden="true" />)}
       {choice && feedback && <span className="sr-only">{feedback}</span>}
     </Button>
-    {choice && preview}
-    {ready && sender && issue && <p className="rich-answer-caption" role="status">
-      {t(`richAnswer.${issue}`, { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
-    </p>}
-    {status === 'failed' && <p className="rich-answer-caption" role="alert">{t('richAnswer.sendFailed')}</p>}
+    {choice ? <div className="rich-answer-choice-details">{preview}{messages}</div> : messages}
   </div>;
 }
 /** Component identities and user input survive content patches; no generated HTML executes. */
@@ -558,7 +560,7 @@ function RichAnswerDocument({
         return (
           <div
             data-rich-node={id}
-            data-flow-choices={(choices && !node.props.weights && node.props.layout !== 'aside') || undefined}
+            data-choice-layout={choices ? (node.props.weights || node.props.layout === 'aside' ? 'fixed' : 'flow') : undefined}
             className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}`}
             style={
               {
