@@ -138,6 +138,7 @@ import {
   writePeerUsageCacheFile,
 } from '../../desktop/src/main/usage/peerUsageSync.js';
 import { getCurrentDbClientUserId } from '../../desktop/src/main/localDb/client/current.js';
+import { resolveHelperSurface } from '../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
 import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/modelPricingCore.js';
 import { notifyUsagePricingChanged } from '../../desktop/src/main/usage/pricingChanges.js';
@@ -1678,6 +1679,40 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     getSession: id => agentGraph?.maker.getSession(id),
     // The input queue acquires the task's send lock after entering its command chain.
     restoreSession: (id, check) => inputQueue.restoreSession(id, check),
+    pluginDevices: {
+      getLocalDeviceId: () => currentDeviceId ?? 'local',
+      deviceLabel: id => deviceLink?.getKnownDeviceName(id) ?? id,
+      captureCaller: context => {
+        const id = context.sessionId!;
+        const inputId = inputQueue.acceptedInputProvenance(id)?.clientId;
+        const groupInput = inputQueue.activeGroupInput(id);
+        return () => {
+          if (!toolOwnerCurrent() || !inputId || inputQueue.acceptedInputProvenance(id)?.clientId !== inputId ||
+              inputQueue.activeGroupInput(id) !== groupInput ||
+              (groupInput && !hostGroupTools.readOwnerSource(id, groupInput)) ||
+              !inputQueue.canSettleTurnControls() || !inputQueue.isActiveInputAccountScoped(id) ||
+              agentGraph?.maker.getSession(id)?.instanceId !== context.sessionInstanceId) {
+            throwIpcError('PERMISSION_DENIED', 'Plugin management requires the account owner’s task input');
+          }
+        };
+      },
+      captureTarget: id => {
+        if (!deviceLink) throwIpcError('PRECONDITION_FAILED', 'Device Link is unavailable');
+        return deviceLink.captureRemoteAgentAccess(id);
+      },
+      invoke: (id, _channel, args, guards) => {
+        if (!deviceLink) throwIpcError('PRECONDITION_FAILED', 'Device Link is unavailable');
+        return deviceLink.invokePluginManagement(id, args, guards);
+      },
+      async withAccountAccess(sessionId, work) {
+        const database = getCurrentDbClientSnapshot();
+        if (!sessionId || !database || await resolveHelperSurface(database.client, sessionId) === 'restricted' ||
+            database !== getCurrentDbClientSnapshot()) {
+          throwIpcError('PERMISSION_DENIED', 'Account data is unavailable for this task');
+        }
+        return work();
+      },
+    },
     requestHostPermission: async (id, instance, request, signal) => {
       const session = agentGraph?.maker.getSession(id);
       if (!session || session.instanceId !== instance) return null;
