@@ -6,7 +6,7 @@ import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
-import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
@@ -240,6 +240,7 @@ export type OrcaWorkerCreationErrorCode =
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'NO_PROVIDER_FOR_AGENT'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'DEVICE_LINK_ACCESS_REVOKED'
   | 'BUSY'
   /** 指定的运行设备或 Worker 的 Agent 所在电脑离线、未开启远程控制或调用失败。 */
   | 'REMOTE_AGENT_DEVICE_UNREACHABLE'
@@ -372,7 +373,7 @@ export type OrcaRemoteWorkerOpenResult =
   | {
       ok: false;
       errorCode: Extract<OrcaWorkerCreationErrorCode,
-        `REMOTE_AGENT_${string}` | 'PROVIDER_ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'NOT_FOUND' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
+        `REMOTE_AGENT_${string}` | 'DEVICE_LINK_ACCESS_REVOKED' | 'PROVIDER_ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'NOT_FOUND' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
         'REMOTE_WORKDIR_NOT_FOUND' | 'REMOTE_WORKDIR_NOT_DIRECTORY' | 'REMOTE_WORKDIR_INVALID' | 'REMOTE_WORKDIR_UNAVAILABLE'>;
       message: string;
     };
@@ -932,10 +933,10 @@ function leadProviderGroupFollowCandidate(
 
 const SHARE_ROUTE_REJECTION = /\[(REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILABLE|LEGACY_DISABLED))\]/;
 
-/** 读不到 Worker 的 Agent 所在电脑的目录：分享保留具体原因，其余按那台连不上。 */
+/** 保留模型位置明确返回的路由、分享和撤权原因；其余目录读取失败按电脑不可达。 */
 export function agentDeviceCatalogFailure(err: unknown): {
   ok: false;
-  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}` | 'PROVIDER_ROUTE_UNAVAILABLE'>;
+  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}` | 'DEVICE_LINK_ACCESS_REVOKED' | 'PROVIDER_ROUTE_UNAVAILABLE'>;
   message: string;
 } {
   const message = err instanceof Error ? err.message : String(err);
@@ -948,17 +949,12 @@ export function agentDeviceCatalogFailure(err: unknown): {
     | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
     | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
     | undefined;
-  if (!share && (isAccessRevokedRemoteError(err) || message === 'access revoked by target device')) {
-    return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
-      message: 'The model computer has revoked access from the task computer.' };
-  }
-  return share
-    ? { ok: false, errorCode: share, message: `the shared provider for this Worker is not available: ${message}` }
-    : {
-        ok: false,
-        errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
-        message: `the computer that would run this Worker's Agent is not reachable: ${message}`,
-      };
+  if (share) return { ok: false, errorCode: share, message: `the shared provider for this Worker is not available: ${message}` };
+  return revokedWorkerModelAccess(err) ?? {
+    ok: false,
+    errorCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+    message: `the computer that would run this Worker's Agent is not reachable: ${message}`,
+  };
 }
 
 export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): OrcaWorkerCreationService {
@@ -1419,6 +1415,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(workerLocation.agentDeviceId ? { agentDeviceId: workerLocation.agentDeviceId } : {}),
         });
       } catch (err) {
+        const revoked = workerLocation.agentDeviceId && revokedWorkerModelAccess(err);
+        if (revoked) return revoked;
         return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: err instanceof Error ? err.message : String(err) };
       }
       let pluginWorkingDir = lead.workingDir ?? '';

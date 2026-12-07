@@ -1,4 +1,15 @@
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { formatRemoteError, isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
+
+/** A directory refusal belongs to the model computer, even when the Worker is created via another host. */
+export function revokedWorkerModelAccess(err: unknown) {
+  const message = err instanceof Error ? err.message : String(err);
+  if (message !== 'access revoked by target device' && !isAccessRevokedRemoteError(formatRemoteError(err))) return null;
+  return {
+    ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED',
+    message: 'The model computer has revoked access from the task computer.',
+  } as const;
+}
 
 const MODEL_DISCOVERY_CONNECTION_ERRORS = new Set([
   'DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE', 'INVOKE_TIMEOUT', 'LINK_NOT_OPEN',
@@ -47,6 +58,8 @@ export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; 
       return throwIpcError('NO_PROVIDER_FOR_AGENT', result.message);
     case 'PROVIDER_ROUTE_UNAVAILABLE':
       return throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', result.message);
+    case 'DEVICE_LINK_ACCESS_REVOKED':
+      return throwIpcError('DEVICE_LINK_ACCESS_REVOKED', result.message);
     case 'BUSY':
       return throwIpcError('SESSION_RUNNING', result.message);
     // 协同远端 Worker：运行设备不可达 / 版本过旧。device-link 控制端按既有规则降级。

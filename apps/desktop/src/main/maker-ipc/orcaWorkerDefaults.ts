@@ -1,5 +1,6 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
+import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import type {
   OrcaLeadSessionSnapshot,
   OrcaWorkerCreateParams,
@@ -145,9 +146,11 @@ export async function resolveWorkerCreationDefaults(
             ? 'encrypted-only connections block this older shared provider'
           : rememberedLocation?.startsWith('share:')
             ? 'the shared provider is unavailable'
-            : rememberedLocation
-              ? 'the Agent computer is offline or unreachable'
-              : 'the provider catalog is unavailable';
+            : !rememberedLocation
+              ? 'the provider catalog is unavailable'
+              : revokedWorkerModelAccess(error)
+                ? 'the model computer revoked access from the task computer'
+                : 'the Agent computer is offline or unreachable';
     }
     if (fallbackReason) {
       fallbackReason = `Saved route (${describeSelection(remembered)}) is unavailable: ${fallbackReason}.`;
