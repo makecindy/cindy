@@ -5,12 +5,12 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import test, { type TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
-function fixture(t: TestContext) {
+function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'host-regressions-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   mkdirSync(join(cwd, 'src/loaders'), { recursive: true });
@@ -20,7 +20,7 @@ function fixture(t: TestContext) {
   for (const name of ['test-region', 'register-raw']) writeFileSync(join(cwd, `src/loaders/${name}.mjs`), '');
   return cwd;
 }
-function selected(cwd: string, childEnv: NodeJS.ProcessEnv, ...args: string[]) {
+function selected(cwd, childEnv, ...args) {
   const result = spawnSync(process.execPath, args, { cwd, env: childEnv, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   return [...result.stdout.matchAll(/^# FILE (.+)$/gm)].map(match => match[1]);
@@ -37,9 +37,9 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
     }
   `);
   const cwd = resolve(dirname(runner), '..');
-  const inventory = { ...env, NODE_OPTIONS: `--require="${probe}"` };
-  const full = selected(cwd, inventory, '--test', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
-  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, runner, '--test-shard', shard));
+  const inventory = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` };
+  const full = selected(cwd, inventory, '--test', '--test-reporter=tap', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
+  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
   assert.ok(full.length);
   assert.equal(new Set(shards).size, shards.length);
   assert.deepEqual(shards.sort(), full);
@@ -54,8 +54,10 @@ test('Host shards use measured weights and assign new files deterministically', 
   for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts']) {
     writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
   }
-  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]] as const) {
-    const plan = () => selected(cwd, env, entry, '--test-shard', shard);
+  mkdirSync(join(cwd, 'src/node_modules'));
+  writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
+  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]]) {
+    const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap');
     assert.deepEqual(plan(), files);
     assert.deepEqual(plan(), files);
   }
@@ -75,9 +77,9 @@ test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
     }
   `);
   const signalEnv = { ...env, NODE_OPTIONS: `--require="${latch}"` };
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
     for (const destination of ['wrapper', 'runner']) {
-      const wrapper = spawn(process.execPath, [runner, '--test-shard', '1/1'], { cwd, env: signalEnv, stdio: ['ignore', 'pipe', 'inherit'] });
+      const wrapper = spawn(process.execPath, ['--experimental-strip-types', runner, '--test-shard', '1/1'], { cwd, env: signalEnv, stdio: ['ignore', 'pipe', 'inherit'] });
       const exited = once(wrapper, 'exit');
       const output = createInterface({ input: wrapper.stdout });
       t.after(() => { wrapper.kill(); output.close(); });
@@ -89,7 +91,7 @@ test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
       }
       assert.ok(runnerPid > 0);
       t.after(() => { try { process.kill(runnerPid, 'SIGKILL'); } catch { /* already gone */ } });
-      process.kill(destination === 'wrapper' ? wrapper.pid! : runnerPid, signal);
+      process.kill(destination === 'wrapper' ? wrapper.pid : runnerPid, signal);
       assert.deepEqual(await exited, [null, signal], destination);
       assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
     }
@@ -110,7 +112,7 @@ test('slow Host shards annotate CI without failing the test job', t => {
       fn();
     }, delay === 720000 ? 1 : delay);
   `);
-  const run = spawnSync(process.execPath, ['--import', clock, runner, '--test-shard', '1/1'],
+  const run = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(clock).href, runner, '--test-shard', '1/1'],
     { cwd, encoding: 'utf8', env: { ...env, GITHUB_STEP_SUMMARY: summary } });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /::warning::Host regressions shard 1\/1 has run for 72[1-9]s. Consider adding a shard/);

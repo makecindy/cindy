@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, globSync, readFileSync } from 'node:fs';
-import { sep } from 'node:path';
+import { basename, sep } from 'node:path';
 
 const [flag, shard, ...runnerFlags] = process.argv.slice(2);
 const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard ?? '');
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
-const files = globSync(patterns, { exclude: ['**/node_modules'] }).map(file => file.split(sep).join('/')).sort();
+const files = globSync(patterns, { exclude: file => basename(file) === 'node_modules' }).map(file => file.split(sep).join('/')).sort();
 const index = Number(match?.[1]);
 const count = Number(match?.[2]);
 if (flag !== '--test-shard' || !match || index > count || count > files.length) {
