@@ -31,8 +31,6 @@ export function RemoteDesktopActionButton(
       ? props.children(state)
       : props.children;
   if (props.variant === "glass") {
-    // SwiftUI measures its label and glass padding together, without a second
-    // padded RNHostView squeezing the text inside a fixed-height button.
     return (
       <Host
         colorScheme={mode}
@@ -65,7 +63,6 @@ export function RemoteDesktopActionButton(
   }
   return (
     <View style={style}>
-      {/* Preserve intrinsic text height in Yoga, including larger text and translations. */}
       <View
         pointerEvents="none"
         accessibilityElementsHidden

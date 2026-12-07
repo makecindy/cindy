@@ -77,8 +77,6 @@ it('still leaves Escape and ⌘/Ctrl+A to a text field', () => {
   expect(shareSelectionStore.isActive(SESSION)).toBe(true);
 });
 
-// #12437: the existing share-bar tests do not include a pinned plan's document listener.
-// Unit: keyboard-open the real plan and share bar in both orders, then send Escape.
 it.each(['plan', 'sharing'] as const)('closes the newest Escape layer when %s opened first', (first) => {
   shareSelectionStore.exit();
   function Session() {

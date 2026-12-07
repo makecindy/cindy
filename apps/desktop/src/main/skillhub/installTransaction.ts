@@ -66,7 +66,6 @@ function receiptPaths(receipt: InstallReceipt) {
 }
 
 function checkJournalRoot() {
-  // Check both levels even when the inner directory does not exist yet.
   installIdentity(path.dirname(journalRoot()), true);
   installIdentity(journalRoot(), true);
 }
@@ -129,7 +128,6 @@ function complete(receipt: InstallReceipt, lease: SkillMutationRelease, check: (
   }
 }
 
-/** Maintain this Skill's paired discovery path without touching unrelated Skills. */
 async function projectInstalledSkill(target: string, check: () => void) {
   const discovery = path.dirname(path.dirname(target));
   const root = path.dirname(discovery);
@@ -190,9 +188,6 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
       await projectInstalledSkill(target, () => { publishedCheck?.(); checkTarget(); });
     } catch (error) {
       log.warn('Skill installed; discovery link refresh incomplete');
-      // During cold recovery keep the receipt when the link is only temporarily busy: marking the
-      // install done here would clear the only record of the missing link. A live install keeps
-      // its existing best-effort result instead of reporting a committed Skill as failed.
       if (recovering && (error as NodeJS.ErrnoException)?.code === 'EBUSY') throw error;
     }
     checkTarget();
@@ -205,7 +200,6 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
     else if (atBackup) {
       const previousBackup = backupPath;
       backupPath ??= backup;
-      // Keep the prior Skill on its original volume if the profile is on a different volume.
       const dest = path.join(getUserDataDir(), 'skillhub', 'backups', name, token);
       try {
         for (const dir of [path.join(getUserDataDir(), 'skillhub'), path.dirname(path.dirname(dest)), path.dirname(dest)]) {
@@ -233,8 +227,6 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
       renameSyncWithRetry(from, conflict, true);
       log.warn('Skill rollback preserved the replacement beside the installation');
     };
-    // An exposed replacement can contain edits made during handoff even when
-    // its directory identity is unchanged. Preserve the entire tree by rename.
     if (staged && atTarget === staged) preserveReplacement(target);
     if (atBackup) {
       verify();
@@ -276,7 +268,6 @@ export async function runInstallTransaction(
   }
   const inspectedLegacy = preserveLearnLegacy ? inspectLearnLegacyInstall(target, name) : undefined;
   const legacyLearn = inspectedLegacy && Object.keys(inspectedLegacy).length ? inspectedLegacy : undefined;
-  // Old launchers refuse version 2 instead of completing a recovery that overlooks legacy backups.
   const receipt: InstallReceipt = { version: legacyLearn ? 2 : 1, token: randomUUID(), owner: guard.ownerId, name, target, parent,
     original: guard.original, staged: null, skipBackup, cloudUserId, ...(legacyLearn ? { legacyLearn } : {}) };
   const { stage, backup } = receiptPaths(receipt);
@@ -286,8 +277,6 @@ export async function runInstallTransaction(
     fs.mkdirSync(stage, { mode: 0o700 });
     receipt.staged = installIdentity(stage, true);
     if (!receipt.staged) throw new Error('Skill staging identity unavailable');
-    // Publish the staging identity before creating the shared recovery barrier.
-    // A restart before this point can leave only an empty, unique directory.
     save(receipt, check);
     lease.retainUntilComplete(receipt.token);
     const checkStage = () => {
@@ -298,7 +287,6 @@ export async function runInstallTransaction(
     const hash = await computeFolderHash(stage);
     checkStage();
 
-    // Keep the registry lease across the synchronous path switch and commit intent.
     const backupPath = await registryService.commitGuardedInstall(name, target, () => {
       check();
       if (receipt.entry && installIdentity(target, true) !== receipt.staged) throw new Error('Skill switch lost its target');
@@ -329,14 +317,12 @@ export async function runInstallTransaction(
     }, guard.registryAlternates, guard.beforeRegistryPrepare).then(() => settle(receipt, lease, guard.settle, guard.check));
     return backupPath;
   } catch (error) {
-    // The durable receipt decides rollback vs. roll-forward. An old owner or held
-    // profile must leave it in place until the recovery hook can own the writes.
     try {
       guard.settle();
       const persisted = readReceipt(receipt.token);
       if (persisted) await settle(persisted, lease, guard.settle);
       else if (receipt.staged && installIdentity(stage, true) === receipt.staged) fs.rmdirSync(stage);
-    } catch { /* Retain the receipt and barrier for recovery. */ }
+    } catch { }
     throw error;
   }
 }

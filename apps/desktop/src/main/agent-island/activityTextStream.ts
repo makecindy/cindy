@@ -2,8 +2,6 @@ import { richAnswerText, splitRichAnswer } from '@cindy/maker-shared/rich-answer
 import { markdownTextPreview, streamingMarkdownPreviewText } from '../../shared/markdownPreviewText.js';
 
 export const AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH = 280;
-// Bound repeated Main-process projection even when Markdown hides the source.
-// Final replies still normalize their full original text independently.
 const ACTIVITY_SOURCE_MAX_LENGTH = 4_096;
 
 type ActivityTextStreamMode = 'pending' | 'plain' | 'structured' | 'structured-extracted';
@@ -21,7 +19,6 @@ export interface ActivityTextStreamState {
   displayText: string;
 }
 
-/** Deterministic work counters used by the performance regression test. */
 export interface ActivityTextStreamMetrics {
   classificationCodeUnits: number;
   normalizationCodeUnits: number;
@@ -116,8 +113,6 @@ export function appendActivityTextStream(
       return state.displayText;
     }
   } catch {
-    // Once the outer object/array has closed, a parse failure cannot be repaired
-    // by appending another delta. Keep showing the existing raw-text fallback.
   }
 
   switchToPlain(state);
@@ -128,9 +123,6 @@ function appendRetainedRawChunk(state: ActivityTextStreamState, chunk: string): 
   if (!chunk) return;
   state.rawChunks.push(chunk);
 
-  // Keep older chunks geometrically larger than newer ones. This preserves the
-  // exact JSON input and ordering while preventing one retained string object
-  // per tiny delta when a structured stream stays incomplete for a long time.
   while (state.rawChunks.length >= 2) {
     const newest = state.rawChunks.at(-1) ?? '';
     const previous = state.rawChunks.at(-2) ?? '';
@@ -145,11 +137,8 @@ export function normalizeActivityText(text: string): string {
   return normalizePlainActivityText(richAnswerText(extractActivityDisplayText(text)));
 }
 
-/** New hosts send display text; only unmarked legacy summaries need recovery. */
 export function normalizeRemoteActivityText(text: string, summaryFormat?: 'plain-text'): string {
   if (summaryFormat === 'plain-text') return boundActivityText(text);
-  // Old hosts flattened both the opening newline and any prose/fence boundary.
-  // Check a reconstructed opening with the shared parser so quoted code remains code.
   const collapsedRich = /(^|\s)(`{3,}|~{3,})cindy-ui[ \t]+\{\s*"(?:version|seq|op)"\s*:/g;
   for (const match of text.matchAll(collapsedRich)) {
     const start = match.index! + match[1].length;
@@ -184,8 +173,6 @@ function appendRawPreview(
     }
 
     if (state.rawPreviewHasPendingWhitespace) {
-      // Keep fence/operation boundaries until rich content has been projected to text.
-      // Visible text and protocol source have separate budgets.
       state.rawPreview += state.rawPreviewHasPendingNewline ? '\n' : ' ';
       state.rawPreviewHasPendingWhitespace = false;
       state.rawPreviewHasPendingNewline = false;
@@ -271,20 +258,12 @@ function releaseStructuredParserState(state: ActivityTextStreamState): void {
 
 function rawPreviewText(state: ActivityTextStreamState, changed = true): string {
   if (!changed) return state.displayText;
-  // A fence header may itself arrive in several deltas. Do not leave that
-  // temporary header as the last visible activity when the rich block is empty.
-  // A standalone newline commits an operation even before another non-space
-  // character flushes the accumulator's pending whitespace.
   let source = state.rawPreview + (state.rawPreviewHasPendingNewline ? '\n' : '');
   const tail = source.match(/(^|\n)(`+|~+)([^\n]*)$/);
   if (tail && 'cindy-ui'.startsWith(tail[3].trim())) {
     const start = tail.index! + tail[1].length;
     const opening = tail[2][0].repeat(Math.max(3, tail[2].length)) + 'cindy-ui\n';
-    // Let the shared fence parser distinguish a new opening from an ordinary
-    // closing fence or an example nested inside a larger code fence.
     const candidate = source.slice(0, start) + opening;
-    // A bare fence after prose is ambiguous (it may close an inline example).
-    // Wait for a language prefix before hiding it; an answer-start fence is safe.
     if ((tail[3].trim() || start === 0)
       && splitRichAnswer(candidate).some(part => part.kind === 'rich' && part.key === start)) {
       source = source.slice(0, start);
@@ -300,8 +279,6 @@ function rawPreviewText(state: ActivityTextStreamState, changed = true): string 
 }
 
 function normalizePlainActivityText(text: string): string {
-  // Keep the hot path for plain bounded streaming prefixes cheap; formatted
-  // answers use the same projection as notifications and the session list.
   const plain = /[*_`~<>!#|&\n\r]|\](?:\(|\[)|^\s*(?:[-+] |\d+[.)] )/.test(text) ? markdownTextPreview(text) : text;
   return boundActivityText(plain);
 }

@@ -1,16 +1,5 @@
-/**
- * 流式输出中途被掐断(renderer 侧)。ErrorBanner 用它把
- * `OpenAI API error (500): … Response API in-stream error` 换成友好文案,
- * 原文折叠可查。不跨 bundle 共享 maker-core 代码,与 overload / network 同款惯例。
- *
- * 同文件把 LiteLLM / OpenAI Responses 套在厂商错误外的协议外壳剥掉,
- * 展示上游内层原文。只改展示,不改写原因、不落盘。
- */
-
 export const UPSTREAM_STREAM_INTERRUPTED_REASON = 'upstream-stream-interrupted';
 
-// 与 packages/maker-core/src/agents/shared/stream-interrupt-error.ts 同源；
-// Codex 提前闭流与流内失败分支均行首行尾锚定，避免误命中 `Reconnecting... N/M (...)` 进行中重连提示或 HTTP 502/503/504 后缀。
 const STREAM_INTERRUPTED_RE =
   /Response API in-stream error|^\s*(?:stream disconnected before completion:\s*stream closed before response\.completed|The request failed during streaming\.?)\s*$/i;
 
@@ -33,7 +22,6 @@ function unwrapLiteLlmInner(text: string): string {
   return stripped.length > 0 ? stripped : text;
 }
 
-/** A provider can return JSON directly or embed it between a transport prefix and suffix. */
 function embeddedErrorObject(text: string): unknown {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -58,7 +46,6 @@ function extractErrorMessage(value: unknown, depth = 0): string | null {
   }
   if (typeof value !== 'object' || Array.isArray(value)) return null;
   const obj = value as Record<string, unknown>;
-  // Producers may supply end-user copy separately from their diagnostic message.
   if (typeof obj.user_message === 'string' && obj.user_message.trim())
     return obj.user_message.trim();
   const nestedError =
@@ -75,7 +62,6 @@ function structuredProviderErrorMessage(raw: string): string | null {
   return raw.length > 64_000 ? null : extractErrorMessage(embeddedErrorObject(raw));
 }
 
-/** Whether a structured error carries diagnostic text, even when it should stay collapsed. */
 export function hasProviderErrorDetails(raw: string): boolean {
   return structuredProviderErrorMessage(raw) !== null;
 }
@@ -93,17 +79,13 @@ function hasMisleadingSafetyPluginOutputBlockWording(raw: string): boolean {
   );
 }
 
-/** Only promote a bounded message field, never the transport wrapper or a stack trace. */
 export function providerErrorExplanation(raw: string): string | null {
-  // #8100 / #12371: OpenAI's internal moderation stream message says "plugin blocked the output stream",
-  // which misleads users into troubleshooting local Cindy plugins; keep that raw wording in collapsed details.
   if (hasMisleadingSafetyPluginOutputBlockWording(raw)) return null;
   const message = structuredProviderErrorMessage(raw);
   if (!message || message.length > 1500 || /(?:^\s*[\[{]|\n\s*at\s)/.test(message)) return null;
   return message;
 }
 
-/** `XaiException - {json}` → 内层 error.message；非 JSON 后缀原样保留。 */
 function peelVendorJsonPayload(text: string): string {
   const match = text.match(VENDOR_JSON_EXCEPTION_RE);
   if (!match) return text;
@@ -115,11 +97,6 @@ function peelVendorJsonPayload(text: string): string {
   }
 }
 
-/**
- * 剥掉 LiteLLM 套在 OpenAI Responses 客户端上的协议外壳,留下上游原文。
- * Pi 的 Responses 客户端不分厂商,一律写成 `OpenAI API error`;LiteLLM 再套 JSON。
- * 真 OpenAI / Azure OpenAI 错误保留前缀与状态码。只改展示,不改落盘。
- */
 export function unwrapProviderErrorDisplay(message: string): string {
   const text = message.trim();
   const prefixMatch = text.match(OPENAI_API_ERROR_PREFIX);
@@ -143,7 +120,6 @@ export function unwrapProviderErrorDisplay(message: string): string {
         }
       }
     } catch {
-      // 不是 JSON 就落到下面的 litellm.XxxError 直配。
     }
   }
 

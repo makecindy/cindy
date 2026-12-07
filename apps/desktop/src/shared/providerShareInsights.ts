@@ -19,7 +19,6 @@ export interface ProviderShareQuotaAccount {
     remainingPercent: number;
     resetsAt: number | null;
     windowMinutes: number | null;
-    /** Optional engine model IDs scoped to this window (append-only v1 field; absent = unscoped). */
     models?: string[];
   }>;
   balance: {
@@ -35,7 +34,6 @@ export interface ProviderShareQuotaAccount {
   } | null;
 }
 
-/** Member computers also list each pooled subscription account; older ones send one account. */
 export type ProviderShareQuotaAccountResult = ProviderShareQuotaAccount & {
   accounts?: ProviderShareQuotaAccount[];
 };
@@ -69,9 +67,7 @@ export interface ProviderShareInsights {
   usage: ProviderShareUsageDetails | null;
 }
 
-// 对端返回值只保留展示字段；未知版本或缺字段不当成零额度。
 const number = z.number().finite();
-// 有限数仍可能超出 Date 范围；拒绝会使接收端日期格式化抛错的时间戳。
 const timestamp = number.refine((value) => Number.isFinite(new Date(value).getTime()));
 const money = z.object({ amount: number, currency: z.enum(['USD', 'CNY']) });
 const quotaAccount = z.object({
@@ -171,7 +167,6 @@ export function parseProviderShareInsights(raw: unknown): ProviderShareInsights 
   const parsed = schema.safeParse(raw);
   if (!parsed.success) return null;
   const value = parsed.data;
-  // 权限关闭时即使对端错误地附带数据，也不能让它进入本机展示缓存。
   for (const key of ['quota', 'usage'] as const) {
     if (!value.capabilities[key]) {
       value[key] = null;

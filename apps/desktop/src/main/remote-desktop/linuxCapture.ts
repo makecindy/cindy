@@ -22,9 +22,6 @@ export async function readLinuxCursorSupport(): Promise<boolean> {
   }
 }
 let x11Ready: Promise<boolean> | null = null;
-/** X11 root capture without the pointer, plus XFIXES cursor metadata.
- * A positive probe is kept for this run (the X session cannot change under a
- * running app); a failed one is retried by the next caller. */
 export function readLinuxX11CaptureSupport(): Promise<boolean> {
   if (!isX11Desktop()) return Promise.resolve(false);
   x11Ready ??= (async () => {
@@ -44,10 +41,6 @@ export function readLinuxX11CaptureSupport(): Promise<boolean> {
   return x11Ready;
 }
 let x11LocalReady: Promise<boolean> | null = null;
-/** X11 capture that rebuilds named local-only windows (Cindy's controlled
- * notice) from what lies beneath them, so the viewer never receives them.
- * Needs the helper's Composite build and the X server's Composite extension;
- * cached like the capture probe above. */
 export function readLinuxX11LocalOnlySupport(): Promise<boolean> {
   if (!isX11Desktop()) return Promise.resolve(false);
   x11LocalReady ??= (async () => {
@@ -99,7 +92,6 @@ export function resolveLinuxCaptureBinary(): Promise<string> {
       await fs.access(binary, fs.constants.X_OK);
       return binary;
     } catch {
-      /* build this source */
     }
     await exec('node', [path.join(root, 'build.mjs'), output], {
       timeout: 60000,

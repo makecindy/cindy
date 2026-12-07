@@ -1,4 +1,3 @@
-// Chromium can dispatch fullscreenchange on either side of the Escape keydown.
 export function trackFullscreenEscape(ownsFullscreen: () => boolean) {
   let fullscreen = ownsFullscreen();
   let exitedAt = -Infinity;

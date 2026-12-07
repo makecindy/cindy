@@ -1,19 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * browserWebviewPool 单测 —— 验证 LRU 行为 + automation pin + listener API:
- *   1) acquire 同 tabId 多次返回同一 entry(同 wrapper / 同 webview 引用)
- *   2) 超 K=5 容量时,最久未访问的被淘汰(wrapper 从 DOM 移除 + entries map 清掉)
- *   3) touch 显式更新 lastAccess,影响下一轮 LRU 选择
- *   4) release 显式销毁
- *   5) pinForAutomation 让 LRU 跳过被 pin 的 tab(Phase 2 bridge 用)
- *   6) release 自动 unpin + 触发 release listener
- *
- * 测试环境是 jsdom(vitest 默认)—— `<webview>` 在 jsdom 里是普通 HTMLElement,
- * 没有 Electron 的 attach / webContents 语义。这里只断言 pool 的 LRU / 容量
- * 逻辑,不测真实 webContents 行为(那要起 Electron app,集成测,Phase 7 范围)。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -22,15 +8,12 @@ import {
 } from '../browserWebviewPool';
 
 describe('browserWebviewPool', () => {
-  // 每个 test 跑完清掉 pool entries(container 留着,pool 模块内部缓存的引用
-  // 仍 healthy attach 到 document.body,下一个 test 继续用同一个 container 没问题)。
   afterEach(() => {
     for (const tabId of browserWebviewPool.inspectTabIds()) {
       browserWebviewPool.release(tabId);
     }
   });
 
-  // sanity:容量 5(plan 写死的 K)
   it('has capacity 5', () => {
     expect(BROWSER_WEBVIEW_POOL_CAPACITY).toBe(5);
   });
@@ -74,8 +57,6 @@ describe('browserWebviewPool', () => {
   });
 
   it('broadcasts guest window.close() to onGuestClose subscribers', () => {
-    // 监听必须由 pool 在创建 webview 时安装(而不是 useBrowserWebview):隐藏
-    // tab 根本不物化 hook 的监听,OAuth callback 页的自关会发生在后台。
     const onGuestClose = vi.fn();
     const unsub = browserWebviewPool.onGuestClose(onGuestClose);
 
@@ -83,7 +64,6 @@ describe('browserWebviewPool', () => {
     entry.webview.dispatchEvent(new Event('close'));
 
     expect(onGuestClose).toHaveBeenCalledWith('tab-a');
-    // pool 只广播,不自己关 tab —— 裁决(popup-spawned 判定)在订阅方。
     expect(browserWebviewPool.peek('tab-a')).not.toBeNull();
 
     unsub();
@@ -106,7 +86,6 @@ describe('browserWebviewPool', () => {
   });
 
   it('LRU evicts the oldest entry when capacity exceeded', () => {
-    // 填到容量上限
     browserWebviewPool.acquire('tab-1');
     browserWebviewPool.acquire('tab-2');
     browserWebviewPool.acquire('tab-3');
@@ -115,7 +94,6 @@ describe('browserWebviewPool', () => {
     expect(browserWebviewPool.inspectTabIds()).toEqual([
       'tab-1', 'tab-2', 'tab-3', 'tab-4', 'tab-5',
     ]);
-    // 第 6 个 → 淘汰 tab-1(最旧)
     browserWebviewPool.acquire('tab-6');
     expect(browserWebviewPool.inspectTabIds()).toEqual([
       'tab-2', 'tab-3', 'tab-4', 'tab-5', 'tab-6',
@@ -129,10 +107,8 @@ describe('browserWebviewPool', () => {
     browserWebviewPool.acquire('tab-3');
     browserWebviewPool.acquire('tab-4');
     browserWebviewPool.acquire('tab-5');
-    // 把 tab-1 touch 一下,它变成最新
     browserWebviewPool.touch('tab-1');
     browserWebviewPool.acquire('tab-6');
-    // 此时最旧的是 tab-2(原本第二旧,但 tab-1 已经被 touch 到最新)
     expect(browserWebviewPool.peek('tab-1')).not.toBeNull();
     expect(browserWebviewPool.peek('tab-2')).toBeNull();
   });
@@ -153,16 +129,11 @@ describe('browserWebviewPool', () => {
     const first = browserWebviewPool.acquire('tab-a');
     browserWebviewPool.release('tab-a');
     const second = browserWebviewPool.acquire('tab-a');
-    // 是不同 entry(不同 wrapper / webview),因为旧的已经被销毁
     expect(second).not.toBe(first);
     expect(second.wrapper).not.toBe(first.wrapper);
   });
 
-  // ── Phase 2: automation pin + release listener ─────────────────────────────
-
   it('pinForAutomation makes LRU skip the pinned tab', () => {
-    // Fill to capacity, pin the oldest, then add one more — LRU should
-    // evict the next-oldest unpinned tab, NOT the pinned one.
     browserWebviewPool.acquire('tab-1');
     browserWebviewPool.acquire('tab-2');
     browserWebviewPool.acquire('tab-3');
@@ -170,7 +141,6 @@ describe('browserWebviewPool', () => {
     browserWebviewPool.acquire('tab-5');
     expect(browserWebviewPool.pinForAutomation('tab-1')).toBe(true);
     browserWebviewPool.acquire('tab-6');
-    // tab-1 is pinned → skip; next-oldest tab-2 evicted instead.
     expect(browserWebviewPool.peek('tab-1')).not.toBeNull();
     expect(browserWebviewPool.peek('tab-2')).toBeNull();
   });
@@ -217,17 +187,13 @@ describe('browserWebviewPool', () => {
     browserWebviewPool.acquire('tab-3');
     browserWebviewPool.acquire('tab-4');
     browserWebviewPool.acquire('tab-5');
-    browserWebviewPool.acquire('tab-6'); // evicts tab-1
+    browserWebviewPool.acquire('tab-6');
 
     expect(onRelease).toHaveBeenCalledWith('tab-1');
     unsub();
   });
 
   it('LRU fallback evicts oldest pinned tab when every entry is pinned', () => {
-    // Defensive: pool capacity is 5 and we expect pin count << capacity in
-    // practice. If every tab is pinned, the pool MUST still evict to keep
-    // size bounded — automation will fail visibly rather than the pool
-    // growing forever.
     browserWebviewPool.acquire('tab-1');
     browserWebviewPool.acquire('tab-2');
     browserWebviewPool.acquire('tab-3');
@@ -241,7 +207,6 @@ describe('browserWebviewPool', () => {
 
     browserWebviewPool.acquire('tab-6');
 
-    // tab-1 is the oldest pinned → evicted as fallback.
     expect(browserWebviewPool.peek('tab-1')).toBeNull();
     expect(browserWebviewPool.peek('tab-6')).not.toBeNull();
   });

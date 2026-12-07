@@ -1,15 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实的 registerPluginMarketIpc 在附着模式下注册的窗口 handler；
- *   三条评价族通道经 claimProxiedChannels 之后仍以 UNSUPPORTED_CAPABILITY 拒绝，且本地
- *   市场 service 一次都没有被调用。
- * - Bug／规则依据：4C-1 第 2 轮复审 P1——附着窗口此前直接命中桌面本地的
- *   review-target / reviews / my-review；这两族事实（installedVersion、canReadOwnReview）
- *   在附着模式下必须由 Host 提供，本地 token 与安装快照不能代替。
- * - 现有覆盖缺口：既有 ipcErrorBoundary 只做源码字符串断言，没有真正走到注册出来的 handler。
- * - 最小失败输入：附着模式 + 已通过可信窗口校验的调用。
- * - tier：unit（假 ipcMain + mock service/trusted 判断，不启动 Electron）。
- */
 import { ipcMain } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,7 +27,6 @@ import {
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 type FakeIpcMain = { handle(channel: string, handler: Handler): void; __originalHandle?: unknown };
 
-/** Install a recording handler map on the Electron stub module registerIpc reads. */
 function fakeIpcMain(): { handlers: Map<string, Handler> } {
   const handlers = new Map<string, Handler>();
   const target = ipcMain as unknown as FakeIpcMain;
@@ -58,8 +45,6 @@ describe('attached Host review IPC', () => {
 
   it('refuses the review family without touching the local service', async () => {
     const { handlers } = fakeIpcMain();
-    // 附着模式下这些通道不在 Host 合同里，claimProxiedChannels 不会替换它们——
-    // 上一版正是因此把桌面本地 handler 暴露给了附着窗口。
     claimProxiedChannels(ipcMain, () => {}, []);
     registerPluginMarketIpc({ hostAttached: true });
 

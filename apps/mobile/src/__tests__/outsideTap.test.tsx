@@ -27,7 +27,6 @@ let root: Root;
 let host: HTMLDivElement;
 const onOutsideTap = vi.fn();
 function Floating({ active }: { active: boolean }) {
-  // The floating card occupies x/y 100..200.
   useOutsideTap(
     active,
     (x, y) => x >= 100 && x <= 200 && y >= 100 && y <= 200,
@@ -87,28 +86,22 @@ it("reports taps outside the floating area and ignores taps inside it", async ()
 
 it("lets scrolls, drags, pinches, long presses and cancelled touches pass without closing", async () => {
   await render();
-  // Scroll the conversation underneath.
   touch("onTouchStart", 20, 400);
   touch("onTouchMove", 20, 300);
   touch("onTouchEnd", 20, 300);
-  // A scroll container that reports only the end point.
   touch("onTouchStart", 20, 400);
   touch("onTouchEnd", 20, 320);
-  // A native scroll view taking over the gesture.
   touch("onTouchStart", 20, 400);
   touch("onTouchCancel");
   touch("onTouchEnd", 20, 400);
-  // Two-finger gesture.
   touch("onTouchStart", 20, 400);
   touch("onTouchStart", 60, 400, 2);
   touch("onTouchEnd", 60, 400, 1);
   touch("onTouchEnd", 20, 400);
-  // Long press on a message.
   touch("onTouchStart", 20, 400);
   now += 600;
   touch("onTouchEnd", 20, 400);
   expect(onOutsideTap).not.toHaveBeenCalled();
-  // Small jitter still counts as a tap.
   touch("onTouchStart", 20, 400);
   touch("onTouchMove", 24, 403);
   touch("onTouchEnd", 24, 403);

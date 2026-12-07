@@ -56,9 +56,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// #10435: the card used to mount its real panel inside the unbounded message
-// content. Existing tool-loop tests mocked that panel away. Unit tier: open via
-// the card in a scrolling subtree, then exercise dismissal and service actions.
 describe('LearnStatusCard proposal review', () => {
   function renderReview(withPlan = false) {
     learnApiForMock.mockReturnValue(api);
@@ -93,8 +90,6 @@ describe('LearnStatusCard proposal review', () => {
     expect(api.discard).not.toHaveBeenCalled();
   });
 
-  // #12437 (unit): the separate card dismissal tests missed two coexisting layers.
-  // Keyboard-open a pinned plan and the real review panel, then dismiss each with Escape.
   it('dismisses the keyboard-opened review before the pinned plan', async () => {
     api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
     renderReview(true);
@@ -156,9 +151,6 @@ function runWithError(toolLoop: unknown): LearnRunPublic {
   };
 }
 
-// Unit: the real card previously displayed the bridge's English error because its reason
-// was missing from the shared map; existing tests cover only tool-loop errors. The smallest
-// failing input is a failed run with bridge_stream_closed and the real bridge message.
 it('localizes a bridge closure in the failed learn card', () => {
   const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend.';
   useLearnRunMock.mockReturnValue({ ...runWithError(undefined), error: raw, errorReason: 'bridge_stream_closed' });

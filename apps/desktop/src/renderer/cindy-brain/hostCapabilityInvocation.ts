@@ -1,10 +1,3 @@
-/**
- * Read-only display of Host capability directives in historical user messages.
- * The retired composer no longer generates these directives. Keep the exact
- * persisted template so old messages render their original invocation details;
- * anything that does not match the complete suffix remains ordinary user text.
- */
-
 import type { GhostDirectiveSegment } from './ghostCommand';
 
 export interface HostCapabilitySelection {
@@ -20,7 +13,6 @@ export interface HostCapabilityDirectiveDisplay extends HostCapabilitySelection 
 }
 
 
-/** Reconstruct the historical suffix for parsing and invocation details only. */
 export function hostCapabilityDirectiveSegments(
   selection: HostCapabilitySelection & { route?: string },
 ): GhostDirectiveSegment[] {
@@ -62,7 +54,6 @@ const HOST_CAPABILITY_DIRECTIVE_RE = new RegExp(
     .replace(P4, '([^,)]+?)')})$`,
 );
 
-/** Split a complete persisted Host capability suffix from the visible body. */
 export function splitHostCapabilityDirective(
   content: string,
 ): { body: string; directive: HostCapabilityDirectiveDisplay } | null {
@@ -73,8 +64,6 @@ export function splitHostCapabilityDirective(
     directive: {
       kind: 'host-capability',
       raw: match[1],
-      // Capture groups follow placeholder occurrence in the template: name
-      // appears before capability even though their constants are P2 / P1.
       name: match[2],
       capability: match[3],
       ghostId: match[4],

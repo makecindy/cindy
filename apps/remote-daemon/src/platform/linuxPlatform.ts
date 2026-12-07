@@ -26,9 +26,7 @@ export type LinuxSessionKind = 'gnome-wayland' | 'hyprland' | 'x11' | 'unsupport
 export interface LinuxNativeDisplay extends NativeInputDisplayBounds {
   sessionKind: Exclude<LinuxSessionKind, 'unsupported'>;
   scale: number;
-  /** X11: `x11:x,y,w,h`, GNOME: `gnome:<connector>`, Hyprland: `<outputName>` */
   captureOutput: string;
-  /** GNOME Mutter connector name (when `sessionKind === 'gnome-wayland'`). */
   gnomeConnector?: string;
 }
 
@@ -94,7 +92,6 @@ export function resolveLinuxGnomeCaptureBinary(): string | null {
   return null;
 }
 
-/** Parse `cindy-linux-gnome-capture --monitors` JSON into validated logical monitor bounds. */
 export function parseLinuxGnomeMonitorsJson(raw: string): LinuxNativeDisplay[] {
   let value: unknown;
   try {
@@ -145,7 +142,6 @@ export function parseLinuxGnomeMonitorsJson(raw: string): LinuxNativeDisplay[] {
   return displays;
 }
 
-/** Parse `hyprctl -j monitors` JSON into logical monitor bounds (applying rotation & scale). */
 export function parseHyprlandMonitorsJson(raw: string): LinuxNativeDisplay[] {
   let value: unknown;
   try {
@@ -199,10 +195,6 @@ export function parseHyprlandMonitorsJson(raw: string): LinuxNativeDisplay[] {
   return displays;
 }
 
-/**
- * Map a display-local `[0, 1]` pointer coordinate into Hyprland's full multi-monitor
- * logical layout `[0, 1]` (matching `apps/desktop/src/main/remote-desktop/linuxDesktop.ts`).
- */
 export function computeHyprlandInputPoint(
   displays: readonly LinuxNativeDisplay[],
   displayId: string,
@@ -225,11 +217,6 @@ export function computeHyprlandInputPoint(
   };
 }
 
-/**
- * Parse `xrandr --current` / `xrandr --current --verbose` output into physical X11 root
- * pixel rectangles normalized relative to the screen top-left `(minX, minY)` (matching
- * `x11InputGeometry` and `linux-capture/x11.h` 8192px / 16Mpx bounds).
- */
 export function parseXrandrOutputs(report: string): LinuxNativeDisplay[] {
   const rawOutputs: Array<{
     name: string;
@@ -263,7 +250,6 @@ export function parseXrandrOutputs(report: string): LinuxNativeDisplay[] {
     rawOutputs.push({ name, x, y, width, height });
   }
 
-  // Headless Xvfb sometimes reports a single `Screen 0: ... current W x H` with no named output.
   if (rawOutputs.length === 0) {
     const screenMatch = /^Screen 0:.*?\bcurrent\s+(\d+)\s*x\s*(\d+)\b/m.exec(report);
     if (screenMatch) {
@@ -426,16 +412,6 @@ export function buildLinuxCaptureSpawnSpec(
   };
 }
 
-/**
- * Pure-Node Linux capture controller driving `cindy-linux-desktop-capture` (X11 / Hyprland)
- * or `cindy-linux-gnome-capture` (GNOME Wayland).
- *
- * Supports both:
- * - On-demand `readFrame()` snapshots (fallback screenshot path)
- * - Continuous WebRTC video pumping into `cindy-remote-media` (`pushJpegFrame` / `updateCursor`)
- *   with stationary-frame skipping, `viewerHidden` pausing, background FPS throttling,
- *   PLI/FIR keyframe recovery, and guaranteed child cleanup on session stop.
- */
 export class LinuxCaptureSession {
   private readonly env: NodeJS.ProcessEnv;
   private readonly captureBinaryPath?: string | null;
@@ -713,7 +689,6 @@ export class LinuxCaptureSession {
       try {
         child.stdin.destroy();
       } catch {
-        /* ignore */
       }
       child.kill('SIGTERM');
     }

@@ -115,8 +115,6 @@ describe('cindy_helper session control tools', () => {
     expect(parse(await registry.call('control_session', { session_id: 'target', action: 'pause', instructions: 'summary' })))
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
-  // Unit / queue capability contract: an attested plugin has no task identity.
-  // The old entry rejected every mutation with NO_SESSION_CONTEXT before reaching the queue owner.
   it.each(['update', 'cancel', 'steer', 'move', 'hold'] as const)('allows plugin %s through the existing queue tool', async action => {
     const { deps, registry } = setup({ sessionId: undefined });
     deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: {
@@ -135,8 +133,6 @@ describe('cindy_helper session control tools', () => {
     }));
   });
 
-  // Unit #9801/uKm_: the production tool must retain partial-application facts
-  // in its existing error payload; prior tests only covered successful runtime results.
   it('returns an error with the applied runtime and original permission failure', async () => {
     const { deps, registry } = setup();
     const data = { runtime: { status: 'applied', generation: 7, fields: ['model'] }, failed: 'permission_mode',
@@ -148,8 +144,6 @@ describe('cindy_helper session control tools', () => {
     expect(parse(result)).toMatchObject({ ok: false, errorCode: 'INTERNAL', data });
   });
 
-  // Unit parity #16: the schema previously discarded permission_mode, making a permission-only
-  // request fail. Drive the production dispatcher, not a copied schema.
   it('accepts a permission profile through the existing runtime update', async () => {
     const { deps, registry } = setup();
     expect(parse(await registry.call('set_session_runtime', { session_id: 'target', expected_generation: 1, permission_mode: 'bypassPermissions' })))
@@ -158,7 +152,6 @@ describe('cindy_helper session control tools', () => {
   });
 
   it('allows an attested plugin to release a queue hold without a caller task', async () => {
-    // 插件能挂停点就必须能解：两边的权限口径是同一个宿主复核的插件身份。
     const { deps, registry } = setup({ sessionId: undefined });
     deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: {
       kind: 'plugin', pluginId: 'p', dataOwnerId: 'owner', ownerGeneration: 1,
@@ -170,8 +163,6 @@ describe('cindy_helper session control tools', () => {
     });
   });
 
-  // 同一个 local:: 地址能挂停点就必须能解：停点工具共用相邻工具的归一化，
-  // 不要求调用方在解除时改写成裸 id。
   it('releases a stop point addressed with the same local:: id used to set it', async () => {
     const { deps, registry } = setup();
     expect(parse(await registry.call('release_session_queue_hold', { session_id: 'local::target-local' })))
@@ -246,8 +237,6 @@ describe('cindy_helper session control tools', () => {
     });
   });
 
-  // 2026-12-02 回归：set_session_runtime 支持按 model_group 切路由（可组合 effort/fast/permission_mode），
-  // 拒绝与具体路线参数混传，并在 get_session_runtime 中回传 route_source.model_group。
   it('supports model_group on set_session_runtime, enforces mutual exclusion, and exposes route_source.model_group', async () => {
     const { deps, registry } = setup();
     vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
@@ -327,8 +316,6 @@ describe('cindy_helper session control tools', () => {
   });
 
   it('requires a bound current session when session_id is omitted', async () => {
-    // expected_generation 已是 schema 必填(#3535):带上合法值,隔离验证
-    // 会话上下文缺失的分支。
     const { registry } = setup({ sessionId: undefined });
     expect(
       parse(await registry.call('set_session_runtime', { effort: 'high', expected_generation: 1 })),
@@ -336,9 +323,6 @@ describe('cindy_helper session control tools', () => {
   });
 
   it('requires a read-before-write generation token', async () => {
-    // #3535:schema 曾标 optional 而 handler 强制必传 —— 契约矛盾让缺参调用
-    // 只拿到裸 INVALID_ARGS。现在 schema 即必填:zod 层拒绝并回吐 schema 与
-    // 校验明细,调用方一轮自纠。
     const { registry } = setup();
     const result = parse(await registry.call('set_session_runtime', { effort: 'high' }));
     const data = result.data as Record<string, unknown> | undefined;
@@ -567,26 +551,17 @@ describe('cindy_helper session control tools', () => {
     }))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：session_control.ts 全部 9 个工具通过真实 registry 归一化 local::、透传
-  //   deviceId::sessionId（并携带 callerSessionId 与 provider_device_id）、拒绝畸形嵌套前缀，并原样保留跨电脑错误码。
-  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑任务控制面同权与错误语义）。
-  // - 现有覆盖缺口：既有测试只覆盖本机裸 session_id，未覆盖 local:: / deviceId::sessionId / 嵌套前缀 / 远程错误码。
-  // - 最小失败输入：local::target、studio::remote-1、provider_device_id、a::b::c、无上下文跨机调用、REMOTE_UNSUPPORTED / REMOTE_RESULT_UNKNOWN。
-  // - tier：unit（内存 mock，无网络与数据库）。
   it('supports local:: normalization, deviceId::sessionId forwarding, and remote error codes across session control tools', async () => {
     const { deps, registry } = setup();
     deps.controlSession = vi.fn(async () => ({ ok: true as const, result: { executionPaused: true } }));
     registerControlSessionTool(registry, deps);
 
-    // local:: 归一为裸本机 id，不附带多余 callerSessionId
     expect(parse(await registry.call('get_session_runtime', { session_id: 'local::target-local' }))).toMatchObject({
       ok: true,
       session_id: 'target-local',
     });
     expect(deps.getSessionRuntime).toHaveBeenLastCalledWith({ targetSessionId: 'target-local' });
 
-    // deviceId::sessionId 透传并附带 callerSessionId
     expect(parse(await registry.call('get_session_runtime', { session_id: 'studio::r-1' }))).toMatchObject({
       ok: true,
       session_id: 'studio::r-1',
@@ -603,7 +578,6 @@ describe('cindy_helper session control tools', () => {
       patch: { agentDeviceId: 'macbook-1', effort: 'high' },
     });
 
-    // 跨电脑切回目标任务本机供应电脑：provider_device_id:"local" 归一为 null 交由目标电脑解释
     expect(parse(await registry.call('set_session_runtime', {
       session_id: 'studio::r-1', provider_device_id: 'local', expected_generation: 3,
     }))).toMatchObject({ ok: true, session_id: 'studio::r-1' });
@@ -634,7 +608,6 @@ describe('cindy_helper session control tools', () => {
       targetSessionId: 'studio::r-1',
     });
 
-    // 非法嵌套或空段前缀在调用 host 前拦截
     for (const badId of ['local::a::b', 'a::b::c', '::only', 'only::']) {
       expect(parse(await registry.call('get_session_runtime', { session_id: badId }))).toMatchObject({
         ok: false,
@@ -642,7 +615,6 @@ describe('cindy_helper session control tools', () => {
       });
     }
 
-    // 跨电脑错误码原样保留
     vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
       ok: false,
       errorCode: 'REMOTE_RESULT_UNKNOWN',
@@ -652,7 +624,6 @@ describe('cindy_helper session control tools', () => {
       session_id: 'studio::r-1', effort: 'low', expected_generation: 2,
     }))).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
 
-    // 无任务与插件上下文时拒绝跨电脑调用
     const unbound = setup({ sessionId: undefined });
     expect(parse(await unbound.registry.call('get_session_runtime', { session_id: 'studio::r-1' }))).toMatchObject({
       ok: false,
@@ -660,11 +631,6 @@ describe('cindy_helper session control tools', () => {
     });
   });
 
-  // Value: production MCP contract for provider_device_id switching (plus agent_device_id alias),
-  // privacy-safe route_source projection, and last_route_change attribution.
-  // Gap: prior tests only exercised local model/harness switches without device or attribution fields.
-  // Minimal input: location-only patch, local normalization, alias conflict, share source + route change.
-  // Tier: unit.
   it('supports provider_device_id switching and projects route_source and last_route_change', async () => {
     const { deps, registry } = setup();
     const baseProfile = {
@@ -706,7 +672,6 @@ describe('cindy_helper session control tools', () => {
       patch: { agentDeviceId: 'mac-studio' },
     });
 
-    // Compat alias `agent_device_id: "local"` normalizes to null.
     vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
       ok: true,
       status: 'deferred',
@@ -731,7 +696,6 @@ describe('cindy_helper session control tools', () => {
       patch: { agentDeviceId: null },
     });
 
-    // Conflicting aliases fail closed before reaching host.
     expect(parse(await registry.call('set_session_runtime', {
       session_id: 'target',
       provider_device_id: 'mac-studio',
@@ -740,7 +704,6 @@ describe('cindy_helper session control tools', () => {
     }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(deps.setSessionRuntime).toHaveBeenCalledTimes(2);
 
-    // get_session_runtime exposes provider_device_id, privacy-safe route_source, and last_route_change.
     vi.mocked(deps.getSessionRuntime).mockResolvedValueOnce({
       ok: true,
       runtime: {

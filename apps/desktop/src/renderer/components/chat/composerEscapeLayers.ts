@@ -1,4 +1,3 @@
-// Pinned plans, image sharing, private topics and the sidebar rail can open in different orders.
 const layers = new Map<HTMLElement, (() => boolean) | undefined>();
 
 export function registerComposerEscapeLayer(element: HTMLElement, isActive?: () => boolean): () => void {

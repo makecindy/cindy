@@ -122,7 +122,7 @@ describe('Session close lifecycle', () => {
     queue.push({ type: 'tool_result', data: { toolUseId: 'update', isError: true }, source: 'pi' });
     expect(await session.closeAfterCurrentTurn()).toBe('deferred');
     expect(handle.close).not.toHaveBeenCalled();
-    idle(); // Pi can become idle before Session consumes its queued tail.
+    idle();
     expect(await session.closeIfIdle()).toBe(false);
     queue.push({ type: 'text', data: { text: 'The command failed; the task can continue.' }, source: 'pi' });
     queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
@@ -197,7 +197,7 @@ describe('Session close lifecycle', () => {
     expect(await session.closeAfterCurrentTurn()).toBe('deferred');
     expect(await session.closeIfIdle()).toBe(false);
     expect(handle.close).not.toHaveBeenCalled();
-    await session.sendHostTurnContinuation('continue'); // Host owns the existing bounded budget.
+    await session.sendHostTurnContinuation('continue');
     idle();
     queue.push({ type: 'done', source: 'pi', data: { status: 'completed', result: 'delivered' } });
     await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
@@ -218,8 +218,6 @@ describe('Session close lifecycle', () => {
     expect(handle.close).toHaveBeenCalledOnce();
   });
 
-  // #11042: foreground completion is not permission to kill tracked background
-  // work. Existing close tests only cover foreground/host RPC ownership (unit).
   it.each(['task', 'continuation', 'unavailable'] as const)(
     'keeps an idle runtime alive while background %s remains', async (kind) => {
       const { session, handle } = liveTurn(false);
@@ -251,8 +249,6 @@ describe('Session close lifecycle', () => {
     handle.hasPendingHostOperation = () => hostOperationInFlight;
     handle.hasProjectResourceDrift = () => true;
 
-    // 手动压缩等宿主排他操作进行中:即使资源已漂移也判定不可回收(否则会关掉
-    // 正在等待结果的压缩请求),与 closeIfIdle 同一口径。
     expect(session.hasRecyclableProjectResourceDrift()).toBe(false);
 
     hostOperationInFlight = false;
@@ -416,8 +412,6 @@ describe('Session close lifecycle', () => {
     const abortController = new AbortController();
     const close = vi.fn(async () => {
       eventLoop.resolve();
-      // Give the event iterator a chance to publish its queued terminal event
-      // while Session.close() is still awaiting the handle.
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -584,16 +578,6 @@ describe('Session close lifecycle', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：`Session.send` 的拒绝错误带稳定 `code`；宿主的派发前失败
-   *   日志与渠道文案据此归因，而不是只剩 `Error`。
-   * - Bug／规则依据：issue #9636、#8952；规则见 `docs/dev-rules/im-turn-flow.md` 不变量 6b。
-   * - 现有覆盖缺口：既有用例只断言 `is closing` / `is closed` 文案，渠道侧拿不到可分类
-   *   的标识；`SESSION_RUNNING` 早已有 code，这条路径没有。
-   * - 最小失败输入：`close()` 在飞（`closePromise` 已设）或已完成后 `send()`。
-   * - tier：unit。
-   */
   it('codes a refused send so hosts can tell "busy" from "runtime no longer usable"', async () => {
     const transportClose = createDeferred();
     const close = vi.fn(() => transportClose.promise);
@@ -618,7 +602,6 @@ describe('Session close lifecycle', () => {
     });
 
     const closing = session.close();
-    // 飞书 / 调度按 `code` 分类派发前失败；之前只有一句裸 Error，宿主只能记 'Error'。
     await expect(session.send('after close')).rejects.toMatchObject({
       code: 'SESSION_CLOSING',
       message: 'Session session-closing-send is closing',
@@ -661,8 +644,6 @@ describe('Session close lifecycle', () => {
 
     await expect(session.close()).rejects.toThrow('transport close failed');
     expect(session.getStatus()).toBe('error');
-    // 拆除已经放弃（teardown started，但不会自己完成）：报 error 而不是「正在关闭」，
-    // 宿主据此直接重建，不会把它当成短瞬态去等。
     await expect(session.send('after failed close')).rejects.toMatchObject({
       code: 'SESSION_ERROR',
       message: 'Session session-close-failed-send is in error state',
@@ -980,7 +961,6 @@ describe('Host automatic review lifecycle', () => {
     await changing;
     if (outcome !== 'enabled') await session.setPlanMode(false);
     if (outcome === 'failed') {
-      // Even a provider transport failure invalidates the previous authority.
       handle.setPlanMode = async () => { throw new Error('transport failed'); };
       await expect(session.setPlanMode(true)).rejects.toThrow('transport failed');
     }
@@ -1072,11 +1052,6 @@ describe('Host automatic review lifecycle', () => {
   });
 });
 
-/**
- * #8831 退出期守卫: 宿主整机拆除(Maker.shutdown)开始后, 空闲会话的 provider
- * 死亡终态错误不属于任何轮次 — 照常派发会落伪造的 role:'error' 记录,
- * 重启被误读成「上一轮未完成」。只抑制终态错误; 有在跑轮次时仍照常派发。
- */
 describe('Session shutdown-scoped terminal-error suppression', () => {
   function idleSession(isHostShuttingDown: () => boolean, handleRunning = false) {
     const queue = createAsyncQueue<AgentEvent>();
@@ -1128,12 +1103,6 @@ describe('Session shutdown-scoped terminal-error suppression', () => {
   });
 });
 
-// #9323: explicit app-quit reservation fences events before a host reaper
-// kills the transport; async detach then cancels. The older shutdown guard is
-// deliberately idle-only; normal active crashes still need to be delivered.
-// #11735: the existing Claude shutdown coverage missed Pi's close fallback.
-// Public send/prepare/detach must deliver cancellation with usage, not a model
-// failure, for an accepted unfinished turn (unit; no process or real waits).
 describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown reservation', (agentKind) => {
   const usage = { inputTokens: 120, outputTokens: 8, cacheReadTokens: 60, cacheCreationTokens: 0 };
   function fixture() {
@@ -1217,15 +1186,6 @@ describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown
     expect(seen.map(event => [event.type, event.data])).toEqual([['done', { status: 'completed' }]]);
   });
 
-  /** 测试价值
-   * - 生产入口与可观察结果：`Session.runEventLoop` 在 turn 未完成时若底层事件流无终态异常结束（`session_event_loop_crashed`），
-   *   须升级为结构化 `warn` 日志并携带 `handle.getCloseDiagnostics()`（仅脱敏结构化标量字段）与既有 `lastEventType`，
-   *   同时保持对外抛出的错误事件消息与 `reason: 'session_event_loop_crashed'` 不变。
-   * - Bug／规则依据：供应商组 9 机实测出现 `Session event loop stopped unexpectedly without a terminal event` 但此前仅打 `debug` 且无前因诊断（G5）；`log-upload-and-redaction.md`。
-   * - 现有覆盖缺口：已有测试未覆盖 `getCloseDiagnostics()` 透传与意外中断时的 `warn` 诊断结构。
-   * - 最小失败输入：turn 进行中推送一条 `text` 后直接 `queue.end()`，且 handle 暴露 `getCloseDiagnostics()`。
-   * - tier：unit（内存 `AsyncQueue`）。
-   */
   it('logs structured redacted warn diagnostics with handle close diagnostics when event loop exits mid-turn', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     let running = false;
@@ -1246,7 +1206,6 @@ describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown
         errorCode: 'LINK_TIMEOUT',
         eventCount: 1,
         closed: true,
-        // Non-primitive fields must never leak through.
         nestedSecret: { raw: 'should-be-dropped' } as unknown as string,
       }),
     } as unknown as AgentSessionHandle;

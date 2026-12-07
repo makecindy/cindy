@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：buildMobileMixedBalances / routeQuotaProbes / parseRouteQuotaReadings——手机选择器的来源页、分组标题
- *   和任务菜单写的「剩余 N%」、成员列表与「尽情用」提示都直接取这份结果。
- * - Bug／规则依据：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」(2026-11-30 用户裁决，2026-12-01 要求手机同样支持)：
- *   账号取没过期的窗口里最紧的那个，成员取平均；关掉的来源、暂停的账号不算；读不到账号的成员用选路时读到的那一份；
- *   只为「快重置、还用不完」(尽情用)提示，别人分享来的不算。
- * - 现有覆盖缺口：此前手机只取合并供应商里领头成员的周余量，没有这套计算；Desktop 的同名规则在 renderer 里，测不到手机的取数。
- * - 最小失败输入：见各用例——两个成员一高一低、一个账号在路由里被关掉、一个分享来的成员、一个引用合并供应商的来源。
- * - tier：unit(纯计算，无 I/O)。
- */
 import { describe, expect, it } from 'vitest';
 import {
   buildMobileMixedBalances,
@@ -28,7 +17,6 @@ import type { HostModelGroupsPayload } from '@/session/sourceRouteProviders';
 const NOW = Date.UTC(2026, 11, 1, 12);
 const HOUR = 3_600_000;
 const seconds = (ms: number) => Math.round(ms / 1000);
-/** Claude 账号：5 小时与周限各用了多少；周限多久后重置。 */
 const claude = (fiveHourUsed: number, weekUsed: number, weekResetInHours = 96) => ({
   claude: {
     fiveHour: { utilization: fiveHourUsed, resetsAt: seconds(NOW + 2 * HOUR) },
@@ -103,7 +91,6 @@ describe('手机上的混合余额', () => {
       }],
     }), {
       '/anthropic': { accounts: [
-        // 5 小时剩 20%、周限剩 90%：这个账号写 20%。
         { id: 'a', identity: 'a@x.dev', usage: claude(80, 10) },
         { id: 'b', identity: 'b@x.dev', usage: claude(0, 0) },
         { id: 'c', identity: 'c@x.dev', paused: true, usage: claude(0, 0) },
@@ -112,8 +99,6 @@ describe('手机上的混合余额', () => {
       '/old': { accounts: [{ id: 'default', usage: claude(0, 0) }] },
     });
     const balance = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
-    // 2026-12-06 规则：平时 5h > 0% 时直接显示周期余量（a 周限 90% + team 周限 60% = 75%），
-    // 单账号成员格 anthropic 同样显示周限 90%（只有 5h=0% 限流才降到 0%），old 关掉不算。
     expect(balance?.left).toBe(75);
     expect(balance?.members.map((member) => [member.name, member.left, member.off])).toEqual([
       ['anthropic', 90, false],
@@ -131,17 +116,14 @@ describe('手机上的混合余额', () => {
       }],
     }), {
       '/anthropic': { accounts: [{ id: 'default', identity: 'me@x.dev', usage: soon }] },
-      // 分享来的即使给了账号池也不看：账号不是用户自己的。
       [`${SHARE}/anthropic`]: { accounts: [{ id: 'default', usage: soon }] },
     }, { [routeQuotaReadingKey(SHARE, 'anthropic')]: 30 });
     const balance = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
-    // 本机 60%、分享 30%，连不上的那台电脑没有数、不算进平均。
     expect(balance?.left).toBe(45);
     expect(balance?.members.find((member) => member.name === 'anthropic@mac-2')?.left).toBeNull();
     expect(balance?.expiring).toEqual([expect.objectContaining({ name: 'me@x.dev', remaining: 60, level: 'crit' })]);
   });
 
-  // 2026-11-30 起并进合并路由的成员也照常单独列出：它那一项写的数与路由里它那一格同一个算法，所以同样算。
   it('多账号供应商按它自己的账号算，并进了合并路由的也算；只有一个账号的不出现', () => {
     const balances = build(payloadOf({
       sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }, { providerId: 'openai-2' }] }],
@@ -176,7 +158,6 @@ describe('手机上的混合余额', () => {
       '/xai': { accounts: [{ id: 'default', left: 100 }] },
     });
     expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'))?.left).toBe(60);
-    // 2026-12-05 统一按底层去重账号加权汇总：anthropic 80%、team 40%、OpenAI 20% → (80+40+20)/3 = 47%，关掉的 xAI 不算。
     expect(balances.get(mixedBalanceKeyOfUserRoute('daily'))).toMatchObject({
       left: 47,
       members: [{ name: 'opus · anthropic · Anthropic', left: 60 }, { name: 'gpt · openai', left: 20 }, { name: 'grok · xai', off: true }],
@@ -428,7 +409,6 @@ describe('任务菜单看哪一份混合余额', () => {
       },
     };
 
-    // 1) 两个 Anthropic 账号支持 Fable 5.2：排除 Antigravity(42%)，只展开两个 Anthropic 账号按 Fable 算(0% 与 20% → 10%)。
     const fableScope = sessionMixedBalanceScope(
       { modelGroupBinding: { selection: { id: 'x:fable' }, parentId: 'auto:anthropic' }, providerId: 'anthropic', model: 'claude-fable-5-2' },
       fablePayload,
@@ -456,7 +436,6 @@ describe('任务菜单看哪一份混合余额', () => {
     expect(fableBalance?.left).toBe(10);
     expect(fableBalance?.members.map((m) => [m.name, m.left])).toEqual([['a@x.dev', 0], ['b@x.dev', 20]]);
 
-    // 2) Opus 4.7：2026-12-05 统一按底层去重账号加权汇总：2 个 Anthropic 账号 (80%, 70%) + Antigravity (42%) → (80+70+42)/3 = 64%。
     const opusScope = sessionMixedBalanceScope(
       { modelGroupBinding: { selection: { id: 'x:opus' }, parentId: 'auto:anthropic' }, providerId: 'anthropic', model: 'claude-opus-4-7' },
       fablePayload,
@@ -475,7 +454,6 @@ describe('任务菜单看哪一份混合余额', () => {
     }).get(opusScope!.key);
     expect(opusBalance?.left).toBe(64);
 
-    // 3) 自定义路由引用合并供应商的 Fable 5.2：同样只算支持 Fable 的两个 Anthropic 账号(10%)，不混入 Antigravity。
     const customBalances = buildMobileMixedBalances({
       payload: fablePayload,
       localProviderIds: [],
@@ -489,7 +467,6 @@ describe('任务菜单看哪一份混合余额', () => {
     });
     expect(customBalances.get(mixedBalanceKeyOfUserRoute('custom-fable'))?.left).toBe(10);
 
-    // 4) 仅 1 个账号支持 Fable 5.2 时返回 null，退回单账号显示。
     const singleAccountPayload = payloadOf({
       sourceRoutes: [{
         id: 'auto:anthropic', name: 'Anthropic',
@@ -577,7 +554,6 @@ describe('任务菜单看哪一份混合余额', () => {
               identity: 'big@x.dev',
               plan: 'Max 20x',
               capacity: bigCapacity,
-              // 5h 剩 20%（2h 后解锁），周限剩 80%（72h 后重置）
               usage: claude(80, 20, 72),
             },
             {
@@ -585,7 +561,6 @@ describe('任务菜单看哪一份混合余额', () => {
               identity: 'small@x.dev',
               plan: 'Pro',
               capacity: smallCapacity,
-              // 5h 剩 100%，周限剩 10%（24h 后重置）
               usage: claude(0, 90, 24),
             },
           ],
@@ -594,7 +569,6 @@ describe('任务菜单看哪一份混合余额', () => {
     );
     const mixed = balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'));
     expect(mixed).toBeDefined();
-    // 权重 1200:300 = 80%:20%。small 仍可运行，所以整池不进入 5h 限流态，显示加权周余量 = 0.8*80 + 0.2*10 = 66%。
     expect(mixed!.left).toBe(66);
     expect(mixed!.pool?.shortThrottled).toBe(false);
     expect(mixed!.pool?.cycleRemainingPercent).toBe(66);
@@ -602,7 +576,6 @@ describe('任务菜单看哪一份混合余额', () => {
     expect(mixed!.pool?.hasWeightedCapacity).toBe(true);
     expect(mixed!.pool?.recovery.cadence.staggeredWavesPerCycle).toBe(2);
 
-    // 当两个账号全部撞 5h 限流（均为 0%）时，整池切入 5h 限流双层态：立即可用 0%，周期余量 66%，下一波为 5h 解锁。
     const allBlocked = build(
       payloadOf({
         sourceRoutes: [{

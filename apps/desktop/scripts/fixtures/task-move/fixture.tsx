@@ -41,7 +41,6 @@ const statuses: Record<string, Record<string, unknown>> = {
   failed: { ...base, stage: 'cancelled', error: 'MIGRATION_NO_SPACE', errorSize: { needed: 3_200_000_000, limit: 2_000_000_000 } },
 };
 
-/** Moving a running task to another project on its own computer asks the same wait-or-stop question. */
 function RunningHereQuestion() {
   const { t } = useTranslation();
   const { confirmThree } = useConfirmDialog();
@@ -79,7 +78,6 @@ mountPage({
         command: { action: string; sessionId?: string; changesOnly?: boolean },
       ) => {
         const id = deviceId ?? 'laptop';
-        // A Git project whose commits Studio can rebuild from the repository.
         const gitMove = ctx.data.changesOnly === true;
         if (command.action === 'caps')
           return { supported: true, deviceId: id, ...caps[id], ...(gitMove && id === 'studio' ? { gitMove: true } : {}) };
@@ -112,7 +110,6 @@ mountPage({
         <RunningHereQuestion />
       </ConfirmDialogProvider>
     ) : ctx.data.view === 'menu' ? (
-      // The task menu's Move submenu, opened: projects here, then the other computers.
       <main className="p-4" data-fixture-view="menu">
         <DropdownMenu defaultOpen modal={false}>
           <DropdownMenuTrigger>More</DropdownMenuTrigger>

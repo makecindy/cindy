@@ -1,11 +1,3 @@
-/**
- * rightSidebarTabs IPC handler unit tests —— 验证 list / ensure-singleton / upsert / close /
- * setActive / reorder 的正路径 + 关键错误码(RIGHT_SIDEBAR_TOO_MANY_TABS /
- * RIGHT_SIDEBAR_STATE_TOO_LARGE / NOT_FOUND / INVALID_PARAMS)。规则 14:main 业务必带测。
- *
- * 用 in-memory better-sqlite3 + drizzle 驱动真 SQL,避免 mock 整套 drizzle 链路。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,7 +34,6 @@ import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRende
 
 function createDb(): Database.Database {
   const sqlite = new Database(':memory:');
-  // 与 schema.ts 对齐(测试只需 sessions PK + right_sidebar_tabs 全列)
   sqlite.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY);
     CREATE TABLE right_sidebar_tabs (
@@ -414,7 +405,6 @@ describe('rightSidebarTabs IPC', () => {
       await invoke('local-db:right-sidebar-tabs:setActive', { sessionId: 's1', id: 't2' });
       const r2 = await invoke<ListResp>('local-db:right-sidebar-tabs:list', { sessionId: 's1' });
       expect(r2.activeTabId).toBe('t2');
-      // 同 session 最多 1 行 is_active=true
       expect(r2.tabs.filter((t) => t.isActive)).toHaveLength(1);
     });
 

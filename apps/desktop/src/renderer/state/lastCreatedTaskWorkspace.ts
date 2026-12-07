@@ -46,12 +46,6 @@ function normalizeTaskWorkspace(workspace: TaskWorkspace): TaskWorkspace {
   return { deviceId, deviceName, remoteHostId, workingDir };
 }
 
-/**
- * Record an optimistic in-flight task creation workspace before the draft resets so an immediate
- * "New task" sees the device and project being created instead of the previous task's workspace.
- * Call `endPendingCreatedTaskWorkspace(token)` in a `finally` block after creation succeeds
- * (after `rememberCreatedTaskWorkspace` persists it) or fails (rolling back to the persisted value).
- */
 export function beginPendingCreatedTaskWorkspace(
   ownerId: string | null,
   workspace: TaskWorkspace,
@@ -74,7 +68,6 @@ export function endPendingCreatedTaskWorkspace(
   if (index >= 0) pendingCreatedWorkspaces.splice(index, 1);
 }
 
-/** Test seam: drop any in-flight optimistic creation workspaces between cases. */
 export function resetPendingCreatedTaskWorkspacesForTests(): void {
   pendingCreatedWorkspaces.length = 0;
 }
@@ -171,10 +164,6 @@ export function getLastCreatedTaskWorkspace(ownerId: string | null): TaskWorkspa
   }
 }
 
-/**
- * Remember the last workspace (project or explicit dialogue) chosen on a specific computer
- * for the active account. Managed worktrees collapse to their base project directory.
- */
 export function rememberDeviceTaskWorkspace(
   ownerId: string | null,
   deviceId: string | null,
@@ -196,14 +185,9 @@ export function rememberDeviceTaskWorkspace(
     map[key] = { remoteHostId, workingDir };
     localStorage.setItem(deviceWorkspacesStorageKey(ownerId), JSON.stringify(map));
   } catch {
-    // Preference storage is best effort.
   }
 }
 
-/**
- * Read the last remembered workspace for a specific computer. Falls back to the legacy
- * single-entry lastCreatedTaskWorkspace when it belongs to the same computer.
- */
 export function getLastDeviceTaskWorkspace(
   ownerId: string | null,
   deviceId: string | null,
@@ -225,7 +209,6 @@ export function getLastDeviceTaskWorkspace(
   return null;
 }
 
-/** Resolve the target workspace when switching computers in the new-task draft. */
 export function resolveDeviceSwitchWorkspace(
   ownerId: string | null,
   deviceId: string | null,
@@ -256,7 +239,6 @@ export function resolveDeviceSwitchWorkspace(
   };
 }
 
-/** Save only the selected project and its host, never a session's temporary worktree or grants. */
 export function rememberCreatedTaskWorkspace(ownerId: string | null, workspace: TaskWorkspace): void {
   if (!ownerId) return;
   const { deviceId, deviceName, remoteHostId, workingDir } = workspace;
@@ -266,7 +248,6 @@ export function rememberCreatedTaskWorkspace(ownerId: string | null, workspace: 
       deviceId, deviceName, remoteHostId, workingDir: normalizedDir,
     }));
   } catch {
-    // The session has already been created. Preference storage is best effort.
   }
   rememberDeviceTaskWorkspace(ownerId, deviceId, {
     remoteHostId,

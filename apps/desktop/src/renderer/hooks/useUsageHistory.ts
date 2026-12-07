@@ -1,25 +1,4 @@
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
-/**
- * useUsageHistory — 首页用量仪表盘的数据 hook。
- *
- * 数据通道: electronAPI.maker.usage.getHistory({days}) — main 侧聚合好
- * (热力图日列表 + streak + 异常 + 按模型拆分), renderer 只渲染。
- *
- * 首帧策略 (设计规范第 7 条 "杜绝跳变/空白帧"):
- *   - 上次成功的 payload 按账号持久化在 localStorage, hook 初始化时同步 hydrate —
- *     app 启动后卡片与页面其它部分同帧出现, 不会"过一会突然弹出"。
- *   - 快照是昨天的也先照常渲染 (数字几乎不变), 真实数据到了静默覆盖。
- *
- * 刷新策略:
- *   - mount 拉一次; module-local cache 让路由重挂载瞬时有数据
- *   - 订阅 onTodaySpendChanged (Claude $) + onTodayTokensChanged (Codex token) 作为
- *     "有新消费"信号, ~2s debounce 后重拉 (push payload 本身不用, 只当触发器)
- *   - paused=true (卡片收起) 时不订阅消费推送 — 收起用户的 per-turn 重拉成本归零;
- *     mount / 展开瞬间仍各拉一次, 摘要行不会陈旧
- *   - 数据未变时跳过快照写入与监听通知 (cache 引用不变 → 不触发重渲染)
- *   - main 侧为了不阻塞首帧, 冷启动可能在价格表就绪前返回 (Codex 行 estimatedCostUsd
- *     缺失) — 检测到这种情况时安排一次延迟重拉补齐估算金额 (每次加载至多一次)。
- */
 
 import { useEffect, useState } from 'react';
 import {
@@ -49,7 +28,6 @@ export interface UsageHistoryModel extends UsagePluginEngine {
   cacheCreateTokens: number;
 }
 
-/** 每日 × 模型明细 — 右栏堆叠柱状图分段。 */
 export interface UsageHistoryModelDay extends UsagePluginEngine {
   modelLabel?: string;
   acpHasEstimate?: boolean;
@@ -69,13 +47,11 @@ export interface UsageHistoryModelDay extends UsagePluginEngine {
   cacheCreateTokens?: number;
 }
 
-/** 参与用量合并的电脑 (main 侧 peerUsageSync 的 UsageDeviceSummary 投影)。 */
 export interface UsageHistoryDevice {
   deviceId: string;
   name: string;
   platform: string | null;
   isSelf: boolean;
-  /** 最近一次成功读取该设备的时间; 本机与从未读到的设备为 null。 */
   syncedAt: number | null;
   status: 'ok' | 'syncing' | 'offline' | 'remote-disabled' | 'unsupported' | 'error';
 }
@@ -95,9 +71,7 @@ export interface UsageHistoryPayload {
   todayKey: string;
   stale?: boolean;
   estimatesPending?: boolean;
-  /** tokens: 当日合计 (旧快照可能缺该字段, 消费端用 ?? 0 兜底)。 */
   days: Array<{ day: string; money: RegionalMoney; tokens?: number }>;
-  /** 按请求的 modelDays 窗口返回每日 × 模型明细 (旧快照缺该字段时补 [])。 */
   modelDaily: UsageHistoryModelDay[];
   models: UsageHistoryModel[];
   streak: { current: number; longest: number };
@@ -110,13 +84,9 @@ export interface UsageHistoryPayload {
     last30DaysTokens: number;
   };
   anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
-  /** 多设备范围才有: 参与合并的电脑 (含本机)。 */
   devices?: UsageHistoryDevice[];
-  /** true = main 正在从其它电脑读取。 */
   devicesSyncing?: boolean;
-  /** 每日 × 任务 token(「最耗 token 的任务」按范围统计)。taskKey = `${deviceId}:${sessionId}`。 */
   taskDaily?: Array<{ day: string; taskKey: string; tokens: number; auxiliaryTokens?: number }>;
-  /** taskDaily 涉及任务的元数据;deviceId 为 'local' 表示本机任务。 */
   tasks?: UsageHistoryTask[];
 }
 
@@ -131,27 +101,16 @@ export interface UsageHistoryTask {
   source?: string | null;
   contextTokens: number;
   contextWindow: number;
-  /** unix ms */
   lastActiveAt: number;
 }
 
-/** 热力图窗口: 20 周 = 140 天。 */
 const HISTORY_WINDOW_DAYS = 140;
 const MODEL_WINDOW_DAYS = 30;
 const REFRESH_DEBOUNCE_MS = 2000;
-/**
- * 多设备范围的定时重读间隔。其它电脑产生的用量没有推送到本机, 页面开着时靠它定期
- * 触发 main 侧 (同样按 60s 节流的) 跨设备同步; 只看本机时不启用。
- */
 const PEER_REFRESH_INTERVAL_MS = 60_000;
-/** 价格表冷启动未就绪时的补拉延迟 (对齐 main 侧 5s fetch 超时 + 余量)。 */
 const PRICING_RETRY_DELAY_MS = 6000;
-/** main 返回 stale 磁盘快照时的补拉延迟: 让后台聚合先完成, 同时保持更新感知。 */
 const STALE_RETRY_DELAY_MS = 800;
-/** 持续读不到(库故障而非启动期)时按 2 倍退避, 封顶, 避免反复重跑失败的聚合。 */
 const STALE_RETRY_MAX_DELAY_MS = 30_000;
-// v2 后缀:币种语义改为跟随来源(默认 USD)后,旧构建快照里的金额可能带错标
-// CNY——直接换 key 让旧快照失效,首帧宁可空态也不闪现错单位;旧 key 顺手清理。
 const SNAPSHOT_STORAGE_KEY = 'homeUsageDashboard.lastPayload.v3';
 const LEGACY_SNAPSHOT_STORAGE_KEY = 'homeUsageDashboard.lastPayload';
 const DEFAULT_SCOPE_KEY = 'anonymous';
@@ -243,7 +202,6 @@ function parseDevices(value: unknown): UsageHistoryDevice[] | undefined {
       name: raw.name,
       platform: typeof raw.platform === 'string' ? raw.platform : null,
       isSelf: raw.isSelf === true,
-      // 快照可能损坏:超出 Date 范围的时间格式化时会抛错,按未同步处理。
       syncedAt:
         typeof raw.syncedAt === 'number' &&
         Number.isFinite(raw.syncedAt) &&
@@ -251,7 +209,6 @@ function parseDevices(value: unknown): UsageHistoryDevice[] | undefined {
         raw.syncedAt <= 8.64e15
           ? raw.syncedAt
           : null,
-      // 快照里的「读取中」没有意义: 下次打开会重新同步, 先按离线展示缓存时间。
       status: DEVICE_STATUSES.has(status) && status !== 'syncing' ? status : 'offline',
     });
   }
@@ -266,8 +223,6 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
     const raw = localStorage.getItem(storageKeyForScope(scopeKey));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredUsageHistoryPayload;
-    // 最小结构校验 — 大结构对不上才丢弃; 旧版快照缺 token 字段时补 0 继续用,
-    // 避免升级后首启空一帧 (首帧照常渲染, ~200ms 后真实数据静默覆盖)。
     if (!Array.isArray(parsed.days) || !Array.isArray(parsed.models)) return null;
     if (
       !parsed.totals ||
@@ -421,11 +376,9 @@ function writeSnapshot(scopeKey: string, p: UsageHistoryPayload): void {
   try {
     localStorage.setItem(storageKeyForScope(scopeKey), JSON.stringify(p));
   } catch {
-    /* 写不进就下次启动慢一帧, 不影响功能 */
   }
 }
 
-/** 数据等价比较用的序列化 (generatedAt 每次都变, 排除)。 */
 function serializeForCompare(p: UsageHistoryPayload): string {
   return JSON.stringify({ ...p, generatedAt: 0 });
 }
@@ -451,9 +404,7 @@ interface UsageHistoryRequest {
   days: number | 'all';
   modelDays: number | 'all';
   allowPendingEstimates: boolean;
-  /** 'local' / 'all' / 其它电脑的 deviceId。 */
   device: string;
-  /** 附带「最耗 token 的任务」数据。 */
   includeTasks: boolean;
 }
 
@@ -571,16 +522,10 @@ async function load(scopeKey: string, opts?: { forceRefresh?: boolean; resetPric
             void load(scopeKey, { forceRefresh: true });
           }, PRICING_RETRY_DELAY_MS);
         }
-        // Amount-bearing consumers wait for pricing so they never present a
-        // misleading value. Token-only consumers can render this payload now;
-        // the delayed force-refresh above still replaces it once estimates are
-        // available.
         if (!scope.request.allowPendingEstimates) return scope.cache;
       } else {
         scope.pricingRetryDone = false;
       }
-      // dirty-check: 数据未变 (仅 generatedAt 不同) → 不换 cache 引用、不写快照、
-      // 不通知监听 — 等价数据不触发重渲染与 JSON 落盘
       const nextSerialized = serializeForCompare(nextForCache);
       if (nextSerialized !== scope.cacheSerialized) {
         scope.cache = nextForCache;
@@ -600,7 +545,6 @@ async function load(scopeKey: string, opts?: { forceRefresh?: boolean; resetPric
   return scope.inflight;
 }
 
-/** 影响「最耗 token 的任务」展示的任务字段。 */
 const TASK_META_KEYS = ['title', 'status', 'model', 'providerId', 'source'] as const;
 
 export type UsageHistoryWindow = number | 'all';
@@ -620,7 +564,6 @@ function scopeKeyForRequest(scopeKey: string, request: UsageHistoryRequest): str
   ) {
     return scopeKey;
   }
-  // 'local' 沿用旧 key, 升级后已有的本机快照照常 hydrate。
   const deviceSuffix = request.device === 'local' ? '' : `|device=${encodeURIComponent(request.device)}`;
   const taskSuffix = request.includeTasks ? '|tasks=1' : '';
   return `${scopeKey}|days=${request.days}|modelDays=${request.modelDays}|allowPendingEstimates=${request.allowPendingEstimates ? 1 : 0}${deviceSuffix}${taskSuffix}${request.currency ? '|currency=' + request.currency : ''}`;
@@ -632,11 +575,8 @@ export function useUsageHistory(opts?: {
   userId?: string | null;
   days?: UsageHistoryWindow;
   modelDays?: UsageHistoryWindow;
-  /** Token-only consumers may render the payload while prices finish loading. */
   allowPendingEstimates?: boolean;
-  /** 'local' (默认, 只看本机) / 'all' (所有设备合并) / 其它电脑的 deviceId。 */
   device?: string;
-  /** 附带「最耗 token 的任务」数据;只有设置 → 用量历史需要(首页看板不读)。 */
   includeTasks?: boolean;
 }): {
   history: UsageHistoryPayload | null;
@@ -659,9 +599,6 @@ export function useUsageHistory(opts?: {
     scopeKey: scopedKey,
     value: scope.cache,
   }));
-  // A null payload is pending until the first request settles. Keeping that
-  // invariant in the hook lets consumers distinguish initial loading from a
-  // settled load failure without adding a second lifecycle state owner.
   const [isRefreshing, setIsRefreshing] = useState(scope.cache === null || scope.refreshing);
 
   useEffect(() => {
@@ -671,18 +608,12 @@ export function useUsageHistory(opts?: {
     };
     activeScope.listeners.add(setScopedHistory);
     activeScope.statusListeners.add(setIsRefreshing);
-    // 注册后立即用当前 cache 对齐一次: useState(cache) 是 render 时的快照, 若别处的
-    // load() 在 render 与本 effect 之间更新了 cache, 且后续 load 都命中 dirty-check
-    // (不再广播), 本实例会停在旧值。引用相同时 React 自动 bail out, 无重渲染成本。
     setScopedHistory(activeScope.cache);
-    // mount 与 paused→false (展开瞬间) 都拉一次 — 折叠摘要 / 图表数据都保持新鲜。
-    // 收起时跳过后续 push 订阅, 避免每个 turn 触发后台重拉。
     const ownerChanged = activeScope.generation !== undefined && activeScope.generation !== generation;
     activeScope.generation = generation;
     void load(scopedKey, { forceRefresh: ownerChanged });
     setIsRefreshing(activeScope.refreshing);
 
-    // paused (卡片收起): 不订阅消费推送, 收起用户的 per-turn 重拉成本归零
     if (paused) {
       return () => {
         activeScope.listeners.delete(setScopedHistory);
@@ -691,7 +622,6 @@ export function useUsageHistory(opts?: {
       };
     }
 
-    // 任一 agent 有新消费 → debounce 重拉 (turn 密集结束时合并成一次)
     let timer: ReturnType<typeof setTimeout> | null = null;
     const scheduleRefresh = () => {
       if (timer) clearTimeout(timer);
@@ -706,8 +636,6 @@ export function useUsageHistory(opts?: {
     const offSpend = window.electronAPI.maker.usage.onTodaySpendChanged(refreshTurnUsage);
     const offTokens = window.electronAPI.maker.usage.onTodayTokensChanged(refreshTurnUsage);
     const offPricing = window.electronAPI.maker.usage.onModelPricingChanged(scheduleRefresh);
-    // 任务的标题 / 删除等元数据变化不产生用量:只需重读,Main 在出口按当前库覆盖本机任务
-    // 元数据,不强制重聚合。
     let metaTimer: ReturnType<typeof setTimeout> | null = null;
     const onTaskMetaPatch = (_sessionId: string, patch: Partial<Session>) => {
       if (!TASK_META_KEYS.some((key) => key in patch)) return;

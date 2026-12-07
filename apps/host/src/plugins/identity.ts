@@ -11,14 +11,9 @@ import { GHOST_INSTALL_MANIFEST_MAX_BYTES, type InstalledGhost } from '../../../
 import type { User as AuthUser } from '../../../desktop/src/shared/authUser.js';
 import type { GhostFirstPartyFactsPurpose } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyFacts.js';
 
-/** The same receipt/market/organization evidence used by Desktop. Plugin names
- * and caller-provided namespaces cannot establish a privileged identity. */
 export function createHostPluginIdentity(options: {
   manager: GhostManager;
   root(...parts: string[]): string;
-  /** Desktop's findGhostForInstanceId (cindy-brain/ghostAvailability.ts): the
-   * lookup every identity reader uses, including the account-availability check.
-   * The runtime's own getGhost (suspension overlay) is not used here. */
   findGhost(id: string): InstalledGhost | null;
   getUser(): AuthUser | null;
   assertCurrent(): void;
@@ -40,10 +35,8 @@ export function createHostPluginIdentity(options: {
     isPendingLegacyForge: (id: string) => manager.isPendingLegacyForge(id),
     lookupOrganizationPrefix: (orgId: string) => createOrganizationPrefixStore(root('plugin-market', 'organization.v1.json')).lookup(orgId),
   };
-  /** The Desktop first-party facts loader over one way of finding installs and market records. */
   const firstPartyLoader = (reads: {
     findGhost(id: string): InstalledGhost | null;
-    /** An exact registry instance (GhostManager.findInstalledInstance on the repairing path). */
     findInstance(instanceKey: string): InstalledGhost | null | undefined;
     readMarketInstallation(target: PluginMarketAuthorizationTarget): ReturnType<PluginMarketLedger['installationForAuthorization']>;
   }) => {
@@ -76,14 +69,11 @@ export function createHostPluginIdentity(options: {
       return snapshot.ok ? installedMarketManifestIdentity(snapshot.snapshot) : null;
     },
   });
-  // Desktop loadGhostFirstPartyFactsForGhost: membership from the signed-in user,
-  // personal with no organization when signed out.
   const membership = () => {
     const user = options.getUser();
     return { membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null };
   };
   return {
-    /** First-party facts for a plugin instance, as Desktop loads them. */
     loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose) {
       assertCurrent();
       return firstParty.load(id, purpose, membership());
@@ -119,12 +109,6 @@ export function createHostPluginIdentity(options: {
         membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null,
       }));
     },
-    /**
-     * brokerAuthorized for a display read (setup-status), also while a desktop holds the profile:
-     * the same first-party decision, but installs come from the caller's read-only roster and the
-     * market ledger is only read. Run it inside that roster's readFacts scope, so the manager's
-     * registry readers answer from the same projection; nothing is rebuilt, renamed or replayed.
-     */
     brokerAuthorizedReadOnly(id: string, lookup: (id: string) => InstalledGhost | null) {
       assertCurrent();
       const user = options.getUser();

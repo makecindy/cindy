@@ -19,7 +19,6 @@ vi.mock('../botStore', () => ({
   subscribeBotGlobalModel: () => () => {},
 }));
 vi.mock('@/lib/sessionService', () => ({ get: async () => ({ agentKind: 'pi' }) }));
-// The Skill pages render Markdown; these tests cover the list.
 vi.mock('../BotSkillPage', () => ({ BotSkillPage: (props: NonNullable<typeof h.skillPage>) => { h.skillPage = props; return null; } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: h.confirm }) }));
 vi.mock('@/components/ui/toast', () => ({ toast: { error: vi.fn() } }));
@@ -66,7 +65,6 @@ describe('controlled capability page lifetime', () => {
     await waitFor(() => expect(view.getByText('整理工作周报')).toBeTruthy());
     const checkbox = view.getByRole('switch', { name: '整理工作周报' }) as HTMLButtonElement;
     expect(checkbox.getAttribute('aria-checked') === 'true').toBe(true);
-    // A learned Skill can be turned off from the list; the files stay.
     fireEvent.click(checkbox);
     await waitFor(() => expect(h.setEnabled).toHaveBeenCalledExactlyOnceWith('bot-1', 'weekly-report', false));
     view.rerender(<BotCapabilitySettings {...props} expanded={false} />);
@@ -133,7 +131,6 @@ it.each([
     fireEvent.click(checkbox);
     expect(onChange).toHaveBeenCalledExactlyOnceWith('skill', ['agent-ops']);
   }
-  // Rendering must leave the discovery catalog intact for other consumers.
   expect(discovered).toHaveLength(3);
   expect(listAgentSkills).toHaveBeenCalledOnce();
 });
@@ -239,8 +236,6 @@ it('offers turning on an unavailable tool and keeps tool settings in the group h
   expect(view.queryByRole('switch', { name: 'Computer' })).toBeNull();
 });
 
-// 2026-11-10 owner (third-round review #1): a V2 teammate has the same capabilities in every
-// session, so its page offers no tool / MCP / Skill selection, only its own Skills.
 it('offers no capability selection for a V2 teammate', async () => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
@@ -261,7 +256,6 @@ it('offers no capability selection for a V2 teammate', async () => {
   expect(view.queryByText('bots.capabilities.core.name')).toBeNull();
 });
 
-// Greptile #8330: back and closing settings must not silently drop an edited learned Skill.
 it('asks before leaving a learned Skill editor with unsaved changes', async () => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
@@ -314,7 +308,6 @@ it('asks before leaving a learned Skill editor with unsaved changes', async () =
   const official = view.getByRole('switch', { name: 'PR' }) as HTMLButtonElement;
   expect(official.disabled).toBe(true);
   expect(official.getAttribute('aria-checked')).toBe('true');
-  // The same-name namesake does not hide the official entry; a disabled official keeps its explanation.
   expect(view.getAllByRole('switch', { name: 'PR' })).toHaveLength(1);
   expect(view.getAllByText('bots.capabilities.officialInherited')).toHaveLength(2);
   expect(view.getByRole('switch', { name: 'Disabled official' }).getAttribute('aria-checked')).toBe('false');

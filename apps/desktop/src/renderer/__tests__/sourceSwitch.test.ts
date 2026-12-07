@@ -1,20 +1,3 @@
-/**
- * sourceSwitch.test.ts
- * ---------------------------------------------------------------------------
- * 回归 components/new-chat/sourceSwitch.ts 的纯逻辑:
- *   - categorize:按 id 前缀归类
- *   - resolveSourceSwitch:切来源时「目标 model / effort」的决策优先级
- *       1. 记忆命中(仍被 offer + 当前 agent 可见)→ 恢复 model + effort
- *       2. 记忆命中但与当前模型相同 → 不动模型,只带回 effort
- *       3. 记忆的 effort 已不被目标模型支持 → 只恢复 model,effort 留空
- *       4. 无记忆 + 当前模型不被新来源 offer → reconcile 到 CATEGORY_ORDER 首个可用
- *       5. 无记忆 + 当前模型仍被 offer → 全不动
- *       6. 记忆 stale(模型不被 offer / 不可见)→ 回退到 4/5 规则
- *
- * 纯函数 + 仅依赖 @cindy/model-providers 的 providerOffersModel(agent-scoped),可在 node env 直接测。
- * 本组用例全部以 claude-code 会话视角(visibleModels = claude-* )验证。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
@@ -35,7 +18,6 @@ import type { Effort } from '@/lib/userPreferences.types';
 
 const AGENT: AgentKind = 'claude-code';
 
-/** 最小 ProviderView —— resolveSourceSwitch 只读 provider.models[agent][].id。 */
 function provider(id: string, modelIds: string[]): ProviderView {
   return {
     id,
@@ -53,22 +35,19 @@ describe('categorize', () => {
     expect(categorize('gpt-5.4')).toBe('gpt');
     expect(categorize('codex/gpt-5.4')).toBe('gpt-budget');
     expect(categorize('gemini-3-pro')).toBe('google');
-    // 认不出厂商 → 中性兜底组;「中国」只由目录 group 产生(见 model-providers 的
-    // classification.test.ts「只认目录下发的 group」用例)。
     expect(categorize('moonshotai/kimi-k2')).toBe('ungrouped');
   });
 });
 
 describe('groupOf — 数据优先,前缀兜底', () => {
   it('合法 group 字段优先于 id 前缀', () => {
-    // id 看着像 gpt,但目录把它归到 china → 以 group 为准
     expect(groupOf({ id: 'gpt-weird', group: 'china' })).toBe('china');
     expect(groupOf({ id: 'codex/gpt-5.5', group: 'gpt-budget' })).toBe('gpt-budget');
   });
   it('无 group / 未知 group → 回退 categorize', () => {
     expect(groupOf({ id: 'claude-opus-4-8' })).toBe('anthropic');
     expect(groupOf({ id: 'gemini-3-flash' })).toBe('google');
-    expect(groupOf({ id: 'gpt-5.5', group: 'mistral' })).toBe('gpt'); // 未知 group 忽略,按前缀
+    expect(groupOf({ id: 'gpt-5.5', group: 'mistral' })).toBe('gpt');
   });
 });
 
@@ -81,16 +60,14 @@ describe('groupModelsForDisplay — sortOrder 升序 + group 分桶 + 桶序按�
       { id: 'claude-opus-4-8', group: 'anthropic', sortOrder: 0 },
       { id: 'gpt-5.4', group: 'gpt', sortOrder: 21 },
     ]);
-    // 桶序:anthropic(0) → gpt-budget(10) → gpt(20) → china(40)
     expect(out.map((g) => g.category)).toEqual(['anthropic', 'gpt-budget', 'gpt', 'china']);
-    // gpt 桶内按 sortOrder:5.5(20) 在 5.4(21) 前
     expect(out.find((g) => g.category === 'gpt')!.models.map((m) => m.id)).toEqual(['gpt-5.5', 'gpt-5.4']);
   });
 
   it('缺 sortOrder 的排末尾;group 缺省回退前缀', () => {
     const out = groupModelsForDisplay([
-      { id: 'gpt-5.5', sortOrder: 20 }, // 无 group → 前缀 gpt
-      { id: 'claude-opus-4-8' }, // 无 group 无 sortOrder → anthropic,排末尾
+      { id: 'gpt-5.5', sortOrder: 20 },
+      { id: 'claude-opus-4-8' },
     ]);
     expect(out.map((g) => g.category)).toEqual(['gpt', 'anthropic']);
   });
@@ -132,7 +109,6 @@ describe('resolveSourceSwitch', () => {
       agent: AGENT,
       currentModelId: 'claude-opus-4-8',
       visibleModels: visible,
-      // sonnet 不支持 'max'
       remembered: { model: 'claude-sonnet-4-6', effort: 'max' },
     });
     expect(r.reconciledModelId).toBe('claude-sonnet-4-6');
@@ -141,10 +117,9 @@ describe('resolveSourceSwitch', () => {
 
   it('无记忆 + 当前模型不被新来源 offer:reconcile 到 CATEGORY_ORDER 首个可用', () => {
     const r = resolveSourceSwitch({
-      // anthropic 类排在最前;两者都 offer 时取 opus(visible 中 opus 在前)
       provider: provider('anthropic', ['claude-sonnet-4-6', 'claude-opus-4-8']),
       agent: AGENT,
-      currentModelId: 'gpt-5.4', // 不被 anthropic offer
+      currentModelId: 'gpt-5.4',
       visibleModels: visible,
       remembered: undefined,
     });
@@ -153,15 +128,10 @@ describe('resolveSourceSwitch', () => {
   });
 
   it('reconcile 候选按 mode 准入过滤(issue #882 review):mode 非 chat 且 id 落 categorize 兜底组时不被选中', () => {
-    // 故意造一个 id 不含任何非聊天关键词、只能靠 categorize 兜底落中性组 'ungrouped' 的场景
-    // (2026-08 前这个兜底是 'china'):旧实现用纯 id 正则的 categorize 判定候选分组,兜底组
-    // 在 CHAT_VENDOR_CATEGORY_ORDER 里、会被当成有效候选;换成 mode 优先的 classifyModel 后,mode='embedding' 权威判定
-    // 为非聊天,不再落进任何厂商组,候选列表为空。该来源只 offer 这一个模型,
-    // 没有别的候选可选 —— 必须不选中它、保持模型不变,而不是"退而求其次"选一个非聊天模型。
     const r = resolveSourceSwitch({
       provider: provider('xd', ['some-vendor-neutral-id']),
       agent: AGENT,
-      currentModelId: 'gpt-5.4', // 不被该来源 offer,触发 reconcile
+      currentModelId: 'gpt-5.4',
       visibleModels: [{ id: 'some-vendor-neutral-id', efforts: [], mode: 'embedding' }],
       remembered: undefined,
     });
@@ -169,8 +139,6 @@ describe('resolveSourceSwitch', () => {
   });
 
   it('候选校验目标 provider 自己的那份数据,不是 visibleModels 并集里的同 id 条目(issue #882,2026-07 review:fresh evidence——并集条目可能来自另一个 provider 的聊天分类,和目标 provider 自己的 mode 不一致)', () => {
-    // 目标 provider('xd')上 'shared-id' 是非聊天(image_generation);但 visibleModels
-    // 并集里同 id 的条目标了 mode='chat'(模拟它是从另一个 provider 的聊天分类合并过来的)。
     const targetProviderWithNonChatCopy = {
       id: 'xd',
       name: 'xd',
@@ -180,11 +148,10 @@ describe('resolveSourceSwitch', () => {
     const r = resolveSourceSwitch({
       provider: targetProviderWithNonChatCopy,
       agent: AGENT,
-      currentModelId: 'gpt-5.4', // 不被 xd offer,触发 reconcile
+      currentModelId: 'gpt-5.4',
       visibleModels: [{ id: 'shared-id', efforts: ['low', 'high'], mode: 'chat' }],
       remembered: undefined,
     });
-    // 不能选中它——目标 provider 自己的这份条目不是聊天模型,即便并集里同 id 条目标了 chat。
     expect(r.reconciledModelId).toBeUndefined();
   });
 
@@ -202,7 +169,6 @@ describe('resolveSourceSwitch', () => {
       visibleModels: [{ id: 'shared-id', efforts: ['low', 'high'], mode: 'chat' }],
       remembered: { model: 'shared-id', effort: 'high' },
     });
-    // 记忆指向的模型在目标 provider 上不是聊天模型 → 记忆失效,不恢复它;也没有别的候选。
     expect(r.reconciledModelId).toBeUndefined();
     expect(r.reconciledEffort).toBeUndefined();
   });
@@ -224,7 +190,6 @@ describe('resolveSourceSwitch', () => {
       agent: AGENT,
       currentModelId: 'gpt-5.4',
       visibleModels: visible,
-      // 记忆里是 opus,但该来源现在只 offer sonnet → 记忆失效
       remembered: { model: 'claude-opus-4-8', effort: 'max' },
     });
     expect(r.reconciledModelId).toBe('claude-sonnet-4-6');
@@ -236,8 +201,7 @@ describe('resolveSourceSwitch', () => {
       provider: provider('xd', ['gpt-5.4', 'claude-opus-4-8']),
       agent: AGENT,
       currentModelId: 'claude-opus-4-8',
-      visibleModels: visible, // 只有 claude-* 可见(cc agent)
-      // xd offer gpt-5.4,但当前 cc agent 看不到它 → 不恢复
+      visibleModels: visible,
       remembered: { model: 'gpt-5.4', effort: 'high' },
     });
     expect(r.reconciledModelId).toBeUndefined();
@@ -248,10 +212,9 @@ describe('resolveSourceSwitch', () => {
     const r = resolveSourceSwitch({
       provider: provider('anthropic', ['claude-opus-4-8', 'claude-sonnet-4-6']),
       agent: AGENT,
-      currentModelId: 'gpt-5.4', // 不被 offer → 触发 reconcile
+      currentModelId: 'gpt-5.4',
       visibleModels: visible,
       remembered: undefined,
-      // opus 被用户隐藏 → 应跳过,落到 sonnet
       isVisible: (id) => id !== 'claude-opus-4-8',
     });
     expect(r.reconciledModelId).toBe('claude-sonnet-4-6');
@@ -261,10 +224,10 @@ describe('resolveSourceSwitch', () => {
     const r = resolveSourceSwitch({
       provider: provider('anthropic', ['claude-opus-4-8', 'claude-sonnet-4-6']),
       agent: AGENT,
-      currentModelId: 'gpt-5.4', // 不被 offer
+      currentModelId: 'gpt-5.4',
       visibleModels: visible,
-      remembered: { model: 'claude-opus-4-8', effort: 'max' }, // 记忆是 opus
-      isVisible: (id) => id !== 'claude-opus-4-8', // 但 opus 已隐藏
+      remembered: { model: 'claude-opus-4-8', effort: 'max' },
+      isVisible: (id) => id !== 'claude-opus-4-8',
     });
     expect(r.reconciledModelId).toBe('claude-sonnet-4-6');
     expect(r.reconciledEffort).toBeUndefined();
@@ -299,7 +262,7 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
         efforts: ['low', 'medium', 'high'],
         defaultEffort: 'high',
         activeEffort: 'low',
-        preferred: 'max', // 不在 efforts
+        preferred: 'max',
         providerEffort: 'medium',
         rememberedEffort: 'high',
       }),
@@ -335,8 +298,8 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
         efforts: ['low', 'medium', 'high'],
         defaultEffort: 'high',
         activeEffort: 'medium',
-        providerEffort: 'max', // 不在 efforts
-        rememberedEffort: 'xhigh', // 不在 efforts
+        providerEffort: 'max',
+        rememberedEffort: 'xhigh',
       }),
     ).toBe('medium');
   });
@@ -346,7 +309,7 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
       resolveEffort({
         efforts: ['low', 'medium', 'high', 'xhigh'],
         defaultEffort: 'high',
-        activeEffort: 'max', // 不在 efforts
+        activeEffort: 'max',
       }),
     ).toBe('high');
   });
@@ -356,13 +319,12 @@ describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
       resolveEffort({
         efforts: ['medium', 'high'],
         defaultEffort: null,
-        activeEffort: 'max', // 不在 efforts
+        activeEffort: 'max',
       }),
     ).toBe('medium');
   });
 
   it('自定义供应商首次选中(无任何记忆,activeEffort 来自上个模型且受支持)→ 沿用', () => {
-    // 自定义模型 catalog 默认档 high;若用户从一个 high 的模型切过来,沿用 high。
     expect(
       resolveEffort({
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -400,14 +362,12 @@ describe('resolveProviderSwitchEffort —— 同模型只切来源(严格 per-�
   });
 
   it('【bug 回归】新来源无记忆 → 落模型默认,绝不沿用 fallback(=当前来源 activeEffort)', () => {
-    // 这正是「改了 A 来源 Opus 的 effort(=fallback max),选 B 来源同名 Opus」的场景:
-    // B 没记忆 → 必须落到模型默认 high,而不是继承 A 的 max。
     expect(
       resolveProviderSwitchEffort({
         efforts: EFFORTS,
         defaultEffort: 'high',
         providerEffort: undefined,
-        fallbackEffort: 'max', // = A 来源当前档,绝不能被选中
+        fallbackEffort: 'max',
       }),
     ).toBe('high');
   });
@@ -417,7 +377,7 @@ describe('resolveProviderSwitchEffort —— 同模型只切来源(严格 per-�
       resolveProviderSwitchEffort({
         efforts: ['low', 'medium', 'high'],
         defaultEffort: 'high',
-        providerEffort: 'max', // 不在 efforts
+        providerEffort: 'max',
         fallbackEffort: 'low',
       }),
     ).toBe('high');
@@ -445,7 +405,6 @@ describe('resolveProviderSwitchEffort —— 同模型只切来源(严格 per-�
 });
 
 describe('buildProviderSections —— 单栏按供应商分段', () => {
-  // 造带 name/efforts 的最小 catalog model(buildProviderSections 读 name 做搜索 + 展示)。
   const m = (id: string, name?: string) => ({
     id,
     name: name ?? id,
@@ -453,7 +412,6 @@ describe('buildProviderSections —— 单栏按供应商分段', () => {
     efforts: ['low', 'high'] as Effort[],
     defaultEffort: 'high' as Effort,
   });
-  /** 最小 ProviderView —— buildProviderSections 只读 provider.models[agent][].{id,name,...}。 */
   const prov = (id: string, modelDefs: Array<ReturnType<typeof m>>): ProviderView =>
     ({ id, name: id, models: { [AGENT]: modelDefs } }) as unknown as ProviderView;
 
@@ -493,7 +451,6 @@ describe('buildProviderSections —— 单栏按供应商分段', () => {
       agent: AGENT,
       selectedModelId: 'claude-opus-4-8',
       selectedProviderId: 'xd',
-      // 两个都"隐藏",只有选中的 opus 该保留
       isVisible: () => false,
     });
     expect(sections[0].models.map((x) => x.id)).toEqual(['claude-opus-4-8']);
@@ -506,7 +463,6 @@ describe('buildProviderSections —— 单栏按供应商分段', () => {
         (x) => x.id,
       ),
     ).toEqual(['claude-opus-4-8']);
-    // 命中 id 前缀
     expect(
       buildProviderSections({ providers, agent: AGENT, isVisible: allVisible, query: 'gpt-5' })[0].models.map(
         (x) => x.id,
@@ -519,7 +475,7 @@ describe('buildProviderSections —— 单栏按供应商分段', () => {
       providers: [prov('xd', [m('gpt-5.5')]), prov('anthropic', [m('claude-opus-4-8')])],
       agent: AGENT,
       isVisible: allVisible,
-      query: 'gpt', // anthropic 段过滤后为空
+      query: 'gpt',
     });
     expect(sections.map((s) => s.provider.id)).toEqual(['xd']);
   });
@@ -527,7 +483,6 @@ describe('buildProviderSections —— 单栏按供应商分段', () => {
 
 describe('isSelectedSourceDisconnected — 会话显式来源断连判定', () => {
   const MODEL_ID = 'claude-opus-4-8';
-  /** 最小 ProviderView —— 来源必须同时 connected、匹配 agent 且提供当前模型。 */
   const view = (id: string, connected: boolean, agents: AgentKind[] = [AGENT]): ProviderView =>
     ({
       id,
@@ -656,9 +611,6 @@ describe('isSelectedSourceDisconnected — 会话显式来源断连判定', () =
   });
 });
 
-// 2026-11-14 回归(subscription-account-pools.md「旧版直接加入账号池的账号也拆开」「任务跟着账号走」)：拆分旧账号池后，
-// 内置 OpenAI 只剩未登录的默认账号，选择列表里未连接且模型为空，选了它的旧任务被判「来源已断开」并禁止发送，
-// 而执行端仍按任务绑定的账号续上原生会话。最小输入：内置来源未连接 + 任务账号已在已连接的单独供应商里。
 describe('followedAccountSourceProvider — 账号被拆出后旧任务跟着账号走', () => {
   const CODEX: AgentKind = 'codex';
   const MODEL_ID = 'gpt-6';
@@ -686,8 +638,6 @@ describe('followedAccountSourceProvider — 账号被拆出后旧任务跟着账
     expect(next[1]).toBe(split);
   });
 
-  // PR #10560 review: borrowing the full owner catalog exposed models whose original-source
-  // disable override may have no entry in an empty catalog. Only the persisted task route is lent.
   it.each([false, true])('only restores the existing model and preserves its disabled=%s flag', (disabled) => {
     const source = disabled
       ? { ...builtIn, models: { codex: [{ id: MODEL_ID, disabled: true }] } } as unknown as ProviderView
@@ -704,7 +654,6 @@ describe('followedAccountSourceProvider — 账号被拆出后旧任务跟着账
     expect(next[1]).toBe(owner);
   });
 
-  // 只放开、不收紧：以下任一情况都必须原样返回，结果与修复前完全一致。
   it.each<[string, ProviderView[], Parameters<typeof followedAccountSourceProvider>[0]['account']]>([
     ['原来源本来就已连接(原本正常的任务)', [view('openai', true), split], bound()],
     ['原来源被用户停用', [view('openai', false, [], { suspended: true }), split], bound()],

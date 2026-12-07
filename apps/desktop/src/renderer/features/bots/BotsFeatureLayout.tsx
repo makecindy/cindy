@@ -18,10 +18,6 @@ const LazyBotGroupSettingsDrawer = lazy(() =>
   })),
 );
 
-/**
- * 外层任务布局统一注册侧栏；只有活动伙伴面板拥有窗口的设置抽屉。
- * 抽屉首次打开时才挂载；关闭后保留抽屉根节点，让 Dialog 完成关闭与焦点恢复。
- */
 export function BotsFeatureLayout() {
   const focused = useSplitPaneFocus();
   const history = useContext(MainViewHistoryContext);
@@ -34,8 +30,6 @@ export function BotsFeatureLayout() {
   useEffect(() => {
     const previous = previousGroup.current;
     previousGroup.current = selectedGroup;
-    // Both archive entry points refresh this summary. Only clear a group that
-    // became archived while selected; opening archived history stays supported.
     if (selectedGroup?.archived && previous?.id === selectedGroup.id && !previous.archived) {
       navigate('/bots/list', { replace: true });
     }

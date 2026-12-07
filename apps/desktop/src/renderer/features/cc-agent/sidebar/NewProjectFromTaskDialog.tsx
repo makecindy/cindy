@@ -27,12 +27,6 @@ import { moveTaskNow } from './taskMoveDispatch';
 
 type NameError = 'nameTaken' | 'nameInvalid' | null;
 
-/**
- * Create a folder under the projects root and move the task there. Main owns the whole
- * transaction (check → folder → dialogue files → register → move → roll back on failure).
- * A running task first asks whether to wait for this turn or stop it; the dialog then closes and
- * the project is created once the turn has ended.
- */
 export function NewProjectFromTaskDialog({
   task,
   onOpenChange,
@@ -97,7 +91,6 @@ export function NewProjectFromTaskDialog({
     }
   };
 
-  /** A refusal after the dialog closed (a running task's move) can only be told in a notice. */
   const reportFailure = (error: unknown, inline: boolean) => {
     const code = extractIpcError(error)?.code;
     const nameProblem: NameError =

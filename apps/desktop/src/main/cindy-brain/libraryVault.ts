@@ -1,26 +1,3 @@
-/**
- * libraryVault.ts — Durable Plugin Library 的文件层基座(2026-08-20 定案)。
- * ---------------------------------------------------------------------------
- * 与 fsSlot 的 root:'data'(插件私有储物柜,256MiB/2000 文件配额、卸载即回收)
- * 不同,Library 是**用户作品级**的持久存储:
- *
- *   - 容量不受 ghost-fs 配额约束,只受磁盘保留水位与软水位(仅告警)约束;
- *   - 卸载插件**不删**(由上层标 orphaned),删除必须走设置页独立确认;
- *   - 所有写入原子化:staging(tmp + fsync)→ rename 就位 → identity(dev/ino)
- *     复验——对齐 dirDeposit.writeNewSaveFile 的 TOCTOU 范式,不沿用 fsSlot
- *     data 档的裸 writeFile(崩溃会留截断文件);
- *   - 大文件走分块流(writeBegin/Chunk/Commit),Commit 时核对宿主实算 sha256
- *     ——这是未来网络同步「素材对象完整性校验」的地基,必须进首期契约;
- *   - 宿主自有元数据放 `<root>/.cindy-library/`:插件相对路径的段首不许点
- *     (isSafeGhostRelativePath),协议层天然写不进宿主命名空间。
- *
- * 「不可用 ≠ 空」是红线:meta 损坏 → state:'unavailable'(reason:'corrupt'),
- * 绝不静默重建空库;上层(槽/设置页)据此引导用户,不触发 GC、不判素材已删。
- *
- * 根目录依赖注入(规则 14):默认根(owners/<k>/libraries/<ghostId>)与自定义根
- * (binding 记录)对 vault 透明;单测拿 tmpdir 直测,零 Electron。
- */
-
 import { randomUUID } from 'node:crypto';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -44,11 +21,10 @@ import {
   type CustomTreeInitResult,
 } from './libraryDirFd.js';
 
-/** Library 操作的结构化错误码(fs 槽只有人话 message 的缺口在这里补上)。 */
 export type LibraryErrorCode =
-  | 'LIBRARY_UNAVAILABLE' // meta 损坏 / IO 故障 / 用量保险丝触发(fail closed)
-  | 'LIBRARY_READONLY' // 迁移等场景显式置只读
-  | 'DISK_FULL' // 磁盘剩余低于保留水位,写前拒绝(绝不写一半)
+  | 'LIBRARY_UNAVAILABLE'
+  | 'LIBRARY_READONLY'
+  | 'DISK_FULL'
   | 'PATH_INVALID'
   | 'NOT_FOUND'
   | 'ALREADY_EXISTS'
@@ -67,7 +43,6 @@ export type LibrarySuccess<T> = { ok: true } & T;
 export type LibraryResult<T> = LibrarySuccess<T> | LibraryFailure;
 export type LibraryAssertCurrent = () => void | boolean | Promise<void | boolean>;
 
-/** 首次解析得到的目标路径;重试前据此复验祖先边界未被替换。 */
 interface LibraryTargetBoundary {
   relPath: string;
   target: string;
@@ -81,26 +56,17 @@ export interface LibraryOverviewSnapshot {
   reason: string | null;
 }
 
-/** 可整体注入覆盖的限额(生产用默认值;测试收小阈值走边界用例)。 */
 export interface LibraryLimits {
-  /** 单次 write / 单块 chunk 上限(与管子单消息预算对齐)。 */
   writeMaxBytes: number;
   readMaxBytes: number;
   pathMaxChars: number;
   pathMaxSegments: number;
-  /** list 单页条数上限。 */
   listPageSize: number;
-  /** 分块流总大小上限。 */
   streamMaxTotalBytes: number;
-  /** 分块流闲置超时(超时残流按 Abort 清扫)。 */
   streamIdleTimeoutMs: number;
-  /** 磁盘保留水位:剩余低于该值拒写。 */
   diskReserveBytes: number;
-  /** 软水位:仅告警不阻断(status.softLimitExceeded)。 */
   softLimitBytes: number;
-  /** staging 残渣清理龄。 */
   tmpMaxAgeMs: number;
-  /** 用量全量扫描保险丝(条数);触发即 fail closed 拒写。 */
   usageScanFuse: number;
 }
 
@@ -120,7 +86,6 @@ export const DEFAULT_LIBRARY_LIMITS: LibraryLimits = {
 
 export type LibraryState = 'ready' | 'readonly' | 'unavailable';
 
-/** 宿主元数据(.cindy-library/meta.json)。orphaned = 卸载后未删除的标记。 */
 export interface LibraryMeta {
   version: 1;
   ghostId: string;
@@ -128,11 +93,6 @@ export interface LibraryMeta {
   orphaned?: { at: number; name: string };
 }
 
-/**
- * 卸载后独立持久化的孤立状态(.cindy-library/orphan-<代次哈希>.json)。
- * 每个 (ghostId, createdAt) 代次一个物理文件，状态只描述写下它时的那个 meta 对象。
- * meta.json 被原子替换成新对象后，属于旧代次的文件不再被读取，新代次的操作也不会触碰它。
- */
 export type LibraryOrphanStateRecord =
   | { version: 1; ghostId: string; metaCreatedAt: number; state: 'orphaned'; at: number; name: string }
   | { version: 1; ghostId: string; metaCreatedAt: number; state: 'cleared'; at: number };
@@ -146,11 +106,6 @@ interface UsageLedger {
 
 type UsageCheckpoint = UsageLedger & { checkpoint?: 'clean' | 'dirty' };
 
-/**
- * 读路径身份(bigint dev/ino/size)。与 fileReadBytes.FileIdentityStat 同口径:
- * 默认 numeric Stats 在 inode > 2^53 时会把不同文件比成相等。
- * 打开器保持私有,不作为 Agent 工具导出;本类型仅供单测构造 stub。
- */
 export interface LibraryFileIdentity {
   dev: bigint;
   ino: bigint;
@@ -158,7 +113,6 @@ export interface LibraryFileIdentity {
   isFile(): boolean;
 }
 
-/** 读路径句柄子集(可注入)。生产包一层 fs.promises.FileHandle,不导出打开器。 */
 export interface LibraryReadHandle {
   stat: () => Promise<LibraryFileIdentity>;
   read: (
@@ -171,43 +125,24 @@ export interface LibraryReadHandle {
 }
 
 export interface LibraryVaultDeps {
-  /** Host bookkeeping follows commit, abort, idle expiry and IO failure. */
   onStreamClosed?(streamId: string): void;
-  /** Library 根(生产 = 默认根或 binding 解析结果;每次现取,支持切换)。 */
   rootDir(): string;
-  /** 归属插件 id(写进 meta 供设置页/回收站展示;缺省空串)。 */
   ghostId?: string;
   limits?: Partial<LibraryLimits>;
-  /**
-   * 卷剩余字节;null = 未知(探测失败)。未知时跳过写前硬闸,依赖 ENOSPC
-   * 兜底——比假装知道更诚实。
-   */
   getDiskFreeBytes?(root: string): Promise<number | null>;
-  /** 位置类别。custom 根的用户父目录消失时 open 必须 fail-closed,不得 recursive mkdir 空库。 */
   locationKind?: 'default' | 'custom';
-  /** Custom parent identity from binding; compared at mkdir so a replaced inode cannot mint an empty library. */
   customParentGrant?: {
     realPathAtGrant: string;
     identity: { dev: number; ino: number } | null;
   };
-  /** false = binding already created this ghost tree; MISSING must not init an empty replacement. */
   allowCustomInit?: boolean;  log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
   };
   now?(): number;
-  /** 可选宿主级现时校验：Win32 瞬时锁重试前调用，抛错或返回 false 即中止写入。 */
   assertCurrent?: LibraryAssertCurrent;
-  /**
-   * 读路径 lstat({bigint:true}) 注入点,仅单测换链 / ino=0。生产勿设。
-   * 打开器保持私有,不作为 Agent 工具导出。
-   */
   lstatForRead?(absPath: string): Promise<LibraryFileIdentity | null>;
-  /**
-   * 读路径打开注入点,仅单测。生产缺省走 O_RDONLY|O_NOFOLLOW,失败不得回落裸 open。
-   */
   openForRead?(absPath: string, flags: number): Promise<LibraryReadHandle>;
-  /** Custom first-create via held parent fd. Tests may inject; production uses libraryDirFd. */
   initCustomTree?(req: {
     parentFd: number;
     ghostId: string;
@@ -219,7 +154,6 @@ export interface LibraryVaultDeps {
   }): Promise<import('./libraryDirFd.js').CustomExistingResult>;
 }
 
-/** Windows 保留设备名(与 fsSlot/dirDeposit 同口径;目录名撞上同样出事)。 */
 const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 const META_DIR = '.cindy-library';
@@ -264,7 +198,6 @@ export async function readLibraryUsageSnapshot(root: string): Promise<UsageCheck
   }
 }
 
-/** 代次隔离的状态文件名：不同 (ghostId, createdAt) 物理路径完全不相交，不会互相覆盖或误删。 */
 export function libraryOrphanStateFile(metaDir: string, ghostId: string, metaCreatedAt: number): string {
   const generation = crypto.createHash('sha256').update(`${ghostId}\0${metaCreatedAt}`).digest('hex').slice(0, 24);
   return path.join(metaDir, `orphan-${generation}.json`);
@@ -300,7 +233,6 @@ function parseLibraryOrphanState(raw: unknown): LibraryOrphanStateRecord | null 
   return null;
 }
 
-/** 老布局把 orphaned 写在 meta.json 里：只要字段存在就算孤立，形状不对时给安全兜底值。 */
 function legacyLibraryOrphaned(value: unknown): LibraryMeta['orphaned'] {
   if (value === undefined) return undefined;
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
@@ -317,7 +249,6 @@ const ORPHAN_MARKER_MAX_BYTES = 64 * 1024;
 const LIBRARY_META_MAX_BYTES = 64 * 1024;
 
 export interface BoundedSettingsReadOptions {
-  /** 仅供测试注入：传 null 模拟没有 O_NOFOLLOW 的平台（Windows）。 */
   noFollowFlag?: number | null;
 }
 
@@ -326,7 +257,6 @@ type BoundedSettingsReadOutcome =
   | { kind: 'missing' }
   | { kind: 'rejected'; reason: string; error: unknown };
 
-/** 与 readBoundedFile 的 sameInode 同口径：dev/ino 任一为 0（平台不提供）时不认身份相等。 */
 function sameSettingsInode(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
   if (a.dev === 0n || a.ino === 0n || b.dev === 0n || b.ino === 0n) return false;
   return a.dev === b.dev && a.ino === b.ino;
@@ -338,13 +268,6 @@ function settingsEntryRejected(detail: string): Error {
   });
 }
 
-/**
- * 容错版与严格版共用的底层有界读（唯一实现，避免两份逻辑漂移）：
- * - O_NONBLOCK 保 POSIX FIFO 不挂起；按块读到 limit+1 即拒绝，绝不超过 64 KiB；
- * - 没有 O_NOFOLLOW 的平台（Windows）open 会跟随链接：open 前先 lstat 拒绝链接/非普通文件，
- *   open 后再 lstat 并与句柄 stat 比对 dev/ino（对齐 readBoundedFile 的 sameInode），堵换文件窗口；
- * - open 的 ENOENT 只有 lstat 也 ENOENT 才算真正缺失，悬空链接绝不当作缺失。
- */
 async function readBoundedSettingsFileOutcome(
   file: string,
   limit: number,
@@ -375,7 +298,6 @@ async function readBoundedSettingsFileOutcome(
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== 'ENOENT') return { kind: 'rejected', reason: 'open-failed', error: err };
     if (noFollow !== null) return { kind: 'missing' };
-    // 无 O_NOFOLLOW 时悬空链接的 open 也是 ENOENT：只有目录项真正消失才算缺失。
     try {
       await fs.promises.lstat(file, { bigint: true });
     } catch (lstatErr) {
@@ -423,11 +345,6 @@ async function readBoundedSettingsFileOutcome(
   }
 }
 
-/**
- * 非阻塞有界读宿主元数据小文件：POSIX 带上 O_NONBLOCK，避免 FIFO/设备无写者时无限挂起；
- * 只接受普通文件且不超过 limit 字节，按块读到 limit+1 即拒绝。缺失/符号链接/超限/读失败
- * 一律返回 null（调用方按各自语义回退，绝不无限读取）。
- */
 export async function readBoundedSettingsFile(
   file: string,
   limit: number,
@@ -437,7 +354,6 @@ export async function readBoundedSettingsFile(
   return outcome.kind === 'ok' ? outcome.text : null;
 }
 
-/** meta.json 的宽松解析：形状不合法返回 null，调用方按缺失/损坏处理。 */
 function parseLibraryMeta(raw: string): LibraryMeta | null {
   try {
     const value = JSON.parse(raw) as LibraryMeta;
@@ -451,7 +367,6 @@ function parseLibraryMeta(raw: string): LibraryMeta | null {
   }
 }
 
-/** 读取指定代次的状态文件；缺失、超限、损坏或不是本代次都返回 null。 */
 async function readLibraryOrphanState(
   metaDir: string,
   ghostId: string,
@@ -472,13 +387,6 @@ async function readLibraryOrphanState(
   }
 }
 
-/**
- * 解析生效的 orphaned（LibraryVault.open 与 readLibraryOverviewCold 共用）：
- * - 只读当前 (ghostId, createdAt) 代次的状态文件，走非阻塞有界安全读（见 readBoundedSettingsFile）；
- *   'cleared' 直接屏蔽老布局 meta.json 里的 orphaned 字段，不再回写 meta.json；
- * - 代次文件缺失、损坏或绑定不匹配时回退 meta.json 里的老式 orphaned 字段（老版本存量库兼容）；
- * - 别的代次的文件物理路径不同，读写都碰不到它。
- */
 export async function readEffectiveLibraryOrphaned(
   metaDir: string,
   meta: { ghostId: string; createdAt: number; orphaned?: unknown },
@@ -490,18 +398,12 @@ export async function readEffectiveLibraryOrphaned(
 }
 
 
-/** 迁移等持久化决策用的读取失败：现存状态不可信时拒绝，绝不当作 cleared/没有标记。 */
 function orphanStateUnavailable(detail: string): Error {
   return Object.assign(new Error(`Library orphan state unavailable: ${detail}`), {
     code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE',
   });
 }
 
-/**
- * 严格版非阻塞有界读：与 readBoundedSettingsFile 共用同一底层实现（O_NOFOLLOW/O_NONBLOCK、64 KiB、
- * 无 O_NOFOLLOW 时的 lstat 拒绝与句柄身份复核），但只有真正缺失才返回 missing；其余 I/O 失败、
- * 符号链接、非普通文件、超限都抛出（迁移决策不能把失败或链接当清除）。
- */
 export async function readBoundedSettingsFileStrict(
   file: string,
   limit: number,
@@ -512,12 +414,6 @@ export async function readBoundedSettingsFileStrict(
   throw outcome.error;
 }
 
-/**
- * 迁移持久化决策走的严格解析（容错概览/open 不走这里）：
- * - 只有代次状态文件明确 ENOENT 才回退 meta.json 里的老式 orphaned 字段；
- * - 现存记录 I/O 失败、非普通文件、超限、畸形或代次不匹配一律抛错，调用方保留来源库重试；
- * - 合法记录：'orphaned' → {at,name}；'cleared' → undefined。
- */
 export async function readEffectiveLibraryOrphanedStrict(
   metaDir: string,
   meta: { ghostId: string; createdAt: number; orphaned?: unknown },
@@ -566,7 +462,6 @@ export async function readLibraryOverviewCold(
       () => fs.promises.readFile(metaPath, 'utf8'),
       {
         assertCurrent: () => true,
-        // 只读:锚定 meta 文件本身与 META_DIR、库根;退避期间被换就放弃,不读别处的 meta。
         anchorPaths: [metaPath, ...toRetryAnchorChain(root, metaPath)],
         delaysMs: OVERVIEW_COLD_RETRY_DELAYS_MS,
       },
@@ -590,12 +485,9 @@ export async function readLibraryOverviewCold(
       fileCount = usage?.files ?? 0;
       if (usage?.checkpoint === 'dirty') reason = 'usage-checkpoint-dirty';
     } catch {
-      /* 暂无可展示的账本（含 Win32 瞬时锁冲突时安全降级）。 */
     }
   } catch (error) {
     if (process.platform === 'win32' && (isWin32TransientFsError(error) || error instanceof TransientRetryAbortedError)) {
-      // 锚定的目录在退避期间被换同样按「暂时不可用」处理,下次重读再定。
-      // 降级为 readonly 而非 unavailable，避免设置页误触发“存储位置已变化”与破坏性“解除位置记录”按钮。
       state = 'readonly';
       reason = 'temporarily-unavailable';
     } else if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || fs.existsSync(root)) {
@@ -607,18 +499,10 @@ export async function readLibraryOverviewCold(
 }
 const TMP_DIR = 'tmp';
 
-/** Host-owned sibling staging is never a user Library entry, even after a crash. */
 export function isLibraryPublishTempName(name: string): boolean {
   return /^\.cindy-library-publish-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(name);
 }
 
-/**
- * Library 相对路径校验:isSafeGhostRelativePath 之上再拒 Windows 保留设备名、
- * 尾点段(Windows 落盘静默剥尾点,回执名与真身不一致),外加段数/总长上限。
- * 与 fsSlot.validateFsRelPath 同纪律、不同限额:Library 需要承载
- * canvases/<id>/assets/objects/<shard>/<hash> 深度,段数放到 32、总长放到 512。
- * 返回 null = 合法,否则人话原因。
- */
 export function validateLibraryRelPath(p: unknown, limits: LibraryLimits = DEFAULT_LIBRARY_LIMITS): string | null {
   if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "canvases/c1/assets/x.png")';
   if (p.length > limits.pathMaxChars) return `path 超长(上限 ${limits.pathMaxChars} 字符)`;
@@ -640,28 +524,16 @@ export function validateLibraryRelPath(p: unknown, limits: LibraryLimits = DEFAU
   return null;
 }
 
-/** 大小写折叠(Windows 路径不区分大小写;与 fsSlot 同实现,保持行为一致)。 */
 function foldCase(p: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
-/** target 是否落在 base 目录内(含 base 自身;两参都应是绝对路径)。 */
 function isInsideDir(base: string, target: string): boolean {
   const b = foldCase(path.resolve(base));
   const t = foldCase(path.resolve(target));
   return t === b || t.startsWith(b + path.sep);
 }
 
-/**
- * Win32 退避重试的目录链锚点:每个路径所在目录逐级向上直到库根(含库根)。
- * 任一级被换成 junction/symlink 都会让下层路径解析到别处,所以整条链都要在
- * 首次尝试前锚定、每次重试前复验(见 withWin32TransientRetry 的 anchorPaths)。
- */
-/**
- * win32 上记下目录链每一级的物理身份（不存在记为缺席；链接同时记解析后的目录），返回的函数复验它们未变：
- * 某级被换成同名新目录、缺席目录被别人建出、或存在的目录消失都返回 false。
- * 非 ENOENT/ENOTDIR 的读取失败 fail-closed。非 win32 不退避，恒为 true。
- */
 async function captureWin32DirChainSnapshot(dirs: readonly string[]): Promise<() => Promise<boolean>> {
   if (process.platform !== 'win32' || dirs.length === 0) return async () => true;
   const readIdentity = async (dir: string): Promise<string | null | undefined> => {
@@ -669,7 +541,6 @@ async function captureWin32DirChainSnapshot(dirs: readonly string[]): Promise<()
       const st = await fs.promises.lstat(dir, { bigint: true });
       const own = `${st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : 'o'}:${st.dev}:${st.ino}`;
       if (!st.isSymbolicLink()) return own;
-      // 链接项身份不随目标变化：再记下解析后的实际目录，目标被移走重建也能识别。
       const target = await fs.promises.stat(dir, { bigint: true });
       return `${own}>${target.isDirectory() ? 'd' : 'o'}:${target.dev}:${target.ino}`;
     } catch (err) {
@@ -706,10 +577,6 @@ function toRetryAnchorChain(root: string, ...absPaths: string[]): string[] {
   return [...chain];
 }
 
-/**
- * symlink 逃逸校验:找 target 最深的已存在祖先,realpath 后必须仍在 realBase 内
- * (base 内的 symlink 目录指向外面 → 组合路径逃出根,必须拦)。
- */
 async function resolvePathThroughAncestor(realBase: string, target: string): Promise<string | null> {
   let probe = target;
   for (;;) {
@@ -732,7 +599,6 @@ async function resolvePathThroughAncestor(realBase: string, target: string): Pro
   }
 }
 
-/** 解码写入内容(与 fsSlot.decodeContent 同策略:先按编码长度粗闸再解码)。 */
 function decodeContent(
   content: unknown,
   encoding: unknown,
@@ -758,7 +624,6 @@ function decodeContent(
   return { bytes };
 }
 
-/** Node fs 错误 → 结构化失败(ENOENT 收敛为 NOT_FOUND,其余原样带 message;Win32 重试耗尽透传 retryable)。 */
 function fsFailure(err: unknown, fallback: LibraryErrorCode, message: string): LibraryFailure {
   if (err instanceof TransientRetrySourceChangedError) {
     return { ok: false, errorCode: 'INTERNAL', message: '源文件在等待期间已变更，操作已中止' };
@@ -788,11 +653,6 @@ const fail = (
   ...(extra?.reason !== undefined ? { reason: extra.reason } : {}),
 });
 
-/**
- * `dev + ino` 是 policy-checked 路径与已打开 fd 之间的稳定身份。ino=0 表示
- * 平台/文件系统不报告 inode(部分 Windows / 网络盘)——身份不可用,fail-closed,
- * 禁止 `0n === 0n` 静默过闸。与 fileReadBytes.isSameFileObject 同口径。
- */
 function isSameLibraryFileObject(expected: LibraryFileIdentity, actual: LibraryFileIdentity): boolean {
   return expected.ino !== 0n && expected.dev === actual.dev && expected.ino === actual.ino;
 }
@@ -814,7 +674,6 @@ async function readDatabaseFileIdentity(databasePath: string): Promise<DatabaseF
   }
 }
 
-/** ino=0（部分网络盘拿不到稳定身份）时只比是否存在与类型，不误拒存量卷。 */
 function isSameDatabaseFile(before: DatabaseFileIdentity, after: DatabaseFileIdentity): boolean {
   if (!before.exists || !after.exists) return before.exists === after.exists;
   if (before.isFile !== after.isFile) return false;
@@ -827,14 +686,12 @@ function toStagedIdentity(st: fs.BigIntStats): StagedIdentity {
   return { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs };
 }
 
-/** 磁盘上的文件是否仍是记下的暂存文件；ino=0(部分网络盘拿不到稳定身份)时只比大小与修改时间，不误拒存量卷。 */
 function matchesStagedIdentity(st: fs.BigIntStats | null, expected: StagedIdentity | undefined): boolean {
   return expected !== undefined && st !== null && st.isFile()
     && st.size === expected.size && st.mtimeNs === expected.mtimeNs
     && (expected.ino === 0n || (st.dev === expected.dev && st.ino === expected.ino));
 }
 
-/** 在途分块流。tmp 文件独占创建,Commit 前 title 停在 staging 区。 */
 interface ActiveStream {
   streamId: string;
   relPath: string;
@@ -842,18 +699,8 @@ interface ActiveStream {
   totalBytes: number;
   sha256Declared: string | null;
   hash: crypto.Hash;
-  /** 首次进入提交阶段后缓存的 sha256，供可重试 writeCommit 复用，避免重复调用 Hash.digest()。 */
   digestHex?: string;
-  /**
-   * 暂存文件（tmpAbs）当前应有的身份：writeBegin 建档、每次 writeChunk 追加后更新。
-   * stream.hash 只对应本流收下的字节，追加前、提交各等待点之后与发布后都要复验磁盘上的
-   * 仍是这个文件（同一对象、大小、修改时间），否则 fail-closed，不发布、不回执摘要。
-   */
   stagedIdentity?: StagedIdentity;
-  /**
-   * writeBegin 建档时锚定的暂存目录链（win32）。流可能跨多次 writeCommit 保留，两次调用之间
-   * 目录链被换成库外链接时，中止流不能沿旧路径删 tmpAbs；每次中止都复用这份锚点，不重新建立信任。
-   */
   isChainCurrent: () => Promise<boolean>;
   written: number;
   nextSeq: number;
@@ -861,13 +708,6 @@ interface ActiveStream {
   lastAt: number;
 }
 
-/**
- * LibraryVault — 单个 (owner × plugin) Library 的文件层实现。
- *
- * 并发模型:全部**变更类**操作(write 系/mkdir/delete/rename/meta/usage)经
- * runSerialized 串行——配额/用量判定与实际落盘之间不允许并发窗口(fsSlot 的
- * 已知缺口);读操作不串行(纯函数于账本快照)。
- */
 export class LibraryVault {
   private readonly limits: LibraryLimits;
   private readonly now: () => number;
@@ -875,12 +715,10 @@ export class LibraryVault {
   private opened = false;
   private invalidating = false;
   private invalidated = false;
-  /** Absolute parent dirs created by recursive mkdir of a missing root; fsync these before claiming durable. */
   private createdAncestorDirs: string[] = [];
   private state: LibraryState = 'ready';
   private unavailableReason: string | null = null;
   private readonlyReason: string | null = null;
-  /** 用量保险丝触发(扫描条数超限):fail closed 拒写,读照常。 */
   private usageTripped = false;
   private usageScanIncomplete = false;
   private usage: UsageLedger = { files: 0, bytes: 0, updatedAt: 0, mutations: 0 };
@@ -893,7 +731,6 @@ export class LibraryVault {
   private usagePrepareFailed = false;
   private meta: LibraryMeta | null = null;
   private readonly streams = new Map<string, ActiveStream>();
-  /** 变更串行链(runSerialized 维护)。 */
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: LibraryVaultDeps) {
@@ -901,7 +738,6 @@ export class LibraryVault {
     this.now = deps.now ?? (() => Date.now());
   }
 
-  /** 变更类操作串行化:后到操作排队在前序完成(无论成败)之后。 */
   private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.chain.then(fn, fn);
     this.chain = next.catch(() => {});
@@ -928,7 +764,6 @@ export class LibraryVault {
     return fsFailure(err, 'INTERNAL', message);
   }
 
-  /** mkdir -p that records newly created ancestor dirs (deepest first) so their parent entries can be fsynced. */
   private async mkdirRecordingCreated(absDir: string): Promise<string[]> {
     const target = path.resolve(absDir);
     const created: string[] = [];
@@ -978,11 +813,6 @@ export class LibraryVault {
     }
   }
 
-  /**
-   * Fsync parents of directories created when open() first minted this root.
-   * Syncing the root inode is not the same as syncing the parent directory entry.
-   * Windows still reports fsynced:false after the same path checks.
-   */
   async fsyncCreatedAncestors(): Promise<LibraryResult<{ fsynced: boolean }>> {
     if (!this.opened) return fail('LIBRARY_UNAVAILABLE', 'Library 未打开(先调用 open)');
     if (this.createdAncestorDirs.length === 0) {
@@ -1001,7 +831,6 @@ export class LibraryVault {
     if (process.platform !== 'win32' && !anyUnsynced) this.createdAncestorDirs = [];
     return { ok: true as const, fsynced: !anyUnsynced };
   }
-  /** Custom roots must not recreate a vanished or replaced user-selected parent. keep files stay in the renamed-away directory. */
   private customRootUnavailable(
     reason: 'disk-missing' | 'binding-moved' = 'disk-missing',
   ): LibrarySuccess<{ state: LibraryState; reason: string | null; usedBytes: number; fileCount: number }> {
@@ -1040,7 +869,6 @@ export class LibraryVault {
     }
   }
 
-  /** Path vs held parent inode vs grant after fd-relative create. */
   private async assertHeldCustomParent(held: {
     dev: bigint;
     ino: bigint;
@@ -1059,12 +887,6 @@ export class LibraryVault {
     }
   }
 
-  /* ── 打开与状态 ─────────────────────────────────────────────────── */
-
-  /**
-   * 打开(幂等):建目录骨架 → 读/建 meta → 清理超龄 staging 残渣 → 读/扫
-   * 用量账本。meta 存在但读不出/不合法 → unavailable(corrupt),**不重建**。
-   */
   async open(): Promise<LibraryResult<{ state: LibraryState; reason: string | null; usedBytes: number; fileCount: number }>> {
     return this.runSerialized(async () => {
       if (this.invalidated) {
@@ -1112,8 +934,6 @@ export class LibraryVault {
               this.meta = existing.meta;
               if (existing.usage) customUsage = existing.usage;
             } else if (existing.code === 'MISSING') {
-              // Same vault already had a live custom tree, or binding says this
-              // ghost dir was created before: do not mkdir an empty replacement.
               if (this.meta || this.deps.allowCustomInit === false) {
                 return this.customRootUnavailable('disk-missing');
               }              const tree = await (this.deps.initCustomTree ?? initCustomLibraryTree)({
@@ -1152,7 +972,6 @@ export class LibraryVault {
               try {
                 await parentHandle.close();
               } catch {
-                /* still close */
               }
             }
           }
@@ -1172,7 +991,6 @@ export class LibraryVault {
       }
       const customOpen = (this.deps.locationKind ?? 'default') === 'custom';
 
-      // meta:已存在必须可解析(不可用 ≠ 空);不存在则首建。custom 首次 open 用 held-fd 已写的 meta,不再 path 写。
       if (!this.meta) {
       try {
         const raw = await fs.promises.readFile(this.metaFile, 'utf8');
@@ -1208,7 +1026,6 @@ export class LibraryVault {
 
       if (!customOpen) await this.sweepStaleTmp();
 
-      // 孤立标记单独存放；只在内存里合并，绝不回写 meta.json（旧快照不能覆盖并发替换的新对象）。
       if (this.meta) {
         const orphaned = await readEffectiveLibraryOrphaned(this.metaDir, this.meta);
         this.meta = {
@@ -1251,8 +1068,6 @@ export class LibraryVault {
       }
       this.opened = true;
       if (this.state === 'unavailable') {
-        // 上次 open 判过 corrupt 的进程内状态不跨实例;这里防御性复位,
-        // 以本次实测为准。
         this.state = 'ready';
         this.unavailableReason = null;
       }
@@ -1273,7 +1088,6 @@ export class LibraryVault {
     return this.usagePrepareFailed ? 'usage-checkpoint-io' : null;
   }
 
-  /** status:状态 + 占用 + 磁盘余量 + 软水位(软水位仅告警,不阻断写)。 */
   async status(): Promise<LibraryResult<{
     state: LibraryState;
     reason: string | null;
@@ -1309,8 +1123,6 @@ export class LibraryVault {
     };
   }
 
-  /* ── 写前公共闸 ─────────────────────────────────────────────────── */
-
   private requireWritable(checkUsage = true): LibraryFailure | null {
     if (this.state === 'unavailable') {
       return fail('LIBRARY_UNAVAILABLE', `Library 不可用(${this.unavailableReason ?? 'io'});不会当作空库处理`);
@@ -1327,7 +1139,6 @@ export class LibraryVault {
     return null;
   }
 
-  /** 磁盘保留水位检查(余量未知时跳过,依赖 ENOSPC 兜底)。 */
   private async checkDiskReserve(extraBytes: number): Promise<LibraryFailure | null> {
     if (!this.deps.getDiskFreeBytes) return null;
     let free: number | null = null;
@@ -1342,7 +1153,6 @@ export class LibraryVault {
     return null;
   }
 
-  /** 解析并校验相对路径 → 绝对目标;含越界与祖先 symlink 收敛检查。 */
   private async resolveTarget(relPath: string): Promise<{ target: string; realBase: string; usageTarget: string } | LibraryFailure> {
     const base = this.root;
     let realBase: string;
@@ -1360,7 +1170,6 @@ export class LibraryVault {
     return { target, realBase, usageTarget: path.join(base, path.relative(realBase, realTarget)) };
   }
 
-  /** 目标本身不得是 symlink(不穿透);返回 stat 或 null(不存在)。仅用于类型/体积/mtime 检查。 */
   private async lstatTarget(target: string): Promise<fs.Stats | null> {
     try {
       return await fs.promises.lstat(target);
@@ -1369,10 +1178,6 @@ export class LibraryVault {
     }
   }
 
-  /**
-   * dev/ino 身份复验专用 bigint lstat:Windows NTFS 64 位 File ID 超过 2^53 时,
-   * 默认 numeric Stats 会在 IEEE-754 float64 舍入下把相邻的不同文件比成相等。
-   */
   private async lstatTargetBigInt(target: string): Promise<fs.BigIntStats | null> {
     try {
       return await fs.promises.lstat(target, { bigint: true });
@@ -1381,10 +1186,6 @@ export class LibraryVault {
     }
   }
 
-  /**
-   * 读路径 bigint lstat(可注入)。生产走 lstat({bigint:true}),不存在返回 null。
-   * 打开器保持私有,不作为 Agent 工具导出。
-   */
   private async lstatIdentityForRead(target: string): Promise<LibraryFileIdentity | null> {
     if (this.deps.lstatForRead) return this.deps.lstatForRead(target);
     try {
@@ -1394,10 +1195,6 @@ export class LibraryVault {
     }
   }
 
-  /**
-   * 读路径打开:O_RDONLY|O_NOFOLLOW,失败不得回落 `open(path,'r')`。
-   * 生产包一层 FileHandle;单测可注入。打开器不导出。
-   */
   private async openReadHandle(target: string, flags: number): Promise<LibraryReadHandle> {
     if (this.deps.openForRead) return this.deps.openForRead(target, flags);
     const fh = await fs.promises.open(target, flags);
@@ -1408,12 +1205,6 @@ export class LibraryVault {
     };
   }
 
-  /* ── 原子写核心 ─────────────────────────────────────────────────── */
-
-  /**
-   * 重试等待窗口内复验目标路径边界:祖先目录被换成指向根外(或根内别处)的
-   * junction/symlink 时,重新解析结果与首次解析不一致,必须中止,不沿用旧 target。
-   */
   private async isTargetBoundaryCurrent(boundary: LibraryTargetBoundary): Promise<boolean> {
     const current = await this.resolveTarget(boundary.relPath);
     return 'target' in current
@@ -1471,13 +1262,6 @@ export class LibraryVault {
     };
   }
 
-  /**
-   * 原子落盘:tmp 独占创建(wx)→ 写 → fsync → rename/link 就位 → identity
-   * (dev/ino)复验。ifNotExists 用 link+EEXIST(原子排他);覆盖用 rename
-   * (libuv 在 Windows 走 MoveFileEx REPLACE_EXISTING,同为原子替换)。
-   * 目录 fsync 在 Windows 不可用(无法 open 目录 fd),跨平台只保证文件体
-   * fsync——崩溃最坏留 tmp 残渣(sweepStaleTmp 清理),不留半成品于终位。
-   */
   private async atomicWrite(
     target: string,
     bytes: Buffer,
@@ -1501,8 +1285,6 @@ export class LibraryVault {
       boundaries: opts.boundary ? [opts.boundary] : undefined,
     });
     let isTmpChainCurrent: () => Promise<boolean> = async () => true;
-    // 退避窗口内 tmp 所在目录链可能被换成库外 junction：清理前复验目录链，不再可信时保留残片
-    // （sweepStaleTmp 之后会清），不沿旧路径删到库外同名文件。链未变时该随机名只可能是本次残片。
     const unlinkOwnTmp = async (): Promise<void> => {
       if (!(await isTmpChainCurrent())) {
         this.deps.log?.warn('library atomicWrite tmp cleanup skipped: tmp directory chain replaced');
@@ -1536,15 +1318,12 @@ export class LibraryVault {
       } else {
         await renameWithTransientRetry(tmp, target, {
           assertCurrent: guard.assertCurrent,
-          // 首次 open 写 meta 时 usageDirectory 尚未建立,guard 不复验账本目录;
-          // 目录链锚点不依赖它,META_DIR 与库根在首次尝试前就锚定。
           anchorPaths: toRetryAnchorChain(this.root, tmp, target),
         });
       }
       const after = await this.lstatTargetBigInt(target);
       if (!after || !after.isFile() || after.dev !== openedStat.dev || after.ino !== openedStat.ino) {
         if (opts.trackUsage) this.usageNeedsRescan = true;
-        // 就位后被换(或落到了非预期对象):如实报内部错误,不静默。
         return fail('INTERNAL', '写入就位校验失败(目标 identity 不一致)');
       }
       renameVerified = !opts.ifNotExists;
@@ -1560,7 +1339,6 @@ export class LibraryVault {
     }
   }
 
-  /** 元数据/账本小文件写(meta 目录内,自身也走原子写)。 */
   private async writeJsonAtomic(absFile: string, value: unknown): Promise<LibraryResult<{ dev: bigint; ino: bigint }>> {
     return this.atomicWrite(absFile, Buffer.from(JSON.stringify(value, null, 2), 'utf8'));
   }
@@ -1613,10 +1391,6 @@ export class LibraryVault {
     }
   }
 
-  /**
-   * 首次业务变更前写脏标记。脏标记落盘可能在 win32 瞬时锁上退避等待;等待后
-   * 调用方沿用的已解析目标可能已被换成指向根外的链接,故落盘后复验 boundaries。
-   */
   private async prepareUsageMutationUnlocked(
     assertCurrent?: LibraryAssertCurrent,
     boundaries: readonly LibraryTargetBoundary[] = [],
@@ -1624,8 +1398,6 @@ export class LibraryVault {
   ): Promise<LibraryFailure | null> {
     this.usageChanged = true;
     if (!this.usageDirtyOnDisk) {
-      // 脏标记在 win32 上可能退避等待：等待期间业务目标的某级目录被移走、同路径重建普通目录时
-      // 路径字符串与 realpath 都不变，boundaries 复验识别不了；先记下目录链物理身份，等待后再比。
       const isTargetChainCurrent = await captureWin32DirChainSnapshot(
         toRetryAnchorChain(this.root, ...boundaries.map((boundary) => boundary.target), ...anchorTargets),
       );
@@ -1710,7 +1482,6 @@ export class LibraryVault {
     }
   }
 
-  /** 清理超龄 staging 残渣(崩溃遗留;龄 > tmpMaxAgeMs)。 */
   private async sweepStaleTmp(): Promise<void> {
     const cutoff = this.now() - this.limits.tmpMaxAgeMs;
     let entries: fs.Dirent[];
@@ -1720,19 +1491,16 @@ export class LibraryVault {
       return;
     }
     for (const entry of entries) {
-      if (!entry.isFile()) continue; // 非普通条目不动(对齐受管根纪律)
+      if (!entry.isFile()) continue;
       const full = path.join(this.tmpDir, entry.name);
       try {
         const st = await fs.promises.stat(full);
         if (st.mtimeMs < cutoff) await fs.promises.unlink(full);
       } catch {
-        /* 竞态,跳过 */
       }
     }
   }
 
-  /** 用量全量扫描(条数保险丝;触发 fail closed,见 requireWritable)。
-   *  宿主命名空间 .cindy-library/ 不计入——那是 meta/账本/staging,不是插件作品。 */
   private async scanUsageUnlocked(): Promise<{ files: number; bytes: number; tripped: boolean; incomplete: boolean }> {
     let files = 0;
     let bytes = 0;
@@ -1751,7 +1519,7 @@ export class LibraryVault {
       }
       for (const entry of entries) {
         if (isLibraryPublishTempName(entry.name)) continue;
-        if (dir === this.root && entry.name === META_DIR) continue; // 宿主命名空间不入账
+        if (dir === this.root && entry.name === META_DIR) continue;
         if (++visited > this.limits.usageScanFuse) return { files: 0, bytes: 0, tripped: true, incomplete: false };
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) stack.push(full);
@@ -1774,8 +1542,6 @@ export class LibraryVault {
     return { files, bytes, tripped: false, incomplete: false };
   }
 
-  /* ── 文件操作 ───────────────────────────────────────────────────── */
-
   async read(req: { path: unknown; encoding?: unknown; offset?: unknown; length?: unknown }): Promise<LibraryResult<{ path: string; content: string; encoding: 'utf8' | 'base64'; bytes: number; sha256: string }>> {
     if (!this.opened) return fail('LIBRARY_UNAVAILABLE', 'Library 未打开(先调用 open)');
     const reason = validateLibraryRelPath(req.path, this.limits);
@@ -1786,8 +1552,6 @@ export class LibraryVault {
     }
     const resolved = await this.resolveTarget(relPath);
     if (!('target' in resolved)) return resolved;
-    // policy-checked 路径的 bigint 身份;打开后再用同 fd fstat 复核。
-    // O_NOFOLLOW 只护最终分量;祖先换链靠 dev/ino(ino=0 fail-closed)。
     const expected = await this.lstatIdentityForRead(resolved.target);
     if (!expected) return fail('NOT_FOUND', `文件不存在:${relPath}`);
     if (!expected.isFile()) return fail('PATH_INVALID', `不是文件:${relPath}`);
@@ -1858,7 +1622,6 @@ export class LibraryVault {
         boundary,
       });
       if (!w.ok) return w;
-      // 用量增量记账(files/bytes);覆盖写扣除旧体积。
       this.accountFileUsageChange(resolved.usageTarget, st?.isFile() ? st.size : null, decoded.bytes.byteLength);
       await this.recordUsageMutationUnlocked(req.assertCurrent);
       return {
@@ -1938,7 +1701,6 @@ export class LibraryVault {
 
   async writeChunk(req: { streamId: unknown; seq: unknown; content: unknown; encoding?: unknown }): Promise<LibraryResult<{ accepted: number }>> {
     if (!this.opened) return fail('LIBRARY_UNAVAILABLE', 'Library 未打开(先调用 open)');
-    // 分块也走串行链:seq 判定与追加落盘之间不允许并发窗口(并发同 seq 会双写)。
     return this.runSerialized(async () => {
       const gate = this.requireWritable();
       if (gate) return gate;
@@ -1961,7 +1723,6 @@ export class LibraryVault {
         const fh = await fs.promises.open(stream.tmpAbs, 'a');
         let handleSt: fs.BigIntStats | null = null;
         try {
-          // 两块之间暂存文件可能被替换：追加前确认打开的仍是上一块写完的那个文件。
           if (!matchesStagedIdentity(await fh.stat({ bigint: true }), stream.stagedIdentity)) {
             stagedChanged = true;
           } else {
@@ -1996,7 +1757,6 @@ export class LibraryVault {
     });
   }
 
-  /** Host-only streaming import. The public writeBegin contract still requires an exact length. */
   async importStream(req: {
     path: string;
     source: AsyncIterable<Uint8Array>;
@@ -2049,8 +1809,6 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('STREAM_INVALID', `字节数不完整(已收 ${stream.written} / 声明 ${stream.totalBytes})`);
       }
-      // 与 write 一致：检查点落盘前先解析目标并作为边界传入，检查点会在等待前锚定目标目录链、
-      // 等待后复验；否则等待期间目标父目录被同路径重建时，下面的 resolveTarget 会把新目录当成可信。
       const preResolved = await this.resolveTarget(stream.relPath);
       if (!('target' in preResolved)) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
@@ -2067,15 +1825,11 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return checkpoint;
       }
-      // 暂存目录链在 writeBegin 时已锚定：上次提交保留流后、或本次检查点等待期间，暂存目录若被换成
-      // 库外链接，后续搬运与归位都会落到库外；只撤销内存流、保留残片，不再消费暂存路径。
       if (!(await stream.isChainCurrent())) {
         await this.abortStreamUnlocked(stream.streamId, { keepFile: true }).catch(() => {});
         this.deps.log?.warn('library writeCommit aborted: stream directory chain replaced');
         return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
       }
-      // 暂存文件身份在 writeBegin/writeChunk 时已记下：用量检查点退避、两次提交之间等任何等待后，
-      // 磁盘上的必须仍是收字节的那个文件，否则摘要不对应磁盘字节。
       if (!matchesStagedIdentity(await this.lstatTargetBigInt(stream.tmpAbs), stream.stagedIdentity)) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('INTERNAL', '暂存文件在等待期间已变更，分块提交已中止');
@@ -2086,7 +1840,6 @@ export class LibraryVault {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
         return fail('STREAM_INVALID', 'sha256 校验失败(声明值与实际字节不一致)');
       }
-      // fsync staging 后走与 write 相同的就位+复验路径。
       let syncedStaged = false;
       try {
         const fh = await fs.promises.open(stream.tmpAbs, 'r+');
@@ -2117,26 +1870,18 @@ export class LibraryVault {
       });
       let published = false;
       let movedToPublishing = false;
-      // 待发布文件本体身份：退避期间它可能被同目录的其他进程原子替换，
-      // 重试或归位前必须复核仍是最初暂存的那个普通文件，否则会把替换内容
-      // 发布出去却回执原流缓存的 sha256。
       let publishingIdentity: LibraryFileIdentity | null = null;
       let publishingChanged = false;
       const isPublishingIdentityCurrent = async (): Promise<boolean> => {
         const current = await this.lstatTargetBigInt(publishing);
         const ok = publishingIdentity !== null && current !== null && current.isFile()
           && current.size === BigInt(stream.totalBytes)
-          // ino=0(部分网络盘拿不到稳定身份)时只保留类型与大小复验，不误拒存量卷。
           && (publishingIdentity.ino === 0n
             || isSameLibraryFileObject(publishingIdentity, toLibraryFileIdentity(current)));
         if (!ok) publishingChanged = true;
         return ok;
       };
-      // 待发布文件与暂存文件所在的目录链：mkdir 之后、首次搬运前锚定。退避窗口内任一级被换成
-      // 库外 junction 时，归位与清理都不再沿旧路径执行（否则会改动/删除库外同名文件）。
       let isPublishChainCurrent: () => Promise<boolean> = async () => true;
-      // 首次搬运进入退避后才可能出现目录链被换：此后的流中止先复验链，被换时只撤销内存流、保留残片，
-      // 不沿旧路径删 stream.tmpAbs（否则会删掉库外同名文件）。
       const abortStreamAfterRetry = async (): Promise<void> => {
         if (await isPublishChainCurrent()) {
           await this.abortStreamUnlocked(stream.streamId).catch(() => {});
@@ -2150,14 +1895,11 @@ export class LibraryVault {
         await fs.promises.mkdir(path.dirname(resolved.target), { recursive: true });
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         isPublishChainCurrent = await captureWin32RetryAnchors(toRetryAnchorChain(this.root, stream.tmpAbs, publishing));
-        // Native Windows replacement requires distinct siblings. A cross-volume
-        // mount fails this rename before touching the destination; never copy over it.
         await renameWithTransientRetry(stream.tmpAbs, publishing, {
           assertCurrent: guard.assertCurrent,
           anchorPaths: toRetryAnchorChain(this.root, stream.tmpAbs, publishing),
         });
         movedToPublishing = true;
-        // 搬到待发布名后锚定回 writeChunk 记下的身份：fsync 之后到搬运完成之间的替换在这里拦下。
         const stagedSt = await this.lstatTargetBigInt(publishing);
         if (stagedSt === null || !matchesStagedIdentity(stagedSt, stream.stagedIdentity)) {
           publishingChanged = true;
@@ -2203,7 +1945,6 @@ export class LibraryVault {
               return fail('INTERNAL', '待发布文件在等待期间已变更，分块提交已中止');
             }
             try {
-              // 把待发布临时文件归位回 stream.tmpAbs，保留字节、流状态与缓存摘要供同 streamId 重试。
               await fs.promises.rename(publishing, stream.tmpAbs);
               movedToPublishing = false;
               bytesPreserved = true;
@@ -2225,8 +1966,6 @@ export class LibraryVault {
         const failure = this.tmpFailure(err, '分块提交失败(主机 IO 错误)');
         return fail(failure.errorCode, failure.message, failure.reason ? { reason: failure.reason } : undefined);
       } finally {
-        // win32 退避后沿旧路径清理前复验目录链；链被换就保留残片，不删到库外同名文件。
-        // 链未变时该随机名只可能是本次残片（含被替换的待发布文件），照旧清掉，不留在用户目录。
         if (movedToPublishing && !(await isPublishChainCurrent())) {
           if (published) this.usageNeedsRescan = true;
           this.deps.log?.warn('library writeCommit publish temp cleanup skipped: directory chain replaced');
@@ -2239,7 +1978,6 @@ export class LibraryVault {
           });
         }
       }
-      // 回执摘要前最后一道：目标必须就是暂存的那个文件(rename 保留对象身份与修改时间)。
       const after = await this.lstatTargetBigInt(resolved.target);
       if (!after || !after.isFile()) {
         this.usageNeedsRescan = true;
@@ -2258,14 +1996,12 @@ export class LibraryVault {
     });
   }
 
-  /** Active writeBegin reservations (declared totalBytes). Staging uses this for hard 8GiB accounting. */
   pendingStreamReservationBytes(): number {
     let total = 0;
     for (const stream of this.streams.values()) total += stream.totalBytes;
     return total;
   }
 
-  /** Leftover .cindy-library/tmp files. ENOENT = 0; permission/corrupt/symlink fail closed. */
   async tmpResidueBytes(): Promise<LibraryResult<{ bytes: number }>> {
     let entries: fs.Dirent[];
     try {
@@ -2296,11 +2032,6 @@ export class LibraryVault {
     return { ok: true as const, bytes };
   }
 
-  /**
-   * Fsync a library-relative directory after durable rename.
-   * Reuses resolveTarget identity (symlink/root guard). POSIX failure is not durable.
-   * Windows cannot open a directory fd — returns fsynced:false after the same path checks.
-   */
   async fsyncDir(relPath: unknown = ''): Promise<LibraryResult<{ fsynced: boolean }>> {
     if (!this.opened) return fail('LIBRARY_UNAVAILABLE', 'Library 未打开(先调用 open)');
     const rel = relPath === '' || relPath === undefined || relPath === null ? '' : String(relPath);
@@ -2323,17 +2054,13 @@ export class LibraryVault {
 
   async writeAbort(req: { streamId: unknown }): Promise<LibraryResult<{ aborted: boolean }>> {
     const stream = typeof req.streamId === 'string' ? this.streams.get(req.streamId) : undefined;
-    if (!stream) return { ok: true as const, aborted: false }; // 幂等
+    if (!stream) return { ok: true as const, aborted: false };
     return this.runSerialized(async () => {
       await this.abortStreamUnlocked(stream.streamId).catch(() => {});
       return { ok: true as const, aborted: true };
     });
   }
 
-  /**
-   * 关闭句柄后用路径 lstat 取修改时间(Windows 可能在关句柄时才刷新)，并确认它仍是刚才那个句柄的
-   * 文件对象且大小符合预期；不符返回 null。
-   */
   private async captureStagedIdentityUnlocked(
     tmpAbs: string,
     handleSt: fs.BigIntStats,
@@ -2358,7 +2085,6 @@ export class LibraryVault {
     await fs.promises.unlink(stream.tmpAbs).catch(() => {});
   }
 
-  /** 闲置超时残流清扫(挂在 writeBegin 的串行链上)。 */
   private async sweepIdleStreamsUnlocked(): Promise<void> {
     const cutoff = this.now() - this.limits.streamIdleTimeoutMs;
     for (const stream of Array.from(this.streams.values())) {
@@ -2444,7 +2170,7 @@ export class LibraryVault {
     const entries: Array<{ path: string; kind: 'file' | 'dir'; bytes: number; mtime: number }> = [];
     let hasMore = false;
     const push = (rel: string, kind: 'file' | 'dir', bytes: number, mtime: number): boolean => {
-      if (afterPath !== null && rel <= afterPath) return true; // 游标之前:跳过但继续走
+      if (afterPath !== null && rel <= afterPath) return true;
       if (entries.length >= limit) {
         hasMore = true;
         return false;
@@ -2479,8 +2205,6 @@ export class LibraryVault {
           }
         }
       } else {
-        // 递归:先收集全部相对路径(不 stat),全局排序后按游标切片,只为当页
-        // 条目取 stat——游标续页要求全局字典序,DFS 逐层排序拼不出全局序。
         const all: Array<{ rel: string; abs: string; isDir: boolean }> = [];
         const stack: string[] = [listRoot];
         while (stack.length > 0) {
@@ -2493,7 +2217,7 @@ export class LibraryVault {
           }
           for (const entry of dirents) {
             if (isLibraryPublishTempName(entry.name)) continue;
-            if (dir === base && entry.name === META_DIR) continue; // 宿主命名空间不可见
+            if (dir === base && entry.name === META_DIR) continue;
             const full = path.join(dir, entry.name);
             const rel = path.relative(base, full).split(path.sep).join('/');
             if (entry.isDirectory()) {
@@ -2544,11 +2268,7 @@ export class LibraryVault {
       const resolved = await this.resolveTarget(relPath);
       if (!('target' in resolved)) return resolved;
       const st = await this.lstatTarget(resolved.target);
-      if (!st) return { ok: true as const, path: relPath, existed: false }; // 幂等
-      // 目标本体身份(bigint dev/ino):退避等待期间编辑器原子替换同名文件时,
-      // 祖先边界仍一致,只有本体身份能识别「已不是当初要删的那个对象」。
-      // 只有确认的 ENOENT 才算「不存在」;EPERM 等瞬时 I/O 错误必须报失败,
-      // 否则调用方会把未删除的原件当成已删除(staging 会接着清掉 manifest)。
+      if (!st) return { ok: true as const, path: relPath, existed: false };
       let stId: fs.BigIntStats;
       try {
         stId = await fs.promises.lstat(resolved.target, { bigint: true });
@@ -2564,7 +2284,6 @@ export class LibraryVault {
         return current !== null
           && current.isDirectory() === stId.isDirectory()
           && current.isSymbolicLink() === stId.isSymbolicLink()
-          // ino=0(部分网络盘拿不到稳定身份)时无从比对,只保留类型复验,不误拒删除。
           && (stId.ino === 0n || isSameLibraryFileObject(expectedTarget, toLibraryFileIdentity(current)));
       };
       const boundaries = [{ relPath, target: resolved.target, usageTarget: resolved.usageTarget }];
@@ -2594,7 +2313,6 @@ export class LibraryVault {
           try {
             await withWin32TransientRetry(
               () => fs.promises.rm(resolved.target, { recursive: true, force: false }),
-              // 目标本体由 guard 里的 dev/ino 复验锚定(目录内容会变,不比大小/修改时间)。
               { assertCurrent: guard.assertCurrent, anchorPaths: toRetryAnchorChain(this.root, resolved.target) },
             );
           } catch (err) {
@@ -2630,7 +2348,6 @@ export class LibraryVault {
           }
         }
       } else if (st.isFile() || st.isSymbolicLink()) {
-        // 库内 symlink(插件造不出来,但磁盘可能有):unlink 链接本身,不穿透。
         try {
           await withWin32TransientRetry(
             () => fs.promises.unlink(resolved.target),
@@ -2644,8 +2361,6 @@ export class LibraryVault {
           return this.tmpFailure(err, '删除文件失败(主机 IO 错误)');
         }
         this.accountFileUsageChange(resolved.usageTarget, st.isFile() ? st.size : null, null);
-        // 空目录剪枝(向上 rmdir 到根为止,遇非空即停):不剪则目录残骸永久
-        // 计入用量扫描(与 fsSlot 同教训)。
         let dir = path.dirname(resolved.target);
         while (isInsideDir(this.root, dir) && foldCase(dir) !== foldCase(path.resolve(this.root))) {
           try {
@@ -2746,11 +2461,6 @@ export class LibraryVault {
         }
         return true;
       };
-      // 检查点(usage.json 脏标记)落盘可能经历 Win32 退避;首次 link/rename 不走
-      // 重试回调,须在此复验源仍是当初那个普通文件,否则会把替换物覆到目标上。
-      // (会话/祖先边界已由检查点复验,这里只补源本体身份。)
-      // ino=0 的卷(部分 Windows/网络盘)无稳定身份:首次校验只要求源仍是普通文件,
-      // 保留存量兼容;真正经历退避的重试路径仍 fail-closed。
       const sourceStillValid = expectedSrc.ino === 0n
         ? (await this.lstatTargetBigInt(src.target))?.isFile() === true
         : await isSourceIdentityCurrent();
@@ -2774,17 +2484,12 @@ export class LibraryVault {
             anchorPaths: moveAnchors,
           });
         } else {
-          // 原子排他:link 失败 EEXIST = 目标刚被并发创建;成功后 unlink 源。
-          // link+unlink 两步之间崩溃会留下两份同容文件(内容不变,无损坏),
-          // 下次覆盖写/rename 自愈——比「先查再 rename」的 TOCTOU 窗口安全。
           await withWin32TransientRetry(() => fs.promises.link(src.target, dst.target), {
             assertCurrent: assertSourceIdentityCurrent,
             sourcePath: src.target,
             anchorPaths: moveAnchors,
           });
           linked = true;
-          // 重试 unlink 前还须确认目标仍是刚链接的同一对象:退避期间目标被替换时,
-          // 源是原内容的最后一份副本,删掉即丢数据,应保留源并中止。
           await withWin32TransientRetry(() => fs.promises.unlink(src.target), {
             assertCurrent: async () => {
               if (!(await assertSourceIdentityCurrent())) return false;
@@ -2819,19 +2524,14 @@ export class LibraryVault {
         this.usageNeedsRescan = true;
         return fail('INTERNAL', '重命名就位校验失败(identity 不一致)');
       }
-      // 账本:文件数不变;覆盖替换时扣掉被替换文件的体积与计数。
       const fileBytes = Number(st.size);
       this.accountFileUsageChange(src.usageTarget, fileBytes, null);
       this.accountFileUsageChange(dst.usageTarget, prior?.isFile() ? prior.size : null, fileBytes);
-      // 账本落盘可能经历 Win32 退避;期间源祖先乃至库根本身若被换成库外链接,沿旧路径剪枝会删到
-      // 库外空目录。库根整体被换时重新解析的路径字符串不变,边界复验识别不了,故先记下
-      // 库根到源父目录整条链的物理身份;剪枝前两者都复验,不通过就跳过(剪枝只是整理,跳过无害)。
       const isPruneChainCurrent = await captureWin32DirChainSnapshot(toRetryAnchorChain(this.root, src.target));
       await this.recordUsageMutationUnlocked(req.assertCurrent);
       if (!(await isPruneChainCurrent()) || !(await this.isTargetBoundaryCurrent(boundaries[0]))) {
         return { ok: true as const, from, to };
       }
-      // 源空目录剪枝(rename 腾出的父目录不残留)。
       let dir = path.dirname(src.target);
       while (isInsideDir(this.root, dir) && foldCase(dir) !== foldCase(path.resolve(this.root))) {
         try {
@@ -2845,8 +2545,6 @@ export class LibraryVault {
     });
   }
 
-  /* ── 生命周期与显式状态控制 ─────────────────────────────────────── */
-
   private async assertOrphanStateCurrent(): Promise<void> {
     if (this.invalidating || this.invalidated) {
       throw Object.assign(new Error('Library 实例已作废'), { code: 'LIBRARY_ABORTED' });
@@ -2856,7 +2554,6 @@ export class LibraryVault {
     }
   }
 
-  /** 卸载标记(上层 uninstall 流程调用;数据本体不动,只写独立标记文件)。 */
   async markOrphaned(displayName: string): Promise<LibraryFailure | null> {
     return this.runSerialized(async () => {
       if (!this.meta) return fail('INTERNAL', 'meta 未初始化');
@@ -2870,14 +2567,6 @@ export class LibraryVault {
     });
   }
 
-  /**
-   * 仅对**已存在**的 Library 写入卸载 orphaned 标记，绝不为空/缺失目录建库或初始化 meta，
-   * 也绝不写入/覆写 meta.json：状态独立落在本代次的 .cindy-library/orphan-<代次哈希>.json，
-   * 绑定本次读到的 meta.ghostId + meta.createdAt。meta.json 事后被别的写者原子替换成新对象时，
-   * 旧代次的文件不会被新代次读取，旧快照不会覆盖新对象。
-   * 每次目录探测、读取、建临时目录、写临时文件与原子替换前均复核 `assertCurrent`；
-   * 准入被撤销时立即中止、仅清理本次临时文件并原样上抛准入错误，便于调用方保留待办续办。
-   */
   async markExistingOrphaned(
     displayName: string,
     opts?: { assertCurrent?: LibraryAssertCurrent },
@@ -2899,7 +2588,6 @@ export class LibraryVault {
       }
     };
 
-    /** 只读打开既有 meta.json 并校验；不建库、不建 meta、不写盘。 */
     const readExistingMeta = async (): Promise<
       | { kind: 'missing' }
       | { kind: 'failure'; failure: LibraryFailure }
@@ -2917,7 +2605,6 @@ export class LibraryVault {
       if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
         return { kind: 'failure', failure: fail('LIBRARY_UNAVAILABLE', 'Library meta 不是普通文件') };
       }
-      // 非阻塞有界读：meta.json 被换成 FIFO/超大文件时同样安全放弃，不无限挂起。
       const raw = await readBoundedSettingsFile(this.metaFile, LIBRARY_META_MAX_BYTES);
       await checkCurrent();
       if (raw === null) {
@@ -3001,11 +2688,6 @@ export class LibraryVault {
     });
   }
 
-  /**
-   * 原子写本代次隔离的状态文件（tmp + rename），绝不触碰 meta.json，也不碰别的代次文件。
-   * win32 退避在首次尝试前会先异步采集源与锚点身份，所以准入复核放进操作体：
-   * 首次与每次重试都在真正 rename 前过 checkCurrent。
-   */
   private async writeOrphanStateUnlocked(
     meta: LibraryMeta,
     payload: { state: 'orphaned'; name: string } | { state: 'cleared' },
@@ -3065,11 +2747,6 @@ export class LibraryVault {
     }
   }
 
-  /**
-   * 重装清除卸载标记：只把本代次状态文件原子写成 'cleared'，用它屏蔽老布局 meta.json 里的
-   * orphaned 字段。全程零 unlink、零覆写 meta.json：并发换入的新代次（含其状态文件）物理路径
-   * 不同，绝不可能被误删或覆盖。磁盘 meta.json 缺失或已换代时只清内存态；读取或写入失败保留原状态。
-   */
   async clearOrphaned(): Promise<LibraryFailure | null> {
     return this.runSerialized(async () => {
       if (!this.meta) return fail('INTERNAL', 'meta 未初始化');
@@ -3095,17 +2772,10 @@ export class LibraryVault {
     return this.meta;
   }
 
-  /** 库根绝对路径(宿主侧代码用:面板路由/备份目标等;不经插件)。 */
   getRootDir(): string {
     return this.root;
   }
 
-  /**
-   * 面板投影路由(cindy-ghost://<id>/library/<relPath>)的宿主侧解析:
-   * 相对路径 → 已存在普通文件的绝对路径。路径纪律与 read 同源;任何校验
-   * 不过(越界/symlink/不存在/是目录)返回 null,调用方统一折叠 404。
-   */
-  /** Stream the whole file for hash+size; never slurps 8GiB into memory. */
   async hashFile(relPath: string): Promise<LibraryResult<{ path: string; bytes: number; sha256: string }>> {
     if (!this.opened) return fail('LIBRARY_UNAVAILABLE', 'Library 未打开(先调用 open)');
     const reason = validateLibraryRelPath(relPath, this.limits);
@@ -3153,26 +2823,19 @@ export class LibraryVault {
     return resolved.target;
   }
 
-  /**
-   * dbPath(库内 .sqlite 相对路径)→ 绝对路径,走与 read 同源的收敛校验
-   * (库内预置的目录 symlink 指向根外时,合法相对 dbPath 也拒——SQLite 打开
-   * 的文件必须落在库根内,review:dbPath 绕过 symlink 收敛)。文件本体可以
-   * 不存在(新建库),校验只针对路径与祖先。
-   */
   async resolveDbTarget(relPath: string): Promise<string | null> {
     const reason = validateLibraryRelPath(relPath, this.limits);
     if (reason) return null;
     const resolved = await this.resolveTarget(relPath);
     if (!('target' in resolved)) return null;
     const st = await this.lstatTarget(resolved.target);
-    if (st && !st.isFile() && !st.isSymbolicLink()) return null; // 目录/非常规对象不可当库
+    if (st && !st.isFile() && !st.isSymbolicLink()) return null;
     if (!st?.isSymbolicLink()) return resolved.usageTarget;
     const real = await fs.promises.realpath(resolved.target).catch(() => null);
     if (!real || !isInsideDir(resolved.realBase, real)) return null;
     return path.join(this.root, path.relative(resolved.realBase, real));
   }
 
-  /** 迁移等场景显式置只读(读写闸见 requireWritable)。 */
   setReadonly(reason: string): void {
     this.readonlyReason = reason;
   }
@@ -3186,10 +2849,6 @@ export class LibraryVault {
     return { usedBytes: this.usage.bytes, fileCount: this.usage.files };
   }
 
-  /**
-   * 供设置页概览使用的串行快照读取：留在 runSerialized 串行链内，
-   * 避免 Windows 上与 atomicWrite(meta.json / usage.json) 并发撞锁。
-   */
   async readOverviewSnapshot(): Promise<LibraryOverviewSnapshot | null> {
     return this.runSerialized(async () => {
       if (!this.opened || this.invalidated) return null;
@@ -3214,11 +2873,6 @@ export class LibraryVault {
     });
   }
 
-  /**
-   * relPath 给出时:用量脏标记首次落盘可能经历 Win32 退避,等待期间祖先目录
-   * 可被换成指向根外的链接;落盘后按 relPath 重新 resolveDbTarget,与调用方
-   * 先前解析出的 databasePath 不一致即中止,不把陈旧绝对路径交给 SQLite。
-   */
   async prepareExternalMutation(
     databasePath: string,
     assertCurrent?: LibraryAssertCurrent,
@@ -3241,15 +2895,12 @@ export class LibraryVault {
         return this.tmpFailure(err, '无法读取 SQLite 用量基线');
       }
       const wasDirtyOnDisk = this.usageDirtyOnDisk;
-      // 检查点在 win32 上可能退避等待：目录链不变而数据库文件本体被原子替换（或原本不存在、被别人建出）时，
-      // 只比路径识别不了。等待前记下数据库文件的物理身份（不存在也记下），落盘后复验再交给 SQLite。
       let databaseBefore: DatabaseFileIdentity;
       try {
         databaseBefore = await readDatabaseFileIdentity(databasePath);
       } catch (err) {
         return this.tmpFailure(err, '无法读取 SQLite 数据库文件身份');
       }
-      // SQLite 实际目标及其库内别名的目录链一并锚定：等待期间同路径重建普通目录时，路径字符串复验识别不了。
       const anchorTargets = relPath === undefined ? [databasePath] : [databasePath, path.join(this.root, relPath)];
       const checkpoint = await this.prepareUsageMutationUnlocked(assertCurrent, [], anchorTargets);
       if (checkpoint) return checkpoint;
@@ -3300,7 +2951,6 @@ export class LibraryVault {
     });
   }
 
-  /** owner 切换/宿主收口:作废在途流并拒绝后续操作(实例弃用,不可重开)。 */
   async invalidate(checkpointAllowed = true): Promise<void> {
     this.invalidating = true;
     await this.runSerialized(async () => {
@@ -3332,10 +2982,6 @@ export class LibraryVault {
   }
 }
 
-/**
- * 默认卷余量探测:优先 fs.statfs(Node ≥ 18.15 / Electron 新版),不可用
- * 返回 null(上层跳过写前硬闸,依赖 ENOSPC 兜底)。独立导出便于测试注入。
- */
 export async function statfsFreeBytes(root: string): Promise<number | null> {
   const statfs = (fs.promises as unknown as { statfs?: (p: string) => Promise<{ bsize: number; bavail: number }> }).statfs;
   if (typeof statfs !== 'function') return null;

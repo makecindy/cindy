@@ -141,7 +141,6 @@ describe('TodoListCard flyout interaction', () => {
     }
   });
 
-  // #12437: one Escape should close the newest keyboard-pinned card first.
   it('closes two keyboard-pinned plans in reverse opening order', () => {
     render(<><TodoListCard todos={TODOS} /><TodoListCard todos={TODOS} /></>);
     const [older, newer] = screen.getAllByRole('button', { name: 'Step 1 / 2' });
@@ -154,7 +153,6 @@ describe('TodoListCard flyout interaction', () => {
     expect(older.getAttribute('aria-expanded')).toBe('false');
   });
 
-  // #12437 (unit): keyboard opening permits the rail and plan to coexist.
   it.each(['plan', 'rail'] as const)('closes the newer Escape layer when the %s opened first', (first) => {
     render(<><TodoListCard todos={TODOS} /><div data-rail-panel="true" role="menu" /></>);
     const plan = screen.getByRole('button', { name: 'Step 1 / 2' });
@@ -177,7 +175,6 @@ describe('TodoListCard flyout interaction', () => {
     }
   });
 
-  // #12437 (unit): the same primary rail stays mounted when its section changes.
   it('yields Escape to the rail after switching from Projects to Dialogues', () => {
     const view = (section: 'projects' | 'dialogues') => (
       <>
@@ -196,7 +193,6 @@ describe('TodoListCard flyout interaction', () => {
     expect(plan.getAttribute('aria-expanded')).toBe('true');
   });
 
-  // #12437 (unit): a real project subpanel opens after the plan without a pointer event.
   it('yields Escape to a project subpanel opened after the plan', () => {
     const view = (showProject: boolean) => (
       <>
@@ -220,7 +216,6 @@ describe('TodoListCard flyout interaction', () => {
     expect(plan.getAttribute('aria-expanded')).toBe('true');
   });
 
-  // #12437 (unit): a collapsed document rail remains mounted and is clipped.
   it('closes the visible plan when a newer plan is inside a collapsed document rail', () => {
     const plans = (collapsed: boolean) => (
       <>
@@ -245,7 +240,6 @@ describe('TodoListCard flyout interaction', () => {
     expect(rail.getAttribute('aria-expanded')).toBe('false');
   });
 
-  // Chromium can report keyCode 229 while isComposing is false during IME cancellation.
   it('leaves legacy IME Escape unclaimed while the plan is pinned', () => {
     render(<TodoListCard todos={TODOS} />);
     const plan = screen.getByRole('button', { name: 'Step 1 / 2' });
@@ -336,7 +330,6 @@ describe('TodoListCard flyout interaction', () => {
     expect(positioner.parentElement).toBe(pillAnchor.parentElement);
     expect(positioner.parentElement).not.toBe(pillAnchor);
     expect(pillAnchor.querySelector('.h-3')).not.toBeNull();
-    // 只有压在聊天正文上的浮层容器标不透明，胶囊按钮本身保持页面内抬高面材质。
     expect(trigger.closest('[data-wallpaper-opaque="true"]')).toBeNull();
   });
 

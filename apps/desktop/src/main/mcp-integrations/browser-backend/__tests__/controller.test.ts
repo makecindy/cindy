@@ -32,8 +32,6 @@ function fakeBackend(kind: BackendKind): BrowserBackend & {
 }
 
 describe('BrowserBackendController', () => {
-  // Review regression, unit: cached page evidence must expire both when a
-  // transition is admitted and when its backend actually becomes active.
   it('exposes stable scope identities across queued, applied and return transitions', async () => {
     const external = fakeBackend('external');
     let release!: () => void;
@@ -59,10 +57,6 @@ describe('BrowserBackendController', () => {
     expect(returned.lifecycle).not.toBe(initial.lifecycle);
   });
 
-  // Same failure family as backend switching: consent changes must invalidate
-  // evidence even when kind/profile later return to their original values.
-  // Unit/host protocol: queued and settled changes differ; ordinary page work
-  // does not change the scope. This distinguishes the previous partial fix.
   it.each(['resolve', 'reject'] as const)('scopes profile consent changes without another queue or backend selection (%s)', async outcome => {
     const profileQueue = createBrowserProfileLifecycleQueue();
     const controller = new BrowserBackendController({
@@ -71,7 +65,7 @@ describe('BrowserBackendController', () => {
     });
     let enabled = true;
     const initial = controller.getBackendScope();
-    await profileQueue.run(async () => undefined); // Ordinary page work.
+    await profileQueue.run(async () => undefined);
     expect(controller.getBackendScope()).toEqual(initial);
     let release!: () => void;
     const change = controller.runLifecycle(() => profileQueue.run(async () => {
@@ -103,8 +97,6 @@ describe('BrowserBackendController', () => {
     expect(enabled).toBe(true);
     expect(controller.getBackendScope().lifecycle).not.toBe(initial.lifecycle);
     expect(controller.getBackendScope().backend).toBe(initial.backend);
-    // A later backend choice cannot be undone by a profile setter that
-    // captured the earlier kind; the lifecycle operation never selects it.
     await Promise.all([
       controller.setKind('rsb-webview'),
       controller.runLifecycle(() => profileQueue.run(async () => { enabled = false; })),
@@ -287,10 +279,6 @@ describe('BrowserBackendController', () => {
 });
 
 describe('resolveBackendProfile', () => {
-  // Bug regression, unit: with the user's browser active, the MCP layer used to
-  // substitute the managed Chrome profile name for a missing `profile`; the
-  // extension backend matched no connection and every tool reported the
-  // extension as disconnected.
   it('never substitutes the managed profile for the user browser backend', () => {
     const managed = vi.fn(() => 'Cindy-real');
     expect(resolveBackendProfile('user-browser', undefined, managed)).toBeUndefined();

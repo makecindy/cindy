@@ -48,14 +48,11 @@ function harness(sessions: Array<{ id: string; source?: string; deviceLinkDevice
 }
 
 describe('Cindy Make outbox bridge guards', () => {
-  // Unit: leaving during a composer send used to block the final enqueue gate.
-  // A fresh message alone may continue until its acknowledgement or deadline.
   it('continues only the tapped message in background and releases the connection on receipt or timeout', async () => {
     vi.useFakeTimers();
     try {
       const { record, callbacks, owner } = harness([]);
       const release = vi.fn();
-      // #11930: a typed path must reach the same handoff as ordinary text.
       expect(isPendingPlainText(record)).toBe(true);
       expect(isPendingPlainText({ ...record, item: {
         ...record.item, text: '/review', slashCommandRanges: [{ start: 0, end: 7 }],
@@ -79,10 +76,6 @@ describe('Cindy Make outbox bridge guards', () => {
       vi.useRealTimers();
     }
   });
-  // Unit, #11930: foreground sends already show progress and connection waits,
-  // so marking every pending text flashed "pending delivery" on ordinary sends.
-  // Only text left behind in background, including one saved just after Home,
-  // keeps that status until it settles; settled rows are forgotten.
   it('shows pending delivery only for text still on the way after leaving the app', () => {
     const { record } = harness([]);
     const savedAfterHome = { ...record, item: { ...record.item, clientId: 'after-home' } } as DurableOutboxRecord;
@@ -105,8 +98,6 @@ describe('Cindy Make outbox bridge guards', () => {
       syncOutboxLeftInBackground([], false);
     }
   });
-  // PR #8182: an unrelated same-account relay outage must not stall a queued
-  // shared-task send. Exercise the production delivery policy, not source text.
   it('admits a shared record on its official connection while the primary relay is offline', () => {
     const { record, callbacks, latest, owner, connections } = harness([]);
     const shared = { ...record, deviceId: sharedTaskHostPeer('shared', 'desktop') };
@@ -119,8 +110,6 @@ describe('Cindy Make outbox bridge guards', () => {
     expect(callbacks.canRun(shared)).toBe(false);
   });
 
-  // mobile-development: follow-ups wait for creation ownership, while policy and
-  // preparation reuse the same authoritative row. Replaces old bridge literals.
   it('waits for both draft handoff and task creation before allowing delivery', () => {
     const { record, callbacks, owner, hasCreationTask } = harness([]);
     owner.creationHeld = true;
@@ -150,8 +139,6 @@ describe('Cindy Make outbox bridge guards', () => {
     expect(invoke).toHaveBeenCalledOnce();
   });
 
-  // Unit: extracting the bridge must retain both ownership barriers around a
-  // delayed RPC. Source-visibility tests alone do not cover removal/account changes.
   it('does not send a record removed while the transport was waiting', async () => {
     const { record, callbacks, invoke, owner } = harness([]);
     const sent = vi.fn();
@@ -215,21 +202,12 @@ describe('Cindy Make outbox bridge guards', () => {
     latest.current.link.status = 'offline';
     expect(callbacks.hidden(record)).toBe(false);
     expect(callbacks.canRun(record)).toBe(false);
-    // Creation lookup can scan the ledger; offline records must short-circuit it.
     expect(hasCreationTask).not.toHaveBeenCalled();
     latest.current.link.status = 'online';
     record.suspended = true;
     expect(callbacks.canRun(record)).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：经 seedOutboxSessionHandoff + peekOutboxSessionClearBoundary +
-  //   createOutboxSessionAccess.readSessionOnce 验证新建交接复用权威会话行、省去重复 getSession 与
-  //   get-projection，且连接换代 / 超时 / 二次消费时安全回退远端读取。
-  // - Bug／规则依据：手机新建首条消息优化（避免新建完成后重复 local-db:sessions:get 与多余 get-projection）。
-  // - 现有覆盖缺口：原有用例仅覆盖同一次尝试内的 sessionReads 复用，未覆盖跨新建交接的消费与失效边界。
-  // - 最小失败输入：同一 connectionEpoch 下交接一条 clearedAt=null 的新会话；再测换代、超 TTL、已消费与带 clearedAt。
-  // - tier：unit（内存态，毫秒级）。
   it('reuses a fresh creation handoff session once on the same connection epoch and falls back when stale', async () => {
     clearOutboxSessionHandoffs();
     try {
@@ -291,17 +269,14 @@ describe('Cindy Make outbox bridge guards', () => {
         accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 7,
       }, 1_000)).toBeNull();
 
-      // Same connection epoch: consumes seeded session without RPC.
       const row = await callbacks.readSessionOnce(record);
       expect(row).toEqual(handedOffSession);
       expect(invoke).not.toHaveBeenCalled();
 
-      // Already consumed once: a second handoff lookup misses.
       expect(takeOutboxSessionHandoff({
         accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 7,
       }, 1_000)).toBeUndefined();
 
-      // Reconnect (epoch change), expiry, and non-null clearedAt must not leak stale state.
       seedOutboxSessionHandoff({
         accountKey: 'acct-1', deviceId: 'desktop', sessionId: 'session', clientId: 'client', connectionEpoch: 7,
         session: handedOffSession,

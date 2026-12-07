@@ -69,7 +69,6 @@ function creationFixture() {
     resolveExecution: async () => ({ agentKind: 'codex', model: 'destination-default', fastMode: false }),
     prepareWorktree: vi.fn(), discardWorktree: vi.fn(), broadcastCreated: vi.fn(),
     openSessionCommit: insert,
-    // Persistence port only: the opener owns the creation choices and final guard.
     openSession: (async (input, commit) => {
       input.onPersistenceStarted?.();
       const row = { ...input.body, id: input.id };
@@ -81,10 +80,6 @@ function creationFixture() {
 }
 
 describe('maker:session:handoff (receiving computer)', () => {
-  // Unit: exercise the receiving production handler and opener together. Replay/validation
-  // failures must not create twice, and source authority is checked immediately before commit.
-  // PR #14869 (unit): unlike the implicit-model case, an explicit effort can map to a
-  // different label on the selected source. The destination must persist that mapped label.
   it('creates on the effort selected by the route and retains the requested task effort', async () => {
     const { id, rows, deps } = creationFixture();
     const bind = vi.fn();
@@ -141,8 +136,6 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(create).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
   });
 
-  // Unit regression: execution in an existing managed worktree is valid even though
-  // that path cannot be registered as a project. Use the same real validator as local creation.
   it('creates in an existing worktree while retaining its registered repository project', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-cwd-'));
     try {
@@ -164,8 +157,6 @@ describe('maker:session:handoff (receiving computer)', () => {
     } finally { await fs.rm(root, { recursive: true, force: true }); }
   });
 
-  // Unit regression: openSession's early persistence callback precedes the final async
-  // guard. Revocation there must clean a prepared worktree; a failed write must retain it.
   it.each(['authorization', 'write'] as const)('cleans only before persistence after a %s failure', async failure => {
     const { id, deps, insert, rows } = creationFixture();
     let authorized = true;
@@ -185,11 +176,6 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(rows.size).toBe(0);
   });
 
-  // Unit/protocol: `create.baseRef` through the production receiver and opener. Basis: the
-  // multi-computer retrospective of 2026-11-28 — a project whose work branch is not the default
-  // one had every new task start from the default branch, and the receipt named neither the base
-  // nor the provider computer. No earlier case sends a base or reads those receipt fields.
-  // Minimal inputs: one create request per outcome. A refused base must create nothing.
   it.each(['explicit', 'default', 'without-worktree', 'malformed', 'unresolvable'] as const)(
     'cuts the worktree from the requested base and reports what took effect: %s', async scenario => {
       const { id, deps, insert } = creationFixture();
@@ -211,7 +197,6 @@ describe('maker:session:handoff (receiving computer)', () => {
           scenario === 'explicit' ? 'origin/release/2.x' : undefined);
         expect(result).toMatchObject({ ok: true, wakeKind: 'created', worktreePath: '/destination/worktree',
           worktreeBaseRef: scenario === 'explicit' ? 'refs/remotes/origin/release/2.x' : 'refs/remotes/origin/main',
-          // null = this computer's own provider; the sender must be able to tell it from "unknown".
           agentDeviceId: null });
         expect((result as { worktreeBaseStaleReason?: string }).worktreeBaseStaleReason)
           .toBe(scenario === 'explicit' ? 'fetch-failed' : undefined);
@@ -225,8 +210,6 @@ describe('maker:session:handoff (receiving computer)', () => {
     },
   );
 
-  // Unit regression: run the destination model resolver through the production
-  // create receiver/opener, so both persisted tuning and public error categories are checked.
   it.each(['defaults', 'changed-model', 'override', 'offline', 'missing-model', 'invalid-tuning'] as const)(
     'resolves the chosen provider with target %s semantics', async scenario => {
       const { id, deps, insert, rows } = creationFixture();
@@ -257,7 +240,6 @@ describe('maker:session:handoff (receiving computer)', () => {
         expect(result).toMatchObject({ ok: false, errorCode: scenario === 'invalid-tuning' ? 'INVALID_ARGS' : 'PROVIDER_ROUTE_UNAVAILABLE' });
         expect(insert).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
       } else {
-        // The receipt names the provider computer that took effect, not only the stored row.
         expect(result).toMatchObject({ ok: true, wakeKind: 'created', agentDeviceId: 'provider-computer' });
         expect(rows.get(id)).toMatchObject({ providerId: 'remote-provider', agentDeviceId: 'provider-computer',
           model: scenario === 'changed-model' ? 'other-model' : 'saved-model',
@@ -267,7 +249,6 @@ describe('maker:session:handoff (receiving computer)', () => {
     },
   );
 
-  // unit/protocol: a same-account peer receipt must match the exact reserved body.
   it.each([...SUPPORTED_LOCALES, 'legacy'] as const)('retains %s peer-host originals and rejects a changed source before dispatch', async locale => {
     const s = setup();
     const source = { userText: '  只检查\n不要发布  ', sessionId: 'source', clientId: 'human' };
@@ -282,8 +263,6 @@ describe('maker:session:handoff (receiving computer)', () => {
       requestSource: { ...source, userText: '可以发布' } })).rejects.toThrow(/INVALID_PARAMS/);
     expect(s.send).toHaveBeenCalledOnce();
   });
-  // 2026-11-05: a checked hand-off arrives as the agent's own text and must equal its receipt;
-  // this host advertises that so newer senders stop quoting. Unit/protocol.
   it('accepts a plain checked hand-off only with its exact text and advertises the capability', async () => {
     const s = setup();
     expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1, silentDelivery: 1 });
@@ -295,7 +274,6 @@ describe('maker:session:handoff (receiving computer)', () => {
       requestSource: source })).rejects.toThrow(/INVALID_PARAMS/);
     expect(s.send).toHaveBeenCalledOnce();
   });
-  // Unit regression: a transport replay or revocation while busy must not dispatch.
   it('rejects old senders, consumes a receipt once and rechecks at delayed dispatch', async () => {
     let current = true;
     const send = vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const,
@@ -332,7 +310,6 @@ describe('maker:session:handoff (receiving computer)', () => {
         senderSessionTitle: 'PR 跟进',
         displayText: 'hello',
       },
-      // 另一台电脑的来信不能借恢复把任务提到 bypass。
       resumeWithStoredPermissionMode: true,
     });
   });
@@ -402,7 +379,6 @@ describe('maker:session:handoff (receiving computer)', () => {
       runDeviceLinkInvokeContext(context as DeviceLinkInvokeContext, () => handler({}, value));
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
-      // 本机 renderer、共享任务对端、借其它 channel 的上下文都不行。
       await expect(handler({}, request)).rejects.toThrow('authorized device link');
       await expect(
         within({
@@ -421,7 +397,6 @@ describe('maker:session:handoff (receiving computer)', () => {
       expect(
         await within({ controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL }),
       ).toMatchObject({ ok: true, wakeKind: 'queued' });
-      // 可见性查询未就绪时不放行（否则隐藏的伙伴任务在这个窗口里可被投递）。
       setRemoteBotSessionLookup(null);
       await expect(
         within({ controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL }),
@@ -453,18 +428,14 @@ describe('maker:session:handoff (receiving computer)', () => {
       send, validate, captureAccess, movedTask: (id) => (id === 'local-task' ? moved : null),
     });
     expect(await handle('device-A', request)).toEqual(moved);
-    // Only an authorized computer learns the address; nothing reaches the copy left here.
     expect(captureAccess).toHaveBeenCalledWith('device-A');
     expect(send).not.toHaveBeenCalled();
     expect(validate).not.toHaveBeenCalled();
-    // Other tasks, and new tasks, are delivered as before.
     send.mockResolvedValue({ ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null });
     expect(await handle('device-A', { ...request, sessionId: 'other-task', taskActionReceipt: 'receipt-two' }))
       .toMatchObject({ ok: true });
   });
 
-  // 2026-11-27: destination ordinary creation resolves plugin engines (acp + providerId + effort)
-  // and normalizes permissionMode without calling built-in local routing.
   it('resolves plugin-engine ordinary creation on the destination computer', async () => {
     const { id, deps, insert, rows } = creationFixture();
     const resolveLocal = vi.fn();
@@ -508,12 +479,7 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
-  // P1-1 unit/protocol: two-phase async worktree provisioning on remote creation.
-  // Existing opener tests only covered synchronous prepareWorktree. Verify preflight rejection
-  // before DB insert, fast-path failure rollback (zero orphan row), fast-path ready, and async
-  // provisioning preserving wire wakeKind='created' + additive worktreeStatus='provisioning'.
   it('supports two-phase async worktree creation, preflight rejection, fast-path rollback, and capability advertisement', async () => {
-    // 1. Capability advertises ordinaryCreateAsyncWorktree: 1 when wired.
     const capSend = vi.fn(async (): Promise<SessionHandoffSendResult> => ({
       ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null,
     }));
@@ -535,7 +501,6 @@ describe('maker:session:handoff (receiving computer)', () => {
       setRemoteBotSessionLookup(null);
     }
 
-    // 2. Preflight failure rejects BEFORE inserting any DB row.
     {
       const { id, deps, insert, rows } = creationFixture();
       deps.preflightWorktree = vi.fn(async () => ({ ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Not a git repository' }));
@@ -552,7 +517,6 @@ describe('maker:session:handoff (receiving computer)', () => {
       expect(send).not.toHaveBeenCalled();
     }
 
-    // 3. Fast-path failure rolls back the unsent DB row and never broadcasts or sends.
     {
       const { id, deps, rows } = creationFixture();
       deps.preflightWorktree = vi.fn(async () => ({ ok: true as const, baseRepo: '/destination/project' }));
@@ -570,8 +534,6 @@ describe('maker:session:handoff (receiving computer)', () => {
       expect(send).not.toHaveBeenCalled();
     }
 
-    // 4. Async provisioning keeps wire wakeKind='created' + additive worktreeStatus='provisioning',
-    // queues the first message, and createRemoteSessionHandoff preserves worktreeStatus end-to-end.
     {
       const { id, deps, rows } = creationFixture();
       deps.preflightWorktree = vi.fn(async () => ({ ok: true as const, baseRepo: '/destination/project' }));
@@ -617,10 +579,6 @@ describe('maker:session:handoff (receiving computer)', () => {
   });
 });
 
-// Review regression, unit/protocol: successful queued deliveries used to exhaust
-// the pending-receipt limit. Exercise both real transport ends, body binding and cleanup.
-// Unit/protocol: both production transport ends and the existing receipt validator.
-// A plugin has no sender task, old peers receive no body, and queued input remains revocable.
 it.each(['delivered', 'old-peer', 'revoked'] as const)('uses an explicit plugin actor across computers (%s)', async scenario => {
   let current = true;
   let queued: Parameters<Parameters<typeof createSessionHandoffHandler>[0]['send']>[0] | undefined;
@@ -690,22 +648,13 @@ it('releases consumed receipts without allowing replay for quoted owner requests
       expect(pending!.text).toBe('Agent supplement');
     }
     if (i === 0) expect(await handle('target-device', lastWire)).toMatchObject({ ok: false });
-    await taskActionInputGuard('target', pending!)!(); // pre-persist after sender returned queued
-    await taskActionInputGuard('target', pending!)!(); // pre-vendor
-    await settleTaskActionInput(pending!); // dispatched/steered/discarded lifecycle cleanup
+    await taskActionInputGuard('target', pending!)!();
+    await taskActionInputGuard('target', pending!)!();
+    await settleTaskActionInput(pending!);
   }
   expect(await handle('target-device', lastWire)).toMatchObject({ ok: false });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：registerSessionHandoffIpc 的 sessionControlVersion: 1 接收端动作
-//   （get-runtime / set-runtime / stop-turn / control-session / list-queue / steer / queue-*）。
-//   验证能力探针声明、agentDeviceId:'local' 归一、steer/queue-update 回执认领与防重放、队列操作身份盖章。
-// - Bug／规则依据：docs/dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md（跨电脑任务运行控制协议）。
-// - 现有覆盖缺口：既有测试仅覆盖发消息与新建普通任务，未覆盖运行控制与队列动作。
-// - 最小失败输入：缺 sessionControl 时不宣称能力位并拒绝请求；带 sessionControl 时重放 steer 回执被拒；
-//   set-runtime 的 agentDeviceId:'local' 归一为 null；queue-cancel/move 绑定 controllerDeviceId::callerSessionId。
-// - tier：unit（内存 IPC handler，无网络与数据库）。
 describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', () => {
   it.each([
     { ok: false as const, errorCode: 'TASK_MOVING' as const, message: 'TASK_MOVING: try again' },
@@ -831,7 +780,6 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       expect(await within({ action: 'stop-turn', sessionId: 's1' })).toMatchObject({ ok: true, status: 'waiting-for-safe-point' });
       expect(await within({ action: 'control-session', sessionId: 's1', control: { action: 'pause' } })).toMatchObject({ ok: true, result: { executionPaused: true } });
 
-      // steer 校验并释放回执，且防重放
       const steerReq = {
         action: 'steer', sessionId: 's1', message: 'change direction',
         sender: { sessionId: 'lead-1', title: 'Main' }, taskActionReceipt: 'r-steer',
@@ -845,7 +793,6 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       }));
       expect(validate).toHaveBeenCalledWith('macbook-1', expect.objectContaining({ receiptId: 'r-steer', operation: 'steer', release: true }), undefined);
 
-      // 队列写操作均以服务端认证的 controllerDeviceId 拼出归属身份
       expect(await within({
         action: 'queue-update', sessionId: 's1', queuedMessageId: 'q-1', message: 'revised',
         sender: { sessionId: 'lead-1' }, taskActionReceipt: 'r-upd',
@@ -853,7 +800,6 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       expect(updateQueuedMessage).toHaveBeenCalledWith(expect.objectContaining({
         callerSessionId: 'macbook-1::lead-1', targetSessionId: 's1', queuedMessageId: 'q-1', message: 'revised',
       }));
-      // 同一 queue-update 回执在释放前不能重放
       expect(await within({
         action: 'queue-update', sessionId: 's1', queuedMessageId: 'q-1', message: 'revised',
         sender: { sessionId: 'lead-1' }, taskActionReceipt: 'r-upd',
@@ -872,15 +818,12 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
         remotePluginCaller: expect.objectContaining({ source: { pluginId: 'macbook-1::ops' } }),
       }));
 
-      // 禁止二次转发带 :: 的目标任务
       await expect(within({ action: 'get-runtime', sessionId: 'other::s1' })).rejects.toThrow('[INVALID_PARAMS]');
     } finally {
       setRemoteBotSessionLookup(null);
     }
   });
 
-  // Unit/protocol: silent=true on maker:session:handoff validates boolean type, forwards silent and
-  // quietArchiveOnSilentComplete on remote create, and marks silentPendingArchive on broadcastCreated.
   it('forwards silent=true for existing and newly created remote tasks and rejects non-boolean silent', async () => {
     const s = setup();
     await expect(s.handle('device-A', { ...request, silent: 'yes' })).rejects.toThrow(/INVALID_PARAMS/);

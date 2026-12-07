@@ -19,8 +19,6 @@ export interface SharingTransportOptions {
   verifyCertificate(root: string, value: unknown): value is DeviceCertificate;
   verifyDelegation(root: string, value: unknown): value is Delegation;
 }
-/** One resource's possession-proved, host-signed lease. A relay never grants a
- * full device certificate to a visitor; its response must match every pin. */
 export class AgentNetSharingTransport {
   private closed = false;
   private pending: Promise<Delegation> | null = null;
@@ -54,8 +52,6 @@ export class AgentNetSharingTransport {
       || d.issuerCertificate.signature !== r.certificate.signature || d.guestDeviceId !== applicant.identity.deviceId
       || d.guestSigningKey !== applicant.identity.signingKey || d.guestTransportKey !== applicant.identity.transportKey
       || d.scope?.memberId !== scope.memberId || d.scope.guestSubject !== scope.guestSubject) throw new Error('UNTRUSTED_AGENT_NET_SHARING_TRANSPORT');
-    // A ready old lease is not a successful renewal. Wait for the host's fresh
-    // signature without causing a one-second reconnect loop near expiration.
     return d.expiresAt - Date.now() > 60_000 ? { id: r.id, delegation: d } : { id: r.id };
   }
   acquire(): Promise<Delegation> {
@@ -77,8 +73,6 @@ export class AgentNetSharingTransport {
       signingKey: applicant.identity.signingKey, transportKey: applicant.identity.transportKey,
     }));
     const id = response.id;
-    // Only an active connection attempt polls. Bounded exponential delays are
-    // independent of UI renders, and close/account changes abort both I/O/wait.
     for (const delay of [250, 500, 1000, 2000, 4000]) {
       if (response.delegation) return response.delegation;
       await this.wait(delay, signal); this.current();
