@@ -6,7 +6,6 @@ import {
   botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
-  botGroupMentionReadSignature,
   botGroupThreadTailMutationCursor,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
@@ -242,7 +241,7 @@ export function BotGroupThreadListSheet({
     threadReadSignature !== undefined ? botGroupFollowedRootIds(threadReadSignature) : null,
   );
   const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
-  const syncedMentionReadSigRef = useRef(botGroupMentionReadSignature(threadReadSignature));
+  const syncedReadSignatureRef = useRef(threadReadSignature);
   const syncedTailMutationCursorRef = useRef(botGroupThreadTailMutationCursor(threadMutationSignature));
 
   const clearScheduledLiveTimers = useCallback(() => {
@@ -302,8 +301,7 @@ export function BotGroupThreadListSheet({
       pendingQueryRef.current = true;
       return;
     }
-    const mentionReadSigSnapshot = botGroupMentionReadSignature(threadReadSignature);
-    const mentionReadChanged = mode === 'live' && mentionReadSigSnapshot !== syncedMentionReadSigRef.current;
+    const threadReadChange = { before: syncedReadSignatureRef.current, after: threadReadSignature };
     const tailMutationCursorSnapshot = botGroupThreadTailMutationCursor(threadMutationSignatureRef.current);
     const tailMutationChanged = mode === 'live' && tailMutationCursorSnapshot !== syncedTailMutationCursorRef.current;
     if (mode === 'query') {
@@ -313,7 +311,7 @@ export function BotGroupThreadListSheet({
       prevFollowedIdsRef.current = threadReadSignature !== undefined
         ? botGroupFollowedRootIds(threadReadSignature)
         : null;
-      syncedMentionReadSigRef.current = mentionReadSigSnapshot;
+      syncedReadSignatureRef.current = threadReadChange.after;
       syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
       headControllerRef.current?.abort();
       loadMoreControllerRef.current?.abort();
@@ -361,7 +359,7 @@ export function BotGroupThreadListSheet({
           }
         }
         if (mode === 'live') {
-          syncedMentionReadSigRef.current = mentionReadSigSnapshot;
+          syncedReadSignatureRef.current = threadReadChange.after;
           syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
           if (newlyFollowedSnapshot) {
             for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
@@ -371,15 +369,12 @@ export function BotGroupThreadListSheet({
             loadMoreControllerRef.current = null;
           }
           const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignatureRef.current);
-          const mergeOptions = (debouncedQuery || tailMutationChanged)
-            ? { resetPagination: true, ...(deletedRootIds.size ? { deletedRootIds } : {}) }
-            : (newlyFollowedSnapshot || mentionReadChanged || deletedRootIds.size)
-              ? {
-                  ...(newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : {}),
-                  ...(mentionReadChanged ? { mentionReadChanged: true } : {}),
-                  ...(deletedRootIds.size ? { deletedRootIds } : {}),
-                }
-              : undefined;
+          const mergeOptions = {
+            resetPagination: Boolean(debouncedQuery) || tailMutationChanged,
+            deletedRootIds,
+            newlyFollowedRootIds: newlyFollowedSnapshot,
+            threadReadChange,
+          };
           setServerState(previous => {
             const merged = mergeBotGroupServerThreadHeadPage(previous, result, mergeOptions);
             if (merged.paginationReset) {
@@ -465,7 +460,7 @@ export function BotGroupThreadListSheet({
       prevFollowedIdsRef.current = threadReadSignature !== undefined
         ? botGroupFollowedRootIds(threadReadSignature)
         : null;
-      syncedMentionReadSigRef.current = botGroupMentionReadSignature(threadReadSignature);
+      syncedReadSignatureRef.current = threadReadSignature;
       syncedTailMutationCursorRef.current = botGroupThreadTailMutationCursor(threadMutationSignature);
       return;
     }

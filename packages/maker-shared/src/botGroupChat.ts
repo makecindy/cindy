@@ -532,8 +532,8 @@ export function mergeBotGroupServerThreadHeadPage(
     newlyFollowedRootIds?: ReadonlySet<string>;
     /** Force pagination reset (e.g. active server search where edits can add/remove matches below head). */
     resetPagination?: boolean;
-    /** Mention-read state changed since the previous page was loaded; reset pagination when older pages hold unread mentions. */
-    mentionReadChanged?: boolean;
+    /** Read state at the previous and current head reads, for validating retained aggregates. */
+    threadReadChange?: { before: string | undefined; after: string | undefined };
     /** Deleted thread root IDs to evict from preserved older pages (and any racing head page). */
     deletedRootIds?: ReadonlySet<string>;
   },
@@ -560,15 +560,6 @@ export function mergeBotGroupServerThreadHeadPage(
     };
   }
   const freshIds = new Set(freshThreads.map(item => item.rootId));
-  if (options?.mentionReadChanged && (previous.loadingMore || previous.olderItems.some(item => item.unread.mentioned))) {
-    return {
-      items: [...freshThreads],
-      olderItems: [],
-      hasMore: fresh.hasMore,
-      nextBefore: fresh.nextBefore,
-      paginationReset: true,
-    };
-  }
   if (options?.newlyFollowedRootIds?.size) {
     const freshIdsLower = new Set(freshThreads.map(item => item.rootId.toLowerCase()));
     const prevIdsLower = new Set(previous.items.map(item => item.rootId.toLowerCase()));
@@ -630,6 +621,16 @@ export function mergeBotGroupServerThreadHeadPage(
     }
     seenTail.add(item.rootId);
     preservedTail.push(item);
+  }
+  const readChange = options?.threadReadChange;
+  if (readChange && retainedThreadReadsNeedRefresh(readChange.before, readChange.after, preservedTail, previous.loadingMore)) {
+    return {
+      items: [...freshThreads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: true,
+    };
   }
   const preserveCursor = preservedTail.length > 0 || previous.loadingMore === true;
   return {
@@ -715,7 +716,7 @@ function parseThreadReadSignature(signature: string | undefined): Map<string, Pa
 }
 
 /** Mention-read suffix (`#id1,id2`) from `threadReadSignature`, or empty string when absent. */
-export function botGroupMentionReadSignature(signature: string | undefined): string {
+function botGroupMentionReadSignature(signature: string | undefined): string {
   if (!signature) return '';
   const hashIdx = signature.indexOf('#');
   return hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
@@ -737,19 +738,46 @@ function reconcileUnreadWithReads(
   read: ParsedThreadReadState | undefined,
 ): BotGroupThreadUnread {
   if (item.unread.count === 0 && !item.unread.mentioned) return item.unread;
-  if (read !== undefined) {
-    // Prefer unread.latest (the authoritative newest-unread boundary): when the newest reply in the
-    // thread is the reader's own, markRead() advances readSeq to unread.latest without reaching lastReplySeq.
-    const unreadBoundary = item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0
-      ? BigInt(item.unread.latest)
-      : item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
-        ? BigInt(item.lastReplySeq)
-        : null;
-    if (unreadBoundary !== null && read.readSeq >= unreadBoundary) {
-      return { count: 0, mentioned: false };
-    }
+  if (read && threadReadCoversUnread(item, read.readSeq)) {
+    return { count: 0, mentioned: false };
   }
   return item.unread;
+}
+
+function threadReadCoversUnread(item: BotGroupThreadSummary, readSeq: bigint): boolean {
+  // unread.latest can precede lastReplySeq when the newest reply is the reader's own.
+  if (item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0) {
+    return readSeq >= BigInt(item.unread.latest);
+  }
+  return Boolean(item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq) && readSeq >= BigInt(item.lastReplySeq));
+}
+
+function retainedThreadReadsNeedRefresh(
+  before: string | undefined,
+  after: string | undefined,
+  rows: readonly BotGroupThreadSummary[],
+  loadingMore: boolean | undefined,
+): boolean {
+  if (before === after) return false;
+  if (botGroupMentionReadSignature(before) !== botGroupMentionReadSignature(after)
+    && (loadingMore || rows.some(item => item.unread.mentioned))) return true;
+  const next = parseThreadReadSignature(after);
+  if (!next) return false;
+  const previous = parseThreadReadSignature(before);
+  const advanced = (rootId: string, readSeq: bigint) => readSeq > (previous?.get(rootId)?.readSeq ?? 0n);
+
+  // An in-flight page may contain a stale row whose root is still unknown.
+  if (loadingMore) {
+    for (const [rootId, read] of next) {
+      if (advanced(rootId, read.readSeq)) return true;
+    }
+  }
+  return rows.some(item => {
+    if (item.unread.count === 0 && !item.unread.mentioned) return false;
+    const rootId = item.rootId.toLowerCase();
+    const read = next.get(rootId);
+    return Boolean(read && advanced(rootId, read.readSeq) && !threadReadCoversUnread(item, read.readSeq));
+  });
 }
 
 /**

@@ -1182,10 +1182,8 @@ it('clears retained historical thread unreads when readSeq covers unread.latest 
   expect(cleared[0]?.unread).toEqual({ count: 0, mentioned: false });
 });
 
-// Unit, PR #15099 Codex P2 (invalidate in-flight loadMore when mentionReadChanged arrives while olderItems is still empty):
-// Existing pagination-reset tests only checked mentionReadChanged with already-loaded olderItems.
-// Minimal failing input: previous={items:[head], olderItems:[], loadingMore:true, hasMore:true} + fresh={hasMore:true} + mentionReadChanged:true.
-it('resets pagination on mentionReadChanged while the first older page is still in flight', () => {
+// Unit, PR #15099: marking one mention read must invalidate an in-flight older page even before rows arrive.
+it('resets pagination on a mention read while the first older page is still in flight', () => {
   const head: BotGroupThreadSummary = {
     rootId: 'root-head',
     rootAuthorName: 'Alice',
@@ -1202,9 +1200,37 @@ it('resets pagination on mentionReadChanged while the first older page is still 
   const merged = mergeBotGroupServerThreadHeadPage(
     { items: [head], olderItems: [], hasMore: true, nextBefore: '100', loadingMore: true },
     { threads: [head], hasMore: true, nextBefore: '100' },
-    { mentionReadChanged: true },
+    { threadReadChange: { before: undefined, after: '#message-1' } },
   );
   expect(merged.paginationReset).toBe(true);
+});
+
+// Unit, PR #15099: a partial cross-device read can clear older mentions without clearing later replies.
+// Neither a retained server row nor an in-flight page response can supply the new aggregate.
+it('revalidates partial cursor advances on retained and in-flight thread pages', () => {
+  const row = (rootId: string, lastReplySeq: string, unread: BotGroupThreadSummary['unread']): BotGroupThreadSummary => ({
+    rootId, rootAuthorName: 'Alice', rootAuthorBotId: null, rootText: rootId,
+    replyCount: 3, lastReplySeq, lastReply: null, unread,
+  });
+  const head = row('head', '120', { count: 0, mentioned: false });
+  const older = row('older', '100', { count: 3, mentioned: true, latest: 100 });
+  const previous = { items: [head, older], olderItems: [older], hasMore: false, nextBefore: null };
+  const fresh = { threads: [head], hasMore: true, nextBefore: '120' };
+  const before = 'older:80:0';
+  const after = 'older:90:0';
+
+  expect(mergeBotGroupServerThreadHeadPage(previous, fresh, { threadReadChange: { before, after } })).toMatchObject({
+    items: [head], olderItems: [], hasMore: true, nextBefore: '120', paginationReset: true,
+  });
+  expect(mergeBotGroupServerThreadHeadPage(
+    { ...previous, items: [head], olderItems: [], loadingMore: true }, fresh, { threadReadChange: { before, after } },
+  ).paginationReset).toBe(true);
+  expect(mergeBotGroupServerThreadHeadPage(previous, fresh, {
+    threadReadChange: { before, after: 'older:100:0' },
+  }).paginationReset).toBe(false);
+  expect(mergeBotGroupServerThreadHeadPage(previous, fresh, {
+    threadReadChange: { before, after: 'older:80:0|other:90:0' },
+  }).olderItems).toEqual([older]);
 });
 
 // Unit, PR #15099 Codex P2 (reset pagination when a head-window thread disappears after its latest reply is deleted):

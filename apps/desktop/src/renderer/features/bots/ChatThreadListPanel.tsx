@@ -32,7 +32,6 @@ import {
   botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
-  botGroupMentionReadSignature,
   botGroupThreadTailMutationCursor,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
@@ -411,7 +410,7 @@ export function ChatThreadListPanel({
     threadReadSignature !== undefined ? botGroupFollowedRootIds(threadReadSignature) : null,
   );
   const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
-  const syncedMentionReadSigRef = useRef(botGroupMentionReadSignature(threadReadSignature));
+  const syncedReadSignatureRef = useRef(threadReadSignature);
   const syncedTailMutationCursorRef = useRef(botGroupThreadTailMutationCursor(threadMutationSignature));
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
@@ -489,8 +488,7 @@ export function ChatThreadListPanel({
     const newlyFollowedSnapshot = mode === 'live' && filter === 'mine' && pendingNewlyFollowedIdsRef.current.size > 0
       ? new Set(pendingNewlyFollowedIdsRef.current)
       : undefined;
-    const mentionReadSigSnapshot = botGroupMentionReadSignature(threadReadSignatureRef.current);
-    const mentionReadChanged = mode === 'live' && mentionReadSigSnapshot !== syncedMentionReadSigRef.current;
+    const threadReadChange = { before: syncedReadSignatureRef.current, after: threadReadSignatureRef.current };
     const tailMutationCursorSnapshot = botGroupThreadTailMutationCursor(threadMutationSignatureRef.current);
     const tailMutationChanged = mode === 'live' && tailMutationCursorSnapshot !== syncedTailMutationCursorRef.current;
     const revPrefix = `${groupId}:${historyRevision ?? ''}:`;
@@ -502,7 +500,7 @@ export function ChatThreadListPanel({
       prevFollowedIdsRef.current = threadReadSignatureRef.current !== undefined
         ? botGroupFollowedRootIds(threadReadSignatureRef.current)
         : null;
-      syncedMentionReadSigRef.current = mentionReadSigSnapshot;
+      syncedReadSignatureRef.current = threadReadChange.after;
       syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
       if (pageCache) {
         const roomPrefix = `${groupId}:`;
@@ -553,21 +551,18 @@ export function ChatThreadListPanel({
             }
           }
           if (mode === 'live') {
-            syncedMentionReadSigRef.current = mentionReadSigSnapshot;
+            syncedReadSignatureRef.current = threadReadChange.after;
             syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
             if (newlyFollowedSnapshot) {
               for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
             }
             const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignatureRef.current);
-            const mergeOptions = (debouncedQuery || tailMutationChanged)
-              ? { resetPagination: true, ...(deletedRootIds.size ? { deletedRootIds } : {}) }
-              : (newlyFollowedSnapshot || mentionReadChanged || deletedRootIds.size)
-                ? {
-                    ...(newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : {}),
-                    ...(mentionReadChanged ? { mentionReadChanged: true } : {}),
-                    ...(deletedRootIds.size ? { deletedRootIds } : {}),
-                  }
-                : undefined;
+            const mergeOptions = {
+              resetPagination: Boolean(debouncedQuery) || tailMutationChanged,
+              deletedRootIds,
+              newlyFollowedRootIds: newlyFollowedSnapshot,
+              threadReadChange,
+            };
             setServerState(previous => {
               const merged = mergeBotGroupServerThreadHeadPage(previous, result, mergeOptions);
               if (merged.paginationReset) loadMoreTokenRef.current += 1;
