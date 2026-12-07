@@ -122,6 +122,7 @@ describe('group task card refresh', () => {
     { caseName: 'already starts with @requester and comma', resultText: '@小满，已修复', expectedText: '@小满，已修复' },
     { caseName: 'already starts with @requester and newline', resultText: '@小满\n已修复', expectedText: '@小满\n已修复' },
     { caseName: 'is only @requester', resultText: '@小满', expectedText: '@小满' },
+    { caseName: 'already starts with full-width @requester', resultText: '＠小满 已修复', expectedText: '@小满 已修复' },
     { caseName: 'starts with prefix namesake @小满满', resultText: '@小满满 已修复', expectedText: '@小满 @小满满 已修复' },
     { caseName: 'has no leading @mention', resultText: '已修复', expectedText: '@小满 已修复' },
   ])('avoids duplicating requester @mention on task card results ($caseName)', async ({ resultText, expectedText }) => {

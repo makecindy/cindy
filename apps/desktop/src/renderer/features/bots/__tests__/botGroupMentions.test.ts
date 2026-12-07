@@ -2,6 +2,7 @@ import { canMentionBotGroupMember, chatGroupMentionRoster } from '@cindy/maker-s
 import { describe, expect, it } from 'vitest';
 import {
   ambiguousBotGroupMentionLabels,
+  botGroupMentionRanges,
   botGroupReplyMention,
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
@@ -382,9 +383,12 @@ describe('prependBotGroupMention', () => {
     { label: '小满', text: '@小满: 已修复', expected: '@小满: 已修复', leading: true },
     { label: '小满', text: '@小满\n已修复', expected: '@小满\n已修复', leading: true },
     { label: '小满', text: '@小满', expected: '@小满', leading: true },
-    { label: '小满', text: '＠小满 已修复', expected: '＠小满 已修复', leading: true },
+    { label: '小满', text: '＠小满 已修复', expected: '@小满 已修复', leading: true },
+    { label: '小满', text: '  ＠小满，已修复，另见＠阿布', expected: '  @小满，已修复，另见＠阿布', leading: true },
+    { label: '小满', text: '＠小满', expected: '@小满', leading: true },
     { label: '小满', text: '  @小满 已修复', expected: '  @小满 已修复', leading: true },
     { label: '小满', text: '@小满满 已修复', expected: '@小满 @小满满 已修复', leading: false },
+    { label: '小满', text: '＠小满满 已修复', expected: '@小满 ＠小满满 已修复', leading: false },
     { label: 'Alice', text: '@Alice2 done', expected: '@Alice @Alice2 done', leading: false },
     { label: 'Alice', text: '@Alice_dev done', expected: '@Alice @Alice_dev done', leading: false },
     { label: 'Alice', text: '@Alice-Wu done', expected: '@Alice @Alice-Wu done', leading: false },
@@ -396,5 +400,15 @@ describe('prependBotGroupMention', () => {
   ])('handles "$text" for "$label"', ({ label, text, expected, leading }) => {
     expect(hasLeadingBotGroupMention(text, label)).toBe(leading);
     expect(prependBotGroupMention(text, label)).toBe(expected);
+  });
+
+  it('keeps the normalized leading mention recognizable by both display parsers', () => {
+    const text = prependBotGroupMention('  ＠小满，已修复', '小满');
+    expect(splitBotGroupMentionSegments(text, ['小满'])).toEqual([
+      { text: '  ', mention: false },
+      { text: '@小满', mention: true },
+      { text: '，已修复', mention: false },
+    ]);
+    expect(botGroupMentionRanges(text, '小满')).toEqual([{ start: 2, end: 5 }]);
   });
 });

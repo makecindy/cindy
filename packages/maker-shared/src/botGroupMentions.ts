@@ -463,10 +463,11 @@ export function hasLeadingBotGroupMention(text: string, rawLabel: string): boole
   return after.length === 0 || SINGLE_MENTION_BOUNDARY.test(after);
 }
 
-/** Prepend `@<label> ` unless `text` already opens with a mention of `<label>`. */
+/** Prepend `@<label> ` or normalize an existing leading mention for display. */
 export function prependBotGroupMention(text: string, rawLabel: string): string {
   const label = rawLabel.trim();
-  if (!label || hasLeadingBotGroupMention(text, label)) return text;
+  if (!label) return text;
+  if (hasLeadingBotGroupMention(text, label)) return text.replace(/^(\s*)＠/, '$1@');
   return text ? `@${label} ${text}` : `@${label}`;
 }
 
