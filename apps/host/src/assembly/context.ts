@@ -11,7 +11,7 @@
 import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
-import type { ImBindingsDeps } from '../ipc-bindings/im-bindings.js';
+import type { HostImBindingAssemblyPorts } from './im-bindings.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -31,7 +31,8 @@ export interface HostAssemblyContext {
   /** The profile directory this Host serves; fixed for the process. */
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
-  readonly imBindings: ImBindingsDeps;
+  /** Absent only in a test that serves no IM binding read; the family then answers "not ready". */
+  readonly imBindings: HostImBindingAssemblyPorts | undefined;
   /** The signed-in owner at call time; null before sign-in. */
   readonly ownerId: () => string | null;
   /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
@@ -46,7 +47,7 @@ export interface HostAssemblyContext {
 export interface HostAssemblySources {
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
-  readonly imBindings?: ImBindingsDeps;
+  readonly imBindings?: HostImBindingAssemblyPorts;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
@@ -57,7 +58,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
   return {
     profileDir: sources.profileDir,
     github: sources.github,
-    imBindings: { getImBindingReads: () => sources.imBindings?.getImBindingReads?.() },
+    imBindings: sources.imBindings,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {
@@ -87,9 +88,19 @@ type HostFamilyReplyScope =
   | Omit<HostReplyScopeClaim, 'family'>
   | { readonly replyChannels?: undefined; readonly replyScope?: undefined };
 
-/** One registry family served from the manifest; it may claim the reply scope of its channels. */
+/**
+ * One registry family served from the manifest; it may claim the reply scope of its channels and
+ * the Host push channels only the current owner's native client may read.
+ */
 export type HostFamilyAssembly = HostFamilyReplyScope & {
   readonly family: string;
+  /**
+   * `plugin_push` channels whose events carry this owner's private state: the event stream hides
+   * them from web clients and from a native client of another owner (server.mjs
+   * requiresNativeOwnerEvent). Composed by createHostNativeOwnerEvents; a channel claimed by two
+   * families is a startup error. Never empty when present.
+   */
+  readonly nativeOwnerPushChannels?: readonly [string, ...string[]];
   readonly resultFields: HostIpcResultFields;
   readonly bind: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
 };
