@@ -1,3 +1,4 @@
+import { DockedSidebarChromeSpacer } from '@/components/layout/DockedSidebarChromeSpacer';
 /**
  * RightSidebarShell —— 右侧栏内容容器(TabBar + TabBody),挂在外壳 aside 之内。
  *
@@ -926,6 +927,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
           className="relative flex h-[46px] shrink-0 flex-none items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2"
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         >
+          <DockedSidebarChromeSpacer maximized={isMaximized} />
           {topbarLeading}
           {!isFullscreen && railChromeActionsHitHole && (
             <div

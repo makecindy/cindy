@@ -1,3 +1,4 @@
+import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
@@ -2378,6 +2379,9 @@ export function MainLayout() {
         // task list can use 40% so both columns remain usable.
         style={isMac && !isSettingsRoute ? {
           '--docked-sidebar-max-width': 'max(40vw, calc(100vw - 320px))',
+          '--docked-sidebar-chrome-overlap': !isFullscreen && !isSidebarCollapsed && !isRailMode
+            ? `max(0px, calc(${CHROME_ACTIONS_MAC_RIGHT_EDGE}px - min(${sidebarWidth}px, var(--docked-sidebar-max-width))))`
+            : '0px',
         } as React.CSSProperties : undefined}
         className={cn(
           'relative flex h-screen bg-content-area text-foreground',
