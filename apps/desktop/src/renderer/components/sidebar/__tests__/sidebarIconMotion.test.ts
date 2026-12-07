@@ -9,7 +9,6 @@ import { FolderOpenMotionIcon } from '../FolderOpenMotionIcon';
 import { ImageSunriseIcon } from '../ImageSunriseIcon';
 import { useSidebarIconMotion } from '../sidebarIconMotion';
 
-/** Minimal CSSAnimation stand-in whose `finished` the test settles by hand. */
 function fakeAnimation(animationName: string) {
   let resolve!: () => void;
   let reject!: (reason: unknown) => void;
@@ -20,7 +19,6 @@ function fakeAnimation(animationName: string) {
   return { animation: { animationName, finished } as unknown as Animation, resolve, reject };
 }
 
-/** Lets the allSettled chain run; a zero-delay task drains all pending microtasks. */
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function pointerOver(target: Element, relatedTarget: Element | null) {
@@ -62,7 +60,6 @@ describe('useSidebarIconMotion', () => {
     pointerOver(el('nav'), el('outside'));
     expect(el('nav').getAttribute('data-icon-motion')).toBe('play');
 
-    // Leaving mid-way no longer removes the mark (the old :hover trigger snapped back here).
     pointerOver(el('outside'), el('nav'));
     await flush();
     expect(el('nav').hasAttribute('data-icon-motion')).toBe(true);
@@ -109,7 +106,6 @@ describe('useSidebarIconMotion', () => {
     expect(el('off').hasAttribute('data-icon-motion')).toBe(false);
     expect(el('plain').hasAttribute('data-icon-motion')).toBe(false);
 
-    // Reduced motion: nothing animates, so the mark is cleared at once.
     pointerOver(el('nav'), el('outside'));
     expect(getAnimations).toHaveBeenCalledTimes(1);
     expect(el('nav').hasAttribute('data-icon-motion')).toBe(false);
@@ -164,7 +160,6 @@ describe('custom motion icons resting parity with Lucide', () => {
     expect(svg?.getAttribute('viewBox')).toBe('0 0 24 24');
     expect(svg?.getAttribute('stroke-width')).toBe('1.8');
 
-    // Top ellipse and visible walls/arcs match Lucide Database (rx=9, ry=3, cy=5, mid y=12, bottom y=19).
     const topEllipse = container.querySelector('.db-tier-1 ellipse');
     expect(topEllipse?.getAttribute('cx')).toBe('12');
     expect(topEllipse?.getAttribute('cy')).toBe('5');
@@ -173,7 +168,6 @@ describe('custom motion icons resting parity with Lucide', () => {
     expect(container.querySelector('.db-tier-1 path')?.getAttribute('d')).toBe('M3 5V12A9 3 0 0 0 21 12V5');
     expect(container.querySelector('.db-tier-2 path')?.getAttribute('d')).toBe('M3 12V19A9 3 0 0 0 21 19V12');
 
-    // Inner rim stays hidden at rest via inline SVG opacity and no clip-path is attached outside motion.
     expect(container.querySelector('.db-inner-rim')?.getAttribute('opacity')).toBe('0');
     expect(container.querySelector('.db-tier-2-layer')?.getAttribute('clip-path')).toBeNull();
   });

@@ -1,23 +1,3 @@
-/*
- * Top-left chrome & sidebar top navigation icon motion.
- * ---------------------------------------------------------------------------
- * Strictly scoped to [data-sidebar-icon-motion] (ChromeActions, SidebarTopNav,
- * SidebarInlineSearch, and SidebarNavigationMoreMenu) — zero global impact on
- * user menus, settings, task lists, right sidebar, or composer controls.
- *
- * Invariants (DESIGN.md §14.4 & Cindy linear icon motion rules):
- *   - Strictly monochrome linear currentColor (zero added fill blocks).
- *   - Non-stateful hover animations are one-shot return-to-rest @keyframes.
- *   - Only genuine two-state controls (PanelLeft aria-expanded and MenuButton
- *     data-menu-open) retain state geometry via transition.
- *   - All curves & durations derive from --motion-* / --motion-ease-* tokens
- *     (zero raw cubic-bezier literals, zero infinite loops).
- *   - Respects prefers-reduced-motion, [data-cindy-reduced-motion="true"], and
- *     disabled controls (:disabled / aria-disabled="true", checked in
- *     sidebarIconMotion.ts before a control starts playing).
- */
-
-/* ── 1. Genuine two-state geometry (kept under reduced motion) ── */
 [data-sidebar-icon-motion] button[aria-expanded='true'] .lucide-panel-left path { transform: translateX(1.5px); }
 [data-sidebar-icon-motion] button[aria-expanded='false'] .lucide-panel-left path { transform: translateX(-0.5px); }
 
@@ -27,7 +7,6 @@
 [data-sidebar-icon-motion] button[data-menu-open='true'] .lucide-menu line:nth-child(3) { stroke-dashoffset: 9.2; }
 
 @media (prefers-reduced-motion: no-preference) {
-  /* ── 2. Base SVG setup & stateful toggle transitions ─────────────────── */
   [data-sidebar-icon-motion] svg.lucide {
     overflow: visible;
   }
@@ -63,7 +42,6 @@
     & :is(.folder-front, .folder-mask-cut) { transform-box: view-box; transform-origin: 2.6px 20px; }
   }
 
-  /* ── 3. Parameterized return-to-rest keyframes ───────────────────────── */
   @keyframes sb-shift {
     0% { transform: translate(0, 0); animation-timing-function: var(--motion-ease-out); }
     42% { transform: translate(var(--dx, 0px), var(--dy, 0px)); animation-timing-function: var(--motion-ease-move); }
@@ -102,7 +80,6 @@
     100% { opacity: 1; }
   }
 
-  /* ── 4. Bespoke sidebar icon keyframes ───────────────────────────────── */
   @keyframes sb-globe-spin {
     from { transform: scaleX(1); }
     to { transform: scaleX(-1); }
@@ -222,9 +199,6 @@
     100% { opacity: 1; transform: scale(1); stroke-dasharray: 26; stroke-dashoffset: 0; }
   }
 
-  /* ── 5. Scoped triggers (top-left zone only) ─────────────────────────────
-     sidebarIconMotion.ts sets [data-icon-motion] on hover / focus and clears it
-     once these keyframes finish, so leaving mid-way never snaps an icon back. */
   [data-sidebar-icon-motion] button[data-menu-open='false'][data-icon-motion] .lucide-menu {
     & line { animation: sb-dash-pulse calc(var(--motion-base) * 2.3) var(--d, 0ms) 1; }
     & line:nth-child(2) { --cut: 2; }
@@ -345,7 +319,6 @@
     }
   }
 
-  /* ── 6. In-app reduced-motion guard ──────────────────────────────────── */
   :root[data-cindy-reduced-motion='true'] [data-sidebar-icon-motion] svg.lucide,
   :root[data-cindy-reduced-motion='true'] [data-sidebar-icon-motion] svg.lucide * {
     animation: none !important;

@@ -2,21 +2,6 @@ import { useEffect } from 'react';
 
 import './sidebar-icon-motion.css';
 
-/**
- * Trigger for the top-left chrome / sidebar top navigation icon motion
- * (sidebar-icon-motion.css).
- *
- * A pure `:hover` trigger removes the keyframes the moment the pointer leaves, so an
- * icon left mid-way snaps back to rest. Instead, entering a control marks it with
- * `data-icon-motion` and the mark stays until that control's `sb-*` animations have
- * finished (or were cancelled), so every hover plays once and settles on its own.
- * Re-entering while it is still playing does not restart it.
- *
- * Keyboard: menu items and the inline search row also play when they receive focus
- * (Radix moves focus to the highlighted menu item), matching the previous
- * `[data-highlighted]` / `:focus-within` triggers. Plain buttons only play on hover.
- */
-
 const SCOPE = '[data-sidebar-icon-motion]';
 const TRIGGER = "[data-sidebar-icon-motion='trigger'], button, [role='menuitem']";
 const FOCUS_TRIGGER = "[data-sidebar-icon-motion='trigger'], [role='menuitem']";
@@ -28,12 +13,10 @@ function isMotionAnimation(animation: Animation): boolean {
   return typeof name === 'string' && name.startsWith(KEYFRAME_PREFIX);
 }
 
-/** Marks `el` as playing and clears the mark once its icon keyframes are done. */
 export function playSidebarIconMotion(el: Element): void {
   if (el.hasAttribute(PLAY_ATTR)) return;
   if (el.matches(":disabled, [aria-disabled='true']")) return;
   el.setAttribute(PLAY_ATTR, 'play');
-  // getAnimations() flushes style, so the keyframes started by the mark are already listed.
   const animations =
     typeof el.getAnimations === 'function'
       ? el.getAnimations({ subtree: true }).filter(isMotionAnimation)
@@ -42,14 +25,11 @@ export function playSidebarIconMotion(el: Element): void {
     el.removeAttribute(PLAY_ATTR);
     return;
   }
-  // A cancelled animation (control disabled, menu opened, node unmounted) rejects
-  // `finished`; allSettled still clears the mark so the next hover can play again.
   void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
     el.removeAttribute(PLAY_ATTR);
   });
 }
 
-/** Every trigger control from `node` upwards that sits inside a motion scope. */
 function triggersFrom(node: EventTarget | null, selector: string): Element[] {
   if (!(node instanceof Element) || !node.closest(SCOPE)) return [];
   const found: Element[] = [];
@@ -79,7 +59,6 @@ function handleFocusIn(event: FocusEvent): void {
 
 let installs = 0;
 
-/** Installs the document-level trigger while at least one motion surface is mounted. */
 export function useSidebarIconMotion(): void {
   useEffect(() => {
     if (installs++ === 0) {
