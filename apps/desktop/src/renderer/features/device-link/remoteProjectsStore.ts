@@ -127,10 +127,31 @@ type SnoozeFence = {
   unconfirmedOnFailure?: SnoozeEvidence;
 };
 const snoozeFences = new Set<SnoozeFence>();
-const pendingSnoozeSnapshots = new Set<{
+type SnoozeRead = {
   deviceId: string;
+  confirmationFor?: string;
   fences: Map<string, SnoozeFence | undefined>;
-}>();
+};
+const pendingSnoozeReads = new Set<SnoozeRead>();
+
+function trackSnoozeRead(deviceId: string, confirmationFor?: string): SnoozeRead {
+  const read: SnoozeRead = { deviceId, confirmationFor, fences: new Map() };
+  pendingSnoozeReads.add(read);
+  return read;
+}
+
+function releaseSnoozeRead(read: SnoozeRead): void {
+  if (!pendingSnoozeReads.delete(read)) return;
+  for (const receipt of read.fences.values()) if (receipt) forgetSnoozeFence(receipt);
+}
+
+function supersedeSnoozeConfirmations(deviceId: string, matches: (sessionId: string) => boolean): void {
+  for (const read of pendingSnoozeReads) {
+    if (read.deviceId === deviceId && read.confirmationFor !== undefined && matches(read.confirmationFor)) {
+      releaseSnoozeRead(read);
+    }
+  }
+}
 type SnoozeSnapshot = {
   protects: (sessionId: string) => boolean;
   observe: (sessionId: string, observed: SnoozeObservation) => void;
@@ -188,15 +209,16 @@ function hasUnacknowledgedSnooze(deviceId: string, sessionId: string): boolean {
 
 function forgetSnoozeFence(receipt: SnoozeFence): void {
   if (!receipt.writeFinished || receipt.state === 'reconciling') return;
-  for (const snapshot of pendingSnoozeSnapshots) {
+  for (const snapshot of pendingSnoozeReads) {
     if (snapshot.fences.get(receipt.sessionId) === receipt) return;
   }
   snoozeFences.delete(receipt);
 }
 
 function protectSnoozeInOlderSnapshots(deviceId: string, sessionId: string, receipt?: SnoozeFence): void {
-  for (const snapshot of pendingSnoozeSnapshots) {
-    if (snapshot.deviceId !== deviceId) continue;
+  for (const snapshot of pendingSnoozeReads) {
+    if (snapshot.deviceId !== deviceId || (snapshot.confirmationFor !== undefined &&
+      (snapshot.confirmationFor !== sessionId || receipt?.source !== 'write'))) continue;
     if (receipt) snoozeFences.add(receipt);
     const previous = snapshot.fences.get(sessionId);
     snapshot.fences.set(sessionId, receipt);
@@ -215,6 +237,7 @@ function updateSnoozeReceipts(
   observed: (sessionId: string) => boolean,
   { before, snoozePush = false }: { before?: SnoozeFence; snoozePush?: boolean } = {},
 ): void {
+  if (!before) supersedeSnoozeConfirmations(deviceId, observed);
   let afterWrite = false;
   for (const receipt of snoozeFences) {
     if (receipt === before) {
@@ -239,10 +262,10 @@ async function reconcileSnooze(fence: SnoozeFence): Promise<void> {
   if (!isCurrentSnoozeFence(fence) || fence.state !== 'ready') return;
   const { deviceId, sessionId } = fence;
   fence.state = 'reconciling';
+  supersedeSnoozeConfirmations(deviceId, (id) => id === sessionId);
+  const read = trackSnoozeRead(deviceId, sessionId);
   for (const receipt of snoozeFences) {
-    if (receipt === fence || receipt.deviceId !== deviceId || receipt.sessionId !== sessionId) continue;
-    if (receipt.state === 'reconciling') receipt.state = 'superseded';
-    else if (isUnacknowledgedSnooze(receipt, deviceId, sessionId)) receipt.unconfirmedOnFailure = undefined;
+    if (isUnacknowledgedSnooze(receipt, deviceId, sessionId)) receipt.unconfirmedOnFailure = undefined;
   }
   const channel = 'local-db:sessions:get';
   try {
@@ -254,9 +277,17 @@ async function reconcileSnooze(fence: SnoozeFence): Promise<void> {
       missing = extractIpcError(error)?.code === 'NOT_FOUND' && !extractRemoteOptionalReadMiss(error, channel);
       if (!missing) return;
     }
-    if (!isCurrentSnoozeFence(fence)) return;
+    if (!pendingSnoozeReads.has(read) || detailDeviceEpoch.get(deviceId) !== fence.epoch) return;
     const current = shards.get(deviceId)?.sessions.find((row) => row.id === sessionId);
     if (!current || (!missing && detail?.id !== sessionId)) return;
+    const membershipChanged = missing || detail?.status === 'deleted' ||
+      ((detail?.status === 'active' || detail?.status === 'archived') && detail.status !== current.status);
+    if (!isCurrentSnoozeFence(fence)) {
+      const observation = membershipChanged ? 'membership-conflict' :
+        detail?.status === current.status ? detail : undefined;
+      if (observation) observeOverlappingSnoozeRead(read, sessionId, observation);
+      return;
+    }
     if (missing || detail?.status === 'deleted') {
       actions.applyPatch(deviceId, sessionId, { status: 'deleted' }, 'snapshot');
       removeRemoteSessionActivityEntry(sessionId, deviceId);
@@ -276,9 +307,21 @@ async function reconcileSnooze(fence: SnoozeFence): Promise<void> {
       }
     }
   } finally {
+    releaseSnoozeRead(read);
     if (fence.state === 'reconciling') fence.state = 'settled';
     forgetSnoozeFence(fence);
   }
+}
+
+function reconcileSnoozeConflict(fence: SnoozeFence | undefined, observation: SnoozeEvidence | undefined): void {
+  if (fence?.expected && hasSnoozeConflict(observation, fence.expected)) void reconcileSnooze(fence);
+}
+
+function observeOverlappingSnoozeRead(read: SnoozeRead, sessionId: string, observation: SnoozeObservation): void {
+  if (observation !== 'membership-conflict' && observation.snoozedUntil === undefined) return;
+  const pendingWrite = observePendingSnoozeWrites(read.deviceId, sessionId, observation, 'overlap');
+  const fence = read.fences.get(sessionId);
+  if (!(pendingWrite && fence?.source === 'push')) reconcileSnoozeConflict(fence, observation);
 }
 
 const snapshotEpoch = new Map<string, number>();
@@ -1392,23 +1435,12 @@ const actions = {
   },
 
   beginSnoozeSnapshot(deviceId: string): SnoozeSnapshot {
-    const snapshot = { deviceId, fences: new Map<string, SnoozeFence | undefined>() };
-    pendingSnoozeSnapshots.add(snapshot);
+    const snapshot = trackSnoozeRead(deviceId);
     return {
       protects: (sessionId) => snapshot.fences.has(sessionId) ||
         hasUnacknowledgedSnooze(deviceId, sessionId),
-      observe: (sessionId, observed) => {
-        if (observed !== 'membership-conflict' && observed.snoozedUntil === undefined) return;
-        const pendingWrite = observePendingSnoozeWrites(deviceId, sessionId, observed, 'overlap');
-        const fence = snapshot.fences.get(sessionId);
-        if (fence?.expected && !(pendingWrite && fence.source === 'push') && hasSnoozeConflict(observed, fence.expected)) {
-          void reconcileSnooze(fence);
-        }
-      },
-      release: () => {
-        pendingSnoozeSnapshots.delete(snapshot);
-        for (const receipt of snapshot.fences.values()) if (receipt) forgetSnoozeFence(receipt);
-      },
+      observe: (sessionId, observed) => observeOverlappingSnoozeRead(snapshot, sessionId, observed),
+      release: () => releaseSnoozeRead(snapshot),
     };
   },
 
@@ -1445,7 +1477,7 @@ const actions = {
         } else {
           actions.applyPatch(deviceId, sessionId, fields, 'snooze-receipt');
         }
-        if (hasSnoozeConflict(receipt.observation, fields)) void reconcileSnooze(receipt);
+        reconcileSnoozeConflict(receipt, receipt.observation);
       },
       release: () => {
         const failed = isUnacknowledgedSnooze(receipt, deviceId, sessionId);

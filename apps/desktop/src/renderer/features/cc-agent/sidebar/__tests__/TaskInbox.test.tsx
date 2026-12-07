@@ -876,10 +876,13 @@ describe('clearing Pending', () => {
     const list = Promise.withResolvers<Session[]>();
     const batch = Promise.withResolvers<Session[]>();
     const detail = Promise.withResolvers<Session>();
+    const freshDetail = Promise.withResolvers<Session>();
+    const readDetail = vi.fn<() => Promise<Session>>()
+      .mockReturnValueOnce(detail.promise).mockReturnValueOnce(freshDetail.promise);
     const invoke = vi.fn((_device: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return list.promise;
       if (channel === 'local-db:sessions:get-many') return batch.promise;
-      if (channel === 'local-db:sessions:get') return detail.promise;
+      if (channel === 'local-db:sessions:get') return readDetail();
       return Promise.resolve({ ok: true, sessions: [], hasMore: false });
     });
     vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
@@ -921,10 +924,16 @@ describe('clearing Pending', () => {
         if (outcome === 'GET fails') detail.reject(new Error('NOT_CONNECTED'));
         else detail.resolve({ ...row, ...(outcome === 'saved' ? saved : awake), title: 'not from the targeted GET' });
       });
+      if (outcome === 'newer receipt') {
+        expect(mirror()).toMatchObject(newer);
+        expect(targetedReads()).toHaveLength(2);
+        await act(async () => { freshDetail.resolve({ ...row, ...newer }); });
+      } else {
+        expect(targetedReads()).toHaveLength(1);
+      }
       expect(mirror()).toMatchObject(outcome.startsWith('newer') || outcome === 'fresh list' ? newer
         : outcome === 'saved' || outcome === 'GET fails' ? saved : awake);
       expect(mirror()?.title).not.toBe('not from the targeted GET');
-      expect(targetedReads()).toHaveLength(1);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1068,10 +1077,13 @@ describe('clearing Pending', () => {
       const { result } = renderHook(() => useSessionSnooze(mirror()!));
       const list = Promise.withResolvers<Session[]>();
       const detail = Promise.withResolvers<Session>();
+      const freshDetail = Promise.withResolvers<Session>();
+      const readDetail = vi.fn<() => Promise<Session>>()
+        .mockReturnValueOnce(detail.promise).mockReturnValueOnce(freshDetail.promise);
       const invoke = vi.fn((_device: string, channel: string) => {
         if (channel === 'local-db:sessions:list') return list.promise;
         if (channel === 'local-db:sessions:get-many') return Promise.resolve([{ ...row, ...pushed }]);
-        if (channel === 'local-db:sessions:get') return detail.promise;
+        if (channel === 'local-db:sessions:get') return readDetail();
         return Promise.resolve({ ok: true, sessions: [], hasMore: false });
       });
       vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
@@ -1100,11 +1112,17 @@ describe('clearing Pending', () => {
         await act(async () => {
           detail.resolve({ ...row, ...(outcome === 'old list' ? pushed : awake), title: 'unrelated detail title' });
         });
+        if (outcome === 'newer receipt') {
+          expect(mirror()).toMatchObject(newer);
+          expect(reads()).toHaveLength(2);
+          await act(async () => { freshDetail.resolve({ ...row, ...newer }); });
+        } else {
+          expect(reads()).toHaveLength(1);
+        }
         expect(mirror()).toMatchObject({
           ...(outcome === 'newer push' || outcome === 'newer receipt' ? newer : outcome === 'later wake' ? awake : pushed),
           title: row.title,
         });
-        expect(reads()).toHaveLength(1);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -1309,14 +1327,31 @@ describe('clearing Pending', () => {
       expect(readDetail).toHaveBeenCalledTimes(agrees ? 1 : 2);
       if (!agrees) await act(async () => { secondDetail.resolve(row); });
       if (order === 'older GET returns last' || agrees) await finishOlderRead();
+      expect(readDetail).toHaveBeenCalledTimes(2);
+      if (agrees) {
+        expect(mirror()).toMatchObject(second);
+        await act(async () => { secondDetail.resolve({ ...row, ...second }); });
+      }
       expect(mirror()).toMatchObject(agrees ? second : awake);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it.each(['wake', 'unchanged host value', 'matching reply', 'failed write'] as const)(
-    'shares a confirming read with a snooze started after it was dispatched (%s)', async (outcome) => {
+  it.each([
+    { outcome: 'wake', replyFirst: false },
+    { outcome: 'wake', replyFirst: true },
+    { outcome: 'unchanged host value', replyFirst: false },
+    { outcome: 'matching reply', replyFirst: false },
+    { outcome: 'matching reply', replyFirst: true },
+    { outcome: 'failed write', replyFirst: false },
+    { outcome: 'failed read', replyFirst: true },
+    { outcome: 'archive', replyFirst: true },
+    { outcome: 'delete', replyFirst: true },
+    { outcome: 'reconnect', replyFirst: true },
+    { outcome: 'live push', replyFirst: true },
+  ] as const)(
+    'shares a confirming read with a later snooze ($outcome, reply first: $replyFirst)', async ({ outcome, replyFirst }) => {
       const awake = { snoozedUntil: null, snoozedAt: null };
       const first = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
       const second = { snoozedUntil: '2026-12-06T11:00:00.000Z', snoozedAt: '2026-12-06T09:01:00.000Z' };
@@ -1348,18 +1383,49 @@ describe('clearing Pending', () => {
         await act(async () => { earlier.resolve(first); await firstWrite; });
         expect(readDetail).toHaveBeenCalledTimes(1);
         act(() => { secondWrite = sidebar.current.snooze(second.snoozedUntil); });
-        const host = outcome === 'matching reply' ? second : outcome === 'unchanged host value' ? first : awake;
-        await act(async () => { firstDetail.resolve({ ...row, ...host }); });
-        expect(mirror()).toMatchObject(host);
+        const host = {
+          ...row,
+          ...(outcome === 'matching reply' ? second : outcome === 'unchanged host value' ? first : awake),
+          ...(outcome === 'archive' ? { status: 'archived' as const } : {}),
+          ...(outcome === 'delete' ? { status: 'deleted' as const } : {}),
+        };
+        const finishRead = () => act(async () => {
+          if (outcome === 'failed read') firstDetail.reject(new Error('NOT_CONNECTED'));
+          else firstDetail.resolve(host);
+        });
+        if (!replyFirst) {
+          await finishRead();
+          expect(mirror()).toMatchObject({ snoozedUntil: host.snoozedUntil, snoozedAt: host.snoozedAt });
+        }
         await act(async () => {
           if (outcome === 'failed write') later.reject(new Error('NOT_CONNECTED'));
           else later.resolve(second);
           await secondWrite;
         });
-        const conflict = outcome === 'wake' || outcome === 'unchanged host value';
+        if (replyFirst) {
+          expect(mirror()).toMatchObject(second);
+          expect(readDetail).toHaveBeenCalledTimes(1);
+          if (outcome === 'reconnect') {
+            act(() => {
+              remoteProjectsStore.markDeviceDisconnected('studio');
+              remoteProjectsStore.setDeviceSessions('studio', 'Studio', [{ ...row, ...first }]);
+            });
+          }
+          if (outcome === 'live push') act(() => remoteProjectsStore.applyPatch('studio', row.id, first));
+          await finishRead();
+        }
+        const conflict = ['wake', 'unchanged host value', 'archive', 'delete'].includes(outcome);
         expect(readDetail).toHaveBeenCalledTimes(conflict ? 2 : 1);
-        if (conflict) await act(async () => { nextDetail.resolve({ ...row, ...host }); });
-        expect(mirror()).toMatchObject(host);
+        if (conflict) {
+          expect(mirror()).toMatchObject({ status: 'active', ...second });
+          await act(async () => { nextDetail.resolve(host); });
+        }
+        if (outcome === 'delete') expect(mirror()).toBeUndefined();
+        else expect(mirror()).toMatchObject({
+          status: host.status,
+          ...(outcome === 'reconnect' || outcome === 'live push' || outcome === 'unchanged host value' ? first
+            : outcome === 'failed read' || outcome === 'matching reply' ? second : awake),
+        });
       } finally {
         vi.unstubAllGlobals();
       }
