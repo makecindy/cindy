@@ -1,6 +1,3 @@
-// Unit: run the production client executor with native/browser boundaries
-// injected. A transport close must preserve resources; explicit disposal must
-// release them before replacing the generation. No GUI, input or real timers.
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 const f = vi.hoisted(() => ({
@@ -97,25 +94,21 @@ describe('client embedded browser lifecycle', () => {
     try {
       await f.execute({ method: 'identity', ownerId: 'owner' }, signal);
 
-      // 1. Active driver install/update/permission op refuses freeze without pausing desktop input
       f.driverOpsActive = true;
       await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
       expect(f.inputPauseCalls).toBe(0);
       f.driverOpsActive = false;
 
-      // 2. Active permission guide / drag refuses freeze
       f.permissionGuideActive = true;
       await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
       expect(f.inputPauseCalls).toBe(0);
       f.permissionGuideActive = false;
 
-      // 3. Active IPC-admitted preflight lease refuses freeze until released
       const releaseOp = beginComputerDriverMaintenance();
       await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
       expect(f.inputPauseCalls).toBe(0);
       releaseOp();
 
-      // 4. If desktop input pause fails or throws, maintenance fence is immediately released
       f.inputPauseResult = null;
       await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(false);
       expect(() => beginComputerDriverMaintenance()()).not.toThrow();
@@ -125,7 +118,6 @@ describe('client embedded browser lifecycle', () => {
       f.inputPauseError = null;
       expect(() => beginComputerDriverMaintenance()()).not.toThrow();
 
-      // 5. Once idle, freeze succeeds (and repeated freeze is idempotent) and blocks new maintenance admissions until resume
       const inputRelease = vi.fn();
       f.inputPauseResult = { release: inputRelease };
       await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(true);
@@ -136,7 +128,6 @@ describe('client embedded browser lifecycle', () => {
       expect(inputRelease).toHaveBeenCalledTimes(1);
       expect(() => beginComputerDriverMaintenance()()).not.toThrow();
 
-      // 6. Close also releases maintenance fence if client closes while frozen
       await expect(f.execute({ method: 'freeze' }, signal)).resolves.toBe(true);
       expect(() => beginComputerDriverMaintenance()).toThrow(/Driver maintenance is paused/);
       await client.close();

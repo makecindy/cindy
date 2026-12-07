@@ -44,8 +44,6 @@ export function speechRequest(connection: SpeechConnection, input: SpeechInput):
   return speechAdapter(connection.protocol).request(connection.baseUrl.replace(/\/+$/, ''), input);
 }
 
-/** Preserve every character, prefer a sentence/word boundary, and never cut a
- * surrogate pair. Segments are sent sequentially as playback pulls more PCM. */
 export function speechTextSegments(text: string, protocol: SpeechProtocol): string[] {
   const limit = speechTextLimit(protocol);
   if (!limit || text.length <= limit) return [text];

@@ -1,5 +1,3 @@
-// Basis: the Host group feed follows only recent controller reads. Unit tests use the real
-// coalescer and subscription lifecycle with mocked time and Chat Server frames.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
@@ -39,7 +37,7 @@ function fixture(t, options = {}) {
   return { sockets, pushes, changes, tick: ms => t.mock.timers.tick(ms) };
 }
 
-test('list interest uses only actor scope and expires without more controller reads', async t => {
+test('a Device Link list uses only actor scope and expires without more controller reads', async t => {
   const { sockets, pushes, changes, tick } = fixture(t);
   changes.watchList(actorId, [groupId]);
   await next();
@@ -63,6 +61,41 @@ test('list interest uses only actor scope and expires without more controller re
     'the same account resumes its last actor cursor without replaying idle history');
 });
 
+test('desktop roster scopes share the connection budget and use notices outside those slots', async t => {
+  const { sockets, pushes, changes, tick } = fixture(t);
+  const desktop = Array.from({ length: 17 }, (_, index) => `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`);
+  const archived = '55555555-5555-4555-8555-555555555555';
+  const execution = [];
+  changes.watchDesktopList(actorId, new Map([[archived, null], ...desktop.map(id => [id, '8'])]));
+  changes.watchExecutor(actorId, { changes: (...args) => execution.push(args), reconcile() {} });
+  assert.ok(changes.watchExecutionRoom(groupId, '9'));
+  await next();
+  const socket = sockets[0];
+  accepted(socket);
+  for (let count = 0; count < 18; count++) tick(roomSpacing);
+  assert.equal(scoped(socket).length, 16);
+  assert.deepEqual(scoped(socket)[1], { type: 'subscribe', scope: roomScope(groupId), after: '9' });
+  assert.deepEqual(scoped(socket).slice(2).map(row => row.scope), desktop.slice(0, 14).map(roomScope));
+  frame(socket, { type: 'changes', scope: roomScope(desktop[0]), cursor: '9',
+    changes: [{ type: 'message.created' }] });
+  frame(socket, { type: 'changes', scope: actorScope, cursor: '1', changes: [
+    { type: 'notice.created', data: { conversationId: desktop[16] } },
+    { type: 'notice.created', data: { conversationId: archived } },
+  ] });
+  tick(150);
+  assert.deepEqual(pushes, [desktop[0], desktop[16]]);
+  assert.deepEqual(execution.map(([roomId]) => roomId), [null], 'the executor sees its actor feed but no list-only room');
+  frame(socket, { type: 'changes', scope: actorScope, cursor: '2',
+    changes: [{ type: 'actor.changed' }] });
+  tick(150);
+  assert.deepEqual(pushes, [desktop[0], desktop[16], ''], 'actor updates invalidate the full desktop roster');
+  changes.ownerChanged();
+  assert.equal(socket.readyState, 3);
+  frame(socket, { type: 'changes', scope: roomScope(desktop[0]), cursor: '10', changes: [{ type: 'message.created' }] });
+  tick(150);
+  assert.deepEqual(pushes, [desktop[0], desktop[16], ''], 'old-owner frames no longer invalidate the view');
+});
+
 test('identity mismatch stops reconnecting until owner credentials change', async t => {
   let denied = 0;
   const { sockets, changes, tick } = fixture(t, { identityDenied: () => { denied++; } });
@@ -77,9 +110,6 @@ test('identity mismatch stops reconnecting until owner credentials change', asyn
   assert.equal(sockets.length, 1);
 });
 
-// G2 compatibility contract, unit: a controller's view can expire while its
-// Host still needs account work hints. Use the production feed with an expired
-// view and a cursor reset, then verify reconciliation and socket release.
 test('shares the controller socket with execution and reconciles a reset without a controller view', async t => {
   const { sockets, pushes, changes, tick } = fixture(t);
   const work = [], reconcile = [];
@@ -106,8 +136,6 @@ test('shares the controller socket with execution and reconciles a reset without
   assert.equal(socket.readyState, 3);
 });
 
-// G2 unit: an active execution and controller share a room lease even after
-// the last view expires. A release cannot evict a newer lease for that room.
 test('keeps an active execution room across view expiry and caps the combined scopes', async t => {
   const { sockets, pushes, changes, tick } = fixture(t);
   const batches = [];
@@ -180,7 +208,7 @@ test('a detail read follows that room, while an unrelated account read does not 
   assert.deepEqual(socket.sent.at(-1), { type: 'ack', scope: roomScope(groupId), cursor: '8' });
 
   tick(listIdle - 600);
-  changes.watchList(actorId, [groupId]); // Keeping the list open doesn't renew a closed detail page.
+  changes.watchList(actorId, [groupId]);
   tick(300);
   assert.deepEqual(scoped(socket).at(-1), { type: 'unsubscribe', scope: roomScope(groupId) });
   assert.equal(socket.readyState, 1);

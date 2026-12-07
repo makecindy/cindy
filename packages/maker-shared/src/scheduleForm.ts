@@ -23,7 +23,6 @@ export const MOBILE_SCHEDULE_EFFORT_VALUES = [
   'ultra',
 ] as const;
 
-/** Minute steps that map to stable fixed slots across hour boundaries. */
 export const SUPPORTED_INTERVAL_MINUTES = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30] as const;
 
 export type MobileScheduleEffort = (typeof MOBILE_SCHEDULE_EFFORT_VALUES)[number];
@@ -35,36 +34,21 @@ export const MOBILE_SCHEDULE_PENDING_SESSION_ID = '__pending__';
 export interface MobileScheduleDraft {
   name: string;
   prompt: string;
-  // 只读:标记这个 draft 来自一个"仅运行脚本"的桌面端任务(mobile 没有编辑
-  // scriptConfig 的 UI,不通过表单改变它)。仅用于豁免 prompt 必填校验;
-  // buildMobileScheduleInput 不回写这个字段,交给引擎侧 patch 合并语义保留原值。
   executionMode: RemoteScheduleExecutionMode;
   runMode: MobileScheduleRunMode;
   cronExpr: string;
   timezone: string;
   intervalMinutes: string;
-  /**
-   * 原任务的 intervalMs。表单只表达得了能整除 60 的分钟间隔 / 整点小时,MCP 可以设出
-   * 表单区间外的间隔(如 90 分钟),这时 intervalMinutes 折叠成 '' ——保存时
-   * 必须能区分「表达不了」和「用户清空」,否则只改 prompt 也会静默清掉间隔
-   * (copilot review 发现)。
-   */
   sourceIntervalMs?: number;
-  /**
-   * 用户是否动过间隔(输入框编辑、切 manual、套模板都算)。动过且为空 =
-   * 明确清空;没动过为空 = 保留 sourceIntervalMs 原值。
-   */
   intervalMinutesTouched?: boolean;
   agentKind: RemoteScheduleAgentKind;
   modelAgentKind?: RemoteScheduleAgentKind;
   modelAgentDeviceId?: string;
-  /** Form-only baseline; changing the selected model must not overwrite this binding. */
   boundAgent?: { sessionId: string; agentKind: RemoteScheduleAgentKind };
   model: string;
   providerId: string;
   effort: string;
   fastMode: boolean | 'ultrafast';
-  /** Optional smart route id; null explicitly clears an existing schedule route. */
   modelGroup?: string | null;
   workspaceKind: RemoteScheduleWorkspaceKind;
   workingDir: string;
@@ -142,7 +126,6 @@ function deadlineTimestamp(value: number | string | null | undefined): number | 
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-/** The label must name the editing client's timezone, not the execution host's. */
 export function formatScheduleDeadline(value: number | string | null | undefined): string {
   const ms = deadlineTimestamp(value);
   if (ms === undefined) return '';
@@ -152,7 +135,6 @@ export function formatScheduleDeadline(value: number | string | null | undefined
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** null explicitly clears; NaN is invalid. Preserve original sub-minute precision. */
 export function parseScheduleDeadline(value: string, original?: number): number | null {
   if (!value.trim()) return null;
   const local = value.trim().replace(' ', 'T');
@@ -177,7 +159,6 @@ export function createMobileScheduleDraft(
       timezone: DEFAULT_TIMEZONE,
       intervalMinutes: '',
       agentKind: 'claude-code',
-      // 留空 = 用运行电脑的新建任务默认模型(序列化时省略,由 host 实时解析),不写死型号。
       model: '',
       providerId: '',
       effort: '',
@@ -243,8 +224,6 @@ export function applyTemplateToMobileScheduleDraft(
 ): MobileScheduleDraft {
   const agentKind = template.agentKind ?? draft.agentKind;
   const selectsLocalRoute = agentKind !== draft.agentKind || !!template.model?.trim() || template.providerId !== undefined;
-  // Keep location with an inherited route; local template overrides must not
-  // borrow the missing model/provider from a remote catalog.
   const keepRoute = agentKind === draft.agentKind && !(draft.modelAgentDeviceId && selectsLocalRoute);
   const model = template.model ?? (keepRoute ? draft.model : '');
   return {
@@ -254,25 +233,17 @@ export function applyTemplateToMobileScheduleDraft(
     runMode: template.recurring === false ? 'manual' : 'recurring',
     cronExpr: template.cronExpr?.trim() || draft.cronExpr,
     timezone: template.timezone?.trim() || draft.timezone,
-    // 模板显式定义 cadence:清空间隔是模板的意图,不是「表达不了」,按已触碰处理。
     intervalMinutes: '',
     intervalMinutesTouched: true,
     agentKind,
-    // A template producing a model is an explicit choice, including a legacy bound draft.
     ...(model.trim() || draft.modelAgentKind ? { modelAgentKind: agentKind } : {}),
     modelAgentDeviceId: selectsLocalRoute
       ? (draft.modelAgentDeviceId === undefined ? undefined : '') : draft.modelAgentDeviceId,
     model,
-    // 模板若固定了 provider，必须随模板一起落到新建任务；否则 Pi 的空模型会在
-    // host 侧按错误的默认来源解析。模板未指定时才保留同 agent 的用户选择。
     providerId: template.providerId ?? (keepRoute ? draft.providerId : ''),
     effort: template.effort ?? '',
     fastMode: (template.fastMode === 'ultrafast' ? 'ultrafast' : template.fastMode === true),
     useWorktree: template.useWorktree ?? draft.useWorktree,
-    // useWorktree 只在 project workspace 且无会话绑定时会被 buildMobileScheduleInput
-    // 保留；模板要求 worktree 时把 draft 一并切到 project 模式并清掉绑定会话
-    // （绑定与 worktree 互斥），否则保存会被静默打回 false，与模板承诺的隔离
-    // 工作区不符（workingDir 为空由 draft 校验兜底）。
     workspaceKind: template.useWorktree ? 'project' : draft.workspaceKind,
     targetSessionId: template.useWorktree ? '' : draft.targetSessionId,
     persistentSession: template.persistentSession ?? draft.persistentSession,
@@ -344,10 +315,6 @@ export function validateMobileScheduleDraft(
       '请输入任务名称',
     );
   }
-  // "仅运行脚本"任务(桌面端高级功能)prompt 合法为空——mobile 没有编辑
-  // scriptConfig 的 UI,不该拿桌面端才有意义的字段挡住这类任务在移动端的其它
-  // 可编辑操作(改名、通知开关等),否则打开/保存一个桌面端创建的脚本任务在
-  // 移动端会先于任何改动就校验失败(codex review 发现)。
   if (draft.executionMode !== 'script' && !draft.prompt.trim()) {
     return scheduleDraftValidation(
       'prompt',
@@ -436,13 +403,6 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     timezone: draft.timezone.trim(),
     recurring,
     manual: !recurring,
-    // Mobile 表单是全量提交:没填间隔(或 manual 模式)就是要清空间隔。清空必须
-    // 发 null 而不是 undefined——这个 input 经 device-link JSON.stringify 传输,
-    // undefined 的 key 会被丢掉,desktop 端真 partial 语义下旧 intervalMs 会被
-    // 保留,清空间隔 / manual 切回 recurring 就静默失效(codex review 发现)。
-    // 例外:表单区间表达不了的既有间隔(sourceIntervalMs 在、intervalMinutes 折叠
-    // 为 '' 且用户没动过)原值回传,只改 prompt 不得顺手清 cadence(copilot review
-    // 发现;touched 语义见 MobileScheduleDraft.intervalMinutesTouched)。
     intervalMs: recurring && intervalMinutes
       ? intervalMinutes * 60_000
       : recurring
@@ -465,9 +425,6 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     },
   };
   if (draft.executionMode === 'script') {
-    // Script schedules retain their lifecycle owner when edited from mobile.
-    // They still run in their own project cwd without starting an agent turn.
-    // Keep an unsupported remote route whole for host validation.
     if (draft.modelAgentDeviceId !== undefined) {
       input.modelAgentDeviceId = draft.modelAgentDeviceId;
       input.modelAgentKind = draft.modelAgentKind;
@@ -487,8 +444,6 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     };
   }
 
-  // An empty model follows the bound task. Omit the marker so the full-form
-  // device-link normalization can clear an existing explicit selection.
   if (draft.modelAgentDeviceId !== undefined) {
     input.modelAgentDeviceId = draft.model.trim() ? draft.modelAgentDeviceId : '';
   }
@@ -499,6 +454,8 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     input.effort = draft.effort.trim();
     input.fastMode = draft.agentKind === 'acp' ? false : draft.fastMode;
   }
+
+  if (draft.modelGroup !== undefined) input.modelGroup = draft.modelGroup;
 
   if (targetSessionId) {
     input.useWorktree = false;
@@ -518,28 +475,13 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
   if (model) input.model = model;
   const effort = draft.effort.trim();
   if (isMobileScheduleEffort(effort)) input.effort = effort;
-  // Fast 对 Codex 与 Pi 都生效(runner 对 claude-code 忽略此字段,并按模型 supportsFastMode
-  // 收口);只序列化 codex 会让 Pi 任务里开的 Fast 被静默丢弃。
   if (draft.agentKind === 'codex' || draft.agentKind === 'pi') input.fastMode = draft.fastMode;
-  if (draft.modelGroup !== undefined) input.modelGroup = draft.modelGroup;
   return input;
 }
 
 export class ScheduleModelSelectionUnsupportedError extends Error {}
 export class SchedulePreRunHookUnsupportedError extends Error {}
 
-/**
- * 按被控端能力决定 intervalMs 清空、显式模型选择与前置检查的 wire 形态(device-link 两端版本会错位):
- *
- * - 新 desktop(capabilities.supportsScheduleIntervalNullClear)认识 null,
- *   IPC 入口把它归一化成引擎的「带 key 的 undefined」显式清空;
- * - 旧 desktop 没有归一化逻辑,null 会被旧引擎当成已设间隔算出 now + null
- *   立即触发(codex review 发现);对它必须回退旧 wire 形态——**省略 key**,
- *   旧引擎「带 cronExpr 不带 intervalMs = 隐式清空」恰好承担等价的清空语义。
- *
- * 能力探测失败按不支持处理:错发省略 key 到新 desktop 最坏是清空 no-op
- * (重新保存可纠正),错发 null 到旧 desktop 是立即触发,失败方向必须朝前者。
- */
 export function applyScheduleWireCompat(
   input: RemoteScheduleWriteInput,
   opts: { supportsIntervalNullClear: boolean; supportsModelSelection?: boolean; supportsPreRunHook?: boolean; supportsAgentDeviceSelection?: boolean },
@@ -548,14 +490,10 @@ export function applyScheduleWireCompat(
     throw new ScheduleModelSelectionUnsupportedError('Scheduled Agent location selection requires a newer desktop');
   }
   if (!opts.supportsPreRunHook && input.preRunHook !== undefined) {
-    // An old host can acknowledge the save while silently dropping this field.
-    // Reject both installation and removal instead of claiming either succeeded.
     throw new SchedulePreRunHookUnsupportedError('Scheduled pre-run checks require a newer desktop');
   }
   let compatible = input;
   if (!opts.supportsModelSelection && input.modelAgentKind) {
-    // Old hosts cannot apply an explicit bound selection. Do not report a successful
-    // save when Harness/Fast would be ignored. Fresh creation can use its legacy fields.
     if (input.targetSessionId) {
       throw new ScheduleModelSelectionUnsupportedError('Scheduled model selection requires a newer desktop');
     }
@@ -575,7 +513,6 @@ export function updateDraftAgentKind(
   return {
     ...draft,
     agentKind,
-    // Selecting another Harness must leave follow mode even on pre-upgrade bindings.
     ...(draft.modelAgentKind || draft.targetSessionId.trim() ? { modelAgentKind: agentKind } : {}),
     modelAgentDeviceId: draft.modelAgentDeviceId === undefined ? undefined : '',
     model: '',
@@ -585,7 +522,6 @@ export function updateDraftAgentKind(
   };
 }
 
-/** 间隔输入框的编辑入口:任何编辑(含清空)都标记 touched,与「表达不了被折叠成空」区分。 */
 export function updateDraftIntervalMinutes(
   draft: MobileScheduleDraft,
   intervalMinutes: string,
@@ -593,13 +529,6 @@ export function updateDraftIntervalMinutes(
   return { ...draft, intervalMinutes, intervalMinutesTouched: true };
 }
 
-/**
- * cron 表达式输入的编辑入口:编辑任何可见 cadence 字段都是显式 cadence 操作,
- * 一并丢弃表单表达不了的隐藏 interval——否则用户改了看得见的 cron,保存后隐藏
- * interval 仍是权威,刚改的排期完全不生效(codex review 发现)。不变量:保存后
- * 的 cadence 语义 = 用户在表单看到并确认的状态;隐藏 interval 只在编辑无关
- * 字段(prompt / 名称 / 通知等)时保留。
- */
 export function updateDraftCronExpr(
   draft: MobileScheduleDraft,
   cronExpr: string,
@@ -607,7 +536,6 @@ export function updateDraftCronExpr(
   return { ...draft, cronExpr, intervalMinutesTouched: true };
 }
 
-/** 时区输入的编辑入口:与 updateDraftCronExpr 同一 cadence 不变量。 */
 export function updateDraftTimezone(
   draft: MobileScheduleDraft,
   timezone: string,
@@ -624,8 +552,6 @@ export function updateDraftRunMode(
     ...draft,
     runMode,
     intervalMinutes: runMode === 'manual' ? '' : draft.intervalMinutes,
-    // 切 manual 是对 cadence 的显式操作:之后切回 recurring 也不该复活旧间隔
-    // (2026-08-03 codex review:manual 切回 recurring 仍按旧间隔跑就是事故形态)。
     ...(runMode === 'manual' ? { intervalMinutesTouched: true } : {}),
   };
 }
@@ -721,7 +647,6 @@ export function updateDraftBoundSessionId(
   };
 }
 
-/** Resolve manually entered ids before saving; never infer a new target's Harness from its model override. */
 export async function resolveMobileScheduleBinding(
   draft: MobileScheduleDraft,
   getSession: (id: string) => Promise<{ id: string; agentKind: RemoteScheduleAgentKind | 'cc' }>,

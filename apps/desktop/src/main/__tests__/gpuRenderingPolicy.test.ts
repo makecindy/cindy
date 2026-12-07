@@ -1,17 +1,3 @@
-/**
- * gpuRenderingPolicy.test.ts
- * ---------------------------------------------------------------------------
- * Regression (P0-4.5): macOS Electron 42 GPU corruption mitigation — disables
- * SkiaGraphite by default on macOS (preserving existing --disable-features),
- * supports opt-in/env override, tracks repeated GPU crashes in a sliding window,
- * persists crash-loop software-rendering fallback (auto-reset on app upgrade),
- * and degrades vibrancy/transparent window settings cleanly in fallback mode.
- *
- * Production entry: `configureGpuRenderingPolicy`, `createGpuCrashTracker`,
- * `recordGpuCrashLoopFallback`, `resolveVibrancyConfig`, `readGpuFallbackFromArgv`.
- * Tier: unit.
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,8 +112,6 @@ describe('gpuRenderingPolicy', () => {
     expect(disableHaEnv).toHaveBeenCalledTimes(1);
     expect(isHardwareAccelerationDisabled()).toBe(true);
 
-    // Persisted crash-loop fallback applies on the same version, respects env=0 override,
-    // and auto-resets on a newer appVersion.
     expect(
       recordGpuCrashLoopFallback({ userDataDir: dir, appVersion: '1.0.0', crashCount: 3 }),
     ).toBe(true);
@@ -211,11 +195,9 @@ describe('gpuRenderingPolicy', () => {
     const tracker = createGpuCrashTracker({ threshold: 3, windowMs: 60_000 });
     expect(tracker.record(1_000)).toEqual({ crashCount: 1, thresholdReached: false });
     expect(tracker.record(10_000)).toEqual({ crashCount: 2, thresholdReached: false });
-    // After > 60s from the first crash, the first timestamp expires.
     expect(tracker.record(65_000)).toEqual({ crashCount: 2, thresholdReached: false });
     expect(tracker.record(69_000)).toEqual({ crashCount: 3, thresholdReached: true });
     expect(tracker.isTripped()).toBe(true);
-    // Subsequent crashes do not re-trigger thresholdReached.
     expect(tracker.record(69_500)).toEqual({ crashCount: 4, thresholdReached: false });
   });
 

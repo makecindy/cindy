@@ -1,12 +1,3 @@
-/**
- * sidebarUpperSingleButton.test.ts
- * ---------------------------------------------------------------------------
- * delayed-create 重构回归(2026-05-03):sidebar 顶部 "+ New" 必须是
- * 单按钮(无 vendor 下拉),并 navigate 到 transient draft 路由 '/cc-agent/new'。
- *
- * 静态扫描风格,与 newCcsToastWhenExists.test.ts 一致——避免组件级 mock 链路过深。
- */
-
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -18,8 +9,6 @@ const sidebarSource = readFileSync(
 
 describe('sidebar 顶部 + New 单按钮(delayed-create)', () => {
   it('顶部 + 不再暴露 vendor 下拉选项', () => {
-    // SidebarUpper 仍可为其它入口（如 Automations 右键菜单）使用 DropdownMenu；
-    // delayed-create 的约束是顶部 New 本身不再提供 vendor pick 下拉。
     expect(sidebarSource).not.toMatch(/New Claude Session/);
     expect(sidebarSource).not.toMatch(/New Codex Session/);
   });
@@ -30,8 +19,6 @@ describe('sidebar 顶部 + New 单按钮(delayed-create)', () => {
   });
 
   it("通用新建进入 /cc-agent/new,并带 generic workspace 提示", () => {
-    // sidebar 重构后 expanded 态的“+ New”上移到 shell 的 SidebarTopNav;
-    // CCAgentSidebarUpper 内只剩 CollapsedView(rail 态)自带的 handleNewCCS 一处。
     const matches = sidebarSource.match(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeGenericNewMakerRouteState\(location.pathname\)\s*\}\)/g);
     expect(matches).not.toBeNull();
     expect(matches!.length).toBeGreaterThanOrEqual(1);
@@ -46,22 +33,15 @@ describe('sidebar 顶部 + New 单按钮(delayed-create)', () => {
   });
 
   it('handleNewCCS 不再接收 agentKind 参数(签名不带 vendor)', () => {
-    // 旧: const handleNewCCS = useCallback(async (agentKind: AgentKind = 'cc') => {
-    // 新: const handleNewCCS = useCallback(() => {
     expect(sidebarSource).not.toMatch(/handleNewCCS\s*=\s*useCallback\(\s*async\s*\(\s*agentKind/);
     expect(sidebarSource).not.toMatch(/handleNewCCS\(\s*['`]cc['`]\s*\)/);
     expect(sidebarSource).not.toMatch(/handleNewCCS\(\s*['`]codex['`]\s*\)/);
   });
 
   it('+ New 不再调 createSession(延迟到 NewMakerDraftRoute → handleSend)', () => {
-    // handleNewCCS 内部不再出现 createSession() —— 在源码里 createSession 仍可
-    // 在其它流程出现(如老 emptyDraft 路径已移除创建);用 handleNewCCS 作用域内的
-    // 字符串扫描验证其实现里不含 createSession。
-    // sidebar 重构后 CCAgentSidebarUpper 只剩 CollapsedView(rail)一处 handleNewCCS;
-    // expanded 态的“+ New”已上移到 SidebarTopNav。
     const matches = sidebarSource.match(/const handleNewCCS = useStableCallback\([\s\S]*?\}\);/g);
     expect(matches).not.toBeNull();
-    expect(matches!.length).toBe(1); // CollapsedView (rail);expanded 的 New 在 SidebarTopNav
+    expect(matches!.length).toBe(1);
     for (const block of matches!) {
       expect(block).not.toMatch(/createSession\b/);
     }
@@ -75,9 +55,6 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
   );
 
   it('ProjectNode + 按钮不再用 DropdownMenu 包裹 vendor 选项', () => {
-    // 注意 ProjectNode 内右键菜单(Archived All)仍用 DropdownMenu,所以不能整文件
-    // 禁止;改用语义校验:不再出现 New Claude Session / New Codex Session 这种
-    // vendor pick 文案。
     expect(projectNodeSource).not.toMatch(/New Claude Session/);
     expect(projectNodeSource).not.toMatch(/New Codex Session/);
   });
@@ -93,8 +70,6 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
   });
 
   it('handleCreateInProject 调用 patchDraft({workingDir}) 后 navigate /cc-agent/new', () => {
-    // device-link:草稿现在带 deviceLinkDeviceId(远程项目新建会话需要),与 SSH remoteHostId 互斥。
-    // 断言关键字段而非整块字面量(对格式 / 字段增减鲁棒)。
     expect(sidebarSource).toContain('workingDir: project.workingDir');
     expect(sidebarSource).toContain('deviceLinkDeviceId: project.deviceLinkDeviceId');
     expect(sidebarSource).toMatch(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeNewMakerRouteState\('dialogue'\)\s*\}\)/);
@@ -102,7 +77,3 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
 
 
 });
-
-// Archive and delete confirmation flows (including worktree warning key mapping)
-// are exercised through the production handleActionClick callback in
-// src/renderer/features/cc-agent/__tests__/sharedTaskArchiveGuard.test.ts.

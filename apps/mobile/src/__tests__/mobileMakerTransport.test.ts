@@ -41,10 +41,6 @@ function harness() {
 }
 
 describe("mobile maker transport", () => {
-  // #8332, unit: readBytes must return shared workdir content across the inline
-  // boundary. Existing shared tests only cover direct three-byte media reads;
-  // 65,537 bytes with readBytes' owner export fallback reproduced the rejection.
-  // Standalone file: 2.60s Vitest / 3.68s command wall time on Windows.
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -93,8 +89,6 @@ describe("mobile maker transport", () => {
     } finally { uninstall(); }
   });
 
-  // Unit: validate the real transport's versioned Host protocol, including an
-  // older Host rejection. Creating a side chat is never retried as a new task.
   it('uses versioned side-chat channels and surfaces unsupported hosts without fallback', async () => {
     const calls: string[] = [];
     const maker = createMobileMakerTransport({ deviceId: 'side-host', invoke: (async (_device, channel, args) => {
@@ -120,8 +114,6 @@ describe("mobile maker transport", () => {
     await expect(maker.setCodexResetAutoUse({ enabled: true }, 'bound-account', 'openai-b')).rejects.toThrow('Account scope changed');
   });
 
-  // Unit: a visible text snapshot is already cached by the reader. Its refresh
-  // must await the Host, while retaining the existing confirmed-version cache.
   it('revalidates text without returning stale bytes or invalidating a confirmed version', async () => {
     setMobileAuthOwner('text-revalidation');
     const stale = { ossKey: '', size: 3, mimeType: 'text/plain', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -167,8 +159,6 @@ describe("mobile maker transport", () => {
       await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
     } finally { authOwnerTesting.reset(); vi.clearAllMocks(); }
   });
-  // #6292 + #6299, unit: HTML owns its visible cache. Its background fetch must
-  // return fresh bytes, not re-store the transport's stale snapshot indefinitely.
   it('refreshes HTML from the host even when the transfer cache contains an older copy', async () => {
     setMobileAuthOwner('html-refresh-owner');
     const cached = { ossKey: '', size: 3, mimeType: 'text/html', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -389,8 +379,6 @@ describe("mobile maker transport", () => {
       uninstall();
     }
   });
-  // Unit: exercise the complete HTML fetch adapter chain. A failed partial direct
-  // download must clear its percentage while the existing OSS fallback prepares.
   it('forwards receiver progress through HTML fetching and resets it on upload fallback', async () => {
     const progress = vi.fn();
     const metadata = { ossKey: '', size: 100, mimeType: 'text/html' };
@@ -909,7 +897,6 @@ describe("mobile maker transport", () => {
     expect(calls.map((call) => call.args)).toEqual([
       ["s1", "claude-code", "claude-sonnet-4-6", "anthropic", "high", false, { agentDeviceId: null }],
       ["s1", "codex", "gpt-5.5", null, null, null, { agentDeviceId: null }],
-      // 未给位置 = 位置不变:与旧 6 参 wire 完全一致,旧被控端无感。
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
     ]);
@@ -1267,6 +1254,18 @@ describe("mobile maker transport", () => {
         channel: "maker:input:update-text",
         args: ["target", "queued-1", "edited", refs, contexts],
       },
+    ]);
+  });
+
+  it("passes the existing device map option for legacy text edits, including an explicit empty map", async () => {
+    const { calls, maker } = harness();
+    const text = "cindy://session/source";
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, { source: "dev-source" });
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, {});
+
+    expect(calls.map((call) => [call.channel, call.args])).toEqual([
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: { source: "dev-source" } }]],
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: {} }]],
     ]);
   });
 

@@ -1,9 +1,4 @@
-/**
- * 伙伴自有飞书连接的扫码授权 IPC。
- *
- * 凭证只在 main 内流转: device-code 成功后直接 addBotImConnection, renderer 只拿
- * 验证链接 / 授权码 / 轮次与最终状态。取消发生在建连过程中时会回滚刚建好的连接。
- */
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { BrowserWindow, ipcMain } from 'electron';
 import { pollFeishuAppRegistration, requestFeishuAppRegistration } from '@cindy/im';
 
@@ -35,10 +30,12 @@ export function registerBotImFeishuRegistrationIpc(): void {
   registered = true;
   ipcMain.handle('botImConnection:feishu-registration-begin', (event, payload) => {
     assertTrustedAppRendererEvent(event);
+    assertDesktopImWritable('feishu');
     return beginBotImFeishuRegistration(payload);
   });
   ipcMain.handle('botImConnection:feishu-registration-cancel', (event, payload) => {
     assertTrustedAppRendererEvent(event);
+    assertDesktopImWritable('feishu');
     const runId = (payload as { runId?: unknown } | null)?.runId;
     cancelFeishuConnectionRegistration(typeof runId === 'number' ? runId : undefined);
     return { ok: true };
@@ -85,7 +82,6 @@ async function beginBotImFeishuRegistration(
         },
       );
       if (isCurrent()) return;
-      // 取消发生在建连过程中: 不能留下这条已经生效的连接。
       await removeBotImConnection(connection.id).catch((error: unknown) => {
         log.warn('rollback cancelled bot connection failed: ' + String(error));
       });
@@ -93,7 +89,6 @@ async function beginBotImFeishuRegistration(
     },
   });
   if (!result.ok) {
-    // 领域内部仍用返回式轮次结果; 操作型 IPC 对外统一 reject, 不暴露第二种失败协议。
     if (result.error === 'CANCELLED') {
       throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
     }

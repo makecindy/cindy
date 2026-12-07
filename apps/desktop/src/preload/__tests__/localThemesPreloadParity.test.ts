@@ -5,8 +5,6 @@ import { describe, expect, it } from 'vitest';
 
 const PRELOAD_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// The shared renderer entry subscribes to localThemes.onChanged in every window, so a window
-// preload that exposes listSync without onChanged fails to load its page (e.g. the cloud login window).
 function localThemesBlocks(): Array<{ file: string; block: string }> {
   return fs.readdirSync(PRELOAD_DIR)
     .filter(file => file.endsWith('.ts'))
@@ -23,7 +21,7 @@ describe('localThemes preload parity', () => {
   it('finds every window preload that exposes local themes', () => {
     expect(localThemesBlocks().map(item => item.file)).toEqual(expect.arrayContaining([
       'cloudLoginWindowPreload.ts', 'preload.ts', 'remoteDesktopViewerPreload.ts', 'resourceUsagePreload.ts',
-      'screenshotPageBridge.ts', 'sidebarWindowPreload.ts',
+      'screenshotPageBridge.ts', 'sidebarWindowPreload.ts', 'voiceInputOverlayPreload.ts',
     ]));
   });
 

@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Tier 1: the production message player must expose inline transport controls,
-// recover from a failed source patch, and stop when its message leaves view.
-// Markdown renderer tests mock this component, so they cannot catch these bugs.
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
@@ -34,7 +31,6 @@ beforeEach(() => {
     },
   );
   pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
-  // jsdom 未实现 load();改成空实现,同时让用例能断言「源被摘掉后跑了加载算法」。
   load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
 });
 afterEach(() => {
@@ -52,10 +48,6 @@ const props = {
   variant: 'tool-output' as const,
   src: 'xdt-file://local/?path=%2Fclip.mp4',
 };
-// Tier 1 regression: a local video's body-portal menu was hidden behind native
-// fullscreen. Existing inline/retry tests never opened a menu in fullscreen.
-// Exercise both real players with one fullscreen video + a right-click, checking
-// the menu's top-layer host, usable action, and exit/unmount cleanup.
 it.each(['inline', 'lightbox'] as const)(
   '%s keeps its fullscreen context menu above the video',
   async (kind) => {
@@ -75,7 +67,6 @@ it.each(['inline', 'lightbox'] as const)(
     });
     vi.stubGlobal('requestAnimationFrame', () => 0);
     vi.stubGlobal('cancelAnimationFrame', () => {});
-    // jsdom has dialog's hidden style but no native showModal implementation.
     const show = vi.fn(function (this: HTMLDialogElement) {
       this.open = true;
     });
@@ -150,9 +141,6 @@ it('retries a failed source when the network returns', () => {
   fireEvent(window, new Event('online'));
   expect(view.container.querySelector('video')?.src).toBe(props.src);
 });
-// Regression: Windows CSP/transport/decode errors were reported as a lost file.
-// Existing source/network retry cases do not exercise the user's recovery action.
-// Tier 1, minimum input: one media error followed by Retry on the real player.
 it('reports a playback failure without claiming the file is missing and lets the user retry', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   fireEvent.error(view.container.querySelector('video')!);
@@ -161,9 +149,6 @@ it('reports a playback failure without claiming the file is missing and lets the
   fireEvent.click(view.getByRole('button', { name: 'chat.errorBanner.retry' }));
   expect(view.container.querySelector('video')?.src).toBe(props.src);
 });
-// Regression: Seedance 2.5 1080p is HEVC-only; where Chromium cannot decode it the placeholder
-// used to be a dead end (retry only) for a file the user already paid for.
-// Tier 1, minimum input: one media error on a local cindy-media source.
 it('offers reveal-in-folder on the failure placeholder for local media', async () => {
   const reveal = vi.fn().mockResolvedValue({ success: true });
   vi.stubGlobal('electronAPI', { showItemInFolder: reveal });
@@ -183,8 +168,6 @@ it('does not offer reveal-in-folder for remote sources that failed', () => {
 it('pauses video when its message leaves view', () => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   const video = view.container.querySelector('video')!;
-  // Native fullscreen can make the original inline bounds leave the viewport.
-  // Do not stop playback just because the message's observer reports it hidden.
   Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => video });
   visibility(
     [{ isIntersecting: false }] as IntersectionObserverEntry[],
@@ -198,11 +181,6 @@ it('pauses video when its message leaves view', () => {
   );
   expect(pause).toHaveBeenCalledOnce();
 });
-// Tier 1 regression (PR #7264): exiting fullscreen must pause an offscreen
-// message even if its only hidden notification arrived during fullscreen.
-// The previous test sent a second transition manually, hiding this gap. Model
-// observe's fresh initial notification, including a now-visible inline player
-// so stale fullscreen bounds cannot spuriously pause playback.
 it.each([false, true])('rechecks visibility after fullscreen exits (visible: %s)', (visible) => {
   const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
   const video = view.container.querySelector('video')!;
@@ -216,8 +194,6 @@ it.each([false, true])('rechecks visibility after fullscreen exits (visible: %s)
     {} as IntersectionObserver,
   );
   expect(pause).not.toHaveBeenCalled();
-  // No new intersection transition occurs on exit. Only a fresh subscription
-  // delivers the browser's initial visibility sample again.
   observe.mockImplementation(() => {
     visibility(
       [{ isIntersecting: visible }] as IntersectionObserverEntry[],
@@ -228,8 +204,6 @@ it.each([false, true])('rechecks visibility after fullscreen exits (visible: %s)
   fireEvent(document, new Event('fullscreenchange'));
   expect(pause).toHaveBeenCalledTimes(visible ? 0 : 1);
 });
-// Tier 1: the old lightbox joined the real audio/video bus; inline playback must
-// preserve that behavior, including the fresh element mounted after retry.
 it('coordinates inline videos and audio through playback and retry', () => {
   const view = render(
     <>
@@ -257,10 +231,6 @@ it('coordinates inline videos and audio through playback and retry', () => {
   expect(pause.mock.contexts).not.toContain(second);
   unregister();
 });
-// Regression #8735: a local audio preview looped and kept playing after the
-// preview closed. Collection previews close by unmounting the player without its
-// own close handler; the cases above only cover video menus and inline players.
-// Tier 1, minimum input: open one audio preview, then unmount it.
 it('audio previews play once and stop when the preview unmounts', () => {
   const view = render(
     <VideoLightbox src="xdt-audio://local/?path=%2Fsong.mp3" kind="audio" onClose={vi.fn()} />,
@@ -272,8 +242,6 @@ it('audio previews play once and stop when the preview unmounts', () => {
   expect(pause.mock.contexts).toContain(audio);
 });
 
-// Tier 1: Chromium's native download cannot save custom media URLs. The inline
-// action must use the same host save operation as the viewer, without opening it.
 it('saves the inline media through the host without opening the viewer', async () => {
   const saveMediaAs = vi.fn().mockResolvedValue({ canceled: false, savedPath: '/clip.mp4' });
   vi.stubGlobal('electronAPI', { saveMediaAs });
@@ -283,14 +251,7 @@ it('saves the inline media through the host without opening the viewer', async (
   expect(view.container.querySelectorAll('video')).toHaveLength(1);
 });
 
-// Regression #10062: a local video's audio kept playing on Windows after its
-// preview closed, so only the system mixer could stop it. Pausing is not
-// releasing — the element kept its source, and the pipeline outlived the DOM
-// node. Tier 1, minimum input: open one local video preview, click Close.
 it('releases the video source once through close and unmount', () => {
-  // #11715/#11739, unit: the existing close assertions stop before disposal.
-  // Let the close fade finish and unmount the preview to catch a second load
-  // algorithm resetting the same player during bus cleanup.
   vi.useFakeTimers();
   try {
     const view = render(<VideoLightbox {...props} onClose={() => view.unmount()} />, {
@@ -309,8 +270,6 @@ it('releases the video source once through close and unmount', () => {
   }
 });
 
-// #11715, unit: visibility and retry tests leave a player mounted. Removing
-// one playing message must pause its video and release the detached source.
 it('stops and releases an inline video when its message unmounts', () => {
   const view = render(<ChatVideoView {...props} />);
   const video = view.container.querySelector('video')!;
@@ -324,9 +283,6 @@ it('stops and releases an inline video when its message unmounts', () => {
   expect(load.mock.contexts).toEqual([video]);
 });
 
-// Tier 1, #12416: Chromium can autoplay a detached media element as soon as it
-// receives a source. An abandoned React render never runs effects or cleanups.
-// Mount one preview and observe the source assignment at the DOM boundary.
 it.each(['video', 'audio'] as const)('loads preview %s only after the element is mounted', (kind) => {
   const sourceAssignments: boolean[] = [];
   const setAttribute = Element.prototype.setAttribute;
@@ -347,9 +303,6 @@ it.each(['video', 'audio'] as const)('loads preview %s only after the element is
   view.unmount();
 });
 
-// Same defect, second exit path: a collection preview swaps or closes by
-// unmounting this component, which never runs its own close handler. Tier 1,
-// minimum input: one mounted preview, then unmount.
 it('releases the video source when a collection preview swaps it out', () => {
   const view = render(<VideoLightbox {...props} onClose={vi.fn()} />, {
     wrapper: Tooltip.Provider,
@@ -359,9 +312,6 @@ it('releases the video source when a collection preview swaps it out', () => {
   expect(video.getAttribute('src')).toBeNull();
   expect(load).toHaveBeenCalledOnce();
 });
-// Releasing runs the load algorithm, which resets currentTime; the close
-// handler still owes the caller the position it closed at. Tier 1, minimum
-// input: play to 42s, close, let the fade timer fire.
 it('keeps the resume position when the source is released', () => {
   vi.useFakeTimers();
   try {
@@ -378,7 +328,6 @@ it('keeps the resume position when the source is released', () => {
         played.current = value;
       },
     });
-    // The spec resets the clock during the load algorithm a release triggers.
     load.mockImplementation(() => {
       played.current = 0;
     });
@@ -390,10 +339,6 @@ it('keeps the resume position when the source is released', () => {
   }
 });
 
-// Effect replay (StrictMode in dev, Fast Refresh in the app) runs the release
-// cleanup on the same DOM node without a remount. React does not write the
-// unchanged JSX src back, so the preview used to render an empty player.
-// Tier 1, minimum input: mount one preview under StrictMode.
 it('restores the source when React replays the release effect', () => {
   const view = render(
     <StrictMode>
@@ -401,7 +346,6 @@ it('restores the source when React replays the release effect', () => {
     </StrictMode>,
   );
   const video = document.querySelector('video')!;
-  // The replay really ran the release, and the source came back with it.
   expect(load).toHaveBeenCalledOnce();
   expect(video.getAttribute('src')).toBe(props.src);
   view.unmount();

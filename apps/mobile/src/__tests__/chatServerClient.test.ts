@@ -19,10 +19,6 @@ const snapshot = (): ChatSnapshot => ({ room: room(), cursor: '9007199254741099'
   { id: id(10), kind: 'human', name: 'Other member', state: 'joined', ownerActorId: id(10), ownerName: '', avatar: null, role: 'member' },
 ] });
 
-// Unit: mobile group shares must match #8386's existing Share Server contract.
-// The old suite only covered incoming invitations, not authenticated creation,
-// trusted-origin validation or account changes while publishing a share.
-// Minimal regression: create one invite and receive one opaque web reference.
 describe('mobile invitation share transport', () => {
   const token = 'A'.repeat(43), shareId = 'b'.repeat(32), base = 'https://share.example.invalid';
   const response = () => ({ schemaVersion: 1, kind: 'chat-invite', includeAttribution: true,
@@ -88,9 +84,6 @@ describe('mobile invitation share transport', () => {
   });
 });
 
-// #5759, unit: the real direct client must retain human-authored plan cards, refresh
-// their server state and use revision/actor authorization. Existing tests only covered
-// ordinary messages and stop-all; the minimal regression is one cindy.plan message.
 describe('direct group plans', () => {
   const plan = () => ({ id: id(40), revision: 3, source_message_id: id(20), request_text: 'Build it',
     organizer_id: id(12), creator_id: id(10), status: 'proposed', current_step: null,
@@ -209,8 +202,6 @@ describe('direct group plans', () => {
     expect(chatGroupView(page, id(10)).round.speakers[0]).not.toHaveProperty('requesterName');
   });
 
-  // Unit regression (owner report 2026-11-27): in a direct group the group's own Cindy showed a grey
-  // initial among same-name personal Cindys. Desktop always uses Cindy's artwork; companions keep theirs.
   it('shows the group Cindy with Cindy artwork whatever avatar the server sends', () => {
     const base = snapshot();
     const human = base.members[0]!;
@@ -255,9 +246,6 @@ describe('direct group plans', () => {
 });
 
 describe('group list activity', () => {
-  // #10822 review / unit: roster refreshes must not download missing plans for
-  // failures excluded by the shared alert time window. Existing cases only use
-  // a recent failure with no latest message, so cannot detect this extra request.
   it('only fetches missing plans for failures that can still produce an alert', async () => {
     const value = { ...snapshot(), messages: [{ ...message(1), createdAt: '2026-10-10T00:00:00Z' }] };
     const executions = [
@@ -274,7 +262,6 @@ describe('group list activity', () => {
         `/conversations/${id(1)}/executions`, `/conversations/${id(1)}/plans`,
       ]);
     }
-    // A failure at the latest message timestamp remains actionable.
     executions.push({ status: 'failed', plan_id: id(42), updated_at: value.messages[0]!.createdAt });
     request.mockClear();
     expect(await client.rosterActivity(id(1), value)).toEqual({ phase: 'idle' });
@@ -284,8 +271,6 @@ describe('group list activity', () => {
     ]);
   });
 
-  // #10822 / unit: use the direct mobile production reader, not a copied status
-  // reducer. The existing roster test lacks failed executions with closed plans.
   it('settles a stopped plan from server records even when there is no local Session', async () => {
     const failed = { status: 'failed', plan_id: id(40), updated_at: '2026-10-10T00:00:00Z' };
     let planStatus = 'stopped';
@@ -336,9 +321,6 @@ describe('group list activity', () => {
     expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
   });
 
-  // bot-group-chat.md 第 9 节 (2026-11-28), unit regression shared with Desktop's getGroup: a group-Cindy request
-  // held for its requester's computer choice showed every member a public notice and a running Cindy nobody
-  // else could stop. Entry: chatGroupView / rosterActivity on the direct Chat Server path.
   it.each([[id(11), true], [id(12), false]] as const)('keeps a request waiting for %s to choose a computer out of group activity', async (requester, own) => {
     const source: ChatMessage = { ...message(30), authorId: requester, content: [{ type: 'text', text: 'Weekly report' }] };
     const notice = (n: number, reason: 'unbound' | 'offline'): ChatMessage => ({ ...message(n), authorId: id(20), author: { kind: 'bot', name: 'Cindy' },
@@ -352,24 +334,12 @@ describe('group list activity', () => {
     const executions = [{ id: id(50), bot_id: id(20), requester_id: requester, source_message_id: source.id, epoch: 1, status: 'needs_input' }];
     const view = chatGroupView({ snapshot: value, messages: value.messages, before: null, executions }, id(11), [], 'group');
     expect(view.round).toMatchObject({ status: 'idle', speakers: [], othersActive: false });
-    // The requester keeps the offline notice; the unbound one becomes their own card. Others see neither.
     expect(view.messages.map(m => m.id)).toEqual(own ? [source.id, id(32)] : [source.id]);
     expect(view.assistantDeviceWaits).toEqual(own ? [{ executionId: id(50), sourceMessageId: source.id, requestText: 'Weekly report' }] : undefined);
-    // Another member's wait never marks the group row as waiting for this account.
     if (!own) expect(await createChatServerClient(vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions : []))
       .rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：手机直连的群投影 chatGroupView；未绑定时旧卡片的 executor_unavailable
-  //   要变成「选择电脑」提示并带可选动作，已绑定时不误报。
-  // - Bug／规则依据：2026-11-28 群里只剩一句「请在群设置中选择执行电脑」，没有可点的入口；旧 Chat
-  //   Server 的卡片没有 reason。bot-group-chat.md 第 9 节：谁问就在谁的电脑上跑。
-  // - 现有覆盖缺口：上面的用例都以 reason 存在为前提，没测无 reason + 绑定状态的分类。
-  // - 最小失败输入：assistant 成员发的 executor_unavailable 卡片不带 reason、房间未绑定、
-  //   requesterId 是自己；修复前提示码为 GROUP_ASSISTANT_UNAVAILABLE 且无 canChooseAssistantDevice。
-  // - tier：unit（纯投影，无网络、无组件挂载）。
-  // - 实测耗时：本文件 vitest run 2.5s（152 条）。
   it.each([
     { bound: null, choice: true, code: 'GROUP_ASSISTANT_DEVICE_REQUIRED' },
     { bound: 'mac', choice: false, code: 'GROUP_ASSISTANT_UNAVAILABLE' },
@@ -389,8 +359,6 @@ describe('group list activity', () => {
     expect(shown?.canChooseAssistantDevice).toBe(choice ? true : undefined);
   });
 
-  // Rule: bot-group-chat.md「群里显示什么」第 2 条 (2026-12-01): a topic reply no longer moves its group;
-  // before, teammates working in a task topic kept pushing the group up with their progress lines.
   it('places a newly created empty group ahead of an older main chat, and never moves a group for a topic reply', () => {
     const old = chatRoomRow(room(1), { ...snapshot(), messages: [{ ...message(20), createdAt: '2026-10-10T12:00:00Z' }] });
     const fresh = chatRoomRow({ ...room(2), created_at: '2026-10-11T12:00:00Z' }, { ...snapshot(), messages: [] });
@@ -406,8 +374,6 @@ describe('group list activity', () => {
     expect(chatRoomRow(empty).item.display.timestamp).toBe(Date.parse(empty.created_at));
   });
 
-  // Regression (2026-12-01): an external group's row showed another member's teammate saying, in its task
-  // topic, "Bobo hasn't answered about the Firebase…" with no speaker. The row quotes the main chat and says who.
   it('quotes the newest main-chat message with its speaker, skipping topic replies and deleted messages in any order', () => {
     const main = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
     const topic = { ...message(21), authorId: id(30), author: { kind: 'bot' as const, name: 'Abu' }, threadRootId: main.id,
@@ -421,9 +387,6 @@ describe('group list activity', () => {
     expect(resolveRemoteText(own.item.display.preview!, 'zh-CN')).toBe('你：20');
   });
 
-  // Regression (#14252 review): the snapshot keeps the newest 100 messages, topic replies included, so a
-  // busy topic could leave the row empty and sorted by creation. The row then quotes the main-chat page,
-  // read once per room and only while the snapshot holds nothing said to the group.
   it('quotes the main-chat page while a busy topic fills the snapshot, reading it once per room', async () => {
     const main = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
     const topic = { ...message(21), threadRootId: main.id, createdAt: '2026-10-11T12:00:00Z' };
@@ -437,7 +400,6 @@ describe('group list activity', () => {
     const row = chatRoomRow(room(), busy, id(11), undefined, mainChat).item.display;
     expect(row.timestamp).toBe(Date.parse(main.createdAt));
     expect(resolveRemoteText(row.preview!, 'en')).toBe('Other member: 20');
-    // A main-chat message back in the snapshot needs no read and forgets the page.
     expect(await client.rowMainChat(id(1), { ...busy, messages: [main, topic] })).toBeUndefined();
     await client.rowMainChat(id(1), busy);
     expect(reads()).toHaveLength(2);
@@ -460,14 +422,11 @@ describe('group list activity', () => {
     const afterJoin = chatRoomRow(room(), { ...value, messages: [reply, joined, later] }).item.display;
     expect(afterJoin.timestamp).toBe(Date.parse(later.createdAt));
     expect(resolveRemoteText(afterJoin.preview!, 'en')).toBe('Other member: 22');
-    // A person posting a look-alike card is an ordinary message: it names who posted it.
     expect(resolveRemoteText(chatRoomRow(room(), { ...value, messages: [{ ...joined, origin: 'user' }] }).item.display.preview!, 'en'))
       .toBe('Other member: Taylor joined the group');
   });
 });
 
-// Merge regression: history generation changes while execution state is read.
-// Production load must retry, retaining both the new revision and fresh work.
 it('retains fresh executions when cached history changes during load', async () => {
   const stored = {
     snapshot: vi.fn().mockResolvedValueOnce({ ...snapshot(), cacheGeneration: 'old' })
@@ -491,7 +450,6 @@ it('retains fresh executions when cached history changes during load', async () 
 });
 
 describe('direct Chat Server client', () => {
-  // Unit: reuse cached topic history, but refresh live execution state on every open.
   it('reuses the durable root and reply page while refreshing executions when reopening a topic', async () => {
     let executionStatus = 'running';
     const request = vi.fn().mockImplementation(async (path: string) => {
@@ -514,15 +472,12 @@ describe('direct Chat Server client', () => {
     expect(reopened.messages).toEqual(first.messages);
     expect(first.messages.map(m => m.id)).toEqual([id(21), id(20)]);
     expect(chatGroupView(reopened, id(10)).round.speakers).toMatchObject([{ executionId: id(30), executionStatus: 'stopping' }]);
-    // History stays cached while the existing live execution and failure reads
-    // still refresh. No snapshot, root or reply-page request may be repeated.
     const refreshedPaths = request.mock.calls.map(([path]) => path.split('?')[0]);
     expect(refreshedPaths).toHaveLength(2);
     expect(refreshedPaths).toEqual(expect.arrayContaining([
       `/conversations/${id(1)}/executions`, `/conversations/${id(1)}/execution-failures`,
     ]));
   });
-  // #6907: existing fixtures never pair a human's group name A with account ownerName B (unit tier).
   it('keeps owner labels scoped to each group and follows refreshed names without changing identities', () => {
     const human = { ...snapshot().members[0], name: 'Nickname A' };
     const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerName: 'Account B' };
@@ -553,9 +508,6 @@ describe('direct Chat Server client', () => {
     expect(view.members.find(m => m.actorId === bot.id)?.name).toBe(label);
     expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe(label);
   });
-  // bot-group-chat.md「群里显示什么」: only a companion someone else brought names its owner. The
-  // phone's direct projection labelled this account's own companions too. Minimal failure: an own
-  // and another member's companion read by the owner; a shared name keeps both labelled (unit tier).
   it('shows my own companion plainly in the timeline, roster and list row while others keep the owner', () => {
     const self = { ...snapshot().members[0], id: id(11), name: 'Me', ownerActorId: id(11) };
     const mine = { ...self, id: id(12), kind: 'bot' as const, name: '蓝杉' };
@@ -570,9 +522,6 @@ describe('direct Chat Server client', () => {
     expect(chatGroupView({ snapshot: namesake, messages: [], before: null }, self.id).members.map(m => m.name).slice(-2))
       .toEqual(['青禾 (Other member)', '青禾 (Me)']);
   });
-  // PR #14308, unit: the mobile server projection used to drop the raw name when optional
-  // identity fields were absent. Two literal names with nested owner suffixes could then
-  // retarget an old full @; the modern-metadata and plain-name tests do not exercise this.
   it('does not retarget legacy complete mentions when the server only sends member names', () => {
     const self = { ...snapshot().members[0], name: 'Chris' };
     const first = { ...self, id: id(12), kind: 'bot' as const, name: 'Pico (Chris)' };
@@ -630,7 +579,6 @@ describe('direct Chat Server client', () => {
     const members = chatGroupView(page, id(11), actors).members;
     expect(members.find(member => member.botId === id(12))).toMatchObject({ isOwned: true, homeDeviceId: 'pc' });
     expect(members.find(member => member.botId === id(13))).not.toHaveProperty('homeDeviceId');
-    // Without the actor list (older or failed read) an owned companion has no known computer.
     expect(chatGroupView(page, id(11)).members.find(member => member.botId === id(12))).toMatchObject({ homeDeviceId: null });
   });
 
@@ -649,7 +597,6 @@ describe('direct Chat Server client', () => {
       const single = chatGroupView({ snapshot: snapshot(), messages: [onlyCard], before: null }, id(11));
       expect(single.messages[0]).toMatchObject({ content: '', task: { state, title: 'Launch post' } });
       expect(single.lastMessage?.preview).toBe('Launch post');
-      // A task card reads as 「名字：[任务] 标题」 (bot-group-chat.md「群里显示什么」第 2 条).
       expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [onlyCard] }, id(11)).item.display.preview!, 'en')).toBe('Bot: [Task] Launch post');
       const quote = botGroupQuoteFromMessage(single.messages[0]);
       expect(quote.excerpt).toBe('Launch post');
@@ -659,9 +606,6 @@ describe('direct Chat Server client', () => {
     expect(botGroupQuoteFromMessage(view.messages[0]).excerpt).toBe('Started it.');
   });
 
-  // Rule: bot-group-chat.md「群里显示什么」第 3 条. Before 2026-12-01 the direct phone path showed a live task
-  // card as its raw fallback line (with the teammate's English progress text) and a server 回复失败 line as
-  // the teammate speaking. Through a computer the same card arrived but was dropped, leaving an empty bubble.
   it('reads a live task card as a card and a reply failure as a notice, never as the teammate speaking', () => {
     const live = { type: 'card', namespace: 'cindy.task', schemaRevision: 2, fallback: "[Task] Fix login · Running · Bobo hasn't answered",
       data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Lin', botName: 'Abu' } };
@@ -776,7 +720,6 @@ describe('direct Chat Server client', () => {
   });
   it('falls back only for a missing endpoint on an older server', async () => {
     const source = message(20);
-    // Order: snapshot, executions (alongside the page), messages, failures, plans, then the fallback.
     const request = vi.fn().mockResolvedValueOnce(snapshot()).mockResolvedValueOnce([]).mockResolvedValueOnce([source])
       .mockRejectedValueOnce(Object.assign(new Error('NOT_FOUND'), { status: 404 })).mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: id(30), source_message_id: source.id, bot_id: id(10), epoch: 1, status: 'failed', failure_code: 'AUTH_REQUIRED' }]);
@@ -784,7 +727,6 @@ describe('direct Chat Server client', () => {
     expect(request.mock.calls.at(-1)?.[0]).toBe(`/conversations/${id(1)}/executions`);
     expect(chatGroupView(page, id(11)).messages[1].runtimeFailureCode).toBe('AUTH_REQUIRED');
   });
-  // Unit, group-open latency: executions, failure notices and plans were three round trips in a row.
   it('requests executions, failure notices and plans together once the page is known', async () => {
     const pending: Array<{ path: string; resolve(value: unknown): void }> = [];
     const request = vi.fn((path: string) => path.endsWith('/snapshot') ? Promise.resolve(snapshot())
@@ -792,7 +734,6 @@ describe('direct Chat Server client', () => {
       : new Promise(resolve => { pending.push({ path: path.replace(/\?.*/, ''), resolve }); }));
     const loading = createChatServerClient(request as never).load(id(1));
     await vi.waitFor(() => expect(pending).toHaveLength(3), { interval: 1 });
-    // All three are in flight before any of them has answered.
     expect(pending.map(read => read.path.split('/').at(-1)).sort()).toEqual(['execution-failures', 'executions', 'plans']);
     for (const read of pending) read.resolve([]);
     expect(await loading).toMatchObject({ messages: [{ id: message(20).id }], executions: [], failures: [], plans: [] });
@@ -875,7 +816,6 @@ describe('direct Chat Server client', () => {
     });
     expect(request.mock.calls[0]).toEqual(request.mock.calls[1]);
   });
-  // Unit: broadcasts must override an implicit quoted companion and retain their wire audience.
   it.each([true, false])('keeps human broadcasts directed with server capability=%s', async supported => {
     const original = { ...message(20), authorId: id(12), author: { kind: 'bot', name: 'Companion' } };
     const member = { ...snapshot().members[0], id: id(12), kind: 'bot', state: 'joined' };
@@ -899,8 +839,6 @@ describe('direct Chat Server client', () => {
       expect(request.mock.calls.filter(([, method]) => method === 'POST')).toHaveLength(1);
     }
   });
-  // Product rule: quoting a present companion addresses that companion; a deleted
-  // original must not send a stale quote or silently lose the user's reply.
   it('sends a fresh quote with the companion recipient and rejects a deleted original', async () => {
     const original = { ...message(20), authorId: id(12), author: { kind: 'bot', name: 'Before rename' } };
     const owner = { ...snapshot().members[0], name: 'Nickname A' };
@@ -1017,7 +955,6 @@ describe('group lifecycle contract', () => {
   });
 });
 
-// Missing mobile stop path: preserve server revision and actor ownership; unit tier.
 it('stops only my companions even when they work for another member', async () => {
   const ownBot = { ...snapshot().members[0], id: id(12), kind: 'bot', ownerActorId: id(11) };
   const planId = id(40);
@@ -1038,8 +975,6 @@ it('stops only my companions even when they work for another member', async () =
   ]);
 });
 
-// Unit / Nov 16 stop isolation: the public Cindy shares one actor across members.
-// Existing companion tests cannot detect an admin cancelling a different request to that actor.
 it.each([id(99), undefined])('stops only my public Cindy turn, with peer requester %s', async peer => {
   const data = snapshot();
   data.members[0]!.role = 'admin';
@@ -1062,7 +997,6 @@ it.each([id(99), undefined])('stops only my public Cindy turn, with peer request
     .toEqual([`/conversations/${id(1)}/executions/${id(30)}/control`]);
 });
 
-// Unit / same policy: an owned arrangement must not confer control of its foreign steps.
 it('stops my step without stopping a mixed-owner plan or skipping the foreign step', async () => {
   const data = snapshot();
   data.members[0]!.role = 'admin';
@@ -1100,7 +1034,6 @@ it('projects waiting and stopping executions without inventing task IDs or losin
   ]);
 });
 
-// Unit / #10345: direct-server executions had no elapsed start and disappeared above loaded history.
 it('positions direct-server work by enqueue time without inventing elapsed time across refreshes', () => {
   const messages = [message(20), message(21), message(22)].map((row, index) => ({ ...row,
     createdAt: new Date([10_000, 30_000, 50_000][index]!).toISOString() }));
@@ -1115,7 +1048,6 @@ it('positions direct-server work by enqueue time without inventing elapsed time 
   }
 });
 
-// Unit: cross-device Cindy filters use profile identity, including exact legacy presets.
 it('reads Cindy preset identity without inferring from names and retains known IDs on transient failure', async () => {
   const { CINDY_DEFAULT_IDENTITY } = await import('@cindy/maker-shared/bot-template-preset');
   const request = vi.fn(async (_path: string, _method?: string, _body?: unknown, actorId?: string) => {
@@ -1129,8 +1061,6 @@ it('reads Cindy preset identity without inferring from names and retains known I
   expect(request.mock.calls.every(call => call[0] === '/preferences?key=companion.profile.v1' && call[1] === 'GET')).toBe(true);
 });
 
-// Unit: group and thread projections retain the optional process locator while
-// old messages, human-authored cards and deleted replies keep their prior behavior.
 it('keeps process metadata out of the reply and preview, and exposes it only for a bot', () => {
   const ref = { groupId: id(1), executionId: id(40), sessionId: 'lane', clientId: 'source' };
   const reply = { ...message(20), author: { kind: 'bot' as const, name: 'Cindy' },
@@ -1138,7 +1068,6 @@ it('keeps process metadata out of the reply and preview, and exposes it only for
   const page = { snapshot: snapshot(), messages: [reply], before: null } as ChatPage;
   const [view] = chatGroupView(page, id(11)).messages;
   expect(view).toMatchObject({ content: 'Result', process: ref, threadRootId: id(15) });
-  // A topic reply never reaches the row; the same reply in the main chat names its speaker.
   expect(chatRoomRow(room(), { ...snapshot(), messages: [reply] }, id(11)).item.display.preview).toBe('');
   expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [{ ...reply, threadRootId: null }] }, id(11)).item.display.preview!, 'en')).toBe('Other member: Result');
   for (const changed of [{ ...reply, author: { kind: 'human' as const, name: 'Other' } }, { ...reply, deleted: true }]) {
@@ -1146,14 +1075,9 @@ it('keeps process metadata out of the reply and preview, and exposes it only for
   }
 });
 
-// Unit: invitation contract (bot-group-chat §10). Existing client tests covered joined rooms only.
-// A pre-join link must POST just its token to this account's server, never fetch members or accept implicitly.
 describe('invitation preview and explicit acceptance', () => {
   const token = 'A'.repeat(43);
   const preview = { groupId: id(1), name: 'Weekend', inviterName: 'Lin', joined: false, expiresAt: null, reusable: true };
-  // Unit regression: #8386 covered incoming links only. A phone-created invite
-  // must return the Share Server URL, not expose its raw token in a native link.
-  // Minimal input: one valid reusable invite; existing tests only preview/accept.
   it('creates a web share and preserves the server invitation lifetime', async () => {
     const link = `https://share.example.invalid/chat-invite/${'b'.repeat(32)}`;
     const request = vi.fn().mockResolvedValue({ token, expiresAt: null, reusable: true });
@@ -1170,8 +1094,6 @@ describe('invitation preview and explicit acceptance', () => {
     await expect(createChatServerClient(request).createInvite(id(1), id(10), 'op')).rejects.toThrow('CHAT_ENDPOINT_UNAVAILABLE');
     expect(request).toHaveBeenCalledTimes(1);
   });
-  // Server contract docs/chat-server-public-addresses.md: a group's public address previews and joins by the address,
-  // on this account's Chat Server, and never asks the Share Server for a token. Minimal input: one pasted /g/ link.
   it('previews and joins a group public address by the address itself', async () => {
     const request = vi.fn().mockResolvedValueOnce({ groupId: id(1), name: 'Cindy', description: 'Feedback', joined: false, avatar: null, memberCount: 245, memberAvatars: [] })
       .mockResolvedValueOnce({ groupId: id(1) });
@@ -1214,7 +1136,6 @@ describe('invitation preview and explicit acceptance', () => {
     expect((await client.previewInvite(token)).memberCount).toBeUndefined();
     expect((await client.previewInvite(token)).memberCount).toBeUndefined();
   });
-  // V9 summary is optional and bounded; a missing image is still a real member slot.
   it('keeps ordered avatar slots and Unicode initials without granting a member-roster read', async () => {
     const memberAvatars = [
       { avatar: 'https://images.example.invalid/a.png', initial: '林' },
@@ -1254,9 +1175,6 @@ describe('invitation preview and explicit acceptance', () => {
   });
 });
 
-// D2 root-deletion regression (unit): production load used to classify every 404
-// as room access loss. Existing cache-reopen coverage only has a successful root.
-// Minimal input: an authorized reply page followed by a missing root lookup.
 it.each([false, true])('keeps authorized thread replies when the root is missing (stored=%s)', async stored => {
   const reply = { ...message(21), threadRootId: id(20) };
   const request = vi.fn().mockImplementation(async (path: string) => {
@@ -1287,8 +1205,6 @@ it.each([{ status: 403, code: 'PERMISSION_DENIED' }, { status: 404, code: 'CONVE
     await expect(createChatServerClient(request).load(id(1), undefined, id(20))).rejects.toEqual(error);
   });
 
-// PC parity, unit: actual HTTP client/projection. Earlier tests never exercised
-// root summaries, explicit following, or trustworthy thread-share source resolution.
 it('projects authoritative reply counts, distinct responders, unread mentions and resolved shares', () => {
   const root = { ...message(20), replyCount: 17 };
   const reply = { ...message(21), threadRootId: root.id, mentions: [id(11)], mentionAudience: 'bots' as const };
@@ -1298,7 +1214,6 @@ it('projects authoritative reply counts, distinct responders, unread mentions an
   const view = chatGroupView({ snapshot: s, messages: [root, share], before: null }, id(11));
   expect(view.messages[0]).toMatchObject({ replyCount: 17, threadUnread: { count: 1, mentioned: true },
     threadPreview: { responders: [{ authorBotId: reply.authorId }], replies: [{ id: reply.id }] } });
-  // PR #8818: source identity travels with source text; delivery recipients stay intact.
   expect(view.messages[1]).toMatchObject({ content: '', mentions: { all: false, botIds: [id(10)] },
     threadShare: { status: 'available', content: '21', sharedByAuthor: true,
       mentions: { all: false, allBots: true, botIds: [id(11)] } } });
@@ -1337,8 +1252,6 @@ it('persists a self-directed share body before posting and retries identical byt
   expect(bodies[0]).toMatchObject({ operationId: `thread-share:${id(21)}`, mentions: [id(11)], content: [{ data: { messageId: id(21), threadRootId: id(20) } }] });
 });
 
-// #7847 review, unit: an old share can be the only visible reference to its thread.
-// Earlier hydration tests kept a recent reply in the snapshot and missed this case.
 it('hydrates the root and latest replies for an old share outside the snapshot', async () => {
   const root = { ...message(20), replyCount: 17 };
   const source = { ...message(21), threadRootId: root.id };
@@ -1405,7 +1318,6 @@ it.each([403, 404, 410])('treats source %s as terminal unavailability without po
 });
 
 
-// A persisted post must not be replayed into a different root or wake other actors.
 it.each(['root', 'mentions'])('rejects a mismatched persisted share %s before POST', async changed => {
   const { buildBotGroupThreadShareCard } = await import('@cindy/maker-shared/botGroupChat');
   const body = { operationId: `thread-share:${id(21)}`, mentions: [changed === 'mentions' ? id(10) : id(11)], content: [
@@ -1416,7 +1328,6 @@ it.each(['root', 'mentions'])('rejects a mismatched persisted share %s before PO
   expect(request.mock.calls).toEqual([['/me']]);
 });
 
-// Personal delegation is a separate server contract: viewing/AI output never consumes human unread (unit).
 describe('personal mask transport', () => {
   it('does not call unsupported mask endpoints on an older server', async () => {
     const request = vi.fn(async (_path: string) => ({ actor: { id: id(1), kind: 'human' } }));
@@ -1442,8 +1353,6 @@ describe('personal mask transport', () => {
     await client.maskMentions(id(2), undefined, [id(20)], 'read-one');
     expect(request.mock.calls.filter(([, method]) => method === 'POST')).toEqual([[`/conversations/${id(2)}/mentions/read`, 'POST', { operationId: 'read-one', messageIds: [id(20)] }]]);
   });
-  // Unit: the old history row should read a single group message, never traverse pages
-  // or move the read watermark. A retracted source must not retain its body.
   it('fetches the current original by ID without paging or acknowledging', async () => {
     const request = vi.fn(async (_path: string) => ({ ...message(20), deleted: true }));
     const original = await createChatServerClient(request as never).mentionOriginal(id(2), id(20));
@@ -1457,8 +1366,6 @@ describe('personal mask transport', () => {
   });
 });
 
-// Unit: direct mobile reads must match the Desktop projection; human-authored
-// copies remain ordinary messages and the original fallback stays readable.
 it.each(['bot', 'human'] as const)('projects a capability notice only from its companion author (%s)', kind => {
   const item = { ...message(50), author: { kind, name: 'Writer' }, content: [buildBotGroupCapabilityNotice('ATTACHMENTS_UNAVAILABLE', 'Some attachments were not delivered')] };
   const page = { snapshot: snapshot(), messages: [item], hasMore: false, executions: [], plans: [] } as unknown as ChatPage;
@@ -1468,9 +1375,6 @@ it.each(['bot', 'human'] as const)('projects a capability notice only from its c
   expect(view.messages[0].content).toBe('Some attachments were not delivered');
 });
 
-// 测试价值：群聊 §4.0 的默认本人范围和显式 all，以及真实拒绝/收尾竞态。
-// 旧测试只覆盖一次本人 happy path；最小输入是一条他人的执行或一条被拒的本人执行。
-// tier: unit，生产 ChatServerClient 通过内存 request，不连接服务器。
 it.each(['owner', 'admin', 'member'] as const)('rejects explicit all regardless of the %s role', async role => {
   const request = vi.fn(async (path: string, method?: string) => {
     if (path === '/me') return { actor: { id: id(10), kind: 'human' }, capabilities: { groupSingleSpeaker: 1 } };
@@ -1527,8 +1431,6 @@ it('does not impersonate an admin companion to stop everyone', async () => {
   expect(request.mock.calls.some(([, method]) => method === 'POST')).toBe(false);
 });
 
-// Unit regression: mixed main/topic executions used to appear together in the main group.
-// Existing waiting-state coverage had only one source; assert the public projection per scope.
 it('keeps main and two topics isolated including waiting work and unknown sources', () => {
   const messages = [message(20), { ...message(21), threadRootId: id(20) }, { ...message(22), threadRootId: id(19) }];
   const page = { snapshot: snapshot(), messages, before: null, executions: [20, 21, 22, 99].map(n => ({
@@ -1538,13 +1440,10 @@ it('keeps main and two topics isolated including waiting work and unknown source
   expect(chatGroupView({ ...page, threadRootId: id(20) }, id(10)).round.speakers.map(s => s.executionId)).toEqual([id(121)]);
   expect(chatGroupView({ ...page, threadRootId: id(19) }, id(10)).round.speakers.map(s => s.executionId)).toEqual([id(122)]);
   expect(chatGroupView({ ...page, threadRootId: id(18) }, id(10)).round).toMatchObject({ status: 'running', speakers: [] });
-  // Group settings need every active request, even when its source cannot be resolved yet.
   expect(chatGroupView(page, id(10), [], 'group').round.speakers.map(s => s.executionId))
     .toEqual([id(120), id(121), id(122), id(199)]);
 });
 
-// Unit: source-level denials used to reject a readable room; existing coverage only had
-// MESSAGE_NOT_FOUND. Keep history and per-load dedup for 403/404/410, but propagate outages.
 it.each([
   { label: 'message not found', error: { status: 404, code: 'MESSAGE_NOT_FOUND' }, unavailable: true },
   { label: 'forbidden source', error: { status: 403, code: 'FORBIDDEN' }, unavailable: true },
@@ -1575,9 +1474,6 @@ it.each([
   }
 });
 
-// Unit regression: public execution rows must survive denial of the stop affordance.
-// Earlier projection coverage did not distinguish request ownership.
-// Stopping own work plus a running peer exposed a stop that the real route cannot act on.
 it.each([10, 11].flatMap(requester => ['running', 'stopping'].map(status => ({ requester, status }))))('keeps public work visible while projecting stop permission for $requester ($status)', ({ requester, status }) => {
   const page = { snapshot: { ...snapshot(), members: [...snapshot().members, { ...snapshot().members[0]!, id: id(12), kind: 'bot' as const, assistant: true }] }, messages: [message(20), message(21)], before: null, executions: [
     { id: id(30), source_message_id: id(20), bot_id: id(12), epoch: 1, status, requester_id: id(requester) },
@@ -1588,8 +1484,6 @@ it.each([10, 11].flatMap(requester => ['running', 'stopping'].map(status => ({ r
   expect(view.round.canStop).toBe(requester === 11 && status === 'running');
 });
 
-// Unit: bot-group-chat.md §10 in-group 话题 index on mobile direct groups.
-// Verifies participated, mentionedMe, lastMention, responders and unread projection survive read.
 it('projects group thread summaries with participation and persistent @mention targets', () => {
   const root = { ...message(20), authorId: id(11), author: { kind: 'human', name: 'Peer' }, replyCount: 2, content: [{ type: 'text', text: 'Release checklist https://github.com/makecindy/cindy/issues/13022' }] };
   const myReply = { ...message(21), authorId: id(10), author: { kind: 'human', name: 'Me' }, threadRootId: root.id, content: [{ type: 'text', text: 'I will check iOS https://github.com/makecindy/cindy/pull/13080' }] };
@@ -1613,14 +1507,12 @@ it('projects group thread summaries with participation and persistent @mention t
   })]);
   expect(view.threads?.[0]?.responders?.map(r => r.authorBotId)).toEqual([id(10), id(11)]);
 
-  // Broadcast @everyone / @humans replies do not mark mentionedMe in the thread index.
   const broadcastReply = { ...message(23), authorId: id(11), author: { kind: 'human', name: 'Peer' }, threadRootId: root.id, mentions: [id(10)], mentionAudience: 'humans' as const, content: [{ type: 'text', text: '@所有人 check update' }] };
   const broadcastSnap = { ...snapshot(), messages: [broadcastReply, root], reads: [{ thread_key: root.id, read_seq: broadcastReply.seq, following: false }] };
   const broadcastView = chatGroupView({ snapshot: broadcastSnap, messages: [root], before: null }, id(10));
   expect(broadcastView.threads?.[0]?.mentionedMe).toBeUndefined();
   expect(broadcastView.threads?.[0]?.lastMention).toBeUndefined();
 
-  // Non-text task-card root messages resolve rootKind='task' + task title instead of empty text.
   const taskRoot = {
     ...message(24),
     id: id(24),
@@ -1700,6 +1592,101 @@ it('uses the main-page cursor with an isolated cached lookup and retries missing
     .toContainEqual(expect.objectContaining({ rootId: root.id, participated: true, mentionedMe: true }));
 });
 
+it('excludes known deleted and null roots before applying the mobile 40-thread backfill budget', async () => {
+  const deletedTombstones = Array.from({ length: 20 }, (_, i) => ({
+    ...message(100 + i),
+    id: id(1000 + i),
+    seq: String(100 + i),
+    authorId: id(11),
+    deleted: true,
+    replyCount: 1,
+    content: [],
+  }));
+  const nullRootIds = Array.from({ length: 20 }, (_, i) => id(2000 + i));
+  const survivingRoot = {
+    ...message(50),
+    id: id(3000),
+    seq: '50',
+    authorId: id(11),
+    author: { kind: 'human' as const, name: 'Peer' },
+    replyCount: 1,
+    content: [{ type: 'text' as const, text: 'Surviving mobile topic' }],
+  };
+  const survivingReply = {
+    ...message(51),
+    id: id(3001),
+    seq: '51',
+    authorId: id(10),
+    author: { kind: 'human' as const, name: 'Me' },
+    threadRootId: survivingRoot.id,
+    content: [{ type: 'text' as const, text: 'My mobile reply' }],
+  };
+  const filler = Array.from({ length: 79 }, (_, i) => ({
+    ...message(200 + i),
+    id: id(4000 + i),
+    seq: String(200 + i),
+    authorId: id(11),
+  }));
+  const snapshotMessages = [...filler, ...deletedTombstones, survivingRoot].reverse();
+  const snap = {
+    ...snapshot(),
+    messages: snapshotMessages,
+    reads: [
+      { thread_key: 'main', read_seq: '300' },
+      ...deletedTombstones.map(m => ({ thread_key: m.id, read_seq: m.seq, following: true })),
+      ...nullRootIds.map((rid, i) => ({ thread_key: rid, read_seq: String(150 + i), following: true })),
+    ],
+  };
+  const request = vi.fn(async (route: string) => {
+    if (route === '/actors') return [{ id: id(10), kind: 'human', name: 'Me' }];
+    if (route.includes(`threadRootId=${survivingRoot.id}`)) return [survivingReply];
+    return [];
+  });
+  const client = createChatServerClient(request as never);
+  const previous = {
+    messages: [],
+    roots: Object.fromEntries(nullRootIds.map(rid => [rid, null])),
+    retryRoots: [],
+    pendingEdits: new Set<string>(),
+  };
+  const backfilled = await client.backfillThreads(id(1), snap, snapshotMessages, undefined, [], previous, '300');
+  expect(request).toHaveBeenCalledWith(expect.stringContaining(`threadRootId=${survivingRoot.id}`), 'GET', undefined, undefined, undefined);
+  for (const rid of nullRootIds) expect(backfilled.roots[rid]).toBeNull();
+  const view = chatGroupView({ snapshot: snap, messages: snapshotMessages, cachedMessages: backfilled.messages, threadRoots: backfilled.roots, before: null }, id(10));
+  expect(view.threads).toContainEqual(expect.objectContaining({
+    rootId: survivingRoot.id,
+    rootText: 'Surviving mobile topic',
+    participated: true,
+    lastReply: expect.objectContaining({ text: 'My mobile reply' }),
+  }));
+});
+
+it('reflects snapshot.mentionReadIds in mobile threadReadSignature and live thread unread state', () => {
+  const root = { ...message(10), id: id(5001), seq: '10', authorId: id(11), replyCount: 1 };
+  const mentionReply = {
+    ...message(11),
+    id: id(5002),
+    seq: '11',
+    authorId: id(11),
+    threadRootId: root.id,
+    mentions: [id(10)],
+  };
+  const reads = [{ thread_key: 'main', read_seq: '11' }, { thread_key: root.id, read_seq: '0', following: false }];
+  const baseSnap = { ...snapshot(), messages: [mentionReply, root], reads };
+
+  const before = chatGroupView({ snapshot: baseSnap, messages: [mentionReply, root], before: null }, id(10));
+  const after = chatGroupView({
+    snapshot: { ...baseSnap, mentionReadIds: [mentionReply.id] },
+    messages: [mentionReply, root],
+    before: null,
+  }, id(10));
+
+  expect(after.threadReadSignature).not.toBe(before.threadReadSignature);
+  expect(after.threadReadSignature).toContain(`#${mentionReply.id}`);
+  expect(before.threads?.[0]?.unread.mentioned).toBe(true);
+  expect(after.threads?.[0]?.unread.mentioned).toBe(false);
+});
+
 it('stops reactors pagination immediately when the caller aborts the signal', async () => {
   const controller = new AbortController();
   const fullPage = Array.from({ length: 100 }, (_, i) => ({ actor_id: id(300 + i) }));
@@ -1736,12 +1723,10 @@ it('caps backward backfill pages in load() and preserves before cursor for manua
   const veryOld = String(9007199254740992n + 1n);
   const page = await client.load(id(1), veryOld);
   const messageCalls = request.mock.calls.filter(([route]) => route.includes('/messages?limit=100'));
-  // 1 latest page + CHAT_LOAD_MAX_BACKFILL_PAGES older pages.
   expect(messageCalls).toHaveLength(1 + CHAT_LOAD_MAX_BACKFILL_PAGES);
   expect(page.messages).toHaveLength((1 + CHAT_LOAD_MAX_BACKFILL_PAGES) * 100);
   expect(page.before).toBe(page.messages.at(-1)!.seq);
 
-  // Explicit Infinity override (used by chatOutbox confirmation) fetches past the cap.
   batchIndex = 0;
   request.mockClear();
   const sixPagesBack = String(9007199254740992n + 1450n);
@@ -1753,7 +1738,6 @@ it('caps backward backfill pages in load() and preserves before cursor for manua
 });
 
 it('does not count local ChatHistory cache hits toward the load() network backfill cap', async () => {
-  // Pre-seed ChatHistory with 600 messages (6 pages) so older pages are all cached locally.
   const seeded = Array.from({ length: 600 }, (_, i) => message(600 - i));
   const storedState = new Map<string, ChatHistoryState>();
   let gen = 0;
@@ -1778,7 +1762,6 @@ it('does not count local ChatHistory cache hits toward the load() network backfi
     newGeneration: () => String(++gen),
     readerId: id(10),
   });
-  // Warm all 6 pages into the local ChatHistory store.
   await history.snapshot(id(1));
   await history.page(id(1), new URLSearchParams('limit=100'));
   for (let i = 1; i < 6; i += 1) {
@@ -1791,7 +1774,6 @@ it('does not count local ChatHistory cache hits toward the load() network backfi
     throw new Error(`unexpected network message read: ${route}`);
   });
   const client = createChatServerClient(request as never, undefined, async () => history);
-  // Requesting down to the oldest cached message (6 pages deep > CHAT_LOAD_MAX_BACKFILL_PAGES) returns all 600 messages without truncation.
   const page = await client.load(id(1), seeded.at(-1)!.seq);
   expect(page.messages).toHaveLength(600);
   expect(historyApi).not.toHaveBeenCalled();

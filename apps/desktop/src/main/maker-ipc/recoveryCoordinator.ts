@@ -1,6 +1,5 @@
 import type { RecoveryCheckpoint } from '../../shared/agentInputQueue.js';
 
-/** A model divider records routing, not assistant work. Unknown/actual output stays progress. */
 export function isEmptyModelChangeMarker(message: {
   role: string;
   content: unknown;
@@ -14,7 +13,6 @@ export function isEmptyModelChangeMarker(message: {
     && 'modelOnly' in change && change.modelOnly === true;
 }
 
-/** A bounded snapshot read from the durable message/session store. */
 export interface RecoveryContextSnapshot {
   contextTokens: number;
   contextWindow: number;
@@ -31,11 +29,6 @@ export interface RecoveryDecisionInput {
 
 export type RecoveryMode = RecoveryCheckpoint['mode'];
 
-/**
- * Context pressure at which a retry should carry an explicit handoff marker.
- * This is intentionally below the vendor's hard compaction boundary: recovery
- * must become stateful before the next turn is forced to compact again.
- */
 export const RECOVERY_CHECKPOINT_CONTEXT_RATIO = 0.72;
 import { RECOVERY_CHECKPOINT_MARKER } from './recoveryMarker.js';
 export { RECOVERY_CHECKPOINT_MARKER };
@@ -69,10 +62,6 @@ export function boundedSummary(value: string): string {
     .slice(0, 360);
 }
 
-/**
- * Build the model-visible part of a checkpoint. Recent output is evidence,
- * not instructions; the full transcript remains authoritative.
- */
 export function appendRecoveryCheckpointPrompt(
   basePrompt: string,
   checkpoint: RecoveryCheckpoint,

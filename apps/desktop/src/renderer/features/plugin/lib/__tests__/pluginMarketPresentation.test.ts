@@ -76,7 +76,6 @@ describe('ghostReapprovalRoute', () => {
   it('asks for a local package when the market cannot supply the bytes', () => {
     expect(ghostReapprovalRoute(null)).toBe('local-package');
     expect(ghostReapprovalRoute(undefined)).toBe('local-package');
-    // conflict = 同 id 归属不清,不能拿市场包顶上去当恢复来源。
     expect(ghostReapprovalRoute(marketItem('p', 'g', 'conflict'))).toBe('local-package');
     expect(ghostReapprovalRoute(marketItem('p', 'g', 'not-installed'))).toBe('local-package');
   });

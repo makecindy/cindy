@@ -13,16 +13,21 @@ import {
   type PendingRemotePrecreatedWorktree,
 } from '@/features/cc-agent/remotePrecreatedWorktree';
 import { deviceDisplayName } from '@/lib/deviceName';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChevronDown, Folder, RefreshCw } from 'lucide-react';
 import type { DeviceNameSource } from '@cindy/maker-shared/device-list';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
+import { cn } from '@/lib/utils';
 import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
+import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import type { WorktreeRecycleStatus } from '../../../shared/worktreeRecycle';
 import {
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
@@ -46,11 +51,11 @@ export function WorktreeRecycleCard() {
   const [remoteStorageReadable, setRemoteStorageReadable] = useState(true);
   const [knownDevices, setKnownDevices] = useState<readonly DeviceNameSource[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const loading = useRef(false);
   const refreshQueued = useRef(false);
   const controlBusy = useRef(false);
 
-  // P2: Auto-cleanup policy + cross-repo worktree storage governance
   const [policy, setPolicy] = useState<WorktreeAutoCleanupPolicy>({
     ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
     customized: false,
@@ -112,23 +117,30 @@ export function WorktreeRecycleCard() {
     [t],
   );
 
-  const cleanRepoSafe = useCallback(
-    async (repo: WorktreeRepoStorageOverview) => {
+  const cleanRepos = useCallback(
+    async (repos: readonly WorktreeRepoStorageOverview[], lockKey: string) => {
       const cleanFn = window.electronAPI?.worktreeCleanupIdle;
-      if (typeof cleanFn !== 'function' || repo.safePaths.length === 0 || cleaningRepo !== null) return;
-      setCleaningRepo(repo.baseRepo);
+      const targets = repos.filter((repo) => repo.safePaths.length > 0);
+      if (typeof cleanFn !== 'function' || targets.length === 0 || cleaningRepo !== null) return;
+      setCleaningRepo(lockKey);
       try {
-        const res = await cleanupWorktreeBatches(cleanFn, {
-          baseRepo: repo.baseRepo,
-          paths: repo.safePaths,
-          allowUnpushed: false,
-          deleteMergedBranches: policy.deleteMergedBranches,
-        });
-        if (res.removedCount > 0) {
+        let totalRemoved = 0;
+        let totalBytes = 0;
+        for (const repo of targets) {
+          const res = await cleanupWorktreeBatches(cleanFn, {
+            baseRepo: repo.baseRepo,
+            paths: repo.safePaths,
+            allowUnpushed: false,
+            deleteMergedBranches: policy.deleteMergedBranches,
+          });
+          totalRemoved += res.removedCount;
+          totalBytes += res.reclaimedBytes;
+        }
+        if (totalRemoved > 0) {
           toast.success(
             t('settings.worktreeStorage.cleanedToast', {
-              count: res.removedCount,
-              size: formatBytes(res.reclaimedBytes),
+              count: totalRemoved,
+              size: formatBytes(totalBytes),
             }),
           );
         } else {
@@ -143,43 +155,6 @@ export function WorktreeRecycleCard() {
     },
     [cleaningRepo, policy.deleteMergedBranches, refreshGovernance, t],
   );
-
-  const cleanAllSafe = useCallback(async () => {
-    const cleanFn = window.electronAPI?.worktreeCleanupIdle;
-    if (typeof cleanFn !== 'function' || !overview || cleaningRepo !== null) return;
-    const targets = overview.repos.filter((r) => r.safePaths.length > 0);
-    if (targets.length === 0) return;
-    setCleaningRepo('__all__');
-    try {
-      let totalRemoved = 0;
-      let totalBytes = 0;
-      for (const repo of targets) {
-        const res = await cleanupWorktreeBatches(cleanFn, {
-          baseRepo: repo.baseRepo,
-          paths: repo.safePaths,
-          allowUnpushed: false,
-          deleteMergedBranches: policy.deleteMergedBranches,
-        });
-        totalRemoved += res.removedCount;
-        totalBytes += res.reclaimedBytes;
-      }
-      if (totalRemoved > 0) {
-        toast.success(
-          t('settings.worktreeStorage.cleanedToast', {
-            count: totalRemoved,
-            size: formatBytes(totalBytes),
-          }),
-        );
-      } else {
-        toast.info(t('settings.worktreeStorage.nothingCleanedToast'));
-      }
-    } catch {
-      toast.error(t('settings.worktreeStorage.cleanFailed'));
-    } finally {
-      await refreshGovernance();
-      setCleaningRepo(null);
-    }
-  }, [cleaningRepo, overview, policy.deleteMergedBranches, refreshGovernance, t]);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (loading.current) { refreshQueued.current = true; return; }
@@ -207,7 +182,6 @@ export function WorktreeRecycleCard() {
                   setKnownDevices(listed.devices);
                 }
               } catch {
-                // Device list is only used to enrich display names; fall back to stored name/ID.
               }
             }
           })
@@ -246,10 +220,22 @@ export function WorktreeRecycleCard() {
     finally { controlBusy.current = false; setBusy(null); }
   };
 
+  const recoverRemoteRecord = async (
+    record: PendingRemotePrecreatedWorktree,
+    isCurrent: () => boolean,
+  ) => {
+    const invokeRemote = window.electronAPI?.deviceLink?.invoke;
+    if (!invokeRemote) return null;
+    return recoverSinglePendingRemotePrecreatedWorktree({
+      record,
+      invoke: (channel, args) => invokeRemote(record.deviceId, channel, args),
+      isCurrent,
+    });
+  };
+
   const retryRemote = async (record: PendingRemotePrecreatedWorktree) => {
     if (controlBusy.current) return;
-    const invokeRemote = window.electronAPI?.deviceLink?.invoke;
-    if (!invokeRemote) {
+    if (!window.electronAPI?.deviceLink?.invoke) {
       toast.error(t('settings.worktreeRecycle.actionFailed'));
       return;
     }
@@ -258,15 +244,13 @@ export function WorktreeRecycleCard() {
     controlBusy.current = true;
     setBusy(`remote:${remoteRecordKey(record)}`);
     try {
-      const result = await recoverSinglePendingRemotePrecreatedWorktree({
-        record,
-        invoke: (channel, args) => invokeRemote(record.deviceId, channel, args),
-        isCurrent,
-      });
-      if (result.recovered) {
+      const result = await recoverRemoteRecord(record, isCurrent);
+      if (result?.recovered) {
         toast.success(t('settings.worktreeRecycle.remote.retrySuccess'));
-      } else {
+      } else if (result) {
         toast.error(getRemoteWorktreeCleanupPendingMessage(result, t));
+      } else {
+        toast.error(t('settings.worktreeRecycle.actionFailed'));
       }
       await refresh();
     } catch (err) {
@@ -312,21 +296,101 @@ export function WorktreeRecycleCard() {
     }
   };
 
-  const hasRemoteSection = remoteRecords.length > 0 || !remoteStorageReadable;
-  const showLocalRows = !failed && rows !== null && rows.length > 0;
-  const showEmpty = !failed && rows !== null && rows.length === 0 && !hasRemoteSection;
+  const openWorktreeDirectory = async (directoryPath: string) => {
+    const openPath = window.electronAPI?.openPath;
+    if (typeof openPath !== 'function') return;
+    try {
+      const result = await openPath(directoryPath);
+      if (shouldShowOpenPathError(result)) {
+        toast.error(t('ccAgent.common.openFolderFailed'));
+      }
+    } catch {
+      toast.error(t('ccAgent.common.openFolderFailed'));
+    }
+  };
+
+  const isPassiveReferenceWait = (row: WorktreeRecycleStatus) =>
+    row.state === 'waiting' &&
+    (row.reason === 'in-use' || row.reason === 'pi-subagent-reference');
+  const retryableLocalRows =
+    !failed && rows !== null
+      ? rows.filter(
+          (row) => row.state === 'paused' || (row.state === 'waiting' && !isPassiveReferenceWait(row)),
+        )
+      : [];
+  const keptLocalRows = !failed && rows !== null ? rows.filter((row) => row.state === 'kept') : [];
+  const actionableLocalRows =
+    !failed && rows !== null
+      ? rows.filter(
+          (row) =>
+            row.state === 'paused' ||
+            row.state === 'kept' ||
+            (row.state === 'waiting' && !isPassiveReferenceWait(row)),
+        )
+      : [];
+  const retryableCount = retryableLocalRows.length + remoteRecords.length;
+  const hasExpandableDetails = actionableLocalRows.length > 0 || remoteRecords.length > 0;
+  const hasAttentionSection = failed || !remoteStorageReadable || hasExpandableDetails;
+  const canOpenPath = typeof window.electronAPI?.openPath === 'function';
+
+  const retryAll = async () => {
+    if (controlBusy.current || retryableCount === 0) return;
+    const ownerAtStart = getDataOwnerGeneration();
+    const isCurrent = () => isDataOwnerGenerationCurrent(ownerAtStart);
+    controlBusy.current = true;
+    setBusy('all');
+    let hadError = false;
+    try {
+      for (const row of retryableLocalRows) {
+        try {
+          await window.electronAPI.worktreeRecycle.control({
+            id: row.id,
+            generation: row.generation,
+            action: 'retry',
+          });
+        } catch {
+          hadError = true;
+        }
+      }
+      for (const record of remoteRecords) {
+        if (!isCurrent()) break;
+        try {
+          const result = await recoverRemoteRecord(record, isCurrent);
+          if (!result?.recovered) hadError = true;
+        } catch (err) {
+          if (!isRemotePrecreatedWorktreeOwnerChangedError(err)) hadError = true;
+        }
+      }
+      if (hadError) {
+        toast.error(t('settings.worktreeRecycle.actionFailed'));
+      }
+      await refresh();
+    } finally {
+      controlBusy.current = false;
+      setBusy(null);
+    }
+  };
+
   const totalIdleCount = overview ? overview.repos.reduce((sum, r) => sum + r.idleCount, 0) : 0;
   const totalSafeCount = overview ? overview.repos.reduce((sum, r) => sum + r.safeCount, 0) : 0;
+  const hasUnavailableWorktrees = (overview?.unavailableCount ?? 0) > 0;
   const hasGovernanceApi =
     typeof window.electronAPI?.worktreeGetAutoCleanupPolicy === 'function' ||
     typeof window.electronAPI?.worktreeStorageOverview === 'function';
 
   return (
-    <div className="mt-9 flex flex-col gap-6">
+    <div className="mt-9">
       <SettingsSection
         title={t(worktreeRecycleCardSettings.worktreeStorageTitle.titleKey)}
         titleId={worktreeRecycleCardSettings.worktreeStorageTitle.targetId}
         description={t('settings.worktreeStorage.description')}
+        action={
+          overview && totalIdleCount > 0 ? (
+            <span className="text-11 tabular-nums text-[var(--settings-section-sublabel)]">
+              {formatBytes(overview.totalIdleBytes)}
+            </span>
+          ) : undefined
+        }
         headingLevel={3}
         testId="settings-worktree-storage-section"
       >
@@ -353,7 +417,7 @@ export function WorktreeRecycleCard() {
               <Select
                 data-setting-id={worktreeRecycleCardSettings.worktreeStorageAutoClean.id}
                 size="compact"
-                width="xs"
+                width="sm"
                 label={t('settings.worktreeStorage.idleDaysTitle')}
                 disabled={!hasGovernanceApi}
                 value={String(policy.idleDays)}
@@ -390,42 +454,56 @@ export function WorktreeRecycleCard() {
                 <div className="text-13 font-medium text-[var(--settings-section-sublabel)]">
                   {t('settings.worktreeStorage.overviewTitle')}
                 </div>
-                <p className="mt-1 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                <p className="mt-1 text-12 leading-[1.4] tabular-nums text-[var(--text-secondary)]">
                   {overview === null
                     ? t('settings.worktreeStorage.overviewNotScanned')
-                    : totalIdleCount === 0
-                      ? t('settings.worktreeStorage.overviewEmpty')
-                      : t('settings.worktreeStorage.overviewSummary', {
+                    : totalIdleCount > 0
+                      ? t('settings.worktreeStorage.overviewSummary', {
                           count: totalIdleCount,
                           size: formatBytes(overview.totalIdleBytes),
                           safeCount: totalSafeCount,
                           safeSize: formatBytes(overview.safeReclaimableBytes),
-                        })}
+                        })
+                      : hasUnavailableWorktrees
+                        ? t('settings.worktreeStorage.overviewIncomplete')
+                        : t('settings.worktreeStorage.overviewEmpty')}
                 </p>
+                {hasUnavailableWorktrees && totalIdleCount > 0 && (
+                  <p className="mt-0.5 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                    {t('settings.worktreeStorage.overviewIncomplete')}
+                  </p>
+                )}
                 {overview?.isMacOs && totalIdleCount > 0 && (
                   <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-tertiary)]">
                     {t('newChat.workspaceCleanup.apfsEstimateNote')}
                   </p>
                 )}
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  data-setting-id={worktreeRecycleCardSettings.worktreeStorageTitle.id}
-                  variant="secondary"
-                  size="md"
-                  disabled={!hasGovernanceApi || cleaningRepo !== null}
-                  onClick={() => void refreshGovernance()}
-                >
-                  {t('settings.worktreeStorage.rescan')}
-                </Button>
-                {totalSafeCount > 0 && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Tip text={t('settings.worktreeStorage.rescan')}>
+                  <Button
+                    data-setting-id={worktreeRecycleCardSettings.worktreeStorageTitle.id}
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    compact
+                    className="w-7 px-0"
+                    disabled={!hasGovernanceApi || cleaningRepo !== null}
+                    onClick={() => void refreshGovernance()}
+                    aria-label={t('settings.worktreeStorage.rescan')}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                  </Button>
+                </Tip>
+                {totalSafeCount > 0 && overview && (
                   <Button
                     data-testid="settings-clean-all-safe-btn"
                     data-settings-search-action="Clean all safe idle worktrees across projects"
                     variant="primary"
-                    size="md"
+                    size="sm"
+                    compact
                     disabled={cleaningRepo !== null}
-                    onClick={() => void cleanAllSafe()}
+                    onClick={() => void cleanRepos(overview.repos, '__all__')}
                   >
                     {t('settings.worktreeStorage.cleanAllSafe')}
                   </Button>
@@ -433,7 +511,7 @@ export function WorktreeRecycleCard() {
               </div>
             </div>
             {overview && overview.repos.length > 0 && (
-              <ul className="mt-3 divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
+              <ul className="mt-3 divide-y divide-[var(--settings-theme-card-border)] border-t border-[var(--settings-theme-card-border)]">
                 {overview.repos.map((repo) => (
                   <li
                     key={repo.baseRepo}
@@ -446,7 +524,7 @@ export function WorktreeRecycleCard() {
                       <div className="truncate font-mono text-11 text-[var(--text-tertiary)]" title={repo.baseRepo}>
                         {repo.baseRepo}
                       </div>
-                      <div className="mt-0.5 text-12 text-[var(--text-secondary)]">
+                      <div className="mt-0.5 text-12 tabular-nums text-[var(--text-secondary)]">
                         {t('settings.worktreeStorage.repoSummary', {
                           idle: repo.idleCount,
                           size: formatBytes(repo.totalIdleBytes),
@@ -460,8 +538,9 @@ export function WorktreeRecycleCard() {
                         data-settings-search-action="Clean safe idle worktrees in this project"
                         variant="secondary"
                         size="sm"
+                        compact
                         disabled={cleaningRepo !== null}
-                        onClick={() => void cleanRepoSafe(repo)}
+                        onClick={() => void cleanRepos([repo], repo.baseRepo)}
                       >
                         {t('settings.worktreeStorage.cleanRepoSafe')}
                       </Button>
@@ -471,70 +550,272 @@ export function WorktreeRecycleCard() {
               </ul>
             )}
           </SettingsBlock>
+
+          {hasAttentionSection && (
+            <SettingsBlock id={worktreeRecycleCardSettings.worktreeRecycleTitle.targetId}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-13 font-medium text-[var(--settings-section-sublabel)]">
+                      {t('settings.worktreeRecycle.attentionTitle')}
+                    </span>
+                    {retryableCount > 0 ? (
+                      <Badge className="tabular-nums text-[var(--warning-fg)]">
+                        {retryableCount}
+                      </Badge>
+                    ) : keptLocalRows.length > 0 ? (
+                      <Badge className="tabular-nums">
+                        {keptLocalRows.length}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {retryableCount > 0 ? (
+                    <p className="mt-1 text-12 leading-[1.4] tabular-nums text-[var(--text-secondary)]">
+                      {t('settings.worktreeRecycle.attentionSummary', { count: retryableCount })}
+                    </p>
+                  ) : keptLocalRows.length > 0 ? (
+                    <p className="mt-1 text-12 leading-[1.4] tabular-nums text-[var(--text-secondary)]">
+                      {t('settings.worktreeRecycle.attentionKeptSummary', { count: keptLocalRows.length })}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Tip text={t('settings.worktreeRecycle.refresh')}>
+                    <Button
+                      data-setting-id={worktreeRecycleCardSettings.worktreeRecycleTitle.id}
+                      variant="secondary"
+                      tone="quiet"
+                      size="sm"
+                      compact
+                      className="w-7 px-0"
+                      disabled={busy !== null}
+                      onClick={() => void refresh()}
+                      aria-label={t('settings.worktreeRecycle.refresh')}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                    </Button>
+                  </Tip>
+                  {retryableCount > 0 && (
+                    <Button
+                      data-settings-search-action="Retry recycling all failed worktrees"
+                      variant="secondary"
+                      size="sm"
+                      compact
+                      disabled={busy !== null}
+                      onClick={() => void retryAll()}
+                    >
+                      {t('settings.worktreeRecycle.retryAll')}
+                    </Button>
+                  )}
+                  {hasExpandableDetails && (
+                    <Button
+                      data-settings-search-action="Toggle worktree recycle attention details"
+                      variant="secondary"
+                      tone="quiet"
+                      size="sm"
+                      compact
+                      aria-expanded={detailsOpen}
+                      onClick={() => setDetailsOpen((open) => !open)}
+                    >
+                      {t(
+                        detailsOpen
+                          ? 'settings.worktreeRecycle.hideDetails'
+                          : 'settings.worktreeRecycle.showDetails',
+                      )}
+                      <ChevronDown
+                        size={13}
+                        className={cn(
+                          'transition-transform duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
+                          detailsOpen && 'rotate-180',
+                        )}
+                        aria-hidden
+                      />
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {failed && (
+                <ErrorNotice
+                  role="alert"
+                  className="mt-3"
+                  message={t('settings.worktreeRecycle.loadFailed')}
+                />
+              )}
+              {!remoteStorageReadable && (
+                <ErrorNotice
+                  role="alert"
+                  className="mt-3"
+                  message={t('settings.worktreeRecycle.remote.storageUnreadable')}
+                />
+              )}
+
+              {detailsOpen && hasExpandableDetails && (
+                <div className="mt-3 border-t border-[var(--settings-theme-card-border)] pt-1">
+                  {actionableLocalRows.length > 0 && (
+                    <ul className="divide-y divide-[var(--settings-theme-card-border)]">
+                      {actionableLocalRows.map((row) => (
+                        <RecycleDetailRow
+                          key={`${row.id}:${row.generation}`}
+                          title={row.name}
+                          titleTooltip={row.path}
+                          status={`${t(`settings.worktreeRecycle.state.${row.state}`)} · ${t(`settings.worktreeRecycle.reason.${row.reason}`)}`}
+                          detail={row.path}
+                          actions={
+                            <>
+                              {canOpenPath && (
+                                <Tip text={t('settings.worktreeRecycle.openDirectory')}>
+                                  <Button
+                                    data-settings-search-action="Open worktree directory in file manager"
+                                    variant="secondary"
+                                    tone="quiet"
+                                    size="sm"
+                                    compact
+                                    className="w-7 px-0"
+                                    disabled={busy !== null}
+                                    onClick={() => void openWorktreeDirectory(row.path)}
+                                    aria-label={t('settings.worktreeRecycle.openDirectory')}
+                                  >
+                                    <Folder className="h-3.5 w-3.5" aria-hidden />
+                                  </Button>
+                                </Tip>
+                              )}
+                              <Button
+                                data-settings-search-action="Retry recycling or keep the selected worktree"
+                                variant="secondary"
+                                size="sm"
+                                compact
+                                disabled={busy !== null}
+                                onClick={() => void control(row, 'retry')}
+                              >
+                                {t('settings.worktreeRecycle.retry')}
+                              </Button>
+                              <Button
+                                data-settings-search-action="Retry recycling or keep the selected worktree"
+                                variant="secondary"
+                                tone="quiet"
+                                size="sm"
+                                compact
+                                disabled={busy !== null || row.state === 'kept'}
+                                onClick={() => void control(row, 'keep')}
+                              >
+                                {t('settings.worktreeRecycle.keep')}
+                              </Button>
+                            </>
+                          }
+                        />
+                      ))}
+                    </ul>
+                  )}
+
+                  {remoteRecords.length > 0 && (
+                    <div
+                      className={cn(
+                        actionableLocalRows.length > 0 &&
+                          'mt-2 border-t border-[var(--settings-theme-card-border)] pt-3',
+                      )}
+                    >
+                      <p className="text-12 font-medium text-[var(--text-primary)]">
+                        {t('settings.worktreeRecycle.remote.title')}
+                      </p>
+                      <p className="mt-0.5 text-11 text-[var(--text-secondary)]">
+                        {t('settings.worktreeRecycle.remote.description')}
+                      </p>
+                      <ul className="mt-1 divide-y divide-[var(--settings-theme-card-border)]">
+                        {remoteRecords.map((record) => {
+                          const deviceLabel = deviceDisplayName(
+                            record.deviceId,
+                            record.deviceName,
+                            knownDevices,
+                          );
+                          const detailLabel =
+                            record.path ??
+                            t('settings.worktreeRecycle.remote.sessionLabel', {
+                              id: record.sessionId.slice(0, 8),
+                            });
+                          const phaseLabel = t(`settings.worktreeRecycle.remote.phase.${record.phase}`);
+                          const reasonLabel = record.lastFailureReason
+                            ? t(`settings.worktreeRecycle.remote.preserveReason.${record.lastFailureReason}`)
+                            : record.lastFailureKind
+                              ? t(`settings.worktreeRecycle.remote.failure.${record.lastFailureKind}`)
+                              : null;
+                          return (
+                            <RecycleDetailRow
+                              key={remoteRecordKey(record)}
+                              title={deviceLabel}
+                              status={reasonLabel ? `${phaseLabel} · ${reasonLabel}` : phaseLabel}
+                              detail={detailLabel}
+                              detailTooltip={record.path ?? record.sessionId}
+                              actions={
+                                <>
+                                  <Button
+                                    data-settings-search-action="Retry recycling or keep the selected worktree"
+                                    variant="secondary"
+                                    size="sm"
+                                    compact
+                                    disabled={busy !== null}
+                                    onClick={() => void retryRemote(record)}
+                                  >
+                                    {t('settings.worktreeRecycle.retry')}
+                                  </Button>
+                                  <Button
+                                    data-settings-search-action="Retry recycling or keep the selected worktree"
+                                    variant="secondary"
+                                    tone="quiet"
+                                    size="sm"
+                                    compact
+                                    disabled={busy !== null}
+                                    onClick={() => void keepRemote(record, deviceLabel)}
+                                  >
+                                    {t('settings.worktreeRecycle.remote.keepUnblock')}
+                                  </Button>
+                                </>
+                              }
+                            />
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </SettingsBlock>
+          )}
         </SettingsCard>
       </SettingsSection>
-
-      <div className="rounded-xl border border-[var(--border-default)] p-4">
-      <div className="flex items-center justify-between gap-4">
-        <h3 id={worktreeRecycleCardSettings.worktreeRecycleTitle.targetId} className="text-sm font-medium text-[var(--text-primary)]">{t(worktreeRecycleCardSettings.worktreeRecycleTitle.titleKey)}</h3>
-        <Button data-setting-id={worktreeRecycleCardSettings.worktreeRecycleTitle.id} variant="secondary" size="md" onClick={() => { void refresh(); }}>{t('settings.worktreeRecycle.refresh')}</Button>
-      </div>
-      {failed ? <ErrorNotice role="alert" className="mt-3" message={t('settings.worktreeRecycle.loadFailed')} />
-        : showEmpty ? <p className="mt-3 text-sm text-[var(--text-secondary)]">{t('settings.worktreeRecycle.empty')}</p>
-          : showLocalRows ? <ul className="mt-3 divide-y divide-[var(--border-default)]">
-            {rows.map((row) => <li key={`${row.id}:${row.generation}`} className="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-[var(--text-primary)]" title={row.path}>{row.name}</p>
-                <p className="break-all text-xs text-[var(--text-secondary)]">{row.path}</p>
-                <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                  {t(`settings.worktreeRecycle.state.${row.state}`)} · {t(`settings.worktreeRecycle.reason.${row.reason}`)}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <Button data-settings-search-action="Retry recycling or keep the selected worktree" variant="secondary" size="md" disabled={busy !== null} onClick={() => { void control(row, 'retry'); }}>{t('settings.worktreeRecycle.retry')}</Button>
-                <Button data-settings-search-action="Retry recycling or keep the selected worktree" variant="secondary" size="md" disabled={busy !== null || row.state === 'kept'} onClick={() => { void control(row, 'keep'); }}>{t('settings.worktreeRecycle.keep')}</Button>
-              </div>
-            </li>)}
-          </ul> : null}
-      {hasRemoteSection && (
-        <div className={showLocalRows || failed ? 'mt-4 border-t border-[var(--border-default)] pt-4' : 'mt-3'}>
-          <p className="text-xs font-medium text-[var(--text-primary)]">{t('settings.worktreeRecycle.remote.title')}</p>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">{t('settings.worktreeRecycle.remote.description')}</p>
-          {!remoteStorageReadable && (
-            <ErrorNotice role="alert" className="mt-3" message={t('settings.worktreeRecycle.remote.storageUnreadable')} />
-          )}
-          {remoteRecords.length > 0 && (
-            <ul className="mt-2 divide-y divide-[var(--border-default)]">
-              {remoteRecords.map((record) => {
-                const deviceLabel = deviceDisplayName(record.deviceId, record.deviceName, knownDevices);
-                const detailLabel = record.path ?? t('settings.worktreeRecycle.remote.sessionLabel', { id: record.sessionId.slice(0, 8) });
-                const phaseLabel = t(`settings.worktreeRecycle.remote.phase.${record.phase}`);
-                const reasonLabel = record.lastFailureReason
-                  ? t(`settings.worktreeRecycle.remote.preserveReason.${record.lastFailureReason}`)
-                  : record.lastFailureKind
-                    ? t(`settings.worktreeRecycle.remote.failure.${record.lastFailureKind}`)
-                    : null;
-                return (
-                  <li key={remoteRecordKey(record)} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm text-[var(--text-primary)]" title={deviceLabel}>{deviceLabel}</p>
-                      <p className="break-all text-xs text-[var(--text-secondary)]" title={record.path ?? record.sessionId}>{detailLabel}</p>
-                      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        {reasonLabel ? `${phaseLabel} · ${reasonLabel}` : phaseLabel}
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      <Button data-settings-search-action="Retry recycling or keep the selected worktree" variant="secondary" size="md" disabled={busy !== null} onClick={() => { void retryRemote(record); }}>{t('settings.worktreeRecycle.retry')}</Button>
-                      <Button data-settings-search-action="Retry recycling or keep the selected worktree" variant="secondary" size="md" disabled={busy !== null} onClick={() => { void keepRemote(record, deviceLabel); }}>{t('settings.worktreeRecycle.remote.keepUnblock')}</Button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
-      </div>
     </div>
+  );
+}
+
+function RecycleDetailRow({
+  title,
+  titleTooltip,
+  status,
+  detail,
+  detailTooltip,
+  actions,
+}: {
+  title: string;
+  titleTooltip?: string;
+  status: string;
+  detail: string;
+  detailTooltip?: string;
+  actions: ReactNode;
+}) {
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="truncate text-13 font-medium text-[var(--text-primary)]" title={titleTooltip ?? title}>
+            {title}
+          </span>
+          <span className="text-11 text-[var(--text-secondary)]">{status}</span>
+        </div>
+        <p className="mt-0.5 truncate font-mono text-11 text-[var(--text-tertiary)]" title={detailTooltip ?? detail}>
+          {detail}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
+    </li>
   );
 }

@@ -92,9 +92,12 @@
     "authDisconnected": "연결되지 않음",
     "cliDetect": {
       "groupLabel": "클라우드 Cindy에서 감지된 CLI",
+      "groupLabelDevice": "이 컴퓨터에서 감지된 CLI",
       "action": "해당 계정 사용",
       "hintLoggedIn": "클라우드 Cindy에서 {{cli}}에 로그인되어 있습니다. 해당 계정으로 연결할 수 있습니다",
-      "hintInstalled": "클라우드 Cindy에 {{cli}}이(가) 설치되어 있습니다"
+      "hintInstalled": "클라우드 Cindy에 {{cli}}이(가) 설치되어 있습니다",
+      "hintLoggedInDevice": "이 컴퓨터에서 {{cli}}에 로그인되어 있습니다. 해당 계정으로 연결할 수 있습니다",
+      "hintInstalledDevice": "이 컴퓨터에 {{cli}}이(가) 설치되어 있습니다"
     },
     "mcpCredentials": "인증 설정",
     "mcpCredentialsAfterSave": "저장한 뒤 「인증 설정」에서 인증 정보를 입력할 수 있습니다.",

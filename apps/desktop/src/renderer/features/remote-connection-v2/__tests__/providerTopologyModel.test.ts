@@ -1,14 +1,4 @@
 // @vitest-environment node
-/**
- * Agent-Net「远程供应商」三栏拓扑的纯状态推导与零重叠几何单测。
- * 规则依据：
- * - docs/dev-rules/protocol-compatibility/provider-sharing-hidden-computer-names.md（跨账号分享绝不展示分享者电脑名）；
- * - docs/product-rules/provider-groups.md（本机供应商组将组内活跃成员聚拢框起、其余成员折叠）；
- * - 本任务确认设计：>=3 任务自动收束为任务束、区分为直连/自建中转/官方中转/分享方自建中转、节点与中转无重叠。
- * 覆盖缺口：新模块 providerTopologyModel，此前无测试覆盖。
- * 最小失败输入：含同账号直连/中转机、跨账号分享、本机供应商组、3+ 任务的混合快照。
- * tier:unit。实测耗时：<1s。
- */
 
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { describe, expect, it } from 'vitest';
@@ -113,15 +103,11 @@ describe('buildProviderTopology', () => {
     };
 
     const sessions: Session[] = [
-      // 3 tasks on dev-mac (should bundle)
       makeSession({ id: 't1', title: 'Payment refactor', agentDeviceId: 'dev-mac', model: 'Claude Opus 4.6' }),
       makeSession({ id: 't2', title: 'Dark mode audit', agentDeviceId: 'dev-mac', model: 'Claude Sonnet 4.6' }),
       makeSession({ id: 't3', title: 'SQL index check', agentDeviceId: 'dev-mac', model: 'Claude Opus 4.6' }),
-      // 1 task on dev-tokyo via self-hosted relay
       makeSession({ id: 't4', title: 'Load test script', agentDeviceId: 'dev-tokyo', model: 'GPT-5.3-Codex' }),
-      // 1 task on cross-account share via sharer's self-hosted relay
       makeSession({ id: 't5', title: 'Protocol check', agentDeviceId: 'share:sh-1', model: 'Claude Opus 4.6' }),
-      // Local-only session and archived session must be excluded
       makeSession({ id: 't-local', title: 'Local task', agentDeviceId: null }),
       makeSession({ id: 't-archived', title: 'Old task', agentDeviceId: 'dev-mac', status: 'archived' }),
     ];
@@ -181,17 +167,14 @@ describe('buildProviderTopology', () => {
     expect(model.unfilteredRunningCount).toBe(2);
     expect(model.machines).toHaveLength(3);
 
-    // Privacy invariant: sharer's raw deviceName must never appear in the model
     const shareMachine = model.machines.find((m) => m.kind === 'share');
     expect(shareMachine?.name).toBe('来自 Chris 的分享');
     expect(JSON.stringify(model)).not.toContain('TOP-SECRET-HOST-NAME');
 
-    // Relay differentiation: self-hosted relay for Tokyo + sharer-relay for sh-1
     expect(model.relays.map((r) => r.kind).sort()).toEqual(['self-hosted', 'sharer-relay']);
     expect(model.relays.find((r) => r.kind === 'self-hosted')?.name).toBe('hk-edge-01');
     expect(model.relays.find((r) => r.kind === 'sharer-relay')?.name).toBe('chris-relay.example');
 
-    // Provider group block wraps dev-mac + dev-tokyo and folds dev-idle into idleMembers
     const groupBlock = model.blocks.find((b) => b.kind === 'group');
     expect(groupBlock?.kind).toBe('group');
     if (groupBlock?.kind === 'group') {
@@ -199,10 +182,8 @@ describe('buildProviderTopology', () => {
       expect(groupBlock.idleMembers.map((m) => m.name)).toEqual(['Office PC']);
     }
 
-    // Standalone online machine with 0 tasks goes to idleProviders (not group member dev-idle)
     expect(model.idleProviders.map((p) => p.name)).toEqual(['Standby Mini']);
 
-    // Layout geometry: dev-mac (>=3 tasks) uses bundle; dev-tokyo (1 task) uses single task box; no overlapping cards
     const layout = layoutProviderTopology(model, 820, new Set());
     const macLayout = layout.machines.find((ml) => ml.machine.targetId === 'dev-mac')!;
     const tokyoLayout = layout.machines.find((ml) => ml.machine.targetId === 'dev-tokyo')!;
@@ -211,13 +192,11 @@ describe('buildProviderTopology', () => {
     expect(tokyoLayout.useBundle).toBe(false);
     expect(tokyoLayout.taskBoxes).toHaveLength(1);
 
-    // Relay nodes must not vertically overlap each other
     const sortedRelays = [...layout.relays].sort((a, b) => a.top - b.top);
     for (let i = 1; i < sortedRelays.length; i += 1) {
       expect(sortedRelays[i].top).toBeGreaterThanOrEqual(sortedRelays[i - 1].top + sortedRelays[i - 1].h);
     }
 
-    // Machine cards must not vertically overlap each other
     const sortedMachines = [...layout.machines].sort((a, b) => a.machTop - b.machTop);
     for (let i = 1; i < sortedMachines.length; i += 1) {
       expect(sortedMachines[i].machTop).toBeGreaterThanOrEqual(
@@ -262,7 +241,6 @@ describe('buildProviderTopology', () => {
     expect(runningOnly.machines[0].targetId).toBe('dev-a');
     expect(runningOnly.machines[0].visibleTasks.map((t) => t.id)).toEqual(['t1']);
 
-    // Search by relay name matches dev-b
     const byRelay = buildProviderTopology({
       sessions,
       runningSessionIds: new Set(['t1']),
@@ -305,7 +283,6 @@ describe('buildProviderTopology', () => {
       },
     };
     const sessions: Session[] = [
-      // dev-dual is running a Codex task, so it must join the codex group (not claude-code)
       makeSession({ id: 't-codex', title: 'Codex run', agentDeviceId: 'dev-dual', providerId: 'codex', model: 'gpt-5.4' }),
       makeSession({ id: 't-share', title: 'Share run', agentDeviceId: 'share:sh-official', providerId: 'claude-code' }),
     ];
@@ -348,12 +325,10 @@ describe('buildProviderTopology', () => {
       query: '',
     });
 
-    // Both own machine and regionless official share reuse a single official relay node
     expect(model.relays).toHaveLength(1);
     expect(model.stats.relayCount).toBe(1);
     expect(model.machines.every((m) => m.relayId === model.relays[0].id)).toBe(true);
 
-    // dev-dual running Codex task is placed in the codex group, not claude-code
     const groupBlock = model.blocks.find((b) => b.kind === 'group');
     expect(groupBlock?.kind).toBe('group');
     if (groupBlock?.kind === 'group') {
@@ -361,9 +336,6 @@ describe('buildProviderTopology', () => {
     }
   });
 
-  // 2026-11-26 用户要求：远程供应商也要写出数据到底走 Agent-Net 还是 Device Link。
-  // 原来一律当 Agent-Net、直连都写 UDP，走 Device Link 的电脑（直连实为 WebRTC）会被写错。
-  // 最小失败输入：控制链路加密 / 未加密的直连与中转、只有 Agent-Net 路径、两种协议的跨账号分享。
   it('writes the protocol that actually carries each provider and the matching transport', () => {
     const ids = ['dev-an', 'dev-dl', 'dev-dl-relay', 'dev-an-route', 'share:sh-an', 'share:sh-dl'];
     const sessions = ids.map((agentDeviceId, i) => makeSession({ id: `t${i}`, agentDeviceId }));
@@ -407,14 +379,11 @@ describe('buildProviderTopology', () => {
       'share:sh-dl': ['device-link', 'websocket'],
     });
 
-    // 同一台中转上混用两种协议时，中转站下面不写，由各条分支各写各的。
     const mixed = layoutProviderTopology(model, 900, new Set());
     expect(mixed.relays).toHaveLength(1);
     expect(mixed.relays[0]).toMatchObject({ protocol: null, mixedProtocols: true });
   });
 
-  // 2026-11-26 用户要求：经中转时协议写在中转站下面一次即可——中转只转发，前后两段一定是同一种协议。
-  // 最小失败输入：一台只承载 Agent-Net 机器的中转，修复前中转站上没有协议。
   it('puts a single protocol on the relay when every machine through it uses the same one', () => {
     const model = buildProviderTopology({
       sessions: [makeSession({ id: 't1', agentDeviceId: 'dev-a' }), makeSession({ id: 't2', agentDeviceId: 'dev-b' })],
@@ -439,11 +408,9 @@ describe('buildProviderTopology', () => {
     const layout = layoutProviderTopology(model, 900, new Set());
     expect(layout.relays).toHaveLength(1);
     expect(layout.relays[0]).toMatchObject({ protocol: 'agent-net', mixedProtocols: false });
-    // 中转站下面那一行要放得进画布。
     expect(layout.h).toBeGreaterThanOrEqual(layout.relays[0].top + layout.relays[0].h + 20);
   });
 
-  // 修复前带 deviceLinkDeviceId 的任务会以「远程任务」挂到那台电脑下面。最小失败输入：一个本机借用远程模型的任务、
   it('counts only tasks of this computer that borrow another computer’s model', () => {
     const model = buildProviderTopology({
       sessions: [

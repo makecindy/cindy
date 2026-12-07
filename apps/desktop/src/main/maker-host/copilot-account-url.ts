@@ -1,13 +1,19 @@
 import { copilotModelsUrl, PROVIDER_MODEL_CATALOG, type RoutingDescriptor } from '@cindy/model-providers';
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
 
-// These public client defaults belong to the Copilot connection across inference APIs.
-const copilotInferenceHeaders = PROVIDER_MODEL_CATALOG.providers['github-copilot']
-  ?.find(row => row.execution.pi.headers && Object.keys(row.execution.pi.headers).length)?.execution.pi.headers;
+let cachedCopilotInferenceHeaders: Record<string, string> | undefined | null = null;
+function getCopilotInferenceHeaders(): Record<string, string> | undefined {
+  if (cachedCopilotInferenceHeaders === null) {
+    cachedCopilotInferenceHeaders = PROVIDER_MODEL_CATALOG.providers['github-copilot']
+      ?.find(row => row.execution.pi.headers && Object.keys(row.execution.pi.headers).length)?.execution.pi.headers;
+  }
+  return cachedCopilotInferenceHeaders;
+}
 
-/** Fill only missing inference headers on the official account API. */
 export function withCopilotInferenceHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
-  if (!copilotModelsUrl(upstream) || !copilotInferenceHeaders) return headers;
+  if (!copilotModelsUrl(upstream)) return headers;
+  const copilotInferenceHeaders = getCopilotInferenceHeaders();
+  if (!copilotInferenceHeaders) return headers;
   const existing = new Set(Object.keys(headers).map(name => name.toLowerCase()));
   return {
     ...headers,
@@ -15,14 +21,15 @@ export function withCopilotInferenceHeaders(upstream: string, headers: Record<st
   };
 }
 
-/** Preserve the transparent route, including its path and payload. */
 export function withCopilotForwardHeaders(
   decision: RoutingDecision | null,
   eligible: boolean,
   ctx: RequestTransformCtx,
 ): RoutingDecision | null {
   if (!eligible || ctx.method !== 'POST' || !decision?.upstreamOverride || decision.localHandler) return decision;
-  if (!copilotModelsUrl(decision.upstreamOverride) || !copilotInferenceHeaders) return decision;
+  if (!copilotModelsUrl(decision.upstreamOverride)) return decision;
+  const copilotInferenceHeaders = getCopilotInferenceHeaders();
+  if (!copilotInferenceHeaders) return decision;
   const existing = new Set([
     ...Object.keys(ctx.headers), ...Object.keys(decision.headerOverride ?? {}), ...(decision.headerDelete ?? []),
   ].map(name => name.toLowerCase()));
@@ -31,8 +38,6 @@ export function withCopilotForwardHeaders(
   return { ...decision, headerOverride: { ...decision.headerOverride, ...Object.fromEntries(defaults) } };
 }
 
-// OAuth Pi requests go through the loopback proxy, including provider-pinned children.
-// Apply account defaults only after the real upstream and the inference path are known.
 export function withCopilotModelForwardHeaders(
   decision: RoutingDecision | null,
   routing: RoutingDescriptor | null | undefined,
@@ -44,7 +49,6 @@ export function withCopilotModelForwardHeaders(
   return withCopilotForwardHeaders(decision, routing?.authStrategy === 'oauth-token' && inference, ctx);
 }
 
-/** Discovery has its own path and client identity, independent of inference API. */
 export function copilotModelsRequest(value: string): { url: string; headers: Record<string, string> } | undefined {
   const url = copilotModelsUrl(value);
   if (!url) return undefined;
@@ -54,7 +58,6 @@ export function copilotModelsRequest(value: string): { url: string; headers: Rec
   return { url: url.toString(), headers };
 }
 
-/** Copilot inference tokens assign one of three official account API hosts. */
 export function resolveCopilotAccountUrl(value: string, token: string): string {
   try {
     const url = new URL(value);
@@ -66,7 +69,6 @@ export function resolveCopilotAccountUrl(value: string, token: string): string {
       }
     }
   } catch {
-    // Keep invalid endpoints for the caller's existing URL validation/error path.
   }
   return value;
 }

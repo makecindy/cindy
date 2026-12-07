@@ -3,10 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 
-/** Mounted only while a local task's permission menu is open. No polling or automatic retry. */
 export function PluginWriteAccessRecovery({ sessionId, onGranted }: {
   sessionId: string;
-  onGranted?: (mode: 'acceptEdits' | 'auto') => void;
+  onGranted?: (mode: 'acceptEdits' | 'auto' | 'bypassPermissions') => void;
 }) {
   const { t } = useTranslation();
   const [available, setAvailable] = useState(false);

@@ -1,7 +1,6 @@
 import { effectiveSourceIdForModel, getModel, modelSupportsFastMode, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { resolveNewTaskDefaultRoute, type NewTaskDraftSelection } from '../../shared/draftModelCalibration.js';
 
-/** Same default route for unattended runs regardless of which launcher owns the catalog. */
 export function resolveDefaultScheduleRouteFromProviders(
   views: ProviderView[],
   readDraft: () => NewTaskDraftSelection | null,
@@ -19,9 +18,6 @@ export function resolveDefaultScheduleRouteFromProviders(
     );
     if (providerId) return { model: preferredModelId, providerId };
 
-    // A schedule may intentionally name a model newer than the current catalog. Keep
-    // the legacy null-provider/native-default path for that case; a catalog-known
-    // model with no connected source must still fail closed in the scheduler.
     const catalogKnown = views.some((provider) =>
       (provider.models[agent] ?? []).some((model) => model.id === preferredModelId),
     );

@@ -7,7 +7,6 @@ import { createOverrideSettingsFile } from './maker-host/override-settings-file.
 import { createLogger } from './logger.js';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../shared/projectKeys.js';
 
-/** Account-owned project defaults, independent of legacy per-task grants. */
 const store = createOverrideSettingsFile<{ directories: Record<string, ProjectDirectory[]> }>({
   filePath: () => ownerScopedUserDataPath('project-directories.json'),
   defaults: { directories: {} },

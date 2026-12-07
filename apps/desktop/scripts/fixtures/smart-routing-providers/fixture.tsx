@@ -6,19 +6,13 @@ import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import type { ModelGroupCandidate, ModelGroupSelection, ModelGroupsConfig } from '../../../src/shared/modelGroups';
 import type { SubscriptionAccountCommand } from '../../../src/shared/subscriptionAccounts';
 
-// The isolated HTTP fixture lacks secure-context randomUUID; these are only correlation ids for mock commands.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
 }
 
-// One computer set up the way a heavy user has it: an OpenAI provider holding two accounts plus a second OpenAI-family
-// connection (so the two combine into one automatic route), Anthropic holding two accounts on its own, a single xAI
-// connection, and a plugin engine with two accounts. The engine is another brand's, but it also offers two of the GPT
-// models: the OpenAI route counts it as one more source for those two only, and it stays listed on its own.
 const model = (id: string, name: string, sortOrder: number) => ({ id, name, group: 'g', sortOrder, contextWindow: 272_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
 const GPT = [model('gpt-6-astra', 'GPT-6-Astra', 0), model('gpt-6-sol', 'GPT-6-Sol', 1), model('gpt-6-luna', 'GPT-6-Luna', 2)];
-// A model both OpenAI-family members offer but keep out of their own pickers (display switch off by catalog default).
 const MINI = { ...model('gpt-5-mini', 'GPT-5-Mini', 3), defaultEnabled: false };
 const ROUTE_MODELS = [...GPT, MINI];
 const CLAUDE = [model('claude-opus', 'Opus 5.5', 0), model('claude-sonnet', 'Sonnet 5.5', 1)];
@@ -40,7 +34,6 @@ const engines = [{ key: ENGINE_KEY, providerId: ENGINE_ID, ghostId: 'demo-engine
   availability: { state: 'available' }, models: [{ id: 'gemini-4', name: 'Gemini 4' }], permissionModes: [], defaultPermissionMode: 'ask',
   accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] }, reportsUsage: true }];
 
-// Example quota snapshots in the host's own formats.
 const nowSeconds = Math.floor(Date.now() / 1000);
 const claudeUsage = (session: number, week: number) => ({ claude: { source: 'oauth-endpoint' as const, updatedAt: Date.now(),
   fiveHour: { utilization: session, resetsAt: nowSeconds + 4 * 3600 }, sevenDay: { utilization: week, resetsAt: nowSeconds + 121 * 3600 }, scoped: [] } });
@@ -64,16 +57,9 @@ const pools: Record<string, Pool> = {
   ] },
 };
 
-// What the main process hands to the settings page: the two OpenAI-family providers combined automatically, and that
-// route expanded on every model both of them offer.
 const gpt = (providerId: string, id: string): ModelGroupCandidate => ({ agentKind: 'codex', providerId, model: id });
-// As the main process does on every read: what the user set on the route is carried into each expanded model (hidden
-// for "not shown", `shown` for "shown whatever the members say"); a model the members disabled is not expanded and
-// comes along as `stoppedModels`. Whether an unset model is listed follows the members' own display switches, which
-// the page reads itself: GPT-5-Mini is one the members keep out of their pickers (off by catalog default).
 const STOPPED = [{ model: 'gpt-4-legacy', name: 'GPT-4-Legacy' }];
 const OPENAI_ACCOUNTS = ['default', 'oa-second'];
-// The two GPT models the plugin engine offers under the same names.
 const LENT = ['gpt-6-sol', 'gpt-6-luna'];
 const effective = (stored: ModelGroupsConfig): ModelGroupsConfig => {
   const set = stored.autoModelShown?.['auto:openai'] ?? {};
@@ -81,7 +67,6 @@ const effective = (stored: ModelGroupsConfig): ModelGroupsConfig => {
     ...stored,
     sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI · work@example.com', strategy: stored.autoStrategy?.['auto:openai'] ?? 'expiring', auto: true,
       ...(stored.hiddenAuto?.includes('auto:openai') ? { hidden: true as const } : {}),
-      // The OpenAI provider holds two accounts: each one is a source of the route in its own right.
       sources: [...OPENAI_ACCOUNTS.map((accountId) => ({ providerId: 'openai', accountId })), { providerId: 'byok-1' },
         { providerId: ENGINE_ID, sameModelsOnly: true as const }],
       ...(Object.keys(set).length > 0 ? { modelShown: set } : {}),
@@ -107,7 +92,6 @@ Object.assign(window, { providerSourcesFixture: {
 } });
 const emit = (name: string, payload: unknown) => (window as unknown as { __uiPage: { emit(name: string, payload: unknown): void } }).__uiPage.emit(name, payload);
 
-/** The settings page switches between the provider page and Smart routing in a transition, as SettingsView does. */
 function Page() {
   const [routing, setRouting] = useState(true);
   const [, startTransition] = useTransition();
@@ -128,7 +112,6 @@ void mountPage({
           pool.accounts = pool.accounts.map((item) => (item.id === command.accountId
             ? { ...item, ...(command.paused !== undefined ? { paused: command.paused } : {}), ...(command.weight !== undefined ? { weight: command.weight } : {}) } : item));
         } else if (command.action !== 'read') throw new Error('Fixture does not sign in or remove real accounts');
-        // Other views of the same pool (the routing map, the allocation row) re-read on this push, as with the real host.
         if (command.action !== 'read') queueMicrotask(() => emit('subscriptionAccountsChanged', { providerId: command.providerId }));
         return { ...pool, accounts: [...pool.accounts] };
       },
@@ -157,7 +140,6 @@ void mountPage({
       getCapabilities: async () => ({ availableModels: [], effortLevels: [], permissionModes: [] }),
       onProviderOAuthProgress: subscription('providerOAuthProgress'),
     },
-    // The organization connection reads whether its key is ready.
     modelAccess: { getByokStatus: async () => ({ state: 'ready', providers: [{ providerId: 'byok-1', state: 'ready' }] }) },
     deviceLink: { getState: async () => ({ remoteControlEnabled: false }) },
     providerShare: { command: async () => ({ ready: true, providerIds: [] }), onOwnedChanged: subscription('ownedChanged') },

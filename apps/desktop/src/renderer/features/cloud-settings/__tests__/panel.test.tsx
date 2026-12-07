@@ -27,7 +27,6 @@ import {
 } from '../cloudSettingsVisibility';
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
-  // Search reads its text with an empty default and skips anything that is still a key.
   useTranslation: () => ({
     i18n: { language: 'en' },
     t: (key: string, options?: { defaultValue?: string; names?: string }) =>
@@ -39,7 +38,6 @@ vi.mock('react-i18next', async (original) => ({
   }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-// Whether access could be rechecked, as the provider reports it.
 const accessCheck = vi.hoisted(() => {
   let unverified = false;
   const listeners = new Set<() => void>();
@@ -58,7 +56,6 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: vi.fn() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: vi.fn(),
 }));
-// Model pickers read the target catalog over DeviceLink; covered in model-settings.test.tsx.
 vi.mock('../CloudModelSettings', () => ({
   CloudAuxiliarySettings: () => null,
   CloudBotsSettings: () => null,
@@ -96,7 +93,6 @@ it('keeps About available and reads Pi status for a Host with no settings domain
 function setup(
   configure?: (client: CloudSettingsClient) => void,
   visibility: CloudSettingsVisibility = CLOUD_SETTINGS_ALL_SECTIONS,
-  /** The trial page names itself in the page notice; a read failure shows only outside it. */
   trial = true,
 ) {
   Object.assign(window, {
@@ -163,7 +159,6 @@ describe('shared native cloud settings', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'settings.agentResource.presets.balanced' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     await ready(input);
-    // Keys the instance already holds are not written again; the result is the preset.
     expect(save.mock.calls[0][1]).toEqual({ processPriority: 'low' });
     const [stored] = await client.read(['agentResource']);
     expect(stored?.value).toEqual({
@@ -191,8 +186,6 @@ describe('shared native cloud settings', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.personalization' }));
     await waitFor(() => expect(read!.mock.calls.length).toBe(before + 1));
   });
-  // The prompt's explicit save holds the page while it writes; when it
-  // finishes, only its own group is current again, and the category is not read again for it.
   it('confirms a prompt save without rereading the category', async () => {
     let read: MockInstance<CloudSettingsClient['read']>;
     const { save } = setup((client) => {
@@ -207,8 +200,6 @@ describe('shared native cloud settings', () => {
     await ready(input);
     expect(read!.mock.calls.length).toBe(before);
   });
-  // Unit: access cannot be rechecked for a moment (the network dropped). The page and the unsaved
-  // instructions stay, saving waits, and it resumes when the check succeeds again.
   it('keeps an unsaved prompt and holds saving while access cannot be rechecked', async () => {
     onTestFinished(() => accessCheck.set(false));
     const { save } = setup();
@@ -222,8 +213,6 @@ describe('shared native cloud settings', () => {
     expect((input as HTMLTextAreaElement).value).toBe('unsaved draft');
     expect(save).not.toHaveBeenCalled();
   });
-  // Unit: leaving by any route (the sidebar, another page) closes the session after waiting
-  // changes are sent, so Main stops keeping it alive.
   it('closes the session when the page goes away by any route', async () => {
     let close!: MockInstance<CloudSettingsClient['close']>;
     setup((client) => { close = vi.spyOn(client, 'close'); });
@@ -244,8 +233,6 @@ describe('shared native cloud settings', () => {
     expect((input as HTMLTextAreaElement).value).toBe('cloud-only draft');
     expect(save).not.toHaveBeenCalled();
   });
-  // A prompt save with an unknown outcome is read back once, never sent again,
-  // and the page keeps reading instead of waiting for a reload.
   describe('a prompt save with an unknown outcome', () => {
     beforeEach(() => {
       vi.mocked(toast.error).mockClear();
@@ -288,11 +275,9 @@ describe('shared native cloud settings', () => {
       const { client, save } = setup(undefined, undefined, false);
       const input = await prompt();
       save.mockRejectedValueOnce(Error('CLOUD_SETTINGS_SAVE_UNCONFIRMED'));
-      // Reading stays broken: the notice stays until it works again.
       vi.spyOn(client, 'read').mockRejectedValue(Error('CLOUD_SETTINGS_UNAVAILABLE'));
       fireEvent.change(input, { target: { value: 'unknown' } });
       fireEvent.click(screen.getByRole('button', { name: 'settings.personalization.save' }));
-      // The page's 「正在管理」 notice says so, with its retry.
       await screen.findByText('bots.remoteSettings.loadFailed');
       expect(save).toHaveBeenCalledTimes(1);
       expect(screen.getByRole('button', { name: 'settings.ghosts.remote.retry' })).toBeTruthy();
@@ -312,13 +297,11 @@ describe('shared native cloud settings', () => {
     await waitFor(() => expect(switches[1].matches(':disabled')).toBe(false));
     expect(switches[3].matches(':disabled')).toBe(true);
     expect(save.mock.calls[0][1]).toEqual({ maker: false });
-    // Turning Cindy memory back on must not save the agent switches as customized.
     fireEvent.click(switches[1]);
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
     await ready(switches[0]);
     fireEvent.click(switches[0]);
     await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
-    // Back to the default it had before this page wrote it: the override is cleared, not rewritten.
     expect(save.mock.calls[2][1]).toEqual({});
     expect(save.mock.calls[2][2]).toEqual(['maker']);
     await ready(switches[0]);
@@ -356,7 +339,6 @@ describe('shared native cloud settings', () => {
     expect(shell.textContent).toContain('settings.terminalShell.unavailable');
     expect(save).not.toHaveBeenCalled();
   });
-  // These only change the instance's own window.
   it('leaves instance-window-only preferences to the remote desktop', async () => {
     const { save } = setup();
     await screen.findByText('settings.memory.title');
@@ -425,7 +407,6 @@ describe('shared native cloud settings', () => {
     });
     expect((await menu()).slice(baseMenus.length)).toEqual(listedMenus);
   });
-  // The instance may use a display language outside the cloud wire.
   it('sends an unrepresentable instance language to the cloud desktop', async () => {
     setup((client) => {
       const read = client.read;
@@ -448,7 +429,6 @@ describe('shared native cloud settings', () => {
     expect(screen.queryByRole('combobox', { name: 'settings.language.ariaLabel' })).toBeNull();
     expect(screen.queryByText('cloudSettings.readFailed')).toBeNull();
   });
-  // The page title lived only inside the prompt editor, so it vanished with the prompt.
   it('keeps the personalization title when the cloud does not report the prompt', async () => {
     setup((client) => {
       const connect = client.connect;
@@ -479,7 +459,6 @@ describe('shared native cloud settings', () => {
     );
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.about' }));
     await screen.findByText('settings.about.appVersionLabel');
-    // An info row is a SettingsRow: the value sits in the row's trailing slot.
     expect(screen.getByText('0.1.120-cloud.1-cn-amd64')).toBeTruthy();
   });
   it('removes cached controls when the cloud withdraws a capability', async () => {
@@ -493,12 +472,10 @@ describe('shared native cloud settings', () => {
     });
     await screen.findByText('settings.terminalShell.title');
     supported = false;
-    // Coming back to the window reads again.
     document.dispatchEvent(new Event('visibilitychange'));
     await waitFor(() => expect(screen.queryByText('settings.terminalShell.title')).toBeNull());
     expect(save).not.toHaveBeenCalled();
   });
-  // Without a plugin page (a browser), the category is not a dead end.
   it('opens the cloud desktop for plugins when the page cannot manage them', async () => {
     setup();
     await screen.findByText('settings.memory.title');
@@ -507,7 +484,6 @@ describe('shared native cloud settings', () => {
       await screen.findByRole('button', { name: 'cloudSettings.openInCloudDesktop' }),
     ).toBeTruthy();
   });
-  // The native client supplies its plugin page for the instance; a browser supplies none.
   it('shows the supplied plugin page instead of the cloud desktop entry', async () => {
     const client = createTrialCloudSettingsClient();
     const plugins = vi.fn((active: boolean) => <p data-testid="plugins">{String(active)}</p>);
@@ -525,7 +501,6 @@ describe('shared native cloud settings', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.ghosts' }));
     await waitFor(() => expect(screen.getByTestId('plugins').textContent).toBe('true'));
     expect(screen.queryByRole('button', { name: 'cloudSettings.openInCloudDesktop' })).toBeNull();
-    // The page scrolls inside itself, as the local Plugins tab does.
     expect(document.querySelector('#settings-panel-ghosts')!.className).toContain('flex-1');
   });
   it('filters automation search by the individual capability', () => {
@@ -544,13 +519,10 @@ describe('shared native cloud settings', () => {
       ).toBe(false);
     }
   });
-  // Searching 提示词 must find the prompt. A real instance answers the prompt over
-  // DeviceLink, so its open never lists the personalization domain; the entry needs no domain there.
   it('finds the personal instructions on a real instance, where the prompt has no CIS domain', () => {
     for (const id of ['personalization.userPrompt', 'personalization.instructions']) {
       const entry = SETTINGS_SEARCH_ENTRIES.find((e) => e.id === id)!;
       expect(cloudSearchEntryAllowed(entry, ['memory', 'subagentModel'], false), id).toBe(true);
-      // The trial reports the prompt as a CIS group, and shows it only when it does.
       expect(cloudSearchEntryAllowed(entry, ['memory'], true), id).toBe(false);
       expect(cloudSearchEntryAllowed(entry, ['personalization'], true), id).toBe(true);
     }
@@ -568,12 +540,9 @@ describe('shared native cloud settings', () => {
     );
     expect(allowed.some((e) => e.id === 'settings.agentResource.preset')).toBe(true);
     expect(allowed.some((e) => e.id === 'general.language')).toBe(true);
-    // A cloud instance cannot reach the user's Android devices: no ADB entry or domain.
     expect(CLOUD_SETTINGS_DOMAINS).not.toContain('androidTools');
     expect(allowed.some((e) => e.tab === 'computer-use' && /android/i.test(e.id))).toBe(false);
     expect(allowed.some((e) => e.id === 'settings.about.analyticsLabel')).toBe(true);
-    // Device setup, files and settings that only change the instance's own window are not
-    // target settings.
     for (const denied of [
       'general.appearance',
       'general.notifications',
@@ -608,13 +577,11 @@ describe('shared native cloud settings', () => {
 describe('cloud settings page chrome', () => {
   const panel = (props: { online: boolean; connecting?: boolean }, client = bare()) =>
     render(<CloudSettingsPanel name="Cloud A" client={client} onBack={vi.fn()} {...props} />);
-  // No instance overview: the page opens on the first settings category.
   const bare = () => {
     const client = createTrialCloudSettingsClient();
     delete (client as Partial<CloudSettingsClient>).instance;
     return client;
   };
-  // The page's 「正在管理」 notice says what it is doing.
   it('says it is loading until the instance has been read, and offline only after that', () => {
     const first = panel({ online: false, connecting: true });
     expect(screen.getByText('settings.ghosts.remote.configurationLoading')).toBeTruthy();
@@ -623,6 +590,36 @@ describe('cloud settings page chrome', () => {
     panel({ online: false });
     expect(screen.getByText('settings.ghosts.remote.offlineNotice')).toBeTruthy();
     expect(screen.queryByText('settings.ghosts.remote.configurationLoading')).toBeNull();
+  });
+  it('names the managed computer above the categories and lists Schedules before Storage and About', () => {
+    render(
+      <CloudSettingsPanel
+        name="Studio Mac"
+        client={bare()}
+        online
+        onBack={vi.fn()}
+        schedules={() => null}
+      />,
+    );
+    const target = document.querySelector('[data-settings-managed-target]')!;
+    expect(target.textContent).toBe('settings.ghosts.remote.managingDeviceCaptionStudio Mac');
+    expect(target.getAttribute('aria-label')).toBe('settings.ghosts.remote.managingTarget');
+    expect(target.closest('aside')).toBeTruthy();
+    const label = target.querySelector('[data-settings-managed-target-name]')!;
+    expect(label.lastElementChild!.className).toContain('truncate');
+    const names = screen.getAllByRole('tab').map((tab) => tab.textContent);
+    const at = (name: string) => names.indexOf(name);
+    expect(at('remoteDevice.schedules.title')).toBeGreaterThan(at('settings.tabs.computerUse'));
+    expect(at('remoteDevice.schedules.title')).toBeLessThan(at('settings.tabs.storage'));
+    expect(at('settings.tabs.about')).toBeGreaterThan(at('remoteDevice.schedules.title'));
+  });
+  it('says a cloud instance is being managed when the target is one', () => {
+    render(
+      <CloudSettingsPanel name="Cloud A" target="cloud" client={bare()} online onBack={vi.fn()} />,
+    );
+    expect(document.querySelector('[data-settings-managed-target]')!.textContent).toBe(
+      'settings.ghosts.remote.managingCloudCaptionCloud A',
+    );
   });
   it('keeps the provider and IM categories in place before the instance answers', () => {
     panel({ online: false, connecting: true });
@@ -645,8 +642,6 @@ describe('cloud settings page chrome', () => {
     expect(screen.queryByRole('tab', { name: 'settings.tabs.imBot' })).toBeNull();
   });
 });
-// Every supported category, in the local page's order, then More settings. The overview lives on
-// the device card.
 describe('the shown cloud settings', () => {
   const SHOWN = [
     'settings.tabs.general',
@@ -694,7 +689,6 @@ describe('the shown cloud settings', () => {
     await waitFor(() => expect(screen.queryByRole('tab', { name: 'settings.tabs.providers' })).toBeNull());
     await waitFor(() => expect(selected('settings.tabs.general')).toBe('true'));
   });
-  // There is no global teammate model chain editor, so General does not show it.
   it('shows each category whole and reads only the open one, without the removed teammate model chain', async () => {
     const client = createTrialCloudSettingsClient();
     const domains = readDomains(client);
@@ -781,7 +775,6 @@ describe('the shown cloud settings', () => {
   it('lands old links on the closest shown category', () => {
     const land = (tab: string | null) => cloudTabFromLink(CLOUD_SETTINGS_VISIBILITY, tab);
     expect(land(null)).toBeUndefined();
-    // General is shown again: its links stay there instead of going to personalization.
     for (const tab of ['general', 'personalization', 'providers', 'im-bot', 'builtin-tools', 'computer-use', 'storage', 'about'])
       expect(land(tab), tab).toBe(tab);
     for (const tab of ['appearance', 'shortcuts', 'remote-control']) expect(land(tab), tab).toBe('more');
@@ -796,11 +789,8 @@ describe('the shown cloud settings', () => {
   });
   it('searches only what is shown and opens a General result in General', async () => {
     setup(undefined, CLOUD_SETTINGS_VISIBILITY);
-    // The section target scrolls to and marks the setting once its category is open.
     Object.assign(window, { matchMedia: () => ({ matches: true }) });
     HTMLElement.prototype.scrollTo = vi.fn();
-    // Search lands only on a target that is laid out (useSettingsSectionTarget); jsdom lays out
-    // nothing, so a shown element gets a box, as in settingsSearchNavigation.test.tsx.
     const rects = vi
       .spyOn(HTMLElement.prototype, 'getClientRects')
       .mockImplementation(function (this: HTMLElement) {
@@ -824,7 +814,6 @@ describe('the shown cloud settings', () => {
       'settings.remoteControl.sections.ssh',
     ])
       expect(options(hidden), hidden).toHaveLength(0);
-    // Shown categories are found.
     for (const shown of [
       'settings.sections.collaboration',
       'settings.about.analyticsLabel',
@@ -838,13 +827,8 @@ describe('the shown cloud settings', () => {
   });
 });
 
-// A cloud change never locks the page: each change shows at once and syncs in the background;
-// failures fall back to the instance. A setting changed and changed back stays an explicit value,
-// as on this computer, so every cloud group that can be customized needs the local reset. Through
-// the real page: change → "customized" → reset → the instance stores no key for it again.
 describe('restoring defaults on the instance', () => {
   const restore = 'settings.defaults.restore';
-  // The control's own row: the nearest ancestor that holds a reset button.
   const rowOf = (control: HTMLElement) => {
     let row: HTMLElement | null = control;
     while (row && !within(row).queryByRole('button', { name: restore })) row = row.parentElement;
@@ -863,12 +847,10 @@ describe('restoring defaults on the instance', () => {
       fireEvent.click],
     ['direct control', 'settings.tabs.computerUse', 'computerTools', () => screen.findByRole('switch', { name: 'settings.computerUse.directControl.toggleAria' }), fireEvent.click],
     ['document tools', 'settings.tabs.builtinTools', 'builtinTools',
-      // Rows follow the page's order: browser first, then the instance's built-in tools.
       async () => (await screen.findAllByRole('switch', { name: 'settings.builtinTools.toggleAria' }))[
         ['browser', 'feishu_bot', 'wechat', 'slack', 'ssh', 'docs'].indexOf('docs')
       ]!,
       fireEvent.click],
-    // "Do not remind" (databaseWarning) already had its reset; the trial instance cannot save that group.
     ['usage statistics', 'settings.tabs.about', 'privacy', () => screen.findByRole('switch', { name: 'settings.about.analyticsLabel' }), fireEvent.click],
     ['debug log', 'settings.tabs.about', 'desktopNotifications', () => screen.findByRole('switch', { name: 'settings.about.debugLogLabel' }), fireEvent.click],
     ['crash upload', 'settings.tabs.about', 'diagnostics', () => screen.findByRole('switch', { name: 'settings.about.logUpload.crashAutoLabel' }), fireEvent.click],
@@ -924,8 +906,6 @@ describe('optimistic cloud writes', () => {
     expect(maker.getAttribute('aria-checked')).toBe('false');
     expect(toast.error).not.toHaveBeenCalled();
   });
-  // As the client's settings: a change that did not save says so in a toast without a
-  // button, and the control shows what the instance holds.
   it('reverts a refused change and shows the latest value, without a retry', async () => {
     const { save } = setup();
     const maker = await memory();
@@ -958,7 +938,6 @@ describe('optimistic cloud writes', () => {
     await waitFor(() => expect(failure()?.[0]).toBe('cloudSettings.sync.notSaved'));
     expect(read).toHaveBeenCalledWith(['memory']);
     expect(maker.getAttribute('aria-checked')).toBe('true');
-    // The same outcome after the write did land: the instance value is kept, nothing to say.
     vi.mocked(toast.error).mockClear();
     save.mockImplementationOnce(async (...args) => {
       await original(...args);
@@ -970,8 +949,6 @@ describe('optimistic cloud writes', () => {
     expect(save).toHaveBeenCalledTimes(2);
     expect(toast.error).not.toHaveBeenCalled();
   });
-  // A number changed just before leaving is saved, not dropped:
-  // one write with the latest value, sent at once, and the session closes after it.
   it('saves a stepper change made right before leaving the page, once, with the latest value', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => void vi.useRealTimers());
@@ -988,12 +965,9 @@ describe('optimistic cloud writes', () => {
     expect(save.mock.calls[0][1]).toEqual({ maxConcurrentCommands: 7 });
     await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
     expect(close.mock.invocationCallOrder[0]).toBeGreaterThan(save.mock.invocationCallOrder[0]);
-    // The debounce that was waiting does not send it a second time.
     await vi.advanceTimersByTimeAsync(CLOUD_SYNC_DEBOUNCE_MS * 2);
     expect(save).toHaveBeenCalledTimes(1);
   });
-  // Three quick ↑ presses on the Worker hard limit add 3: a save must not disable the page, or the
-  // focused field loses focus and the next presses go nowhere.
   it('keeps a stepper focused and mounted through quick ↑ presses, in at most two writes', async () => {
     const user = userEvent.setup();
     const { save } = setup();
@@ -1007,20 +981,17 @@ describe('optimistic cloud writes', () => {
     const before = Number(input.value);
     await user.click(input);
     for (let press = 1; press <= 3; press++) {
-      // jsdom does not step number fields on ↑; do what the browser does: step, then input.
       fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
       (document.activeElement as HTMLInputElement).stepUp();
       fireEvent.change(document.activeElement!, {
         target: { value: (document.activeElement as HTMLInputElement).value },
       });
-      // Shown at once, before the instance answers.
       expect(field().value).toBe(String(before + press));
     }
     await waitFor(() => expect(save).toHaveBeenCalled());
     await waitFor(() => expect(save.mock.results.every((r) => r.type === 'return')).toBe(true));
     expect(save.mock.calls.length).toBeLessThanOrEqual(2);
     expect(save.mock.calls.at(-1)![1]).toEqual({ workerHardLimit: before + 3 });
-    // The same element, still focused: nothing was remounted or disabled on the way.
     expect(field()).toBe(input);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe(String(before + 3));
@@ -1028,12 +999,10 @@ describe('optimistic cloud writes', () => {
   it('shows the instance value after a revision conflict', async () => {
     const { client, save, original } = setup();
     const maker = await memory();
-    // Someone else changed the group after this page read it.
     const [stale] = await client.read(['memory']);
     await original(stale, { pi: false });
     fireEvent.click(maker);
     await waitFor(() => expect(failure()?.[0]).toBe('cloudSettings.sync.conflict'));
-    // A retry would write over the other change.
     expect(failure()?.[1]).toBeUndefined();
     expect(save).toHaveBeenCalledTimes(1);
     const section = maker.closest('section')!;
@@ -1044,10 +1013,7 @@ describe('optimistic cloud writes', () => {
   });
 });
 
-// No reload button on the page. A failed read rebuilds the session on its own;
-// only when that keeps failing does a notice with a reload appear.
 describe('reading after the session broke', () => {
-  // A test above leaves a matchMedia without listeners; model providers subscribe to it.
   beforeEach(() => {
     Object.assign(window, {
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -1093,16 +1059,13 @@ describe('reading after the session broke', () => {
     await screen.findByText('settings.memory.title');
     read.mockRejectedValue(Error('CLOUD_SETTINGS_SCOPE_CHANGED'));
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
-    // In the page's 「正在管理」 notice, with its retry.
     const notice = () => screen.queryByText('bots.remoteSettings.loadFailed');
     for (let second = 0; second < 30 && !notice(); second++) {
-      // Not before the last reconnect has failed too.
       expect(reconnect.mock.calls.length).toBeLessThanOrEqual(CLOUD_RECONNECT_DELAYS_MS.length);
       await vi.advanceTimersByTimeAsync(1_000);
     }
     expect(notice()).toBeTruthy();
     expect(reconnect).toHaveBeenCalledTimes(CLOUD_RECONNECT_DELAYS_MS.length);
-    // The code is in the details, folded.
     expect(screen.queryByText('CLOUD_SETTINGS_SCOPE_CHANGED')).toBeNull();
     read.mockRestore();
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.remote.retry' }));
@@ -1136,7 +1099,6 @@ describe('reading after the session broke', () => {
     await waitFor(() => expect(reconnect).toHaveBeenCalledTimes(1));
     expect(reconnect.mock.invocationCallOrder[0]).toBeGreaterThan(save.mock.invocationCallOrder[0]!);
   });
-  // "Reading…" never stays on top of content already shown.
   it('says it is reading only before anything has been shown', async () => {
     setup();
     await screen.findByText('settings.memory.title');
@@ -1149,9 +1111,6 @@ describe('reading after the session broke', () => {
   });
 });
 
-// A group or list the instance does not answer is read again on its own, three times; only then
-// does it say so. Reading only, never writing. A settings group says so in its heading row; a list
-// keeps its notice.
 describe('a part of the page that cannot be read', () => {
   beforeEach(() => {
     Object.assign(window, {
@@ -1160,9 +1119,7 @@ describe('a part of the page that cannot be read', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => void vi.useRealTimers());
   });
-  // In the group's heading row, named as on the page.
   const NOTICE = 'cloudSettings.groupReadFailed settings.agentResource.title';
-  /** Runs the automatic tries until the notice shows (or 30 s), checking it waits for all three. */
   const untilNotice = async (title: string, tries: () => number) => {
     for (let second = 0; second < 30 && !screen.queryByText(title); second++) {
       expect(tries()).toBeLessThanOrEqual(CLOUD_RECONNECT_DELAYS_MS.length);
@@ -1171,7 +1128,6 @@ describe('a part of the page that cannot be read', () => {
     expect(screen.getByText(title)).toBeTruthy();
     expect(tries()).toBe(CLOUD_RECONNECT_DELAYS_MS.length);
   };
-  // agentResource answers "unreadable" while `broken` says so; reads of it alone are counted.
   const unreadableGroup = (broken: () => boolean, trial = true) => {
     let alone = 0;
     const { client, save } = setup((c) => {
@@ -1206,9 +1162,7 @@ describe('a part of the page that cannot be read', () => {
     const { save, alone } = unreadableGroup(() => broken);
     await untilNotice(NOTICE, alone);
     const status = screen.getByText(NOTICE).closest<HTMLElement>('[data-cloud-group-status]')!;
-    // Only the failure and the retry: no explanation line falls back in.
     expect(within(status).queryByText(/Body$|ReloadReadsOnly$/)).toBeNull();
-    // Where the group would be: after Collaboration, only its heading row and none of its controls.
     const place = status.closest<HTMLElement>('#settings-agent-resource-unreadable')!;
     expect(place.previousElementSibling?.id).toBe('settings-collaboration');
     expect(within(place).getByText('settings.agentResource.title')).toBeTruthy();
@@ -1249,7 +1203,6 @@ describe('a part of the page that cannot be read', () => {
     const title =
       'cloudSettings.groupReadFailed settings.about.analyticsLabelcloudSettings.groupNameSeparatorsettings.about.logUpload.crashAutoLabel';
     await untilNotice(title, () => alone);
-    // The readable row stays; the unreadable rows are not shown with stale or default values.
     expect(screen.getByRole('switch', { name: 'settings.about.debugLogLabel' })).toBeTruthy();
     expect(screen.queryByRole('switch', { name: 'settings.about.analyticsLabel' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'settings.about.logUpload.crashAutoLabel' })).toBeNull();
@@ -1295,7 +1248,6 @@ describe('a part of the page that cannot be read', () => {
       });
     });
     fireEvent.click(screen.getByRole('tab', { name: tab }));
-    // The first read, then the automatic tries.
     const first = 1;
     await untilNotice(title, () => lists - first);
     const notice = screen.getByText(title).closest<HTMLElement>('[role="alert"]')!;

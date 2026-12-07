@@ -1,13 +1,3 @@
-/**
- * 自研传输：`packages/agent-net-core` 编成 WebAssembly，由它的 Node 驱动跑在本机 UDP 上，也可以经中转转发（第 7 步）。
- * 身份是 X25519 公钥（十六进制），名册外的公钥在 Noise 握手时就被拒绝，连回复都不给。
- *
- * - 每个方向开两条流：数据流（第一个字节 `D`）和控制流（第一个字节 `C`）。控制流只传候选地址，不交给 EdgeHub。
- * - 有中转时先经中转连上（中转通道的代价是 1 或 2，UDP 是 0），连上以后两端互相告诉自己的候选地址、同时去验证对方的，
- *   通了核心就换到直连；直连断了核心自己退回中转，这里每隔一阵再验证一轮，恢复了再换回来。
- * - 中转上的设备号由中转按凭证认定，经中转来的握手请求还要核对：那台设备在名册里登记的公钥必须就是握手里的公钥。
- * - 关闭 = 结束自己的流、等对端确认后再关连接；对端看到流结束就知道这一端走了，关连接时核心还会发关闭包（2026-11-06）。
- */
 import {
   Endpoint,
   generateIdentity,
@@ -37,21 +27,12 @@ import {
 } from './types.js';
 
 const PROLOGUE = 'cindy/agent-net/device-link/2';
-/**
- * 发出的 UDP 载荷不超过 1350 字节：VPN、PPPoE、运营商隧道在包外再套一层，整包超过路径 MTU 时被拆成两片，高速时丢包和排队陡增。
- * 2026-11-16 两台电脑之间的 VPN 上，每秒 12 MB 时 1400 字节的 UDP 丢 32%、往返 10 → 184 毫秒，1372 字节以下不丢，
- * Agent-Net 回传只跑到线路的一半（docs/benchmarks/agent-net-session-2026-11-13/README.md「真实网络对比」）。
- * 经 UDP 中转时中转在包外再加 33 字节（上行），核心的包要留出来。收包上限仍是核心默认的 1400：旧版照样发 1400，照样收得下。
- */
 const SEND_PACKET_SIZE = 1350 - UDP_RELAY_UP_OVERHEAD;
-/** 握手要在这么久内完成，否则放弃这次连接（名册外的节点收不到任何回复）。 */
 const CONNECT_TIMEOUT_MS = 3_000;
-/** Graceful close keeps receiving for this bounded window, as NativeChannel does. */
+const MAX_CONNECT_TIMEOUT_MS = 12_000;
 const DRAIN_TIMEOUT_MS = 2_000;
-/** 和核心放弃握手的时间（`dead_after_us`）一样长。 */
 const REFUSAL_MEMORY_MS = 30_000;
 const DEFAULT_REPROBE_MS = 10_000;
-// 选路的门槛与判断在 pathRouter.ts（原生引擎的传输共用），这里照旧导出给已有的调用方。
 export {
   AUTO_DIRECT_RECOVER_DELTA_MS,
   AUTO_DIRECT_RECOVER_RATIO,
@@ -66,31 +47,24 @@ export {
   autoRelaySwitchMarginMs,
   decideAutoPreferRelay,
 } from './pathRouter.js';
-/** 显式换网触发重建 UDP 套接字的最短间隔：合并短时间内连续到达的网卡/代理/中转重连事件，避免高频抖动。 */
 const DEFAULT_NETWORK_REBIND_COOLDOWN_MS = 3_000;
-/** 连续 UDP 发送报错达到该次数，或出现套接字 fd 已失效错误时，触发重建 UDP 套接字。 */
 const UDP_SEND_ERROR_THRESHOLD = 3;
 const FATAL_UDP_SOCKET_ERRORS = new Set(['EBADF', 'ENOTSOCK', 'EPIPE']);
-/** 非显式换网（自动检测）触发重建 UDP 套接字的退避阶梯，防止 UDP 被彻底封禁或系统持续报错时死循环重绑。 */
 const AUTO_REBIND_BACKOFF_MS = [10_000, 30_000, 120_000] as const;
-/** 自动重建后若新套接字一直没有收到任何合法 UDP 回包，最多再自动尝试这么多次，之后等显式换网或收到合法回包再恢复。 */
 const MAX_AUTO_REBINDS_WITHOUT_INBOUND = 2;
-/** 全部直连掉回中转，或中转 UDP 登记持续无回包且期间没有任何合法 UDP 入站超过这么久时，判定旧套接字疑似黑洞。 */
 const DEFAULT_UDP_BLACKHOLE_TIMEOUT_MS = 5_000;
-/** 巡检 UDP 套接字健康状态的默认周期。 */
 const DEFAULT_UDP_HEALTH_POLL_MS = 1_000;
-/** 对端给的候选地址最多收这么多个。 */
 const MAX_CANDIDATES = 16;
 const DATA = 0x44;
 const CONTROL = 0x43;
 const SESSION_LANE_BY_KIND = new Map<number, SessionLaneName>(Object.entries(SESSION_LANE_KINDS).map(([lane, kind]) => [kind, lane as SessionLaneName]));
 export { AGENT_NET_SESSION_V1 };
 
-/** 名册里怎么连上一台设备：UDP 地址、中转上的设备号，有哪个用哪个。 */
 export interface CoreDial {
   udp?: Address;
   relayId?: string;
   preferUdp?: boolean;
+  timeoutMs?: number;
 }
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
@@ -100,7 +74,6 @@ export class CoreChannel implements PeerChannel {
   private readonly events = new ChannelEvents();
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private outbound: SendStream;
-  /** Dedicated DATA stream for guarded frames when peer supports `dataReset`, isolating `this.outbound`'s core send buffer. */
   private guardedOutbound: SendStream | null = null;
   private readonly control: SendStream;
   private peerDataResetState: 'unknown' | 'supported' | 'legacy' = 'unknown';
@@ -115,27 +88,19 @@ export class CoreChannel implements PeerChannel {
   private expectedCloseDataStreams: Set<number> | null = null;
   private peerDrainTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly localCandidates: Address[];
-  /** Direct or relayed, and when to probe or measure which path (pathRouter.ts, shared with the native engine's transport). */
   private readonly router: PathRouter<PeerAddress>;
   private sessionCapable = false;
   private sessionsDeclared = false;
-  /** What the peer declared besides session support itself (opaque to this layer; see `declareSessions`). */
   private peerSessionFeatures: string[] = [];
   private readonly sessionCapableHandlers: Array<() => void> = [];
   private sessionStreams: Record<SessionLaneName, SendStream> | null = null;
   private sessionHandler: ((lane: SessionLaneName, bytes: Uint8Array) => void) | null = null;
   private earlySession: Array<[SessionLaneName, Uint8Array]> = [];
   private earlySessionBytes = 0;
-  /** Session v2: this channel reads and opens body streams (`SessionWire.openBody`). */
   readonly sessionBodies = true;
-  /**
-   * Session v2: body streams this side opened, counted in the session's backlog: those on the control and normal lanes until the core
-   * holds none of them, those on the background lane (file blocks) while bytes of them still wait here, as the lanes are counted.
-   */
   private readonly bodyStreams = new Map<SendStream, SessionLaneName>();
   private bodyHandler: ((key: number, bytes: Uint8Array | null) => void) | null = null;
   private earlyBodies: Array<[number, Uint8Array | null]> = [];
-  /** This side declared `AGENT_NET_SESSION_V2`: the peer may open body streams. */
   private bodiesDeclared = false;
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
   private readonly streamResetHandlers: Array<(surviving: import('./types.js').PeerChannelResetItem[]) => void> = [];
@@ -201,7 +166,6 @@ export class CoreChannel implements PeerChannel {
     connection.on('stream', (stream: RecvStream) => {
       let kind: number | null = null;
       let text = '';
-      // Session v2 body stream: its key (4 bytes) follows the kind byte; they may arrive in separate chunks.
       let bodyKey: number | null = null, keyBytes: number[] = [];
       stream.on('data', (bytes: Uint8Array) => {
         let chunk = bytes;
@@ -215,7 +179,6 @@ export class CoreChannel implements PeerChannel {
           return;
         }
         if (kind === SESSION_BODY_KIND) {
-          // Only after this side declared v2: before that it is a stream kind this node does not take, as on older nodes.
           if (!this.bodiesDeclared) { this.close(); return; }
           while (bodyKey === null && chunk.length) { keyBytes.push(chunk[0]); chunk = chunk.subarray(1); if (keyBytes.length === 4) bodyKey = new DataView(Uint8Array.from(keyBytes).buffer).getUint32(0, false); }
           if (bodyKey !== null && chunk.length) this.sessionBody(bodyKey, chunk);
@@ -236,8 +199,6 @@ export class CoreChannel implements PeerChannel {
         }
         if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
       });
-      // 对端结束了它的数据流：旧端结束 DATA 即关闭连接；支持 dataReset 的对端允许废弃旧 DATA 流并在同连接新开 DATA 流，
-      // 优雅关闭时若高优先级 CONTROL FIN 先于 DATA 尾部或新 DATA 流首包到达，等所有活跃与关闭边界声明的 DATA 流收尾（有界超时）后再关链。
       stream.on('end', () => {
         if (kind === DATA) {
           this.activeInboundData.delete(stream.id);
@@ -275,9 +236,6 @@ export class CoreChannel implements PeerChannel {
       clearTimeout(this.peerDrainTimer); this.peerDrainTimer = undefined;
       this.drainingClose = false;
       this.gracefulFinished = true;
-      // If the underlying connection closes early (e.g. peer/dead) before reverse CONTROL or the
-      // drain deadline, hand off both still-authorized unstarted guarded frames (with original guard)
-      // and complete replacement frames (including any incomplete ones in SendStream) so nothing is dropped; settle once.
       if (!this.handoffSuppressed) {
         this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
       }
@@ -288,7 +246,6 @@ export class CoreChannel implements PeerChannel {
       }
       this.events.close();
     });
-    // 还在走中转时每隔一阵再验证一轮（先前没打通，或者直连断了退回了中转），并定期轻测备用路径往返。
     this.router.start();
   }
 
@@ -382,8 +339,6 @@ export class CoreChannel implements PeerChannel {
           if (!handoffReplacements && !this.gracefulFinished && !this.connection.closed) {
             this.outbound.write(replacement, undefined, entry.resend, true);
           } else {
-            // Old stream is closing/closed and cannot deliver new writes: hand off the sanitized
-            // unguarded replacement to the live/recovery route instead of stranding it in SendStream.
             handoff.push({ bytes: replacement, ...(entry.resend ? { resend: true } : {}), handoffOnClose: true });
           }
         }
@@ -401,8 +356,6 @@ export class CoreChannel implements PeerChannel {
     if (this.connection.closed || this.pendingGuarded.length === 0) return;
     if (this.events.closed && !this.drainingClose) return;
     if (this.drainingClose && !this.peerDataReset) {
-      // Legacy CONTROL arrived while draining: never mix guarded frames into draining primary DATA;
-      // hand still-authorized unstarted frames over to the replacement/recovery route with original guard.
       this.handoffUnstartedPendingGuarded();
       this.tryFinishGracefulClose();
       return;
@@ -517,12 +470,10 @@ export class CoreChannel implements PeerChannel {
     }
   }
 
-  /** 当前连接是否因用户选择或自动选路主动偏好中转（与被动断直连区分）。 */
   isPreferringRelay(): boolean {
     return this.router.effectivePreferRelay();
   }
 
-  /** 本机换网或重建 UDP 套接字后：清掉旧网络的直连测速缓存与自动切路冷却，若此刻走中转则立即重新探测直连。 */
   onLocalNetworkChanged(): void {
     this.router.onLocalNetworkChanged();
   }
@@ -546,7 +497,6 @@ export class CoreChannel implements PeerChannel {
           this.tryFinishGracefulClose();
           return;
         } catch {
-          // Fall through to connection reset if the core cannot open another stream.
         }
       }
       for (const handler of this.streamResetHandlers) handler(items);
@@ -572,8 +522,6 @@ export class CoreChannel implements PeerChannel {
         return;
       }
       if (this.peerDataResetState === 'unknown') {
-        // Capability not yet received from peer CONTROL line: keep guarded frames isolated off `this.outbound`
-        // until the peer's initial CONTROL line arrives.
         this.pendingGuarded.push({ bytes: bytes.slice(), guard, ...(resend ? { resend: true } : {}) });
         this.pendingGuardedBytes += bytes.length;
         return;
@@ -600,12 +548,6 @@ export class CoreChannel implements PeerChannel {
     this.connection.on('drain', handler);
   }
 
-  /**
-   * Tells the peer this node's upper layer uses sessions. Only then may the peer open session streams: a node that
-   * declared without anyone reading its sessions would leave the peer's `open` waiting for its timeout. Once per
-   * connection; older nodes only read `candidates` from control lines and ignore this one. `features`: what else the
-   * upper layer reads on its sessions, sent along in the same line (older session nodes look only for the version).
-   */
   declareSessions(features: readonly string[] = []): void {
     if (this.sessionsDeclared || this.events.closed) return;
     this.sessionsDeclared = true;
@@ -613,7 +555,6 @@ export class CoreChannel implements PeerChannel {
     this.control.write(Buffer.from(`${JSON.stringify({ session: [AGENT_NET_SESSION_V1, ...features] })}\n`));
   }
 
-  /** The features the peer declared with its session support (empty until it did, or if it declared none). */
   sessionFeatures(): readonly string[] { return this.peerSessionFeatures; }
 
   onSessionCapable(handler: () => void): void {
@@ -633,8 +574,6 @@ export class CoreChannel implements PeerChannel {
     const streams = this.sessionStreams, channel = this;
     return {
       write: (lane, bytes) => { if (!this.events.closed) streams[lane].write(bytes); },
-      // 控制与普通通道连核心缓冲里的一起算：慢线路上核心里能排上 1 MiB 推送，只算 JS 这边的话读数一直是 0，业务照样往里灌，交互回复
-      // 排在后面几秒（2026-11-17 审查）。后台通道（文件块）只算 JS 这边的，下载时不压住任务文字。
       get bufferedAmount() {
         return streams.control.pendingBytes + streams.control.coreBufferedBytes + streams.normal.pendingBytes + streams.normal.coreBufferedBytes
           + streams.background.pendingBytes + channel.bodiesBuffered();
@@ -653,10 +592,6 @@ export class CoreChannel implements PeerChannel {
     };
   }
 
-  /**
-   * Session v2: bodies count like their lanes: on the control and normal lanes with what the core still buffers, on the background
-   * lane what still waits here. A stream leaves the count once it holds nothing more.
-   */
   private bodiesBuffered(): number {
     let total = 0;
     for (const [stream, lane] of this.bodyStreams) {
@@ -666,7 +601,6 @@ export class CoreChannel implements PeerChannel {
     return total;
   }
 
-  /** Session v2: a stream of its own for one message body (types.ts SESSION_BODY_KIND), at its lane's priority. */
   private openBody(lane: SessionLaneName, key: number): SessionBodyWriter | null {
     if (this.events.closed) return null;
     let stream: SendStream;
@@ -679,14 +613,12 @@ export class CoreChannel implements PeerChannel {
     return {
       write: (bytes) => { if (!this.events.closed) stream.write(bytes); },
       finish: () => stream.finish(),
-      // A core from before abandoned streams (no `conn_abandon`): what was written still goes, the stream ends after it.
       abandon: () => { if (stream.abandon() === null) stream.finish(); this.bodyStreams.delete(stream); },
     };
   }
 
   private sessionBody(key: number, bytes: Uint8Array | null): void {
     if (this.bodyHandler) { this.bodyHandler(key, bytes); return; }
-    // Every event counts, an end too: a peer that never attaches its session cannot pile up empty streams for free.
     this.earlySessionBytes += (bytes?.length ?? 0) + EARLY_BODY_EVENT_BYTES;
     if (this.earlySessionBytes > MAX_EARLY_SESSION_BYTES) { this.close(); return; }
     this.earlyBodies.push([key, bytes && bytes.slice()]);
@@ -714,14 +646,12 @@ export class CoreChannel implements PeerChannel {
     return isPrivate ? 'private' : 'public';
   }
 
-  /** Underlying core path without the WebRTC overlay, for native UDP socket health monitoring. */
   underlyingPath(): 'direct' | 'relay' | null {
     const address = this.connection.closed ? null : this.connection.peerAddress();
     if (!address) return null;
     return isLinkAddress(address) ? 'relay' : 'direct';
   }
 
-  /** Synchronizes native direct-UDP transitions so WebRTC yields to UDP and re-offers if UDP drops back to relay. */
   syncUnderlyingDirectUdp(path: 'direct' | 'relay' | null): void {
     if (this.events.closed || path === null) return;
     const isDirectUdp = path === 'direct';
@@ -756,9 +686,6 @@ export class CoreChannel implements PeerChannel {
   private tryFinishGracefulClose(): void {
     if (!this.drainingClose || this.gracefulFinished || this.connection.closed) return;
     if (this.pendingGuarded.length > 0) return;
-    // Keep primary `this.outbound` and `this.control` open while `guardedOutbound` still has
-    // unhanded bytes that could trigger `onPartialRevoke` and need to write a replacement frame
-    // onto `this.outbound` or reopen `guardedOutbound` before announcing final `closeDataStreams`.
     if (this.guardedOutbound && this.guardedOutbound.pendingBytes > 0) return;
     this.finishGracefulClose();
   }
@@ -766,9 +693,6 @@ export class CoreChannel implements PeerChannel {
   private finishGracefulClose(): void {
     if (this.gracefulFinished || this.connection.closed) return;
     this.gracefulFinished = true;
-    // Always announce opened DATA streams before CONTROL FIN (older receivers ignore unknown JSON fields),
-    // so an upgraded receiver that received our `dataReset: true` before we received its CONTROL line still
-    // receives the exact close boundary before CONTROL FIN arrives.
     const closeDataStreams = [this.outbound.id, ...(this.guardedOutbound ? [this.guardedOutbound.id] : [])]
       .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
     if (closeDataStreams.length > 0) {
@@ -796,20 +720,10 @@ export class CoreChannel implements PeerChannel {
     this.scrubPendingGuarded();
     this.drainingClose = true;
     this.router.stop(); this.events.close();
-    // Keep `webrtcPort` attached until `connection.on('close')` fires after the drain
-    // so Noise FIN/close frames can finish flushing over WebRTC.
     clearTimeout(this.peerDrainTimer);
     this.peerDrainTimer = undefined;
-    // Keep unnegotiated guarded frames isolated off primary `this.outbound` during graceful drain,
-    // and keep `this.outbound` writable while `guardedOutbound` still has pendingBytes that may revoke.
     this.tryFinishGracefulClose();
-    // Local FIN/ACK completion does not prove the peer's already-written data
-    // arrived. Retired channels keep their receiver for the same bounded grace
-    // as the native transport; endpoint shutdown and explicit abort still stop
-    // immediately, and a repeated graceful close never extends the deadline.
     this.closeTimer = setTimeout(() => {
-      // Old connection is closing right now: hand off both still-authorized unstarted frames and
-      // complete replacements (including any incomplete ones in SendStream) so none are lost.
       this.handoffUnstartedPendingGuarded(true, this.collectIncompleteReplacements());
       this.finishGracefulClose();
       this.connection.close();
@@ -822,11 +736,9 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   const relay = options.relay;
   const udp = options.udp !== false;
   const reprobeMs = options.reprobeMs ?? DEFAULT_REPROBE_MS;
-  // 中转上的设备号 ↔ 通道。专用通道开销小，代价 1；夹带在 push 里的代价 2，两种都有时优先专用通道。
   const links = new Map<string, Link>();
   const relayIdOf = new Map<number, string>();
   let endpoint: Endpoint;
-  // 中继给了 UDP 凭据时经中继的数据报走 UDP，否则（或 UDP 不通时）走中继 WebSocket，见 relayUdp.ts。
   let relayUdp: RelayUdpPath | null = null;
   const webrtcOverlay = options.webrtcRuntime
     ? new AgentNetWebRtcOverlay({
@@ -849,7 +761,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     return link;
   };
 
-  // 被拒绝的一方收不到回复，会按重传节奏重发同一个握手请求；同一来源、同一身份在这段时间里只问一次名册。
   const refused = new Map<string, number>();
   let admissionVersion = options.admissionVersion?.();
   const admit = ({ publicKey, from }: { publicKey: Uint8Array; from: PeerAddress }) => {
@@ -861,8 +772,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     const now = performance.now();
     const at = refused.get(key);
     if (at !== undefined && now - at < REFUSAL_MEMORY_MS) return false;
-    // 经中转来的：中转认定的设备号必须和名册里登记这把公钥的设备一致。
-    // 先问名册（名册外的身份由 EdgeHub 记一次拒绝），再核对中转设备号。
     const known = options.admit(id);
     const bound = !isLinkAddress(from) || options.relayIdOf?.(id) === relayIdOf.get(from.link);
     if (known && bound) return true;
@@ -907,7 +816,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     },
     ...(options.tap
       ? {
-          // 只记发出的：每个节点都接了抓包时，线上每个数据报正好记一次。
           tap: (direction: 'in' | 'out', datagram: Uint8Array, address: PeerAddress) =>
             direction === 'out' && options.tap!(datagram, isLinkAddress(address) ? 'relay' : 'udp'),
         }
@@ -935,7 +843,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       credentials: () => credentials(),
       peers: () => (options.admittedPeers?.() ?? []).map((peer) => peer.relayId),
       deliver: (relayId, datagram) => linkFor(relayId).deliver(datagram),
-      // 只算一直走中转的那段，并按连接拆分：直连的历史重传不算进来，单一对端抖动/掉线也不连坐其他健康对端（RelaySendCounters）。
       relayedSendCounters: () => relaySends.sampleDetailed(function* () {
         for (const channel of channels) {
           const stats = channel.stats();
@@ -987,13 +894,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
-  // Install admission listeners before any DNS/STUN wait. Relay RPC never waits for a UDP response.
   endpoint.on('connection', (connection: Connection) => {
-    // accept() has authenticated the initiation, but the peer has not yet
-    // confirmed this handshake. Simultaneous opens can still merge into the
-    // opposite dial, leaving this inbound connection unconfirmed forever.
-    // Install stream readers now, but only offer the route once the core has
-    // received authenticated transport data, as NativeTransport already does.
     const channel = channelFor(connection);
     connection.once('established', () => options.onIncoming(channel));
   });
@@ -1081,7 +982,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     if (!servers.length || closed || round !== gathering) return;
     if (!stun) stun = new StunClient((to, datagram) => endpoint.sendUdp(to, datagram));
     const client = stun;
-    // 每个 STUN 独立并行查询、先到先公布，避免慢区或被墙的 STUN 阻塞本地与本区公网候选。
     for (const server of servers) {
       void client.query(server).then((mapped) => {
         if (closed || round !== gathering || !mapped) return;
@@ -1111,10 +1011,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     for (const channel of channels) channel.onLocalNetworkChanged();
   };
 
-  /**
-   * 受冷却与退避保护地重建底层 UDP 套接字（macOS 透明代理/VPN 启停后旧 UDP fd 会被系统永久废掉）：
-   * 不关闭既有连接和中转通道，绑定新端口后立即同步发现端口、通知核心迁移、重置中转 UDP 冷却并重新收集/广播候选。
-   */
   triggerRebind = (reason: UdpRebindReason): boolean => {
     if (closed || !udp) return false;
     if (rebinding) {
@@ -1123,7 +1019,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     }
     const now = performance.now();
     if (reason !== 'network-changed') {
-      // UDP 被防火墙彻底封禁时，自动重建在收不到任何合法 UDP 回包的情况下必须有上限，不能死循环重绑。
       const maxAuto = reason === 'udp-blackhole' && lastUdpAliveAt < socketOpenedAt ? 1 : MAX_AUTO_REBINDS_WITHOUT_INBOUND;
       if (autoRebindsWithoutInbound >= maxAuto) return false;
       if (now - lastRebindAt < autoRebindCooldownMs(autoRebindStreak)) return false;
@@ -1173,7 +1068,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     return true;
   };
 
-  /** 巡检 UDP 套接字是否陷入静默黑洞（全部直连退回中转，或曾经正常的中转 UDP 登记持续无回包且无任何合法 UDP 入站）。 */
   const checkUdpHealth = () => {
     if (closed || !udp || rebinding) return;
     const now = performance.now();
@@ -1193,7 +1087,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       const retransmitted = stats?.retransmittedSegments ?? prev?.retransmitted ?? 0;
       if (path === 'direct') {
         directCount += 1;
-        // 只有真实 UDP 入站与连接合法收包同时增长（或首次进入直连）才算直连 UDP 存活，避免 WebSocket 中转回包或垃圾 UDP 误判。
         if (!prev || !prev.direct || (packetsReceived > prev.packetsReceived && udpInboundMoved)) noteUdpAlive(now);
         else if (!udpInboundMoved && retransmitted > prev.retransmitted) directRetransmittingWithoutUdp = true;
         channelDirectState.set(channel, { direct: true, packetsReceived, retransmitted });
@@ -1207,8 +1100,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     }
     if (directCount > 0) {
       directCollapseAt = null;
-      // 直连正在重传且完全收不到 UDP 包时，立刻用轻量中转登记测一次底层 UDP 套接字是否还活着；
-      // 曾在该套接字上正常收过回包的中转 UDP 若持续无确认且完全无 UDP 入站，不等 30 秒服务端超时即可提前重建。
       if (directRetransmittingWithoutUdp) relayUdp?.probeRegistrationNow();
       if (relayUdp && relayUdp.verifiedAt >= socketOpenedAt
         && relayUdp.unackedDurationMs(now) >= blackholeTimeoutMs
@@ -1219,7 +1110,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     }
     if (collapsedThisTick && unwantedRelayCount > 0) {
       directCollapseAt ??= now;
-      // 立即用轻量中转登记探一下底层 UDP 套接字是否还活着（不改变冷却），活着就能在几十毫秒内取消重建。
       relayUdp?.probeRegistrationNow();
     }
     if (directCollapseAt !== null) {
@@ -1229,7 +1119,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
         triggerRebind('udp-blackhole');
         return;
       } else {
-        // 持续尝试轻量中转登记（内部带 1s 节流），避免坍塌前不到 1s 刚发过登记导致跳过探测而误判黑洞。
         relayUdp?.probeRegistrationNow();
       }
     }
@@ -1250,17 +1139,18 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       if (!options.admit(entry.id)) throw new Error('peer is not in the roster');
       const target = entry.dial as CoreDial;
       const direct = target.udp && canSendUdpTo(target.udp) ? target.udp : null;
-      // 有中转先走中转：一定连得上，之后再打洞。没有中转才直接走 UDP。
       const via = direct && target.preferUdp ? direct : relay && target.relayId ? linkFor(target.relayId).address : direct;
       if (!via) throw new Error('no way to reach the peer');
       const connection = endpoint.connect(Buffer.from(entry.id, 'hex'), via);
-      // 流的监听要在连接建好之前挂上，否则对端开流时的第一批数据没人接。
       const channel = channelFor(connection);
+      const timeoutMs = typeof target.timeoutMs === 'number' && Number.isFinite(target.timeoutMs) && target.timeoutMs > 0
+        ? Math.min(MAX_CONNECT_TIMEOUT_MS, Math.max(100, Math.round(target.timeoutMs)))
+        : CONNECT_TIMEOUT_MS;
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           connection.close();
           reject(new Error('handshake timed out'));
-        }, CONNECT_TIMEOUT_MS);
+        }, timeoutMs);
         connection.once('established', () => {
           clearTimeout(timer);
           resolve();
@@ -1275,8 +1165,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     networkChanged() {
       if (closed) return;
       webrtcOverlay?.networkChanged();
-      // 显式换网（网卡/代理变更、中转意外断线重连等）：解除旧网络的自动重绑上限，优先重建 UDP 套接字以摆脱
-      // macOS 透明代理废掉的旧 fd；若刚重建仍在冷却期内，仍刷新核心迁移、候选地址、中转 UDP 与直连重探。
       autoRebindsWithoutInbound = 0;
       autoRebindStreak = 0;
       directCollapseAt = null;
@@ -1292,9 +1180,9 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       if (udp && added.length) queryStunServers(gathering, added);
     },
     relayStalled() { relayUdp?.noteStall(); },
+    relayUdpRttMs() { return closed ? null : relayUdp?.recentRttMs ?? null; },
     relayRoute() {
       if (!relay || closed) return null;
-      // 和 linkFor 里发数据报的判断是同一个：UDP 通着就走 UDP，否则走中转 WebSocket。
       if (relayUdp?.up) return { via: 'udp', rttMs: relayUdp.rttMs };
       const suspension = relayUdp?.suspension;
       return suspension ? { via: 'websocket', rttMs: null, udpSuspension: suspension } : { via: 'websocket', rttMs: null };
@@ -1306,7 +1194,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       closed = true;
       if (healthTimer) clearInterval(healthTimer);
       stun?.close();
-      // 端点先关：各条连接的关闭包经直连、WebRTC、UDP 中转或 WebSocket 中转发出去，等它们交给系统后再关中转与 WebRTC。
       await endpoint.close();
       webrtcOverlay?.close();
       await portMapper?.close().catch(() => undefined);
@@ -1316,10 +1203,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   };
 }
 
-/**
- * 候选地址：本机 UDP 地址（绑在 `0.0.0.0` 时是各网卡的 IPv4 地址），加上各 STUN 服务器看到的外部地址。
- * 同一台机器问不同的 STUN 服务器可能看到不同的外部地址（国内外分流出口不同），所以每个都问、去重后都给对端。
- */
 function localInterfaceCandidates(endpoint: Endpoint): Address[] {
   const local = endpoint.address();
   const found: Address[] = [];
@@ -1367,5 +1250,4 @@ function validBindPort(port: unknown): number | undefined {
   return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : undefined;
 }
 
-/** 私有地址：局域网、运营商 NAT、ULA、链路本地。 */
 const isPrivate = isPrivateCandidateAddress;

@@ -10,10 +10,6 @@ import { createOrcaRemoteWorkerBridge } from '../orcaRemoteWorkerBridge.js';
 import type { OrcaRemoteWorkerBridgeDeps } from '../orcaRemoteWorkerBridge.js';
 import type { OrcaWorkerRecord } from '../../localDb/orcaTeamStore.js';
 
-// Value: production MCP handlers → execution-device route → attested Lead handler. The live
-// 2026-10-21 probe failed for a valid remote session with no local orcaRole. Existing tests
-// covered local links only. Minimal input: one remote Worker, one queued report. Unit tier;
-// no sockets, Electron app or real account is needed. Also protects device/team/child isolation.
 function setup(deliverReport?: OrcaRemoteWorkerBridgeDeps['deliverReport']) {
   let owner = 1;
   let activeTeam: string | null = 'team-1';
@@ -165,8 +161,6 @@ function setup(deliverReport?: OrcaRemoteWorkerBridgeDeps['deliverReport']) {
 const json = (result: { content: Array<{ text: string }> }) => JSON.parse(result.content[0].text);
 
 describe('cross-device Worker bridge', () => {
-  // #9346: only the host can supply the persisted handoff ID. Exercise the full
-  // remote route and provider schema; model arguments must not choose that ID.
   it('passes the host report identity through the manual remote bridge', async () => {
     const deliver = vi.fn<NonNullable<OrcaRemoteWorkerBridgeDeps['deliverReport']>>(
       async (_session, _ids, send) => send('host-report-id', () => {}),
@@ -195,10 +189,6 @@ describe('cross-device Worker bridge', () => {
     expect(s.dispatch.mock.calls[0][0].senderMessageClientId).toBe(visibleRetry ? 'visible-retry' : undefined);
     expect(s.captureSettlement).toHaveBeenCalledWith('proxy-1', ['visible-retry', 'rewound-original']);
   });
-  // PR #6659 discussion_r4336139384: a persisted remote link does not authorize
-  // execution-device user turns. Existing tests checked root Agent identity only.
-  // Unit: real MCP/bridge handlers must reject before dispatch or settlement, even
-  // when cumulative reply IDs still include the Lead's input after human steering.
   it.each([
     { name: 'direct user turn', origin: {}, ids: ['user-1'] },
     { name: 'accepted human steering', origin: { originKind: 'desktop' }, ids: ['input-a', 'user-1'] },
@@ -237,9 +227,6 @@ describe('cross-device Worker bridge', () => {
     expect(s.captureSettlement).toHaveBeenCalledWith('proxy-1', ['input-a']);
   });
 
-  // 2026-11-10: the four queued-report tools are registered for every Worker, but only the four
-  // allowlisted tools cross devices. Before this check an unknown tool failed protocol validation
-  // with an opaque error. Unit tier: the production execution-device handler, no remote call.
   it('tells a Worker on another computer that queued-report tools are not available there', async () => {
     const s = setup();
     const result = await s.executionProvider.invokeTool(s.ctx, 'cancel_queued_report', {
@@ -250,9 +237,6 @@ describe('cross-device Worker bridge', () => {
     expect(s.remoteInvoke).not.toHaveBeenCalled();
   });
 
-  // Review regression: A reports while B is pending. Runtime keeps B, so shared MCP
-  // must leave the Worker running. The old local-status side effect bypassed that decision.
-  // Unit tier, real production tool/bridge handlers, one successful queued Lead delivery.
   it('leaves Worker status to input-specific remote settlement when B is still pending', async () => {
     const s = setup();
     s.settled.mockImplementationOnce(async () => {});
