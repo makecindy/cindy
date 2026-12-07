@@ -2801,18 +2801,22 @@ function ModelSelectorContentView({
     // 会话选择器 / IM `/model` 的同一套「已连接来源 × 用户可见模型」规则。否则设置页里
     // 已忽略或仅由断开来源提供的目录项仍会被列出来，选中后没有可用路由。
     // device-link 使用被控端 override；旧被控端没有快照时保持历史 fail-open。
+    // 但远程 Agent 目录（filterRemoteInvocationOnly）不得因缺少 override 而从 capabilities 单独放行，
+    // 必须继续受已按 remoteInvocationEnabled 过滤的 providers 约束。
     const selectableIds = deviceId
-      ? remoteProviders.modelVisibilityOverrides === undefined
+      ? remoteProviders.modelVisibilityOverrides === undefined && !filterRemoteInvocationOnly
         ? null
         : new Set(
             (agentKind ? [agentKind] : (['claude-code', 'codex', 'pi'] as const)).flatMap((agent) =>
               visibleModelUnion(providers, agent, (providerId, model) =>
-                isDeviceModelVisible(
-                  remoteProviders.modelVisibilityOverrides,
-                  agent,
-                  providerId,
-                  model,
-                ),
+                remoteProviders.modelVisibilityOverrides === undefined
+                  ? true
+                  : isDeviceModelVisible(
+                      remoteProviders.modelVisibilityOverrides,
+                      agent,
+                      providerId,
+                      model,
+                    ),
               ).map((model) => model.id),
             ),
           )
@@ -2847,6 +2851,7 @@ function ModelSelectorContentView({
     modelId,
     visibilityVersion,
     remoteProviders.modelVisibilityOverrides,
+    filterRemoteInvocationOnly,
   ]);
 
   // 选中判定:flat 模式只比模型 id;分段模式还要比供应商(同模型多供应商下只高亮当前来源那行)。
