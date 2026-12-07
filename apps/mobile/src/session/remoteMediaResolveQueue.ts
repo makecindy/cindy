@@ -64,6 +64,8 @@ export interface RemoteMediaResolveQueueDeps {
   ): Promise<MobileResolvedRemoteMedia>;
   /** presign 是否仍然新鲜;默认 isResolvedRemoteMediaFresh。 */
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
+  /** Mutable sources can revalidate on each new read without defeating in-flight dedupe. */
+  shouldRevalidate?(request: RemoteMediaRequest): boolean;
   /** 时钟注入,测试用;默认 Date.now。 */
   now?(): number;
   /**
@@ -337,7 +339,8 @@ export function createRemoteMediaResolveQueue(
     // key 是队列/缓存键(缩略图带前缀,原图 = 裸 url),entry.media 才是原始请求。
     const key = requestKeyOf(media);
     const cached = cache.get(key);
-    if (cached && !opts.forceRefresh && isFresh(cached, now())) {
+    if (cached && !opts.forceRefresh && isFresh(cached, now()) &&
+      (opts.cachedOnly || !deps.shouldRevalidate?.(media))) {
       touchCacheEntry(key, cached);
       return Promise.resolve(cached);
     }

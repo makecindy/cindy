@@ -32,6 +32,16 @@ import {
   type RemoteMediaResolveQueueOptions,
 } from './remoteMediaResolveQueue';
 
+function isMutableImage(media: { kind: string; url: string }): boolean {
+  return media.kind === 'image' && media.url.startsWith('xdt-file://');
+}
+
+async function localImageRevision(identity: string): Promise<string> {
+  const { CryptoDigestAlgorithm, digestStringAsync } = await import('expo-crypto');
+  return digestStringAsync(CryptoDigestAlgorithm.SHA256, identity);
+}
+
+
 let sharedDiskCache: Promise<RemoteMediaDiskCache> | null = null;
 
 /**
@@ -93,6 +103,7 @@ export function createCachedRemoteMediaQueue(
   };
 
   const queue = createRemoteMediaResolveQueue({
+    shouldRevalidate: isMutableImage,
     resolve: async (media, opts, hooks) => {
       const deps = current();
       // 命名空间键与 deps 同一时刻捕获(首个 await 之前):切设备/账号时在飞的
@@ -105,7 +116,8 @@ export function createCachedRemoteMediaQueue(
       const diskSource = (media.thumbnail ? 'thumb\u0000' : '') + bareDiskSource;
       // 缓存只是优化:加载失败照常取件,只是不落盘。
       const diskCache = await sharedRemoteMediaDiskCache().catch(() => null);
-      if (media.kind === 'image' && !opts?.skipCache && diskCache) {
+      const mutable = isMutableImage(media);
+      if (media.kind === 'image' && !mutable && !opts?.skipCache && diskCache) {
         const hit =
               (await diskCache.lookup(diskSource).catch(() => null))
           ?? (media.thumbnail ? await diskCache.lookup(bareDiskSource).catch(() => null) : null);
@@ -123,27 +135,26 @@ export function createCachedRemoteMediaQueue(
         }
       }
       let retainedImage = false;
+      const retainImage = diskCache && (async (image: MobileResolvedRemoteMedia, source: string) => {
+        // A peer staging URI identifies this copy, even on hosts that omit a
+        // version for previews. Never overwrite a file under a decoded image URI.
+        const revision = mutable ? await localImageRevision(image.url) : undefined;
+        const stored = await diskCache.store(source, image.url, image.mimeType, image.size, revision);
+        const copy = stored ? await diskCache.lookup(source, revision) : null;
+        if (!copy) throw new Error('IMAGE_CACHE_FAILED');
+        retainedImage = true;
+        return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
+      });
       const resolved = await resolveMobileRemoteMedia(media, {
         fetchRemoteMedia: deps.fetchRemoteMedia,
-        ...(diskCache ? { retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
-          // 防线：原图查看/保存路径绝不把预览版字节写进原图裸键。
-          if (image.preview) throw new Error('IMAGE_PREVIEW_REJECTED_AS_ORIGINAL');
-          const stored = await diskCache.store(bareDiskSource, image.url, image.mimeType, image.size);
-          const copy = stored ? await diskCache.lookup(bareDiskSource) : null;
-          if (!copy) throw new Error('IMAGE_CACHE_FAILED');
-          retainedImage = true;
-          return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
-        } } : {}),
-        ...(diskCache ? { retainLocalPreview: async (image: MobileResolvedRemoteMedia) => {
-          // filePeer 返回的 WebP 预览版必须写入 thumb\0 分离键，避免污染原图裸键；
-          // 仅当旧端或不可缩图（GIF/SVG/小图）回退返回原图时，才复用裸键。
-          const targetSource = image.preview ? diskSource : bareDiskSource;
-          const stored = await diskCache.store(targetSource, image.url, image.mimeType, image.size);
-          const copy = stored ? await diskCache.lookup(targetSource) : null;
-          if (!copy) throw new Error('IMAGE_CACHE_FAILED');
-          retainedImage = true;
-          return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
-        } } : {}),
+        ...(retainImage ? {
+          retainLocalImage: async (image: MobileResolvedRemoteMedia) => {
+            if (image.preview) throw new Error('IMAGE_PREVIEW_REJECTED_AS_ORIGINAL');
+            return retainImage(image, bareDiskSource);
+          },
+          retainLocalPreview: (image: MobileResolvedRemoteMedia) =>
+            retainImage(image, image.preview ? diskSource : bareDiskSource),
+        } : {}),
         ...(diskCache ? { retainLocalVideo: async (video: MobileResolvedRemoteMedia) => {
           const stored = await diskCache.store(bareDiskSource, video.url, video.mimeType, video.size);
           const copy = stored ? await diskCache.lookup(bareDiskSource) : null;
@@ -155,8 +166,22 @@ export function createCachedRemoteMediaQueue(
           '/api/device-link/media/presign-get',
           { baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'POST', body: { key: ossKey } },
         ),
-      }, { ...opts, ...(media.thumbnail ? { thumbnail: true } : {}) });
-      if (resolved.inlineBase64 && diskCache) {
+      }, {
+        ...opts,
+        ...(media.thumbnail ? { thumbnail: true } : {}),
+        ...(mutable ? { revalidate: true } : {}),
+      });
+      const inline = resolved.inlineBase64;
+      if (inline && diskCache) {
+        if (mutable && resolved.previewable) {
+          // Relay thumbnails and small originals can arrive inline. The bytes
+          // themselves identify that rendition when there is no staging URI.
+          const revision = await localImageRevision(inline).catch(() => undefined);
+          if (!revision) return resolved;
+          const stored = await diskCache.storeBytes(diskSource, inline, resolved.mimeType, revision).catch(() => false);
+          const copy = stored ? await diskCache.lookup(diskSource, revision).catch(() => null) : null;
+          return localCopyResolvedMedia(resolved, copy) ?? resolved;
+        }
         return cacheInlineRemoteMedia(media.kind, resolved, diskCache, diskSource);
       }
       if (media.kind === 'image' && resolved.previewable && diskCache && !retainedImage) {
@@ -165,11 +190,10 @@ export function createCachedRemoteMediaQueue(
         // 完整原图字节落**裸键**(查看器后续按裸键取原图直接命中);若结果为预览版,
         // 严格落进 thumb\0 分离键,防止污染原图缓存。
         const targetDiskSource = resolved.preview ? diskSource : bareDiskSource;
-        const store = (
-          resolved.preview
-            ? diskCache.store(diskSource, resolved.url, resolved.mimeType, resolved.size)
-            : diskCache.store(bareDiskSource, resolved.url, resolved.mimeType, resolved.size)
-        ).catch(() => false);
+        const revision = mutable ? await localImageRevision(resolved.url).catch(() => undefined) : undefined;
+        if (mutable && !revision) return resolved;
+        const store = diskCache.store(targetDiskSource, resolved.url, resolved.mimeType, resolved.size, revision)
+          .catch(() => false);
         if (resolved.ossKey) {
           const key = resolved.ossKey;
           pendingDiskStores.set(key, store.finally(() => {
@@ -189,7 +213,7 @@ export function createCachedRemoteMediaQueue(
         void store
           .then(async (stored) => {
             if (!stored) return;
-            const hit = await diskCache.lookup(targetDiskSource).catch(() => null);
+            const hit = await diskCache.lookup(targetDiskSource, revision).catch(() => null);
             const local = localCopyResolvedMedia(resolved, hit);
             if (local) hooks?.onLocalCopy(local);
           })

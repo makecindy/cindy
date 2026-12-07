@@ -1364,7 +1364,9 @@ export function createMobileMakerTransport({
           },
           signal: opts?.signal,
           prepare: () =>
-            stage("prepare", () => fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail), describeResult),
+            stage("prepare", () => !stream && opts?.thumbnail && opts?.revalidate && !isSharedTaskPeer(deviceId)
+              ? fetch(true, true, false)
+              : fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail), describeResult),
           peer: (metadata) =>
             !isSharedTaskPeer(deviceId) && metadata.size <= FILE_PEER_MAX_BYTES
               ? stage(

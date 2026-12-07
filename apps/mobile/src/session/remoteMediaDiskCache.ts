@@ -87,7 +87,7 @@ export interface RemoteMediaDiskCache {
    * 与 store 共用同键串行化,防止同源并发写撕;IO 不支持 writeFileBase64 时静默跳过。
    * 返回值语义同 store。
    */
-  storeBytes(sourceUrl: string, base64: string, mimeType: string): Promise<boolean>;
+  storeBytes(sourceUrl: string, base64: string, mimeType: string, version?: string): Promise<boolean>;
 }
 
 const DEFAULT_MAX_BYTES = Infinity;
@@ -307,16 +307,16 @@ export function createRemoteMediaDiskCache(
       return entry.task;
     },
 
-    async storeBytes(sourceUrl, base64, mimeType) {
-      if (!io.writeFileBase64 || !base64) return false;
+    async storeBytes(sourceUrl, base64, mimeType, version) {
+      if (!io.writeFileBase64 || !base64 || (version !== undefined && !validFileVersion(version))) return false;
       await init();
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
-        const name = `${key}.${extOfMime(mimeType)}`;
+        const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await Promise.resolve(io.writeFileBase64!(name, base64)).catch(() => null);
-        return commitWrittenFile(key, name, prev, size, mimeType);
+        return commitWrittenFile(key, name, prev, size, mimeType, version);
       };
       // 与 store 共用同键串行化(防写撕);inline 写入无下载地址概念,不合并任何
       // 既有任务,一律排在其后执行(旧任务成败都不影响本次写入)。
