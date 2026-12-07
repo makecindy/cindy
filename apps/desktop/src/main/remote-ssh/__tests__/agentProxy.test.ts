@@ -154,13 +154,22 @@ describe('resolveAgentProxyUrl', () => {
 });
 
 describe('SSH host display name preference', () => {
-  it.skipIf(process.platform === 'win32')('reads and updates a linked preference file in place', async () => {
+  it('reads and updates a linked preference file in place', async ({ skip }) => {
     const directory = path.join(prefsDir, 'dotfiles');
     const linked = path.join(directory, 'ssh.json');
     await fs.mkdir(directory);
     const bytes = JSON.stringify({ 'test-host': { displayName: 'Previous Desktop', autoConnect: true, agentProxy: TUNNEL_PREF } });
     await fs.writeFile(linked, bytes);
-    await fs.symlink(path.relative(prefsDir, linked), prefsFile());
+    try {
+      await fs.symlink(path.relative(prefsDir, linked), prefsFile(), 'file');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && !process.env.CI && (code === 'EPERM' || code === 'EACCES')) {
+        skip();
+        return;
+      }
+      throw error;
+    }
     expect(getSshHostDisplayName('test-host')).toBe('Previous Desktop');
     expect(getSshHostAutoConnect('test-host')).toBe(true);
     expect(getSshHostAgentProxy('test-host')).toEqual(TUNNEL_PREF);
