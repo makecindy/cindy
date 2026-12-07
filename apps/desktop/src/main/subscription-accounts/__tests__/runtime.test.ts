@@ -4443,7 +4443,7 @@ describe('tasks using imported Codex connections', () => {
     h.pools.openai = {
       strategy: 'rotate',
       accounts: [account('imported'), account('second')],
-      legacyCodexAccounts: { 'openai-old': 'imported', 'openai-other': 'second' },
+      legacyCodexAccounts: { 'openai-old': 'imported', 'openai-synced': 'imported', 'openai-other': 'second' },
     };
     h.bindings.set('task:lane', { providerId: 'openai', accountId: 'imported', via: 'openai' });
     h.bindings.set('native:thread', { providerId: 'openai', accountId: 'imported', via: 'openai' });
@@ -4485,8 +4485,24 @@ describe('tasks using imported Codex connections', () => {
         expect(check).toHaveBeenLastCalledWith(expect.objectContaining({
           providerId: 'openai', [NATIVE_SUBSCRIPTION_ACCOUNT]: boundAccount,
         }));
+        await agent.requiresCodexThreadHostTransfer({ ...query, providerId: 'openai-synced' });
+        expect(check).toHaveBeenLastCalledWith(expect.objectContaining({
+          providerId: 'openai', [NATIVE_SUBSCRIPTION_ACCOUNT]: boundAccount,
+        }));
         await agent.requiresCodexThreadHostTransfer({ ...query, providerId: 'openai-other' });
         expect(check.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]).toBeUndefined();
+        h.apiMembers = [{ ...account('api-member'), connectionId: 'api-source', providerId: 'openai' }];
+        await agent.requiresCodexThreadHostTransfer({ ...query, providerId: 'api-source' });
+        expect(check.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]).toBeUndefined();
+        h.apiMembers = [];
+        const owner = h.owner;
+        try {
+          h.owner = 'another-owner';
+          await agent.requiresCodexThreadHostTransfer({ ...query, providerId: 'openai-synced' });
+          expect(check.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]).toBeUndefined();
+        } finally {
+          h.owner = owner;
+        }
         check.mockImplementationOnce(async () => {
           setSessionProvider('lane', 'independent-provider');
           return false;
@@ -4499,9 +4515,18 @@ describe('tasks using imported Codex connections', () => {
       clearSessionProvider('lane');
       await resumed.close();
     }
+    const synced = await agent.startSession({ ...options, ...execution, providerId: 'openai-synced' });
+    try {
+      expect(start.mock.lastCall?.[0]).toMatchObject({
+        resumeSessionId: 'thread', providerId: deviceHosted ? 'openai-synced' : 'openai',
+      });
+      expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/imported');
+    } finally {
+      await synced.close();
+    }
     await expect(agent.startSession({ ...options, ...execution, providerId: 'openai-other' }))
       .rejects.toThrow('The task subscription account changed');
-    expect(start).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledTimes(3);
   });
 
   // Regression (unit): starting fresh (no resumeSessionId) on a merged legacy alias when the
