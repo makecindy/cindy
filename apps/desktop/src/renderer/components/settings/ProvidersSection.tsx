@@ -3307,7 +3307,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 再消费并从 URL 摘除；这个引擎不在列表里(插件刚停用)时只停在供应商页。列表仓在没人订阅时保留上次的列表，
   // 所以进页面那一刻看到的可能是旧的(刚启用的引擎不在里面)，也可能本来就是空的——两种都不能凭长度判断，
   // 以 usePluginEnginesSettled 为准。等待期间用户自己改选了别的，就放弃这次跳转。
-  const pluginEnginesSettled = pageHooks.usePluginEnginesSettled();
+  // 来源不提供插件引擎时不订阅这台电脑的引擎列表，也没有要等的列表。
+  const pluginEnginesSettled = pageHooks.usePluginEnginesSettled(can('pluginEngines')) || !can('pluginEngines');
   const pluginEngineWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PLUGIN_ENGINE_SETTINGS_PARAM);

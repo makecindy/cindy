@@ -196,8 +196,8 @@ function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
     useModelGroups: () => ({ config: {}, loaded: false, loadFailed: false }),
     useProviderBorrow: () => ({ candidates: [], location: null, borrowed: null, borrowedCatalog: null }),
     useLocalProviderGroupsState: () => ({ groups: {}, ready: true, failed: false, loading: false }),
-    usePluginEngines: () => [],
-    usePluginEnginesSettled: () => true,
+    usePluginEngines: vi.fn(() => []),
+    usePluginEnginesSettled: vi.fn(() => true),
     useProviderTasksInUse: () => ({
       rows: [],
       summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
@@ -325,6 +325,12 @@ describe('providers page capabilities', () => {
     expect(source.hooks.useModelAccessCreditUsageResult).not.toHaveBeenCalledWith(true);
     expect(source.hooks.useClaudeAccountUsageResult).not.toHaveBeenCalledWith(true);
     expect(source.hooks.useXdAssetPrimaryAction).not.toHaveBeenCalledWith(true);
+    // Both plugin-engine hooks subscribe to this computer's engines unless told not to (default true).
+    for (const hook of [source.hooks.usePluginEngines, source.hooks.usePluginEnginesSettled]) {
+      const calls = vi.mocked(hook).mock.calls as unknown[][];
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.filter(([enabled]) => enabled !== false)).toEqual([]);
+    }
     expect(screen.queryByTestId('provider-routing-bar')).toBeNull();
     expect(screen.queryByTestId('provider-usage-module')).toBeNull();
   });
