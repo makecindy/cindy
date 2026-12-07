@@ -108,12 +108,13 @@ if (devFlags.isolatedOnProductionProfile) {
 }
 // Logger 不再直接 import electron：宿主事实由调用方注入，Node 的 cindy-host
 // 因此能加载同一份日志与依赖它的 storage 模块。
+const loggerProfileDir = devFlags.userDataDirOverride ?? app.getPath('userData');
 initLogger({
   isPackaged: app.isPackaged,
-  userDataDir: app.getPath('userData'),
+  userDataDir: loggerProfileDir,
   // A loopback client and its Host share the profile. Settings opens this logger's directory.
   logDir: desktopRuntimeKind(process.env) === 'client'
-    ? path.join(devFlags.userDataDirOverride ?? app.getPath('userData'), 'logs')
+    ? path.join(loggerProfileDir, 'logs')
     : undefined,
   version: app.getVersion(),
 });
