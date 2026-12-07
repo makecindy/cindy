@@ -3190,8 +3190,8 @@ export class GhostManager {
    * scan could not read stays blocked inside the scope, as it does for the repairing readers.
    * For display reads on a held profile; `readFacts` must run synchronously.
    */
-  readOnlyRoster(): { ghosts: InstalledGhost[]; readFacts<T>(run: () => T): T } {
-    const { ghosts, registry, registryBlocked } = this.scanInstalled(true);
+  readOnlyRoster(locale?: string): { ghosts: InstalledGhost[]; readFacts<T>(run: () => T): T } {
+    const { ghosts, registry, registryBlocked } = this.scanInstalled(true, locale);
     const view = { registry, blocked: registryBlocked };
     return {
       ghosts,
