@@ -14,13 +14,6 @@ import {
   resetComputerDriverMaintenanceLeaseForTests,
 } from '../../host-platform/computer-maintenance-lease.js';
 
-/**
- * 「电脑使用」10 个通道的注册行为（不是源码文本断言）。
- *
- * 客户端模式跳过 `registerMakerIpc`，所以这 10 个通道搬进了 `registerComputerUseIpc`：内嵌模式在
- * 原位置调用它，客户端模式由 bootstrap 在 splash 之后调用。两边都在无法整体导入的大文件里，这里
- * 沿用仓库既有的「切源码 + 编译 + new Function 注入依赖」手法真实执行，用假的 ipcMain 记录注册。
- */
 const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const bootstrapSource = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -53,7 +46,6 @@ function createFakeIpcMain(order: string[]) {
   };
 }
 
-/** Order before the move, read off the original `registerMakerIpc` block. */
 const COMPUTER_USE_REGISTRATIONS = [
   'handle maker:computer:status',
   'handle maker:computer:install-driver',
@@ -153,7 +145,6 @@ describe('computer-use IPC registration', () => {
     expect(grantComputerDriverPermissions).not.toHaveBeenCalled();
   });
 
-  // Check the grant action at the desktop's minimum OS as well as the new picker below.
   it('opens the existing drag guide for a bundled driver on macOS Monterey', async () => {
     const ipcMain = createFakeIpcMain([]);
     const status = { permissionState: { accessibility: 'missing', screenRecording: 'missing' } };
@@ -179,8 +170,6 @@ describe('computer-use IPC registration', () => {
     expect(grant).toHaveBeenCalledExactlyOnceWith(status);
   });
 
-  // The macOS picker can select the driver without producing a drag event.
-  // Exercise the registered grant handler, including a badge that already opened Settings.
   it.each([false, true])('starts the real driver grant without waiting for a drag on 27.3 (badge=%s)', async (badge) => {
     const ipcMain = createFakeIpcMain([]);
     const status = { permissionState: { accessibility: 'missing', screenRecording: 'missing' } };
@@ -220,7 +209,6 @@ describe('computer-use IPC registration', () => {
     })();
 
     expect(order).toEqual(COMPUTER_USE_REGISTRATIONS);
-    // The status handler is the moved one: it still reads through the settings helper with the driver deps.
     await expect(ipcMain.handlers.get('maker:computer:status')?.({}, { force: true })).resolves.toEqual({ installed: true });
     expect(readComputerStatusForSettings).toHaveBeenCalledWith({ force: true }, {
       getStatus: getComputerDriverStatus,
@@ -234,7 +222,7 @@ describe('computer-use IPC registration', () => {
     const registerComputerUseIpc = loadRegisterComputerUseIpc(ipcMain);
     const tail = slice(
       registerSource,
-      '  // ── Android automation (Settings',
+      '  registerAndroidAutomationHandlers(createElectronIpcHandlerRegistry());',
       "  log.info('maker:* IPC handlers registered');",
     );
     compile<() => void>(`return () => {\n${tail}\n};`, {
@@ -259,22 +247,26 @@ describe('computer-use IPC registration', () => {
     ]);
   });
 
-  it('client mode registers only the Computer Use channels after splash and never throws out of startup', () => {
+  it('client mode registers window commands and Computer Use after splash without assembling Maker', () => {
     const branch = slice(
       bootstrapSource,
       '    if (hostClientMode) {\n      makerIpcsRegistered = true;',
       '      return;\n    }\n',
     );
-    // The branch ends in `return;`, so reaching the code after it means the desktop runtime would be assembled.
+    const registerClientDesktopCommands = vi.fn();
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
-        { hostClientMode: true, registerComputerUseIpc, console: { error: consoleError } },
+        {
+          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands,
+          ipcMain: {}, console: { error: consoleError },
+        },
       )();
 
     const register = vi.fn();
     expect(run(register)).toEqual({ runtimeAssembled: false, registered: true });
     expect(register).toHaveBeenCalledTimes(1);
+    expect(registerClientDesktopCommands).toHaveBeenCalledTimes(1);
 
     const consoleError = vi.fn();
     const failing = vi.fn(() => { throw new Error('Attempted to register a second handler'); });
@@ -316,7 +308,6 @@ describe('computer-use IPC registration', () => {
       expect(getStatus).not.toHaveBeenCalled();
       expect(startDrag).not.toHaveBeenCalled();
 
-      // joinOnly only probes/attaches to an already-running update and stays allowed
       await expect(ipcMain.handlers.get(MAKER_INVOKE.COMPUTER_UPDATE_DRIVER)?.({}, { joinOnly: true }))
         .resolves.toEqual({ ok: true });
       expect(updateDriver).toHaveBeenCalledTimes(1);

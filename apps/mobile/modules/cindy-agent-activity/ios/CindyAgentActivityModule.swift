@@ -28,8 +28,6 @@ private final class AgentActivityController {
   private var startToken: Data?
   private var watches: [String: [Task<Void, Never>]] = [:]
   private var observers: [Task<Void, Never>] = []
-  // The system reports .dismissed for the app's own immediate end exactly as it
-  // does for a swipe. Only an end the app did not ask for counts as a removal.
   private var endedByApp = Set<String>()
 
   private init() {
@@ -74,8 +72,6 @@ private final class AgentActivityController {
       foregroundEpoch += 1
     }
     account = next
-    // Scope only, never a credential. A background cold launch can reject an
-    // activity for the account used before sign-out while JS restores auth.
     UserDefaults.standard.set(next, forKey: ownerKey)
     for activity in Activity<CindyAgentActivityAttributes>.activities {
       guard account == next else { return }
@@ -111,7 +107,6 @@ private final class AgentActivityController {
       Task { await end(activity) }
       return
     }
-    // A foreground request may race push-to-start. Keep one account activity.
     if let current = observed, current.id != activity.id,
        current.activityState == .active || current.activityState == .stale {
       Task { await end(activity) }
@@ -123,8 +118,6 @@ private final class AgentActivityController {
       lastRecheckedConfirmation = nil
     }
     observed = activity
-    // An activity that exists supersedes an earlier removal; keeping the flag
-    // would go on reporting it and block the next local activity.
     if dismissedAccount == account { dismissedAccount = nil }
     watches[activity.id] = [Task {
       for await content in activity.contentUpdates {
@@ -134,13 +127,9 @@ private final class AgentActivityController {
            (content.state.confirmedAt ?? 0) >= (expected.confirmedAt ?? 0) {
           expected.confirmedAt = content.state.confirmedAt
           if expected != content.state {
-            // A later APNs send can still describe an older task transition. Recheck
-            // the computers once; never replay a saved local snapshot over a push.
             recheckForeground(after: content.state.confirmedAt ?? 0)
           }
         }
-        // Let the phone-local diagnostic recorder observe content arrival. JS
-        // strips these dates before comparing/sending registration payloads.
         registrationChanged?()
       }
     }, Task {
@@ -163,14 +152,12 @@ private final class AgentActivityController {
   }
 
   private func recheckForeground(after confirmedAt: Double) {
-    // A recheck may encounter the same timestamp again, for example with clock skew.
     if let lastRecheckedConfirmation, confirmedAt <= lastRecheckedConfirmation { return }
     foregroundContent = nil
     lastRecheckedConfirmation = confirmedAt
     foregroundConflict?()
   }
 
-  // Serialize end/update/request, including account switches while update is suspended.
   func enqueue(_ json: String?) {
     let previous = tail
     let owner = account
@@ -181,8 +168,6 @@ private final class AgentActivityController {
     }
   }
 
-  // Update only the registered activity that existed when the foreground snapshot arrived.
-  // Queued work from a previous account, activity, or foreground lifetime has no authority.
   func updateForeground(_ scope: String, _ json: String?, _ observedAtMs: Double) {
     guard account == scope, UIApplication.shared.applicationState == .active,
           let current = observed, current.attributes.accountId == scope else { return }
@@ -196,7 +181,6 @@ private final class AgentActivityController {
       let currentState = current.content.state
       let confirmedAt = currentState.confirmedAt ?? 0
       if confirmedAt > observedAt.timeIntervalSince1970 {
-        // An APNs update can win before the first local write has set foregroundContent.
         if currentState != foregroundContent { recheckForeground(after: confirmedAt) }
         return
       }
@@ -243,8 +227,6 @@ private final class AgentActivityController {
       return
     }
     guard snapshot.accountId == account else { return }
-    // Activity.activities no longer contains a dismissed activity. Retain its
-    // handle so a store update cannot immediately recreate what the user hid.
     if let observed, observed.activityState == .dismissed, !endedByApp.contains(observed.id) {
       dismissedAccount = observed.attributes.accountId
       self.observed = nil
@@ -273,7 +255,6 @@ private final class AgentActivityController {
       await current.update(content)
     } else if UIApplication.shared.applicationState == .active,
               ActivityAuthorizationInfo().areActivitiesEnabled {
-      // ActivityKit owns authorization; disabled/unsupported activities never block a task.
       observed = try? Activity.request(attributes: CindyAgentActivityAttributes(accountId: snapshot.accountId),
                                        content: content, pushType: .token)
       if let observed { observe(observed) }

@@ -1,10 +1,3 @@
-/**
- * 远程 Agent 的本机隧道(被控端)：一个任务一个，只监听 127.0.0.1。
- *
- * 本机 Agent 访问 Cindy 工具(MCP)、执行器(Pi 的文件与命令后端)和 Codex exec-server 时连到这里；
- * 每个 HTTP 请求变成一条反向请求进入事件流，等控制端处理后回包；WebSocket 连接的帧同样经事件流
- * 送到控制端，控制端的帧经 push 送回。loopback 不是鉴权边界：每个请求都要带本任务随机生成的令牌。
- */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -21,14 +14,11 @@ import {
 } from '../execMcpHandshake';
 import { TunnelLinkActivity } from './linkActivity';
 
-/** 单个请求体上限(与反向请求载荷上限一致)。 */
 export const TUNNEL_MAX_BODY_BYTES = 48 * 1024 * 1024;
 const MAX_WS_CONNECTIONS = 16;
-/** 单条 WebSocket 消息上限(Codex exec-server 读写大文件时整段 base64 在一条消息里)。 */
 const MAX_WS_FRAME_BYTES = 48 * 1024 * 1024;
 const MCP_KEEPALIVE_MS = 15_000;
 
-/** 只识别本机执行器的单次工具调用及标准取消通知，不接管其他 MCP 服务。 */
 function execMcpMessage(req: IncomingMessage, requestPath: string, body: Buffer): { kind: 'call' | 'cancel'; id: string | number } | undefined {
   if (req.method !== 'POST' || requestPath.split('?')[0] !== '/mcp/cindy_exec') return undefined;
   try {
@@ -40,7 +30,7 @@ function execMcpMessage(req: IncomingMessage, requestPath: string, body: Buffer)
     const cancelledId = message.params?.requestId;
     if (message.id === undefined && message.method === 'notifications/cancelled'
       && (typeof cancelledId === 'string' || typeof cancelledId === 'number')) return { kind: 'cancel', id: cancelledId };
-  } catch { /* 非法请求交回原路由处理。 */ }
+  } catch { }
   return undefined;
 }
 
@@ -71,15 +61,12 @@ export interface RunTunnel {
   token: string;
   sendWs(connId: string, data: string): void;
   closeWs(connId: string): void;
-  /** 这条隧道上的往来记录(见 linkActivity.ts)。 */
   linkActivity(): DeviceHostedLinkActivity;
   walkApproval?(approval: RemoteAgentWalkApproval): void;
-  /** 结束插件引擎的启动观测并取出各 MCP 服务的握手结果。 */
   mcpHandshakes(): McpHandshakeSnapshot;
   close(): Promise<void>;
 }
 
-/** 转发给控制端的请求头(其余如鉴权、Cookie、hop-by-hop 头不出本机)。 */
 const FORWARDED_HEADERS = new Set([
   'content-type',
   'accept',
@@ -99,10 +86,6 @@ function tokenMatches(header: string | undefined, token: string): boolean {
   return !!match && sameToken(match[1], token);
 }
 
-/**
- * 鉴权：请求头 `Authorization: Bearer <令牌>`，或路径前缀 `/t/<令牌>/`(给只能配置固定地址、
- * 自带另一份请求头的客户端，如 Codex 的 MCP 配置)。返回去掉前缀后的路径；未通过返回 null。
- */
 function authorizedPath(url: string | undefined, header: string | undefined, token: string): string | null {
   const target = url ?? '/';
   const prefix = /^\/t\/([^/?#]+)(\/.*)$/.exec(target);
@@ -140,7 +123,6 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
   const token = randomBytes(32).toString('base64url');
   const sockets = new Set<Socket>();
   const connections = new Map<string, WebSocket>();
-  // 每个 run 独立；保留 MCP session 和 JSON-RPC id 的类型，不能取消其它并行调用。
   const pendingExecCalls = new Map<string, () => void>();
   let nextConn = 0;
   let closed = false;
@@ -174,8 +156,6 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       const execMessage = execMcpMessage(req, requestPath, body);
       const callKey = execMessage ? JSON.stringify([req.headers['mcp-session-id'] ?? null, execMessage.id]) : undefined;
       if (execMessage?.kind === 'cancel') {
-        // SDK 总超时/单次取消只发通知，不关闭 transport。复用原反向请求的取消信号，
-        // 不新增跨端字段，也不关闭共享连接或重放工具操作。
         const cancelPendingCall = pendingExecCalls.get(callKey!);
         if (typeof cancelPendingCall === 'function') cancelPendingCall();
         res.writeHead(202).end();
@@ -197,8 +177,6 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         error: { code: -32603, message: 'The tool request could not be completed.' },
       });
       if (streamId !== undefined) {
-        // Claude Code 的 MCP fetch 在首份 HTTP 响应前默认只等 60s。及时建立标准 SSE 响应，
-        // 让等待用户确认与命令执行留在工具调用生命周期内，不改变工具执行超时，也不重放请求。
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         res.write(': waiting\n\n');
         keepalive = setInterval(() => {
@@ -221,7 +199,6 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       if (callKey !== undefined) pendingExecCalls.set(callKey, cancel);
       res.once('close', release);
       const handshake = handshakes && parseMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
-      // 只有回包完整交给了 Agent 才算成功；出错记为失败，Agent 先放弃（连接关闭）记为没等到答复。
       const settleHandshake = handshake ? handshakes?.begin(handshake) : undefined;
       activity.httpStarted();
       try {
@@ -249,7 +226,6 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
           streamError();
           return;
         }
-        // 错误消息/栈可能携带本机路径等信息，不原样回给隧道对端；按错误类别给固定文案。
         const raw = error instanceof Error ? error.message : String(error);
         const message = /aborted/i.test(raw)
           ? 'The request was cancelled.'

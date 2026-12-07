@@ -30,25 +30,19 @@ const DRAWER_CLOSE_VELOCITY = -800;
 const DRAWER_EXIT_SPRING_WATCHDOG_MS = 1000;
 const DRAWER_OPEN_DISTANCE_RATIO = 1 / 3;
 const DRAWER_OPEN_VELOCITY = 800;
-/** How far an elastic stretch can ever reach past a width limit. */
 const DRAWER_STRETCH = 120;
-/** Rightward travel on the dimmed area that turns the list into Home, mid-drag. */
 const DRAWER_HOME_TRAVEL = 96;
 
-/** Elastic overflow: follows the finger at first, then resists toward DRAWER_STRETCH. */
 export function rubberBand(offset: number): number {
   'worklet';
   const magnitude = Math.abs(offset);
   return Math.sign(offset) * DRAWER_STRETCH * (1 - 1 / ((magnitude * 0.55) / DRAWER_STRETCH + 1));
 }
 
-/** Presentation shared by the drawer and a gesture outside it that pulls it out.
- * progress 0→1 = 收起→展开; dragX(≤0) 是左滑关闭的临时位移; tracking = 手指正在把它拉出来。 */
 export type SessionListDrawerMotion = {
   progress: SharedValue<number>;
   dragX: SharedValue<number>;
   tracking: SharedValue<boolean>;
-  /** The released pull still owns its UI-thread settlement. */
   settling: SharedValue<boolean>;
 };
 
@@ -60,10 +54,6 @@ export function useSessionListDrawerMotion(initialProgress = 0): SessionListDraw
   return useMemo(() => ({ progress, dragX, tracking, settling }), [progress, dragX, tracking, settling]);
 }
 
-/** A rightward swipe on the task pulls the floating list out under the finger.
- * onOpen mounts it at once; releasing short of a third settles it back via onCancel.
- * onSettle reports whether the release committed the opening. Keep `enabled`
- * true until then: disabling a running gesture cancels it. */
 export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen, onCancel, onSettle, onSwipeBack }: {
   motion: SessionListDrawerMotion;
   enabled: boolean;
@@ -79,7 +69,6 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
   return useMemo(() => {
     const { progress, dragX, tracking, settling } = motion;
     const pan = Gesture.Pan().enabled(enabled)
-      // Rightward only; vertical scrolling and leftward swipes keep their own owners.
       .activeOffsetX(16)
       .failOffsetX(-16)
       .failOffsetY([-16, 16]);
@@ -110,7 +99,6 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
         'worklet';
         if (!tracking.value) return;
         tracking.value = false;
-        // The release can carry the last movement before onUpdate delivered it.
         const released = Math.max(0, Math.min(1, event.translationX / panelWidth));
         progress.value = released;
         const opened = released > DRAWER_OPEN_DISTANCE_RATIO || event.velocityX > DRAWER_OPEN_VELOCITY;
@@ -136,7 +124,6 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
   }, [enabled, motion, onCancel, onOpen, onSettle, onSwipeBack, panelWidth, reduceMotion]);
 }
 
-/** Container only: Home owns every list row, search, group, menu and subscription. */
 export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawerSurface>) {
   const presentation = useTaskDrawerPresentation();
   if (!presentation) return <SessionListDrawerSurface {...props} />;
@@ -147,39 +134,26 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false,
 }: {
   currentSessionId: string;
-  /** The root owns this exit even after the originating route loses focus. */
   retainPresentation?: boolean;
-  /** Overrides the safe-area top where the task bar sits inside the status area (Duo). */
   topInset?: number;
   persistent?: boolean;
   newSessionInSystemBar?: boolean;
-  /** Floating drawer only: present it in its own window, over the task's
-   * system bar, so the bar stays in place under the scrim. Popovers the list
-   * opens are presented from that window and stay on top of it. */
   aboveSystemBar?: boolean;
-  /** Retain one native Home at this content height across floating/column
-   * presentations. Omit when the route/inner screen no longer owns it. */
   retainedHeight?: number;
   onClose(): void;
   onClosed?(): void;
-  /** Called after the previous floating window has handed off and unmounted. */
   onColumnReady?(): void;
-  /** Without an override, Home uses its normal navigation and task history. */
   onSelectSession?(item: RemoteSessionListItem): void;
   runNavigation(action: () => void): void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
   open: boolean;
   width: number;
-  /** Floating drawer only: its right edge drags the shared task-list width,
-   * elastic past the bounds. Dragging the dimmed area right stretches the list
-   * and, past a short distance, turns it into Home at full width (`home.width`). */
   resize?: {
     bounds: { min: number; max: number };
     onResize(width: number): void;
     home?: { width: number; open(): void };
   };
-  /** Shared with a gesture outside the drawer that pulls it out. */
   motion?: SessionListDrawerMotion;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -195,15 +169,11 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const surfaceId = sharedList?.surfaceId ?? localSurfaceId;
   const ownMotion = useSessionListDrawerMotion(open ? 1 : 0);
   const { progress, dragX, tracking, settling } = motion ?? ownMotion;
-  // Elastic overflow past a width limit; springs back on the UI thread without
-  // re-rendering MobileHome on every 1px drag tick.
   const stretch = useSharedValue(0);
   const closeVelocity = useSharedValue<number | null>(null);
-  // Full width once the list becomes Home.
   const [homeWidth, setHomeWidth] = useState<number | null>(null);
   const shownWidth = homeWidth ?? Math.max(1, width);
   const panelWidth = Math.max(1, shownWidth + insets.left);
-  // A full-screen list becoming Home leaves without the slide-out.
   const dismissingRef = useRef(false);
   const [mounted, setMounted] = useState(open);
   const retainHome = !!NativeHistoryHost && !!NativeHistorySlot
@@ -213,22 +183,14 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   useEffect(() => {
     if (!retainHome) { setPrepared(false); return; }
     if (prepared) return;
-    // Keep the extra list creation out of the task's initial navigation commit.
-    // A pull before idle still mounts synchronously through `mounted` above.
     const handle = requestIdleCallback(() => setPrepared(true));
     return () => cancelIdleCallback(handle);
   }, [retainHome, prepared]);
-  // Derive the opening mount before committing children. Waiting for an effect
-  // adds an empty commit before Home can mount for the first gesture.
   if (open && !mounted) setMounted(true);
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
   const openRef = useRef(open);
   openRef.current = open;
-  // 关闭收尾由 JS 生命周期负责,动画只负责视觉;先卸载 overlay。
-  // onClosed 必须等 mounted=false 的 commit 完成,否则导航会和 GestureDetector/
-  // Reanimated 子树卸载挤进同一帧(Android 原生 Screen 存在崩溃竞态)。背景焦点归还
-  // 则由父级在 accessibility 隔离解除后的 commit effect 中完成。
   const finishClose = useCallback(() => {
     if (openRef.current) return;
     settling.value = false;
@@ -238,9 +200,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     setHomeWidth(null);
     setMounted(false);
   }, [closeVelocity, settling, stretch]);
-  // Keep the old transparent Modal alive until UIKit confirms that the same
-  // content/controller reached the column. Never duplicate Home or use a timer
-  // to guess when its native destination is ready.
   const presentation = useRef({ aboveSystemBar, panelWidth, top: topInset ?? insets.top });
   const [presentedPersistent, setPresentedPersistent] = useState(persistent);
   const [handoff, setHandoff] = useState<{ width: number; top: number } | null>(null);
@@ -258,7 +217,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const persistentRef = useRef(persistent);
   persistentRef.current = persistent;
   const finishHandoff = useCallback(() => {
-    // An acknowledgment from an earlier rotation must not finish a newer one.
     setHandoff(current => persistentRef.current && current === handoff ? null : current);
   }, [handoff]);
   useEffect(() => {
@@ -269,8 +227,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const collapsingColumn = previousPersistent.current && !persistent && !open;
   useLayoutEffect(() => {
     if (!previousPersistent.current && persistent) {
-      // A column takes over at its full layout width, including when rotation
-      // interrupts a pull, rebound, resize or stretch toward Home.
       cancelAnimation(progress);
       cancelAnimation(dragX);
       cancelAnimation(stretch);
@@ -283,7 +239,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       setHomeWidth(null);
     }
     if (previousPersistent.current && !persistent && !open) {
-      // A disappearing column is not a modal exit: no scrim or focus isolation.
       columnCollapsed.current = true;
       cancelAnimation(progress);
       progress.value = 0;
@@ -302,8 +257,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     if (columnCollapsed.current) { columnCollapsed.current = false; return; }
     onClosedRef.current?.();
   }, [mounted]);
-  // 打开后把读屏焦点移进主页内容区域:背后内容已按模态摘出读屏树,不移焦
-  // VoiceOver/TalkBack 会停在已隐藏的节点上。延到入场动画结束再移,避免读出滑动中的几何。
   const homeContentRef = useRef<ViewInstance>(null);
   useEffect(() => {
     if (!open || persistent) return;
@@ -314,24 +267,17 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     return () => clearTimeout(timer);
   }, [open, persistent]);
 
-  // Only a new presentation clears it; width changes while open rerun the effect below.
   useEffect(() => {
     if (open) dismissingRef.current = false;
   }, [open]);
   useEffect(() => {
-    // reduce-motion 约定:只有 === false 才播动画,null(首帧未知)按不播降级。
     const animate = reduceMotion === false && !persistent && !dismissingRef.current;
     if (open) {
       closeVelocity.value = null;
-      // Keep the gesture's ownership through release, not just finger-down.
-      // A busy JS thread may only commit open after the native settle started;
-      // replaying admission here would rewind/restart that in-flight animation.
       if (tracking.value || settling.value) return;
-      // 手势位移并回 progress,从当前视觉位置继续,不跳帧。
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
       progress.value = effective;
       dragX.value = 0;
-      // 临界阻尼弹簧入场（零过冲），与手势释放共用同一物理节奏。
       progress.value = animate && effective < 1
         ? withSpring(1, mobileDrawerSpring)
         : 1;
@@ -373,14 +319,12 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     const remainingDuration = motionDuration.exit * effective;
     progress.value = withTiming(
       0,
-      // 重浮层退场档(motionDuration.exit + in 曲线)。
       { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
     );
     const closeTimer = setTimeout(finishClose, remainingDuration);
     return () => clearTimeout(closeTimer);
   }, [closeVelocity, dragX, finishClose, open, panelWidth, progress, reduceMotion, persistent, tracking, settling]);
 
-  // Android 系统返回键:抽屉开着时先关抽屉,不冒泡成页面返回。
   useEffect(() => {
     if (!open || persistent) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -402,41 +346,29 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const settleStretch = useCallback(() => {
     stretch.value = withSpring(0, mobileDrawerSpring);
   }, [stretch]);
-  // One live coordinate for the visible panel and both gesture boundaries.
-  // Reading it at touch-down also covers interrupted opening/closing rebounds.
-  // Subscribe directly to the shared values. Reanimated does not discover
-  // mapper inputs hidden inside a captured callback's closure.
   const panelOffset = useDerivedValue(() => persistent ? 0 : Math.max(-panelWidth,
     Math.min(0, (progress.value - 1) * panelWidth + dragX.value)));
   const getEdgeLeft = useCallback(() => {
     'worklet';
     return panelWidth + Math.max(0, stretch.value) + panelOffset.value;
   }, [panelOffset, panelWidth, stretch]);
-  // The floating drawer's right edge resizes it without a visible grip. Its
-  // gesture sits on the overlay, above both the panel and the dimmed area, so
-  // taps near the edge still reach list rows and close the drawer.
   const edge = useSessionPaneDivider({
     enabled: !persistent && open && !!resize, width, bounds: resize?.bounds ?? null,
     left: panelWidth, getLeft: getEdgeLeft, top: topInset ?? insets.top, bottom: insets.bottom,
     onResize: resize?.onResize ?? ignoreResize, elastic: { onStretch: stretchTo, onSettle: settleStretch },
   });
-  // Where a rightward drag on the dimmed area becomes Home, and whether it has.
   const homeAt = useSharedValue(DRAWER_HOME_TRAVEL);
   const homeEntered = useSharedValue(false);
   const edgeInset = edge.rowInset;
   const gestures = useMemo(() => {
-    // A leftward drag slides the panel; released past a third (or flicked) it closes,
-    // otherwise it returns from where the finger left it.
     const settleSlide = (translationX: number, velocityX: number) => {
       'worklet';
-      // Include the position inherited when a previous rebound was interrupted.
       const offsetX = (progress.value - 1) * panelWidth + Math.min(0, translationX);
       if (offsetX < -panelWidth * DRAWER_CLOSE_DISTANCE_RATIO || velocityX < DRAWER_CLOSE_VELOCITY) {
         closeVelocity.value = velocityX / panelWidth;
         runOnJS(closeFromGesture)();
         return;
       }
-      // 未过阈回弹:临界阻尼弹簧承接松手初速度。
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
       cancelAnimation(progress);
       cancelAnimation(dragX);
@@ -444,20 +376,13 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       dragX.value = 0;
       progress.value = withSpring(1, { ...mobileDrawerSpring, velocity: velocityX / panelWidth });
     };
-    // Both leave the edge's drag band to resizing: on a coarse move all three
-    // can activate at once, and the deeper panel/dimmed area would win.
     const panel = Gesture.Pan().enabled(!persistent)
       .hitSlop({ right: -edgeInset })
-      // 与内部 SectionList 纵向滚动的协调全靠激活窗口收窄:
-      // - 只认「向左」(关闭方向)为激活条件,向右 16pt 直接判失败——右拖不该抢任何手势;
-      // - 纵向 16pt 先到即失败,滚动优先;斜向手势必须横向分量先赢才归抽屉。
       .activeOffsetX(-16)
       .failOffsetX(16)
       .failOffsetY([-16, 16])
       .onStart(() => {
         'worklet';
-        // A new horizontal drag takes over from the current rebound position.
-        // Do not stop it on touch-down: vertical scrolling must leave it running.
         cancelAnimation(progress);
         cancelAnimation(dragX);
       })
@@ -469,8 +394,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
         'worklet';
         settleSlide(event.translationX, event.velocityX);
       });
-    // The dimmed area takes both directions: left slides the panel away like the
-    // panel itself; right stretches the list and, a short way on, becomes Home.
     const scrim = Gesture.Pan().enabled(!persistent)
       .onTouchesDown((event, manager) => {
         'worklet';
@@ -485,7 +408,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
         cancelAnimation(dragX);
         cancelAnimation(stretch);
         homeEntered.value = false;
-        // Starting close to the screen edge still leaves room to reach Home.
         const room = home ? home.width - (event.absoluteX - event.translationX) : 0;
         homeAt.value = Math.min(DRAWER_HOME_TRAVEL, Math.max(24, room * 0.6));
       })
@@ -527,14 +449,9 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   }));
 
 
-  // A docked column sits beside the side-by-side edge, which publishes its own inset.
   const residentEdgeInset = usePaneEdgeInset();
-  // A handoff shell can render beside the live overlay; it needs its own detector gesture.
   const idleEdgeGesture = useMemo(() => Gesture.Pan().enabled(false), []);
 
-  // Home reads both callbacks when a row is used, so their identity is not list
-  // content. Keep the element stable: opening, closing or an outer layout render
-  // must not render every row again just before the panel has to appear.
   const homeHost = useRef({ onSelectSession, runNavigation });
   homeHost.current = { onSelectSession, runNavigation };
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
@@ -544,12 +461,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
   [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
-  // Remove a collapsed column in this render, before Home receives width=0.
-  // The layout effect still settles motion and suppresses modal-close callbacks.
-  // The existing native host keeps Fabric ownership while its plain content
-  // container docks into the Modal. A local focus boundary pauses background
-  // work without hiding/recreating every native view on the next reveal.
-  // There is still only one sidebar Home; the Modal contains a docking slot.
   const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
   const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
     ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={mounted && !collapsingColumn} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>
@@ -561,10 +472,6 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
   const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
   const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
-  // Keep the floating <Modal> mounted after its first open and dismiss via
-  // `visible={false}` so iOS Fabric sends `_shouldPresent = NO` instead of
-  // tearing down `RCTModalHostView` while `visible={true}` (which adds a
-  // snapshot view and bypasses controlled `onDismiss`).
   const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
   if (floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
   const floatingModalVisibleRef = useRef(floatingModalVisible);
@@ -632,13 +539,8 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
         (!persistent || handoffShell) && panelStyle,
         handoffShell && { width: handoff!.width, paddingTop: handoff!.top, backgroundColor: 'transparent', borderRightWidth: 0 },
       ]} testID="sessionDrawer.panel">
-        {/* The host keeps the first navigation intent. Stop all list input during exit so a
-            second selection cannot change preferences while its route is discarded. */}
         <View ref={homeContentRef} style={styles.content} pointerEvents={open ? 'auto' : 'none'}
           accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
-          {/* Inline iOS Home must keep its list inside this panel (whether rendered in
-              the Screen or hosted by TaskDrawerPresentationProvider), rather than
-              publishing to ResidentHomeListProvider; Android keeps its resident root list. */}
           {retainHome && NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected={!handoffShell && (!sharedList || (focused || retainPresentation) && !persistent)}
             onDock={persistent && !handoffShell && taskDrawerHandoffAvailable ? finishHandoff : undefined}
             testID="sessionDrawer.retainedSlot" style={styles.content} />
@@ -657,22 +559,16 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     </GestureDetector> : null}
     {persistent && retainHome && NativeTaskDrawerHost && !handoffShell ? panel(false)
       : <GestureDetector gesture={gestures.panel}>{panel(handoffShell)}</GestureDetector>}
-    {/* The edge's accessibility element rides the panel's slide. */}
     {edge.edge && !handoffShell ? <Animated.View pointerEvents="box-none" style={[styles.edge, panelStyle]}>
       {edge.edge}
     </Animated.View> : null}
   </View>
   </GestureDetector>;
-  // Stable sibling keys preserve the old Modal and its slot while the column
-  // mounts alongside it. Its transparent shell cannot cover the newly docked list.
   return <>{retainedHome}
     {floatingModalHosted ? <Modal key="floating" animationType="none" transparent visible={floatingModalVisible}
       onRequestClose={onClose} onShow={handleFloatingModalShow} onDismiss={handleFloatingModalDismiss}
       supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
       {floatingModalVisible ? (
-        /* Modal's first Fabric layout can still carry the pre-unfold window
-            size. Use the same live geometry as the task, without waiting for the
-            modal controller's bounds callback or shrinking to that stale parent. */
         <GestureHandlerRootView style={[styles.window, { width: window.width, height: window.height }]}>{overlay(!!handoff)}</GestureHandlerRootView>
       ) : null}
     </Modal> : null}

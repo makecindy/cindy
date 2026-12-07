@@ -5,13 +5,6 @@ import { relabeledUiPack, telegramChannelRelabel } from './relabeledUiPack';
 
 const K = 'imBot.text.dingtalk';
 
-/**
- * Shared IM control copy is channel-neutral apart from a small number of
- * route labels. Keep the DingTalk pack derived at the composition boundary so
- * fixes to permissions, model selection, and takeover guidance stay aligned.
- * The derivation is a lazy view: every leaf is read (in the owner's current
- * interface language) when a message is built, never frozen at import time.
- */
 export const ui: ImUiTextPack = relabeledUiPack<ImUiTextPack>(
   telegramUi,
   telegramChannelRelabel(() => imText(`${K}.channelName`)),

@@ -67,13 +67,11 @@ export interface MyPluginsPageCache {
   filter?: MyPluginFilter;
   page?: MyPluginPageView | null;
   detail?: MyPluginDetailView | null;
-  /** In-memory binding of this cached detail to the last Main association read. */
   installationRevision?: string;
   scroll?: number;
   selectedRelease?: { pluginId: string; key: string };
 }
 
-/** The team detail's scroll container, with its own top-bar scroll state. */
 function TeamDetailScrollFrame({ children }: { children: (scrolled: boolean) => ReactNode }) {
   const { scrolled, onScroll } = usePluginDetailScrolled();
   return (
@@ -84,7 +82,6 @@ function TeamDetailScrollFrame({ children }: { children: (scrolled: boolean) => 
   );
 }
 
-/** Kept independent of transport DTOs; the Host supplies an owner-fenced read projection. */
 export function MyPluginsPage({
   reader,
   localPlugins,
@@ -101,7 +98,6 @@ export function MyPluginsPage({
 }: {
   reader: PluginContributionsApi;
   localPlugins: readonly GhostPluginListItem[];
-  /** Organization identity: the publish dialog offers team sharing first. */
   teamPublishing?: TeamPublishingOption;
   installedPluginCount: number;
   cache: MyPluginsPageCache;
@@ -167,8 +163,6 @@ export function MyPluginsPage({
   const [storedDetail, setDetail] = useState<MyPluginDetailView | null>(saved.detail ?? null);
   const [storedFailure, setFailure] = useState<string | null>(null);
   const [storedLoading, setLoading] = useState(false);
-  // Cached history remains readable; write controls require a successful current
-  // detail read in this mount/owner/install generation, never a cached grant.
   const [writeRead, setWriteRead] = useState<string | null>(null);
   const [localRead, setLocalRead] = useState<string | null>(null);
   const writeKey = JSON.stringify([ownerKey, selectedId, installedRevision]);
@@ -201,28 +195,16 @@ export function MyPluginsPage({
     setPicker({ id: ++pickerSequence.current, owner: ownerKey, open: true });
   };
 
-  // Organization identity: the page also manages team-shared plugins (#1541).
   const isOrg = contributor && user?.membershipKind === 'org';
   const teamPluginId = isOrg ? params.get('teamPlugin') : null;
   const [teamRefresh, setTeamRefresh] = useState(0);
-  // Read only while the list is shown; the team detail reads its own plugin. The list reads again
-  // when the organization change signal moves (any author-visible change, not only review results:
-  // a first submission or becoming a maintainer), when a review result changes, and when a team
-  // publish from the UI or the conversation succeeds. The public list never follows these.
   const teamReviewSignal = reviewUpdates.updates
     .filter((item) => item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map((item) => item.key).join('|');
   const { publishedSignal: teamPublishedSignal } = useTeamPublishProgress();
-  // A hidden window does not read (engineering-conventions §8.3): changes that arrive meanwhile
-  // (a publish finishing, a change signal) only move the latest signal; the list and the open
-  // detail follow the value last seen while shown, so showing the window again reads once.
   const windowShown = useWindowShown();
   const teamSignal = JSON.stringify([teamReviewSignal, reviewUpdates.teamChangeToken, teamPublishedSignal]);
   const shownTeamSignal = useRef(teamSignal);
   if (windowShown) shownTeamSignal.current = teamSignal;
-  // A list hidden behind a detail does not read either (server-channel-review; #12495 Greptile): the
-  // team list is off while a detail is shown and, shown again, reads once only when its key moved
-  // meanwhile (useTeamPlugins). Writes made in a team detail (delist, audience, maintainers) move no
-  // signal, so returning from one reads the list once.
   const teamDetailReturns = useRef(0);
   const lastTeamPluginId = useRef(teamPluginId);
   if (lastTeamPluginId.current !== teamPluginId) {
@@ -231,12 +213,8 @@ export function MyPluginsPage({
   }
   const team = useTeamPlugins(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId, ownerKey,
     JSON.stringify([teamRefresh, shownTeamSignal.current, teamDetailReturns.current]));
-  // A failed team list reads again when the page recovers, like the public list (MagicLizi review).
   useRecoverWhenShown(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId && team.status === 'failed',
     windowShown, () => setTeamRefresh((value) => value + 1));
-  // The public list is hidden while a team detail is open: its first read, review-result and
-  // foreground refreshes are skipped and remembered, and coming back reads once only if one was
-  // skipped, nothing was read yet, or a read was cut off when the detail opened.
   const publicListHidden = Boolean(teamPluginId) && !selectedId;
   const publicListHiddenRef = useRef(publicListHidden);
   publicListHiddenRef.current = publicListHidden;
@@ -382,8 +360,6 @@ export function MyPluginsPage({
   );
 
   useEffect(() => {
-    // Invalidate old requests immediately when the search changes; do not show a
-    // previous query as if it were the result of the new server-side filter.
     request.current++;
     const nextKey = JSON.stringify([query, filter]);
     if (pageKey.current !== nextKey) {
@@ -392,12 +368,9 @@ export function MyPluginsPage({
       pageKey.current = nextKey;
     }
     if (!selectedId) {
-      /* Retain this account's list while returning from a detail. */
     } else setDetail((current) => (current?.plugin.pluginId === selectedId ? current : null));
     const invalidate = () => { request.current++; };
     if (publicListHidden) {
-      // Hiding cuts off a read in flight (or finds none done yet); anything changing while hidden
-      // (a submission) also needs a read on return.
       if (publicListWasHidden.current || publicListLoading.current || !publicListPage.current)
         publicListSkipped.current = true;
       publicListWasHidden.current = true;
@@ -474,7 +447,6 @@ export function MyPluginsPage({
   }, [refresh, loadVersions]);
   const refreshAllRef = useRef(refreshAll);
   refreshAllRef.current = refreshAll;
-  // Public results only: a team result changing must not reload (and reset) the public list.
   const reviewSignature = reviewUpdates.updates
     .filter(item => !item.pluginId.startsWith(ORGANIZATION_REVIEW_ID_PREFIX)).map(item => item.key).sort().join('|');
   const lastReviewRefresh = useRef('');
@@ -494,7 +466,6 @@ export function MyPluginsPage({
     window.addEventListener('offline', offline);
     return () => { window.removeEventListener('online', online); window.removeEventListener('offline', offline); };
   }, [refreshAll]);
-  // Coming back from a team detail mounts the list's scroll container again: restore its position.
   useLayoutEffect(() => {
     if (scrollFrame.current)
       scrollFrame.current.scrollTop = selectedId ? 0 : listScroll.current;
@@ -568,8 +539,6 @@ export function MyPluginsPage({
 
   const currentDetail = detail?.plugin.pluginId === selectedId ? detail : null;
   const plugin = currentDetail?.plugin;
-  // A cached author detail must not select a replacement installation before Main
-  // has rechecked its exact source and approval in this installation generation.
   const installationIsCurrent = installedRevision === undefined ||
     (installationRead?.owner === ownerKey && installationRead.pluginId === selectedId &&
       installationRead.revision === installedRevision);
@@ -648,7 +617,6 @@ export function MyPluginsPage({
   const visibleReleaseKey = visibleReview ? unreadVersionKey : undefined;
   useEffect(() => {
     if (!visibleReviewKey || !visibleReviewPlugin || !visibleReleaseKey || document.visibilityState !== 'visible') return;
-    // Keep the exact result selected after acknowledging it; do not jump to a newer pending version.
     setSelectedRelease(previous => previous?.pluginId === visibleReviewPlugin && previous.key === visibleReleaseKey
       ? previous : { pluginId: visibleReviewPlugin, key: visibleReleaseKey });
     void reviewUpdates.markRead(visibleReviewPlugin, visibleReviewKey);
@@ -713,7 +681,6 @@ export function MyPluginsPage({
   const visibleTeamPlugins = teamPlugins?.filter((entry) => matchesTeamFilter(entry, filter) && matchesTeamQuery(entry, query)) ?? null;
   const showTeamGroup = Boolean(isOrg) && team.status !== 'unsupported';
   const publicEmpty = page?.plugins.length === 0;
-  // With team sharing, the page is empty only when both groups are.
   const listEmpty = publicEmpty && (!showTeamGroup || (team.status === 'ready' && visibleTeamPlugins?.length === 0 && !team.nextCursor));
   const cancelReview = async (plugin: MyPluginView, release: ContributionReleaseView) => {
     if (cancelling.current || !writeReady || !plugin.actions.submitUpdate || !release.canCancelReview || !navigator.onLine) return;
@@ -747,7 +714,6 @@ export function MyPluginsPage({
         releaseId: result.releaseId,
         cancelled: result.reviewStatus === 'cancelled',
       });
-      // Keep the selected version; the subsequent read supplies its actual final decision.
       setVersionPage((previous) =>
         previous?.pluginId === plugin.pluginId
           ? {
@@ -926,8 +892,6 @@ export function MyPluginsPage({
   if (teamPluginId) {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        {/* Its own scroll container per plugin, never the list's: the detail opens at the top and the
-            list keeps its position for the way back (MagicLizi review on #12495). */}
         <TeamDetailScrollFrame key={JSON.stringify([ownerKey, teamPluginId])}>{(detailScrolled) => (
           <TeamPluginDetail
             key={JSON.stringify([ownerKey, teamPluginId])}
@@ -945,7 +909,6 @@ export function MyPluginsPage({
                 </Button>
               </Tip>
             )}
-            // Same frame as the public detail (#12773): back and refresh in the top bar.
             renderFrame={(headerAction, body) => <>
               <PluginDetailTopBar label={t(`${copy}.backToPublish`)} onBack={closeTeamDetail} scrolled={detailScrolled}
                 actions={headerAction}
@@ -1231,7 +1194,6 @@ export function MyPluginsPage({
           reader={reader}
           localPlugins={localPlugins}
           team={teamPublishing}
-          // A re-read keeps the last list, so under-review marks do not vanish while it runs.
           teamPlugins={teamPlugins}
           installedPluginCount={installedPluginCount}
           onPrepare={onPrepare}
@@ -1247,7 +1209,6 @@ export function MyPluginsPage({
   );
 }
 
-/** 「公开市场 / 团队共享」 group title with its count, shown only for organization identities. */
 function GroupHeading({ icon, label, count, more = false, first = false }: {
   icon: ReactNode; label: string; count: number | null; more?: boolean; first?: boolean;
 }) {

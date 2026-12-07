@@ -156,7 +156,6 @@ export function ProjectSettingsDialog({
   };
   const changeName = (value: string) => {
     nameEdited.current = !!value.trim();
-    // Names such as Design/2027 must not silently become GitHub repositories.
     const address = isExplicitProjectRepositoryAddress(value);
     const repository = repositoryCreation && address ? parseProjectRepository(value) : null;
     if (repository) {
@@ -461,7 +460,6 @@ export function ProjectSettingsDialog({
   const symbols = hostProjectSymbols(snapshot?.settingsVersion).filter((item) =>
     `${item.name} ${item.keywords}`.toLowerCase().includes(query.toLowerCase().trim()),
   );
-  // The first new project on this computer starts with the introduction; the form follows it.
   if (intro) return <ProjectIntro open onClose={closeIntro} />;
   return (
     <>

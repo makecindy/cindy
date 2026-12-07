@@ -3,10 +3,9 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { BotCapabilitySettings } from '../../../src/renderer/features/bots/BotCapabilitySettings';
 import type { BotCapabilities, BotProfile } from '../../../src/renderer/features/bots/botStore';
 
-// The owner's real catalog on 2026-11-01 (descriptions shortened only where the source is long).
 const LEARNED = [
   { slug: 'diagnose-moviepilot-missing-episodes', name: 'diagnose-moviepilot-missing-episodes', description: '排查 MoviePilot 订阅漏集：核对订阅、站点搜索结果与下载器状态。', updatedAt: '2026-10-30T09:00:00.000Z', enabled: true },
-  { slug: 'review-personal-memory', name: 'review-personal-memory', description: '定期回看关于主人的记忆，合并重复、删掉过时内容。', updatedAt: '2026-10-28T09:00:00.000Z', enabled: true },
+  { slug: 'review-personal-memory', name: 'review-personal-memory', description: '定期回看关于用户的记忆，合并重复、删掉过时内容。', updatedAt: '2026-10-28T09:00:00.000Z', enabled: true },
 ];
 const LOCAL = [
   ['agent-ops', '仅在创建、修改、删除 schedule/常驻监控，或按授权创建独立项目 session、明确启动 subagent/worker/team 编排前使用。'],
@@ -61,7 +60,7 @@ mountPage({
             core: async () => ({ name: 'teammate-guide', description: 'Teammate core', body: CORE }),
             read: async (_bot: string, slug: string) => {
               const item = learned.find((entry) => entry.slug === slug);
-              return item ? { ...item, body: '## 什么时候用\n每周一次，或主人说“整理一下记忆”时。\n\n## 做法\n- 列出所有记忆，按主题分组。\n- 合并内容重复的条目，保留最新说法。' } : null;
+              return item ? { ...item, body: '## 什么时候用\n每周一次，或用户说“整理一下记忆”时。\n\n## 做法\n- 列出所有记忆，按主题分组。\n- 合并内容重复的条目，保留最新说法。' } : null;
             },
             save: async () => {}, setEnabled: async () => {}, delete: async () => {},
           },

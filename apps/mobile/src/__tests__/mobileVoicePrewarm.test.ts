@@ -115,8 +115,6 @@ describe('mobileVoicePrewarm', () => {
     expect(claimed?.credential).toBe(CREDENTIAL);
     expect(__testing.hasPending()).toBe(false);
 
-    // The consumer's first start() joins the in-flight connect instead of
-    // restarting the provider.
     let started = false;
     const startPromise = claimed!.asr.start().then(() => {
       started = true;
@@ -128,13 +126,10 @@ describe('mobileVoicePrewarm', () => {
     await startPromise;
     expect(provider.startCalls).toBe(1);
 
-    // A later run on the same session starts the provider normally.
     void claimed!.asr.start();
     expect(provider.startCalls).toBe(2);
   });
 
-  // Regression: a claimed speculative connection must carry history in its
-  // first ASR request; the recording cannot update that request afterward.
   it('feeds recent voice history into a prewarmed ASR connection', async () => {
     const provider = new FakeProvider();
     createCindyCredential.mockReturnValue(CREDENTIAL);
@@ -194,12 +189,9 @@ describe('mobileVoicePrewarm', () => {
 
     prewarmMobileVoiceStart('device-1', AUTH);
     await settle();
-    // The speculative connect fails (e.g. transient network blip at pressIn).
     provider.failStart(new Error('blip'));
     await settle();
 
-    // The claimed connection must not block the recording with the stale
-    // failure: its first start() falls back to one fresh connect.
     const claimed = await takePrewarmedMobileVoiceAsr('device-1');
     const startPromise = claimed!.asr.start();
     await settle();
@@ -221,7 +213,6 @@ describe('mobileVoicePrewarm', () => {
 
     const claimed = await takePrewarmedMobileVoiceAsr('device-1');
     await expect(claimed!.asr.start()).rejects.toBe(limited);
-    // A second session request would hit the same account limit.
     expect(provider.startCalls).toBe(1);
   });
 
@@ -234,11 +225,8 @@ describe('mobileVoicePrewarm', () => {
     await settle();
     provider.resolveStart();
     await settle();
-    // The socket dies while parked (e.g. server-side idle timeout) — this
-    // event goes to the prewarm sentinel, not to any consumer.
     provider.emit({ type: 'disconnected', at: Date.now() });
 
-    // The claiming run must get a live transport, not the silently dead one.
     const claimed = await takePrewarmedMobileVoiceAsr('device-1');
     const startPromise = claimed!.asr.start();
     await settle();
@@ -273,7 +261,6 @@ describe('mobileVoicePrewarm', () => {
     expect(createCindyCredential).toHaveBeenCalledWith('device-1');
     expect(claimed?.credential).toBe(managedCredential);
     expect(claimed?.voiceContext).toBeDefined();
-    // The managed provider dials through voice-server tickets.
     expect(createProvider.mock.calls[0][1]).toHaveProperty('connectionProvider');
   });
 
@@ -290,11 +277,6 @@ describe('mobileVoicePrewarm', () => {
     expect(createProvider).not.toHaveBeenCalled();
   });
 
-  // 测试价值：验证预热包装器 withPrewarmedStart 动态透传底层 provider.rotateSession，保证移动端预热连接在长语音期间同样支持主动无感会话轮换。
-  // 依据：语音输入优化 ⑤ 要求移动与桌面双端透传 rotateSession。
-  // 缺口：既有用例仅覆盖 recover 透传，未覆盖 rotateSession 透传。
-  // 最小输入：带/不带 rotateSession 的 FakeProvider。
-  // tier: unit，纯内存测试，耗时 <10ms。
   it('forwards rotateSession dynamically through withPrewarmedStart when supported by the inner provider', async () => {
     const provider = new FakeProvider();
     const rotate = vi.fn(async () => undefined);
@@ -314,7 +296,6 @@ describe('mobileVoicePrewarm', () => {
 
     prewarmMobileVoiceStart('device-1', AUTH);
     await settle();
-    // Socket connects during pressIn while parked (before consumer calls onEvent/start).
     provider.emit({ type: 'connected', at: 1234 });
     provider.resolveStart();
     await settle();

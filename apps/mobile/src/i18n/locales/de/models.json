@@ -26,7 +26,8 @@
     "priceAmounts": "Eingabe {{input}} · Ausgabe {{output}}",
     "discountedVsStandard": "Reduziert · {{percent}} % unter Standardpreis",
     "contextSuffix": "{{size}} Kontext",
-    "fastTag": "Schnell"
+    "fastTag": "Schnell",
+    "hiddenModels": "Ausgeblendet ({{count}})"
   },
   "options": {
     "speed": {
@@ -90,6 +91,7 @@
     "favoriteChanged": "Dieser Favorit wurde geändert oder entfernt. Brich die Bearbeitung ab und öffne ihn erneut, um es noch einmal zu versuchen.",
     "favoriteExists": "Diese Konfiguration ist bereits in den Favoriten. Brich die Bearbeitung ab, um sie zu verwenden.",
     "favorites": "Favoriten",
+    "favoritesEmpty": "Noch keine Favoriten. Öffne bei einem Modell „Weitere Einstellungen“ und speichere die Konfiguration, die du am häufigsten nutzt. Sie erscheint dann hier.",
     "all": "Alle Modelle",
     "recommended": "Empfohlen",
     "source": "Quelle",
@@ -137,10 +139,21 @@
       "expiringTotal": "{{percent}}% insgesamt",
       "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
     },
-    "brandTabs": "Nach Hersteller filtern"
+    "brandTabs": "Nach Hersteller filtern",
+    "addFavorite": "Zu Favoriten hinzufügen",
+    "removeFavorite": "Aus Favoriten entfernen",
+    "hostRoutedHarness": "Über Plugin-Harness ausführen",
+    "catalogDevice": "Katalog von {{device}}",
+    "followDefault": "Standard folgen",
+    "followTask": "Aufgabe folgen",
+    "currentlyUsing": "Aktuell {{model}}",
+    "draftSourceUnavailable": "Die ausgewählte Quelle ist nicht verfügbar. Wähle ein Modell für diese Aufgabe.",
+    "draftModelUnavailable": "Das ausgewählte Modell ist nicht verfügbar. Wähle ein Modell für diese Aufgabe.",
+    "moreSettings": "Weitere Einstellungen …",
+    "subTabAll": "Alle"
   },
   "modelGroups": {
-    "title": "Modellgruppen",
+    "title": "Smarte Modelle",
     "routing": "Smartes Routing",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
@@ -190,17 +203,22 @@
     "picker": {
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
       "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "switchUnavailableWhy": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Wechsel zu „{{name}}“ nicht möglich: {{reason}}",
+      "taskGone": "Diese Aufgabe wurde nicht gefunden. Sie wurde möglicherweise gelöscht oder archiviert.",
       "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
-      "autoTab": "Auto",
+      "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",
       "followRoute": "Route folgen",
       "taskEffortHint": "Nur diese Aufgabe",
       "draftEffortHint": "Nur diese Aufgabe",
-      "customEffort": "Benutzerdefiniert"
+      "allRoutes": "Alle",
+      "customRoutes": "Smarte Modelle"
     },
     "anotherDevice": "Anderer Computer",
     "sourceRouteTitle_one": "{{name}} · Smarte Route ({{count}} Quelle)",

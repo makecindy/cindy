@@ -1,17 +1,23 @@
 import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
-import { useContext, useEffect, useRef } from 'react';
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { Outlet, useOutletContext, useParams, useLocation, useNavigate } from 'react-router-dom';
 
-import { BotSettingsDrawer } from './BotSettingsDrawer';
-import { BotGroupSettingsDrawer } from './BotGroupSettingsDrawer';
 import { GroupMaskProvider } from './GroupMaskProvider';
+import { loadBotGroupSettingsDrawer, loadBotSettingsDrawer } from './botRoutePreload';
+import { BOT_GROUP_SETTINGS_PARAM } from './botGroupPresentation';
 import { useBotProfiles } from './botStore';
 import { useBotGroupSummary } from './botGroupStore';
 
-/**
- * 外层任务布局统一注册侧栏；只有活动伙伴面板拥有窗口的设置抽屉。
- */
+const LazyBotSettingsDrawer = lazy(() =>
+  loadBotSettingsDrawer().then(({ BotSettingsDrawer }) => ({ default: BotSettingsDrawer })),
+);
+const LazyBotGroupSettingsDrawer = lazy(() =>
+  loadBotGroupSettingsDrawer().then(({ BotGroupSettingsDrawer }) => ({
+    default: BotGroupSettingsDrawer,
+  })),
+);
+
 export function BotsFeatureLayout() {
   const focused = useSplitPaneFocus();
   const history = useContext(MainViewHistoryContext);
@@ -24,8 +30,6 @@ export function BotsFeatureLayout() {
   useEffect(() => {
     const previous = previousGroup.current;
     previousGroup.current = selectedGroup;
-    // Both archive entry points refresh this summary. Only clear a group that
-    // became archived while selected; opening archived history stays supported.
     if (selectedGroup?.archived && previous?.id === selectedGroup.id && !previous.archived) {
       navigate('/bots/list', { replace: true });
     }
@@ -53,13 +57,30 @@ export function BotsFeatureLayout() {
       deviceLinkDeviceId?: string | null,
     ) => void;
   } | null>();
+  const searchParams = new URLSearchParams(location.search);
+  const [botSettingsVisited, setBotSettingsVisited] = useState(false);
+  const [groupSettingsVisited, setGroupSettingsVisited] = useState(false);
+  if (focused && !botSettingsVisited && searchParams.get('settings') === '1') {
+    setBotSettingsVisited(true);
+  }
+  if (focused && !groupSettingsVisited && groupId && searchParams.get(BOT_GROUP_SETTINGS_PARAM) === '1') {
+    setGroupSettingsVisited(true);
+  }
   const content = (
     <>
       <Outlet context={shellContext} />
-      {focused && <BotSettingsDrawer />}
-      {focused && <BotGroupSettingsDrawer />}
+      {focused && botSettingsVisited ? (
+        <Suspense fallback={null}>
+          <LazyBotSettingsDrawer />
+        </Suspense>
+      ) : null}
+      {focused && groupId && groupSettingsVisited ? (
+        <Suspense fallback={null}>
+          <LazyBotGroupSettingsDrawer />
+        </Suspense>
+      ) : null}
     </>
   );
-  return groupId && new URLSearchParams(location.search).get('conversationKind') !== 'direct'
+  return groupId && searchParams.get('conversationKind') !== 'direct'
     ? <GroupMaskProvider groupId={groupId}>{content}</GroupMaskProvider> : content;
 }

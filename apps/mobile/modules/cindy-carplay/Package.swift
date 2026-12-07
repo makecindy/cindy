@@ -1,7 +1,6 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
-// Host-side unit tests for the production Keychain migration. No UIKit or real vault.
 let package = Package(
   name: "CarPlayCredentialAccess",
   platforms: [.macOS(.v13)],

@@ -59,8 +59,6 @@ vi.mock('@/session/useCompanionGenerationCopy', () => ({
   useCompanionGenerationCopy: (input: { phase: string | null; active: boolean }) => { h.copy(input); return input.active ? `copy:${input.phase}` : null; },
 }));
 vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, el('span', { 'data-testid': 'status' }, title), children) }));
-// Native viewers and media transport are outside this speaker/normalization
-// test. Keep the real process component, matching the other group adapters.
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/useBotGroupRemoteMedia', () => ({ useBotGroupRemoteMedia: () => async (media: any) => ({ url: media.url }) }));
 vi.mock('@/session/MessageRenderer', () => ({ WorkToolActivityRow: ({ activity }: any) => el('p', null, activity.message.normalized.label, activity.toolResult) }));
@@ -69,7 +67,6 @@ vi.mock('@/session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: an
 
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () => null }));
-// The native popup is tested with the group composer; the speaker row only needs its avatar trigger.
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/session/BotGroupMenu', () => ({ BotGroupMenu: ({ children }: any) => children(() => {}) }));
 vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
@@ -101,7 +98,6 @@ it('follows the speaking lane while focused and seeds its pending prompts', asyn
   expect(h.subscribe).toHaveBeenCalledWith(expect.stringMatching(/^bot-group-speaker:s1:focus:/), 'mac', ['session:s1']);
   expect(h.invoke).toHaveBeenCalledWith('mac', 'maker:get-pending-interactions', ['s1']);
   expect(h.setPending).toHaveBeenCalledWith('s1', [{ request: { requestId: 'r1' } }], { deviceId: 'mac' });
-  // No observed phase must not falsely claim thinking.
   expect(node.textContent).toContain('Working');
   await act(async () => root.unmount());
   expect(h.unsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^bot-group-speaker:s1:focus:/), 'mac', ['session:s1']);
@@ -141,7 +137,6 @@ it('does not subscribe without a lane or while the computer is offline', async (
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
-// Product decision: hide the whole-task shortcut; keep the execution's stop footer usable.
 it('hides original-task navigation while keeping the group stop action available', async () => {
   const stop = vi.fn();
   await render({ sessionId: 'group-lane', deviceId: 'studio', online: false,
@@ -154,10 +149,6 @@ it('hides original-task navigation while keeping the group stop action available
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
-// Unit regression for PR #7233 / discussion_r4384096621: render a queued execution
-// through the real i18n hook/catalog. The previous key-only mock hid missing keys;
-// this minimal queued row must show localized copy instead of a resource path.
-// PR #8088: cover all 12 catalogs so queued work never claims it has started.
 it.each([
   ['en', 'Queued'],
   ['zh-CN', '排队中'],
@@ -177,12 +168,6 @@ it.each([
   expect(node.querySelector('[data-testid="status"]')?.textContent).toContain(expected);
 });
 
-// 测试价值：真实 BotGroupWorkArea + BotGroupSpeakerRow 的收起、展开与交互到达。
-// Bug：2026-10-30 用户视频中离线伙伴的「正在开始」长期挤占群消息区域。
-// 缺口：原用例只挂载单个始终可见的 SpeakerRow，没有经过工作区收起入口。
-// 最小输入：两位伙伴，排队/运行各一条；收起后收到自己的待确认交互。
-// tier：unit，原生宿主和远端读取用内存 fake，不连接网络。
-// 复验：保留主干消息工作租约回归；工作区用例覆盖离线、折叠与待确认恢复。
 function workGroup(): BotGroupRemoteChatData {
   return { id: 'group', supportsOwnedStop: true, members: [{ botId: 'abu', name: '阿布', isOwned: true }, { botId: 'other', name: '其他伙伴', isOwned: false }],
     round: { status: 'running', speakers: [
@@ -193,8 +178,6 @@ function workGroup(): BotGroupRemoteChatData {
 async function renderWork(group: BotGroupRemoteChatData, online = true, controls: { onStop?: () => Promise<void>; stopping?: boolean } = {}) {
   await act(async () => root.render(el(BotGroupWorkArea, { group, deviceId: 'mac', online, identityFor: (botId, name) => ({ botId, name }), onError: vi.fn(), ...controls })));
 }
-// Unit / #11488: a late-opening phone must read the exact persisted input,
-// including epoch and chat-only queue IDs; older hosts retain the legacy fallback.
 it.each([undefined, 'bot-group:group:e1:3:abu', 'chat-only-queue'].flatMap(inputClientId => [false, true].map(remote => ({ inputClientId, remote }))))('loads existing process history with host input $inputClientId (remote=$remote)', async ({ inputClientId, remote }) => {
   const group = workGroup();
   group.round.speakers = [{ ...group.round.speakers[0], executionStatus: 'running', inputClientId }];
@@ -214,7 +197,6 @@ it.each([undefined, 'bot-group:group:e1:3:abu', 'chat-only-queue'].flatMap(input
   expect(h.invoke).toHaveBeenCalledWith(remote ? 'executor' : 'mac', 'local-db:messages:around-client-id', ['s1', anchor, { radius: 80 }]);
   expect(node.textContent).toContain('Saved stage before opening');
 });
-// Unit regression: two people request the same Cindy; queued and running rows retain distinct attribution.
 it('names each requester on concurrent Cindy progress rows', async () => {
   await i18n.changeLanguage('en');
   const group = workGroup();
@@ -229,9 +211,6 @@ it('names each requester on concurrent Cindy progress rows', async () => {
   expect(rows[1]?.textContent).toContain('Cindy · for Chris');
   expect(rows[0]?.getAttribute('aria-label')).toContain('Cindy · for Ann');
 });
-// 测试价值：生产工作区必须逐 execution 连续可读（群聊 §5）；旧覆盖只验证按 Bot 收起。
-// 最小失败输入：同一 Bot 排队 + 运行、另一位等待；两个自有 lane 的确认不在过程折叠内。
-// tier: unit，沿用本文件内存远端与真实工作区入口。
 it('shows every execution directly, including two executions for the same teammate offline', async () => {
   const group = workGroup();
   group.round.speakers.push({ ...group.round.speakers[0], executionId: 'e3', sessionId: 's3', executionStatus: 'running' });
@@ -269,8 +248,6 @@ it('removes live process entries when the round finishes', async () => {
   expect(node.textContent).toBe('');
 });
 
-// Unit regression: real store refuses new text after task-detail blur unless
-// the focused group owns a message lease. Previous row tests mocked this store.
 it('keeps new stage text visible after returning from the task and releases it on blur', async () => {
   h.invoke.mockResolvedValue([]);
   const stop = vi.fn(async () => undefined);
@@ -295,8 +272,6 @@ it('keeps new stage text visible after returning from the task and releases it o
   expect(remoteSessionStore.getMessages('s1').some(message => message.content === 'Late text after leaving')).toBe(false);
 });
 
-// Integration regression: folding must retain the group stop without duplicating
-// it per execution; one stopping speaker cannot disable other active work.
 it('preserves exactly one group stop across disclosure and pending snapshots', async () => {
   const group = workGroup();
   group.round.speakers[1].executionStatus = 'stopping';
@@ -316,8 +291,6 @@ it('preserves exactly one group stop across disclosure and pending snapshots', a
   expect(node.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
 });
 
-// Native acceptance found a waiting row still ending in a running placeholder.
-// Unit: the real process projection must settle its pending stage outside the waiting card.
 it('does not claim it is still thinking or processing while a confirmation is pending', async () => {
   h.invoke.mockResolvedValue([]);
   h.pending.s1 = [{ request: { requestId: 'permission', kind: 'permission' } }];
@@ -327,7 +300,6 @@ it('does not claim it is still thinking or processing while a confirmation is pe
   expect(node.textContent).not.toContain(i18n.t('chat.teammateProcess.thinking'));
 });
 
-// Unit: same-bot executions must not borrow the current step's task text (§8.2).
 it.each([true, false])('labels only an unambiguous current step execution (identity supplied: %s)', async identified => {
   const group = workGroup();
   group.plans = [{ id: 'p', kind: 'work', status: 'running', currentStep: 0, steps: [
@@ -359,7 +331,6 @@ it('lets me stop my companion without exposing another requester?s pending confi
 
 
 
-// Unit regression: hide only the unauthorized control, never the public execution rows.
 it('keeps all work visible without offering an unauthorized stop', async () => {
   const group = workGroup();
   group.round.canStop = false;
@@ -368,7 +339,6 @@ it('keeps all work visible without offering an unauthorized stop', async () => {
   expect(node.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
 });
 
-// Without enqueue time, receipt/source order still selects the latest own stop row.
 it('places the stop on the latest own source when execution receipts arrive reversed', async () => {
   const group = workGroup();
   group.messages = [{ id: 'early', createdAt: 10 }, { id: 'later', createdAt: 30 }] as any;
@@ -383,7 +353,6 @@ it('places the stop on the latest own source when execution receipts arrive reve
   expect(rows[1]?.querySelector('[data-testid="botGroup.work.stop"]')).not.toBeNull();
 });
 
-// Review #4581739972: arranging is a status row; only an execution hosts the group control.
 it.each([
   { serverBacked: true, own: true, admin: false },
   { serverBacked: false, own: true, admin: false },

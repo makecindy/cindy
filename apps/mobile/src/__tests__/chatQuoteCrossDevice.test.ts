@@ -48,8 +48,6 @@ describe('mobile cross-device quote wiring', () => {
   });
 
   it('strips private markers from queued and outbox raw-text bubbles', () => {
-    // 气泡文本的构造已从 InlineQueueSection(现在只剩队列状态横幅)搬进消息流渲染项的
-    // 数据层 pendingSendItems.ts —— marker-bearing body 仍然绝不进气泡正文。
     const source = readSource('src/session/pendingSendItems.ts');
     expect(source).toContain('stripChatQuoteMarkerLines(item.text)');
     expect(source).toContain('item.chatMessage.quotesEncoded === true');
@@ -57,7 +55,6 @@ describe('mobile cross-device quote wiring', () => {
   });
 });
 
-// guard: message-source.md: persisted IM/source metadata must survive both renderer branches.
 describe("hookSourceRendering.test.ts call-site contracts", () => {
 it('downgrades only legacy hook rows (stored prompt) and keeps local IM rows as user rows', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8');
@@ -65,11 +62,9 @@ it('downgrades only legacy hook rows (stored prompt) and keeps local IM rows as 
     expect(source).toContain('&& !item.message.hookSource.userTextContent');
     expect(source).toContain("kind: 'system' as const, align: 'agent' as const");
     expect(source).toContain('testID="message.hookSource"');
-    // 抬头走 i18n「Cindy · 来自 {{platform}}」,不再硬编码 Slack / Telegram / X。
     expect(source).toContain('{imSourceHeaderTitle(hookSource.im)}');
     expect(source).not.toContain("hookSource.im === 'x' ? 'X' : 'Slack'");
     expect(source).toContain('{hookSource.channelName}');
-    // IM 卡片与桌面一样左对齐;长正文仍走有界测量与折叠保护。
     expect(source).toContain('presentation.isUserAligned && !item.message.hookSource');
     expect(source).toContain('(isUser || hookSource !== undefined)');
     expect(source).toContain("(item.message.kind === 'user' || hookSource !== undefined)");

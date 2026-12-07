@@ -1,4 +1,3 @@
-// Standard tier: pure startup queued-input auto-resume runner (staggered unlock, eligibility re-check, cancellation).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   STARTUP_QUEUED_RESUME_STAGGER_STEP_MS,

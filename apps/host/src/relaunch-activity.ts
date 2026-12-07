@@ -1,11 +1,3 @@
-/**
- * Host-side relaunch busy activity service for client mode.
- *
- * Reuses Desktop's zero-Electron core evaluators (`relaunchBusyActivity.ts`,
- * `relaunchTurnFacts.ts`, `relaunchActivitySummary.ts`) directly so client-mode
- * windows get the exact same busy-probe, category summary, and race-recheck
- * semantics without duplicating any classification logic.
- */
 import {
   evaluateRelaunchActivityStatus,
   evaluateRelaunchBusyActivity,

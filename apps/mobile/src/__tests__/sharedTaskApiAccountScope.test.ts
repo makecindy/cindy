@@ -17,8 +17,6 @@ type ApiFetch = <T>(path: string, opts: Omit<ApiFetchOptions, 'token'>) => Promi
 const auth = vi.hoisted(() => ({ apiFetch: null as unknown as ApiFetch, accountGeneration: 1 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), useMemo: (factory: () => unknown) => factory() }));
-// This suite isolates the official HTTP refresh/account fence. V2 invitation
-// signing and secure native state have their own adapter integration coverage.
 vi.mock('@/device-link/agentNetSharing', () => ({ isMobileAgentNetPrivateOwnedTask: () => false, joinMobileAgentNetSharedTask: async () => null,
   requestMobileAgentNetSharedTask: async () => null }));
 vi.mock('@/config/env', () => ({
@@ -27,8 +25,6 @@ vi.mock('@/config/env', () => ({
   setDeviceLinkApiBaseOverride: () => {},
 }));
 
-// Execute the provider callback with in-memory auth dependencies, without native
-// login/storage. The shared-task hook and HTTP transport remain real.
 const source = ts.createSourceFile('AuthContext.tsx', readFileSync(resolve(process.cwd(), 'src/auth/AuthContext.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callback: ts.Expression | undefined;
 let refreshable: ts.FunctionDeclaration | undefined;
@@ -118,8 +114,6 @@ describe('shared-task HTTP account fence', () => {
     await expect(auth.apiFetch('/resource', { baseUrl: 'https://relay.example.invalid' })).resolves.toEqual(closed);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
-  // Shared-task membership lives on the official service (docs/self-hosted-relay-plan.md §7): the
-  // API and its attachments stay there with the account token while a self-hosted relay is active.
   it('keeps shared-task requests and attachments on the official service while a self-hosted relay is active', async () => {
     setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: 'https://relay.home.example', credential: 'relay-credential', signing: null });
     fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ sharedTasks: [] }) } as unknown as Response);
@@ -130,8 +124,6 @@ describe('shared-task HTTP account fence', () => {
     expect(deviceLinkMediaApiBaseUrl('cindy/device-link/account/file.png')).toBe('https://relay.example.invalid');
   });
 
-  // Self-hosted relay (docs/self-hosted-relay-plan.md §5.3): even a proxy-style 401 (HTTP_401, normally
-  // refreshable) from the relay must not fetch, refresh or send the account token, nor end the session.
   it('sends self-hosted relay requests with the relay credential only, without refresh or sign-out on 401', async () => {
     setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: 'https://relay.home.example', credential: 'relay-credential', signing: null });
     fetchMock.mockResolvedValue({ ok: false, status: 401, json: async () => null } as unknown as Response);

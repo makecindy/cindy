@@ -26,7 +26,8 @@
     "priceAmounts": "Input {{input}} · Output {{output}}",
     "discountedVsStandard": "Discounted · {{percent}}% off standard",
     "contextSuffix": "{{size}} context",
-    "fastTag": "Fast"
+    "fastTag": "Fast",
+    "hiddenModels": "Hidden ({{count}})"
   },
   "options": {
     "speed": {
@@ -90,6 +91,7 @@
     "favoriteChanged": "This favorite was changed or removed. Cancel editing and reopen it to try again.",
     "favoriteExists": "This configuration is already in Favorites. Cancel editing to use it.",
     "favorites": "Favorites",
+    "favoritesEmpty": "No favorites yet. Open More settings on a model and save the configuration you use most. It will show up here.",
     "all": "All models",
     "recommended": "Recommended",
     "source": "Source",
@@ -137,10 +139,21 @@
       "expiringTotal": "{{percent}}% of total",
       "expiringTotalTokens": "{{percent}}% of total · ~{{tokens}} tokens"
     },
-    "brandTabs": "Filter by maker"
+    "brandTabs": "Filter by maker",
+    "addFavorite": "Add to favorites",
+    "removeFavorite": "Remove from favorites",
+    "hostRoutedHarness": "Run via plugin harness",
+    "catalogDevice": "Catalog from {{device}}",
+    "followDefault": "Follow default",
+    "followTask": "Follow task",
+    "currentlyUsing": "Currently {{model}}",
+    "draftSourceUnavailable": "The selected source is unavailable. Choose a model for this task.",
+    "draftModelUnavailable": "The selected model is unavailable. Choose a model for this task.",
+    "moreSettings": "More settings…",
+    "subTabAll": "All"
   },
   "modelGroups": {
-    "title": "Model groups",
+    "title": "Smart models",
     "routing": "Smart routing",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
@@ -190,17 +203,22 @@
     "picker": {
       "switched": "“{{name}}” switched this task to {{model}}",
       "switchUnavailable": "“{{name}}” has no source this task can use right now. The model was not changed.",
+      "switchUnavailableWhy": "“{{name}}” has no source this task can use right now. The model was not changed. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Couldn't switch to “{{name}}”: {{reason}}",
+      "taskGone": "This task can't be found. It may have been deleted or archived.",
       "selectedRouteUnavailable": "The selected route has no available sources right now. The message was not sent.",
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
       "detached": "Detached from smart routing. Keeping the current model.",
-      "autoTab": "Auto",
+      "autoTab": "Smart models",
       "routeDefault": "Route default",
       "followRoute": "Follow route",
       "taskEffortHint": "This task only",
       "draftEffortHint": "This task only",
-      "customEffort": "Custom"
+      "allRoutes": "All",
+      "customRoutes": "Smart models"
     },
     "anotherDevice": "Another computer",
     "sourceRouteTitle_one": "{{name}} · Smart Route ({{count}} source)",

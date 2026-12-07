@@ -6,11 +6,6 @@ import { useAuth } from './AuthContext';
 const empty: PluginReviewUpdate[] = [];
 const PluginReviewUpdatesContext = createContext<{
   updates: PluginReviewUpdate[];
-  /**
-   * The organization change signal the team results were read at. It also moves on changes that
-   * are not review results (a first submission, becoming a maintainer); null until read or when
-   * the server has no signal.
-   */
   teamChangeToken: string | null;
   refresh: () => Promise<void>;
   markRead: (pluginId: string, key: string) => Promise<void>;
@@ -22,15 +17,12 @@ const PluginReviewUpdatesContext = createContext<{
 });
 export const usePluginReviewUpdates = () => useContext(PluginReviewUpdatesContext);
 
-/** One foreground reader for the app; reading a list never acknowledges a result. */
 export function PluginReviewUpdatesProvider({ children }: { children: ReactNode }) {
   const { dataOwnerId, dataOwnerGeneration, user, mode } = useAuth();
   const owner = JSON.stringify([dataOwnerId, dataOwnerGeneration, user?.id, mode]);
   const contributor = mode === 'cloud' && (user?.membershipKind === 'personal' || user?.membershipKind === 'org');
   const current = useRef(owner);
   current.current = owner;
-  // Public and team (organization) results are separate slices read independently: a slow or
-  // failing side never holds back or clears the other (#1541).
   const [snapshot, setSnapshot] = useState<{
     owner: string; publicUpdates: PluginReviewUpdate[]; teamUpdates: PluginReviewUpdate[]; teamChangeToken: string | null;
   }>({ owner, publicUpdates: empty, teamUpdates: empty, teamChangeToken: null });
@@ -55,14 +47,11 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
           const base = previous.owner === owner ? previous : { owner, publicUpdates: empty, teamUpdates: empty, teamChangeToken: null };
           return slice === 'public' ? { ...base, publicUpdates: visible } : { ...base, teamUpdates: visible, teamChangeToken: changeToken };
         });
-      } catch { /* Preserve this slice's existing unread results during an offline interval. */ }
+      } catch { }
     })();
     pending.current[slice] = { owner, task };
     return task.finally(() => { if (pending.current[slice]?.task === task) pending.current[slice] = null; });
   }, [owner]);
-  // Reads only while the user can see the window: with background throttling off (a running turn
-  // or a voice call) a hidden window still reports visibilityState 'visible', so Main's
-  // window-hidden signal gates reads too, and showing the window again triggers one read.
   const shown = useWindowShown();
   const shownRef = useRef(shown);
   shownRef.current = shown;
@@ -89,7 +78,7 @@ export function PluginReviewUpdatesProvider({ children }: { children: ReactNode 
       setSnapshot(previous => previous.owner !== owner ? previous : {
         ...previous, publicUpdates: clear(previous.publicUpdates), teamUpdates: clear(previous.teamUpdates),
       });
-    } catch { /* A failed read receipt must leave the dot visible. */ }
+    } catch { }
     finally { marking.current.delete(request); }
   }, [owner, contributor]);
   useEffect(() => {

@@ -93,7 +93,6 @@ function resolveLiveSpeechPreview(
   return null;
 }
 
-/** Presentation only: expanding details must never recreate capture, playback or exit timers. */
 export function CompanionVoiceToolbar(props: Props) {
   const { t } = useTranslation();
   const { state } = props;
@@ -104,8 +103,6 @@ export function CompanionVoiceToolbar(props: Props) {
   const bar = useRef<HTMLDivElement>(null);
   const controlPointerDown = useRef<PointerEvent | null>(null);
   const [expanded, setExpanded] = useState(false);
-  // The call's exit animation retains its last frame. A portalled transcript
-  // must close immediately instead of escaping the inert presence wrapper.
   const callOpen = props.callOpen !== false;
   useEffect(() => {
     if (!callOpen) setExpanded(false);
@@ -151,8 +148,6 @@ export function CompanionVoiceToolbar(props: Props) {
     status === 'question' ||
     status === 'questionElsewhere';
   const canInterrupt = state.phase === 'speaking' || state.phase === 'preparing';
-  // A late send failure can coexist with new input. Keep both visible; the
-  // controller still owns their ordering and the existing retry/send action.
   const text = [state.unsent, state.questionDraft, state.transcript].filter(Boolean).join('\n');
   const detailsLabel = t(expanded ? 'bots.voiceMode.hideDetails' : 'bots.voiceMode.showDetails');
   const muteLabel = t(state.muted ? 'bots.voiceMode.unmute' : 'bots.voiceMode.mute');
@@ -221,7 +216,6 @@ export function CompanionVoiceToolbar(props: Props) {
         aria-labelledby={labelId}
         aria-describedby={hintId}
         onKeyDown={(event) => {
-          // Escape dismisses only the disclosure, never the live call or a pending exit.
           if (event.key === 'Escape' && expanded) {
             event.stopPropagation();
             setExpanded(false);
@@ -245,13 +239,9 @@ export function CompanionVoiceToolbar(props: Props) {
           aria-label={t('bots.voiceMode.callRecord')}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
-            // Ending the call restores the composer, not a disappearing trigger.
             if (!callOpen) event.preventDefault();
           }}
           onInteractOutside={(event) => {
-            // Radix defers outside pointer handling until click. A control may
-            // replace its icon or unmount by then, so retain the original event
-            // as well as checking containment for keyboard focus changes.
             const originalEvent = event.detail.originalEvent;
             if (
               originalEvent === controlPointerDown.current ||

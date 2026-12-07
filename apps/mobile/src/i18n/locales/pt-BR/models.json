@@ -26,7 +26,8 @@
     "priceAmounts": "Entrada {{input}} · Saída {{output}}",
     "discountedVsStandard": "Com desconto · {{percent}}% abaixo do padrão",
     "contextSuffix": "Contexto de {{size}}",
-    "fastTag": "Rápido"
+    "fastTag": "Rápido",
+    "hiddenModels": "Ocultos ({{count}})"
   },
   "options": {
     "speed": {
@@ -91,6 +92,7 @@
     "favoriteChanged": "Este favorito foi alterado ou removido. Cancele a edição e abra-o novamente para tentar outra vez.",
     "favoriteExists": "Esta configuração já está nos Favoritos. Cancele a edição para usá-la.",
     "favorites": "Favoritos",
+    "favoritesEmpty": "Ainda não há favoritos. Abra “Mais ajustes” em um modelo e salve a configuração que você mais usa. Ela aparecerá aqui.",
     "all": "Todos os modelos",
     "recommended": "Recomendado",
     "source": "Fonte",
@@ -141,10 +143,21 @@
       "expiringTotal": "{{percent}}% do total",
       "expiringTotalTokens": "{{percent}}% do total · ~{{tokens}} tokens"
     },
-    "brandTabs": "Filtrar por fabricante"
+    "brandTabs": "Filtrar por fabricante",
+    "addFavorite": "Adicionar aos favoritos",
+    "removeFavorite": "Remover dos favoritos",
+    "hostRoutedHarness": "Executar via harness de plugin",
+    "catalogDevice": "Catálogo de {{device}}",
+    "followDefault": "Seguir padrão",
+    "followTask": "Seguir tarefa",
+    "currentlyUsing": "Atualmente {{model}}",
+    "draftSourceUnavailable": "A fonte selecionada está indisponível. Escolha um modelo para esta tarefa.",
+    "draftModelUnavailable": "O modelo selecionado está indisponível. Escolha um modelo para esta tarefa.",
+    "moreSettings": "Mais ajustes…",
+    "subTabAll": "Todos"
   },
   "modelGroups": {
-    "title": "Grupos de modelos",
+    "title": "Modelos inteligentes",
     "routing": "Roteamento inteligente",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
@@ -195,17 +208,22 @@
     "picker": {
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",
       "switchUnavailable": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "switchUnavailableWhy": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Não foi possível trocar para “{{name}}”: {{reason}}",
+      "taskGone": "Não foi possível encontrar esta tarefa. Ela pode ter sido excluída ou arquivada.",
       "selectedRouteUnavailable": "A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.",
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionado.",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
       "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
-      "autoTab": "Auto",
+      "autoTab": "Modelos inteligentes",
       "routeDefault": "Padrão da rota",
       "followRoute": "Seguir a rota",
       "taskEffortHint": "Só esta tarefa",
       "draftEffortHint": "Só esta tarefa",
-      "customEffort": "Personalizado"
+      "allRoutes": "Todos",
+      "customRoutes": "Modelos inteligentes"
     },
     "anotherDevice": "Outro computador",
     "sourceRouteTitle_one": "{{name}} · Rota inteligente ({{count}} fonte)",

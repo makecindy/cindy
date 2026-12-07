@@ -26,28 +26,19 @@ let runPageTool:
 function setPluginPageToolRunner(runner: NonNullable<typeof runPageTool>): void {
   runPageTool = runner;
 }
-/** Same executor as plugin pages; answer components pass an already authorized grant. */
 async function runPluginSurfaceTool(grant: PluginPageCall, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
   if (!runPageTool) throw new Error('MCP_APP_HOST_NOT_READY');
   return runPageTool(grant, args, signal);
 }
-/** Cold-path projection rebuilt by the existing plugin lifecycle, never per message. */
 const hostEntries = new Map<string, { ghost: InstalledGhost; host: GhostHostUi; config: AppServerConfig; owner: string; fingerprint: string }>();
 function readPluginHostUi(instance: string) { return hostEntries.get(instance); }
 function listPluginHostUi() { return hostEntries.values(); }
-/** Registry belongs only to the App host, never to an Agent's MCP providers. */
 function refreshPluginApps(
   ghosts: InstalledGhost[],
   deps: {
     find(instance: string): InstalledGhost | null;
     evidence(instance: string): { packageSha256: string | null } | null;
     available(): boolean;
-    /**
-     * Single-pass live authorization check avoiding double receipt, market-ledger and
-     * migration-ledger reads. Returns `undefined` only when the instance registry cannot
-     * answer (degraded/unloaded) so callers may fall back to `find` + `evidence`; `null`
-     * is an authoritative rejection and never falls back.
-     */
     verify?(instance: string): (InstalledGhost & { packageSha256: string | null }) | null | undefined;
   },
 ): void {

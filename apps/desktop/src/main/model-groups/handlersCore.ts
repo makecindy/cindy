@@ -1,9 +1,5 @@
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
-/**
- * 模型组统一请求处理器(纯 Node，零 Electron 依赖，Desktop 与 Node Host 共用，见 architecture-invariants §5)。
- * 覆盖：get / set / resolve / commit / bind-session / unbind-session / get-session-binding / switch-offer / route-note / decisions。
- */
 import {
   MODEL_GROUP_LIMITS,
   modelGroupAccountId,
@@ -21,7 +17,9 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupDecisions } from './decisionLog.js';
 import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
@@ -45,15 +43,15 @@ export interface ModelGroupHandlersPorts {
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
-  /** Desktop commits an explicit deferred route under the same lock as a model pick and send. */
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   saveDeferredRouteChoice?(sessionId: string, selection: ModelGroupSelection, options: NonNullable<ReturnType<typeof sanitizeModelGroupDeferredChoice>>): Promise<void>;
-  cancelDeferredRouteChoice?(sessionId: string): Promise<boolean>;
-  /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
+  cancelDeferredRouteChoice?(sessionId: string, beforeMutation?: () => Promise<void>): Promise<boolean>;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
+
+const log = createLogger('model-groups:handlers');
 
 function sessionIdOf(value: Record<string, unknown>): string {
   const sessionId = value.sessionId;
@@ -85,10 +83,18 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
 
   const withSelectionLock = <T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>) =>
     ports.withSelectionLock ? ports.withSelectionLock(sessionId, work) : work(() => {});
-  const detachSession = (sessionId: string) => withSelectionLock(sessionId, async (assertCurrent) => {
-    const canceled = await ports.cancelDeferredRouteChoice?.(sessionId);
+  const detachSession = (sessionId: string, beforeMutation?: () => Promise<void>) => withSelectionLock(sessionId, async (assertCurrent) => {
+    const guard = async () => {
+      assertCurrent();
+      await beforeMutation?.();
+      assertCurrent();
+    };
+    const canceled = ports.cancelDeferredRouteChoice
+      ? await ports.cancelDeferredRouteChoice(sessionId, guard)
+      : await guard();
     assertCurrent();
-    return { ok: true, unbound: unbindModelGroupSession(sessionId) || canceled === true };
+    const unbound = unbindModelGroupSession(sessionId, undefined, { pendingChoiceChanged: canceled === true });
+    return { ok: true, unbound: unbound || canceled === true };
   });
 
   return {
@@ -98,7 +104,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const opts = rawOptions && typeof rawOptions === 'object' ? rawOptions as Record<string, unknown> : null;
       const includeSourceRoutes = opts?.includeSourceRoutes === true;
       const getOptions: ModelGroupGetOptions = includeSourceRoutes ? { includeSourceRoutes: true } : {};
-      // 远端旧控制端不要求 sourceRoutes，无需白等 2 秒远程目录读取；新控制端显式请求 includeSourceRoutes 时补齐。
       const runtime = ports.runtime();
       await runtime.refreshAutoModelGroupRoutes({ waitRemote: !remoteCaller || includeSourceRoutes });
       if (remoteCaller) return modelGroupsConfigForRemote(readModelGroupsConfig(), getOptions);
@@ -130,7 +135,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const sshHostId = typeof value.sshHostId === 'string' && value.sshHostId.trim() && value.sshHostId.trim().length <= 256
         ? value.sshHostId.trim()
         : undefined;
-      // 在 await 之前读：调用来源只在同步段里可靠。
       const remote = ports.isDeviceLink();
       const request: ModelGroupResolveRequest = {
         selection,
@@ -180,8 +184,8 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         return withSelectionLock(sessionId, async (assertCurrent) => {
           const current = await ports.readSessionTarget(sessionId);
           assertCurrent();
-          if (!current || current.status === 'deleted' || current.status === 'archived') {
-            throwIpcError('NOT_FOUND', 'Active task not found');
+          if (!current || current.status === 'deleted') {
+            throwIpcError('NOT_FOUND', 'Task not found');
           }
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -192,6 +196,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           }
           await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
           return { deferred: true as const };
+        }).catch((err: unknown) => {
+          log.warn('deferred route choice refused', { sessionId, code: isIpcError(err) ? err.code : undefined });
+          throw err;
         });
       }
       const route = value.route && typeof value.route === 'object' ? value.route as Record<string, unknown> : {};
@@ -222,10 +229,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 : {}),
             }
           : {};
-        // A same-engine ACP picker writes its concrete model before binding.
-        // Retire a previously staged route only after verifying that model on
-        // the owning host; a deferred cross-engine/location pick still uses
-        // the pending registry, and must not lose its intent here.
         const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
@@ -243,10 +246,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       });
     },
 
-    unbindSession(raw: unknown, assertLocal?: () => void) {
+    unbindSession(raw: unknown, assertLocal?: () => void, beforeMutation?: () => Promise<void>) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return detachSession(sessionIdOf(value));
+      return detachSession(sessionIdOf(value), beforeMutation);
     },
 
     async getSessionBinding(raw: unknown, assertLocal?: () => void): Promise<ModelGroupSessionBindingView | null> {
@@ -265,6 +268,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         binding: applied ? { ...applied, at: 0 } : entry,
         deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
         deferredEffort: saved?.choice.kind === 'route' ? saved.choice.options.effort : undefined,
+        deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
         pending,
@@ -274,7 +278,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      // providerGroupExhausted：新版控制端附带的只读事实(append-only，旧主机忽略)，只会让提议更保守。
       return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
         value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
     },

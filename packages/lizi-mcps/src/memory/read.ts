@@ -1,10 +1,3 @@
-/**
- * memory/read.ts — memory_read tool
- *
- * 读单条 memory 分片全文 (含 frontmatter + body). LLM 看到 MEMORY.md 索引后,
- * 想拿某个分片详细内容时调。
- */
-
 import { z } from 'zod';
 
 import { withStore } from './_shared.js';
