@@ -83,7 +83,7 @@ describe('ErrorBanner — Cindy AI 余额不足导流', () => {
   });
 
   it('不会把辅助审核模型的额度耗尽误导到主任务的 Cindy 充值入口', () => {
-    const error = '[AUTO_REVIEW_UNAVAILABLE] The automatic review model quota is exhausted; check usage or billing.';
+    const error = '[AUTO_REVIEW_UNAVAILABLE] budget_exceeded for the automatic review model; check usage or billing.';
     render(createElement(ErrorBanner, {
       error,
       onRetry: vi.fn(),
