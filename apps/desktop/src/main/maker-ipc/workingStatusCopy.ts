@@ -44,7 +44,6 @@ export function workingStatusPrompt(phase: WorkingPhase, locale: string, previou
 export function validateWorkingStatusCopy(raw: string, phase?: WorkingPhase): string | null {
   const text = validateTitleOutput(raw, 64);
   if (!text || /[<>`/\\\n\r\p{Cc}\p{Cf}]|https?:|mcp__|\b(?:tool|function|API)\b/iu.test(text)) return null;
-  // Definite completion/progress claims are never appropriate in busy chrome.
   if (/\d|已(?:经|完成|保存|找到|写入|記|记)|完成了|记住了|記住了|保存好了|搞定|成功|马上就好|\b(?:done|completed|finished|saved|stored|remembered|found|updated|successfully|percent)\b/iu.test(text)) return null;
   if (/已(?:删除|刪除|合并|合併|整理)|删除了|刪除了|合并了|合併了|整理好了|\b(?:deleted|removed|consolidated|organized|organised)\b/iu.test(text)) return null;
   if (phase && !hasPublicWorkingSubject(phase)) return null;
@@ -74,9 +73,6 @@ const SUBJECTS: Partial<Record<WorkingPhase, RegExp>> = {
 
 type Generate = (phase: WorkingPhase, previous: string | null, signal: AbortSignal) => Promise<string | null>;
 
-/** One attempt per semantic phase per product turn, independent of tool count.
- * Event changes abort obsolete work. Cached captions never cross a turn boundary.
- */
 export class WorkingStatusCopy {
   private phase: WorkingPhase | null = null;
   private controller: AbortController | null = null;

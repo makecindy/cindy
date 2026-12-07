@@ -12,11 +12,6 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
 
-/**
- * Host-owned model favorites store (same wire semantics as Desktop's renderer
- * modelFavorites.ts + modelFavoritesSync.ts). A Node Host has no renderer
- * localStorage, so favorites persist per owner in `host-model-favorites.json`.
- */
 interface HostFavoritesState {
   uidSeq: number;
   items: RemoteModelFavorite[];
@@ -73,7 +68,6 @@ function normalizeState(raw: unknown): HostFavoritesState {
       const { uid: _ignored, ...rest } = normalized;
       parsed.push({ item: rest, uid });
     } catch {
-      // Drop corrupt entries without losing the rest of the owner's list.
     }
   }
   const items: RemoteModelFavorite[] = parsed.map(({ item, uid }) => {
@@ -113,7 +107,6 @@ function projectWireItems(items: readonly RemoteModelFavorite[]): RemoteModelFav
   return items.filter(item => item.providerId.length <= MODEL_FAVORITE_TEXT_MAX_LENGTH);
 }
 
-/** Read this owner's wire-compatible favorites snapshot. */
 export async function getHostModelFavorites(): Promise<RemoteModelFavorite[]> {
   const scope = currentScope();
   const state = await store.read();
@@ -121,8 +114,10 @@ export async function getHostModelFavorites(): Promise<RemoteModelFavorite[]> {
   return projectWireItems(state.items);
 }
 
-/** Apply one atomic CAS mutation and return the persisted wire-compatible snapshot. */
-export async function applyHostModelFavorite(mutation: unknown): Promise<RemoteModelFavorite[]> {
+export async function applyHostModelFavorite(
+  mutation: unknown,
+  assertWritable?: () => void,
+): Promise<RemoteModelFavorite[]> {
   if (mutation === undefined) throwIpcError('INVALID_PARAMS', 'Favorite operation required');
   const scope = currentScope();
   let operation;
@@ -133,6 +128,7 @@ export async function applyHostModelFavorite(mutation: unknown): Promise<RemoteM
   }
   const next = await store.update(current => {
     assertScope(scope);
+    assertWritable?.();
     if (operation.kind === 'add') {
       const config = operation.item;
       const identity = configIdentity(config);

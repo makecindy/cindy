@@ -5,9 +5,10 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
 import { hasVoiceConversationLease } from '../lease.js';
 import { SpeechError } from '../speechError.js';
+import { nativeVoiceCallInstructions, type NativeVoiceCallReference } from '@cindy/maker-core';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
-import { CINDY_REALTIME_MODEL_ID } from '../../../shared/realtimeVoice.js';
+import { CINDY_REALTIME_MODEL_ID, type RealtimeVoiceGuide } from '../../../shared/realtimeVoice.js';
 import { resolveRealtimeConnection, type RealtimeConnection } from '../realtimeModels.js';
 
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
@@ -21,12 +22,21 @@ afterEach(async () => {
 async function fixture(
   protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'glm-realtime' = 'qwen-audio-realtime',
   rejectStatus?: number,
-  extraDeps?: { realtimeDialRetryDelaysMs?: readonly number[] },
+  onSessionUpdateOrExtraDeps?:
+    | ((socket: WebSocket, update: { event_id?: string; session: object }) => void)
+    | { realtimeDialRetryDelaysMs?: readonly number[] },
+  extraDepsArg?: { realtimeDialRetryDelaysMs?: readonly number[] },
 ) {
+  const onSessionUpdate =
+    typeof onSessionUpdateOrExtraDeps === 'function' ? onSessionUpdateOrExtraDeps : undefined;
+  const extraDeps =
+    typeof onSessionUpdateOrExtraDeps === 'object' ? onSessionUpdateOrExtraDeps : extraDepsArg;
+  const handshakeLocales: (string | undefined)[] = [];
   const server = new WebSocketServer({
     host: '127.0.0.1',
     port: 0,
-    verifyClient: (_info, done) => {
+    verifyClient: ({ req }, done) => {
+      handshakeLocales.push(req.headers['accept-language']);
       if (rejectStatus === undefined) done(true);
       else done(false, rejectStatus, 'fixture-response', { 'X-Fixture': 'fixture-header' });
     },
@@ -39,7 +49,7 @@ async function fixture(
   const dialogue = {
     start: vi.fn(async () => {}),
     end: vi.fn(async () => {}),
-    nativeContext: () => 'companion',
+    nativeContext: vi.fn<() => string | NativeVoiceCallReference>(() => 'companion'),
     beginNativeTurn: vi.fn(),
     nativeTurn: vi.fn(() => true),
     nativeHandoff: vi.fn(async () => true),
@@ -50,7 +60,10 @@ async function fixture(
     socket.on('message', (bytes) => {
       const e = JSON.parse(bytes.toString());
       received.push(e);
-      if (e.type === 'session.update') socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      if (e.type === 'session.update') {
+        if (onSessionUpdate) onSessionUpdate(socket, e);
+        else socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      }
     });
   });
   const deps = {
@@ -59,7 +72,6 @@ async function fixture(
     assertCompanion: vi.fn(async () => {}),
     models: () => [],
     createDialogue: () => dialogue as unknown as CompanionCallDialogue,
-    // The resolved route must override a forged/stale renderer protocol.
     realtimeConnection: (): RealtimeConnection => ({
       protocol,
       url: `ws://127.0.0.1:${address.port}`,
@@ -100,6 +112,7 @@ async function fixture(
     dialogue,
     selection,
     received,
+    handshakeLocales,
     server,
     send: (e: object) => peer.send(JSON.stringify(e)),
   };
@@ -127,6 +140,49 @@ it('uses the native production call entrance with exact ownership, mute generati
   await vi.waitFor(() => expect(hasVoiceConversationLease()).toBe(false));
   expect(f.dialogue.end).toHaveBeenCalledOnce();
   await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+});
+
+it.each(['accepted', 'rejected'] as const)('uses the refreshed guide on a new connection without granting another refresh (%s)', async outcome => {
+  const guide = (voice: string, max: number): RealtimeVoiceGuide => ({
+    voices: [{ id: voice, name: voice }], defaultVoiceId: voice,
+    speed: { min: 0.5, max, default: 1 }, tools: { supported: true },
+    inputTranscription: { supported: false },
+  });
+  let current = guide('old', 2);
+  const sockets: WebSocket[] = [];
+  const f = await fixture('openai-realtime', undefined, (socket, update) => {
+    sockets.push(socket);
+    if (sockets.length === 2) return socket.close(1011);
+    if (sockets.length === 1 || outcome === 'rejected') {
+      socket.send(JSON.stringify({
+        type: 'error', error: { code: 'realtime_guide_outdated', type: 'invalid_request_error',
+          param: 'session.audio.output.speed', event_id: update.event_id },
+      }));
+    } else socket.send(JSON.stringify({ type: 'session.updated', session: update.session }));
+  });
+  const readGuide = vi.fn(async (_id: string, force: boolean) => {
+    if (force) current = guide('new', 1.25);
+    return current;
+  });
+  const service = new VoiceConversationService({ ...f.deps, realtimeGuide: readGuide });
+  cleanups.unshift(async () => { await service.end(1); });
+  const selection = {
+    ...f.selection, providerId: 'xd', agent: undefined, modelId: 'cindy/example-voice', voice: 'old', speed: 2,
+  };
+  const start = service.start(1, selection);
+  if (outcome === 'accepted') await expect(start).resolves.toMatchObject({ callId: selection.callId });
+  else await expect(start).rejects.toThrow('realtime_guide_outdated');
+
+  expect(sockets).toHaveLength(3);
+  expect(sockets[0]).toBe(sockets[1]);
+  expect(sockets[2]).not.toBe(sockets[1]);
+  expect(f.received.filter(e => e.type === 'session.update').map(e => e.session.audio.output)).toEqual([
+    expect.objectContaining({ voice: 'old', speed: 2 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
+  ]);
+  expect(readGuide.mock.calls.map(([, force]) => force)).toEqual([false, true, false]);
+  expect(f.deps.emit.mock.calls.filter(([, event]) => event.event.type === 'error')).toHaveLength(outcome === 'rejected' ? 1 : 0);
 });
 
 it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket refusal', async (status) => {
@@ -159,16 +215,22 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
       providers: gateway ? BUNDLED_CATALOG.providers : [privateProvider],
     },
     gatewayAllowed: gateway,
+    gatewayModels: gateway ? [{
+      id: selection.modelId, mode: 'realtime', availability: 'available',
+      modalities: { input: ['audio'], output: ['audio'] },
+    }] : [],
     disabled: () => false,
     readKey: () => 'fixture-byok-key',
     gatewayConnection: () => ({ baseUrl, apiKey: 'fixture-gateway-key' }),
   }, selection);
 
+  f.dialogue.nativeContext.mockReturnValue({ companionName: 'Cindy', identity: '', locale: 'ja' });
   await expect(f.service.start(1, selection)).rejects.toThrow('realtime_unavailable');
+  expect(f.handshakeLocales).toEqual([gateway ? 'ja' : undefined]);
   expect(f.deps.log.warn).toHaveBeenCalledExactlyOnceWith('realtime session disconnected', {
     callId: selection.callId,
     provider: gateway ? 'xd' : 'custom',
-    requestedModel: gateway ? CINDY_REALTIME_MODEL_ID : 'custom',
+    requestedModel: 'custom',
     credentialSource: gateway ? 'gateway' : 'byok',
     protocol: 'openai-realtime',
     stage: 'websocket_handshake',
@@ -239,7 +301,14 @@ it('cancels a realtime audition before audio and releases the socket and voice l
   expect(hasVoiceConversationLease()).toBe(false);
 });
 
-it('runs native call and preview for an agentless Cindy AI Gateway realtime selection', async () => {
+it.each([
+  { locale: 'zh-TW', header: 'zh-TW' },
+  { locale: 'zh_CN', header: 'zh-CN' },
+  { locale: '', header: undefined },
+  { locale: undefined, header: undefined },
+  { locale: '*', header: undefined },
+  { locale: 'en\r\nother: value', header: undefined },
+])('sends the gateway handshake locale for calls only ($locale)', async ({ locale, header }) => {
   const f = await fixture('openai-realtime');
   const gatewaySelection = {
     mode: 'realtime' as const,
@@ -250,6 +319,13 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
     botId: 'buddy',
     sessionId: 'canonical',
   };
+  const connection = f.deps.realtimeConnection();
+  f.deps.realtimeConnection = () => ({
+    ...connection,
+    diagnostics: { provider: 'xd', requestedModel: gatewaySelection.modelId, credentialSource: 'gateway' },
+  });
+  const reference = { companionName: 'Cindy', identity: '', locale };
+  f.dialogue.nativeContext.mockReturnValue(reference);
   const preview = f.service.startPreview(1, { ...gatewaySelection, previewId: 'gw-sample', text: 'Hi' });
   await vi.waitFor(() => expect(f.received.map(e => e.type)).toEqual([
     'session.update', 'conversation.item.create', 'response.create',
@@ -263,6 +339,8 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
   expect(hasVoiceConversationLease()).toBe(true);
   const sessionUpdates = f.received.filter((e) => e.type === 'session.update');
   expect(sessionUpdates).toHaveLength(2);
+  expect(f.handshakeLocales).toEqual([undefined, header]);
+  expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(reference));
   expect(sessionUpdates[0].session.audio.input).toEqual({ turn_detection: null });
   expect(sessionUpdates[1].session.audio.input.transcription).toBeUndefined();
   expect(sessionUpdates[0].session.audio.output.speed).toBe(1.1);
@@ -278,12 +356,16 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   if (!address || typeof address === 'string') throw new Error('listener');
   const received: any[] = [];
   const peers: WebSocket[] = [];
+  const handshakeLocales: (string | undefined)[] = [];
+  const controllerLocale = 'zh-CN';
+  let callLocale = 'en';
   let nativeResultCb: ((taskId: string, text: string) => void) | undefined;
   let dropNextConnection = false;
   let holdNextSessionUpdate: (() => void) | undefined;
   let releaseNextSessionUpdate: (() => void) | undefined;
-  server.on('connection', (socket) => {
+  server.on('connection', (socket, request) => {
     peers.push(socket);
+    handshakeLocales.push(request.headers['accept-language']);
     if (dropNextConnection) {
       dropNextConnection = false;
       socket.terminate();
@@ -309,10 +391,10 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   const dialogue = {
     start: vi.fn(async () => {}),
     end: vi.fn(async () => {}),
-    nativeContext: () => ({ companionName: 'Cindy', locale: 'zh-CN', identity: '你是 Cindy' }),
+    nativeContext: () => ({ companionName: 'Cindy', locale: callLocale, identity: '你是 Cindy' }),
     nativeReconnectContext: vi.fn(() => ({
       companionName: 'Cindy',
-      locale: 'zh-CN',
+      locale: callLocale,
       identity: '你是 Cindy',
       callResumeTurns: [
         { role: 'user', content: '查一下这周的 PR' },
@@ -330,14 +412,16 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
     hasDictation: () => false,
     assertCompanion: async () => {},
     models: () => [],
-    createDialogue: (_sel, _emitRecord, onResult) => {
+    createDialogue: (_sel, _emitRecord, onResult, _onProgress, locale) => {
       nativeResultCb = onResult;
+      callLocale = locale ?? 'en';
       return dialogue as unknown as CompanionCallDialogue;
     },
     realtimeConnection: () => ({
       protocol: 'openai-realtime',
       url: `ws://127.0.0.1:${address.port}`,
       headers: {},
+      diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
     }),
     realtimeReconnectDelaysMs: [15, 15, 15],
     createProvider: vi.fn(async (): Promise<never> => {
@@ -365,10 +449,8 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
     sessionId: 'canonical',
     callId: 'reconnect-call',
   };
-  await service.start(1, selection);
+  await service.start(1, selection, { locale: controllerLocale });
 
-  // Force attempt 1 to fail dial and pause attempt 2 right before session.updated
-  // so we deterministically exercise the mid-reconnect window (including muting mid-reconnect).
   dropNextConnection = true;
   const attempt2Dialed = new Promise<void>((resolve) => {
     holdNextSessionUpdate = resolve;
@@ -390,9 +472,7 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
       event: { type: 'realtime-reconnecting', attempt: 2, maxAttempts: 3 },
     }),
   );
-  // Pending task result arrives while reconnecting -> must NOT be dropped!
   nativeResultCb?.('task-inflight', '本周合并了 3 个 PR');
-  // readSpeech during reconnect cleanly finishes without throwing.
   await expect(service.readSpeech(1, 'reconnect-call', 'old-item')).resolves.toEqual({
     pcm: expect.any(ArrayBuffer),
     done: true,
@@ -408,7 +488,6 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
       }),
     ),
   );
-  // Same call kept alive: no error event emitted, dialogue not ended, reconnect context sent.
   expect(emit).not.toHaveBeenCalledWith(
     1,
     expect.objectContaining({ event: expect.objectContaining({ type: 'error' }) }),
@@ -417,11 +496,12 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   expect(dialogue.nativeReconnectContext).toHaveBeenCalled();
   const sessionUpdates = received.filter((e) => e.type === 'session.update');
   expect(sessionUpdates).toHaveLength(2);
+  expect(handshakeLocales).toEqual([controllerLocale, controllerLocale, controllerLocale]);
+  expect(sessionUpdates[0].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeContext()));
+  expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeReconnectContext()));
   expect(sessionUpdates[1].session.instructions).toContain('查一下这周的 PR');
-  // Buffered task result delivered immediately after reconnect.
   const deliveredResult = received.find((e) => e.item?.content?.[0]?.text?.includes('本周合并了 3 个 PR'));
   expect(deliveredResult).toBeTruthy();
-  // Muted state restored: subsequent mic PCM is NOT forwarded over the new socket.
   const beforeAudio = received.filter((e) => e.type === 'input_audio_buffer.append').length;
   service.audio(1, 'reconnect-call', new ArrayBuffer(640), undefined, 1);
   await new Promise((r) => setTimeout(r, 30));
@@ -501,7 +581,6 @@ it('aborts realtime reconnect if connection config changes and falls back to err
     callId: 'exhaust-call',
   };
 
-  // Exhaust retries -> emits error after 2 attempts.
   const first = makeService(() => 'key-1');
   await first.service.start(1, selection);
   rejectAll = true;
@@ -517,7 +596,6 @@ it('aborts realtime reconnect if connection config changes and falls back to err
   ).toHaveLength(2);
   await first.service.end(1);
 
-  // Key rotation before reconnect -> aborts immediately without dialing a new socket.
   rejectAll = false;
   let key = 'key-1';
   const second = makeService(() => key);
@@ -611,11 +689,9 @@ it('runs local dictation ASR as a passive non-fatal subtitle sidecar on openai-r
   });
   await vi.waitFor(() => expect(onSegment).toHaveBeenCalled());
 
-  // Mic PCM feeds both realtime and the local ASR sidecar.
   service.audio(1, 'sidecar-call', new ArrayBuffer(640), undefined, 0);
   await vi.waitFor(() => expect(appendAudio).toHaveBeenCalled());
 
-  // Live draft streams to renderer; finalized utterance records into dialogue and forwards to renderer.
   const pushSegment = onSegment.mock.calls.at(-1)![0];
   pushSegment({ id: 'seg-1', text: '那 Anthropic', final: false });
   expect(emit).toHaveBeenCalledWith(
@@ -625,9 +701,6 @@ it('runs local dictation ASR as a passive non-fatal subtitle sidecar on openai-r
       event: { type: 'draft', text: '那 Anthropic' },
     }),
   );
-  // Reproduce a missed final subtitle like the Linux shard 5 failure: the timer
-  // fires 1ms before the wall-clock deadline with no more audio or ASR events.
-  // Keep the real service/input path and drive just the settlement clock.
   vi.useFakeTimers();
   const timerNow = Date.now;
   const wallClock = vi.spyOn(Date, 'now');
@@ -653,7 +726,6 @@ it('runs local dictation ASR as a passive non-fatal subtitle sidecar on openai-r
     }),
   );
 
-  // Sidecar error must degrade silently without emitting an error or ending the live realtime call!
   onEvent.mock.calls.at(-1)![0]({ type: 'error', message: 'asr disconnected' });
   await vi.waitFor(() => expect(stop).toHaveBeenCalled());
   expect(emit).not.toHaveBeenCalledWith(
@@ -663,9 +735,6 @@ it('runs local dictation ASR as a passive non-fatal subtitle sidecar on openai-r
   expect(hasVoiceConversationLease()).toBe(true);
 });
 
-// Regression (P0-3): an idle upstream close (1001) while muted must enter
-// zero-socket standby instead of reconnecting in an infinite 60s token-burning loop,
-// and seamlessly wake on either a background taskResult or user unmute.
 it('parks in muted standby on idle disconnect without reconnecting, then wakes on taskResult and unmute', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -750,7 +819,6 @@ it('parks in muted standby on idle disconnect without reconnecting, then wakes o
   });
   await service.setInputMuted(1, 'standby-call', true);
 
-  // Upstream closes with 1001 while muted -> parks in standby with ZERO reconnects or errors.
   peers[0].close(1001);
   await vi.waitFor(() =>
     expect(infoLog).toHaveBeenCalledWith(
@@ -770,7 +838,6 @@ it('parks in muted standby on idle disconnect without reconnecting, then wakes o
   );
   expect(hasVoiceConversationLease()).toBe(true);
 
-  // Wake path 1: background taskResult arrives during muted standby -> wakes once and delivers result while staying muted.
   nativeResultCb?.('task-standby-1', '后台巡检完成，无报错');
   await vi.waitFor(() => expect(peers).toHaveLength(2));
   await vi.waitFor(() =>
@@ -779,7 +846,6 @@ it('parks in muted standby on idle disconnect without reconnecting, then wakes o
     ).toBe(true),
   );
 
-  // Idle close again while still muted -> returns cleanly to standby.
   peers[1].close(1001);
   await vi.waitFor(() =>
     expect(
@@ -788,8 +854,6 @@ it('parks in muted standby on idle disconnect without reconnecting, then wakes o
   );
   expect(peers).toHaveLength(2);
 
-  // Unmute during a result-triggered wake must wait for session.updated before
-  // acknowledging that live microphone frames can be forwarded.
   nativeResultCb?.('task-standby-2', '另一项后台任务完成');
   await vi.waitFor(() => expect(acknowledgeWake).toBeDefined());
   const onUnmuted = vi.fn();
@@ -809,8 +873,6 @@ it('parks in muted standby on idle disconnect without reconnecting, then wakes o
   );
 });
 
-// Regression (P1-4): subtitle sidecar auto-recovers with bounded backoff and logs
-// safe diagnostic reason instead of permanently dying after a single error.
 it('auto-recovers the subtitle sidecar with bounded backoff and logs failure reasons', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -885,7 +947,6 @@ it('auto-recovers the subtitle sidecar with bounded backoff and logs failure rea
   });
   await vi.waitFor(() => expect(eventCallbacks).toHaveLength(1));
 
-  // Error #1 -> logs safe reason and retries automatically (#2).
   eventCallbacks[0]!({ type: 'error', message: 'transient hiccup' });
   await vi.waitFor(() => expect(eventCallbacks).toHaveLength(2));
   expect(infoLog).toHaveBeenCalledWith(
@@ -899,7 +960,6 @@ it('auto-recovers the subtitle sidecar with bounded backoff and logs failure rea
     }),
   );
 
-  // Error #2 -> retries (#3); Error #3 -> exhausts maxAttempts (willRetry: false) without looping.
   eventCallbacks[1]!({ type: 'disconnected' });
   await vi.waitFor(() => expect(eventCallbacks).toHaveLength(3));
   eventCallbacks[2]!({ type: 'error', message: 'still down' });
@@ -920,16 +980,11 @@ it('auto-recovers the subtitle sidecar with bounded backoff and logs failure rea
   expect(hasVoiceConversationLease()).toBe(true);
 });
 
-// Regression (P1-5): local dictation coordinates cleanly with active voice calls:
-// suspends uplink/sidecar on desktop call and restores prior mute state afterward,
-// leaves already-muted calls muted, does not disrupt remote mobile calls, and
-// keeps previews exclusive.
 it('suspends and resumes local realtime calls for dictation while preserving prior mute state', async () => {
   const f = await fixture('openai-realtime');
   await f.service.start(1, f.selection);
   expect(f.service.canSuspendForDictation()).toBe(true);
 
-  // Suspend unmuted local call -> emits dictation-suspended(true) and blocks audio uplink.
   expect(await f.service.suspendForDictation()).toBe(true);
   expect(f.deps.emit).toHaveBeenCalledWith(
     1,
@@ -944,7 +999,6 @@ it('suspends and resumes local realtime calls for dictation while preserving pri
   await new Promise((r) => setTimeout(r, 25));
   expect(f.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBe(audioCountBefore);
 
-  // Resume unmuted local call -> emits dictation-suspended(false) with fresh generation and restores uplink.
   await f.service.resumeFromDictation();
   expect(f.deps.emit).toHaveBeenCalledWith(
     1,
@@ -961,10 +1015,8 @@ it('suspends and resumes local realtime calls for dictation while preserving pri
     ),
   );
 
-  // If the user was already manually muted before dictation, resume keeps uplink muted!
   const beforeMuteAudioCount = f.received.filter((e) => e.type === 'input_audio_buffer.append').length;
   await f.service.setInputMuted(1, f.selection.callId, true);
-  // Wait for the 1s silence separator frame flushed by setMuted(true) to arrive.
   await vi.waitFor(() =>
     expect(f.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBeGreaterThan(
       beforeMuteAudioCount,
@@ -979,7 +1031,6 @@ it('suspends and resumes local realtime calls for dictation while preserving pri
   expect(f.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBe(mutedAudioCount);
   await f.service.end(1);
 
-  // Remote mobile call (string sender) is not suspended by local desktop dictation.
   f.deps.emit.mockClear();
   await f.service.start('remote:phone-1', { ...f.selection, callId: 'remote-call' });
   expect(f.service.canSuspendForDictation()).toBe(true);
@@ -991,9 +1042,6 @@ it('suspends and resumes local realtime calls for dictation while preserving pri
   await f.service.end('remote:phone-1');
 });
 
-// Regression: dictation that starts and ends before the initial realtime dial
-// settles must still emit dictation-suspended=false, otherwise the renderer keeps
-// capture and playback suspended for the rest of the call.
 it('emits dictation-suspended=false when dictation ends while the initial realtime dial is pending', async () => {
   const f = await fixture('openai-realtime');
   let releaseDialogue!: () => void;
@@ -1034,11 +1082,6 @@ it('emits dictation-suspended=false when dictation ends while the initial realti
   await f.service.end(1);
 });
 
-// Regression (#332/#333 gateway follow-up): verify HTTP 429 quota/x-should-retry
-// handshake denials stop retries across initial dial, reconnect, standby wake,
-// and preview without leaking raw upstream body text; verify transient 429 and
-// pre-ready 1011 WebSocket passthrough close retry once cleanly while 1008/4xxx
-// close codes never reconnect.
 it('stops retrying on gateway 429 quota or x-should-retry=false refusals and retries transient dial failures once', async () => {
   const quotaBody = JSON.stringify({
     error: {
@@ -1059,6 +1102,8 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     | 'preview-response-failed-quota';
   let mode: Mode = 'accept';
   let upgradeAttempts = 0;
+  const handshakeLocales: (string | undefined)[] = [];
+  const callLocale = 'fr';
   const peers: WebSocket[] = [];
   const wss = new WebSocketServer({ noServer: true });
   wss.on('connection', (socket) => {
@@ -1093,6 +1138,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   const httpServer = createServer();
   httpServer.on('upgrade', (req, socket, head) => {
     upgradeAttempts += 1;
+    handshakeLocales.push(req.headers['accept-language']);
     if (mode === 'quota-429') {
       const body = Buffer.from(quotaBody, 'utf8');
       socket.write(
@@ -1162,8 +1208,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   const dialogue = {
     start: vi.fn(async () => {}),
     end: vi.fn(async () => {}),
-    nativeContext: () => 'Cindy',
-    nativeReconnectContext: () => 'Cindy',
+    nativeContext: () => ({ companionName: 'Cindy', identity: '', locale: callLocale }),
     beginNativeTurn: vi.fn(),
     nativeTurn: vi.fn(() => true),
     nativeHandoff: vi.fn(async () => true),
@@ -1182,6 +1227,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
       protocol: 'openai-realtime',
       url: `ws://127.0.0.1:${address.port}`,
       headers: {},
+      diagnostics: { provider: 'xd', requestedModel: 'cindy/realtime-pro', credentialSource: 'gateway' },
     }),
     realtimeDialRetryDelaysMs: [0],
     realtimeReconnectDelaysMs: [0, 0, 0],
@@ -1210,7 +1256,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     sessionId: 'canonical',
   };
 
-  // 1. Initial dial 429 quota refusal: no retry, rejects quota_exceeded, emits quota error, no raw body leak.
   mode = 'quota-429';
   upgradeAttempts = 0;
   await expect(service.start(1, { ...baseSelection, callId: 'quota-dial' })).rejects.toThrow(
@@ -1237,7 +1282,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   expect(JSON.stringify(log.warn.mock.calls)).not.toContain('secret-tenant-token');
   expect(hasVoiceConversationLease()).toBe(false);
 
-  // 2. Preview 429 quota refusal & response.done(status=failed) billing code -> SpeechError('quota').
   upgradeAttempts = 0;
   await expect(
     service.startPreview(1, { ...baseSelection, previewId: 'quota-preview', text: 'Hi' }),
@@ -1249,7 +1293,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     service.startPreview(1, { ...baseSelection, previewId: 'quota-done-preview', text: 'Hi' }),
   ).rejects.toSatisfy((err: unknown) => err instanceof SpeechError && err.code === 'quota');
 
-  // 3. Non-quota 429 with x-should-retry: false, long Retry-After (>10s), and 302 redirect all stop without retrying.
   for (const [refusalMode, callId] of [
     ['non-quota-no-retry-429', 'no-retry-dial'],
     ['long-retry-after-429', 'long-retry-after-dial'],
@@ -1268,25 +1311,25 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     );
   }
 
-  // 4. Transient 429 without quota/x-should-retry=false retries once and connects cleanly.
   emit.mockClear();
   mode = 'transient-429-once';
   upgradeAttempts = 0;
   await service.start(1, { ...baseSelection, callId: 'transient-429-call' });
   expect(upgradeAttempts).toBe(2);
+  expect(handshakeLocales.slice(-2)).toEqual([callLocale, callLocale]);
   expect(emit).not.toHaveBeenCalledWith(
     1,
     expect.objectContaining({ event: expect.objectContaining({ type: 'error' }) }),
   );
   await service.end(1, 'transient-429-call');
 
-  // 5. Pre-ready NOVA 1011 WebSocket passthrough error retries once seamlessly and logs controlled closeReasonToken.
   emit.mockClear();
   log.warn.mockClear();
   mode = 'setup-1011-once';
   upgradeAttempts = 0;
   await service.start(1, { ...baseSelection, callId: 'nova-1011-call' });
   expect(upgradeAttempts).toBe(2);
+  expect(handshakeLocales.slice(-2)).toEqual([callLocale, callLocale]);
   expect(emit).not.toHaveBeenCalledWith(
     1,
     expect.objectContaining({ event: expect.objectContaining({ type: 'error' }) }),
@@ -1302,7 +1345,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     }),
   );
 
-  // 6. Active call drops (1001) -> reconnect attempt 1 hits 429 quota -> aborts immediately (1 attempt, not 3).
   emit.mockClear();
   mode = 'quota-429';
   upgradeAttempts = 0;
@@ -1317,7 +1359,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   expect(emit.mock.calls.filter(([, e]) => e.event.type === 'realtime-reconnecting')).toHaveLength(1);
   await service.end(1, 'nova-1011-call');
 
-  // 7. Muted standby wake hitting 429 quota aborts immediately without falling back to reconnect loop.
   emit.mockClear();
   mode = 'accept';
   await service.start(1, { ...baseSelection, callId: 'standby-quota-call' });
@@ -1341,7 +1382,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   expect(emit.mock.calls.filter(([, e]) => e.event.type === 'realtime-reconnecting')).toHaveLength(0);
   await service.end(1, 'standby-quota-call');
 
-  // 8. Active call closed with 1008 or 4xxx (e.g. 4008) does NOT trigger reconnect.
   for (const code of [1008, 4008]) {
     emit.mockClear();
     mode = 'accept';
@@ -1360,7 +1400,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     await service.end(1, callId);
   }
 
-  // 9. resumeFromDictation() after standby wake hits 429 quota must NOT start ASR sidecar or emit dictation-suspended=false.
   emit.mockClear();
   mode = 'accept';
   await service.start(1, { ...baseSelection, callId: 'dictation-standby-quota' });
@@ -1395,7 +1434,6 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   );
   await service.end(1, 'dictation-standby-quota');
 
-  // 10. resumeFromDictation() while reconnectRealtime is in flight must still emit dictation-suspended=false so the mic recovers.
   emit.mockClear();
   mode = 'accept';
   let holdReconnect!: () => void;
@@ -1414,12 +1452,10 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   });
   await service.start(1, { ...baseSelection, callId: 'dictation-reconnecting' });
   const origUpgradeListeners = httpServer.listeners('upgrade');
-  // Trigger active reconnect before suspending for dictation, then resume mid-reconnect.
   const waitingForHold = new Promise<void>((resolve) => {
     holdReconnect = resolve;
   });
   holdNextUpgrade = true;
-  // Drop active call -> enters reconnectRealtime; pause upgrade handler via custom listener before default listener runs.
   const defaultUpgrade = origUpgradeListeners[1] as (...args: any[]) => void;
   httpServer.off('upgrade', defaultUpgrade);
   httpServer.on('upgrade', (req, socket, head) => {
@@ -1449,4 +1485,109 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     ),
   );
   await service.end(1, 'dictation-reconnecting');
+});
+
+it('returns false from nativeChatSync while reconnecting and invokes requestChatSync after reconnect', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const sockets: WebSocket[] = [];
+  let releaseSecondHandshake!: () => void;
+  const secondHandshakeGate = new Promise<void>((resolve) => {
+    releaseSecondHandshake = resolve;
+  });
+  let secondHandshakeArrived!: () => void;
+  const waitForSecondHandshake = new Promise<void>((resolve) => {
+    secondHandshakeArrived = resolve;
+  });
+  server.on('connection', (socket) => {
+    const connIdx = sockets.length;
+    sockets.push(socket);
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update') {
+        if (connIdx === 1) {
+          secondHandshakeArrived();
+          void secondHandshakeGate.then(() => {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+            }
+          });
+        } else {
+          socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+        }
+      }
+    });
+  });
+
+  let capturedChatSync: ((update: { messages: Array<{ role: 'user'; text: string }>; state: null }) => unknown) | undefined;
+  const requestChatSync = vi.fn();
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: () => 'Cindy',
+    nativeReconnectContext: () => 'Cindy',
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(() => true),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+    requestChatSync,
+  };
+  const emit = vi.fn();
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: (_sel, _emit, _res, _prog, _loc, nativeChatSync) => {
+      capturedChatSync = nativeChatSync as typeof capturedChatSync;
+      return dialogue as unknown as CompanionCallDialogue;
+    },
+    realtimeConnection: () => ({
+      protocol: 'openai-realtime',
+      url: `ws://127.0.0.1:${port}`,
+      headers: {},
+    }),
+    realtimeReconnectDelaysMs: [20],
+    createProvider: vi.fn(async () => {
+      throw new Error('no sidecar');
+    }),
+    connection: vi.fn((): never => {
+      throw new Error('TTS must not start');
+    }),
+    fetch: vi.fn(),
+    emit,
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const s of server.clients) s.terminate();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  await service.start(1, {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'sync-receipt-call',
+  });
+  expect(capturedChatSync?.({ messages: [{ role: 'user', text: 'online' }], state: null })).toBe(true);
+
+  sockets[0]!.close(1001);
+  await waitForSecondHandshake;
+  expect(capturedChatSync?.({ messages: [{ role: 'user', text: 'mid-reconnect' }], state: null })).toBe(false);
+  releaseSecondHandshake();
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        callId: 'sync-receipt-call',
+        event: { type: 'realtime-reconnected' },
+      }),
+    ),
+  );
+  expect(requestChatSync).toHaveBeenCalledTimes(2);
 });

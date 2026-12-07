@@ -1,9 +1,18 @@
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers/provider-identity';
 import { isCodexGatewayWireModel } from '@cindy/model-providers/classification';
 import type { Provider } from '@cindy/model-providers/types';
-export type OpenAiAccountProvider = Pick<Provider, 'id' | 'auth'>;
+import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
+
+export type OpenAiAccountProvider = Pick<Provider, 'id' | 'auth' | 'subscriptionPool'>;
 export function isSessionOpenAiAccount(providerId: string | null | undefined, provider?: OpenAiAccountProvider): boolean {
-  return providerId === 'openai' || (!!provider && provider.id === providerId && isOpenAiSubscriptionProvider(provider));
+  if (isMobileSourceRouteProviderId(providerId)) return false;
+  return (
+    providerId === 'openai' ||
+    (!!provider &&
+      provider.id === providerId &&
+      !provider.subscriptionPool &&
+      isOpenAiSubscriptionProvider(provider))
+  );
 }
 import type { RemoteSession } from '@/session/types';
 import { isPreconditionFailedRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -14,7 +23,6 @@ export {
   summarizeSessionSpend,
 } from '@cindy/maker-shared/session-controls';
 
-/** Local ChatGPT quota controls are only relevant to local Codex subscription sessions. */
 export function canUseLocalCodexRateLimitControl(
   session: Pick<RemoteSession, 'agentKind' | 'model' | 'providerId' | 'remoteHostId'> | null,
   provider?: OpenAiAccountProvider,
@@ -28,7 +36,6 @@ export function canUseLocalCodexRateLimitControl(
     && !model.startsWith('xai/');
 }
 
-/** Legacy usage is safe only when the authoritative read failed for a non-identity reason. */
 export function shouldFallbackToLegacyCodexUsage(error: unknown): boolean {
   return !isPreconditionFailedRemoteError(error);
 }

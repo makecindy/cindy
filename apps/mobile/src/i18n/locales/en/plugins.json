@@ -395,6 +395,13 @@
     "failed": "Could not enable interactive pages. Check the connection and plugin version, then try again."
   },
   "openLinkHost": "Open {{host}}",
+  "structuredStatusRunning": "Running",
+  "structuredStatusQueued": "Queued",
+  "structuredStatusSuccess": "Succeeded",
+  "structuredStatusFailure": "Failed",
+  "structuredStatusWaiting": "Waiting",
+  "structuredStatusCancelled": "Cancelled",
+  "structuredStatusSkipped": "Skipped",
   "prStatus": {
     "checksFailed": "Failed",
     "checksPending": "Pending",
@@ -423,6 +430,18 @@
   "market": {
     "title": "Plugin marketplace",
     "installDestination": "Install to: {{device}}",
+    "categories": {
+      "label": "Filter plugins by category",
+      "all": "All categories",
+      "productivity": "Productivity",
+      "communication": "Communication",
+      "creative": "Creative",
+      "knowledge": "Search & knowledge",
+      "development": "Developer tools",
+      "assistant": "AI assistants",
+      "lifestyle": "Lifestyle",
+      "other": "Other"
+    },
     "filterLabel": "Filter plugins by source",
     "filter": {
       "all": "All",

@@ -4,7 +4,6 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createBrowserMcpServer } from '../browser/server.js';
 import { createComputerMcpServer } from '../computer/server.js';
-import { createSshMcpServer } from '../cindy_sshMcpServer.js';
 import { createCindyDocsMcpServer } from '../cindy_docsMcpServer.js';
 import { createXdtHelperHostTools, createXdtHelperMcpServer } from '../lizi_xdtHelperMcpServer.js';
 import { createLiziMcpProviders } from '../providers.js';
@@ -12,9 +11,6 @@ import { runWithLiziMcpSessionContext } from '../session-context.js';
 import type { HostToolRuntime } from '../host-tool-runtime.js';
 import type { LiziMcpSessionContext } from '../types.js';
 
-// Item 26, unit: actual server factories and validated handlers are callable
-// without an Agent Session. Existing MCP transport tests cannot detect a missing
-// in-process adapter or accidental inheritance of an ambient task's directory.
 const context: LiziMcpSessionContext = { agentKind: 'claude-code', workingDir: '',
   hostCaller: { kind: 'plugin', pluginId: 'service-test', dataOwnerId: 'owner', ownerGeneration: 1 } };
 context.getSessionContext = () => context;
@@ -50,17 +46,30 @@ describe('shared Host service adapters', () => {
     } finally { await runtime.close(); }
   });
 
-  it('uses the existing SSH pool and schema without returning authentication values', async () => {
-    const runtime = createSshMcpServer({
+  it('isolates SSH validation feedback on the shared Host provider', async () => {
+    const [provider] = createLiziMcpProviders({ ssh: {
       getPool: async () => ({ list: () => [], get: () => undefined }), ensureReady: async () => {},
       addHost: async () => {}, reloadConfig: async () => ({ diagnostic: null, warningCount: 0 }),
       redactSensitiveText: (_snapshot, text) => text,
-    }).hostTools;
+    } });
+    const runtime = provider!.toHostTools!(context);
+    let active: LiziMcpSessionContext | undefined = { ...context,
+      hostCaller: { ...context.hostCaller!, pluginId: 'second-plugin' },
+    };
+    const second = provider!.toHostTools!({ ...context, getSessionContext: () => active });
     try {
+      const first = await payload(runtime, 'ssh_host_status');
+      expect(first.data.schema).toBeDefined();
+      expect((await payload(runtime, 'ssh_host_status')).data.schema).toBeUndefined();
+      expect((await payload(second, 'ssh_host_status')).data.schema).toEqual(first.data.schema);
+      active = undefined;
+      for (let i = 0; i < 2; i++) {
+        expect((await payload(second, 'ssh_host_status')).data.schema).toEqual(first.data.schema);
+      }
       expect(await payload(runtime, 'ssh_list_hosts')).toMatchObject({ ok: true, hosts: [] });
       expect((await payload(runtime, 'ssh_exec', { command: 'pwd' })).errorCode).toBe('INVALID_ARGS');
       expect(runtime.describe('ssh_exec')?.category).toBe('ssh');
-    } finally { await runtime.close(); }
+    } finally { await Promise.all([runtime.close(), second.close()]); }
   });
 
   it('reads only the plugin document root and refuses traversal under an unrelated ambient task', async () => {
@@ -79,15 +88,6 @@ describe('shared Host service adapters', () => {
     } finally { await runtime.close(); await fs.rm(root, { recursive: true, force: true }); }
   });
 
-  // Test value:
-  // - Entry & observable result: createLiziMcpProviders().toHostTools() for cindy_helper, cindy_docs,
-  //   cindy_scheduler; verifies per-call ALS isolation under concurrent plugins and ambient tasks,
-  //   fail-closed revocation when getSessionContext returns undefined, and tool parity with McpServer.
-  // - Bug/rule basis: per-provider hostTools caching optimization + plugin-security-and-authoring.md §2-4.
-  // - Coverage gap: existing tests built single-use servers directly instead of reusing provider.toHostTools
-  //   across concurrent plugin callers with overlapping async boundaries.
-  // - Minimal failing input & tier: two concurrent plugin callers with distinct workingDir/hostCaller
-  //   suspended on a Promise barrier + outer ambient Agent ALS; unit tier.
   it('isolates concurrent plugin callers and ambient tasks on cached provider hostTools', async () => {
     const rootA = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-concurrent-a-'));
     const rootB = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-concurrent-b-'));
@@ -142,7 +142,6 @@ describe('shared Host service adapters', () => {
       };
       ctxB.getSessionContext = () => ctxB;
 
-      // Interleave plugin-a and plugin-b across an async suspension inside an unrelated ambient Agent ALS.
       const [resA, resB, docA, docB] = await runWithLiziMcpSessionContext(
         { agentKind: 'codex', workingDir: '/unrelated-agent', sessionId: 'ambient-task' },
         async () => {
@@ -172,8 +171,6 @@ describe('shared Host service adapters', () => {
       expect(JSON.stringify(docB)).toContain('beta');
       expect(JSON.stringify(docB)).not.toContain('alpha');
 
-      // Closing one call's wrapper must not break subsequent calls on the same provider,
-      // and a revoked getSessionContext must fail closed without leaking ambient ALS.
       const revokedCtx: LiziMcpSessionContext = {
         agentKind: 'claude-code',
         workingDir: rootA,

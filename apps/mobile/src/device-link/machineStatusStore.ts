@@ -105,8 +105,6 @@ export async function probeMachineStatus(
 
   const req: Promise<MachineStatusEntry> = (async (): Promise<MachineStatusEntry> => {
     try {
-      // Background invoke matches Desktop list_machines: read-only probe without
-      // putting the target computer into controlled state or competing with foreground writes.
       const raw = await invoke<unknown>(deviceId, MACHINE_STATUS_CHANNEL, [], {
         background: true,
         noResultCache: true,
@@ -132,8 +130,6 @@ export async function probeMachineStatus(
         setEntry(deviceId, next);
         return next;
       }
-      // Keep the last successful reading if a background refresh hits a transient failure,
-      // unless explicitly forced or no prior reading exists.
       const prior = entries.get(deviceId);
       if (!options.force && prior?.kind === 'ready') {
         probedAt.set(deviceId, fetchedAt);
@@ -155,10 +151,6 @@ export async function probeMachineStatus(
   return req;
 }
 
-/**
- * Bounded fan-out probe for the multi-computer list: probes at most 4 devices
- * concurrently so accounts with many online computers do not burst the shared relay.
- */
 export async function probeMachineStatuses(
   invoke: MachineStatusInvoker,
   deviceIds: readonly string[],
@@ -166,8 +158,6 @@ export async function probeMachineStatuses(
 ): Promise<void> {
   const unique = [...new Set(deviceIds.filter(Boolean))];
   if (unique.length === 0) return;
-  // 整批固定在发起时的账号;页面失焦/切后台(shouldContinue=false)或换账号后不再领取剩余设备,
-  // 已发出的请求照常结束。
   const owner = getMobileAuthOwner();
   const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
   let cursor = 0;

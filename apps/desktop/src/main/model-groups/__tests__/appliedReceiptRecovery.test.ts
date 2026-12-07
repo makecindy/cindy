@@ -1,7 +1,3 @@
-/** Unit: exercise the real SQLite runtime commit and JSON binding on the next send.
- * A restart or a failed unlink after that commit must preserve effort, retry settlement
- * and keep ordinary automatic routing independent of the earlier choice (#14225).
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import fs from 'node:fs';
@@ -9,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as schema from '../../localDb/schema';
-import { applyAgentSwitchToSessionRowWithPorts } from '../../localDb/agentSwitchRows';
+import { applyAgentSwitchToSessionRowWithPorts, persistProviderGroupRouteRow } from '../../localDb/agentSwitchRows';
 import {
   createSessionModelChoiceStore,
   finalizeAppliedSessionModelChoice,
@@ -93,7 +89,7 @@ beforeEach(() => {
   fx.file = path.join(dir, 'bindings.json');
   open();
   db.exec(
-    "CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,pending_model_choice TEXT,model TEXT,provider_id TEXT,agent_kind TEXT,agent_device_id TEXT,sdk_session_id TEXT,effort TEXT,fast_mode INTEGER,scheduled_model_baseline TEXT,permission_mode TEXT DEFAULT 'ask',updated_at INTEGER); INSERT INTO sessions(id,status,agent_kind,provider_id,model) VALUES('task','active','pi','a','A')",
+    "CREATE TABLE sessions(id TEXT PRIMARY KEY,status TEXT,pending_model_choice TEXT,model TEXT,provider_id TEXT,agent_kind TEXT,agent_device_id TEXT,orca_remote_lead TEXT,sdk_session_id TEXT,effort TEXT,fast_mode INTEGER,scheduled_model_baseline TEXT,permission_mode TEXT DEFAULT 'ask',updated_at INTEGER); INSERT INTO sessions(id,status,agent_kind,provider_id,model) VALUES('task','active','pi','a','A')",
   );
   db.close();
 });
@@ -102,6 +98,22 @@ afterEach(() => {
   if (db.open) db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+it('persists outstanding Worker providers with the route change', async () => {
+  open();
+  db.prepare("UPDATE sessions SET agent_device_id='A', orca_remote_lead=? WHERE id=?")
+    .run(JSON.stringify({ leadDeviceId: 'lead', leadSessionId: 'task', workerLabel: 'worker' }), sid);
+  await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b' });
+  await persistProviderGroupRouteRow(sid, { agentDeviceId: 'B', providerId: 'b2' });
+  const readPrevious = () => JSON.parse(db.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(sid) as string);
+  expect(readPrevious()).toMatchObject({ previousProviderDevices: ['A'] });
+  for (const device of ['A', null]) {
+    await applyAgentSwitchToSessionRowWithPorts(sid, { ...target, agentDeviceId: device }, rowPorts);
+  }
+  db.close();
+  open();
+  expect(readPrevious()).toMatchObject({ previousProviderDevices: ['A', 'B'] });
+});
+
 it.each([false, true])('preserves task effort after route commit, interruption=%s', async (interrupted) => {
   const { store, ports } = open();
   await store.write(sid, { kind: 'route', selection, options: { taskEffort: true, effort: 'high' } });
@@ -239,8 +251,6 @@ it('an already detached task returns false without a write failure', () => {
   expect(write).not.toHaveBeenCalled();
 });
 
-// An old receipt has no effort policy. Only an explicit reset may erase the
-// previous policy on an unchanged route; exercise the no-runtime-switch commit.
 it.each(['legacy', 'reset'] as const)('settles an unchanged route with a %s receipt', async (mode) => {
   const { store, ports } = open();
   expect(
@@ -273,10 +283,6 @@ it.each(['legacy', 'reset'] as const)('settles an unchanged route with a %s rece
   expect(readDisk().bindings[sid].taskEffortLevel).toBe(mode === 'legacy' ? 'high' : undefined);
 });
 
-// Regression (unit): when a scheduled model override leaves scheduled_model_baseline set,
-// a user's deferred smart-route choice must still resolve on normal send and atomically
-// clear the obsolete baseline (both switched and unchanged paths), while scheduled runs
-// with an active override keep skipping pre-send routing and preserve the deferred choice.
 it.each(['switch', 'unchanged', 'scheduled-override'] as const)(
   'handles deferred route choice with scheduled_model_baseline (%s)',
   async (mode) => {

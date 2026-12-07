@@ -1,15 +1,3 @@
-/**
- * 远程控制下新建任务:Agent 也能在第三台电脑运行(2026-10-09 用户反馈:新建任务时选了远程电脑,
- * 模型列表里选不到远程供应商,只有选本机才选得到;手机新建任务已经能选)。
- *
- * 场景:同账号 A(本机,控制端)、B(新任务建在这台)、C(开了「允许被远程调用」的电脑)。锁住
- * 草稿页与输入框的几条接线:
- *   1. 只有 B 的供应商目录带「允许被远程调用」标记(认得 create-session 的 agentDeviceId)时才开放,
- *      共享任务访客与 SSH 不开放;候选电脑去掉 B 本身,不并入 A 收到的分享;
- *   2. 选了 C 时草稿的模型目录跟着 C,B 的新建草稿记忆不被写进 C 的模型;
- *   3. 建任务时把 agentDeviceId 交给 B(普通发送与新建目标两条路径);
- *   4. 输入框的模型面板先列 B 的目录与它的镜像记忆,再列 C。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -28,7 +16,6 @@ describe('草稿页:建到被控电脑的任务也能选第三台电脑', () => 
     const block = draftRouteSource.slice(start, draftRouteSource.indexOf(';\n', start));
     expect(block).toContain('!isSharedTaskPeer(effectiveDeviceLinkDeviceId)');
     expect(block).toContain('controlledComputerSupportsRemoteAgent(deviceLinkHostProviders)');
-    // 已选好的另一台电脑在被控电脑目录暂时读不到时继续生效(不在两份目录之间来回重种)。
     expect(block).toContain('(draft.agentDeviceId != null && deviceLinkHostProviders.length === 0)');
     expect(draftRouteSource).toContain(
       'const { providers: deviceLinkHostProviders } = useDeviceProviders(effectiveDeviceLinkDeviceId);',
@@ -90,18 +77,14 @@ describe('草稿页:建到被控电脑的任务也能选第三台电脑', () => 
     expect(draftRouteSource).toContain(
       '() => (effectiveAgentDeviceId ? remoteAgentProviders(deviceProviders) : deviceProviders),',
     );
-    // 两次提交给被控电脑 + 默认来源解析。
     expect(draftRouteSource.split('deviceProviders: agentCatalogProviders,').length - 1).toBe(2);
     const initialProvider = draftRouteSource.indexOf('const chatInitialProviderId = useMemo');
     expect(initialProvider).toBeGreaterThan(0);
-    // 取整个 memo 块(到下一个顶层声明为止),不按固定长度截:块里多几行说明,
-    // 断言就会因为窗口不够而误报,那份接线本身没变。
     const providerMemo = draftRouteSource.slice(
       initialProvider,
       draftRouteSource.indexOf('\n  const ', initialProvider),
     );
     expect(providerMemo).toContain('effectiveSourceIdForModel(\n      targetSelectableProviders,');
-    // 远程协同(普通发送与新建目标)按同一份收窄。
     expect(
       draftRouteSource.match(/draftEnableOrcaOptions\(\s*effectiveCollab,\s*agentCatalogProviders,/g),
     ).toHaveLength(2);
@@ -126,9 +109,6 @@ describe('草稿页:建到被控电脑的任务也能选第三台电脑', () => 
   });
 
   it('普通发送与新建目标都把 agentDeviceId 交给被控电脑', () => {
-    // The final per-submit location includes a plugin override, or the original draft
-    // location when kept. Both create payloads must forward it; behavior is exercised
-    // by newMakerDraftSubmission.test.ts for absent/kept/changed/local routes.
     expect(draftRouteSource.split('agentDeviceId: routeAgentDeviceId,').length - 1).toBe(2);
   });
 

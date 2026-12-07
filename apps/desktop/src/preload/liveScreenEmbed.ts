@@ -8,14 +8,13 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-/** Device screen connections held by an app window; Main binds and checks everything. */
 export function createLiveScreenEmbedBridge(): LiveScreenEmbedBridge {
   return {
     open: (embedId, target) => ipcRenderer.invoke(LIVE_SCREEN_EMBED.OPEN, embedId, target),
     request: (embedId, generation, request, mediaAttempt) =>
       ipcRenderer.invoke(LIVE_SCREEN_EMBED.REQUEST, embedId, generation, request, mediaAttempt),
-    ice: (embedId, generation, mediaAttempt) =>
-      ipcRenderer.invoke(LIVE_SCREEN_EMBED.ICE, embedId, generation, mediaAttempt),
+    ice: (embedId, generation, mediaAttempt, direct) =>
+      ipcRenderer.invoke(LIVE_SCREEN_EMBED.ICE, embedId, generation, mediaAttempt, direct),
     close: (embedId) => ipcRenderer.invoke(LIVE_SCREEN_EMBED.CLOSE, embedId),
     channelReply: (embedId, generation, id, outcome) =>
       ipcRenderer.invoke(LIVE_SCREEN_EMBED.CHANNEL_REPLY, embedId, generation, id, outcome),
@@ -24,7 +23,6 @@ export function createLiveScreenEmbedBridge(): LiveScreenEmbedBridge {
   };
 }
 
-/** Relays a device screen's picture to the plugin page that draws it. */
 export function createLiveScreenRelayBridge(): LiveScreenRelayBridge {
   return {
     host: () => ipcRenderer.invoke(LIVE_SCREEN_RELAY.HOST),

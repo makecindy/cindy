@@ -21,14 +21,9 @@ import {
   withMenuLabels,
 } from './menu-row';
 
-// Menu text, weight, width reservation and the glide highlight live in menu-row.tsx
-// (DESIGN §4 Select & Dropdown), shared with the composer panels that keep their own shell.
 const ROW_BASE = `relative flex select-none items-center rounded-lg py-1.5 outline-none ${MENU_ROW_TEXT} ${MENU_ROW_MOTION} data-[disabled]:pointer-events-none data-[disabled]:opacity-50`;
-// Per-row focus fill (the transitioned background-color above), used only when the
-// panel's glide highlight is off or the caller styles its own highlight.
 const ROW_FOCUS_FILL = 'focus:bg-sidebar-item-hover';
 
-/** True inside a panel whose single glide highlight replaces per-row focus fills. */
 const MenuHighlightContext = React.createContext(false);
 
 function useRowHighlight(className: string | undefined) {
@@ -42,14 +37,11 @@ function useRowHighlight(className: string | undefined) {
 }
 
 type PanelHighlightProps = {
-  /** Shared glide highlight between rows (default on). Turn off to keep per-row focus fills. */
   hoverHighlight?: boolean;
 };
 
 type DropdownMenuOutsideGuardContextValue = {
-  /** Whether the menu is currently open (Content stays mounted in React while Presence hides it). */
   open: boolean;
-  /** True for default <DropdownMenu> (modal omitted): use Radix modal={false} + capture guard. */
   blockOutsideClick: boolean;
   close: () => void;
   triggerRef: React.MutableRefObject<HTMLElement | null>;
@@ -62,12 +54,6 @@ const DropdownMenuOutsideGuardContext = React.createContext<DropdownMenuOutsideG
   triggerRef: { current: null },
 });
 
-/**
- * 消费同一外部点击手势的后续 mousedown / pointerup / mouseup / click（在 DropdownMenuContent
- * 卸载后依然生效，避免 pointerdown 关菜单后松手触发底层按钮的 onClick，长按超过任意时长同样不穿透）。
- * 手势持续期间保持拦截，收到 click / pointercancel / window blur / 下一次新 pointerdown 或
- * 松手后的下一宏任务即解除；若起始节点已卸载或事件落在新打开的菜单内也立即自愈解除。
- */
 let disarmPendingSwallow: (() => void) | null = null;
 function armOutsideClickSwallow(downTarget: EventTarget | null): void {
   disarmPendingSwallow?.();
@@ -96,7 +82,6 @@ function armOutsideClickSwallow(downTarget: EventTarget | null): void {
   };
   const schedulePostReleaseDisarm = () => {
     if (releaseTimer !== null) return;
-    // pointerup / mouseup 之后，浏览器在同一手势尾部派发 click；若拖离未产生 click 则在下一宏任务解除。
     releaseTimer = setTimeout(disarm, 0);
   };
   const swallowMouseDown = (event: Event) => {
@@ -128,8 +113,6 @@ function armOutsideClickSwallow(downTarget: EventTarget | null): void {
       disarm();
       return;
     }
-    // 按 UI Events 规范，同一次按下-松手生成的 click 目标必为 downTarget 与 upTarget 的最近公共祖先，
-    // 因此必然与 downTarget 存在包含关系；互不相交的独立合成 click 不属于本次手势，直接解除并放行。
     if (
       downTarget instanceof Node &&
       event.target instanceof Node &&
@@ -144,7 +127,6 @@ function armOutsideClickSwallow(downTarget: EventTarget | null): void {
     disarm();
   };
   const onNextPointerDown = () => {
-    // 新一轮按下立即解除旧手势吞噬，不拦截新的交互。
     disarm();
   };
   document.addEventListener('mousedown', swallowMouseDown, true);
@@ -159,13 +141,6 @@ function armOutsideClickSwallow(downTarget: EventTarget | null): void {
   disarmPendingSwallow = disarm;
 }
 
-// 默认对 Radix 传 modal={false}，同时启用轻量 capture 阶段外部点击拦截：
-// - Radix modal={true} 会在打开瞬间往 <head> 注入 RemoveScroll <style> 并给 document.body 写
-//   继承属性 pointer-events:none，导致 Floating UI 测距与 FocusScope.autoFocusOnMount 连续
-//   触发两次全文档样式重算（2k-4k 节点）与全文档重排；
-// - 省略 modal 时使用非模态底层 + capture 拦截器消费关闭当次的外部 pointerdown/click，
-//   既做到零全文档样式失效，又阻止外部点击穿透误触底层按钮；
-// - 显式传 modal={false}（如悬停菜单）不加拦截；显式传 modal={true} 保持 Radix 原生模态。
 function DropdownMenu({
   modal,
   open: openProp,
@@ -212,10 +187,6 @@ function DropdownMenu({
   );
 }
 
-/**
- * 视口坐标锚点：把 0x0 的 position:fixed 触发器 portal 到 document.body（或指定全屏宿主），
- * 避免外层滚动容器加 contain:layout 后改变 fixed 的包含块、导致右键菜单坐标偏移。
- */
 function DropdownMenuFixedAnchor({
   x,
   y,
@@ -297,15 +268,6 @@ const DropdownMenuSubTrigger = React.forwardRef<
 });
 DropdownMenuSubTrigger.displayName = DropdownMenuPrimitive.SubTrigger.displayName;
 
-// SubContent 必须走 Portal 挂到 body,不能作为父 Content 的 DOM 后代原地渲染。
-// Radix 默认不给 SubContent 套 Portal,但我们的菜单 surface(共享默认与 MENU_CONTENT_CLASS
-// 都是 bg-[var(--cmd-palette-bg)])在 CINDY 毛玻璃主题下会拿到 `backdrop-filter: blur`
-// (globals.css 的 E4D 毛玻璃规则)。`backdrop-filter` 非 none 会让父 Content 成为
-// fixed 定位后代的 containing block,于是子菜单的 Popper wrapper(position:fixed)不再
-// 逃逸到外层 popper wrapper,而是被父 Content 的 `overflow-hidden` 裁掉 —— 表现为
-// 「点了移动到项目/子菜单没反应」。Portal 到 body(无 filter、无 overflow 裁剪)可根治,
-// 与 DropdownMenuContent 自身已 Portal 的做法一致。删除此 Portal 会让子菜单在毛玻璃
-// 主题下重新消失。
 const DropdownMenuSubContent = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.SubContent>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.SubContent> & PanelHighlightProps
@@ -332,7 +294,6 @@ DropdownMenuSubContent.displayName = DropdownMenuPrimitive.SubContent.displayNam
 const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & PanelHighlightProps & {
-    /** Optional top-layer host, e.g. a menu above native fullscreen media. */
     portalContainer?: HTMLElement | null;
   }
 >(
@@ -370,7 +331,6 @@ const DropdownMenuContent = React.forwardRef<
         if (!(target instanceof Node)) return false;
         const content = contentElRef.current;
         if (content?.contains(target)) return true;
-        // 含子菜单（DropdownMenuSubContent）与任意打开中的 Radix 菜单内容。
         if (target instanceof Element && target.closest('[data-radix-menu-content]')) return true;
         const trigger = outsideGuard.triggerRef.current;
         if (trigger?.contains(target)) return true;
@@ -397,8 +357,6 @@ const DropdownMenuContent = React.forwardRef<
 
       const onDocumentPointerDown = (event: PointerEvent) => {
         if (isInsideMenuOrTrigger(event.target)) return;
-        // 右键（含 macOS Ctrl+左键）允许关闭旧菜单并把 contextmenu 正常送达新目标，
-        // 保持跨行/跨元素右键重定位右键菜单的交互流畅。
         const isContextClick = event.button === 2 || (event.button === 0 && event.ctrlKey);
         if (isContextClick) {
           outsideGuard.close();
@@ -422,11 +380,21 @@ const DropdownMenuContent = React.forwardRef<
           ref={mergedRef}
           {...{ [MENU_PANEL_ATTR]: '' }}
           sideOffset={sideOffset}
-          onPointerDownOutside={onPointerDownOutside}
+          onPointerDownOutside={(event) => {
+            onPointerDownOutside?.(event);
+            const { button, ctrlKey, target } = event.detail.originalEvent;
+            if (
+              outsideGuard.blockOutsideClick &&
+              button === 0 &&
+              !ctrlKey &&
+              target instanceof Node &&
+              outsideGuard.triggerRef.current?.contains(target)
+            ) {
+              event.preventDefault();
+            }
+          }}
           onFocusOutside={(event) => {
             onFocusOutside?.(event);
-            // 与 Radix MenuRootContentModal 对齐：默认菜单不因异步/程序化焦点回退（如上一个
-            // 弹窗关闭后的 requestAnimationFrame(returnFocus)）而意外关闭。
             if (outsideGuard.blockOutsideClick) event.preventDefault();
           }}
           onInteractOutside={onInteractOutside}
@@ -452,7 +420,6 @@ const DropdownMenuItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Item>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> & {
     inset?: boolean;
-    /** Destructive action: the single menu danger red. */
     variant?: 'default' | 'danger';
   }
 >(({ className, inset, variant = 'default', asChild, children, ...props }, ref) => {
@@ -482,11 +449,6 @@ DropdownMenuItem.displayName = DropdownMenuPrimitive.Item.displayName;
 const DropdownMenuCheckboxItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.CheckboxItem>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem> & {
-    /**
-     * `start` (default): the shared leading check column. `none`: the row keeps the
-     * checkbox semantics (menuitemcheckbox + aria-checked) while the caller draws its
-     * own checked mark, e.g. an approved trailing slot (DESIGN.md §4 Select & Dropdown).
-     */
     indicator?: 'start' | 'none';
   }
 >(({ className, children, checked, indicator = 'start', ...props }, ref) => {
@@ -579,7 +541,6 @@ const DropdownMenuLabel = React.forwardRef<
 ));
 DropdownMenuLabel.displayName = DropdownMenuPrimitive.Label.displayName;
 
-// Separators use the Board divider --cmd-palette-border, the panel border colour.
 const DropdownMenuSeparator = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Separator>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Separator>
@@ -592,7 +553,6 @@ const DropdownMenuSeparator = React.forwardRef<
 ));
 DropdownMenuSeparator.displayName = DropdownMenuPrimitive.Separator.displayName;
 
-// Shortcuts stay at 400 while their row turns 500, so the key hint never shifts.
 function DropdownMenuShortcut({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) {
   return (
     <span

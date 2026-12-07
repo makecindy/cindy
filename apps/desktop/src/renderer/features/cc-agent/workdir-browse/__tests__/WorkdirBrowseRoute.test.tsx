@@ -57,9 +57,6 @@ beforeEach(() => {
   discardDraft('file-task'); state.cleanupAttachments.mockClear(); state.onClose = null;
 });
 afterEach(() => { discardDraft('file-task'); cleanup(); });
-// #9794: previous tests only scanned source. Render the real route and invoke
-// the session tab's actual close callback. Unit; one draft is the minimum input.
-// Unrelated file/chat views are stubs, composerDraftStore and callback are real.
 describe('file-view session tab archive', () => {
   it.each(['archive', 'cancel', 'failure', 'archive-discard', 'cancel-discard', 'failure-discard'] as const)('keeps unsent content after %s', async (outcome) => {
     saveDraft('file-task', draft);

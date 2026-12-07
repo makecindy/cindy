@@ -6,12 +6,12 @@ import type { FeishuIM } from '@cindy/im';
 import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
 import { DesktopNotifier } from '../notifier.desktop';
+import { getResolvedMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
 }));
 
-// 手机推送真实实现在 device-link host(依赖 electron/ws 全家桶),这里只验分发。
 vi.mock('../../device-link', () => ({
   getMobileNotifyGeneration: vi.fn(() => 7),
   sendMobileSessionNotify: vi.fn(() => true),
@@ -187,21 +187,16 @@ describe('DesktopNotifier desktop status mapping', () => {
     },
   );
 
-  // 测试价值：生产入口 ScheduleNotifier.notify 需把已配置的单次 run 通知送入手机出口；
-  // Bug #10944；此前只断言手机发送发生，未验证携带独立 run 身份及 attention 豁免；
-  // 最小失败输入为 run.id=run-1 且桌面全局 toast 关闭；tier=unit；单独运行 2.60s。
   it('does not show a scheduler toast when the shared desktop gate is closed', async () => {
     const { notifier } = createNotifier({ shouldNotifyDesktop: () => false });
 
     await notifier.notify(schedule, run('success'));
 
     expect(showDesktopSessionEvent).not.toHaveBeenCalled();
-    // 手机推送不受桌面开关影响(手机端自持开关;发送侧防打扰在 device-link 收口)
     expect(sendMobileSessionNotify).toHaveBeenCalledWith({
       sessionId: 'session-1',
       title: '每日检查',
       kind: 'done',
-      // notify() 入口(任何 await 之前)捕获的链路代次,原样透传
       generation: 7,
       eventId: 'schedule-run:run-1',
       attentionExempt: true,
@@ -402,4 +397,41 @@ it.each(['failed', 'success'] as const)('does not notify a replacement account a
   expect(showDesktopSessionEvent).not.toHaveBeenCalled();
   expect(sendMarkdownText).not.toHaveBeenCalled();
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+it('includes a localized subscription-limit failure reason in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const futureReset = Date.now() + 86_400_000;
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    {
+      ...run('failed'),
+      errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+    },
+  );
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.objectContaining({
+      title: schedule.name,
+      kind: 'error',
+      body: expect.any(String),
+    }),
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body?.trim().length).toBeGreaterThan(0);
+  expect(payload?.body).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+});
+
+it('names a plugin-engine refusal instead of a model outage in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    { ...run('failed'), errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body).toBe(
+    t('ccAgent.sidebar.inbox.health.automationPluginEngineDesc', getResolvedMainLocale()),
+  );
 });

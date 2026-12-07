@@ -19,7 +19,6 @@ afterEach(() => {
   rmSync(fixture.directory, { recursive: true, force: true });
 });
 
-// Unit: persisted per-device safety overrides must survive reread without changing legacy toggles.
 it('loads legacy toggles, persists a per-computer duration, and removes the default override', async () => {
   const file = join(fixture.directory, 'remote-desktop-viewer.json');
   const key = createHash('sha256').update('computer').digest('hex');
@@ -48,9 +47,6 @@ it('preserves never and rejects invalid durations before writing', async () => {
   );
   expect(readViewerPreferences('computer').idleTimeoutMinutes).toBe(0);
 });
-// Unit: default-on protection must not become a frozen override when another field is saved,
-// while an explicit toggle choice is kept even when it equals today's default. The old writer
-// dropped values equal to the default, so a later default flip silently overrode them.
 it.each([false, true])(
   'defaults protection on and persists explicit toggle choices, including %s',
   async (enabled) => {
@@ -73,3 +69,27 @@ it.each([false, true])(
     expect(readViewerPreferences('other')).toMatchObject({ privacyScreen: true, lockOnExit: true });
   },
 );
+
+it('persists per-device connectionRoute, clears default auto, and ignores invalid values', async () => {
+  const file = join(fixture.directory, 'remote-desktop-viewer.json');
+  expect(readViewerPreferences('computer').connectionRoute).toBe('auto');
+  await writeViewerPreferences('computer', { connectionRoute: 'relay' });
+  expect(readViewerPreferences('computer').connectionRoute).toBe('relay');
+  expect(readViewerPreferences('other').connectionRoute).toBe('auto');
+  expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([
+    { connectionRoute: 'relay' },
+  ]);
+  await writeViewerPreferences('computer', { connectionRoute: 'direct' });
+  expect(readViewerPreferences('computer').connectionRoute).toBe('direct');
+  await writeViewerPreferences('computer', { connectionRoute: 'auto' });
+  expect(readViewerPreferences('computer').connectionRoute).toBe('auto');
+  expect(Object.values(JSON.parse(readFileSync(file, 'utf8')))).toEqual([{}]);
+  const stored = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
+  const key = Object.keys(stored)[0]!;
+  stored[key] = { connectionRoute: 'bogus' };
+  writeFileSync(file, JSON.stringify(stored));
+  expect(readViewerPreferences('computer').connectionRoute).toBe('auto');
+  await expect(
+    writeViewerPreferences('computer', { connectionRoute: 'bogus' as 'auto' }),
+  ).rejects.toThrow('INVALID_REQUEST');
+});

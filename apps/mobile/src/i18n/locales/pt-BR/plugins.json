@@ -397,6 +397,13 @@
     "failed": "Não foi possível ativar as páginas interativas. Verifique a conexão e a versão do plugin e tente novamente."
   },
   "openLinkHost": "Abrir {{host}}",
+  "structuredStatusRunning": "Em execução",
+  "structuredStatusQueued": "Na fila",
+  "structuredStatusSuccess": "Concluído",
+  "structuredStatusFailure": "Falhou",
+  "structuredStatusWaiting": "Aguardando",
+  "structuredStatusCancelled": "Cancelado",
+  "structuredStatusSkipped": "Ignorado",
   "prStatus": {
     "checksFailed": "Falhas",
     "checksPending": "Pendentes",
@@ -425,6 +432,18 @@
   "market": {
     "title": "Marketplace de plugins",
     "installDestination": "Instalar em: {{device}}",
+    "categories": {
+      "label": "Filtrar plugins por categoria",
+      "all": "Todas as categorias",
+      "productivity": "Produtividade",
+      "communication": "Comunicação",
+      "creative": "Criação",
+      "knowledge": "Pesquisa e conhecimento",
+      "development": "Desenvolvimento",
+      "assistant": "Assistentes de IA",
+      "lifestyle": "Estilo de vida",
+      "other": "Outros"
+    },
     "filterLabel": "Filtrar plugins por origem",
     "filter": {
       "all": "Todas",

@@ -1,16 +1,3 @@
-/**
- * 设置 → 模型供应商里「自己其他电脑开放的插件引擎」：同账号、在线、允许远程控制的电脑上，
- * 由插件提供、并在那台电脑上打开了「允许被远程调用」的引擎(docs/plans/acp-plugin-bridge.md 第三期)。
- * 也就是新建任务时模型列表里以「引擎 · 电脑名」列出的那些。
- *
- * 行式与详情同自己其他电脑上的普通供应商(OwnRemoteProviders)对齐：图标带远程角标，名字后带「插件」标识，
- * 所在电脑只写在悬停提示里；点开在右栏看所在电脑、状态、那台电脑上该账号的用量与开放的模型，
- * 支持在本机隐藏 / 停用，开放分享或已建立分享的引擎提供「远程与分享」管理入口。
- *
- * 读取与模型选择器共用同一份按电脑缓存(useDevicesPluginEngines)：页面打开时向每台电脑各读一次
- * 只读的 `maker:list-plugin-engines`(15 秒内已读过的不再读)，之后只给新出现的电脑补读，不轮询。
- * 用量只在打开某一项详情、且那台电脑说明该引擎会上报用量时读，与任务里的用量标签共用一分钟内的读取。
- */
 import { Eye, EyeOff, MoreHorizontal, Power } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -39,11 +26,16 @@ import { cn } from '@/lib/utils';
 
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { PluginEngineUsage, PluginHarnessTag, PluginTag } from './PluginEngineProviders';
-import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
+import { ProviderAccountHeader } from './ProviderAccountHeader';
+import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { ReadOnlyProviderModelSection } from './ReadOnlyProviderModels';
+import {
+  computeSettingsAccountsPool,
+  PoolQuotaSummaryBanner,
+  SubscriptionCapacityStrip,
+} from './SubscriptionCapacityStrip';
 
 export interface OwnRemotePluginEngine {
-  /** 左栏选中态的键；带前缀，不会与本机引擎的键相同。 */
   key: string;
   deviceId: string;
   deviceName: string;
@@ -60,17 +52,12 @@ const AVATAR_STYLE = {
   color: 'var(--settings-integration-avatar-icon)',
 } as const;
 
-/**
- * 在线的同账号电脑开放给这台电脑的插件引擎，按电脑、再按那台电脑的引擎顺序排列。
- * `devices` 用设置页已有的那份可控电脑列表(useOwnRemoteProviderList().devices)，不再另订一份。
- */
 export function useOwnRemotePluginEngines(
   devices: readonly ControllableDevice[],
   active = true,
 ): readonly OwnRemotePluginEngine[] {
   const deviceIds = useMemo(() => active ? devices.map((device) => device.deviceId) : [], [active, devices]);
   const { catalogues, read } = useDevicesPluginEngines(deviceIds, true);
-  // 这次打开页面已经读过的电脑。电脑离线后移出，再上线时重新读；换账号后全部重新读。
   const readRef = useRef<{ owner: DataOwnerGeneration; ids: Set<string> } | null>(null);
   const owner = getDataOwnerGeneration();
   useEffect(() => {
@@ -107,7 +94,6 @@ function RemoteEngineIcon({ engine, size }: { engine: PluginEngineView; size: nu
   );
 }
 
-/** 左栏里的远程插件引擎行：与远程供应商同一行式，不参与拖动排序。 */
 export function OwnRemotePluginEngineRows({
   entries,
   selectedKey,
@@ -164,16 +150,13 @@ export function OwnRemotePluginEngineRows({
   );
 }
 
-/**
- * 右栏：自己另一台电脑开放的一个插件引擎。引擎本身配置仍在那台电脑上做，这里提供与普通远程供应商一致的
- * 本机隐藏 / 停用菜单；支持跨账号分享或已建立分享时提供「远程与分享」入口，进入该电脑的分享管理页。
- * 打开时与模型选择器同一时机请那台电脑的插件重新上报模型(按电脑 60 秒冷却)，新列表随复读回来。
- */
 export function OwnRemotePluginEngineDetail({
   entry,
+  taskUsage,
   pendingShareRequests = 0,
   onManage,
 }: {
+  taskUsage?: ProviderTaskUsage;
   entry: OwnRemotePluginEngine;
   pendingShareRequests?: number;
   onManage?: () => void;
@@ -189,31 +172,12 @@ export function OwnRemotePluginEngineDetail({
     () => engine.models.map((model) => ({ id: model.id, name: model.displayName || model.id })),
     [engine.models],
   );
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name, pluginModels: models });
   return (
-    <div data-testid="own-remote-plugin-engine-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className={PROVIDER_PANE_HEADER_CLASS}>
-        <div className="flex flex-wrap items-center gap-3 gap-y-2">
-          <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>
-              <RemoteEngineIcon engine={engine} size={18} />
-            </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="min-w-0 truncate text-14 font-medium leading-tight"
-                  style={{ color: engine.suspended ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
-                >
-                  {engine.name}
-                </span>
-                <PluginTag size="detail" />
-                <PluginHarnessTag engine={engine} />
-              </div>
-              <span className="truncate text-13 leading-tight" style={{ color: 'var(--settings-integration-subtitle)' }}>
-                {entry.deviceName}
-              </span>
-            </div>
-          </div>
-          <span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+    <div ref={taskHeader.rootRef} data-testid="own-remote-plugin-engine-detail" className="flex min-h-0 flex-1 flex-col">
+      <ProviderAccountHeader icon={<RemoteEngineIcon engine={engine} size={18}/>} title={engine.name} titleMuted={engine.suspended} subtitle={entry.deviceName} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}
+        usageStatus={taskHeader.usageStatus}
+        actions={<><span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             <span
               aria-hidden="true"
               className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -227,22 +191,23 @@ export function OwnRemotePluginEngineDetail({
           </span>
           {onManage && (
             <ProviderShareEntryButton groupSize={null} pendingCount={pendingShareRequests} onOpen={onManage} />
-          )}
-          <DropdownMenu>
+          )}</>}
+        overflowMenu={(collapsed) => <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.providers.detail.moreActionsAria')}>
-                <button
+                <button data-provider-tasks-overflow-trigger
                   type="button"
                   aria-label={t('settings.providers.detail.moreActionsAria')}
                   data-settings-search-action="Open the remote provider actions menu"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
+                  className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
-                  <MoreHorizontal size={18} />
+                  <MoreHorizontal size={18} />{taskHeader.runningDot(collapsed)}
                 </button>
               </Tip>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
+              {taskHeader.menuItem(collapsed)}
               <DropdownMenuItem
                 disabled={!disable.available}
                 onClick={() => {
@@ -276,9 +241,9 @@ export function OwnRemotePluginEngineDetail({
                 )}
               </DropdownMenuItem>
             </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
+          </DropdownMenu>}
+      />
+      {taskHeader.dialog}
 
       <div
         data-testid="provider-detail-scroll"
@@ -317,13 +282,8 @@ export function OwnRemotePluginEngineDetail({
   );
 }
 
-/** 与 OwnRemoteProviderQuota 一致：账号列表长时间未回包时允许回退单账号默认卡。 */
 const REMOTE_ACCOUNTS_LOADING_GRACE_MS = 8_000;
 
-/**
- * 自己另一台电脑上插件引擎的账号与用量：插件声明支持多账号时，经既有 `maker:subscription-accounts`
- * 只读列出该电脑上的每个活跃账号与各自用量；不支持多账号或旧电脑不支持时回退单账号 `PluginEngineUsage`。
- */
 function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine }) {
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
@@ -387,7 +347,11 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                 ...(plan ? { planLabel: plan } : {}),
               }}
               nowMs={nowMs}
-            />
+            >
+              {!account.apiKey && account.capacity?.length ? (
+                <SubscriptionCapacityStrip estimates={account.capacity} locale={i18n.language} />
+              ) : null}
+            </QuotaHoverCard>
           </div>
         );
       }
@@ -427,6 +391,14 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
       );
     }
 
+    const remotePool = computeSettingsAccountsPool(
+      accounts.map((item) => item.account),
+      engine.providerId,
+      nowMs,
+    );
+    const shareById = new Map(
+      (remotePool?.members ?? []).map((member) => [member.id, member.sharePercent]),
+    );
     return (
       <div
         data-testid="provider-usage-module"
@@ -444,6 +416,7 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
             {accounts.length}
           </span>
         </div>
+        <PoolQuotaSummaryBanner pool={remotePool} nowMs={nowMs} className="mx-4 mb-2 mt-1.5" />
         <QuotaWindowSubgridContext.Provider value={true}>
           <div className={cn('grid gap-x-4 px-1', QUOTA_WINDOW_COLUMNS)}>
             {accounts.map(({ account, number }, index) => {
@@ -482,6 +455,11 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                     >
                       {accountName}
                     </span>
+                    {remotePool?.hasWeightedCapacity && (shareById.get(account.id) ?? 0) > 0 && (
+                      <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
+                        {t('modelGroups.balance.memberShare', { percent: shareById.get(account.id)! })}
+                      </span>
+                    )}
                     {status && (
                       <span
                         title={status}
@@ -501,7 +479,11 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                     )}
                   </div>
                   {hasUsage && usage && (
-                    <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs} />
+                    <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs}>
+                      {!account.apiKey && account.capacity?.length ? (
+                        <SubscriptionCapacityStrip estimates={account.capacity} locale={i18n.language} />
+                      ) : null}
+                    </QuotaHoverCard>
                   )}
                 </div>
               );

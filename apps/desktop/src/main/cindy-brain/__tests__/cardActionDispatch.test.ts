@@ -1,9 +1,3 @@
-/**
- * cardActionDispatch.test.ts — 交互卡按钮点击派发单测(纯 DI,无 Electron)。
- * 覆盖:载荷校验、归属解析(内存优先/持久兜底/查无拒)、卡槽校验、wake+投递、
- * 投递失败折叠、fire-and-forget 不抛。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../cardActionDispatch';
@@ -71,7 +65,7 @@ describe('cardActionDispatch owner boundary', () => {
     const { dispatcher, sendToGhost } = makeDispatcher({ resolveLiveInfo: () => ({ ghostId: 'cindy-mivo', sessionId: 'session' }), onActivityStart });
     expect(await dispatcher.dispatch('call', 'save', undefined, undefined, { body: '  exact\n' })).toEqual({ ok: true });
     expect(sendToGhost.mock.calls[0][1].formValues).toEqual({ body: '  exact\n' });
-    expect(onActivityStart).toHaveBeenCalledWith('call', 'session');
+    expect(onActivityStart).toHaveBeenCalledWith('call', 'session', 'cindy-mivo');
     expect(await dispatcher.dispatch('call', 'save', undefined, undefined, { body: 'x'.repeat(16001) })).toEqual({ ok: false, reason: 'bad-form-values' });
     expect(sendToGhost).toHaveBeenCalledTimes(1);
   });
@@ -84,13 +78,11 @@ describe('cardActionDispatch owner boundary', () => {
     });
     expect(await dispatcher.dispatch('c', 'pick', undefined, undefined, undefined, false, undefined, route)).toEqual({ ok: true });
     expect(sendToGhost.mock.calls[0][1].modelSelection).toEqual(route);
-    // A plain button cannot be fed a model, and an unavailable model is not handed over.
     expect(await dispatcher.dispatch('c', 'other', undefined, undefined, undefined, false, undefined, route)).toEqual({ ok: false, reason: 'no-model-select' });
     isModelRouteAvailable.mockResolvedValueOnce(false);
     expect(await dispatcher.dispatch('c', 'pick', undefined, undefined, undefined, false, undefined, route)).toEqual({ ok: false, reason: 'model-unavailable' });
     expect(await dispatcher.dispatch('c', 'pick', undefined, undefined, undefined, false, undefined, { ...route, x: 1 })).toEqual({ ok: false, reason: 'bad-model-selection' });
     expect(sendToGhost).toHaveBeenCalledTimes(1);
-    // A desktop controlling this computer makes the same choice through its interaction page.
     expect(await dispatcher.dispatch('c', 'pick', undefined, 'page', undefined, false, undefined, route)).toEqual({ ok: true });
     expect(sendToGhost.mock.calls[1][1].modelSelection).toEqual(route);
     isModelRouteAvailable.mockResolvedValueOnce(false);
@@ -125,7 +117,6 @@ describe('cardActionDispatch owner boundary', () => {
 
 const CALL_ID = 'call-abc';
 const CUSTOM_ID = 'MJ::JOB::upsample::1::0f3a2b1c-4d5e-6f70-8a9b-0c1d2e3f4a5b';
-// 假时钟 1000 → 36 进制 'rs':派发器铸的衍生卡位。
 const SPAWN_ID = 'call-abc::sprs';
 
 describe('cardActionDispatch · 载荷校验', () => {
@@ -162,8 +153,6 @@ describe('cardActionDispatch · 归属解析', () => {
     const r = await dispatcher.dispatch(CALL_ID, CUSTOM_ID);
     expect(r.ok).toBe(true);
     expect(resolvePersistedCard).toHaveBeenCalledWith(CALL_ID);
-    // 重开须带持久层查到的 sessionId,重建被清扫的条目才不把会话归属丢成 null;
-    // 衍生卡位登记同一 sessionId,历史回放才能按会话捞回衍生卡。
     expect(reopenForAction).toHaveBeenCalledWith(CALL_ID, { ghostId: 'cindy-mivo', sessionId: 'sess-9' });
     expect(reopenForAction).toHaveBeenCalledWith(SPAWN_ID, { ghostId: 'cindy-mivo', sessionId: 'sess-9' });
     expect(sendToGhost).toHaveBeenCalledTimes(1);
@@ -218,20 +207,17 @@ describe('cardActionDispatch · 资格审 + 投递', () => {
 
   it('衍生卡上的按钮再被点:新 spawn 基于根 callId 铸,平铺不嵌套', async () => {
     const { dispatcher, sendToGhost, reopenForAction } = makeDispatcher();
-    const r = await dispatcher.dispatch(SPAWN_ID, CUSTOM_ID); // 点的是衍生卡
+    const r = await dispatcher.dispatch(SPAWN_ID, CUSTOM_ID);
     expect(r.ok).toBe(true);
-    // 新卡位仍是 call-abc::sp<序>,不是 call-abc::sprs::sp<序>。
     expect(sendToGhost).toHaveBeenCalledWith(
       'cindy-mivo',
       expect.objectContaining({ callId: SPAWN_ID, spawnCallId: SPAWN_ID }),
     );
-    // 假时钟恒 1000 → 新 spawn 与被点卡同名(真实时钟单调,不会撞名);
-    // 同名时只重开一次(第二次 reopen 被 spawnCallId===callId 跳过)。
     expect(reopenForAction).toHaveBeenCalledTimes(1);
   });
 
   it('根 callId 过长导致 spawn 超 128 → 回退原 callId(意识原地换卡)', async () => {
-    const longRoot = 'x'.repeat(124); // +'::sprs'(6) = 130 > 128
+    const longRoot = 'x'.repeat(124);
     const { dispatcher, sendToGhost } = makeDispatcher();
     const r = await dispatcher.dispatch(longRoot, CUSTOM_ID);
     expect(r.ok).toBe(true);
@@ -305,7 +291,7 @@ describe('cardActionDispatch · 资格审 + 投递', () => {
       onActivityStart,
     });
     expect((await dispatcher.dispatch(CALL_ID, CUSTOM_ID)).ok).toBe(true);
-    expect(onActivityStart).toHaveBeenCalledWith(SPAWN_ID, 'sess-1');
+    expect(onActivityStart).toHaveBeenCalledWith(SPAWN_ID, 'sess-1', 'cindy-mivo');
   });
 
   it('会话归属查无(sessionId null)→ 不上报活动起点;投递失败也不上报', async () => {
@@ -391,9 +377,6 @@ it('deletion requires an active host draft with provider support and rejects all
   expect(f.sendToGhost).toHaveBeenCalledTimes(1);
 });
 
-// PR #6404 P1: picker/upload + wake can yield while the other draft view edits.
-// Existing tests covered terminal states after picking, but not changed fields
-// or a terminal state reached during wake. Unit: DI dispatch, no OS or sleeps.
 it('attachment delivery rebases disjoint edits after selection and wake, and rejects conflicts or terminal drafts', async () => {
   const { renderMailCard } = await import('../mailCards');
   for (const source of ['file', 'image', 'phone'] as const) for (const phase of ['selection', 'wake'] as const) {

@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
 import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { DeviceIcon, renderDevicePresetGlyph } from '../DeviceIcon';
 import { DeviceIconEditorDialog } from '../DeviceIconEditorDialog';
-import { resolveAutoDevicePreset } from '../deviceIconResolver';
+import { MenubarDeviceIconSync } from '../MenubarDeviceIconSync';
+import { resolveAutoDevicePreset } from '../../../../shared/deviceIconResolver';
 import {
   DEVICE_PRESET_ICON_IDS,
   __resetDeviceIconStoreForTests,
@@ -34,6 +35,7 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     localStorage.clear();
     ownerTesting.reset();
     __resetDeviceIconStoreForTests();
@@ -47,7 +49,6 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
     expect(cloudView.container.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
     cloudView.unmount();
 
-    // 通过已知云主机列表标记的云主机同样走 Cindy 图标
     recordKnownCloudDeviceIds(['managed-cloud-1']);
     const managedView = render(
       <DeviceIcon deviceId="managed-cloud-1" platform="linux" size={18} />,
@@ -55,7 +56,6 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
     expect(managedView.container.innerHTML).toContain(CINDY_MARK_EARRING_COLOR);
     managedView.unmount();
 
-    // 自定义图标按账号隔离，切换账号不串号
     setDeviceCustomIcon('mac-1', 'laptop');
     expect(getDeviceCustomIcon('mac-1')).toBe('laptop');
     setDataOwnerGeneration('account-b', 2);
@@ -91,14 +91,12 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
     const saveBtn = screen.getByRole('button', { name: 'remoteDevice.iconEditor.save' });
     expect((saveBtn as HTMLButtonElement).disabled).toBe(true);
 
-    // 选择预设「rocket」后保存按钮可用，保存即落盘
     fireEvent.click(screen.getByRole('radio', { name: 'remoteDevice.iconEditor.presets.rocket' }));
     expect((saveBtn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(saveBtn);
     expect(getDeviceCustomIcon('mac-studio')).toBe('rocket');
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // 再次打开并恢复默认
     cleanup();
     onClose.mockClear();
     render(
@@ -129,7 +127,6 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
   });
 
   it('按 Mac 形态、Windows 形态与 Linux 发行版/特色硬件自动识别默认图标，且硬件型号优先于设备名', () => {
-    // 官方云主机最高优先
     expect(
       resolveAutoDevicePreset({
         platform: 'linux',
@@ -138,7 +135,6 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
       }),
     ).toBe('cindy');
 
-    // macOS 形态识别 + modelLabel 优先于误导性设备名
     expect(
       resolveAutoDevicePreset({
         platform: 'darwin',
@@ -158,16 +154,13 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
     expect(resolveAutoDevicePreset({ platform: 'darwin', modelLabel: 'Mac Pro (2023)' })).toBe(
       'mac-pro',
     );
-    // 旧版未上报 modelLabel 时按设备名轻度兜底
     expect(resolveAutoDevicePreset({ platform: 'darwin', name: 'Macbook 14' })).toBe('macbook');
     expect(resolveAutoDevicePreset({ platform: 'darwin', name: 'Office Mac' })).toBeNull();
 
-    // iPad 识别
     expect(resolveAutoDevicePreset({ platform: 'ios', isMobile: true, name: "Dash's iPad" })).toBe(
       'tablet',
     );
 
-    // Windows 形态与特色机型
     expect(resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'ASUS ROG Ally X' })).toBe(
       'handheld',
     );
@@ -187,7 +180,6 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
       resolveAutoDevicePreset({ platform: 'win32', modelLabel: 'VMware Virtual Platform' }),
     ).toBe('cloud');
 
-    // Linux 特色硬件优先于发行版，再按发行版，再按形态
     expect(
       resolveAutoDevicePreset({
         platform: 'linux',
@@ -226,5 +218,47 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
     expect(
       resolveAutoDevicePreset({ platform: 'linux', app: 'cindy-host', name: 'worker-01' }),
     ).toBe('server');
+  });
+
+  it('主窗口启动时、改图标后、切换账号后把当前账号的图标选择推给菜单栏面板，一次推送失败不影响之后的推送', async () => {
+    setDataOwnerGeneration('account-a', 4);
+    recordKnownCloudDeviceIds(['managed-cloud-1']);
+    setDeviceCustomIcon('mac-1', 'rocket');
+    const push = vi.fn().mockRejectedValueOnce(new Error('rejected')).mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { menubarSetDeviceIconPrefs: push });
+    render(<MenubarDeviceIconSync />);
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(push).toHaveBeenLastCalledWith({
+      dataOwnerId: 'account-a',
+      ownerGeneration: 4,
+      icons: { 'mac-1': 'rocket' },
+      cloudIds: ['managed-cloud-1'],
+    });
+
+    act(() => setDeviceCustomIcon('mac-2', 'home'));
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+    expect(push.mock.lastCall?.[0]).toMatchObject({ icons: { 'mac-1': 'rocket', 'mac-2': 'home' } });
+
+    act(() => setDataOwnerGeneration('account-a', 5));
+    expect(push).toHaveBeenCalledTimes(3);
+    expect(push).toHaveBeenLastCalledWith({
+      dataOwnerId: 'account-a',
+      ownerGeneration: 5,
+      icons: { 'mac-1': 'rocket', 'mac-2': 'home' },
+      cloudIds: ['managed-cloud-1'],
+    });
+
+    act(() => setDataOwnerGeneration('account-b', 6));
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(4));
+    expect(push).toHaveBeenLastCalledWith({ dataOwnerId: 'account-b', ownerGeneration: 6, icons: {}, cloudIds: [] });
+  });
+
+  it('浏览器桥接同步返回 undefined 时，设备图标同步不会让主界面崩溃', () => {
+    setDataOwnerGeneration('account-a', 1);
+    const push = vi.fn(() => undefined);
+    vi.stubGlobal('electronAPI', { menubarSetDeviceIconPrefs: push });
+
+    expect(() => render(<MenubarDeviceIconSync />)).not.toThrow();
+    expect(push).toHaveBeenCalledOnce();
   });
 });

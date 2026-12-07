@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-//
-// EnvCheckContext 启动检查时序回归。
-//
-// 背景(2026-07):热更 zip 与 agent 二进制共用 main 侧单槽(maxConcurrent=1)
-// FIFO 下载调度器,物理串行。splash 进度条必须跟随"当前真正在下载的那一段",
-// 段切换无动画归零;终态(update_done / download_failed / manifest_failed / failed)
-// 不被乱序尾包刷掉；更新失败或超时不再阻断本地功能。
-// 本文件用可控的 electronAPI mock 逐事件重放各时序场景。
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,8 +8,6 @@ vi.mock('@/lib/secondaryWindow', () => ({ isSecondaryWindow: () => false }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false }));
 
 import { EnvCheckProvider, useEnvCheck } from '../EnvCheckContext';
-
-/* ── 可控 electronAPI mock ── */
 
 interface Deferred<T> {
   resolve: (v: T) => void;
@@ -61,13 +51,6 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   <EnvCheckProvider>{children}</EnvCheckProvider>
 );
 
-/**
- * 挂载 provider 并手动发起一轮完整 checkEnvironment。
- *
- * 注意:vitest 下 import.meta.env.DEV === true,mount 时的 auto-check effect 走
- * dev 短路径,只消费 envCheckCalls[0](本文件永不 resolve 它,让它悬着)。
- * 手动调用产生 appUpdateCalls[0](Phase 1)与 envCheckCalls[1](Phase 2)。
- */
 async function mountAndKick() {
   const view = renderHook(() => useEnvCheck(), { wrapper });
   await waitFor(() => expect(envCheckCalls.length).toBe(1));
@@ -82,8 +65,6 @@ async function mountAndKick() {
 const flush = () => act(async () => {});
 
 describe('EnvCheckContext dev 短路径的 ripgrep fail-fast (#1956)', () => {
-  // vitest 下 import.meta.env.DEV === true,mount 的 auto-check 走 dev 短路径,
-  // 只消费 envCheckCalls[0]。
   it('dev:ripgrep failed 进 failed 态,不被 dev 的无条件放行吞掉', async () => {
     const view = renderHook(() => useEnvCheck(), { wrapper });
     await waitFor(() => expect(envCheckCalls.length).toBe(1));
@@ -119,34 +100,29 @@ describe('EnvCheckContext 启动下载进度时序', () => {
     expect(result.current.status).toBe('checking');
     const reset0 = result.current.resetSignal;
 
-    // 热更段:二进制在队列里排队(无事件),热更进度必须可见 —— 本次修复的核心。
     act(() => updateCb({ progress: 30, received: 30 * 1024 * 1024, total: 100 * 1024 * 1024 }));
     expect(result.current.status).toBe('updating');
     expect(result.current.downloadProgress).toBe(30);
 
     act(() => updateCb({ progress: 100, received: 100 * 1024 * 1024, total: 100 * 1024 * 1024 }));
     expect(result.current.downloadProgress).toBe(100);
-    expect(result.current.resetSignal).toBe(reset0); // 同段内不归零
+    expect(result.current.resetSignal).toBe(reset0);
 
-    // 热更下完,Phase 1 resolve(等待 relaunch);renderer 仍在等 Phase 2。
     appUpdateCalls[0].resolve({ hasUpdate: true, action: 'relaunch', version: '9.9.9' });
     await flush();
 
-    // 二进制段接管:进度条无动画归零 + 状态切 downloading。
     act(() => binaryCb({ progress: 5, step: 1, totalSteps: 2 }));
     expect(result.current.status).toBe('downloading');
     expect(result.current.downloadProgress).toBe(5);
     expect(result.current.step).toBe(1);
     expect(result.current.resetSignal).toBe(reset0 + 1);
 
-    // 热更段被延迟送达的尾包:二进制段活跃期间必须丢弃,不得把进度拉回 100。
     act(() => updateCb({ progress: 100, received: 100, total: 100 }));
     expect(result.current.status).toBe('downloading');
     expect(result.current.downloadProgress).toBe(5);
 
     act(() => binaryCb({ progress: 100, step: 1, totalSteps: 2 }));
 
-    // Phase 2 通过 → Phase 1 已 resolve → 直接进入 update_done(重启提示)。
     await act(async () => {
       envCheckCalls[1].resolve({ allPassed: true });
     });
@@ -158,11 +134,10 @@ describe('EnvCheckContext 启动下载进度时序', () => {
     const { result } = await mountAndKick();
     const reset0 = result.current.resetSignal;
 
-    // 二进制段先行。
     act(() => binaryCb({ progress: 40 }));
     expect(result.current.status).toBe('downloading');
     expect(result.current.downloadProgress).toBe(40);
-    expect(result.current.resetSignal).toBe(reset0); // 首段无需归零
+    expect(result.current.resetSignal).toBe(reset0);
 
     act(() => binaryCb({ progress: 100 }));
 
@@ -170,11 +145,9 @@ describe('EnvCheckContext 启动下载进度时序', () => {
       envCheckCalls[1].resolve({ allPassed: true });
     });
 
-    // Phase 2 已返回:二进制尾包(跨通道乱序)必须丢弃。
     act(() => binaryCb({ progress: 77 }));
     expect(result.current.downloadProgress).toBe(100);
 
-    // 热更段接管:归零 + updating。
     act(() => updateCb({ progress: 10, received: 10, total: 100 }));
     expect(result.current.status).toBe('updating');
     expect(result.current.downloadProgress).toBe(10);
@@ -201,8 +174,6 @@ describe('EnvCheckContext 启动下载进度时序', () => {
     act(() => binaryCb({ failed: true, error: 'NETWORK' }));
     expect(result.current.status).toBe('failed');
 
-    // 热更包仍在后台下载,它的进度不能顶掉重试提示 ——
-    // checkEnvironment 在 Phase 2 失败时已 return,没有人再消费 updatePromise。
     act(() => updateCb({ progress: 50, received: 50, total: 100 }));
     expect(result.current.status).toBe('failed');
 
@@ -222,7 +193,6 @@ describe('EnvCheckContext 启动下载进度时序', () => {
     act(() => updateCb({ progress: 20, received: 20, total: 100 }));
     expect(result.current.status).toBe('updating');
 
-    // Failure events must not briefly show a blocking retry dialog.
     act(() => updateCb({ failed: true, error: 'NETWORK' }));
     expect(result.current.status).toBe('updating');
 
@@ -231,8 +201,6 @@ describe('EnvCheckContext 启动下载进度时序', () => {
     await waitFor(() => expect(result.current.status).toBe('passed'));
   });
 
-  // Unit regression: a download that stops responding after progress used to
-  // extend the grace indefinitely. Late replies must not unmount local UI.
   it('下载开始后断网，在固定预算后进入主界面且不被迟到事件拉回', async () => {
     const { result } = await mountAndKick();
     vi.useFakeTimers();

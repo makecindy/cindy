@@ -1,5 +1,3 @@
-/** Reveal a text match inside nested scrollers. A scroll owner can exclude its
- * own container so its coordinator retains control of pagination and anchoring. */
 function getRangeRect(range: Range): DOMRect | null {
   const rects = typeof range.getClientRects === 'function' ? range.getClientRects() : [];
   const rect =
@@ -37,8 +35,6 @@ export function scrollRangeIntoView(range: Range, stopBefore?: HTMLElement) {
         ancestor.scrollTop += rect.bottom - containerRect.bottom;
     }
     if (canScrollX) {
-      // Wrapped matches have differently sized fragments. Reveal their full
-      // horizontal extent, while vertical navigation still starts at line one.
       const horizontalRect = typeof range.getBoundingClientRect === 'function'
         ? range.getBoundingClientRect() : rect;
       const left = containerRect.left + ancestor.clientLeft;

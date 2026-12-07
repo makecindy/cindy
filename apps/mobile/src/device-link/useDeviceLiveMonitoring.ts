@@ -24,10 +24,10 @@ import {
   mobileWolStore,
   syncMobileWolOnlineDevices,
   wakeMobileOfflineDevice,
+  type MobileWolPeerReader,
   type MobileWolWakeResult,
 } from './wolStore';
 
-/** Single-device detail live telemetry refresh cadence while screen is focused and active. */
 const DETAIL_LIVE_STATUS_INTERVAL_MS = 15_000;
 
 const selectMachineStatuses = () => machineStatusStore.getSnapshot().entries;
@@ -45,15 +45,10 @@ function useAppForeground(): boolean {
   return foreground;
 }
 
-/**
- * Multi-computer list monitoring: probes online controllable desktop devices once
- * on focus (respecting 15s cooldown and one shared 4-way concurrency cap across the status and
- * update batches) and on explicit pull-to-refresh.
- * No background interval timer on the list screen.
- */
 export function useMultiDeviceLiveMonitoring(
   rows: readonly DeviceListItem<DeviceView>[],
   focused: boolean,
+  directoryLoaded: boolean,
 ) {
   const link = useDeviceLink();
   const foreground = useAppForeground();
@@ -95,34 +90,38 @@ export function useMultiDeviceLiveMonitoring(
   updateTargetsRef.current = updateTargets;
   const wolProxyTargetsRef = useRef(wolProxyTargets);
   wolProxyTargetsRef.current = wolProxyTargets;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const getPeerLinkIdentity = link.getPeerLinkIdentity;
+  const wolPeerReader = useCallback(
+    (source: () => readonly DeviceListItem<DeviceView>[]): MobileWolPeerReader => (deviceId) => ({
+      link: getPeerLinkIdentity?.(deviceId) ?? null,
+      appVersion: source().find((row) => row.device.deviceId === deviceId)?.device.appVersion,
+    }),
+    [getPeerLinkIdentity],
+  );
 
   useEffect(() => {
-    const onlineIds: string[] = [];
-    for (const row of rows) {
-      syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-      if (row.device.online) onlineIds.push(row.device.deviceId);
-    }
-    syncMobileWolOnlineDevices(onlineIds);
-  }, [rows]);
+    for (const row of rows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
+    syncMobileWolOnlineDevices(rows.map((row) => row.device), { loaded: directoryLoaded });
+  }, [rows, directoryLoaded]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
-  // 批量探测每领取下一台设备前读一次:页面失焦、切后台或断线后,剩余设备不再发请求。
   const canProbeNowRef = useRef(canProbeNow);
   canProbeNowRef.current = canProbeNow;
 
-  // 状态与更新两批合成一轮、先后执行,共用 4 路并发上限。只有更新目标变化(例如版本号变了)时,
-  // 状态批次全部命中 15s 冷却,不会重复发请求。
   useEffect(() => {
     if (!canProbeNow) return;
     let active = true;
     void probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
       shouldContinue: () => active,
       wolProxyTargets: wolProxyTargetsRef.current,
+      readWolPeer: wolPeerReader(() => rowsRef.current),
     });
     return () => {
       active = false;
     };
-  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey, wolProxyTargetKey]);
+  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey, wolProxyTargetKey, wolPeerReader]);
 
   const refreshLive = useCallback(async (overrideRows?: readonly DeviceListItem<DeviceView>[]) => {
     if (!canProbeNowRef.current) return;
@@ -141,19 +140,16 @@ export function useMultiDeviceLiveMonitoring(
       : wolProxyTargetsRef.current.length > 0;
     const nextWolProxyTargets = nextHasOfflineDesktop ? nextStatusTargets : [];
     if (overrideRows) {
-      const onlineIds: string[] = [];
-      for (const row of overrideRows) {
-        syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-        if (row.device.online) onlineIds.push(row.device.deviceId);
-      }
-      syncMobileWolOnlineDevices(onlineIds);
+      for (const row of overrideRows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
+      syncMobileWolOnlineDevices(overrideRows.map((row) => row.device), { loaded: true });
     }
     await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
       force: true,
       shouldContinue: () => canProbeNowRef.current,
       wolProxyTargets: nextWolProxyTargets,
+      readWolPeer: wolPeerReader(() => overrideRows ?? rowsRef.current),
     });
-  }, [link.invoke]);
+  }, [link.invoke, wolPeerReader]);
 
   const startUpdate = useCallback(
     (
@@ -187,10 +183,6 @@ export function useMultiDeviceLiveMonitoring(
   };
 }
 
-/**
- * Single-device detail monitoring: reuses fresh list cache immediately, supports manual refresh,
- * and gently refreshes live status every 15s while focused in foreground (single-flight guarded).
- */
 export function useSingleDeviceLiveMonitoring(
   device: DeviceView | undefined,
   canOpen: boolean,
@@ -205,7 +197,6 @@ export function useSingleDeviceLiveMonitoring(
   const deviceId = device?.deviceId ?? '';
   const statusEligible = Boolean(device && device.online && canOpen && isDesktopDevicePlatform(device.platform));
   const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen));
-  // 与列表一致:设备离线或不再可控时不展示缓存的实时状态与更新入口。
   const statusEntry: MachineStatusEntry | undefined = deviceId && statusEligible ? statuses.get(deviceId) : undefined;
   const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible ? updates.get(deviceId) : undefined;
 
@@ -222,8 +213,6 @@ export function useSingleDeviceLiveMonitoring(
     void probeMachineStatus(link.invoke, deviceId);
   }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, statusEligible]);
 
-  // Bounded single-device live refresh while viewing details; pauses on blur, background,
-  // or when target desktop does not support machine status yet.
   const statusKind = statusEntry?.kind;
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId || statusKind === 'update-required') return;

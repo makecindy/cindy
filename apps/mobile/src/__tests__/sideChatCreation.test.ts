@@ -5,11 +5,13 @@ import { flushComposerDraftWrites, readComposerDraftSync, saveComposerDraft } fr
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
   consumePendingSideChatMenuAction,
+  discardPendingSideChat,
   readPendingSideChatIds,
   readPendingSideChats,
   resolveSideChatMenuAction,
-  runSideChatCreation,
+  retrySideChatCreation,
   startSideChatCreation,
+  subscribePendingSideChats,
 } from '@/session/sideChatCreation';
 import type { RemoteSession } from '@/session/types';
 
@@ -40,8 +42,6 @@ beforeEach(() => {
   remoteSessionStore.clear();
 });
 
-// Unit, mobile counterpart of #12799. A normal task snapshot cannot exercise
-// editing before a host fork, losing its receipt, or restoring its identity.
 it('opens a writable child before the fork replies, retains the draft and binds the same session', async () => {
   const maker = slowFork();
   const preview = startSideChatCreation(parent, device, maker);
@@ -50,7 +50,7 @@ it('opens a writable child before the fork replies, retains the draft and binds 
   }));
   saveComposerDraft(preview.id, '追问');
   await vi.waitFor(() => expect(maker.createSideChat).toHaveBeenCalledExactlyOnceWith(parent.id, preview.id));
-  await runSideChatCreation(preview, device, maker);
+  await retrySideChatCreation(preview.id, device, maker);
   expect(maker.createSideChat).toHaveBeenCalledOnce();
   expect((await readPendingSideChats(parent, device.deviceId, noHostChildren)).map(row => row.id)).toEqual([preview.id]);
   maker.acknowledge(preview.id);
@@ -68,8 +68,9 @@ it('recovers a failed fork after leaving, then retries it without creating a sec
   expect(await readPendingSideChats(parent, 'other-device', noHostChildren)).toEqual([]);
   const [restored] = await readPendingSideChats(parent, device.deviceId, noHostChildren);
   expect(restored).toMatchObject({ id: preview.id, pendingLocalCreation: true, sideChatCreationError: 'session.sideChat.createFailed' });
+  remoteSessionStore.upsertDeviceSession(device.deviceId, device.deviceName, restored);
   const retry = slowFork();
-  const finished = runSideChatCreation(restored, device, retry);
+  const finished = retrySideChatCreation(restored.id, device, retry);
   await vi.waitFor(() => expect(retry.createSideChat).toHaveBeenCalledExactlyOnceWith(parent.id, preview.id));
   retry.acknowledge(preview.id);
   await finished;
@@ -87,9 +88,6 @@ it('ignores an old account’s late reply and keeps its unfinished IDs private',
   expect(remoteSessionStore.getSessions()).toEqual([]);
 });
 
-// Unit: active main-task menu entry skips the picker and jumps straight into a new
-// side chat, while side-chat/non-active contexts retain the picker and duplicate
-// native dismissal callbacks never create two follow-ups.
 it.each([
   [{ source: undefined, status: 'active' as const }, 'create'],
   [{ source: 'desktop', status: 'active' as const }, 'create'],
@@ -112,14 +110,12 @@ it('consumes a pending menu tap once and re-evaluates live task state at dismiss
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, { ...input, usePickerFallback: true })).toBe('picker');
 
-  // Task archived while the menu sheet is dismissing falls back to the picker.
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, {
     ...input,
     session: { ...parent, status: 'archived' },
   })).toBe('picker');
 
-  // Task becoming ineligible before dismissal cancels the pending action.
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, { ...input, canUseSideChats: false })).toBeNull();
   expect(pending.pending).toBe(false);
@@ -132,7 +128,44 @@ it('exposes persisted draft IDs for summary counts across restart and reconciles
   remoteSessionStore.clear();
 
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([preview.id]);
-  // Reconciles once the host confirms that child so a later deletion leaves no ghost draft.
   expect(await readPendingSideChatIds(device.deviceId, parent.id, new Set([preview.id]))).toEqual([]);
+  expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
+});
+
+it('discards a failed pending draft offline, clears its draft text, and notifies subscribers', async () => {
+  const failed = { createSideChat: vi.fn().mockRejectedValue(new Error('OFFLINE')) };
+  const listener = vi.fn();
+  const unsubscribe = subscribePendingSideChats(listener);
+  try {
+    const preview = startSideChatCreation(parent, device, failed);
+    saveComposerDraft(preview.id, '未发出的追问');
+    await vi.waitFor(() => expect(remoteSessionStore.getSessions()[0]?.sideChatCreationError).toBe('session.sideChat.createFailed'));
+    listener.mockClear();
+
+    await discardPendingSideChat(preview, device.deviceId);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(readComposerDraftSync(preview.id)).toBeNull();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
+    expect(await readPendingSideChats(parent, device.deviceId, noHostChildren)).toEqual([]);
+    await retrySideChatCreation(preview.id, device, failed);
+    expect(failed.createSideChat).toHaveBeenCalledOnce();
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('fences an in-flight fork when discarded and cleans up the late host child instead of resurrecting it', async () => {
+  const maker = slowFork();
+  const cleanupDiscarded = vi.fn(async () => {});
+  const preview = startSideChatCreation(parent, device, maker, { cleanupDiscarded });
+  await vi.waitFor(() => expect(maker.createSideChat).toHaveBeenCalledExactlyOnceWith(parent.id, preview.id));
+
+  await discardPendingSideChat(preview, device.deviceId);
+  expect(remoteSessionStore.getSessions()).toEqual([]);
+
+  maker.acknowledge(preview.id);
+  await vi.waitFor(() => expect(cleanupDiscarded).toHaveBeenCalledExactlyOnceWith(preview.id));
+  expect(remoteSessionStore.getSessions()).toEqual([]);
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
 });

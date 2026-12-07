@@ -1,23 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { hasTelegramQuestionRoute } from './telegramQuestionReply.js';
-import type { Session } from '@cindy/maker-core';
+import type { Session, SessionSendOptions } from '@cindy/maker-core';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger';
 
 const log = createLogger('channel-turn');
 export type ChannelTurnPhase = 'starting' | 'undispatched';
-/**
- * Requester of the turn that is starting. `other-task`: main stamped another task's user-visible
- * message on the send. `provider-wake`: no send at all, the agent harness woke the session itself
- * (Claude Code background task notifications; see Session `onProviderInitiatedTurn`).
- * `provider-wake-local` inherits an app-only send, or has no known dispatch. Desktop input,
- * IM input and internal delegation coordination are not marked. Scheduler turns are recognised by
- * their own turnOrigin instead.
- */
 export type ChannelTurnSource = 'other-task' | 'provider-wake' | 'provider-wake-local';
 
-/**
- * The one relay predicate shared by official hook background results and personal IM output:
- * a non-IM, non-scheduler turn returns to the task's channel only for these sources.
- */
 export function isRelayedChannelTurnSource(source: ChannelTurnSource | undefined): boolean {
   return source === 'other-task' || source === 'provider-wake';
 }
@@ -27,34 +17,69 @@ type ChannelTurnListener = (
   source: ChannelTurnSource | undefined,
 ) => void | Promise<void>;
 const listeners = new Set<ChannelTurnListener>();
-/** Lives only for one Session.send call: the signal fires inside it, before provider output. */
-const pendingSources = new Map<string, { source: ChannelTurnSource }>();
+type ChannelTurnIntent = ChannelTurnSource | HostWakeRoute;
+const reservedSources = new WeakMap<Pick<Session, 'id'>, ChannelTurnIntent>();
 
-/**
- * Keep the reply destination with the live Session, not its historical IM binding. A provider
- * wake reuses the last dispatched generation. No persisted route or new channel authorization
- * is created; the channel still checks its existing binding/account before delivery.
- */
+interface DispatchRecord { relayed: boolean }
+interface DispatchLedger { lastDispatch?: DispatchRecord; localTurns: number }
+const ledgers = new Map<string, DispatchLedger>();
+const MAX_LEDGERS = 512;
+
+function dispatchLedger(sessionId: string): DispatchLedger {
+  const ledger = ledgers.get(sessionId) ?? { localTurns: 0 };
+  ledgers.delete(sessionId);
+  ledgers.set(sessionId, ledger);
+  if (ledgers.size > MAX_LEDGERS) ledgers.delete(ledgers.keys().next().value as string);
+  return ledger;
+}
+
 export function createChannelTurnObserver(session: Session) {
-  let source: ChannelTurnSource | undefined;
   let relayWake = false;
-  let rollbackRelayWake: boolean | undefined;
+  let notified = false;
+  let rollback: { relayWake: boolean; ledger: DispatchLedger; previous?: DispatchRecord; dispatch: DispatchRecord } | undefined;
   return {
+    onTurnReserved() {
+      reservedSources.delete(session);
+      notified = false;
+      rollback = undefined;
+    },
     beforeProviderStart() {
-      source = pendingSources.get(session.id)?.source;
-      rollbackRelayWake = undefined;
-      return publishChannelTurn(session, 'starting');
+      const intent = reservedSources.get(session);
+      if (typeof intent === 'object') return;
+      notified = true;
+      return publishChannelTurn(session, 'starting', intent);
     },
     onDispatching() {
+      const intent = reservedSources.get(session);
+      reservedSources.delete(session);
+      const isHostWake = typeof intent === 'object';
+      const source = isHostWake ? hostWakeTurnSource(session.id, intent) ?? 'provider-wake-local' : intent;
       const origin = session.getCurrentTurnOrigin();
-      rollbackRelayWake = relayWake;
+      const ledger = dispatchLedger(session.id);
+      const previousRelayWake = relayWake;
       relayWake = isRelayedChannelTurnSource(source) || origin?.surface === 'im' || origin?.kind === 'scheduler'
         || hasTelegramQuestionRoute(origin);
+      const dispatch = { relayed: relayWake };
+      rollback = { relayWake: previousRelayWake, ledger, previous: ledger.lastDispatch, dispatch };
+      ledger.lastDispatch = dispatch;
+      if (!relayWake) ledger.localTurns += 1;
+      if (isHostWake) {
+        notified = true;
+        void publishChannelTurn(session, 'starting', source);
+      }
     },
     onUndispatched() {
-      if (rollbackRelayWake !== undefined) relayWake = rollbackRelayWake;
-      rollbackRelayWake = undefined;
-      return publishChannelTurn(session, 'undispatched');
+      if (rollback) {
+        ({ relayWake } = rollback);
+        rollback.dispatch.relayed = false;
+        if (rollback.ledger.lastDispatch === rollback.dispatch) rollback.ledger.lastDispatch = rollback.previous;
+      }
+      rollback = undefined;
+      reservedSources.delete(session);
+      if (notified) {
+        notified = false;
+        return publishChannelTurn(session, 'undispatched');
+      }
     },
     onProviderInitiatedTurn() {
       void publishProviderInitiatedTurn(session, relayWake);
@@ -62,23 +87,15 @@ export function createChannelTurnObserver(session: Session) {
   };
 }
 
-/** Runs before provider output, including scheduler and cross-session direct sends. */
 export function onChannelTurn(listener: ChannelTurnListener): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
 
-export async function publishChannelTurn(session: Session, phase: ChannelTurnPhase): Promise<void> {
-  const source = pendingSources.get(session.id)?.source;
-  pendingSources.delete(session.id);
-  await notifyListeners(session, phase, source);
+export function publishChannelTurn(session: Session, phase: ChannelTurnPhase, source?: ChannelTurnSource): Promise<void> {
+  return notifyListeners(session, phase, source);
 }
 
-/**
- * A turn the provider started without a send. Session calls this before the turn's first event fans
- * out, and every listener's synchronous part runs before this returns, so observers it attaches see
- * the whole turn. Listeners must decide synchronously; an awaited lookup would start mid-turn.
- */
 export function publishProviderInitiatedTurn(session: Session, relay = false): Promise<void> {
   return notifyListeners(session, 'starting', relay ? 'provider-wake' : 'provider-wake-local');
 }
@@ -94,7 +111,6 @@ async function notifyListeners(
   }));
 }
 
-/** Classify a host-stamped user message origin (see AgentInputQueuedMessage['origin']). */
 export function channelTurnSourceFor(
   origin: unknown,
   internalCoordination: boolean,
@@ -108,29 +124,81 @@ export function channelTurnSourceFor(
     : undefined;
 }
 
-/** Mark the Session.send about to run; call the returned release once that send returns. */
-export function noteChannelTurnSource(
-  sessionId: string,
-  source: ChannelTurnSource | undefined,
-): () => void {
-  if (!source) return () => undefined;
-  const entry = { source };
-  pendingSources.set(sessionId, entry);
-  return () => {
-    if (pendingSources.get(sessionId) === entry) pendingSources.delete(sessionId);
+export function channelTurnReservation(
+  session: Pick<Session, 'id'>,
+  intent: ChannelTurnIntent | undefined,
+  onReserved?: SessionSendOptions['onTurnReserved'],
+): SessionSendOptions['onTurnReserved'] {
+  if (intent === undefined) return onReserved;
+  return (generation) => {
+    onReserved?.(generation);
+    reservedSources.set(session, intent);
   };
 }
 
-/** Wrap the Session.send that dispatches a message from `source`. */
-export async function withChannelTurnSource<T>(
+export interface HostWakeRoute {
+  readonly sessionId: string;
+  readonly ledger: object;
+  readonly localTurns: number;
+}
+
+export function noteAppSteer(sessionId: string): void {
+  const ledger = ledgers.get(sessionId);
+  if (!ledger) return;
+  ledger.lastDispatch = undefined;
+  ledger.localTurns += 1;
+}
+
+export function captureHostWakeRoute(sessionId: string): HostWakeRoute | undefined {
+  const ledger = ledgers.get(sessionId);
+  return ledger?.lastDispatch?.relayed ? Object.freeze({ sessionId, ledger, localTurns: ledger.localTurns }) : undefined;
+}
+
+export function hostWakeTurnSource(sessionId: string, route: HostWakeRoute | undefined): ChannelTurnSource | undefined {
+  const ledger = ledgers.get(sessionId);
+  return route && route.sessionId === sessionId && route.ledger === ledger && ledger?.localTurns === route.localTurns
+    ? 'provider-wake'
+    : undefined;
+}
+
+const hostWakeInput = new AsyncLocalStorage<{ sessionId: string; clientId: string; route: HostWakeRoute }>();
+
+export function runHostWake<T>(
+  route: HostWakeRoute | undefined,
   sessionId: string,
-  source: ChannelTurnSource | undefined,
-  send: () => Promise<T>,
+  clientId: string,
+  dispatch: () => Promise<T>,
 ): Promise<T> {
-  const release = noteChannelTurnSource(sessionId, source);
-  try {
-    return await send();
-  } finally {
-    release();
-  }
+  return route ? hostWakeInput.run({ sessionId, clientId, route }, dispatch) : hostWakeInput.exit(dispatch);
+}
+
+export function hostWakeRouteFor(sessionId: string, clientId: string | undefined): HostWakeRoute | undefined {
+  const current = hostWakeInput.getStore();
+  return current && clientId && current.sessionId === sessionId && current.clientId === clientId
+    ? current.route
+    : undefined;
+}
+
+export const HOST_WAKE_ROUTE = Symbol('host-wake-route');
+type HostWakeItem = AgentInputQueuedMessage & {
+  [HOST_WAKE_ROUTE]?: Pick<AgentInputQueuedMessage, 'clientId' | 'text' | 'persistedContent'> & { route: HostWakeRoute };
+};
+
+export function stampHostWakeInput(sessionId: string, item: HostWakeItem): void {
+  const route = hostWakeRouteFor(sessionId, item.clientId);
+  if (route) item[HOST_WAKE_ROUTE] = { route, clientId: item.clientId, text: item.text, persistedContent: item.persistedContent };
+}
+
+export function hostWakeRouteOf(item: HostWakeItem): HostWakeRoute | undefined {
+  const receipt = item[HOST_WAKE_ROUTE];
+  if (!receipt || receipt.clientId !== item.clientId || receipt.text !== item.text ||
+      receipt.persistedContent !== item.persistedContent || item.files?.length || item.sessionRefs?.length ||
+      item.mentions?.length || item.agentReferences?.length || item.contextFiles?.length ||
+      item.mergedDeliveryClientIds?.length) return undefined;
+  return receipt.route;
+}
+
+export function inheritHostWakeRetry(previous: HostWakeItem, retry: HostWakeItem): void {
+  const route = hostWakeRouteOf(previous);
+  if (route) retry[HOST_WAKE_ROUTE] = { route, clientId: retry.clientId, text: retry.text, persistedContent: retry.persistedContent };
 }

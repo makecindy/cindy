@@ -21,6 +21,7 @@ const lifecycle = vi.hoisted(() => ({
   restoreDisplay: vi.fn(async () => {}),
   resolution: vi.fn(async () => {}),
   settings: vi.fn(),
+  connectionRoute: vi.fn(),
   preference: vi.fn(),
   clipboard: vi.fn(async (_action: 'copy' | 'paste') => {}),
   update: null as ((state: ViewerSnapshot) => void) | null,
@@ -49,6 +50,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     restoreDisplay = lifecycle.restoreDisplay;
     resolution = lifecycle.resolution;
     settings = lifecycle.settings;
+    connectionRoute = lifecycle.connectionRoute;
     preference = lifecycle.preference;
     clipboard = lifecycle.clipboard;
     close = () => this._api.close(1);
@@ -107,7 +109,9 @@ it.each(clipboardNotices)('shows %s briefly without retry', async (notice) => {
       hostMute: false,
       clipboardSync: true,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice, clipboardProgress: null },
     credential: null,
     credentialBusy: false,
@@ -128,7 +132,6 @@ it.each(clipboardNotices)('shows %s briefly without retry', async (notice) => {
     act(() => lifecycle.update?.({ ...snapshot }));
     expect(getToastSnapshot()).toHaveLength(0);
 
-    // A new item with the same failure is visible; idle polls still do not extend it.
     const next = { ...snapshot, safety: { ...snapshot.safety, clipboardNoticeVersion: 2 } };
     act(() => lifecycle.update?.(next));
     expect(screen.getByText(text)).toBeDefined();
@@ -137,7 +140,6 @@ it.each(clipboardNotices)('shows %s briefly without retry', async (notice) => {
     await act(async () => vi.advanceTimersByTimeAsync(1400));
     expect(getToastSnapshot()).toHaveLength(0);
 
-    // A distinct size failure gets its own short notice; recovery removes it early.
     act(() =>
       lifecycle.update?.({
         ...snapshot,
@@ -193,7 +195,6 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
   });
   render(<RemoteDesktopViewerWindow />);
   await act(async () => {});
-  // The window can be closed before the first controller snapshot arrives.
   act(() => closeRequested(1));
   expect(close).toHaveBeenCalledExactlyOnceWith(1);
   expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -217,7 +218,9 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
@@ -301,7 +304,9 @@ it('hides view-only controls and enables desktop actions only after control is c
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
@@ -366,13 +371,11 @@ it('hides view-only controls and enables desktop actions only after control is c
   expect(desktop.disabled).toBe(false);
   fireEvent.click(desktop);
   expect(lifecycle.keys).toHaveBeenLastCalledWith(['MetaLeft', 'KeyD']);
-  // A synthesized Cmd+F3 never reaches Mission Control; F11 is the macOS default.
   await act(async () =>
     lifecycle.update?.({ ...supported, caps: { ...supported.caps, platform: 'darwin' } }),
   );
   fireEvent.click(desktop);
   expect(lifecycle.keys).toHaveBeenLastCalledWith(['F11']);
-  // Linux workspace hosts swap the shortcut buttons for host-side window actions, as on Mobile.
   await act(async () =>
     lifecycle.update?.({
       ...supported,
@@ -434,9 +437,6 @@ it('hides view-only controls and enables desktop actions only after control is c
   expect(lifecycle.disposed).not.toHaveBeenCalled();
 });
 
-// Unit (§3.2): an already-connected viewer with no override used to cover the
-// picture. Toggling must change only that layer; measured FPS is not configured
-// FPS, and a JPEG snapshot has no measured FPS or packet loss.
 it.each([
   ['direct', '电脑直连', false, true],
   ['relay', '服务器视频中转', true, false],
@@ -470,7 +470,9 @@ it.each([
         hostMute: false,
         clipboardSync: false,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       receiveRate: 142_000,
       videoQuality: transport === 'screenshots' ? null : { decodedFps: 1.4, packetLossPercent: 0.4 },
@@ -556,7 +558,9 @@ it('announces an active privacy screen without a banner or toolbar setting marke
         hostMute: false,
         clipboardSync: true,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: true, notice: null, clipboardProgress: null },
       receiveRate: null,
       videoQuality: null,
@@ -648,7 +652,6 @@ it('reveals the fullscreen toolbar from the top edge and keeps it while macOS co
   expect(toolbar.hasAttribute('data-revealed')).toBe(false);
   move(4);
   expect(toolbar.getAttribute('data-revealed')).toBe('true');
-  // The pointer is still over the toolbar (or has left to the macOS menu bar).
   move(70);
   expect(toolbar.getAttribute('data-revealed')).toBe('true');
   move(200);
@@ -689,9 +692,7 @@ it('keeps the revealed fullscreen toolbar below the macOS menu bar and titlebar'
   await act(async () => {});
   const toolbar = container.querySelector<HTMLElement>('.remote-viewer-toolbar')!;
   const inset = () => toolbar.style.getPropertyValue('--remote-viewer-system-inset');
-  // (30pt menu bar + 32pt titlebar) at 150% zoom.
   expect(inset()).toBe('42px');
-  // A notched display starts fullscreen content below its menu bar.
   geometry.screenY = 38;
   geometry.availTop = 38;
   geometry.innerWidth = 1536;
@@ -718,14 +719,12 @@ it('releases shortcut capture when the picture input loses focus programmaticall
   const input = view.container.querySelector<HTMLTextAreaElement>('#keyboard-input')!;
   act(() => input.focus());
   expect(inputFocus).toHaveBeenLastCalledWith(1, true);
-  // Ctrl+Alt+Esc and control loss blur the input without focusing another element.
   act(() => input.blur());
   expect(inputFocus).toHaveBeenLastCalledWith(1, false);
 });
 
 it('splits display size into a ratio choice and recommended resolutions for this screen', async () => {
   await i18n.changeLanguage('zh-CN');
-  // jsdom has no scrollIntoView; Radix Select calls it when its list opens.
   const scrollIntoView = HTMLElement.prototype.scrollIntoView;
   HTMLElement.prototype.scrollIntoView = vi.fn();
   onTestFinished(() => {
@@ -781,7 +780,9 @@ it('splits display size into a ratio choice and recommended resolutions for this
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
     videoQuality: null,
@@ -798,11 +799,9 @@ it('splits display size into a ratio choice and recommended resolutions for this
   const resolution = await panel.findByRole('combobox', { name: '电脑分辨率' });
   expect(aspect.textContent).toBe('电脑原始 · 16:9');
   expect(resolution.textContent).toBe('2560 × 1440 · 原生');
-  // Each field's hint is announced with its control.
   expect(document.getElementById(aspect.getAttribute('aria-describedby')!)?.textContent).toBe(
     i18n.t('remoteDesktop.viewer.aspectHint'),
   );
-  // Choices follow this screen: one already at the computer's ratio needs no other ratio.
   Object.defineProperties(window.screen, {
     width: { configurable: true, value: 1600 },
     height: { configurable: true, value: 900 },
@@ -880,7 +879,9 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
         hostMute: false,
         clipboardSync: false,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       receiveRate: null,
       videoQuality: null,
@@ -920,7 +921,6 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
   await waitFor(() => expect(screen.getByText(unsupported)).toBeDefined());
   fireEvent.click(paste);
   await waitFor(() => expect(screen.queryByText(unsupported)).toBeNull());
-  // An earlier queued transfer failing late must not overwrite the latest result.
   let failEarlier!: (error: Error) => void;
   lifecycle.clipboard.mockImplementationOnce(
     () =>
@@ -932,8 +932,127 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
   fireEvent.click(panel.getByRole('button', { name: i18n.t('remoteDesktop.copy') }));
   await act(async () => failEarlier(new Error('CLIPBOARD_UNSUPPORTED')));
   expect(screen.queryByText(unsupported)).toBeNull();
-  // A stopped connection reports itself; no clipboard notice.
   lifecycle.clipboard.mockRejectedValueOnce(new Error('DESKTOP_STOPPED'));
   await act(async () => fireEvent.click(paste));
   expect(screen.queryByText(i18n.t('remoteDesktop.viewer.clipboardPasteFailed'))).toBeNull();
+});
+
+it('switches connection route from Display & Sound and explains when relay has no TURN server', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const base: ViewerSnapshot = {
+    preferences: {
+      audio: true,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+    target: { deviceId: 'host', name: 'Mac' },
+    ready: true,
+    controlling: false,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'one',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    caps: null,
+  };
+  await act(async () => lifecycle.update?.(base));
+  fireEvent.click(screen.getByRole('button', { name: '影音' }));
+  const panel = within(screen.getByRole('dialog', { name: '影音' }));
+  expect(panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteHint'))).toBeDefined();
+  fireEvent.click(panel.getByRole('radio', { name: i18n.t('remoteDesktop.viewer.routeRelay') }));
+  expect(lifecycle.connectionRoute).toHaveBeenCalledExactlyOnceWith('relay');
+  await act(async () =>
+    lifecycle.update?.({
+      ...base,
+      preferences: { ...base.preferences, connectionRoute: 'relay' },
+      turnAvailable: false,
+    }),
+  );
+  expect(
+    panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteRelayUnavailable')),
+  ).toBeDefined();
+});
+
+it('offers only pasting text in a 代输入 window view, and explains a paste shortcut that failed', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const snapshot: ViewerSnapshot = {
+    preferences: {
+      audio: true, idleTimeoutMinutes: 5, privacyScreen: false, hostMute: false, clipboardSync: true,
+      lockOnExit: false, connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+    target: { deviceId: 'host', name: 'Mac', handoff: 'req1' },
+    window: { app: 'Google Chrome' },
+    ready: true,
+    controlling: true,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'one',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    caps: { version: 1, enabled: true, canControl: true, platform: 'darwin', displays: [], handoffWindow: true },
+  };
+  await act(async () => lifecycle.update?.(snapshot));
+  fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
+  const panel = within(screen.getByRole('dialog', { name: '剪贴板' }));
+  expect(panel.queryByRole('switch', { name: i18n.t('remoteDesktop.clipboardSync') })).toBeNull();
+  expect(panel.queryByRole('button', { name: i18n.t('remoteDesktop.copy') })).toBeNull();
+  expect(panel.queryByText(i18n.t('remoteDesktop.viewer.clipboardShortcutHint'))).toBeNull();
+  fireEvent.click(panel.getByRole('button', { name: i18n.t('remoteDesktop.paste') }));
+  expect(lifecycle.clipboard).toHaveBeenCalledWith('paste');
+  await act(async () => lifecycle.update?.({ ...snapshot, pasteFailure: { code: 'CLIPBOARD_EMPTY', attempt: 1 } }));
+  await waitFor(() => expect(screen.getByText(i18n.t('remoteDesktop.viewer.clipboardEmpty'))).toBeDefined());
 });

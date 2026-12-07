@@ -2,8 +2,8 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { accessSync, constants } from 'node:fs';
 
 const executable = '/usr/bin/pw-record';
-const bytesPerFrame = 8; // Stereo float32, 48 kHz.
-const maxBytes = 4800 * bytesPerFrame; // Never retain more than 100 ms.
+const bytesPerFrame = 8;
+const maxBytes = 4800 * bytesPerFrame;
 
 let rawFlag: string[] | undefined;
 const readHelp = () =>
@@ -12,27 +12,20 @@ const readHelp = () =>
       error ? reject(error) : resolve(stdout),
     );
   });
-/** Newer PipeWire needs --raw to write bare PCM to stdout. PipeWire 1.0
- * (Ubuntu 24.04) has no such option and already writes bare PCM for '-'.
- * Probed once and asynchronously (from capabilities, before any offer), so
- * starting audio never blocks the main process. */
 export async function probeRawOutputArgs(help: () => Promise<string> = readHelp): Promise<string[]> {
   if (rawFlag) return rawFlag;
   try {
     rawFlag = /(^|\s)--raw\b/m.test(await help()) ? ['--raw'] : [];
   } catch {
-    // Keep the long-standing flag when the probe itself fails.
     rawFlag = ['--raw'];
   }
   return rawFlag;
 }
 
-/** Cached result; before the probe has run, keep the long-standing flag. */
 export function rawOutputArgs(): string[] {
   return rawFlag ?? ['--raw'];
 }
 
-/** Test seam. */
 export function resetRawOutputArgsForTesting(): void {
   rawFlag = undefined;
 }
@@ -47,10 +40,6 @@ export function supportsLinuxAudio(): boolean {
   }
 }
 
-/** Ephemeral output-monitor capture owned by the authorized video lease.
- * PipeWire's sink capture policy follows the default output, never the microphone.
- * Bytes remain in memory and stale samples are dropped instead of building latency.
- */
 export class LinuxDesktopAudio {
   private child: ChildProcessWithoutNullStreams | null = null;
   private samples: Buffer = Buffer.alloc(0);
@@ -87,14 +76,13 @@ export class LinuxDesktopAudio {
     try {
       child = this.launch();
     } catch {
-      // Audio is optional: surface failure through read(), never abort the video offer.
       this.failed = true;
       return;
     }
     this.child = child;
     this.lastRead = Date.now();
     this.lastData = this.lastRead;
-    child.stderr.resume(); // Never expose native diagnostics or sampled content.
+    child.stderr.resume();
     child.stdin.on('error', () => {});
     child.stdout.on('data', (chunk: Buffer) => {
       if (this.child !== child) return;

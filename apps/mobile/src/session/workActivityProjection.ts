@@ -1,18 +1,19 @@
-/** Mobile adapter for the shared desktop/mobile work activity projection. */
 import {
   buildWorkRhythm,
+  mergeWorkPhaseSummaries,
   projectLiveWorkPreview,
   projectWorkActivities,
-  workBeatForStep,
+  summarizeWorkPhase,
   type ProjectableWorkChild,
   type ProjectedThinkingActivity,
   type ProjectedToolActivity,
   type ProjectedWorkActivity,
   type WorkActivityMessageLike,
   type WorkActivityProjection,
-  type WorkBeat,
+  type WorkPhaseSummary,
 } from '@cindy/maker-shared/work-activity-projection';
 
+import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type { MobileWorkChildItem, MobileWorkGroupItem } from '@/session/messageRenderModel';
 
@@ -25,7 +26,6 @@ export type MobileProjectedThinkingActivity = ProjectedThinkingActivity;
 export type MobileProjectedWorkActivity = ProjectedWorkActivity<MobileWorkActivityMessage>;
 export type MobileWorkActivityProjection = WorkActivityProjection<MobileWorkActivityMessage>;
 
-/** Compare the data consumed by WorkToolActivityRow, not projection wrappers. */
 export function sameMobileWorkToolActivity(
   previous: MobileProjectedToolActivity,
   next: MobileProjectedToolActivity,
@@ -58,6 +58,7 @@ function activityMessage(
     content: normalized.body,
     toolName: readString(sourceContent?.toolName) ?? readString(sourceContent?.name) ?? normalized.label,
     toolInput: sourceContent?.input,
+    acp: readAcpToolPresentation(sourceContent),
     thinkingRedacted,
     normalized,
   };
@@ -96,8 +97,6 @@ function projectableChild(
   return { kind: child.type, key: child.key };
 }
 
-/** Folded running preview shared with Desktop and Host lines: the latest three activities,
- * with an older call that is still running pinned to the first row. */
 export function projectLiveMobileWorkActivities(
   children: readonly MobileWorkChildItem[],
   isStreaming: boolean,
@@ -113,29 +112,31 @@ export function projectMobileWorkActivities(
   return projectWorkActivities(children.map(projectableChild), isStreaming, preserveRepeatedReads);
 }
 
-/** Reconciled render items keep their identity while unchanged, so a streaming summary only
- *  classifies the steps of the group that is still growing. */
-const beatsByGroup = new WeakMap<MobileWorkGroupItem, WorkBeat[]>();
+const summaryByGroup = new WeakMap<MobileWorkGroupItem, WorkPhaseSummary>();
 
-function mobileGroupBeats(group: MobileWorkGroupItem): WorkBeat[] {
-  let beats = beatsByGroup.get(group);
-  if (!beats) {
-    // A remote running group may carry only the Host's latest lines before its details load.
+function mobileGroupSummary(group: MobileWorkGroupItem): WorkPhaseSummary {
+  let summary = summaryByGroup.get(group);
+  if (!summary) {
     const lines = group.isStreaming ? group.deferred?.lines : undefined;
-    const steps = lines?.length ? lines : projectMobileWorkActivities(group.children, group.isStreaming === true).activities;
-    beats = steps.map(workBeatForStep);
-    beatsByGroup.set(group, beats);
+    summary = summarizeWorkPhase(
+      lines?.length ? lines : projectMobileWorkActivities(group.children, group.isStreaming === true).activities,
+    );
+    summaryByGroup.set(group, summary);
   }
-  return beats;
+  return summary;
 }
 
-/**
- * Serialised rhythm bar of a work summary (`2341|13e2`: digit = tick height, `e` = failed step,
- * `|` between groups). A string lets the strip skip re-rendering until a tick changes.
- */
+function mobilePhaseSummaries(children: readonly MobileWorkChildItem[]): WorkPhaseSummary[] {
+  return children.flatMap((child) => (child.type === 'work_group' ? [mobileGroupSummary(child)] : []));
+}
+
 export function mobileWorkFoldRhythm(children: readonly MobileWorkChildItem[]): string {
-  const groups = children.flatMap((child) => (child.type === 'work_group' ? [mobileGroupBeats(child)] : []));
-  return buildWorkRhythm(groups)
+  return buildWorkRhythm(mobilePhaseSummaries(children).map((phase) => phase.beats))
     .map((cluster) => cluster.map((beat) => `${beat.level}${beat.error ? 'e' : ''}`).join(''))
     .join('|');
+}
+
+export function mobileWorkFoldCounts(children: readonly MobileWorkChildItem[]): number[] {
+  const { counts, failedCount } = mergeWorkPhaseSummaries(mobilePhaseSummaries(children));
+  return [counts[1], counts[2], counts[3], counts[4], failedCount];
 }

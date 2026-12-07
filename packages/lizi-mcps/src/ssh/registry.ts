@@ -1,14 +1,4 @@
-/**
- * ssh/registry.ts
- * ---------------------------------------------------------------------------
- * Mirrors SchedulerToolRegistry — fine-grained ssh tools register here, NOT
- * directly on the McpServer. The MCP server only exposes `list_tools` +
- * `call_tool` entry tools, keeping startup context cost low. INVALID_ARGS
- * surfaces the JSON schema so the model self-corrects.
- *
- * One category 'ssh' for now.
- */
-
+import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
@@ -41,6 +31,8 @@ export interface SshToolSummary {
 }
 
 export class SshToolRegistry {
+  constructor(private readonly invalidArgs = new InvalidArgsFeedback()) {}
+
   private readonly tools = new Map<string, SshToolDef>();
   private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
 
@@ -99,7 +91,6 @@ export class SshToolRegistry {
       };
     }
 
-    // strict:未知字段直接判失败(而非默默剥掉)，失败分支带 schema + hint 供自纠。
     ensureZodDefaultLocale();
     let objSchema = this.compiledSchemas.get(def.name);
     if (!objSchema) {
@@ -108,12 +99,6 @@ export class SshToolRegistry {
     }
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
-      let jsonSchema: unknown;
-      try {
-        jsonSchema = z.toJSONSchema(objSchema);
-      } catch {
-        jsonSchema = '<schema serialization failed>';
-      }
       return {
         content: [
           {
@@ -121,17 +106,7 @@ export class SshToolRegistry {
             text: JSON.stringify({
               ok: false,
               errorCode: 'INVALID_ARGS',
-              data: {
-                tool: name,
-                // received: 回显收到的顶层 keys — 只回 schema 时模型看不出自己是多包了一层信封
-                // (keys=["args"]) 还是拍平了 (keys=参数字段), 实测 2026-10-31 三个会话因此连续盲试。
-                received: rawArgs && typeof rawArgs === 'object'
-                  ? Object.keys(rawArgs as Record<string, unknown>)
-                  : [],
-                validation_errors: parsed.error.issues,
-                schema: jsonSchema,
-                hint: '请按 schema 修正参数后重试',
-              },
+              data: this.invalidArgs.describe(name, rawArgs, parsed.error.issues, objSchema),
             }),
           },
         ],

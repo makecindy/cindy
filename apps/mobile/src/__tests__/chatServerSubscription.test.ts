@@ -10,7 +10,6 @@ function socket(): MockSocket {
 }
 const receive = async (ws: ChatSocket, data: unknown) => {
   ws.onmessage?.({ data: JSON.stringify(data) } as MessageEvent);
-  // Frames now await persistence and run in order before acknowledgement.
   for (let tick = 0; tick < 8; tick++) await Promise.resolve();
 };
 let stop = () => {};
@@ -89,8 +88,6 @@ it('subscribes focused history and the human account scope together, forwarding 
   expect(changed).toHaveBeenCalledWith(changes);
 });
 
-// Chat Server work.available (cindy-server#1151) only wakes computer companions. Each
-// changed() reloads the list and re-downloads every visible room snapshot on the phone.
 it('acknowledges owner work hints without reloading, but still reloads mixed batches', async () => {
   const changed = vi.fn();
   stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,

@@ -1,10 +1,3 @@
-/**
- * 资源用量辅助窗口的预热、显示和回收状态机。
- *
- * 窗口在主界面稳定后提前创建。renderer 在隐藏阶段挂载；Windows 的首份采样延迟到用户
- * 主动打开，其他平台保留隐藏快照预热。普通关闭仅隐藏，主窗口真正销毁或退出时才销毁。
- */
-
 import type { BrowserWindow, WebContents } from 'electron';
 import type { SupportedLocale } from '../../shared/locale.js';
 import {
@@ -34,39 +27,28 @@ export interface ResourceUsageOwnerWindow {
 
 export interface ResourceUsageWindowControllerDeps {
   createWindow: () => BrowserWindow;
-  /** Optional surface adapter; defaults preserve the resource monitor. */
   activityChannel?: string | null;
   activityPayload?: (active: boolean) => unknown;
   localeChannel?: string;
   prewarmWork?: boolean;
-  /**
-   * 原生 hide / minimize 是否暂停窗口工作；默认 true。只有用户关闭（hideWindow）才应结束
-   * 工作的窗口传 false——macOS 会把切换 Space、原生全屏切换和完全遮挡都报告成 hide / show。
-   */
+  requirePresentationReady?: boolean;
+  keepPendingOpenOnNativeHide?: boolean;
   pauseWhenHidden?: boolean;
   onActivityChanged?: (window: BrowserWindow, active: boolean) => void;
-  /** Runs only when a requested presentation is shown, never during hidden prewarm. */
   onBeforeShow?: (window: BrowserWindow) => void;
-  /** Pointer previews should leave the foreground application's keyboard focus alone. */
   showWindow?: (win: BrowserWindow) => void;
-  /** Task windows leave the cache after their first presentation and own their lifetime. */
   transferWindow?: (win: BrowserWindow, trigger: 'presentation-ready' | 'timeout') => void;
-  /** Opt into the same bounded recovery for a hidden cache, with caller-owned scheduling. */
   recoverHiddenWindow?: () => void;
   hideWindow?: (win: BrowserWindow) => void;
   onCloseRequested?: (window: BrowserWindow) => void;
   onUnavailable?: () => void;
   isOpenSender: (sender: WebContents) => boolean;
-  /** 打开监视器的那扇应用窗；用于跟随显隐并在关闭监视器后恢复焦点。 */
   getOwnerWindow?: (sender: WebContents) => ResourceUsageOwnerWindow | null;
-  /** 测试注入；默认 process.platform。Windows 用于延迟昂贵的进程扫描。 */
   platform?: NodeJS.Platform;
-  /** 测试注入；默认走 main i18n 的当前 locale。 */
   resolveNativeTitle?: (locale: SupportedLocale | null) => string;
   openTimeoutMs?: number;
   prewarmTimeoutMs?: number;
   recoveryStabilityMs?: number;
-  /** 测试注入；macOS 退出全屏若没有 leave-full-screen，到期后仍完成隐藏。 */
   leaveTimeoutMs?: number;
 }
 
@@ -78,7 +60,6 @@ export class ResourceUsageWindowController {
   private pendingOpen = false;
   private openTimeout: NodeJS.Timeout | null = null;
   private prewarmTimeout: NodeJS.Timeout | null = null;
-  /** 首次挂载后再给首份内容一次有界预热；关闭/主动打开会取消，重复 ready 不续期。 */
   private prewarmAwaitingRenderer = false;
   private recoveryStabilityTimeout: NodeJS.Timeout | null = null;
   private leaveTimeout: NodeJS.Timeout | null = null;
@@ -89,14 +70,11 @@ export class ResourceUsageWindowController {
   private locale: SupportedLocale | null = null;
   private lastOwner: ResourceUsageOwnerWindow | null = null;
   private ownerHideUnsubscribers: Array<() => void> = [];
-  /** macOS 原生全屏动画开始后，isFullScreen() 在 enter-full-screen 前仍可能返回 false。 */
   private enteringNativeFullscreen = false;
-  /** 关闭全屏与重新打开可能交错；迟到的 leave-full-screen 只能完成原来的隐藏请求。 */
   private visibilityGeneration = 0;
 
   constructor(private readonly deps: ResourceUsageWindowControllerDeps) {}
 
-  /** 主窗口首帧之后调用；只准备隐藏窗口，不改变用户焦点。 */
   prewarm(): void {
     if (this.disposed) return;
     this.ensureWindow();
@@ -108,18 +86,15 @@ export class ResourceUsageWindowController {
       : null;
   }
 
-  /** A reused editor is about to receive a different document; wait for its first paint. */
   resetPresentation(): void {
     this.presentationReady = false;
   }
 
-  /** A renderer error boundary can request the same bounded recovery as a process crash. */
   rendererFailed(sender: WebContents): void {
     const win = this.windowForSender(sender);
     if (win) this.invalidateWindow(win, 'renderer reported a rendering failure');
   }
 
-  /** 幂等打开：热窗口立即显示；冷窗口等待首份可展示快照，异常时才显示已挂载的 Loading 壳。 */
   open(sender: WebContents): boolean {
     if (this.disposed) return false;
     if (!this.deps.isOpenSender(sender)) {
@@ -151,15 +126,12 @@ export class ResourceUsageWindowController {
     return true;
   }
 
-  /** renderer 根组件已挂载；用于确认超时兜底至少有 React 壳可展示。 */
   markRendererReady(sender: WebContents): boolean {
     const win = this.windowForSender(sender);
     if (!win) return false;
     this.rendererReady = true;
     if (this.prewarmAwaitingRenderer) {
       this.prewarmAwaitingRenderer = false;
-      // 模块加载可能已耗尽建窗时的预算。ready 是唯一一次继续的事件，避免首份
-      // 快照还没开始就一直暂停到用户打开；重复 ready 不续期，也不轮询重试。
       this.samplingActive = this.deps.prewarmWork ?? this.platform() !== 'win32';
       if (this.samplingActive) this.schedulePrewarmFallback(win);
     }
@@ -169,7 +141,6 @@ export class ResourceUsageWindowController {
     return true;
   }
 
-  /** 首份快照已提交；完成待显示内容，隐藏时停止后台采样但保留表格状态。 */
   markPresentationReady(sender: WebContents): boolean {
     const win = this.windowForSender(sender);
     if (!win) return false;
@@ -181,13 +152,11 @@ export class ResourceUsageWindowController {
       this.showAndFocus(win);
       return true;
     }
-    // 隐藏不暂停的窗口（远程桌面）在隐藏后才就绪时保留会话，只是不再显示。
     if (!this.visible && !this.pendingOpen && this.deps.pauseWhenHidden !== false)
       this.setSamplingActive(win, false);
     return true;
   }
 
-  /** 用户关闭只隐藏，保留 renderer 和最后一份快照供下一次瞬时恢复。 */
   close(sender: WebContents): boolean {
     const win = this.windowForSender(sender);
     if (!win) return false;
@@ -195,7 +164,6 @@ export class ResourceUsageWindowController {
     return true;
   }
 
-  /** 主窗口隐藏到 Dock / 托盘时一并收起监视器，且不再把焦点交回已隐藏的 owner。 */
   hideWithOwner(): boolean {
     const win = this.winRef;
     if (!win || win.isDestroyed()) return false;
@@ -203,7 +171,6 @@ export class ResourceUsageWindowController {
     return true;
   }
 
-  /** 主窗口语言偏好变化时同步隐藏或可见的资源窗口。 */
   setLocale(locale: SupportedLocale): void {
     this.locale = locale;
     const win = this.winRef;
@@ -226,11 +193,9 @@ export class ResourceUsageWindowController {
     try {
       win.webContents.send(this.deps.localeChannel ?? RESOURCE_USAGE_WINDOW_LOCALE_CHANGED_CHANNEL, locale);
     } catch {
-      // 窗口可能在 isDestroyed 检查与 send 之间被系统销毁。
     }
   }
 
-  /** 主窗口真实销毁时回收其子窗口；controller 仍可随下一扇主窗口重新预热。 */
   destroyWindow(): void {
     this.clearOpenTimeout();
     this.clearPrewarmTimeout();
@@ -243,7 +208,6 @@ export class ResourceUsageWindowController {
     this.destroyCachedWindow(win);
   }
 
-  /** 应用退出时永久停止该 controller，并同步销毁缓存窗口。 */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -254,10 +218,6 @@ export class ResourceUsageWindowController {
     return this.winRef !== null && !this.winRef.isDestroyed();
   }
 
-  /**
-   * process-monitor 的 Main 侧二次门禁。资源窗口隐藏预热时即使 renderer 错误订阅，
-   * Windows 也不能因此拉起 OS 进程扫描；主窗口里可见的旧兼容页签不受影响。
-   */
   allowsProcessMonitorSampling(sender: WebContents): boolean {
     const win = this.winRef;
     if (!win || win.isDestroyed() || sender !== win.webContents) return true;
@@ -286,8 +246,6 @@ export class ResourceUsageWindowController {
     this.presentationReady = false;
     this.visible = false;
     this.prewarmAwaitingRenderer = !this.pendingOpen;
-    // Windows 预热只加载 BrowserWindow / renderer。昂贵且可能触发安全软件管道异常的
-    // OS 扫描必须等用户显式 open；其他平台保留既有首份快照预热体验。
     this.samplingActive = this.pendingOpen || (this.deps.prewarmWork ?? this.platform() !== 'win32');
     this.destroyingWindow = false;
     if (!this.deps.transferWindow) this.applyNativeTitle(win);
@@ -309,8 +267,6 @@ export class ResourceUsageWindowController {
     win.on('leave-full-screen', () => {
       if (win === this.winRef && !win.isDestroyed()) this.enteringNativeFullscreen = false;
     });
-    // index.html 的 <title>Cindy</title> 会在每次导航发出 page-title-updated，
-    // 不拦截的话 Mission Control / 任务栏会把本地化标题盖回 Cindy。
     win.webContents.on('page-title-updated', (event) => {
       if (win !== this.winRef || this.deps.transferWindow) return;
       event.preventDefault();
@@ -346,7 +302,7 @@ export class ResourceUsageWindowController {
     this.openTimeout = setTimeout(() => {
       this.openTimeout = null;
       if (win !== this.winRef || win.isDestroyed() || !this.pendingOpen) return;
-      if (!this.rendererReady) {
+      if (!this.rendererReady || (this.deps.requirePresentationReady && !this.presentationReady)) {
         this.invalidateWindow(win, 'renderer readiness timed out');
         return;
       }
@@ -378,8 +334,6 @@ export class ResourceUsageWindowController {
     if (!this.deps.transferWindow) this.applyNativeTitle(win);
     this.deps.onBeforeShow?.(win);
     if (win.isMinimized()) win.restore();
-    // 打开时只负责显示和聚焦，不再按 owner 状态驱动 setFullScreen。
-    // macOS 沿用本窗口的原生 Space / 全屏呈现；仅关闭时显式退出全屏再隐藏。
     if (this.deps.showWindow) this.deps.showWindow(win);
     else {
       win.show();
@@ -404,8 +358,6 @@ export class ResourceUsageWindowController {
       }
       this.visibilityGeneration += 1;
       this.clearLeaveTimeout();
-      // App-level hiding and minimization can report false while macOS still
-      // plans to restore the window. Explicit close must also clear that intent.
       this.hideNativeWindow(win);
       this.visible = false;
       if (options.restoreOwner !== false) this.focusOwnerWindow();
@@ -433,9 +385,6 @@ export class ResourceUsageWindowController {
   private bindOwnerVisibility(owner: ResourceUsageOwnerWindow | null): void {
     if (!owner?.on) return;
     const hide = () => this.hideWithOwner();
-    // macOS 切换独立窗口的原生全屏 Space 时，owner 可能短暂发出 hide；把它
-    // 当成“主窗口主动隐藏”会立刻 hide 正在进入全屏的资源窗口。这里把它作为进入动画
-    // 已开始的早期信号，确保 enter-full-screen 尚未到达时关闭也会先取消原生转换。
     if (this.platform() === 'darwin') {
       const trackFullscreenEntry = () => this.trackFullscreenEntryFromOwnerHide();
       owner.on('hide', trackFullscreenEntry);
@@ -506,7 +455,6 @@ export class ResourceUsageWindowController {
     try {
       win.webContents.send(this.deps.activityChannel ?? RESOURCE_USAGE_WINDOW_SAMPLING_ACTIVE_CHANNEL, this.deps.activityPayload?.(active) ?? active);
     } catch {
-      // 窗口可能在 isDestroyed 检查与 send 之间被系统销毁。
     }
   }
 
@@ -517,6 +465,7 @@ export class ResourceUsageWindowController {
 
   private onNativeVisibilityChanged(win: BrowserWindow, visible: boolean): void {
     if (win !== this.winRef || win.isDestroyed()) return;
+    if (!visible && this.pendingOpen && this.deps.keepPendingOpenOnNativeHide) return;
     this.prewarmAwaitingRenderer = false;
     this.clearPrewarmTimeout();
     this.visible = visible;

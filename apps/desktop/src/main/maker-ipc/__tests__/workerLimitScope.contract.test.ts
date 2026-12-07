@@ -4,34 +4,9 @@ import { join, relative } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-/**
- * 上限只约束「新建」。
- *
- * Bug 依据：满载（worker 数达 hard limit）时用户仍必须能与既有 worker 交互——桌面直发 /
- * steer、手机远程、运行设备 agent、Lead 派发、唤醒与预热。这些入口一旦开始查上限，用户消息
- * 会被静默排队或直接失败。
- *
- * 覆盖缺口：没有测试固定「上限判定只在创建闸里被读」。
- * 最小失败输入：在发送 / 派发 / 唤醒 / 队列路径里读 `workerHardLimit` / `workerSoftLimit`
- * 并与占用数比较后拒绝发送。
- * tier: guard（跨文件契约）。
- *
- * 扫描边界为何是这四个目录：能拒绝一次发送的地方只有 desktop main（发送锁与 durable 队列）
- * 和 host 的派发层（`apps/host/src/agent` 里的 PERMISSION_DENIED / BUSY 拒绝，远程与手机
- * 控制走这条）；renderer 只是投影展示，`host-settings` / `shared` 是设置快照与目录声明。
- * 所以「读上限并据此拒绝」只能发生在这四个目录里；它们之外的引用不是发送闸。
- */
-
-const MAIN_DIR = fileURLToPath(new URL('../..', import.meta.url)); // apps/desktop/src/main
+const MAIN_DIR = fileURLToPath(new URL('../..', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../../../../../', import.meta.url));
 
-/**
- * 允许读取上限的地方，每条都必须写清职责。
- *
- * 新增合法读取时在这里登记理由；如果你只是要「还能建几个」，不要读这两个值，改为调用创建闸的
- * `workerCapacitySnapshot()`——那样不需要动这个清单。下面 `delegatesToSnapshot` 的用例守着
- * 这条替代路径确实有效。
- */
 const REGISTRY: Record<string, string> = {
   'maker-ipc/orcaWorkerCreationService.ts': '创建闸：上限判定与容量快照的唯一落点',
   'maker-ipc/register.ts': '接线中心：把设置值投影给界面（key 白名单与两条大小关系校验，逐行白名单见下）',
@@ -47,7 +22,6 @@ const SCAN_DIRS = [
   { prefix: 'lizi-mcps/src/xdt-helper', dir: join(REPO_ROOT, 'packages/lizi-mcps/src/xdt-helper') },
 ];
 
-/** `register.ts` 不能整文件放行，只允许这几行形态的读取。 */
 const HUB_FILE = 'maker-ipc/register.ts';
 const HUB_ALLOWED_LINE = [
   /^\s*'worker(?:Soft|Hard)Limit',\s*$/,
@@ -56,10 +30,6 @@ const HUB_ALLOWED_LINE = [
 
 const LIMIT_REFERENCE = /\bworker(?:Hard|Soft)Limit\b/;
 
-/**
- * 去掉注释后再匹配：文档、注释里提到这两个名字不算读取。
- * 字符串字面量保留——`'workerHardLimit'` 这种设置 key 是真实引用，由逐行白名单裁决。
- */
 function stripComments(source: string): string {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -87,7 +57,6 @@ describe('worker limit scope', () => {
   it('reads the worker limits only in registered places', () => {
     const actual = readers();
 
-    // 失败信息要能直接指导修复：新读者要么登记理由，要么改为消费容量快照。
     const unregistered = actual.filter((file) => !(file in REGISTRY));
     expect(unregistered, `未登记的上限读取：${unregistered.join(', ')}；请说明职责并登记到 REGISTRY，或改为调用 workerCapacitySnapshot()`).toEqual([]);
 
@@ -115,7 +84,6 @@ describe('worker limit scope', () => {
   });
 
   it('offers a way to read capacity without registering a new reader', () => {
-    // 创建闸导出的快照函数是唯一替代路径；它不在就不成立，登记表也就没有出路。
     const gate = readFileSync(join(MAIN_DIR, 'maker-ipc/orcaWorkerCreationService.ts'), 'utf8');
     expect(gate).toMatch(/export function workerCapacitySnapshot\b/);
     expect(existsSync(join(MAIN_DIR, 'maker-ipc/orcaWorkerCreationService.ts'))).toBe(true);

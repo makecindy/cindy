@@ -23,7 +23,6 @@ type Playback = {
   unsubscribe: () => void;
 };
 
-/** Explicitly reads an existing reply. No capture, task submission or preference writes. */
 export class MessageReadAloudController {
   private state: Snapshot = { messageId: null, phase: 'idle' };
   private current: Playback | null = null;
@@ -72,12 +71,10 @@ export class MessageReadAloudController {
     markdown: string,
     resolveSelection: () => Promise<VoiceConversationSelection | undefined>,
   ): Promise<void> {
-    const text = speechText(markdown);
-    if (!text) return;
+    if (!speechText(markdown)) return;
     const stopped = this.stop();
     let player: SpeechPlayer;
     try {
-      // Resume output during the click gesture, before configuration/network awaits.
       player = this.deps.player();
     } catch {
       this.update({ messageId: null, phase: 'error' });
@@ -116,13 +113,16 @@ export class MessageReadAloudController {
         if (event.callId === run.id && event.event.type === 'ended') finish();
       });
       run.opened = true;
-      await this.deps.api.startPlayback({
+      const { replyText } = await this.deps.api.startPlayback({
+        messageId,
         ...selection,
         callId: run.id,
         ...(this.deps.botId ? { botId: this.deps.botId } : {}),
         sessionId: this.deps.sessionId,
       });
       if (!isCurrent()) return;
+      const text = speechText(replyText ?? '');
+      if (!text) throw new Error('invalid_reply');
       log.info('message playback ready', { callId: run.id, characters: text.length });
       run.queue = new SpeechPlaybackQueue({
         api: this.deps.api,
@@ -139,12 +139,10 @@ export class MessageReadAloudController {
         failed: (error) => finish(true, error),
         diagnostic: (event, details) => log.info(event, { callId: run.id, ...details }),
       });
-      // Bound each request, retain the complete reply and prefetch at most one segment.
       run.queue.append(speechChunks(text, 500), true);
     } catch (error) {
       finish(true, error);
     } finally {
-      // A cancelled IPC start can settle after a replacement. End only its own lease.
       if (!isCurrent() && run.opened) await this.end(run.id);
     }
   }

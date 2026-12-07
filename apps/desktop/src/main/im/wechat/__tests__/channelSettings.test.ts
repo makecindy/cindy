@@ -23,8 +23,6 @@ afterEach(() => {
 });
 
 describe('personal WeChat channel settings', () => {
-  // Teammate routing must survive changing/resetting the independent channel's directory.
-  // Existing directory-only cases did not cover this new persisted override (unit tier).
   it('preserves teammate binding across directory changes and removes only the requested override', () => {
     const selected = path.join(root, 'project');
     fs.mkdirSync(selected);

@@ -160,7 +160,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       return
     }
 
-    // Idle / unavailable: clean Buddies button on the trailing side only.
     template.leadingNavigationBarButtons = []
     template.trailingNavigationBarButtons = companions.isEmpty ? [] : [makeBuddiesBarButton()]
   }
@@ -237,8 +236,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       return []
     }
   }
-
-  // MARK: - Native Multi-Line Live Captions (CPInformationTemplate)
 
   private func handoffStatusLabel(_ rawState: String?) -> String? {
     switch rawState {
@@ -460,30 +457,32 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       style: style,
       scale: scale
     )
-    let stateObj: CPVoiceControlState
-    if #available(iOS 27.0, *) {
-      let backdrop = CindyCarPlayAvatar.voiceBackgroundImage(
-        for: selectedRow,
-        state: id,
-        muted: muted,
-        reason: reason,
-        style: style
-      )
-      stateObj = CPVoiceControlState(
+    let stateObj: CPVoiceControlState = {
+      #if compiler(>=6.4)
+      if #available(iOS 27.0, *) {
+        let backdrop = CindyCarPlayAvatar.voiceBackgroundImage(
+          for: selectedRow,
+          state: id,
+          muted: muted,
+          reason: reason,
+          style: style
+        )
+        return CPVoiceControlState(
+          identifier: id,
+          titleVariants: titles,
+          image: hero.image,
+          backgroundImage: backdrop,
+          repeats: hero.repeats
+        )
+      }
+      #endif
+      return CPVoiceControlState(
         identifier: id,
         titleVariants: titles,
         image: hero.image,
-        backgroundImage: backdrop,
         repeats: hero.repeats
       )
-    } else {
-      stateObj = CPVoiceControlState(
-        identifier: id,
-        titleVariants: titles,
-        image: hero.image,
-        repeats: hero.repeats
-      )
-    }
+    }()
     stateObj.actionButtons = actionButtons(for: id, scale: scale)
     return stateObj
   }
@@ -502,8 +501,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     let style = resolvedStyle()
 
     let allIdentifiers = ["unavailable", "ready", "listening", "processing", "speaking"]
-    // Place the current state first so the freshly created CPVoiceControlTemplate
-    // opens directly on `self.state` without a single-frame flash of "unavailable".
     let orderedIdentifiers = [self.state] + allIdentifiers.filter { $0 != self.state }
     let states = orderedIdentifiers.map { id in
       makeVoiceState(
@@ -559,8 +556,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     }
     if rootChanged { render() }
   }
-
-  // MARK: - Flat Buddies Picker (Online First, Showing Host Computer & Status)
 
   private func orderedCompanions(_ rows: [[String: String]]) -> [[String: String]] {
     let online = rows.filter { $0["hostOnline"] != "0" }
@@ -659,7 +654,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     }
     let inLiveCall = Self.liveCallStates.contains(state)
     if id == selected && inLiveCall {
-      // Tapped the already-active buddy during a call: return cleanly without interrupting.
       completion()
       isPoppingToRoot = true
       interface.popToRootTemplate(animated: true) { [weak self] _, _ in
@@ -809,8 +803,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   func setSceneActive(_ active: Bool) {
     let wasActive = sceneActive
     sceneActive = active
-    // Switching to Apple Maps or the CarPlay Home screen fires sceneWillResignActive while
-    // CarPlay stays connected; keep active voice calls alive and only pause caption timers.
     if !active {
       cancelPendingCaptionsRefresh()
     } else if !wasActive {
@@ -846,8 +838,6 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     interface?.delegate = nil
     interface = nil
     sceneActive = false
-    // Emit connection=false only; JS ends CarPlay-owned calls and keeps unlocked
-    // phone-origin calls alive, whereas "cancel" is reserved for explicit End Call taps.
     connectionChanged?(connectionSnapshot())
   }
 }

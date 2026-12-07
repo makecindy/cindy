@@ -6,7 +6,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({ resolveScope: vi.fn(), captured: null as unknown }));
 vi.mock('electron-store', () => ({ default: class {} }));
-// This fixture is local-only; no SSH transport or agent process is started.
 vi.mock('../../git-review/sshReviewBackend.js', () => ({
   withSessionReviewExecution: (_id: string, task: () => unknown) => task(),
   createSshPreviewReaderDeps: vi.fn(),
@@ -111,7 +110,6 @@ it('reviews real committed and dirty code in the Bash worktree despite an empty 
     expect(prompt).toContain('历史改动记录不完整');
     expect(evidence.workspaceFingerprint).toBeTruthy();
 
-    // Later task telemetry may point back to main; this Review keeps its tree.
     commands = [JSON.stringify({ toolName: 'exec', input: { cwd: main } })];
     expect(await reviewWorkspaceFingerprintIsCurrent('source', evidence.workspaceFingerprint)).toBe(true);
     await fs.writeFile(path.join(actual, 'dirty.ts'), 'export const current = 2;\n');
@@ -161,7 +159,6 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   await initFixtureRepo(commandOnly);
   await initFixtureRepo(readOnly);
 
-  // Someone else's edit, made before the task ever looked at this checkout.
   const taskStartedAt = Date.now();
   await fs.writeFile(path.join(readOnly, 'app.ts'), 'export const unrelated = true;\n');
   const before = new Date(taskStartedAt - 60_000);
@@ -174,7 +171,6 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   await serverGit(['commit', '--no-gpg-sign', '-s', '-m', 'server change']);
   await fs.writeFile(path.join(server, 'app.ts'), 'export const value = 3;\n');
   await fs.writeFile(path.join(piRepo, 'app.ts'), 'export const value = 5;\n');
-  // Changed by a shell command while the task worked there; no edit tool event.
   await fs.writeFile(path.join(commandOnly, 'app.ts'), 'export const value = 6;\n');
 
   useClientScope(client);

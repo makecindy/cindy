@@ -1,10 +1,3 @@
-/**
- * Read-only access to the V1 teammate background tasks ("delegations") already in
- * `bot_delegations`. Nothing creates, advances or settles these rows any more: V2 teammates
- * open ordinary tasks with send_to_session. The rows keep old task cards, glance outputs and
- * the "opened by this teammate" mark of old children readable. A row that was still running
- * at upgrade keeps its stored status; its child is an ordinary task now.
- */
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
@@ -44,16 +37,10 @@ function parseArtifacts(value: string | null | undefined): BotDelegationArtifact
   });
 }
 
-/** Timeouts were stored as failed + a TIMEOUT error; cards show them as timed out. */
 function viewStatus(row: Pick<DelegationRow, 'status' | 'lastError'>): BotDelegationStatus {
   return row.status === 'failed' && /^TIMEOUT(?:_|:)/i.test(row.lastError ?? '') ? 'timed-out' : row.status;
 }
 
-/**
- * The tasks shown in one teammate conversation: its main chat sees all of the teammate's tasks,
- * a private-chat topic or a group lane only the ones started there. History links read too, so
- * archived chats keep their saved titles.
- */
 export async function listBotDelegationHistory(callerSessionId: string): Promise<BotDelegationListResult> {
   const db = getDbClient().drizzle;
   const [caller] = await db
@@ -120,7 +107,6 @@ export async function listBotDelegationHistory(callerSessionId: string): Promise
       targetProfileVersion: row.targetProfileVersion,
       depth: row.depth,
       status: viewStatus(row),
-      // Waiting was live-only; nothing answers through these rows any more.
       pendingInteraction: null,
       resultSummary: row.resultSummary,
       artifacts: parseArtifacts(row.outputArtifactsJson),
@@ -133,16 +119,14 @@ export async function listBotDelegationHistory(callerSessionId: string): Promise
   };
 }
 
-/** Children this teammate started as V1 background tasks; they stay "opened by this teammate". */
-export async function listBotDelegationChildIds(botId: string): Promise<string[]> {
-  const rows = await getDbClient().drizzle
+export async function listBotDelegationChildIds(botId: string, client = getDbClient()): Promise<string[]> {
+  const rows = await client.drizzle
     .select({ childSessionId: botDelegations.childSessionId })
     .from(botDelegations)
     .where(and(eq(botDelegations.requestingBotId, botId), isNotNull(botDelegations.childSessionId)));
   return [...new Set(rows.flatMap((row) => row.childSessionId ? [row.childSessionId] : []))].sort();
 }
 
-/** An old background task created with an explicit model keeps it: no automatic model fallback. */
 export async function hasExplicitSessionTaskModel(sessionId: string): Promise<boolean> {
   const [row] = await getDbClient().drizzle
     .select({ permissionSnapshotJson: botDelegations.permissionSnapshotJson })

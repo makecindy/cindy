@@ -73,6 +73,7 @@ vi.doMock('../outbound.js', () => ({
   getBoundClient: mocks.getBoundClient,
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,
+  sendDirectText: mocks.sendText,
 }));
 
 vi.doMock('../ownerGuard.js', () => ({
@@ -152,8 +153,6 @@ describe('Feishu WebSocket conflict handling', () => {
     }
   });
 
-  // PR #7291: SDK can report a generic error after rejecting start or exhausting retries.
-  // Unit: the accepted retry must survive that later error, while stop/ready still cancel it.
   it('retries a rejected SDK start even after a later ordinary error', async () => {
     vi.useFakeTimers();
     mocks.start.mockRejectedValueOnce(new Error('network down'));
@@ -180,8 +179,6 @@ describe('Feishu WebSocket conflict handling', () => {
           : outcome === 'system-busy' ? 'pullConnectConfig failed: code=1, msg=system busy'
             : outcome === 'forbidden' ? 'pullConnectConfig failed: code=403, msg=forbidden'
               : 'WebSocket reconnect exhausted after 3 attempts'));
-      // A later socket error is itself retryable. Keep platform error cases
-      // isolated so this signal cannot hide a missing code=403 retry.
       if (outcome === 'recover' || outcome === 'stop') client.options.onError?.(new Error('socket closed'));
       await connecting;
       if (outcome === 'stop') await wsClient.stop({ announceOffline: false });
@@ -197,9 +194,6 @@ describe('Feishu WebSocket conflict handling', () => {
     }
   });
 
-  // Regression: the one-shot startup verdict used to pin the visible status to error.
-  // Unit tier: drive real start() with SDK callbacks and fake time; existing cases
-  // cover conflicts, but not a successful connection after the startup deadline.
   it.each(['onReady', 'onReconnected'] as const)(
     'recovers after startup timeout via %s and ignores callbacks after stop',
     async (callback) => {
@@ -378,6 +372,43 @@ describe('Feishu owner binding updates', () => {
     } finally {
       feishuEvents.off('status', onStatus);
     }
+  });
+
+  it('keeps the active socket and owner when teardown loses its write admission', async () => {
+    mocks.firstAllowed.mockReturnValue('ou_previous_owner');
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const refused = new Error('stale owner generation');
+    const beforeTeardown = vi.fn(() => { throw refused; });
+    const afterTeardown = vi.fn();
+    const stop = wsClient.stop({ clearOwnerBeforeIdle: true, beforeTeardown, afterTeardown });
+    await expect(stop).rejects.toBe(refused);
+    expect(beforeTeardown).toHaveBeenCalledOnce();
+    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.clearOwner).not.toHaveBeenCalled();
+    expect(afterTeardown).not.toHaveBeenCalled();
+    expect(wsClient.getCurrentStatus()).toBe('connected');
+  });
+
+  it('commits guarded teardown without waiting for the lifecycle notice', async () => {
+    mocks.firstAllowed.mockReturnValue('ou_previous_owner');
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const afterTeardown = vi.fn(() => expect(mocks.close).toHaveBeenCalledOnce());
+    const notice = Promise.withResolvers<{ messageId: string }>();
+    mocks.sendText.mockReturnValueOnce(notice.promise);
+    const stop = wsClient.stop({
+      beforeTeardown: () => expect(mocks.close).not.toHaveBeenCalled(),
+      afterTeardown,
+    });
+    expect(afterTeardown).toHaveBeenCalledOnce();
+    await stop;
+    expect(mocks.sendText).toHaveBeenCalledWith('ou_previous_owner', transportMessages.lifecycle.offline);
+    expect(wsClient.getCurrentStatus()).toBe('idle');
+    notice.resolve({ messageId: 'om_offline' });
   });
 
   it('clears the owner before broadcasting the credentials-cleared idle state', async () => {

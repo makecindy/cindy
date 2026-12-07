@@ -1,13 +1,3 @@
-/**
- * Where an agent's message leads and whose files it talks about.
- *
- * - Open: the sender row's open icon goes to the sender. A Worker of the Lead showing the message
- *   is selected in the collaboration panel; anything else opens the sender's task (on its own
- *   device when the host stamped `device::task`). No sender task → no icon.
- * - Files: paths in the report are the sender's. They resolve on the sender's device against the
- *   sender's working directory, never against the receiving task's same-named local paths. When
- *   the sender's directory is not known yet, relative paths stay unresolved.
- */
 import { useMemo, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
@@ -22,7 +12,7 @@ import {
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { revealOrcaWorkersTab } from '@/features/right-sidebar/plugins/orca-workers/actions';
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { LOCAL_FILE_ORIGIN, originDeviceId, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
@@ -33,6 +23,7 @@ import { useSessionLinkTarget } from './SessionLinkChip';
 interface SenderTarget {
   sessionId: string;
   deviceId?: string;
+  messageClientId?: string;
 }
 
 const UNATTRIBUTED_REPORT_FILES: ChatSessionFileContextValue = {
@@ -44,10 +35,13 @@ const UNATTRIBUTED_REPORT_FILES: ChatSessionFileContextValue = {
 
 function senderTarget(sender: MessageSender): SenderTarget | null {
   if (sender.kind === 'workers' || !sender.sessionId) return null;
-  return { sessionId: sender.sessionId, ...(sender.deviceId ? { deviceId: sender.deviceId } : {}) };
+  return {
+    sessionId: sender.sessionId,
+    ...(sender.deviceId ? { deviceId: sender.deviceId } : {}),
+    ...(sender.messageClientId ? { messageClientId: sender.messageClientId } : {}),
+  };
 }
 
-/** The Lead's Worker this sender is: its local task, or the real task on its execution device. */
 export function findSenderWorker(workers: readonly WorkerInfo[], target: SenderTarget | null): WorkerInfo | undefined {
   if (!target) return undefined;
   return workers.find((worker) =>
@@ -57,10 +51,6 @@ export function findSenderWorker(workers: readonly WorkerInfo[], target: SenderT
   );
 }
 
-/**
- * The file context an agent's message body renders in. Pure: callers pass what the host knows
- * about the sender's directory (`senderWorkingDir`, null when unknown).
- */
 export function agentSenderFileContext(
   host: ChatSessionFileContextValue,
   target: SenderTarget | null,
@@ -92,7 +82,6 @@ function useSenderWorkers(hostSessionId: string | undefined): readonly WorkerInf
   );
 }
 
-/** The sender task's directory as this device knows it; null when it is not known (yet). */
 function useSenderWorkingDir(target: SenderTarget | null, hostDeviceId: string | undefined, worker: WorkerInfo | undefined): string | null {
   const localDir = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
@@ -118,12 +107,9 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
   const viewerDeviceId = useOptionalAuthDeviceId();
   const host = useChatSessionFile();
   const target = useMemo(() => senderTarget(sender), [sender]);
-  // Only a Worker's message can point into the Lead's collaboration panel.
   const workers = useSenderWorkers(sender.kind === 'worker' ? hostSessionId : undefined);
   const worker = sender.kind === 'worker' ? findSenderWorker(workers, target) : undefined;
   const hostDeviceId = getStickySessionDeviceId(hostSessionId) ?? originDeviceId(host.origin);
-  // A Worker on another computer reports through a local proxy task with no directory: its files are
-  // on the execution device, in the real task there.
   const execution = worker?.executionDevice;
   const fileTarget = useMemo(
     () => (execution ? { sessionId: execution.remoteSessionId, deviceId: execution.deviceId } : target),
@@ -131,7 +117,11 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
   );
   const senderWorkingDir = useSenderWorkingDir(fileTarget, hostDeviceId, worker);
   const { openTarget } = useSessionLinkTarget(
-    target ? buildSessionDeepLink(target.sessionId, { deviceId: target.deviceId }) : '',
+    target
+      ? target.messageClientId
+        ? buildSessionMessageDeepLink(target.sessionId, target.messageClientId, { deviceId: target.deviceId })
+        : buildSessionDeepLink(target.sessionId, { deviceId: target.deviceId })
+      : '',
   );
   const fileContext = useMemo(
     () => agentSenderFileContext(host, fileTarget, senderWorkingDir, viewerDeviceId),
@@ -144,7 +134,20 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
       open = {
         label: t('chat.userMessage.agentSender.openWorker'),
         onOpen: () => {
-          void revealOrcaWorkersTab(hostSessionId, { focusWorkerSessionId: worker.sessionId }).catch(() =>
+          const workerJumpSessionId = execution?.remoteSessionId ?? worker.sessionId;
+          const revealOpts = target.messageClientId
+            ? {
+                focusWorkerSessionId: worker.sessionId,
+                searchJump: {
+                  kind: 'conversation-search' as const,
+                  sessionId: workerJumpSessionId,
+                  messageId: target.messageClientId,
+                  messageIdKind: 'clientId' as const,
+                  messageClientId: target.messageClientId,
+                },
+              }
+            : { focusWorkerSessionId: worker.sessionId, searchJump: null };
+          void revealOrcaWorkersTab(hostSessionId, revealOpts).catch(() =>
             toast.error(t('chat.markdownRenderer.openLinkFailed')));
         },
       };

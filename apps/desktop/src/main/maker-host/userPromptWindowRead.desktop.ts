@@ -1,7 +1,3 @@
-/**
- * setWindowUserPromptReader 的桌面实现：真正的窗口偏好读取。只有桌面进程
- * 加载本文件（bootstrap-electron.ts），Node Host 的构建图不含 preferences.js。
- */
 import { manageAppPreferences } from '../app-settings/preferences.js';
 import { setWindowUserPromptReader } from './userPromptWindowRead.js';
 
