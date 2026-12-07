@@ -792,4 +792,46 @@ describe('rsbBrowserBridge — read-only logical tab list (Issue #16277)', () =>
     expect(getBucket('s-cold').hydrated).toBe(false);
     expect(browserWebviewPool.inspectTabIds()).toEqual([]);
   });
+
+  it('in a popped-out SidebarTabWindow, op:list reports only hosted web-browser tabs (including evicted ones)', async () => {
+    const api = installFakeIpc();
+    const { setHostedTabIds, __resetTabHostingForTest } = await import('../tabHosting');
+    const prevSearch = window.location.search;
+    window.history.replaceState({}, '', '?sidebarWindow=1&sidebarTabWindow=1');
+    try {
+      initRsbBrowserBridge();
+      await ensureHydrated('s-pop');
+      const hostedEvicted = await addTab('s-pop', 'web-browser', {
+        url: 'https://popout-created.example/page',
+        title: 'Popout Created',
+      });
+      const nonHostedStale = await addTab('s-pop', 'web-browser', {
+        url: 'https://main-only.example/stale',
+        title: 'Main Only Stale',
+      });
+      setHostedTabIds([hostedEvicted.id]);
+
+      // Simulate guest eviction (not present in pool).
+      expect(browserWebviewPool.peek(hostedEvicted.id)).toBeNull();
+      expect(browserWebviewPool.peek(nonHostedStale.id)).toBeNull();
+
+      api.tabOpCb?.({ reqId: 'r-list-popout', op: 'list', sessionId: 's-pop' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(api.tabOpResult).toHaveBeenLastCalledWith({
+        reqId: 'r-list-popout',
+        ok: true,
+        tabs: [
+          {
+            tabId: hostedEvicted.id,
+            url: 'https://popout-created.example/page',
+            title: 'Popout Created',
+          },
+        ],
+      });
+    } finally {
+      __resetTabHostingForTest();
+      window.history.replaceState({}, '', prevSearch || '/');
+    }
+  });
 });

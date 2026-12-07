@@ -27,6 +27,7 @@ import {
 } from '../../../../shared/rsbBrowserBridge';
 
 import { createLogger } from '@/lib/logger';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 
 import { browserWebviewPool } from './browserWebviewPool';
 import {
@@ -40,6 +41,7 @@ import {
 } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { isPopupSpawnedTab } from './popupTabs';
+import { isTabHostedHere } from './tabHosting';
 
 const log = createLogger('rightSidebar.rsbBrowserBridge');
 
@@ -454,10 +456,12 @@ async function handleTabOpRequest(
     if (req.op === 'list') {
       // Read-only logical tab enumeration: never creates a webview guest,
       // mutates store cache, changes active tab, switches sessions, or opens
-      // sidebar windows. Only safe metadata (`tabId`, `url`, `title`) leaves
-      // the renderer.
+      // sidebar windows. In a popped-out SidebarTabWindow, restrict to tabs
+      // hosted by this window so non-hosted cache entries cannot be reported.
+      // Only safe metadata (`tabId`, `url`, `title`) leaves the renderer.
+      const soloWindow = isSidebarTabWindow();
       const tabs = (await readSessionTabs(req.sessionId))
-        .filter((tab) => tab.kind === 'web-browser')
+        .filter((tab) => tab.kind === 'web-browser' && (!soloWindow || isTabHostedHere(tab.id)))
         .map((tab) => sanitizeLogicalBrowserTab(tab.id, tab.state));
       result = { reqId, ok: true, tabs };
       await api.tabOpResult(result);

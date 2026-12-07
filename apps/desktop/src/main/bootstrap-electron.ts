@@ -1046,6 +1046,7 @@ import {
 import {
   disposeBrowserRuntime,
   registerBrowserBackendIpc,
+  setAdditionalListHostsAccessorForBackend,
   setBrowserSessionUploadRootResolver,
   setMainWindowAccessorForBackend,
   setEnsureHostForBackend,
@@ -3774,6 +3775,9 @@ setMainWindowAccessorForBackend((op) => {
     ? rsbWindowController.getReadOnlyHostWebContents()
     : rsbWindowController.getHostWebContents();
 });
+setAdditionalListHostsAccessorForBackend((sessionId) =>
+  sidebarTabWindowsController.getReadOnlyTabHostsForSession(sessionId),
+);
 setEnsureHostForBackend((sessionId) => rsbWindowController.ensureOpenForAutomation({ sessionId }));
 setIsDetachedForBackend(() => readRsbWindowSettings().detached);
 // 「我的浏览器」后端经 browserExtension 插件槽拿页面控制桥接;槽归 cindy-brain,

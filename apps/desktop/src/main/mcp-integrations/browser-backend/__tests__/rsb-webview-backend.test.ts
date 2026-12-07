@@ -719,6 +719,139 @@ describe('RsbWebviewBackend — tabs', () => {
       }),
     ]);
   });
+
+  it('retains evicted memory-only tabs created in popped-out windows, filters non-hosted stale entries, and overrides stale primary copies', async () => {
+    const mainHostWc = { id: 1, isDestroyed: () => false } as unknown as WebContents;
+    const poppedHostWc = { id: 2, isDestroyed: () => false } as unknown as WebContents;
+    const closedInPopoutWc = Object.assign(
+      fakeWc({ url: 'https://closed-in-popout.example', title: 'Closed In Popout' }),
+      { hostWebContents: poppedHostWc },
+    ) as unknown as WebContents;
+
+    // t-pop-created and t-pop-navigated have NO TabRegistry records (evicted by LRU/watchdog);
+    // t-pop-closed still briefly sits in TabRegistry owned by poppedHostWc after explicit close.
+    const registry = fakeRegistry(
+      [{ sessionId: 's1', tabId: 't-pop-closed', webContentsId: 205 }],
+      new Map([['t-pop-closed', closedInPopoutWc]]),
+    );
+
+    dispatchTabOpSpy.mockImplementation(async (_op, _bridge, _assertActive, dispatchOptions) => {
+      if (dispatchOptions?.targetWebContents === poppedHostWc) {
+        return {
+          reqId: 'list-popout',
+          ok: true,
+          tabs: [
+            // Hosted by poppedHostWc and navigated before eviction — must override primary's stale copy.
+            { tabId: 't-pop-navigated', url: 'https://after-nav.example/path', title: 'After Nav' },
+            // Created via '+' inside poppedHostWc in a memory-only session, now evicted from TabRegistry.
+            { tabId: 't-pop-created', url: 'https://user:secret@plus.example/doc', title: 'Plus Tab' },
+            // Stale non-hosted tab lingering in poppedHostWc's bucket — must be filtered out by tabIds.
+            { tabId: 't-stale-main-closed', url: 'https://stale.example', title: 'Stale Closed' },
+          ],
+        };
+      }
+      return {
+        reqId: 'list-primary',
+        ok: true,
+        tabs: [
+          { tabId: 't-main-evicted', url: 'https://main.example', title: 'Main Tab' },
+          { tabId: 't-pop-navigated', url: 'https://before-nav.example', title: 'Before Nav' },
+        ],
+      };
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      bridge: {
+        getHostWebContents: () => mainHostWc,
+        getAdditionalListHostsForSession: (sid) =>
+          sid === 's1'
+            ? [
+                {
+                  webContents: poppedHostWc,
+                  tabIds: ['t-pop-navigated', 't-pop-created', 't-pop-closed'],
+                },
+              ]
+            : [],
+        logger: logger(),
+      },
+      logger: logger(),
+    });
+
+    const res = await backend.call({ action: 'tabs' });
+    expect(res.ok).toBe(true);
+    expect(dispatchTabOpSpy).toHaveBeenCalledTimes(2);
+    expect(dispatchTabOpSpy).toHaveBeenNthCalledWith(
+      2,
+      { op: 'list', sessionId: 's1' },
+      expect.any(Object),
+      expect.any(Function),
+      { ensureHost: false, targetWebContents: poppedHostWc },
+    );
+    expect((res.data as { tabs: Array<{ tabId: string; url: string; title: string }> }).tabs).toEqual([
+      expect.objectContaining({
+        tabId: 't-main-evicted',
+        url: 'https://main.example',
+        title: 'Main Tab',
+      }),
+      expect.objectContaining({
+        tabId: 't-pop-navigated',
+        url: 'https://after-nav.example/path',
+        title: 'After Nav',
+      }),
+      expect.objectContaining({
+        tabId: 't-pop-created',
+        url: 'https://plus.example/doc',
+        title: 'Plus Tab',
+      }),
+    ]);
+  });
+
+  it('degrades gracefully when a popped-out window list query fails while keeping primary and live popped-out tabs', async () => {
+    const mainHostWc = { id: 1, isDestroyed: () => false } as unknown as WebContents;
+    const poppedHostWc = { id: 2, isDestroyed: () => false } as unknown as WebContents;
+    const poppedLiveWc = Object.assign(
+      fakeWc({ url: 'https://popped-still-live.example', title: 'Popped Live' }),
+      { hostWebContents: poppedHostWc },
+    ) as unknown as WebContents;
+
+    const registry = fakeRegistry(
+      [{ sessionId: 's1', tabId: 't-pop-live', webContentsId: 206 }],
+      new Map([['t-pop-live', poppedLiveWc]]),
+    );
+
+    dispatchTabOpSpy.mockImplementation(async (_op, _bridge, _assertActive, dispatchOptions) => {
+      if (dispatchOptions?.targetWebContents === poppedHostWc) {
+        throw new Error('popout window timed out');
+      }
+      return {
+        reqId: 'list-primary',
+        ok: true,
+        tabs: [{ tabId: 't-main', url: 'https://main.example', title: 'Main' }],
+      };
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry,
+      getActiveSessionId: () => 's1',
+      bridge: {
+        getHostWebContents: () => mainHostWc,
+        getAdditionalListHostsForSession: () => [
+          { webContents: poppedHostWc, tabIds: ['t-pop-live'] },
+        ],
+        logger: logger(),
+      },
+      logger: logger(),
+    });
+
+    const res = await backend.call({ action: 'tabs' });
+    expect(res.ok).toBe(true);
+    expect((res.data as { tabs: Array<{ tabId: string; url: string; title: string }> }).tabs).toEqual([
+      expect.objectContaining({ tabId: 't-main', url: 'https://main.example', title: 'Main' }),
+      expect.objectContaining({ tabId: 't-pop-live', url: 'https://popped-still-live.example', title: 'Popped Live' }),
+    ]);
+  });
 });
 
 describe('RsbWebviewBackend — open / focus / close (renderer bridge)', () => {
