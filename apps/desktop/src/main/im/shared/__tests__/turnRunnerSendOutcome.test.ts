@@ -8129,13 +8129,17 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       });
       const pinnedRunner = createTurnRunner(fakeAdapter, pinnedRepo, fakeCards);
       try {
+        const onTurnComplete = vi.fn();
         await pinnedRunner.runAgentTurn({
           botContextId: 'bot-offline',
           userId: 'ou_offline_user',
           text: '帮我搞',
           attachments: [],
           userMessageId: 'msg-im-offline-pinned',
+          onTurnComplete,
         });
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-im-offline-pinned', 'reaction-1');
+        expect(onTurnComplete).toHaveBeenCalledOnce();
         const sentText = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
         expect(sentText).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
         expect(sentText).toContain('/model');
@@ -8150,7 +8154,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           userMessageId: 'msg-im-offline-pinned-ext',
           queueMode: 'external',
           beforeProviderStart: async () => undefined,
+          onTurnComplete,
         });
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-im-offline-pinned-ext', 'reaction-1');
+        expect(onTurnComplete).toHaveBeenCalledTimes(2);
         expect(externalDispatch.kind).toBe('rejected');
         if (externalDispatch.kind === 'rejected') {
           expect(externalDispatch.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');

@@ -7063,6 +7063,37 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
   });
 
+  it('localizes and classifies an in-turn remote failure carried only by the observer rejection', async () => {
+    setMainLocale('zh-CN');
+    const observerModule = await import('../turnObserver.js');
+    const observe = observerModule.observeHookTurn;
+    const spy = vi.spyOn(observerModule, 'observeHookTurn').mockImplementationOnce((...args) => {
+      const observer = observe(...args);
+      return Object.create(observer, {
+        finished: { value: observer.finished.catch(() => {
+          throw new Error('[REMOTE_AGENT_OFFLINE] target device offline; requestedTarget=peer-mac-mini');
+        }) },
+      });
+    });
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-terminal-offline'));
+      const runner = createMakerHookSessionRunner({ log });
+      const run = runner.run(baseReq({
+        sessionId: 'sess-terminal-offline', source: { im: 'feishu', userText: '开始' } as never,
+      }));
+      await flush();
+      h.eventCbs.get('sess-terminal-offline')!({
+        type: 'error', data: { message: 'Provider failed', reason: 'turn-failed', isTerminal: true },
+      });
+      const outcome = await run;
+      expect(outcome.errorReason).toBe('remote_agent_offline');
+      expect(outcome.errorMessage).toContain('/new');
+      expect(outcome.errorMessage).not.toContain('requestedTarget=');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('releases the send lock and switches Smart Routing off an offline remote computer during reused session startup', async () => {
     setMainLocale('zh-CN');
     const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');

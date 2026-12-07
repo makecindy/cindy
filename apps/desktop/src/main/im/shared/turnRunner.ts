@@ -1862,7 +1862,7 @@ export function createTurnRunner(
               const consumed = (await args.onEarlyReject?.('missing_auth', text)) ?? false;
               if (!consumed) await replyMissingAuth(userId, authStatus, scopeKey, authNoticeAttached);
             }
-            await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+            await completeTurnCallbackAfterAck(turn);
             return { kind: 'rejected', reason: 'missing_auth' };
           }
           if (deferAuthToModelGroup) turn.deferAuthToModelGroup = false;
@@ -1914,6 +1914,8 @@ export function createTurnRunner(
           modelLabel: wireTarget.row.model,
           agentDeviceId: wireTarget.row.agentDeviceId,
         });
+        await completeTurnCallbackAfterAck(turn);
+        if (!preWire.isCurrent()) return { kind: 'rejected', reason: 'aborted' };
         if (friendly) {
           const normalized = normalizeSendError(err, 'session.wire');
           log.error(`${channel} session wiring failed before dispatch`, {
@@ -1923,7 +1925,6 @@ export function createTurnRunner(
             reason: normalized.reason,
             error: normalized.error,
           });
-          await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
           if (args.queueMode === 'internal') {
             try {
               const consumed = (await args.onEarlyReject?.(normalized.reason, friendly)) ?? false;
@@ -2068,7 +2069,6 @@ export function createTurnRunner(
     };
 
     if (!preWire.isCurrent()) return abortBeforeWiring(turn);
-    preWire.finish();
     // A new authenticated input resumes the existing FIFO after a subscription rejection.
     const resumeQueued = state.waitingForAuthRetry;
     state.waitingForAuthRetry = false;
@@ -2086,13 +2086,16 @@ export function createTurnRunner(
       if (args.queueMode === 'external') {
         try {
           const steered = target.botOwned && adapter.steerWhileBusy
-            ? await steerCompanionInput(state, item, target.botOwned.botId) : null;
-          return steered ?? { kind: 'busy', reason: 'session_running' };
+            ? await steerCompanionInput(state, item, target.botOwned.botId, preWire.isCurrent) : null;
+          return steered ?? (preWire.isCurrent()
+            ? { kind: 'busy', reason: 'session_running' }
+            : { kind: 'rejected', reason: 'aborted' });
         } finally {
           await completeTurnCallbackAfterAck(turn);
         }
       }
       state.sendQueue.push(item);
+      preWire.finish();
       log.info(`queued message for session=${row.id.slice(-8)} position=${state.sendQueue.length}`);
       // 本渠道没有未收口的 turn(纯 desktop turn 在跑) → 派发只能靠它的 stray
       // done/error 触发;若该事件在 enqueue 前已送达(isTurnRunning 释放略晚于
@@ -2106,7 +2109,7 @@ export function createTurnRunner(
       return { kind: 'busy', reason: 'queued_internally' };
     }
 
-    const dispatch = await dispatchQueuedSend(state, userId, item);
+    const dispatch = await dispatchQueuedSend(state, userId, item, preWire.finish);
     if (dispatch.kind !== 'accepted') return dispatch;
     return {
       kind: 'accepted',
@@ -2116,7 +2119,9 @@ export function createTurnRunner(
     };
   }
 
-  async function steerCompanionInput(state: SessionState, item: QueuedSend, botId: string): Promise<ImTurnDispatch | null> {
+  async function steerCompanionInput(
+    state: SessionState, item: QueuedSend, botId: string, isInputCurrent: () => boolean,
+  ): Promise<ImTurnDispatch | null> {
     const active = state.queue[0];
     const session = state.makerSession;
     const incoming = item.channelToolScope;
@@ -2127,12 +2132,12 @@ export function createTurnRunner(
       || scope?.channel !== 'imessage' || scope.im !== incoming.im || scope.chatId !== incoming.chatId
       || scope.botId !== incoming.botId || scope.requesterIsOwner !== incoming.requesterIsOwner
       || !session.capabilities.sameTurnSteer.supported) return null;
-    const current = () => sessionStates.get(item.rowId) === state && state.makerSession === session
+    const current = () => isInputCurrent() && sessionStates.get(item.rowId) === state && state.makerSession === session
       && !state.disposalIntent && state.queue[0] === active && !active.done && !active.stopRequested
       && !active.notificationReply && active.scopeKey === item.turn.scopeKey && active.userId === item.turn.userId
       && active.imInputGeneration === session.getTurnGeneration() && session.isTurnRunning()
       && readChannelToolScope(identity) === scope && adapter.steerWhileBusy?.(botId, incoming.chatId) === true;
-    if (!current() || await deps.companion?.prepareSend?.(item.rowId)) return null;
+    if (!current() || await deps.companion?.prepareSend?.(item.rowId) || !current()) return null;
     try {
       await session.steer(item.userMessage, {
         [MAIN_OWNED_SEND_CONTEXT]: {
@@ -2141,6 +2146,7 @@ export function createTurnRunner(
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
         beforeProviderStart: async () => {
+          if (!current()) throw new Error('[NO_ACTIVE_TURN]');
           await item.beforeProviderStart?.();
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
         },
@@ -2326,6 +2332,7 @@ export function createTurnRunner(
     state: SessionState,
     userId: string,
     item: QueuedSend,
+    onEnqueued?: () => void,
   ): Promise<
     { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string }
   > {
@@ -2339,6 +2346,7 @@ export function createTurnRunner(
     }
     item.turn.overloadRetryItem = item;
     state.queue.push(item.turn);
+    onEnqueued?.();
     // issue #1558: 逻辑 turn 从这里开始拥有回挂目标 —— 早于首段流式, 晚于排队提示。
     beginOutboundTurnFor(item.turn);
     log.info(

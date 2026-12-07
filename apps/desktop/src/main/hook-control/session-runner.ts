@@ -1330,6 +1330,7 @@ export function createMakerHookSessionRunner(
         errData: unknown,
         explicitReason?: string | null,
         fallbackMessage?: string,
+        siblingError?: unknown,
       ): Promise<HookRunOutcome> => {
         const formatted = await formatHookFailureMessage(req, errData, { model: createOpts.model, agentDeviceId });
         const rawInput =
@@ -1341,9 +1342,15 @@ export function createMakerHookSessionRunner(
                 ? String((errData as { message?: unknown }).message)
                 : String(errData);
         const rawFallback = fallbackMessage ?? rawInput;
-        const message = subscriptionAccountErrorNotice(errData) ?? (formatted !== rawInput ? formatted : rawFallback);
+        const message = subscriptionAccountErrorNotice(errData)
+          ?? subscriptionAccountErrorNotice(siblingError)
+          ?? (formatted !== rawInput
+            ? formatted
+            : isRemoteAgentFailure(siblingError)
+              ? await formatHookFailureMessage(req, siblingError, { model: createOpts.model, agentDeviceId })
+              : rawFallback);
         const normalizedExplicit = explicitReason?.trim() || undefined;
-        const remoteReason = remoteAgentFailureLogReason(errData) ?? undefined;
+        const remoteReason = remoteAgentFailureLogReason(errData) ?? remoteAgentFailureLogReason(siblingError) ?? undefined;
         // Retain explicit known reasons (e.g., output-limit, remote_agent_lost); prefer a structured remote error code over generic/unclassified startup reasons.
         const reason =
           normalizedExplicit &&
@@ -2531,6 +2538,7 @@ export function createMakerHookSessionRunner(
               errData,
               errReason,
               err instanceof Error ? err.message : String(err),
+              err,
             );
             return { ...outcome, ...collected };
           };
