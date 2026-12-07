@@ -1,3 +1,4 @@
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useRouter } from 'expo-router';
 import { createContext, useContext, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
@@ -6,8 +7,6 @@ import { Text } from '@/components/AppText';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { SettingsCardFill } from '@/session/SettingsGroupRows';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, navigationChrome, spacing, typeScale } from '@/theme/tokens';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
@@ -46,8 +45,9 @@ export function SettingsPaneHeader({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
+  const navigationSurface = useWallpaperReadingSurface(useAppWallpaper());
   return (
-    <View style={styles.paneHeader}>
+    <View style={[styles.paneHeader, navigationSurface]}>
       <View style={styles.paneHeaderSide}>
         {onBack ? <NativeChromeBackButton label={t('shared.back')} onPress={onBack} testID={backTestID ?? 'settings.pane.back'} /> : null}
       </View>
@@ -117,12 +117,13 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
   const router = useRouter();
   const styles = useThemedStyles(makeStyles);
   const { colors, mode } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
-  const headerHeight = useOptionalHeaderHeight();
+  const appWallpaper = useAppWallpaper();
+  const { selected: wallpaper, appearance } = appWallpaper;
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID={`${testID}.screen`}>
       <WallpaperBackdrop scope="app" />
       <SimpleStackHeader
+        wallpaper={appWallpaper}
         scrollEdge
         backTestID={`${testID}.backButton`}
         onBack={() => goBackGuarded(router)}
@@ -130,10 +131,9 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
         title={title}
         titleTestID={`${testID}.title`}
       />
-      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
+      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance)}>
         {children}
       </SettingsCardFill.Provider>
-      {wallpaper !== 'none' && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
       {overlays}
     </SafeAreaView>
   );

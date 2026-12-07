@@ -73,6 +73,8 @@
       "saveFailed": "Não foi possível guardar a definição da imagem de fundo.",
       "static": "Estático",
       "dynamic": "Dinâmico",
+      "visibilityLabel": "Visibilidade da imagem de fundo",
+      "blurLabel": "Desfoque da imagem de fundo",
       "motionLabel": "Apresentação",
       "options": {
         "none": "Nenhum",

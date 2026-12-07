@@ -1,3 +1,5 @@
+import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useHomeSessionResume } from '@/session/useHomeSessionResume';
 import { StyleSheet, View } from 'react-native';
 import { MobileHome } from '@/session/HomeSurface';
@@ -9,12 +11,13 @@ import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 export default function HomeScreen() {
   useHomeSessionResume();
   const navigation = useHomeMode();
+  const readingSurface = useWallpaperReadingSurface(useWallpaper('app'));
   const headerHeight = useOptionalHeaderHeight();
   // The teammate section's stored fold is part of the first frame.
   if (!navigation.hydrated) return null;
   return <View style={styles.home}>
     <MobileHome />
-    <SessionHeaderNativeBlur height={headerHeight} />
+    {!readingSurface && <SessionHeaderNativeBlur height={headerHeight} />}
   </View>;
 }
 
