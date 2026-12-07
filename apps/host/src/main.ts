@@ -79,6 +79,7 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
+import { createHostWindowTerminal } from './ipc-bindings/terminal.js';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
@@ -241,10 +242,10 @@ import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
-import { isGithubConnectedEvent } from './assembly/git-github.js';
+import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
-import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
+import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
@@ -327,7 +328,6 @@ import {
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
-import { isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
@@ -380,7 +380,7 @@ import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/s
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
-import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
 import { isWorktreeDirty } from '../../desktop/src/main/worktree/dirty.js';
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
@@ -2167,6 +2167,16 @@ onAutomationNotificationSettingsChanged((settings) => {
     value: { enabled: settings.completionNotificationsEnabled },
   });
 });
+const windowTerminal = createHostWindowTerminal({
+  currentOwner: () => getActiveDataOwnerPushStamp().dataOwnerId,
+  currentRevision: () => String(getActiveDataOwnerPushStamp().ownerGeneration),
+  held: () => isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop(),
+  holdGeneration: () => inputQueue.profileHoldGeneration(),
+  defaultCwd: () => profileDir,
+  environmentForCwd: getMultiboxEnvForWorkingDir,
+  prefsFile: path.join(profileDir, 'terminal-prefs.json'),
+  publish: event => eventHub.publish(event),
+});
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -2694,6 +2704,7 @@ let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
 
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   stopCompanionRuntime();
@@ -3067,6 +3078,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
   canPublishSkillhub,
   imBindings: { getImBindingReads: () => imBindingReads },
+  remoteSsh: { getSshRuntime: () => hostSsh },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
@@ -3491,7 +3503,7 @@ const serverDeps = {
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
-  requiresNativeOwnerEvent: (event: HostAssemblyEvent) => isGithubConnectedEvent(event) || isNativeImBindingChange(event),
+  requiresNativeOwnerEvent,
   readSessionOwnerStamp,
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
@@ -3510,6 +3522,7 @@ const serverDeps = {
     getDb: () => getDbClient().drizzle,
     changed: sessionId => { eventHub.publish({ type: 'right_sidebar_tabs_changed', sessionId }); },
   }),
+  windowTerminal,
   instanceId,
   isOwnerReady: () => runtime.state === 'ready' && account.authenticated && !isAppSessionBoundaryPending(),
   isCleanlySignedOutIdle: () =>
@@ -4204,6 +4217,7 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
+  windowTerminal.service.disposeScoped();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();

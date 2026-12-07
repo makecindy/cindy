@@ -24,6 +24,8 @@ export interface XtermEntry {
   ptyAttached: boolean;
   /** A handoff invalidates even a native attachment whose reply is still pending. */
   ptyAttachmentRevision?: number;
+  output?: { generation: string; cursor: number };
+  needsHostRestore?: boolean;
   /** Finish ANSI replay at its original grid before fitting to a new pane size. */
   restored?: Promise<void>;
 }
@@ -37,6 +39,7 @@ export const xtermSnapshots = new Map<string, {
   lastSize: XtermEntry['lastSize'];
   ptyAttached: boolean;
   viewportY: number;
+  output: XtermEntry['output'];
 }>();
 
 /**

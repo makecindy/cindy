@@ -266,9 +266,12 @@
     "retry": "Gagal memuat. Coba lagi",
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
-    "menuItem": "Lanjutkan di komputer lain…",
     "otherComputers": "Lanjutkan di komputer lain",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Pindahkan setelah giliran ini selesai",
+      "description": "Tugas bisa dipindahkan ke {{name}} setelah giliran ini selesai. Kamu bisa menunggu atau menghentikannya sekarang."
+    },
     "dialog": {
       "title": "Lanjutkan di komputer lain",
       "description": "Tugas dipindahkan ke komputer itu beserta percakapan dan file proyeknya, lalu dilanjutkan di sana. Di komputer ini tugas menjadi hanya baca.",
@@ -3280,6 +3283,9 @@
         "databaseSectionTitle": "Basis data",
         "overviewTitle": "Ringkasan penyimpanan lokal",
         "overviewDescription": "Basis data dan cache media disimpan di komputer ini; Cindy tidak menghapus riwayat secara otomatis.",
+        "locationsSectionTitle": "Lokasi penyimpanan",
+        "locationsSectionHint": "Perubahan hanya berlaku untuk item baru",
+        "databaseThresholdStatus": "Basis data mencapai {{percent}}% dari ambang pengingat {{threshold}} G",
         "mediaSectionHint": "Dikelola terpisah; periksa isinya sebelum membersihkan",
         "databaseUsage": "Memakai {{size}}",
         "databaseWarningNote": "Pindai dulu, lalu pilih yang akan dibersihkan. Pemindaian tidak langsung menghapus berkas.",
@@ -11321,11 +11327,17 @@
     "worktreeRecycle": {
       "title": "Pembersihan worktree",
       "refresh": "Muat ulang",
-      "empty": "Tidak ada worktree yang menunggu pembersihan",
       "loadFailed": "Tidak bisa membaca status pembersihan",
       "actionFailed": "Gagal memperbarui status pembersihan. Muat ulang, lalu coba lagi.",
       "retry": "Coba bersihkan lagi",
       "keep": "Pertahankan direktori",
+      "attentionTitle": "Item daur ulang tertunda",
+      "attentionSummary": "{{count}} item gagal didaur ulang otomatis. Coba ulang semua atau perluas untuk meninjau.",
+      "attentionKeptSummary": "{{count}} direktori dipertahankan. Perluas untuk mencoba daur ulang kembali.",
+      "retryAll": "Coba ulang semua",
+      "showDetails": "Lihat detail",
+      "hideDetails": "Sembunyikan",
+      "openDirectory": "Buka folder",
       "state": {
         "retrying": "Menunggu pembersihan",
         "waiting": "Menunggu dilepas",
@@ -12532,6 +12544,7 @@
       "restart": "Mulai ulang",
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
+      "restoreFailed": "Tidak dapat memulihkan keluaran terminal.",
       "remoteUnavailableTitle": "Belum tersedia untuk sesi jarak jauh",
       "remoteUnavailableDescription": "Terminal saat ini hanya tersedia untuk sesi yang berjalan di perangkat ini."
     },
@@ -20185,7 +20198,6 @@
         "moveToProjectFailed": "Gagal memindahkan ke proyek",
         "moveToDialogueDone": "Dipindahkan ke Obrolan",
         "moveToDialogueFailed": "Gagal memindahkan ke Obrolan",
-        "moveToProjectRunningBlocked": "Sesi sedang berjalan. Pindahkan setelah selesai.",
         "moveToProjectAttachedBlocked": "Sesi sedang diambil alih dari jarak jauh. Pindahkan setelah kontrol jarak jauh berakhir.",
         "moveToProjectRemoteUnsupported": "Memindahkan sesi jarak jauh belum didukung",
         "moveToProjectWorktreeBlocked": "Direktori kerja sesi ini adalah worktree, jadi belum bisa dipindahkan ke proyek lain",
@@ -23496,7 +23508,8 @@
       "remoteDirLabel": "Direktori kerja di {{device}}",
       "remoteDirChat": "Obrolan",
       "remoteDirPath": "Tentukan direktori",
-      "remoteDirChatHint": "Buat sesi obrolan di {{device}} tanpa menautkannya ke proyek.",
+      "remoteDirChatHint": "Worker akan bekerja di direktori baru miliknya sendiri di {{device}}, tanpa mengubah proyek apa pun.",
+      "remoteDirProjectHint": "Worker akan membuat perubahan langsung di {{project}} pada {{device}}. Pembuatan worktree baru untuk Worker di komputer lain belum didukung.",
       "remoteDirPathHint": "Diperiksa di {{device}}. Jika tidak ada, pembuatan gagal; direktori di komputer ini tidak pernah dipakai sebagai gantinya.",
       "remoteDirInvalid": "Masukkan path absolut di {{device}}.",
       "errors": {

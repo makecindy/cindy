@@ -2324,6 +2324,62 @@ describe('plugin engine favorites', () => {
     expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeNull();
   });
 
+  // A merged ACP row supplies a real member and its route to the settings callback in one click.
+  it('passes a merged ACP model and its route through one settings callback', async () => {
+    const local = { ...agy, models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+    ], defaultModelAllowed: false };
+    const remote = { ...local, deviceId: 'mac-studio', deviceName: 'Mac Studio' };
+    const sourceRoute = { id: 'auto:antigravity', name: 'Antigravity' };
+    const sources = [
+      { providerId: local.providerId, agentDeviceId: remote.deviceId },
+      { providerId: local.providerId },
+    ];
+    const onSelect = vi.fn();
+    const onSelectMerged = vi.fn();
+    const onAttach = vi.fn();
+    render(React.createElement(ModelSelector, {
+      purpose: 'task-config',
+      modelId: 'claude-opus-5',
+      effort: '',
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      currentProviderId: 'anthropic',
+      onUnifiedSelect: vi.fn(),
+      vendorKey: 'cc',
+      actualRoute: true,
+      remoteAgent: undefined,
+      pluginEngines: { engines: [local, remote], active: null, onSelect, onSelectMerged },
+      modelGroups: {
+        config: {
+          sourceRoutes: [{ ...sourceRoute, sources, strategy: 'expiring', auto: true }],
+          routes: [{
+            id: 'src:agy-neon',
+            name: 'Gemini 4 Neon',
+            strategy: 'expiring',
+            parent: sourceRoute,
+            candidates: sources.map(source => ({ ...source, agentKind: 'acp' as const, model: 'gemini-4-neon' })),
+          }],
+        },
+        active: null,
+        onSelect: vi.fn(),
+        onAttach,
+      },
+    }));
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Select model/ })); });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="model-groups"]')!);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab="sroute:auto:antigravity"]')!);
+    const row = screen.getByRole('option', { name: /Gemini 4 Neon/ });
+    await act(async () => { fireEvent.click(row); });
+
+    expect(onSelectMerged).toHaveBeenCalledExactlyOnceWith({
+      providerId: local.providerId, modelId: 'gemini-4-neon', deviceId: 'mac-studio',
+    }, 'src:agy-neon');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onAttach).not.toHaveBeenCalled();
+  });
+
   // 测试价值：旧来源已断开(sourceDisconnected: true)时，切入待生效智能路由(pendingSwitch: true)后，
   // ModelSelector 触发器与浮层顶部均不再显示旧来源的「已断开 / 重新连接」告警，解除托管后恢复提示。tier: unit。
   it('suppresses disconnected source warning banner while a deferred smart route switch is pending', async () => {

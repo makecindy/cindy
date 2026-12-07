@@ -268,9 +268,12 @@
     "retry": "Chargement impossible. Réessayer",
     "moved": "Tâche déplacée",
     "failed": "Impossible de déplacer la tâche. Arrêtez-la, vérifiez le répertoire de destination et réessayez.",
-    "menuItem": "Continuer sur un autre ordinateur…",
     "otherComputers": "Continuer sur un autre ordinateur",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Déplacer à la fin de ce tour",
+      "description": "La tâche pourra être déplacée vers {{name}} à la fin de ce tour. Vous pouvez attendre ou l’arrêter maintenant."
+    },
     "dialog": {
       "title": "Continuer sur un autre ordinateur",
       "description": "La tâche est déplacée vers cet ordinateur avec sa conversation et les fichiers du projet, puis s’y poursuit. Sur cet ordinateur, elle passe en lecture seule.",
@@ -3331,6 +3334,9 @@
         "databaseSectionTitle": "Base de données",
         "overviewTitle": "Aperçu du stockage local",
         "overviewDescription": "Votre base de données et votre cache multimédia restent sur cet ordinateur. Cindy ne supprime pas votre historique automatiquement.",
+        "locationsSectionTitle": "Emplacements de stockage",
+        "locationsSectionHint": "Les modifications ne s’appliquent qu’aux nouveaux éléments",
+        "databaseThresholdStatus": "Base de données à {{percent}} % du seuil de rappel ({{threshold}} G)",
         "mediaSectionHint": "À gérer séparément ; vérifiez les éléments avant de les effacer",
         "databaseUsage": "{{size}} utilisés",
         "databaseWarningNote": "Lancez d'abord une analyse, puis choisissez ce qu'il faut nettoyer. L'analyse ne supprime aucun fichier immédiatement.",
@@ -11439,11 +11445,17 @@
     "worktreeRecycle": {
       "title": "Nettoyage des worktrees",
       "refresh": "Actualiser",
-      "empty": "Aucun worktree en attente de nettoyage",
       "loadFailed": "Impossible de charger l'état du nettoyage",
       "actionFailed": "Impossible de mettre à jour le nettoyage. Actualisez et réessayez.",
       "retry": "Relancer le nettoyage",
       "keep": "Conserver le répertoire",
+      "attentionTitle": "Éléments en attente de recyclage",
+      "attentionSummary": "{{count}} élément(s) n’ont pas pu être recyclés automatiquement. Tout réessayer ou afficher les détails.",
+      "attentionKeptSummary": "{{count}} dossier(s) conservé(s). Affichez les détails pour relancer le recyclage.",
+      "retryAll": "Tout réessayer",
+      "showDetails": "Afficher les détails",
+      "hideDetails": "Masquer les détails",
+      "openDirectory": "Ouvrir le dossier",
       "state": {
         "retrying": "En attente de nettoyage",
         "waiting": "En attente de libération",
@@ -12651,6 +12663,7 @@
       "restart": "Redémarrer",
       "shellNotFound": "Shell introuvable : {{detail}}",
       "spawnFailed": "Impossible de démarrer le terminal : {{detail}}",
+      "restoreFailed": "Impossible de restaurer la sortie du terminal.",
       "remoteUnavailableTitle": "Indisponible pour les sessions à distance",
       "remoteUnavailableDescription": "Le terminal n'est actuellement disponible que pour les sessions exécutées sur cet appareil."
     },
@@ -20418,7 +20431,6 @@
         "moveToProjectFailed": "Échec du déplacement vers le projet",
         "moveToDialogueDone": "Déplacée vers Conversations",
         "moveToDialogueFailed": "Échec du déplacement vers Conversations",
-        "moveToProjectRunningBlocked": "Cette session est en cours d'exécution. Déplacez-la une fois terminée.",
         "moveToProjectAttachedBlocked": "Cette session est contrôlée à distance. Déplacez-la une fois le contrôle terminé.",
         "moveToProjectRemoteUnsupported": "Le déplacement des sessions distantes n'est pas encore pris en charge",
         "moveToProjectWorktreeBlocked": "Le répertoire de travail de cette session est un worktree : elle ne peut pas encore être déplacée vers un autre projet",
@@ -23796,7 +23808,8 @@
       "remoteDirLabel": "Dossier sur {{device}}",
       "remoteDirChat": "Conversation",
       "remoteDirPath": "Indiquer un dossier",
-      "remoteDirChatHint": "Créer une session de conversation sur {{device}} sans la lier à un projet.",
+      "remoteDirChatHint": "Le Worker utilisera un nouveau dossier à lui sur {{device}}, sans modifier de projet.",
+      "remoteDirProjectHint": "Le Worker modifiera directement {{project}} sur {{device}}. La création d’un nouveau worktree pour le Worker sur un autre ordinateur n’est pas encore prise en charge.",
       "remoteDirPathHint": "Vérifié sur {{device}}. S'il n'existe pas, la création échoue ; un dossier de cet ordinateur n'est jamais utilisé à la place.",
       "remoteDirInvalid": "Saisissez un chemin absolu sur {{device}}.",
       "errors": {

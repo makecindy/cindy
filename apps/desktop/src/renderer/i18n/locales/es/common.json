@@ -268,9 +268,12 @@
     "retry": "No se pudo cargar. Reintentar",
     "moved": "Tarea movida",
     "failed": "No se pudo mover la tarea. Detenla, verifica el directorio de destino y vuelve a intentarlo.",
-    "menuItem": "Continuar en otra computadora…",
     "otherComputers": "Continuar en otra computadora",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Mover cuando termine este turno",
+      "description": "La tarea podrá moverse a {{name}} cuando termine este turno. Puedes esperar o detenerla ahora."
+    },
     "dialog": {
       "title": "Continuar en otra computadora",
       "description": "La tarea se mueve a esa computadora con su conversación y los archivos del proyecto, y continúa allí. En esta computadora queda en solo lectura.",
@@ -3331,6 +3334,9 @@
         "databaseSectionTitle": "Base de datos",
         "overviewTitle": "Descripción general del almacenamiento local",
         "overviewDescription": "Tu base de datos y la caché multimedia permanecen en esta computadora. Cindy no elimina tu historial automáticamente.",
+        "locationsSectionTitle": "Ubicaciones de almacenamiento",
+        "locationsSectionHint": "Los cambios solo se aplican a los elementos nuevos",
+        "databaseThresholdStatus": "Base de datos al {{percent}} % del umbral de aviso ({{threshold}} G)",
         "mediaSectionHint": "Se gestionan por separado; revisa los elementos antes de borrarlos",
         "databaseUsage": "Usando {{size}}",
         "databaseWarningNote": "Escanea primero y luego elige qué limpiar. El escaneo no elimina archivos de inmediato.",
@@ -11439,11 +11445,17 @@
     "worktreeRecycle": {
       "title": "Limpieza de worktrees",
       "refresh": "Actualizar",
-      "empty": "No hay worktrees pendientes de limpieza",
       "loadFailed": "No se pudo cargar el estado de limpieza",
       "actionFailed": "No se pudo actualizar la limpieza. Actualiza e inténtalo de nuevo.",
       "retry": "Reintentar limpieza",
       "keep": "Conservar directorio",
+      "attentionTitle": "Elementos pendientes de reciclaje",
+      "attentionSummary": "{{count}} elemento(s) no se pudieron reciclar automáticamente. Reintenta todos o despliega para revisar.",
+      "attentionKeptSummary": "{{count}} directorio(s) conservado(s). Despliega para volver a intentar el reciclaje.",
+      "retryAll": "Reintentar todo",
+      "showDetails": "Ver detalles",
+      "hideDetails": "Ocultar detalles",
+      "openDirectory": "Abrir carpeta",
       "state": {
         "retrying": "Pendiente de limpieza",
         "waiting": "Esperando liberación",
@@ -12651,6 +12663,7 @@
       "restart": "Reiniciar",
       "shellNotFound": "No se encontró el shell: {{detail}}",
       "spawnFailed": "No se pudo iniciar la terminal: {{detail}}",
+      "restoreFailed": "No se pudo recuperar la salida de la terminal.",
       "remoteUnavailableTitle": "No disponible para sesiones remotas",
       "remoteUnavailableDescription": "La terminal solo está disponible por ahora para sesiones que se ejecutan en este dispositivo."
     },
@@ -20418,7 +20431,6 @@
         "moveToProjectFailed": "No se pudo mover al proyecto",
         "moveToDialogueDone": "Se movió a Conversación",
         "moveToDialogueFailed": "No se pudo mover a Conversación",
-        "moveToProjectRunningBlocked": "Esta sesión está en ejecución. Muévela cuando termine.",
         "moveToProjectAttachedBlocked": "Esta sesión se está controlando de forma remota. Muévela cuando finalice el control.",
         "moveToProjectRemoteUnsupported": "Aún no se pueden mover sesiones remotas",
         "moveToProjectWorktreeBlocked": "El directorio de trabajo de esta tarea es un worktree, por lo que aún no se puede mover a otro proyecto",
@@ -23796,7 +23808,8 @@
       "remoteDirLabel": "Carpeta en {{device}}",
       "remoteDirChat": "Conversación",
       "remoteDirPath": "Especificar carpeta",
-      "remoteDirChatHint": "Crea una sesión de chat en {{device}} sin vincularla a un proyecto.",
+      "remoteDirChatHint": "El Worker trabajará en un directorio nuevo propio en {{device}}, sin modificar ningún proyecto.",
+      "remoteDirProjectHint": "El Worker hará cambios directamente en {{project}} de {{device}}. Aún no se puede crear un worktree nuevo para el Worker en otro ordenador.",
       "remoteDirPathHint": "Se verifica en {{device}}. Si no existe, la creación falla; nunca se usa una carpeta de este equipo en su lugar.",
       "remoteDirInvalid": "Ingresa una ruta absoluta en {{device}}.",
       "errors": {

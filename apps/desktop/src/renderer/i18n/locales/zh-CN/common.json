@@ -266,9 +266,12 @@
     "retry": "加载失败，重试",
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
-    "menuItem": "在另一台电脑继续…",
     "otherComputers": "在另一台电脑继续",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "这一轮结束后再移",
+      "description": "这一轮结束后才能移到 {{name}}。可以等它结束，也可以立即停止。"
+    },
     "dialog": {
       "title": "在另一台电脑继续",
       "description": "任务会连同对话和项目文件移到那台电脑，并在那里继续。这台电脑上的任务将变为只读。",
@@ -3245,6 +3248,9 @@
         "databaseSectionTitle": "数据库",
         "overviewTitle": "本地存储空间",
         "overviewDescription": "数据库和媒体缓存保存在这台电脑上，Cindy 不会自动删除历史记录。",
+        "locationsSectionTitle": "存储位置",
+        "locationsSectionHint": "更改仅作用于之后新建的内容",
+        "databaseThresholdStatus": "数据库已达提醒阈值的 {{percent}}%（阈值 {{threshold}} G）",
         "mediaSectionHint": "单独管理；清理前请先确认内容",
         "databaseUsage": "占用 {{size}}",
         "databaseWarningNote": "请先扫描，再选择要清理的内容。扫描不会立即删除文件。",
@@ -11274,11 +11280,17 @@
     "worktreeRecycle": {
       "title": "worktree 回收",
       "refresh": "刷新",
-      "empty": "没有等待回收的 worktree",
       "loadFailed": "无法读取回收状态",
       "actionFailed": "未能更新回收状态，请刷新后重试",
       "retry": "重试回收",
       "keep": "保留目录",
+      "attentionTitle": "待处理的回收项",
+      "attentionSummary": "{{count}} 项未能自动回收，可批量重试或展开单独处理。",
+      "attentionKeptSummary": "{{count}} 个已保留目录，可按需展开重新回收。",
+      "retryAll": "全部重试",
+      "showDetails": "查看明细",
+      "hideDetails": "收起明细",
+      "openDirectory": "打开目录",
       "state": {
         "retrying": "等待回收",
         "waiting": "等待释放",
@@ -12485,6 +12497,7 @@
       "restart": "重启",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "无法启动终端：{{detail}}",
+      "restoreFailed": "未能恢复终端输出。",
       "remoteUnavailableTitle": "远程任务暂不可用",
       "remoteUnavailableDescription": "终端目前仅适用于在此设备上运行的任务。"
     },
@@ -20099,7 +20112,6 @@
         "moveToProjectFailed": "移动到项目失败",
         "moveToDialogueDone": "已移到对话",
         "moveToDialogueFailed": "移到对话失败",
-        "moveToProjectRunningBlocked": "任务正在运行，结束后再移动",
         "moveToProjectAttachedBlocked": "任务正在被接管，结束接管后再移动",
         "moveToProjectRemoteUnsupported": "暂不支持移动远程任务",
         "moveToProjectWorktreeBlocked": "该任务的工作目录是 worktree，暂不支持移动到其他项目",
@@ -23403,7 +23415,8 @@
       "remoteDirLabel": "{{device}} 上的工作目录",
       "remoteDirChat": "对话",
       "remoteDirPath": "指定目录",
-      "remoteDirChatHint": "在 {{device}} 上创建对话任务，不绑定项目。",
+      "remoteDirChatHint": "Worker 会在 {{device}} 上用一个自己的新目录工作，不改动任何项目。",
+      "remoteDirProjectHint": "将直接在 {{device}} 的 {{project}} 里修改。其他电脑上暂不支持为 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上检查；不存在时报错，不会换成这台电脑的目录。",
       "remoteDirInvalid": "请输入 {{device}} 上的绝对路径。",
       "errors": {

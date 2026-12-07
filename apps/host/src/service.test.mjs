@@ -22,7 +22,10 @@ function stubbedService(held) {
   const stub = (name) => new Proxy(async (...args) => { calls.push(name); return {}; }, {
     get: (target, key) => (key === 'then' ? undefined : stub(`${name}.${String(key)}`)),
   });
-  const deps = new Proxy({ profileHold: () => held() }, {
+  const deps = new Proxy({
+    profileHold: () => held(),
+    windowTerminal: { replyIdentity: [() => 'owner', () => '1'], invoke: stub('windowTerminal.invoke') },
+  }, {
     get: (target, key) => (key in target ? target[key] : stub(String(key))),
   });
   return { invoke: createHostService(deps), calls };
@@ -35,18 +38,20 @@ test('while held, reads, stops and answers to the running turn still reach their
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {
     for (const path of paths) {
       const before = calls.length;
-      if (kind === 'trustedRead') {
-        await assert.rejects(
-          invoke(path, {}, { caller: 'device:test' }),
-          error => error?.code === 'PERMISSION_DENIED',
-          `${kind} ${path} rejects untrusted callers even while held`,
+      const trustedOnly = kind === 'trustedRead' || kind === 'trustedStop';
+      if (trustedOnly) {
+        const denied = await invoke(path, {}, { caller: 'device:test' }).then(
+          result => result.body?.error,
+          error => error?.code,
         );
+        assert.equal(denied, 'PERMISSION_DENIED', `${kind} ${path} rejects untrusted callers even while held`);
+        assert.equal(calls.length, before);
       }
       // `confirmed: false`: an install consent is answered only with a refusal while held (test below).
       const result = await invoke(
         path,
         { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {}, requestId: 'request', confirmed: false },
-        { caller: 'device:test', ...(kind === 'trustedRead' ? { trustedNativeClient: true } : {}) },
+        { caller: 'device:test', ...(trustedOnly ? { trustedNativeClient: true } : {}) },
       );
       assert.equal(result.status, 200, `${kind} ${path} is answered`);
       assert.ok(calls.length > before, `${kind} ${path} reaches its handler`);

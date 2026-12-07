@@ -527,7 +527,7 @@ export class AgentIslandService {
   constructor(private readonly deps: AgentIslandServiceDeps) {
     this.sessionActivityRelay = new SessionActivityRelay((payload) => {
       tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, payload);
-    });
+    }, { isOrcaWorker: isKnownOrcaWorkerSession });
     this.silencedRelayHolds = new SilencedRelayHoldRegistry(() => {
       this.publish();
     });
@@ -1975,7 +1975,7 @@ export class AgentIslandService {
    */
   replaySessionActivity(emit?: (payload: SessionActivityPayload) => void, sessionId?: string): void {
     this.sessionActivityRelay.replay(
-      this.notificationActivity(this.silencedRelayHolds.apply(this.buildSessionActivityPayload())),
+      this.silencedRelayHolds.apply(this.buildSessionActivityPayload()),
       emit,
       sessionId,
     );
@@ -2535,7 +2535,7 @@ export class AgentIslandService {
 
   private emitSessionActivityToRenderer(): void {
     const payload = this.buildSessionActivityPayload();
-    this.sessionActivityRelay.publish(this.notificationActivity(this.silencedRelayHolds.apply(payload)));
+    this.sessionActivityRelay.publish(this.silencedRelayHolds.apply(payload));
     this.emitSessionActivityTransitions(payload, Date.now());
     this.notifySessionActivityConsumer(this.buildProcessLocalActivityPayload(payload));
     // 广播给所有已指派的 app content window(含「在新窗口打开」的副窗,排除未指派的预热 spare),
@@ -2558,12 +2558,6 @@ export class AgentIslandService {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }
-
-  /** Keep old controllers' notification stream unchanged; diagnostic reads retain all activity. */
-  private notificationActivity(activity: readonly AgentIslandSessionActivity[]): AgentIslandSessionActivity[] {
-    return activity.filter(item =>
-      shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isKnownOrcaWorkerSession(item.sessionId)));
   }
 
   /**

@@ -39,6 +39,9 @@ export interface TerminalCreateResult {
   shellId: Exclude<ShellId, 'auto'>;
   shellDisplayName: string;
   pid: number;
+  generation?: string;
+  cols?: number;
+  rows?: number;
 }
 
 export interface TerminalExitInfo {
@@ -50,12 +53,25 @@ export interface TerminalExitInfo {
 export interface TerminalDataEvent {
   id: string;
   chunk: string;
+  generation?: string;
+  sequence?: number;
 }
 
 /** main → renderer 推送的 exit event payload。 */
 export interface TerminalExitEvent {
   id: string;
   exit: TerminalExitInfo;
+  generation?: string;
+}
+
+export interface TerminalReplayPage {
+  generation: string;
+  chunks: Array<{ sequence: number; data: string }>;
+  cursor: number;
+  hasMore: boolean;
+  resetRequired: boolean;
+  exit: TerminalExitInfo | null;
+  session?: TerminalCreateResult & { cols: number; rows: number };
 }
 
 /** preload 暴露给 renderer 的 terminal API 形状。 */
@@ -65,6 +81,7 @@ export interface TerminalBridge {
   resize(id: string, cols: number, rows: number): Promise<void>;
   dispose(id: string): Promise<void>;
   restart(id: string): Promise<TerminalCreateResult>;
+  read(id: string, cursor?: number, generation?: string, reattach?: boolean): Promise<TerminalReplayPage>;
   listAvailableShells(): Promise<AvailableShell[]>;
   getDefaultShellPref(): Promise<ShellId>;
   setDefaultShellPref(value: ShellId): Promise<void>;
@@ -72,4 +89,5 @@ export interface TerminalBridge {
   onData(callback: (event: TerminalDataEvent) => void): () => void;
   /** 订阅 PTY 退出。 */
   onExit(callback: (event: TerminalExitEvent) => void): () => void;
+  onRecover?(callback: (event: { id: string }) => void): () => void;
 }

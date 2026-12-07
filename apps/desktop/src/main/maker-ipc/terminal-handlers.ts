@@ -141,6 +141,14 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     }
   });
 
+  ipcMain.handle(TERMINAL_INVOKE.READ, (_event, idArg: unknown, cursorArg?: unknown, generationArg?: unknown) => {
+    const id = requireString(idArg, 'id');
+    const cursor = cursorArg === undefined ? 0 : requireNonNegativeInt(cursorArg, 'cursor');
+    const generation = generationArg === undefined ? undefined : requireString(generationArg, 'generation');
+    if (!manager.has(id)) throwIpcError('TERMINAL_NOT_FOUND', `pty session not found: ${id}`);
+    return manager.read(id, cursor, generation);
+  });
+
   ipcMain.handle(TERMINAL_INVOKE.LIST_AVAILABLE_SHELLS, (): AvailableShell[] => {
     return probeAvailableShells();
   });
@@ -184,6 +192,13 @@ function requireString(value: unknown, name: string): string {
 function requirePositiveInt(value: unknown, name: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || !Number.isInteger(value)) {
     throwIpcError('INVALID_PARAMS', `${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function requireNonNegativeInt(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || !Number.isInteger(value)) {
+    throwIpcError('INVALID_PARAMS', `${name} must be a non-negative integer`);
   }
   return value;
 }

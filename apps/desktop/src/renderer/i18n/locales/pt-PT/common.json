@@ -268,9 +268,12 @@
     "retry": "Não foi possível carregar. Tentar novamente",
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
-    "menuItem": "Continuar noutro computador…",
     "otherComputers": "Continuar noutro computador",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Mover quando esta ronda terminar",
+      "description": "A tarefa pode passar para {{name}} quando esta ronda terminar. Pode esperar ou parar agora."
+    },
     "dialog": {
       "title": "Continuar noutro computador",
       "description": "A tarefa passa para esse computador com a conversa e os ficheiros do projeto e continua lá. Neste computador, fica só de leitura.",
@@ -3331,6 +3334,9 @@
         "databaseSectionTitle": "Base de dados",
         "overviewTitle": "Visão geral do armazenamento local",
         "overviewDescription": "A base de dados e a cache multimédia permanecem neste computador. O Cindy não elimina automaticamente o seu histórico.",
+        "locationsSectionTitle": "Locais de armazenamento",
+        "locationsSectionHint": "As alterações aplicam-se apenas a novos itens",
+        "databaseThresholdStatus": "Base de dados a {{percent}}% do limite de aviso de {{threshold}} G",
         "mediaSectionHint": "Gerir separadamente; rever os itens antes de limpar",
         "databaseUsage": "A utilizar {{size}}",
         "databaseWarningNote": "Analisar primeiro e depois escolher o que limpar. A análise não elimina ficheiros de imediato.",
@@ -11439,11 +11445,17 @@
     "worktreeRecycle": {
       "title": "Limpeza de worktrees",
       "refresh": "Atualizar",
-      "empty": "Não há worktrees a aguardar limpeza",
       "loadFailed": "Não foi possível carregar o estado da limpeza",
       "actionFailed": "Não foi possível atualizar a limpeza. Atualize e tente novamente.",
       "retry": "Repetir limpeza",
       "keep": "Manter diretório",
+      "attentionTitle": "Itens pendentes de reciclagem",
+      "attentionSummary": "{{count}} item(ns) não puderam ser reciclados automaticamente. Tente todos novamente ou expanda para rever.",
+      "attentionKeptSummary": "{{count}} diretório(s) mantido(s). Expanda para tentar reciclar novamente.",
+      "retryAll": "Tentar todos",
+      "showDetails": "Ver detalhes",
+      "hideDetails": "Ocultar detalhes",
+      "openDirectory": "Abrir pasta",
       "state": {
         "retrying": "A aguardar limpeza",
         "waiting": "A aguardar libertação",
@@ -12651,6 +12663,7 @@
       "restart": "Reiniciar",
       "shellNotFound": "Shell não encontrada: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
+      "restoreFailed": "Não foi possível restaurar a saída do terminal.",
       "remoteUnavailableTitle": "Indisponível para sessões remotas",
       "remoteUnavailableDescription": "O terminal está atualmente disponível apenas para sessões em execução neste dispositivo."
     },
@@ -20418,7 +20431,6 @@
         "moveToProjectFailed": "Falha ao mover para o projeto",
         "moveToDialogueDone": "Movida para Conversas",
         "moveToDialogueFailed": "Falha ao mover para Conversas",
-        "moveToProjectRunningBlocked": "Esta sessão está em execução. Mova-a quando terminar.",
         "moveToProjectAttachedBlocked": "Esta sessão está a ser controlada remotamente. Mova-a quando o controlo terminar.",
         "moveToProjectRemoteUnsupported": "Ainda não é possível mover sessões remotas",
         "moveToProjectWorktreeBlocked": "O diretório de trabalho desta sessão é um worktree, pelo que ainda não pode ser movida para outro projeto",
@@ -23796,7 +23808,8 @@
       "remoteDirLabel": "Pasta em {{device}}",
       "remoteDirChat": "Conversa",
       "remoteDirPath": "Especificar pasta",
-      "remoteDirChatHint": "Criar uma sessão de conversa em {{device}} sem a associar a um projeto.",
+      "remoteDirChatHint": "O Worker utilizará um novo diretório próprio em {{device}}, sem alterar nenhum projeto.",
+      "remoteDirProjectHint": "O Worker fará alterações diretamente em {{project}} em {{device}}. Ainda não é possível criar uma nova worktree para o Worker noutro computador.",
       "remoteDirPathHint": "Verificada em {{device}}. Se não existir, a criação falha; nunca é usada uma pasta neste computador como alternativa.",
       "remoteDirInvalid": "Introduza um caminho absoluto em {{device}}.",
       "errors": {

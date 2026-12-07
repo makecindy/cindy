@@ -266,9 +266,12 @@
     "retry": "Laden fehlgeschlagen. Erneut versuchen",
     "moved": "Aufgabe verschoben",
     "failed": "Die Aufgabe konnte nicht verschoben werden. Stoppe sie, prüfe das Zielverzeichnis und versuche es erneut.",
-    "menuItem": "Auf einem anderen Computer fortsetzen…",
     "otherComputers": "Auf einem anderen Computer fortsetzen",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Nach dieser Runde verschieben",
+      "description": "Die Aufgabe kann nach dieser Runde nach {{name}} verschoben werden. Du kannst warten oder sie jetzt stoppen."
+    },
     "dialog": {
       "title": "Auf einem anderen Computer fortsetzen",
       "description": "Die Aufgabe wird mit Unterhaltung und Projektdateien auf diesen Computer verschoben und dort fortgesetzt. Auf diesem Computer ist sie danach schreibgeschützt.",
@@ -3283,6 +3286,9 @@
         "databaseSectionTitle": "Datenbank",
         "overviewTitle": "Übersicht über lokalen Speicher",
         "overviewDescription": "Deine Datenbank und dein Mediencache bleiben auf diesem Computer. Cindy löscht deinen Verlauf nicht automatisch.",
+        "locationsSectionTitle": "Speicherorte",
+        "locationsSectionHint": "Änderungen gelten nur für neu erstellte Inhalte",
+        "databaseThresholdStatus": "Datenbank bei {{percent}} % des Erinnerungsschwellenwerts ({{threshold}} G)",
         "mediaSectionHint": "Separat verwalten; Einträge vor dem Leeren prüfen",
         "databaseUsage": "{{size}} belegt",
         "databaseWarningNote": "Zuerst scannen und dann auswählen, was bereinigt werden soll. Beim Scannen werden Dateien nicht sofort gelöscht.",
@@ -11337,11 +11343,17 @@
     "worktreeRecycle": {
       "title": "Worktree-Bereinigung",
       "refresh": "Aktualisieren",
-      "empty": "Keine Worktrees zur Bereinigung ausstehend",
       "loadFailed": "Bereinigungsstatus konnte nicht geladen werden",
       "actionFailed": "Bereinigung konnte nicht aktualisiert werden. Aktualisiere die Ansicht und versuche es erneut.",
       "retry": "Bereinigung wiederholen",
       "keep": "Verzeichnis behalten",
+      "attentionTitle": "Ausstehende Bereinigungen",
+      "attentionSummary": "{{count}} Element(e) konnten nicht automatisch bereinigt werden. Alle wiederholen oder Details einblenden.",
+      "attentionKeptSummary": "{{count}} beibehaltene Verzeichnisse. Zum erneuten Bereinigen Details einblenden.",
+      "retryAll": "Alle wiederholen",
+      "showDetails": "Details",
+      "hideDetails": "Ausblenden",
+      "openDirectory": "Ordner öffnen",
       "state": {
         "retrying": "Bereinigung ausstehend",
         "waiting": "Warten auf Freigabe",
@@ -12548,6 +12560,7 @@
       "restart": "Neu starten",
       "shellNotFound": "Shell nicht gefunden: {{detail}}",
       "spawnFailed": "Terminal konnte nicht gestartet werden: {{detail}}",
+      "restoreFailed": "Terminalausgabe konnte nicht wiederhergestellt werden.",
       "remoteUnavailableTitle": "Für Remote-Sitzungen nicht verfügbar",
       "remoteUnavailableDescription": "Das Terminal ist derzeit nur für Sitzungen auf diesem Gerät verfügbar."
     },
@@ -20202,7 +20215,6 @@
         "moveToProjectFailed": "Verschieben in Projekt fehlgeschlagen",
         "moveToDialogueDone": "In Chat verschoben",
         "moveToDialogueFailed": "Verschieben in Chat fehlgeschlagen",
-        "moveToProjectRunningBlocked": "Diese Sitzung läuft. Verschiebe sie, sobald sie beendet ist.",
         "moveToProjectAttachedBlocked": "Diese Sitzung wird ferngesteuert. Verschiebe sie, sobald die Fernsteuerung beendet ist.",
         "moveToProjectRemoteUnsupported": "Das Verschieben von Remote-Sitzungen wird noch nicht unterstützt",
         "moveToProjectWorktreeBlocked": "Das Arbeitsverzeichnis dieser Aufgabe ist ein Worktree. Sie kann daher noch nicht in ein anderes Projekt verschoben werden.",
@@ -23533,7 +23545,8 @@
       "remoteDirLabel": "Ordner auf {{device}}",
       "remoteDirChat": "Chat",
       "remoteDirPath": "Ordner angeben",
-      "remoteDirChatHint": "Erstelle eine Chatsitzung auf {{device}}, ohne sie mit einem Projekt zu verknüpfen.",
+      "remoteDirChatHint": "Der Worker verwendet auf {{device}} ein eigenes neues Verzeichnis, ohne ein Projekt zu ändern.",
+      "remoteDirProjectHint": "Der Worker nimmt Änderungen direkt in {{project}} auf {{device}} vor. Auf anderen Computern kann noch kein neuer worktree für den Worker erstellt werden.",
       "remoteDirPathHint": "Wird auf {{device}} geprüft. Falls der Ordner nicht existiert, schlägt die Erstellung fehl; es wird niemals stattdessen ein Ordner auf diesem Computer verwendet.",
       "remoteDirInvalid": "Gib einen absoluten Pfad auf {{device}} ein.",
       "errors": {

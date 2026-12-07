@@ -266,9 +266,12 @@
     "retry": "載入失敗，重試",
     "moved": "任務已移動",
     "failed": "無法移動任務。請停止任務，檢查目標目錄後重試。",
-    "menuItem": "在另一台電腦繼續…",
     "otherComputers": "在另一台電腦繼續",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "這一輪結束後再移",
+      "description": "這一輪結束後才能移到 {{name}}。可以等它結束，也可以立即停止。"
+    },
     "dialog": {
       "title": "在另一台電腦繼續",
       "description": "任務會連同對話和專案檔案移到那台電腦，並在那裡繼續。這台電腦上的任務將變為唯讀。",
@@ -3245,6 +3248,9 @@
         "databaseSectionTitle": "資料庫",
         "overviewTitle": "本機儲存空間",
         "overviewDescription": "資料庫和媒體快取保存在這台電腦上，Cindy 不會自動刪除歷史記錄。",
+        "locationsSectionTitle": "儲存位置",
+        "locationsSectionHint": "變更僅套用於之後新建的內容",
+        "databaseThresholdStatus": "資料庫已達提醒閾值的 {{percent}}%（閾值 {{threshold}} G）",
         "mediaSectionHint": "單獨管理；清理前請先確認內容",
         "databaseUsage": "佔用 {{size}}",
         "databaseWarningNote": "請先掃描，再選擇要清理的內容。掃描不會立即刪除檔案。",
@@ -11274,11 +11280,17 @@
     "worktreeRecycle": {
       "title": "worktree 回收",
       "refresh": "重新整理",
-      "empty": "沒有等待回收的 worktree",
       "loadFailed": "無法讀取回收狀態",
       "actionFailed": "未能更新回收狀態，請重新整理後再試",
       "retry": "重試回收",
       "keep": "保留目錄",
+      "attentionTitle": "待處理的回收項目",
+      "attentionSummary": "{{count}} 項未能自動回收，可批次重試或展開單獨處理。",
+      "attentionKeptSummary": "{{count}} 個已保留目錄，可按需展開重新回收。",
+      "retryAll": "全部重試",
+      "showDetails": "檢視明細",
+      "hideDetails": "收合明細",
+      "openDirectory": "開啟目錄",
       "state": {
         "retrying": "等待回收",
         "waiting": "等待釋放",
@@ -12485,6 +12497,7 @@
       "restart": "重啟",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "無法啟動終端：{{detail}}",
+      "restoreFailed": "無法恢復終端輸出。",
       "remoteUnavailableTitle": "遠端任務暫不可用",
       "remoteUnavailableDescription": "終端目前僅適用於在此裝置上執行的本機任務。"
     },
@@ -20099,7 +20112,6 @@
         "moveToProjectFailed": "移動到專案失敗",
         "moveToDialogueDone": "已移到對話",
         "moveToDialogueFailed": "移到對話失敗",
-        "moveToProjectRunningBlocked": "任務正在執行，結束後再移動",
         "moveToProjectAttachedBlocked": "任務正在被接管，結束接管後再移動",
         "moveToProjectRemoteUnsupported": "暫不支援移動遠端任務",
         "moveToProjectWorktreeBlocked": "此任務的工作目錄是 worktree，暫不支援移動到其他專案",
@@ -23403,7 +23415,8 @@
       "remoteDirLabel": "{{device}} 上的工作目錄",
       "remoteDirChat": "對話",
       "remoteDirPath": "指定目錄",
-      "remoteDirChatHint": "在 {{device}} 上建立對話任務，不連結專案。",
+      "remoteDirChatHint": "Worker 會在 {{device}} 上使用自己的新目錄工作，不更動任何專案。",
+      "remoteDirProjectHint": "將直接在 {{device}} 的 {{project}} 中修改。其他電腦上暫不支援為 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上檢查；不存在時報錯，不會換成這台電腦的目錄。",
       "remoteDirInvalid": "請輸入 {{device}} 上的絕對路徑。",
       "errors": {

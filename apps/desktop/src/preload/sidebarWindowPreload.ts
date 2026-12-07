@@ -308,8 +308,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resize: (id: string, cols: number, rows: number): Promise<unknown> => ipcRenderer.invoke('terminal:resize', id, cols, rows),
     dispose: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:dispose', id),
     restart: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:restart', id),
+    read: (id: string, cursor?: number, generation?: string, reattach?: boolean): Promise<unknown> => ipcRenderer.invoke('terminal:read', id, cursor, generation, reattach),
     onData: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:data', cb),
     onExit: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:exit', cb),
+    onRecover: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:recover', cb),
   },
   processMonitor: {
     subscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:subscribe'),

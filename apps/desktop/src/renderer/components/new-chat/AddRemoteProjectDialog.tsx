@@ -70,6 +70,10 @@ interface Props {
   initialDeviceId?: string | null;
   fixedDeviceId?: string;
   existingOnly?: boolean;
+  /** A caller that already lists projects can open directly on directory browsing. */
+  initialMode?: 'existing' | 'browse';
+  /** The fixed target's list is already being loaded by the caller. */
+  existingDeviceProjects?: { deviceId: string; rows: readonly ExistingRemoteProject[]; loading: boolean };
   title?: string;
   confirmText?: string;
   errorText?: string;
@@ -89,6 +93,8 @@ export function AddRemoteProjectDialog({
   initialDeviceId,
   fixedDeviceId,
   existingOnly = false,
+  initialMode = 'existing',
+  existingDeviceProjects,
   title,
   confirmText,
   errorText,
@@ -145,7 +151,7 @@ export function AddRemoteProjectDialog({
   );
 
   // 默认「已有项目」模式,「浏览文件夹」为次要;切目标 / 重开都重置回 existing。
-  const [mode, setMode] = useState<'existing' | 'browse'>('existing');
+  const [mode, setMode] = useState<'existing' | 'browse'>(initialMode);
   const [deviceExisting, setDeviceExisting] = useState<ExistingRemoteProject[]>([]);
   const [existingLoading, setExistingLoading] = useState(false);
   // path 初始空 —— existing 模式下「添加」靠选中项目填充;进 browse 模式才置 `~` 并 ls。
@@ -182,10 +188,13 @@ export function AddRemoteProjectDialog({
     if (!selectedTarget || selectedTarget.kind !== 'ssh') return null;
     return sshExistingProjects(sessions, selectedTarget.hostId);
   }, [selectedTarget, sessions]);
+  const provided = selectedTarget?.kind === 'device' && existingDeviceProjects?.deviceId === selectedTarget.deviceId
+    ? existingDeviceProjects : undefined;
+  const hasProvided = provided !== undefined;
   // A teammate's project on that computer is reached from the teammate, not added as a project.
   const existingProjects = useMemo(
-    () => (sshExisting ?? deviceExisting).filter((project) => !isTeammateProjectPath(project.path)),
-    [sshExisting, deviceExisting],
+    () => (sshExisting ?? provided?.rows ?? deviceExisting).filter((project) => !isTeammateProjectPath(project.path)),
+    [sshExisting, provided?.rows, deviceExisting],
   );
 
   // 打开时拉 SSH ready hosts;重置选中(配置可能在设置里改过,不保留上次状态)。
@@ -263,20 +272,21 @@ export function AddRemoteProjectDialog({
     [t],
   );
 
-  // 切目标 / 打开:重置回「已有项目」模式 + 清浏览态(浏览的 ls 等进入 browse 模式才惰性触发)。
+  // 切目标 / 打开:恢复调用方默认页签 + 清浏览态。
   useEffect(() => {
     if (!open) return;
-    setMode('existing');
+    setMode(initialMode);
     setPath('');
     setEntries([]);
     setDrives([]);
     setParent(null);
-  }, [open, selectedTarget?.key]);
+  }, [open, selectedTarget?.key, initialMode]);
 
   // device-link「已有项目」:隧道拉被控端 recent_workdirs(SSH 走同步 memo,不进这里)。
   // 用局部 cancelled 作废旧请求,不动 requestSeqRef(那是 browse 的 ls 序号)。
+  // 从已有项目下拉进入浏览时，列表由调用方持有，避免重复读取。
   useEffect(() => {
-    if (!open || !selectedTarget || selectedTarget.kind !== 'device') {
+    if (!open || !selectedTarget || selectedTarget.kind !== 'device' || hasProvided) {
       setDeviceExisting([]);
       setExistingLoading(false);
       return;
@@ -297,7 +307,7 @@ export function AddRemoteProjectDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedTarget?.key]);
+  }, [open, selectedTarget?.key, hasProvided]);
 
   // 进入 browse 模式才 ls(惰性,省一次无谓远端往返)。bump seq 作废未落地的旧请求。
   useEffect(() => {
@@ -541,7 +551,7 @@ export function AddRemoteProjectDialog({
                     className="min-h-0 flex-1 overflow-y-auto rounded-lg border"
                     style={{ borderColor: 'var(--border-default)' }}
                   >
-                    {existingLoading ? (
+                    {(provided?.loading ?? existingLoading) ? (
                       <div className="text-12 py-8 text-center" style={{ color: 'var(--text-tertiary)' }}>
                         {t('newChat.addRemoteProject.existingLoading')}
                       </div>

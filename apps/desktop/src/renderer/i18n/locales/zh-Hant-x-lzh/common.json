@@ -266,9 +266,12 @@
     "retry": "載入未成，再試",
     "moved": "差事已移",
     "failed": "不能移差事。請止差事，察目標目錄而後再試。",
-    "menuItem": "於他機續之…",
     "otherComputers": "於他機續之",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "待此輪畢而後移",
+      "description": "此輪畢後方可移至 {{name}}。可待其畢，亦可即止。"
+    },
     "dialog": {
       "title": "於他機續之",
       "description": "差事攜言談與案中文件移至彼機，於彼續行。此機所存者，唯可閱之。",
@@ -3245,6 +3248,9 @@
         "databaseSectionTitle": "資料庫",
         "overviewTitle": "此機儲存",
         "overviewDescription": "資料庫與媒體快取皆存於此機，Cindy 不自刪歷史記錄。",
+        "locationsSectionTitle": "儲存之所",
+        "locationsSectionHint": "更改唯及嗣後新建之物",
+        "databaseThresholdStatus": "庫容已及警閾之 {{percent}}%（閾 {{threshold}} G）",
         "mediaSectionHint": "另行管理；清理前請先核其內容",
         "databaseUsage": "佔 {{size}}",
         "databaseWarningNote": "請先掃描，再擇所欲清理者。掃描不即刪卷。",
@@ -11274,11 +11280,17 @@
     "worktreeRecycle": {
       "title": "worktree 收拾",
       "refresh": "重整",
-      "empty": "無 worktree 待回收，庭除已淨。",
       "loadFailed": "回收之狀無從讀取",
       "actionFailed": "回收之狀未能更新，請重整後再試",
       "retry": "再回收",
       "keep": "留目錄",
+      "attentionTitle": "待理之回收項",
+      "attentionSummary": "有 {{count}} 項未克自收，可悉數重試或展視分理。",
+      "attentionKeptSummary": "有 {{count}} 所已留之錄，可按需展視復收。",
+      "retryAll": "悉數重試",
+      "showDetails": "展視明細",
+      "hideDetails": "收合明細",
+      "openDirectory": "啟錄",
       "state": {
         "retrying": "待回收",
         "waiting": "待釋放",
@@ -12485,6 +12497,7 @@
       "restart": "復啟",
       "shellNotFound": "未得可用之 shell：{{detail}}",
       "spawnFailed": "終端不能啟：{{detail}}",
+      "restoreFailed": "終端所出未能復。",
       "remoteUnavailableTitle": "遠端差事暫不可用",
       "remoteUnavailableDescription": "終端今僅適於此裝置上所行之本機差事。"
     },
@@ -20099,7 +20112,6 @@
         "moveToProjectFailed": "移至案未成",
         "moveToDialogueDone": "已移至言談",
         "moveToDialogueFailed": "移至言談未成",
-        "moveToProjectRunningBlocked": "差事方行，畢後再移",
         "moveToProjectAttachedBlocked": "差事方被接管，接管畢後再移",
         "moveToProjectRemoteUnsupported": "暫不支援移遠端差事",
         "moveToProjectWorktreeBlocked": "此差事之工作目錄乃 worktree，暫不支援移至他案",
@@ -23403,7 +23415,8 @@
       "remoteDirLabel": "{{device}} 之工作目錄",
       "remoteDirChat": "言談",
       "remoteDirPath": "擇目錄",
-      "remoteDirChatHint": "於 {{device}} 立言談差事，不繫於案。",
+      "remoteDirChatHint": "Worker 於 {{device}} 自用新目錄，不改諸案。",
+      "remoteDirProjectHint": "徑改 {{device}} 之 {{project}}。他機暫不支援為 Worker 新立 worktree。",
       "remoteDirPathHint": "於 {{device}} 查驗；不存則報謬，不以此機之目錄代之。",
       "remoteDirInvalid": "請書 {{device}} 上之絕對路徑。",
       "errors": {
