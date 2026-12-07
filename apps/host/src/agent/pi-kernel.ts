@@ -9,7 +9,7 @@ import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/
 import { probeBinaryVersion } from '../../../desktop/src/main/agent-binaries/binary-version-probe.js';
 import { publishRenameRetryDelay } from '../../../desktop/src/main/agent-binaries/pi-publish-rename.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
-import { PiKernelError, VERSION } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.js';
+import { PI_SELECTION_VERIFIED_MARKER, PiKernelError, VERSION } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.js';
 import { PiKernelManagerCore, type PiKernelManagerDeps, type PiKernelRelease, type PiKernelStagedInstall } from '../../../desktop/src/main/agent-binaries/pi-kernel-manager-core.js';
 import type { PiKernelSource, PiKernelState } from '../../../desktop/src/shared/piKernel.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
@@ -57,11 +57,9 @@ function parseOfficialRelease(value: unknown, base: string): HostRelease {
 async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> { const response = await hostOutbound.outboundFetch(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } }); if (!response.ok) throw new Error(`Pi release lookup failed (${response.status})`); return response.json(); }
 
 /**
- * Download, unpack, probe and mark a release inside a staging directory beside the install root
- * (outside every scan of `<root>/<version>-*`), then hand back a synchronous `publish`. Nothing
- * here is visible to a selector: the manager runs its final admission, `publish` (one rename that
- * makes the verified directory appear whole) and the selection write in one synchronous step, and
- * `discard` removes whatever was not published.
+ * Download, unpack, probe and mark a release outside the install root. The final admission,
+ * directory rename and selection write run in one synchronous step. The initial marker can
+ * only be used through that selection, even if a failed write leaves the directory behind.
  */
 async function installHostPiBinaryRelease(
   root: string, release: HostRelease,
@@ -74,28 +72,8 @@ async function installHostPiBinaryRelease(
   const stage = await fs.mkdtemp(path.join(path.dirname(root), '.pi-update-'));
   const destination = path.join(root, `${release.version}-${randomUUID()}`);
   let published = false;
-  const discard = async () => {
-    await fs.rm(stage, { recursive: true, force: true, maxRetries: platform === 'win32' ? 3 : 0 });
-  };
-  const rollBack = async (distribution: string) => {
-    const marker = path.join(destination, '.verified');
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        fsSync.rmSync(marker, { force: true });
-        break;
-      } catch (error) {
-        try {
-          fsSync.renameSync(destination, distribution);
-          return;
-        } catch {
-          const delay = publishRenameRetryDelay(platform, attempt, error);
-          if (delay === null) throw error;
-          await timers.setTimeout(delay);
-        }
-      }
-    }
-    await fs.rm(destination, { recursive: true, force: true, maxRetries: platform === 'win32' ? 3 : 0 });
-  };
+  const remove = (directory: string) => fs.rm(directory, { recursive: true, force: true, maxRetries: platform === 'win32' ? 3 : 0 });
+  const discard = () => remove(stage);
   try {
     const archive = path.join(stage, `release.${release.format}`);
     const unpacked = path.join(stage, 'unpacked');
@@ -133,8 +111,8 @@ async function installHostPiBinaryRelease(
     if (platform !== 'win32') await fs.chmod(binary, 0o755);
     // Probe where it was unpacked: the version authority is the executable itself.
     if (await probe(binary, signal) !== release.version) throw new Error('Installed Pi version verification failed');
-    // The marker travels with the directory, so the publish rename shows it verified or not at all.
-    await fs.writeFile(path.join(distribution, '.verified'), release.sha256, { mode: 0o600 });
+    await fs.rm(path.join(distribution, '.verified'), { force: true });
+    await fs.writeFile(path.join(distribution, PI_SELECTION_VERIFIED_MARKER), release.sha256, { mode: 0o600, flag: 'wx' });
     signal.throwIfAborted();
     return {
       binaryPath: path.join(destination, release.executable),
@@ -144,11 +122,10 @@ async function installHostPiBinaryRelease(
           try {
             // `step` is synchronous: the manager's admission, this rename and its selection write.
             step(() => { fsSync.renameSync(distribution, destination); published = true; });
-            return;
+            break;
           } catch (error) {
             if (published) {
-              // The selection write failed after the rename: hide the directory again at once.
-              await rollBack(distribution).catch(() => log.warn('Could not finish rolling back a Pi install'));
+              await remove(destination).catch(() => log.warn('Could not finish rolling back a Pi install'));
               throw error;
             }
             const delay = publishRenameRetryDelay(platform, attempt, error);
@@ -156,6 +133,11 @@ async function installHostPiBinaryRelease(
             // The next attempt runs the whole step again, admission included.
             await timers.setTimeout(delay, undefined, { signal });
           }
+        }
+        try {
+          fsSync.renameSync(path.join(destination, PI_SELECTION_VERIFIED_MARKER), path.join(destination, '.verified'));
+        } catch {
+          log.warn('Could not finalize the Pi install scan marker; the saved selection remains usable');
         }
       },
       discard,

@@ -33,7 +33,6 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import timers from 'node:timers/promises';
 
 import { HOST_IPC_FAMILIES, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -49,6 +48,7 @@ import { agentBinariesIpcBindings } from './agent-binaries.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostPiKernelManager } from '../agent/pi-kernel.ts';
 import { findPreferredLocalBinary } from '../../../desktop/src/main/agent-binaries/local-version-selection.ts';
+import { PI_SELECTION_VERIFIED_MARKER } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.ts';
 import type { PiKernelState } from '../../../desktop/src/shared/piKernel.js';
 
 const JSZip = createRequire(new URL('../../../desktop/package.json', import.meta.url))('jszip');
@@ -395,13 +395,13 @@ function watchPublish(t: TestContext, f: RealInstall) {
   return seen;
 }
 
-/** Watch every `.verified` write: the marker is the scan's "complete" signal. */
+/** Watch the staged marker before the selection can name its directory. */
 function watchMarker(t: TestContext, f: RealInstall) {
   const write = fs.promises.writeFile.bind(fs.promises);
   const seen: Array<string | null> = [];
   t.mock.method(fs.promises, 'writeFile', async (file: Parameters<typeof write>[0], ...rest: [Parameters<typeof write>[1], Parameters<typeof write>[2]?]) => {
     await write(file, ...rest);
-    if (path.basename(String(file)) === '.verified') seen.push(await f.selectable());
+    if (path.basename(String(file)) === PI_SELECTION_VERIFIED_MARKER) seen.push(await f.selectable());
   });
   return seen;
 }
@@ -434,7 +434,7 @@ for (const [boundary, move, code] of <Array<[string, (h: Fixture) => void, strin
     assert.equal(await f.selectable(), '1.2.3');
     assert.equal(f.versionDirs().length, 1);
     assert.deepEqual(f.staging(), []);
-    assert.deepEqual(published, { renames: 1, visible: [1] }, 'the retry publishes once');
+    assert.deepEqual(published, { renames: 1, visible: [0] }, 'the retry renames once and does not expose the scan marker before selection');
   });
 }
 
@@ -586,27 +586,42 @@ test('a published Pi kernel stays successful when temporary files cannot be disc
   f.h.assertNoMismatch();
 });
 
-test('a failed Pi selection rolls back even when Windows is holding the new install', { timeout: 10000 }, async t => {
+test('a failed Pi selection never exposes the new install even when Windows prevents cleanup', { timeout: 10000 }, async t => {
   const failure = new Error('selection write failed');
   const f = await realInstall(t, { platform: 'win32', writeSelection: () => { throw failure; } });
-  const rm = fs.rmSync.bind(fs);
-  const rename = fs.renameSync.bind(fs);
-  let blocked = true;
-  t.mock.method(fs, 'rmSync', (file: fs.PathLike, options?: fs.RmOptions) => {
-    if (blocked && path.basename(String(file)) === '.verified') throw Object.assign(new Error('marker busy'), { code: 'EPERM' });
-    rm(file, options);
+  const rm = fs.promises.rm.bind(fs.promises);
+  const published = watchPublish(t, f);
+  let scannedDuringRollback = false;
+  t.mock.method(fs.promises, 'rm', async (file: fs.PathLike, options?: fs.RmOptions) => {
+    if (path.dirname(String(file)) === f.root) {
+      assert.equal(await f.selectable(), null, 'a startup scan during rollback cannot select the release');
+      scannedDuringRollback = true;
+      throw Object.assign(new Error('directory busy'), { code: 'EBUSY' });
+    }
+    await rm(file, options);
   });
+  await assert.rejects(f.manager.install({ source: 'official', version: '1.2.3' }), error => error === failure);
+  assert.equal(scannedDuringRollback, true);
+  assert.deepEqual(published, { renames: 1, visible: [0] });
+  assert.equal(await f.manager.selectedBinary(), null);
+  assert.equal(await f.selectable(), null);
+  assert.equal(f.versionDirs().length, 1, 'the fault leaves a directory that the selector ignores');
+  assert.deepEqual(f.staging(), []);
+});
+
+test('a saved Pi selection stays usable when the scan marker cannot be finalized', { timeout: 10000 }, async t => {
+  const f = await realInstall(t);
+  const rename = fs.renameSync.bind(fs);
   t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
-    if (blocked && path.dirname(String(from)) === f.root) throw Object.assign(new Error('directory busy'), { code: 'EBUSY' });
+    if (path.basename(String(from)) === PI_SELECTION_VERIFIED_MARKER) throw Object.assign(new Error('marker busy'), { code: 'EBUSY' });
     rename(from, to);
   });
-  const waits: number[] = [];
-  t.mock.method(timers, 'setTimeout', async (delay: number) => { waits.push(delay); blocked = false; });
-  await assert.rejects(f.manager.install({ source: 'official', version: '1.2.3' }), error => error === failure);
-  assert.deepEqual(waits, [250]);
-  assert.equal(await f.selectable(), null);
-  assert.deepEqual(f.versionDirs(), []);
-  assert.deepEqual(f.staging(), []);
+  const state = await f.install();
+  assert.equal(state.selectedVersion, '1.2.3');
+  assert.equal(state.nextVersion, '1.2.3');
+  assert.equal(await f.probe((await f.manager.selectedBinary())!), '1.2.3');
+  assert.equal(await f.selectable(), null, 'the saved selection rather than the fallback scan is authoritative');
+  f.h.assertNoMismatch();
 });
 
 for (const running of [false, true]) {

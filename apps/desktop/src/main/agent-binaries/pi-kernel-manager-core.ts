@@ -19,7 +19,7 @@ export interface PiKernelRelease extends PiKernelReleaseInfo {
 /**
  * A release prepared outside the install root's scan. `publish` runs `step` synchronously
  * (retrying the whole step only after a transient rename failure); `step` must call the
- * `publish` it receives, which makes the verified directory visible in one rename.
+ * `publish` it receives to move the staged directory into place before saving the selection.
  * `discard` removes whatever was not published.
  */
 export interface PiKernelStagedInstall {
@@ -218,8 +218,7 @@ export class PiKernelManagerCore {
             signal.throwIfAborted();
             this.operation = { source: request.source, phase: 'activate' };
             await installed.publish(publish => {
-              // One synchronous step: the final admission, the rename that makes the verified
-              // directory visible and the selection. Nothing is selectable before all checks pass.
+              // One synchronous step: final admission, moving the release and saving its selection.
               this.deps.beforePublish?.();
               beforePublish?.();
               signal.throwIfAborted();

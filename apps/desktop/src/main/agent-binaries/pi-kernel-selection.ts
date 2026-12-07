@@ -11,6 +11,7 @@ import type { PiKernelSource } from '../../shared/piKernel.js';
 import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 export const VERSION = /^\d+\.\d+\.\d+$/;
+export const PI_SELECTION_VERIFIED_MARKER = '.pi-selection-verified';
 export interface Selection { schema: 1; source: PiKernelSource; version: string; directory: string }
 export class PiKernelError extends Error {
   /**
@@ -53,7 +54,10 @@ export async function resolveSelectedPiBinary(
   const binary = path.join(directory, executable);
   try {
     if (!(await fs.lstat(directory)).isDirectory() || (await fs.lstat(binary)).isSymbolicLink()) throw new Error();
-    await fs.access(path.join(directory, '.verified'));
+    await fs.access(path.join(directory, PI_SELECTION_VERIFIED_MARKER)).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return fs.access(path.join(directory, '.verified'));
+    });
     // Native/manual self-updates remain usable; the executable is the version authority.
     if (!await probe(binary, signal)) throw new Error();
     return binary;
