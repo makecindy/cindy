@@ -74,7 +74,7 @@
  *   Home 根部不进入 writableDirs。
  */
 
-import { lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -82,7 +82,8 @@ import {
   provisionDecoupledWorkspace,
 } from '../workspace-migration/service.js';
 import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
-import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { publishLegacyBotFile } from './legacyBotFilePublication.js';
 
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
@@ -516,17 +517,36 @@ export async function migrateBotProfileFolder(
  * Source data is intentionally retained for rollback and for another owner
  * whose database can independently prove the same Bot id belongs to it.
  */
+export function migrateLegacyBotProfileFolder(
+  ownerRoot: string, legacyUserDataDir: string | undefined, botId: string,
+): Promise<boolean>;
+export function migrateLegacyBotProfileFolder(
+  ownerRoot: string, legacyUserDataDir: string | undefined, botId: string,
+  assertWritable: () => void, projectMode?: boolean,
+): Promise<boolean | 'deferred'>;
 export async function migrateLegacyBotProfileFolder(
   ownerRoot: string,
   legacyUserDataDir: string | undefined,
   botId: string,
   assertWritable?: () => void,
   projectMode?: boolean,
-): Promise<boolean> {
+): Promise<boolean | 'deferred'> {
   if (!legacyUserDataDir || path.resolve(ownerRoot) === path.resolve(legacyUserDataDir)) return false;
   const source = botProfileDir(legacyUserDataDir, botId);
   const target = botProfileDir(ownerRoot, botId);
   const receipt = path.join(target, '.cindy-home-migration-v1.json');
+  if (assertWritable) {
+    if (await fs.lstat(receipt).catch(missingLegacyPath)) return false;
+    if (!isRealLegacyDirectory(path.dirname(source)) || !isRealLegacyDirectory(source)) return false;
+    const claim = await claimLegacyOwner(source, ownerRoot, assertWritable);
+    if (isPendingLegacyClaim(claim)) return 'deferred';
+    if (claim !== 'current') return false;
+    await mergeLegacyDirectory(source, target, assertWritable, legacyPublicationRoot(ownerRoot), isLegacySkillSlot);
+    await mergeLegacySkillSlots(source, target, assertWritable, projectMode);
+    assertWritable();
+    writeFileSync(receipt, '{"schemaVersion":1}\n', { flag: 'wx' });
+    return true;
+  }
   try {
     await fs.access(receipt);
     return false;
@@ -538,16 +558,7 @@ export async function migrateLegacyBotProfileFolder(
   } catch {
     return false;
   }
-  if (assertWritable) {
-    if (!isRealLegacyDirectory(path.dirname(source))) return false;
-    if (await claimHostLegacyOwner(source, ownerRoot, assertWritable) !== 'current') return false;
-    await mergeLegacyDirectory(source, target, assertWritable, legacyPublicationRoot(ownerRoot), isLegacySkillSlot);
-    await mergeLegacySkillSlots(source, target, assertWritable, projectMode);
-    assertWritable();
-    writeFileSync(receipt, '{"schemaVersion":1}\n', { flag: 'wx' });
-    return true;
-  }
-  if (!(await claimLegacyOwner(source, ownerRoot))) return false;
+  if (await claimLegacyOwner(source, ownerRoot) !== 'current') return false;
   await fs.mkdir(path.dirname(target), { recursive: true });
   const staging = `${target}.migrating-${process.pid}-${(writeSeq += 1)}`;
   await fs.rm(staging, { recursive: true, force: true });
@@ -583,7 +594,7 @@ async function copyRegularTree(source: string, target: string, skip?: (relative:
   }
   await fs.mkdir(target, { recursive: true });
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
-    if (entry.name === LEGACY_OWNER_CLAIM || skip?.(entry.name)) continue;
+    if (isLegacyOwnerClaimFile(entry.name) || skip?.(entry.name)) continue;
     if (entry.isSymbolicLink()) continue;
     const sourcePath = path.join(source, entry.name);
     const targetPath = path.join(target, entry.name);
@@ -601,27 +612,34 @@ function legacyOwnerClaimValue(ownerRoot: string): string {
 
 type LegacyOwnerClaimStatus = 'current' | 'foreign' | 'unconfirmed' | 'unusable' | 'unverified';
 const LEGACY_OWNER_CLAIM_MAX_BYTES = 1024;
+const LEGACY_OWNER_CLAIM_SETTLE_MS = 2000;
+const LEGACY_OWNER_CLAIM_STAGE_SUFFIX = '.owner-claim.tmp';
+const isLegacyOwnerClaimFile = (name: string) => name === LEGACY_OWNER_CLAIM
+  || /^\.cindy-[a-f0-9-]{36}\.owner-claim\.tmp$/.test(name);
+const isPendingLegacyClaim = (status: LegacyOwnerClaimStatus) => status === 'unverified' || status === 'unconfirmed';
 
 async function legacyOwnerClaimStatus(source: string, ownerRoot: string): Promise<LegacyOwnerClaimStatus> {
   const claimPath = path.join(source, LEGACY_OWNER_CLAIM);
-  let bytes: Buffer | null;
+  let file: Awaited<ReturnType<typeof readBoundedFileNoFollowWithStat>>;
   try {
     const claim = await fs.lstat(claimPath).catch(missingLegacyPath);
     if (!claim) return 'unconfirmed';
     if (!claim.isFile() || claim.size > LEGACY_OWNER_CLAIM_MAX_BYTES) return 'unusable';
-    bytes = await readBoundedFileNoFollow(claimPath, LEGACY_OWNER_CLAIM_MAX_BYTES,
+    file = await readBoundedFileNoFollowWithStat(claimPath, LEGACY_OWNER_CLAIM_MAX_BYTES,
       { containWithin: await fs.realpath(source), nonBlocking: true });
   } catch {
     return 'unverified';
   }
-  if (!bytes?.length) return 'unverified';
+  if (!file) return 'unverified';
+  let hash: unknown;
   try {
-    const hash: unknown = JSON.parse(bytes.toString('utf8'))?.ownerRootSha256;
-    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return 'unusable';
+    hash = JSON.parse(file.bytes.toString('utf8'))?.ownerRootSha256;
+  } catch {}
+  if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) {
     return hash === legacyOwnerClaimValue(ownerRoot) ? 'current' : 'foreign';
-  } catch {
-    return 'unusable';
   }
+  const age = Date.now() - Number(file.stat.mtimeNs / 1_000_000n);
+  return age < LEGACY_OWNER_CLAIM_SETTLE_MS && age > -LEGACY_OWNER_CLAIM_SETTLE_MS ? 'unverified' : 'unusable';
 }
 
 async function legacyOwnerClaimMatches(source: string, ownerRoot: string): Promise<boolean> {
@@ -635,38 +653,28 @@ async function legacyOwnerClaimMatches(source: string, ownerRoot: string): Promi
   }
 }
 
-async function claimHostLegacyOwner(source: string, ownerRoot: string, assertWritable: () => void): Promise<LegacyOwnerClaimStatus> {
-  if (!lstatSync(source).isDirectory()) return 'unverified';
+async function claimLegacyOwner(source: string, ownerRoot: string, assertWritable?: () => void): Promise<LegacyOwnerClaimStatus> {
+  if (!isRealLegacyDirectory(source)) return 'unverified';
+  const status = await legacyOwnerClaimStatus(source, ownerRoot);
+  if (status !== 'unconfirmed') return status;
   const claimPath = path.join(source, LEGACY_OWNER_CLAIM);
   const ownerRootSha256 = legacyOwnerClaimValue(ownerRoot);
-  assertWritable();
+  assertWritable?.();
+  const stage = stageExclusiveFileSync(claimPath, JSON.stringify({ schemaVersion: 1, ownerRootSha256 }) + '\n', 0o600, LEGACY_OWNER_CLAIM_STAGE_SUFFIX);
   try {
-    writeFileSync(claimPath, JSON.stringify({ schemaVersion: 1, ownerRootSha256 }) + '\n', { flag: 'wx' });
+    assertWritable?.();
+    try { linkSync(stage, claimPath); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!code || (!HARD_LINK_UNSUPPORTED_CODES.has(code) && code !== 'EXDEV')) throw error;
+      copyFileSync(stage, claimPath, constants.COPYFILE_EXCL);
+    }
     return 'current';
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
     return legacyOwnerClaimStatus(source, ownerRoot);
-  }
-}
-
-/** Atomically bind a pre-owner legacy directory to the first owner that migrates it. */
-async function claimLegacyOwner(source: string, ownerRoot: string): Promise<boolean> {
-  const claimPath = path.join(source, LEGACY_OWNER_CLAIM);
-  const ownerRootSha256 = legacyOwnerClaimValue(ownerRoot);
-  try {
-    const handle = await fs.open(claimPath, 'wx');
-    try {
-      await handle.writeFile(
-        `${JSON.stringify({ schemaVersion: 1, ownerRootSha256 })}\n`,
-        'utf8',
-      );
-    } finally {
-      await handle.close();
-    }
-    return true;
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-    return legacyOwnerClaimMatches(source, ownerRoot);
+  } finally {
+    rmSync(stage, { force: true });
   }
 }
 
@@ -682,7 +690,7 @@ async function mergeLegacyDirectory(source: string, target: string, assertWritab
   assertWritable();
   mkdirSync(target, { recursive: true });
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
-    if (entry.name === LEGACY_OWNER_CLAIM || skip?.(entry.name)) continue;
+    if (isLegacyOwnerClaimFile(entry.name) || skip?.(entry.name)) continue;
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
     if (entry.isDirectory()) await mergeLegacyDirectory(from, to, assertWritable, intentRoot,
@@ -776,7 +784,7 @@ export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: st
   if (unscoped !== scoped && isRealLegacyDirectory(path.dirname(unscoped)) && isRealLegacyDirectory(unscoped)) {
     const claim = await legacyOwnerClaimStatus(unscoped, ownerRoot);
     if (claim === 'current') homes.push(unscoped);
-    return { homes, pendingOwnerClaim: claim === 'unconfirmed' || claim === 'unverified' };
+    return { homes, pendingOwnerClaim: isPendingLegacyClaim(claim) };
   }
   return { homes, pendingOwnerClaim: false };
 }
@@ -792,8 +800,8 @@ export async function migrateHostBotSkillHome(
   const unscoped = path.join(profileRoot, 'bot-skills', botDirName(botId));
   const sources = [scoped];
   if (unscoped !== scoped && isRealLegacyDirectory(path.dirname(unscoped)) && isRealLegacyDirectory(unscoped)) {
-    const claim = await claimHostLegacyOwner(unscoped, ownerRoot, assertWritable);
-    if (claim === 'unverified' || claim === 'unconfirmed') return 'deferred';
+    const claim = await claimLegacyOwner(unscoped, ownerRoot, assertWritable);
+    if (isPendingLegacyClaim(claim)) return 'deferred';
     if (claim === 'current') sources.push(unscoped);
   }
   let found = false;

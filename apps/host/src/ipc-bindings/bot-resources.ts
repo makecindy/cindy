@@ -85,11 +85,11 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         assertBotSkillDirectory(scope.root, bot.home);
         if (bot.projectMode) assertBotSkillDirectory(scope.root, path.join(bot.home, 'workspace', '.agents', 'skills'));
       };
-      await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, scope.assertWritable, bot.projectMode);
+      const homeMigration = await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, scope.assertWritable, bot.projectMode);
       const skillMigration = await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check);
       if (bot.projectMode) await migrateHostTeammateProjectMemory(scope.root, bot.botId, scope.assertWritable);
       await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, bot.projectMode, scope.assertWritable);
-      return skillMigration;
+      return homeMigration === 'deferred' || skillMigration === 'deferred';
     });
   }
 
@@ -158,8 +158,8 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     const scope = capture(ctx, write);
     try {
       const bot = await readBot(scope, botId.trim());
-      if (write && await migrate(scope, bot) === 'deferred') {
-        throwIpcError('PRECONDITION_FAILED', 'Legacy skills are awaiting owner confirmation and migration');
+      if (write && await migrate(scope, bot)) {
+        throwIpcError('PRECONDITION_FAILED', 'Could not verify ownership of older skills. Your requested change was not applied. Please retry shortly.');
       }
       const result = await work(scope, bot);
       if (write) {

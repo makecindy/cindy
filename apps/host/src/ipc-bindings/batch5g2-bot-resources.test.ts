@@ -515,6 +515,7 @@ test('held cold skill read finds a scoped legacy skill beside an unclaimed globa
   assert.deepEqual(host.fingerprint(), before);
   const claim = path.join(host.profile, 'bot-skills', bot, '.cindy-owner-claim-v1.json');
   await fsp.writeFile(claim, '{"ownerRootSha256":');
+  await fsp.utimes(claim, 0, 0);
   await host.reopen();
   const blocked = host.fingerprint();
   assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug), ['known-owner-skill']);
@@ -596,19 +597,124 @@ test('an unverifiable legacy claim blocks skill writes before any partial import
   await fsp.mkdir(shelf, { recursive: true });
   await fsp.mkdir(scoped, { recursive: true });
   await fsp.writeFile(path.join(scoped, 'SKILL.md'), '---\nname: Existing skill\ndescription: Existing fixture\n---\n\n' + seedSkill.body);
-  await fsp.writeFile(claim, '');
+  const value = JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') });
+  await fsp.writeFile(claim, value);
   await host.reopen();
-  await assert.rejects(host.invoke('skills:delete', bot, seedSkill.slug), { code: 'PRECONDITION_FAILED' });
-  assert.equal(fs.existsSync(path.join(botSkillsDir(host.root, bot), seedSkill.slug)), false);
-  assert.equal(await fsp.readFile(claim, 'utf8'), '');
-  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
-  await fsp.writeFile(claim, JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') }));
+  const lstat = fsp.lstat;
+  const metadata = testContext.mock.method(fsp, 'lstat', async (...args: Parameters<typeof lstat>) => {
+    if (args[0] === claim) throw Object.assign(new Error('transient claim failure'), { code: 'EIO' });
+    return lstat(...args);
+  });
+  try {
+    await assert.rejects(host.invoke('skills:delete', bot, seedSkill.slug), { code: 'PRECONDITION_FAILED' });
+    assert.equal(fs.existsSync(path.join(botSkillsDir(host.root, bot), seedSkill.slug)), false);
+    assert.equal(await fsp.readFile(claim, 'utf8'), value);
+    assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
+  } finally { metadata.mock.restore(); }
   await host.migrate();
   await host.invoke('skills:delete', bot, seedSkill.slug);
   await host.reopen();
   await host.migrate();
   assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
 });
+
+test('an unverifiable legacy Home blocks skill deletion without blocking memory migration', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  await saveBotSkill(host.profile, bot, { ...seedSkill, body: 'older body' });
+  await saveBotSkill(host.root, bot, { ...seedSkill, body: 'current body' });
+  const { filename } = await writePreviousHostMemory(host, host.legacyHostCwd);
+  const claim = path.join(botProfileDir(host.profile, bot), '.cindy-owner-claim-v1.json');
+  const receipt = path.join(botProfileDir(host.root, bot), '.cindy-home-migration-v1.json');
+  const value = JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') });
+  await fsp.writeFile(claim, value);
+  const lstat = fsp.lstat;
+  const metadata = testContext.mock.method(fsp, 'lstat', async (...args: Parameters<typeof lstat>) => {
+    if (args[0] === claim) throw Object.assign(new Error('transient Home claim failure'), { code: 'EIO' });
+    return lstat(...args);
+  });
+  try {
+    await host.reopen();
+    await host.migrate();
+    await assert.rejects(host.invoke('skills:delete', bot, seedSkill.slug), {
+      code: 'PRECONDITION_FAILED', message: /older skills.*change was not applied.*retry/i,
+    });
+    assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), 'current body');
+    assert.ok(fs.existsSync(path.join(botProfileMemoryDir(host.root, bot), filename)));
+    assert.equal(fs.existsSync(receipt), false);
+    assert.equal(await fsp.readFile(claim, 'utf8'), value);
+  } finally { metadata.mock.restore(); }
+  await host.reopen();
+  await host.invoke('skills:delete', bot, seedSkill.slug);
+  await host.reopen();
+  await host.migrate();
+  assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
+});
+
+test('an abandoned empty claim isolates its shelf without blocking trusted skill writes', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  const shelf = path.join(host.profile, 'bot-skills', bot);
+  const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+  const unknown = path.join(shelf, 'skills', 'unknown-skill');
+  await fsp.mkdir(unknown, { recursive: true });
+  await fsp.writeFile(path.join(unknown, 'SKILL.md'), '---\nname: Unknown\ndescription: Fixture\n---\n\nUnknown legacy body');
+  await fsp.writeFile(claim, '');
+  await fsp.utimes(claim, 0, 0);
+  await host.reopen();
+  await host.invoke('skills:save', bot, seedSkill);
+  await host.reopen();
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
+  assert.equal(await host.invoke('skills:read', bot, 'unknown-skill'), null);
+  assert.equal(await fsp.readFile(claim, 'utf8'), '');
+});
+
+for (const publication of ['interrupted', 'competing owner', 'no hard links'] as const) {
+  test(`legacy skill claim publication: ${publication}`, { timeout: 60_000 }, async testContext => {
+    const host = await fixture(testContext);
+    await host.addBot(bot);
+    const shelf = path.join(host.profile, 'bot-skills', bot);
+    const claim = path.join(shelf, '.cindy-owner-claim-v1.json');
+    const skill = path.join(shelf, 'skills', seedSkill.slug);
+    await fsp.mkdir(skill, { recursive: true });
+    await fsp.writeFile(path.join(skill, 'SKILL.md'), '---\nname: Old skill\ndescription: Fixture\n---\n\n' + seedSkill.body);
+    const expected = { schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') };
+    const competing = JSON.stringify({ ...expected, ownerRootSha256: 'a'.repeat(64) });
+    const { linkSync } = fs;
+    let publicationAttempts = 0;
+    const publish = testContext.mock.method(fs, 'linkSync', (from: string, to: string) => {
+      if (to !== claim) return linkSync(from, to);
+      publicationAttempts++;
+      assert.equal(path.dirname(from), shelf);
+      assert.deepEqual(JSON.parse(fs.readFileSync(from, 'utf8')), expected);
+      assert.equal(fs.existsSync(claim), false);
+      if (publication === 'competing owner') fs.writeFileSync(claim, competing, { flag: 'wx' });
+      const code = publication === 'interrupted' ? 'EIO' : publication === 'competing owner' ? 'EEXIST' : 'ENOTSUP';
+      throw Object.assign(new Error(code), { code });
+    });
+    syncBuiltinESMExports();
+    try {
+      await host.reopen();
+      if (publication === 'interrupted') {
+        await assert.rejects(host.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
+        assert.equal(fs.existsSync(claim), false);
+      } else {
+        await host.migrate();
+      }
+    } finally { publish.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(publicationAttempts, 1);
+    assert.deepEqual((await fsp.readdir(shelf)).sort(), publication === 'interrupted' ? ['skills'] : [path.basename(claim), 'skills']);
+    await host.reopen();
+    await host.migrate();
+    if (publication === 'competing owner') {
+      assert.equal(await fsp.readFile(claim, 'utf8'), competing);
+      assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
+    } else {
+      assert.deepEqual(JSON.parse(await fsp.readFile(claim, 'utf8')), expected);
+      assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), seedSkill.body);
+    }
+  });
+}
 
 test('held cold skill reads distinguish an unclaimed shelf from an empty or foreign shelf', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
