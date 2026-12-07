@@ -178,6 +178,9 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
       'if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;',
     );
     expect(selectorSource).toContain(
+      'if (!remoteAgentDevices?.some((device) => device.deviceId === remoteBrowse.deviceId)) return;',
+    );
+    expect(selectorSource).toContain(
       'if (remoteProviders.loading || (remoteProviders.error && !remoteProviders.unsupported)) return;',
     );
     expect(selectorSource).toContain(

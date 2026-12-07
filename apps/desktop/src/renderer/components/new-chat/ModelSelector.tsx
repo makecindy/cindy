@@ -2205,6 +2205,7 @@ function ModelSelectorContentView({
   // 避免面板钉死在空目录或不存在的供应商格；loading / 临时错误保持现状可重试；仅改浏览态，绝不写回会话。
   useEffect(() => {
     if (!remoteAgent || !remoteBrowse || remoteBrowseTouched) return;
+    if (!remoteAgentDevices?.some((device) => device.deviceId === remoteBrowse.deviceId)) return;
     if (remoteProviders.loading || (remoteProviders.error && !remoteProviders.unsupported)) return;
     const matchedGroup = remoteAgentGroups.find((group) => group.deviceId === remoteBrowse.deviceId);
     const hasVisibleProvider = Boolean(
@@ -2216,6 +2217,7 @@ function ModelSelectorContentView({
     setRemoteBrowse(null);
   }, [
     remoteAgent,
+    remoteAgentDevices,
     remoteBrowse,
     remoteBrowseTouched,
     remoteProviders.loading,
