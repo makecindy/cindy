@@ -312,6 +312,44 @@ describe('dispatchTabOp — ensureHost(detached 侧边栏子窗口)', () => {
     ).rejects.toThrow(/ready timeout/);
     expect(wc.send).not.toHaveBeenCalled();
   });
+
+  it('dispatchOptions.targetWebContents sends directly to the specified renderer without calling getHostWebContents or ensureHost', async () => {
+    const primaryWc = fakeWc();
+    const popoutWc = fakeWc();
+    const getHostWebContents = vi.fn(() => primaryWc as unknown as Electron.WebContents);
+    const ensureHost = vi.fn(() => Promise.resolve());
+    const opts: RendererBridgeOptions = {
+      getHostWebContents,
+      ensureHost,
+      logger: logger(),
+      timeoutMs: 1000,
+    };
+    registerTabOpResultHandler(opts);
+
+    const pending = dispatchTabOp(
+      { op: 'list', sessionId: 's1' },
+      opts,
+      undefined,
+      { ensureHost: false, targetWebContents: popoutWc as unknown as Electron.WebContents },
+    );
+
+    expect(ensureHost).not.toHaveBeenCalled();
+    expect(getHostWebContents).not.toHaveBeenCalled();
+    expect(primaryWc.send).not.toHaveBeenCalled();
+    expect(popoutWc.send).toHaveBeenCalledTimes(1);
+
+    const sent = popoutWc.send.mock.calls[0][1] as { reqId: string };
+    const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
+    handler?.(null, {
+      reqId: sent.reqId,
+      ok: true,
+      tabs: [{ tabId: 't-pop', url: 'https://pop.example', title: 'Pop' }],
+    });
+    await expect(pending).resolves.toMatchObject({
+      ok: true,
+      tabs: [{ tabId: 't-pop', url: 'https://pop.example', title: 'Pop' }],
+    });
+  });
 });
 
 describe('registerTabOpResultHandler — idempotent', () => {

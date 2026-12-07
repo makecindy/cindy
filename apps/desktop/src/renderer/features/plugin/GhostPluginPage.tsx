@@ -1223,11 +1223,13 @@ function LocalPluginCatalogSource({
       pluginId: string;
       options: PluginMarketInstallOptions;
       isStillActive: () => boolean;
-    }): Promise<InstalledGhost | null> => {
+    }): Promise<{ ghost: InstalledGhost; deferred?: true } | null> => {
       const result = await window.electronAPI.pluginMarket.install(input.pluginId, input.options);
       if (!input.isStillActive()) return null;
-      setConsumedToday(current => new Set([...current, input.pluginId]));
-      return result.ghost;
+      if (!result.deferred) {
+        setConsumedToday(current => new Set([...current, input.pluginId]));
+      }
+      return result;
     },
     [],
   );
@@ -1269,18 +1271,23 @@ function LocalPluginCatalogSource({
           expectedInstalledApproval: ghostInstallApprovalToken(installedGhost.approval),
           allowSourceReplacement: false,
         };
-        const ghost = await installMarketPackage({
+        const installResult = await installMarketPackage({
           pluginId: next.pluginId,
           options,
           isStillActive: () => isMarketBusyLeaseActive(marketBusyLease),
         });
-        if (!ghost || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        if (!installResult || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        const { ghost, deferred } = installResult;
         succeedPluginInstallProgress(marketItem.pluginId);
         toast.success(
-          t('settings.ghosts.toast.updated', {
-            name: ghost.manifest.name,
-            version: ghost.manifest.version,
-          }),
+          deferred
+            ? t('settings.ghosts.toast.updateScheduled', {
+                name: ghost.manifest.name,
+              })
+            : t('settings.ghosts.toast.updated', {
+                name: ghost.manifest.name,
+                version: ghost.manifest.version,
+              }),
         );
         // 列表/详情共用此路径:成功后不切页面,方便连续点其它插件的更新。
         await refreshMarket();
@@ -1820,13 +1827,23 @@ function LocalPluginCatalogSource({
           // 来源隔离(#2043):仅用户显式选择的冲突替换允许切换来源;更新与原位安装不切换。
           allowSourceReplacement: marketDetail.installState === 'conflict',
         };
-        const ghost = await installMarketPackage({
+        const installResult = await installMarketPackage({
           pluginId: marketDetail.pluginId,
           options,
           isStillActive: () => isMarketBusyLeaseActive(marketBusyLease),
         });
-        if (!ghost || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        if (!installResult || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        const { ghost, deferred } = installResult;
         succeedPluginInstallProgress(marketDetail.pluginId);
+        if (deferred) {
+          toast.success(
+            t('settings.ghosts.toast.updateScheduled', {
+              name: ghost.manifest.name,
+            }),
+          );
+          await refreshMarket();
+          return;
+        }
         if (await continueRecommendation(pendingNonce, installedGhostStoragePart(ghost))) return;
         // 市场首装装完即开(2026-07-26 定案),toast 用"已安装";更新路径如实
         // 用"已更新"(生效状态未被改变),并留在当前页方便连续更新多个插件。
@@ -2233,7 +2250,6 @@ function LocalPluginCatalogSource({
         onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
         busy: marketBusyId === marketDetail.pluginId,
         showInstallProgress: true,
-        showAuthorUsage: true,
         onBack: handleMarketBack,
         backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
         relatedCatalog,
@@ -2495,6 +2511,7 @@ function LocalPluginCatalogSource({
                 marketItem={item.marketItem}
                 author={item.author}
                 updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
+                updateScheduled={item.marketUpdate?.updateScheduled === true}
                 updateBusy={
                   ((item.marketUpdate !== null || item.githubUpdate !== null) && marketBusyId !== null) ||
                   batchRunning
@@ -2964,6 +2981,7 @@ export function GhostPluginCard({
   marketItem,
   author,
   updateVersion,
+  updateScheduled = false,
   updateBusy = false,
   updatePending = false,
   updateProgressKey,
@@ -2982,6 +3000,7 @@ export function GhostPluginCard({
   author?: string | null;
   /** 市场存在新版本时的目标版本;与 onUpdate 同时提供。 */
   updateVersion?: string;
+  updateScheduled?: boolean;
   updateBusy?: boolean;
   updatePending?: boolean;
   /** 不走市场的更新（GitHub Release）用自己的进度键；缺省按市场 pluginId。 */
@@ -3039,10 +3058,15 @@ export function GhostPluginCard({
   // 失败的圆环只陪着还在的更新按钮出现;更新入口没了就不留一个孤零零的失败标记。
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
   const showUpdate = updateOffered || updateRing !== null;
-  const updateLabel = t('settings.ghosts.page.updateAria', {
-    name: item.name,
-    version: updateVersion ?? item.version ?? '',
-  });
+  const updateLabel = updateScheduled
+    ? t('settings.ghosts.installConsent.updateScheduledAria', {
+        name: item.name,
+        version: updateVersion ?? item.version ?? '',
+      })
+    : t('settings.ghosts.page.updateAria', {
+        name: item.name,
+        version: updateVersion ?? item.version ?? '',
+      });
   const primary = ghostPrimaryAction({
     canUse: item.canUse ?? false,
     tabPanel: item.tabPanel ?? false,
@@ -3247,7 +3271,11 @@ export function GhostPluginCard({
                 title={updateLabel}
                 className={cn('col-start-1 row-start-1 min-w-20', updateRing && 'invisible')}
               >
-                {t('settings.ghosts.installConsent.confirmUpdate')}
+                {t(
+                  updateScheduled
+                    ? 'settings.ghosts.installConsent.updateScheduled'
+                    : 'settings.ghosts.installConsent.confirmUpdate',
+                )}
               </Button>
             ) : null}
           </span> : null}

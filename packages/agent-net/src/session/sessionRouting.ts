@@ -304,7 +304,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     hasReliableSendProgress: (dst) => (links.ownsInbound(dst)
       ? links.hasReliableSendProgress(dst)
       : (target.hasReliableSendProgress?.(dst) ?? true)),
-    canSendPush: (dst) => (links.ownsInbound(dst) ? links.canSendPush(dst) : target.canSendPush(dst)),
+    canSendPush: (dst, hasStagedPush) => (links.ownsInbound(dst) ? links.canSendPush(dst) : target.canSendPush(dst, hasStagedPush)),
     sendLinkAccept: (dst, requestId, payload) => {
       if (links.ownsLinkOpen(dst, requestId)) return links.sendLinkAccept(dst, requestId, payload);
       links.noteDeviceLinkLink(dst, 'inbound');
@@ -365,6 +365,16 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     start: () => { links.start(); return target.start(); },
     stop: (options) => { desktopLeases.clear(); targetReturnStalled.clear(); links.stop(options); return target.stop(options); },
   };
+  /** 这个对端两边各自的链路代次：承载它的那条 Device Link 连接（连同连接代次）与会话层。 */
+  const peerLinkCounters = (dst: string) => {
+    const connection = target.connectionFor(dst);
+    return {
+      connection,
+      connectionEpoch: connection.getConnectionEpoch(),
+      deviceLinkGeneration: connection.getPeerLinkGeneration(dst),
+      sessionGeneration: links.getPeerLinkGeneration(dst),
+    };
+  };
   /** 业务拿到的连接要是这一层：入口里有不少「connectionFor(peer) === client」这样的身份比较，client 是这一层。 */
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
   const router: PeerLinks = {
@@ -382,6 +392,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return isScopedPeer(dst) ? scopedView(connection) : router;
     },
     crossAccountConnection: () => own(target.crossAccountConnection()),
+    getPeerLinkCounters: peerLinkCounters,
   };
   /**
    * 一条跨账号分享连接的视图：按对端的收发与链路状态用这一层的（会话在就走会话，否则交回原客户端，它照样分到这条连接），
@@ -406,6 +417,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         ...perPeer,
         connectionFor: (dst) => connection.connectionFor(dst),
         crossAccountConnection: () => connection.crossAccountConnection(),
+        getPeerLinkCounters: peerLinkCounters,
       };
       views.set(connection, view);
     }

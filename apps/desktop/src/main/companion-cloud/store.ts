@@ -159,9 +159,10 @@ export function createCompanionStore(api: CompanionApi, options: { enabled: () =
     },
     /** Hash of a value as this client writes it; compares with the store's `hash` for blobs. */
     blobHash: (value: unknown, prefRevision = 0) => createHash('sha256').update(canonicalJson(wrap(value, prefRevision)), 'utf8').digest('hex'),
-    async valueOf(actorId: string, key: string): Promise<CompanionRow | undefined> {
+    async valueOf(actorId: string, key: string, includeDeleted = false): Promise<CompanionRow | undefined> {
       const entry = await guard(() => api<StoreEntry>(`/companion-store/entry?key=${encodeURIComponent(key)}`, 'GET', undefined, actorId));
-      if (!entry || entry.revision === 0 || entry.deleted) return undefined;
+      if (!entry || entry.revision === 0) return undefined;
+      if (entry.deleted) return includeDeleted ? { key, revision: entry.revision, value: null, fromStore: true } : undefined;
       return { key, revision: entry.revision, ...(entry.blob ? await blobValue(actorId, entry) : inline(entry)), fromStore: true };
     },
   };
@@ -188,15 +189,21 @@ function storeRowWins(row: CompanionRow, prefRevision: number | undefined): bool
 
 /** One key for a restore preflight, using the same source and read order as a full restore. */
 export async function readCompanionRestoreValue(api: CompanionApi, store: CompanionStore | undefined, actorId: string, key: string): Promise<CompanionRow | undefined> {
-  store?.retryNow();
+  return (await readCompanionRestoreSnapshot(api, store, actorId, key)).source;
+}
+
+/** Keep the revisions from the same reads that selected the authoritative value. */
+export async function readCompanionRestoreSnapshot(api: CompanionApi, store: CompanionStore | undefined, actorId: string, key: string, probe = true) {
+  if (probe) store?.retryNow();
   let stored: CompanionRow | undefined;
   if (store?.active()) {
-    try { stored = await store.valueOf(actorId, key); }
+    try { stored = await store.valueOf(actorId, key, true); }
     catch (error) { if (store.active()) throw error; }
   }
   // Read preferences after the store: a shrinking edit writes preferences before deleting its store copy.
   const row = await readPreference(api, actorId, key);
-  return stored && storeRowWins(stored, row?.revision) ? stored : row;
+  const source = stored && stored.value !== null && storeRowWins(stored, row?.revision) ? stored : row;
+  return { source, prefRevision: row?.revision ?? 0, storeRevision: stored?.revision ?? 0 };
 }
 
 /**

@@ -462,13 +462,13 @@ export default {
     assert.match(await textOf(kai), /kai@example\.com.*72%/);
     await page.mouse.move(4, 4);
     assert.match(await textOf(kai), /kai@example\.com.*72%/);
-    // Every level states what is left of the subscription (2026-11-29 user decision, one rule for the whole app): an
-    // account its tightest window, a cell with cells behind it the average of those. OpenAI's two accounts have 65% and
-    // 8% left, so its own cell says 37%; the Anthropic group averages the accounts of its computers (95%, 70% and 40%).
+    // Every level states what is left of the subscription (updated 2026-12-05): single accounts show
+    // their tightest window, while runnable multi-account pools show capacity-weighted cycle remaining.
+    // OpenAI's two accounts have 65% and 8% left → 37%; Anthropic's three runnable accounts have weekly
+    // 95%, 80% and 55% → 77%; the OpenAI route flattens its 3 active members (65%, 8%, 60%) → 44%.
     assert.match(await textOf('source:provider\u0000\u0000openai'), /37%/);
-    assert.match(await textOf('source:provider\u0000\u0000anthropic'), /68%/);
-    // A route averages its sources: OpenAI (37%) and the key that reports 60%.
-    assert.equal(await cell('route:auto:openai').locator('[data-model-group-node-left]').textContent(), '49%');
+    assert.match(await textOf('source:provider\u0000\u0000anthropic'), /77%/);
+    assert.equal(await cell('route:auto:openai').locator('[data-model-group-node-left]').textContent(), '44%');
     // Colours follow the shared rule (30% or less is a warning, 10% or less critical), not one of the map's own.
     assert.match(await page.locator('[data-model-group-node^="account:"]', { hasText: 'lin@example.com' }).locator('[data-model-group-node-left]').getAttribute('class'), /quota-bar-crit/);
     // The group's computers: the accounts of this computer and of the Mac mini, which is the user's own, hang off the

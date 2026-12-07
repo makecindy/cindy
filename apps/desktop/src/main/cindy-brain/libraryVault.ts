@@ -128,6 +128,15 @@ export interface LibraryMeta {
   orphaned?: { at: number; name: string };
 }
 
+/**
+ * 卸载后独立持久化的孤立状态(.cindy-library/orphan-<代次哈希>.json)。
+ * 每个 (ghostId, createdAt) 代次一个物理文件，状态只描述写下它时的那个 meta 对象。
+ * meta.json 被原子替换成新对象后，属于旧代次的文件不再被读取，新代次的操作也不会触碰它。
+ */
+export type LibraryOrphanStateRecord =
+  | { version: 1; ghostId: string; metaCreatedAt: number; state: 'orphaned'; at: number; name: string }
+  | { version: 1; ghostId: string; metaCreatedAt: number; state: 'cleared'; at: number };
+
 interface UsageLedger {
   files: number;
   bytes: number;
@@ -254,6 +263,286 @@ export async function readLibraryUsageSnapshot(root: string): Promise<UsageCheck
     await handle.close();
   }
 }
+
+/** 代次隔离的状态文件名：不同 (ghostId, createdAt) 物理路径完全不相交，不会互相覆盖或误删。 */
+export function libraryOrphanStateFile(metaDir: string, ghostId: string, metaCreatedAt: number): string {
+  const generation = crypto.createHash('sha256').update(`${ghostId}\0${metaCreatedAt}`).digest('hex').slice(0, 24);
+  return path.join(metaDir, `orphan-${generation}.json`);
+}
+
+function parseLibraryOrphanState(raw: unknown): LibraryOrphanStateRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (record.version !== 1 || typeof record.ghostId !== 'string'
+    || typeof record.metaCreatedAt !== 'number' || typeof record.at !== 'number') {
+    return null;
+  }
+  if (record.state === 'orphaned') {
+    if (typeof record.name !== 'string') return null;
+    return {
+      version: 1,
+      ghostId: record.ghostId,
+      metaCreatedAt: record.metaCreatedAt,
+      state: 'orphaned',
+      at: record.at,
+      name: record.name,
+    };
+  }
+  if (record.state === 'cleared') {
+    return {
+      version: 1,
+      ghostId: record.ghostId,
+      metaCreatedAt: record.metaCreatedAt,
+      state: 'cleared',
+      at: record.at,
+    };
+  }
+  return null;
+}
+
+/** 老布局把 orphaned 写在 meta.json 里：只要字段存在就算孤立，形状不对时给安全兜底值。 */
+function legacyLibraryOrphaned(value: unknown): LibraryMeta['orphaned'] {
+  if (value === undefined) return undefined;
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    return {
+      at: typeof record.at === 'number' ? record.at : 0,
+      name: typeof record.name === 'string' ? record.name : '',
+    };
+  }
+  return { at: 0, name: '' };
+}
+
+const ORPHAN_MARKER_MAX_BYTES = 64 * 1024;
+const LIBRARY_META_MAX_BYTES = 64 * 1024;
+
+export interface BoundedSettingsReadOptions {
+  /** 仅供测试注入：传 null 模拟没有 O_NOFOLLOW 的平台（Windows）。 */
+  noFollowFlag?: number | null;
+}
+
+type BoundedSettingsReadOutcome =
+  | { kind: 'ok'; text: string }
+  | { kind: 'missing' }
+  | { kind: 'rejected'; reason: string; error: unknown };
+
+/** 与 readBoundedFile 的 sameInode 同口径：dev/ino 任一为 0（平台不提供）时不认身份相等。 */
+function sameSettingsInode(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
+  if (a.dev === 0n || a.ino === 0n || b.dev === 0n || b.ino === 0n) return false;
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function settingsEntryRejected(detail: string): Error {
+  return Object.assign(new Error(`Library settings entry rejected: ${detail}`), {
+    code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE',
+  });
+}
+
+/**
+ * 容错版与严格版共用的底层有界读（唯一实现，避免两份逻辑漂移）：
+ * - O_NONBLOCK 保 POSIX FIFO 不挂起；按块读到 limit+1 即拒绝，绝不超过 64 KiB；
+ * - 没有 O_NOFOLLOW 的平台（Windows）open 会跟随链接：open 前先 lstat 拒绝链接/非普通文件，
+ *   open 后再 lstat 并与句柄 stat 比对 dev/ino（对齐 readBoundedFile 的 sameInode），堵换文件窗口；
+ * - open 的 ENOENT 只有 lstat 也 ENOENT 才算真正缺失，悬空链接绝不当作缺失。
+ */
+async function readBoundedSettingsFileOutcome(
+  file: string,
+  limit: number,
+  options: BoundedSettingsReadOptions,
+): Promise<BoundedSettingsReadOutcome> {
+  const noFollow = options.noFollowFlag !== undefined
+    ? options.noFollowFlag
+    : (fs.constants.O_NOFOLLOW ?? null);
+  const flags = fs.constants.O_RDONLY | (noFollow ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+  if (noFollow === null) {
+    let entry: fs.BigIntStats;
+    try {
+      entry = await fs.promises.lstat(file, { bigint: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return { kind: 'missing' };
+      return { kind: 'rejected', reason: 'lstat-failed', error: err };
+    }
+    if (entry.isSymbolicLink() || !entry.isFile()) {
+      return { kind: 'rejected', reason: 'entry-not-regular', error: settingsEntryRejected('entry is not a regular file') };
+    }
+  }
+
+  let handle: fs.promises.FileHandle;
+  try {
+    handle = await fs.promises.open(file, flags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT') return { kind: 'rejected', reason: 'open-failed', error: err };
+    if (noFollow !== null) return { kind: 'missing' };
+    // 无 O_NOFOLLOW 时悬空链接的 open 也是 ENOENT：只有目录项真正消失才算缺失。
+    try {
+      await fs.promises.lstat(file, { bigint: true });
+    } catch (lstatErr) {
+      if ((lstatErr as NodeJS.ErrnoException)?.code === 'ENOENT') return { kind: 'missing' };
+      return { kind: 'rejected', reason: 'lstat-failed', error: lstatErr };
+    }
+    return {
+      kind: 'rejected',
+      reason: 'entry-present-without-target',
+      error: settingsEntryRejected('entry exists but could not be opened'),
+    };
+  }
+
+  try {
+    const held = await handle.stat({ bigint: true });
+    if (!held.isFile()) return { kind: 'rejected', reason: 'not-regular', error: settingsEntryRejected('not a regular file') };
+    if (held.size > BigInt(limit)) return { kind: 'rejected', reason: 'too-large', error: settingsEntryRejected('too large') };
+    if (noFollow === null) {
+      let entry: fs.BigIntStats;
+      try {
+        entry = await fs.promises.lstat(file, { bigint: true });
+      } catch (err) {
+        return { kind: 'rejected', reason: 'lstat-failed', error: err };
+      }
+      if (entry.isSymbolicLink() || !entry.isFile()) {
+        return { kind: 'rejected', reason: 'entry-not-regular', error: settingsEntryRejected('entry is not a regular file') };
+      }
+      if (!sameSettingsInode(entry, held)) {
+        return { kind: 'rejected', reason: 'entry-changed', error: settingsEntryRejected('entry changed while opening') };
+      }
+    }
+    const buffer = Buffer.alloc(limit + 1);
+    let total = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > limit) return { kind: 'rejected', reason: 'too-large', error: settingsEntryRejected('too large') };
+    }
+    return { kind: 'ok', text: buffer.toString('utf8', 0, total) };
+  } catch (err) {
+    return { kind: 'rejected', reason: 'read-failed', error: err };
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+/**
+ * 非阻塞有界读宿主元数据小文件：POSIX 带上 O_NONBLOCK，避免 FIFO/设备无写者时无限挂起；
+ * 只接受普通文件且不超过 limit 字节，按块读到 limit+1 即拒绝。缺失/符号链接/超限/读失败
+ * 一律返回 null（调用方按各自语义回退，绝不无限读取）。
+ */
+export async function readBoundedSettingsFile(
+  file: string,
+  limit: number,
+  options: BoundedSettingsReadOptions = {},
+): Promise<string | null> {
+  const outcome = await readBoundedSettingsFileOutcome(file, limit, options);
+  return outcome.kind === 'ok' ? outcome.text : null;
+}
+
+/** meta.json 的宽松解析：形状不合法返回 null，调用方按缺失/损坏处理。 */
+function parseLibraryMeta(raw: string): LibraryMeta | null {
+  try {
+    const value = JSON.parse(raw) as LibraryMeta;
+    if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1
+      || typeof value.ghostId !== 'string' || typeof value.createdAt !== 'number') {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+/** 读取指定代次的状态文件；缺失、超限、损坏或不是本代次都返回 null。 */
+async function readLibraryOrphanState(
+  metaDir: string,
+  ghostId: string,
+  metaCreatedAt: number,
+  options: BoundedSettingsReadOptions = {},
+): Promise<LibraryOrphanStateRecord | null> {
+  const raw = await readBoundedSettingsFile(
+    libraryOrphanStateFile(metaDir, ghostId, metaCreatedAt),
+    ORPHAN_MARKER_MAX_BYTES,
+    options,
+  );
+  if (raw === null) return null;
+  try {
+    const record = parseLibraryOrphanState(JSON.parse(raw));
+    return record && record.ghostId === ghostId && record.metaCreatedAt === metaCreatedAt ? record : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 解析生效的 orphaned（LibraryVault.open 与 readLibraryOverviewCold 共用）：
+ * - 只读当前 (ghostId, createdAt) 代次的状态文件，走非阻塞有界安全读（见 readBoundedSettingsFile）；
+ *   'cleared' 直接屏蔽老布局 meta.json 里的 orphaned 字段，不再回写 meta.json；
+ * - 代次文件缺失、损坏或绑定不匹配时回退 meta.json 里的老式 orphaned 字段（老版本存量库兼容）；
+ * - 别的代次的文件物理路径不同，读写都碰不到它。
+ */
+export async function readEffectiveLibraryOrphaned(
+  metaDir: string,
+  meta: { ghostId: string; createdAt: number; orphaned?: unknown },
+  options: BoundedSettingsReadOptions = {},
+): Promise<LibraryMeta['orphaned']> {
+  const record = await readLibraryOrphanState(metaDir, meta.ghostId, meta.createdAt, options);
+  if (record) return record.state === 'orphaned' ? { at: record.at, name: record.name } : undefined;
+  return legacyLibraryOrphaned(meta.orphaned);
+}
+
+
+/** 迁移等持久化决策用的读取失败：现存状态不可信时拒绝，绝不当作 cleared/没有标记。 */
+function orphanStateUnavailable(detail: string): Error {
+  return Object.assign(new Error(`Library orphan state unavailable: ${detail}`), {
+    code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE',
+  });
+}
+
+/**
+ * 严格版非阻塞有界读：与 readBoundedSettingsFile 共用同一底层实现（O_NOFOLLOW/O_NONBLOCK、64 KiB、
+ * 无 O_NOFOLLOW 时的 lstat 拒绝与句柄身份复核），但只有真正缺失才返回 missing；其余 I/O 失败、
+ * 符号链接、非普通文件、超限都抛出（迁移决策不能把失败或链接当清除）。
+ */
+export async function readBoundedSettingsFileStrict(
+  file: string,
+  limit: number,
+  options: BoundedSettingsReadOptions = {},
+): Promise<{ kind: 'ok'; text: string } | { kind: 'missing' }> {
+  const outcome = await readBoundedSettingsFileOutcome(file, limit, options);
+  if (outcome.kind === 'ok' || outcome.kind === 'missing') return outcome;
+  throw outcome.error;
+}
+
+/**
+ * 迁移持久化决策走的严格解析（容错概览/open 不走这里）：
+ * - 只有代次状态文件明确 ENOENT 才回退 meta.json 里的老式 orphaned 字段；
+ * - 现存记录 I/O 失败、非普通文件、超限、畸形或代次不匹配一律抛错，调用方保留来源库重试；
+ * - 合法记录：'orphaned' → {at,name}；'cleared' → undefined。
+ */
+export async function readEffectiveLibraryOrphanedStrict(
+  metaDir: string,
+  meta: { ghostId: string; createdAt: number; orphaned?: unknown },
+  options: BoundedSettingsReadOptions = {},
+): Promise<LibraryMeta['orphaned']> {
+  const read = await readBoundedSettingsFileStrict(
+    libraryOrphanStateFile(metaDir, meta.ghostId, meta.createdAt),
+    ORPHAN_MARKER_MAX_BYTES,
+    options,
+  );
+  if (read.kind === 'missing') return legacyLibraryOrphaned(meta.orphaned);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read.text);
+  } catch {
+    throw orphanStateUnavailable('malformed json');
+  }
+  const record = parseLibraryOrphanState(parsed);
+  if (!record) throw orphanStateUnavailable('malformed record');
+  if (record.ghostId !== meta.ghostId || record.metaCreatedAt !== meta.createdAt) {
+    throw orphanStateUnavailable('generation mismatch');
+  }
+  return record.state === 'orphaned' ? { at: record.at, name: record.name } : undefined;
+}
+
 const OVERVIEW_COLD_RETRY_DELAYS_MS = [50, 100, 200] as const;
 
 export async function readLibraryOverviewCold(
@@ -285,9 +574,16 @@ export async function readLibraryOverviewCold(
     const meta = JSON.parse(rawMeta) as {
       orphaned?: unknown;
       ghostId?: unknown;
+      createdAt?: unknown;
     };
-    if (meta?.ghostId !== expectedGhostId) throw new Error('Library owner mismatch');
-    orphaned = meta.orphaned !== undefined;
+    if (meta?.ghostId !== expectedGhostId || typeof meta.createdAt !== 'number') {
+      throw new Error('Library owner mismatch');
+    }
+    const effective = await readEffectiveLibraryOrphaned(
+      path.join(root, META_DIR),
+      { ghostId: meta.ghostId, createdAt: meta.createdAt, orphaned: meta.orphaned },
+    );
+    orphaned = effective !== undefined;
     try {
       const usage = await readLibraryUsageSnapshot(root);
       usedBytes = usage?.bytes ?? 0;
@@ -911,6 +1207,17 @@ export class LibraryVault {
       }
 
       if (!customOpen) await this.sweepStaleTmp();
+
+      // 孤立标记单独存放；只在内存里合并，绝不回写 meta.json（旧快照不能覆盖并发替换的新对象）。
+      if (this.meta) {
+        const orphaned = await readEffectiveLibraryOrphaned(this.metaDir, this.meta);
+        this.meta = {
+          version: this.meta.version,
+          ghostId: this.meta.ghostId,
+          createdAt: this.meta.createdAt,
+          ...(orphaned ? { orphaned } : {}),
+        };
+      }
 
       try {
         const currentUsageDirectory = customUsageDirectory ?? await this.inspectUsageDirectory();
@@ -2540,22 +2847,247 @@ export class LibraryVault {
 
   /* ── 生命周期与显式状态控制 ─────────────────────────────────────── */
 
-  /** 卸载标记(上层 uninstall 流程调用;数据本体不动)。 */
+  private async assertOrphanStateCurrent(): Promise<void> {
+    if (this.invalidating || this.invalidated) {
+      throw Object.assign(new Error('Library 实例已作废'), { code: 'LIBRARY_ABORTED' });
+    }
+    if ((await this.deps.assertCurrent?.()) === false || this.invalidating || this.invalidated) {
+      throw Object.assign(new Error('Library 准入已撤销'), { code: 'LIBRARY_ABORTED' });
+    }
+  }
+
+  /** 卸载标记(上层 uninstall 流程调用;数据本体不动,只写独立标记文件)。 */
   async markOrphaned(displayName: string): Promise<LibraryFailure | null> {
     return this.runSerialized(async () => {
       if (!this.meta) return fail('INTERNAL', 'meta 未初始化');
-      this.meta = { ...this.meta, orphaned: { at: this.now(), name: displayName } };
-      return this.writeMetaUnlocked();
+      try {
+        return await this.writeOrphanStateUnlocked(
+          this.meta, { state: 'orphaned', name: displayName }, () => this.assertOrphanStateCurrent(),
+        );
+      } catch (err) {
+        return this.tmpFailure(err, 'Library orphaned 标记写入失败');
+      }
     });
   }
 
-  /** 重装清除卸载标记。 */
+  /**
+   * 仅对**已存在**的 Library 写入卸载 orphaned 标记，绝不为空/缺失目录建库或初始化 meta，
+   * 也绝不写入/覆写 meta.json：状态独立落在本代次的 .cindy-library/orphan-<代次哈希>.json，
+   * 绑定本次读到的 meta.ghostId + meta.createdAt。meta.json 事后被别的写者原子替换成新对象时，
+   * 旧代次的文件不会被新代次读取，旧快照不会覆盖新对象。
+   * 每次目录探测、读取、建临时目录、写临时文件与原子替换前均复核 `assertCurrent`；
+   * 准入被撤销时立即中止、仅清理本次临时文件并原样上抛准入错误，便于调用方保留待办续办。
+   */
+  async markExistingOrphaned(
+    displayName: string,
+    opts?: { assertCurrent?: LibraryAssertCurrent },
+  ): Promise<LibraryFailure | null> {
+    let admissionAborted = false;
+    let admissionError: unknown = null;
+    const checkCurrent = async (): Promise<void> => {
+      try {
+        await this.assertOrphanStateCurrent();
+        if (opts?.assertCurrent) {
+          if ((await opts.assertCurrent()) === false) {
+            throw Object.assign(new Error('Library 准入已撤销'), { code: 'LIBRARY_ABORTED' });
+          }
+        }
+      } catch (err) {
+        admissionAborted = true;
+        admissionError = err;
+        throw err;
+      }
+    };
+
+    /** 只读打开既有 meta.json 并校验；不建库、不建 meta、不写盘。 */
+    const readExistingMeta = async (): Promise<
+      | { kind: 'missing' }
+      | { kind: 'failure'; failure: LibraryFailure }
+      | { kind: 'ok'; meta: LibraryMeta }
+    > => {
+      let pathStat: fs.BigIntStats;
+      try {
+        pathStat = await fs.promises.lstat(this.metaFile, { bigint: true });
+      } catch (err) {
+        await checkCurrent();
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' };
+        return { kind: 'failure', failure: this.tmpFailure(err, 'Library meta 不可读') };
+      }
+      await checkCurrent();
+      if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
+        return { kind: 'failure', failure: fail('LIBRARY_UNAVAILABLE', 'Library meta 不是普通文件') };
+      }
+      // 非阻塞有界读：meta.json 被换成 FIFO/超大文件时同样安全放弃，不无限挂起。
+      const raw = await readBoundedSettingsFile(this.metaFile, LIBRARY_META_MAX_BYTES);
+      await checkCurrent();
+      if (raw === null) {
+        return { kind: 'failure', failure: fail('LIBRARY_UNAVAILABLE', 'Library meta 不可读或损坏，拒绝覆盖') };
+      }
+      const value = parseLibraryMeta(raw);
+      if (
+        !value ||
+        (this.deps.ghostId !== undefined && value.ghostId !== this.deps.ghostId)
+      ) {
+        return { kind: 'failure', failure: fail('LIBRARY_UNAVAILABLE', 'Library meta 损坏，拒绝覆盖') };
+      }
+      return { kind: 'ok', meta: value };
+    };
+
+    await checkCurrent();
+    return this.runSerialized(async () => {
+      await checkCurrent();
+
+      let rootStat: fs.BigIntStats;
+      try {
+        rootStat = await fs.promises.lstat(this.root, { bigint: true });
+      } catch (err) {
+        await checkCurrent();
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        return this.tmpFailure(err, 'Library 根目录不可读');
+      }
+      await checkCurrent();
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不是普通目录');
+      }
+
+      let metaDirStat: fs.BigIntStats;
+      try {
+        metaDirStat = await fs.promises.lstat(this.metaDir, { bigint: true });
+      } catch (err) {
+        await checkCurrent();
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        return this.tmpFailure(err, 'Library 元数据目录不可读');
+      }
+      await checkCurrent();
+      if (metaDirStat.isSymbolicLink() || !metaDirStat.isDirectory()) {
+        return fail('LIBRARY_UNAVAILABLE', 'Library 元数据目录不是普通目录');
+      }
+
+      const read = await readExistingMeta();
+      if (read.kind === 'missing') return null;
+      if (read.kind === 'failure') return read.failure;
+
+      let tmpStat: fs.BigIntStats | null = null;
+      try {
+        tmpStat = await fs.promises.lstat(this.tmpDir, { bigint: true });
+      } catch (err) {
+        await checkCurrent();
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return this.tmpFailure(err, 'Library tmp 目录不可读');
+        }
+      }
+      await checkCurrent();
+      if (!tmpStat) {
+        try {
+          await fs.promises.mkdir(this.tmpDir);
+        } catch (err) {
+          await checkCurrent();
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+            return this.tmpFailure(err, 'Library tmp 目录创建失败');
+          }
+        }
+        await checkCurrent();
+      } else if (tmpStat.isSymbolicLink() || !tmpStat.isDirectory()) {
+        return fail('LIBRARY_UNAVAILABLE', 'Library tmp 目录不是普通目录');
+      }
+
+      try {
+        return await this.writeOrphanStateUnlocked(read.meta, { state: 'orphaned', name: displayName }, checkCurrent);
+      } catch (err) {
+        if (admissionAborted) throw admissionError;
+        await checkCurrent();
+        return this.tmpFailure(err, 'Library orphaned 标记写入失败');
+      }
+    });
+  }
+
+  /**
+   * 原子写本代次隔离的状态文件（tmp + rename），绝不触碰 meta.json，也不碰别的代次文件。
+   * win32 退避在首次尝试前会先异步采集源与锚点身份，所以准入复核放进操作体：
+   * 首次与每次重试都在真正 rename 前过 checkCurrent。
+   */
+  private async writeOrphanStateUnlocked(
+    meta: LibraryMeta,
+    payload: { state: 'orphaned'; name: string } | { state: 'cleared' },
+    checkCurrent: () => Promise<void>,
+  ): Promise<LibraryFailure | null> {
+    const at = this.now();
+    const stateFile = libraryOrphanStateFile(this.metaDir, meta.ghostId, meta.createdAt);
+    const record: LibraryOrphanStateRecord = payload.state === 'orphaned'
+      ? { version: 1, ghostId: meta.ghostId, metaCreatedAt: meta.createdAt, state: 'orphaned', at, name: payload.name }
+      : { version: 1, ghostId: meta.ghostId, metaCreatedAt: meta.createdAt, state: 'cleared', at };
+    const tmp = path.join(this.tmpDir, `${randomUUID()}.tmp`);
+    let fh: fs.promises.FileHandle | null = null;
+    let createdTmp = false;
+    let renameVerified = false;
+    let isTmpChainCurrent: () => Promise<boolean> = async () => true;
+    const unlinkOwnTmp = async (): Promise<void> => {
+      if (!createdTmp) return;
+      if (!(await isTmpChainCurrent())) return;
+      await fs.promises.unlink(tmp).catch(() => {});
+    };
+    try {
+      isTmpChainCurrent = await captureWin32RetryAnchors(toRetryAnchorChain(this.root, tmp));
+      await checkCurrent();
+      fh = await fs.promises.open(tmp, 'wx', 0o600);
+      createdTmp = true;
+      await checkCurrent();
+      await fh.writeFile(Buffer.from(JSON.stringify(record, null, 2), 'utf8'));
+      await checkCurrent();
+      await fh.sync();
+      const openedStat = await fh.stat({ bigint: true });
+      await fh.close();
+      fh = null;
+      await checkCurrent();
+      await withWin32TransientRetry(async () => {
+        await checkCurrent();
+        await fs.promises.rename(tmp, stateFile);
+      }, {
+        assertCurrent: async () => {
+          await checkCurrent();
+          return true;
+        },
+        sourcePath: tmp,
+        anchorPaths: toRetryAnchorChain(this.root, tmp, stateFile),
+      });
+      const after = await this.lstatTargetBigInt(stateFile);
+      if (!after || !after.isFile() || after.dev !== openedStat.dev || after.ino !== openedStat.ino) {
+        return fail('INTERNAL', '写入就位校验失败(orphan state identity 不一致)');
+      }
+      renameVerified = true;
+      this.meta = payload.state === 'orphaned'
+        ? { version: meta.version, ghostId: meta.ghostId, createdAt: meta.createdAt, orphaned: { at, name: payload.name } }
+        : { version: meta.version, ghostId: meta.ghostId, createdAt: meta.createdAt };
+      return null;
+    } finally {
+      if (fh) await fh.close().catch(() => {});
+      if (!renameVerified) await unlinkOwnTmp();
+    }
+  }
+
+  /**
+   * 重装清除卸载标记：只把本代次状态文件原子写成 'cleared'，用它屏蔽老布局 meta.json 里的
+   * orphaned 字段。全程零 unlink、零覆写 meta.json：并发换入的新代次（含其状态文件）物理路径
+   * 不同，绝不可能被误删或覆盖。磁盘 meta.json 缺失或已换代时只清内存态；读取或写入失败保留原状态。
+   */
   async clearOrphaned(): Promise<LibraryFailure | null> {
     return this.runSerialized(async () => {
       if (!this.meta) return fail('INTERNAL', 'meta 未初始化');
-      if (!('orphaned' in this.meta)) return null;
-      this.meta = { version: this.meta.version, ghostId: this.meta.ghostId, createdAt: this.meta.createdAt };
-      return this.writeMetaUnlocked();
+      const meta = this.meta;
+      try {
+        await this.assertOrphanStateCurrent();
+        const read = await readBoundedSettingsFileStrict(this.metaFile, LIBRARY_META_MAX_BYTES);
+        await this.assertOrphanStateCurrent();
+        const disk = read.kind === 'ok' ? parseLibraryMeta(read.text) : null;
+        if (read.kind === 'ok' && !disk) return fail('LIBRARY_UNAVAILABLE', 'Library meta 损坏，无法清除孤立标记');
+        if (!disk || disk.ghostId !== meta.ghostId || disk.createdAt !== meta.createdAt) {
+          this.meta = { version: meta.version, ghostId: meta.ghostId, createdAt: meta.createdAt };
+          return null;
+        }
+        return await this.writeOrphanStateUnlocked(meta, { state: 'cleared' }, () => this.assertOrphanStateCurrent());
+      } catch (err) {
+        return this.tmpFailure(err, 'Library orphaned 标记清理失败');
+      }
     });
   }
 

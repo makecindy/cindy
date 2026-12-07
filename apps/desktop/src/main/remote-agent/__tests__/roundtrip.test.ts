@@ -10,6 +10,14 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createLiziMcpProviders } from '@cindy/mcps';
+import { createPiEnvironment } from '../../mcp-integrations/piEnvironment.js';
+import { createCodexHttpBridgeRuntime } from '../../mcp-integrations/codexHttpBridge.js';
+import { createSwitchedSessionBootstrap } from '../../maker-ipc/agentSwitchDepsCore.js';
+import * as sessionDb from '../../localDb/client/current.js';
 
 import type {
   AgentEvent,
@@ -21,7 +29,7 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, Session,
+import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -325,15 +333,15 @@ function isPrewarmReply(body: string): boolean {
  * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
  * 否则启动期门禁按「没有工具」拒绝。
  */
-async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+async function connectStartupTools(tunnel: { url: string; token: string }, mcpName = 'cindy_exec'): Promise<void> {
   for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
-    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+    const response = await fetch(`${tunnel.url}/mcp/${mcpName}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
     });
     await response.arrayBuffer();
-    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+    if (response.status !== 200) throw new Error(`${mcpName} ${method} failed with ${response.status}`);
   }
 }
 
@@ -376,6 +384,100 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  // #15971: main-process creation and relocation can both omit the memory flag.
+  // Exercise the controller's bridge context and the options received by the hosted agent.
+  it.each([
+    ['controller enabled', true, undefined, true],
+    ['fresh project', true, undefined, true],
+    ['task disabled', true, false, false],
+    ['controller disabled', false, undefined, false],
+    ['missing companion profile', true, undefined, false],
+    ['dialogue', true, undefined, false],
+  ] as const)('resolves project memory on the task computer: %s', async (name, enabled, override, expected) => {
+    const host = createHost();
+    const invoke = makeDeps(host).invoke;
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: enabled,
+      resolveStorageDir: scope => path.join(scope, '.memory'),
+      sqliteFactory: file => new Database(file),
+    });
+    const bridge = createPiEnvironment(createCodexHttpBridgeRuntime({ appServerIds: () => [], appBindingLogger: historyLogger }));
+    const providers = createLiziMcpProviders({ memory: { getManager: () => memory } });
+    const prepareMcpBridge = vi.fn(bridge.getPiExtraSpawnConfig);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
+      canInheritProjectMemory: async () => name !== 'fresh project' && name !== 'missing companion profile',
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
+        workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
+      } });
+      expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
+        memoryEnabled: expected, ...(expected ? { memoryScopeKey: project } : {}),
+      }));
+      expect(hostedStartOptions(hostInputs[0]).makerMemoryEnabled === true).toBe(expected);
+      expect(hostInputs[0].mcpServers.includes('cindy_memory')).toBe(expected);
+      if (expected && name === 'controller enabled') {
+        const { url, token } = hostInputs[0].tunnel;
+        const client = new Client({ name: 'project-memory-test', version: '1' });
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp/cindy_memory'), {
+            requestInit: { headers: { authorization: 'Bearer ' + token } },
+          }));
+          const write = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_write', args: {
+            type: 'project', name: 'roundtrip', title: 'Round trip', description: 'Remote write', body: 'Saved on the task computer.',
+          } } });
+          expect(write.isError).not.toBe(true);
+          const filename = 'project_roundtrip.md';
+          expect(fs.readFileSync(path.join(project, '.memory', filename), 'utf8')).toContain('Saved on the task computer.');
+          const read = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_read', args: { filename } } });
+          expect(read.isError).not.toBe(true);
+          expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+        } finally { await client.close(); }
+        await handle.close();
+        handle = undefined;
+        const row = { id: 'memory-task', agentKind: 'cc', workingDir: project, workspaceKind: 'project', projectDir: project, model: 'm' };
+        const query = { select: () => query, from: () => query, where: () => query, limit: async () => [row] };
+        const db = vi.spyOn(sessionDb, 'getDbClient').mockReturnValue({ drizzle: query } as unknown as ReturnType<typeof sessionDb.getDbClient>);
+        try {
+          await createSwitchedSessionBootstrap({
+            getActiveAppSession, buildCreateOptsWithStderr: opts => opts, resolveSwitchedSessionVendorOptions: () => undefined,
+            synthesizeOrcaVendorOptionsFromDb: vi.fn(), readSessionExtraDirsFromDb: async () => [],
+            directoryGrantsForRuntime: () => ({}), readSessionWritableDirsFromDb: async () => [],
+            ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
+            bootstrapSession: async opts => {
+              expect(opts.workspaceKind).toBe('project');
+              handle = await start({ agentKind: opts.agentKind, deviceId: 'agent-computer',
+                options: { ...opts, model: 'm', sessionId: opts.id } });
+            },
+          })(row.id);
+          const reopened = hostInputs.at(-1)!;
+          expect(reopened.mcpServers).toContain('cindy_memory');
+          const restoredClient = new Client({ name: 'restored-project-memory', version: '1' });
+          try {
+            await restoredClient.connect(new StreamableHTTPClientTransport(new URL(reopened.tunnel.url + '/mcp/cindy_memory'), {
+              requestInit: { headers: { authorization: 'Bearer ' + reopened.tunnel.token } },
+            }));
+            const read = await restoredClient.callTool({ name: 'call_tool', arguments: {
+              name: 'memory_read', args: { filename: 'project_roundtrip.md' },
+            } });
+            expect(read.isError).not.toBe(true);
+            expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+          } finally { await restoredClient.close(); }
+        } finally { db.mockRestore(); }
+      }
+    } finally {
+      await handle?.close();
+      host.dispose();
+      await bridge.shutdownPiEnvironment();
+      memory.dispose();
+    }
+  });
   // Production Host/Controller in the existing loopback tier. A run and
   // checkpoint ID from the first peer cannot authorize a live read on the
   // second peer, and rejecting the first peer's stale checkpoint leaves the
@@ -1921,7 +2023,7 @@ describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -1932,9 +2034,12 @@ describe('a plugin engine of another computer', () => {
       ...(options.supported === false ? {} : {
         pluginEngines: {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
+          ...(options.hostToolsOnly !== undefined ? {
+            supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
+          } : {}),
           start: async (input: PluginEngineHostedStartInput) => {
             started.push(input);
-            await connectStartupTools(input.tunnel);
+            await connectStartupTools(input.tunnel, input.options.localApplication?.mcpName);
             return {
               ...fakeHostedAgent({ ...input, kind: 'pi' }),
               agentKind: 'acp' as const,
@@ -1955,6 +2060,77 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  const application = {
+    mcpName: 'hhh', hostToolsOnly: true, url: 'http://127.0.0.1:1/mcp', token: 'app-fixture',
+  };
+  const startApplication = (deps: StartRemoteAgentDeps) => startRemoteAgentSession('acp', {
+    sessionId: 'plugin-app', workingDir: project, model: 'default', providerId: ENGINE,
+    [LOCAL_AGENT_CLIENT]: { ...application, storageDirectory: path.join(root, 'controller-state') },
+  }, {
+    ...deps,
+    prepareMcp: async () => ({ servers: new Map([['hhh', { url: application.url, headers: {} }]]), dispose() {} }),
+    fetchMcp: async (_url, init) => {
+      const request = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8'));
+      return Response.json({ jsonrpc: '2.0', id: request.id,
+        result: request.method === 'initialize' ? { protocolVersion: '2025-03-26' } : { tools: [] } });
+    },
+  });
+
+  it('starts a same-account plugin application and exposes only its MCP tunnel route', async () => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: true });
+    try {
+      expect(await host.handle(CONTROLLER, { op: 'caps' })).toMatchObject({ pluginEngineLocalApplication: true });
+      const handle = await startApplication(makeDeps(host));
+      try {
+        const [input] = started;
+        expect(input.options.localApplication).toMatchObject({ mcpName: 'hhh', hostToolsOnly: true });
+        expect(input.mcpServers).toEqual(['hhh']);
+        expect(input.localApplicationStorage).toContain('local-applications');
+        expect(input.localApplicationStorage).not.toContain('controller-state');
+        const { url, token } = input.tunnel;
+        for (const route of ['/mcp/cindy_exec', '/mcp/other', '/exec/fs.read']) {
+          expect((await fetch(`${url}${route}`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(403);
+        }
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    { supported: undefined, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, guest: true, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { groupAssigned: true }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { virtualWorkspace: false }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { mcpServers: ['hhh', 'other'] }, error: 'REMOTE_AGENT_INVALID' },
+    { supported: true, hostToolsOnly: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, offered: () => false, error: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' },
+  ])('rejects an ineligible plugin application %#', async ({ supported, guest, patch, hostToolsOnly, offered, error }) => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: supported, guest, offered });
+    const deps = makeDeps(host);
+    try {
+      if (guest) expect(await host.handle(CONTROLLER, { op: 'caps' })).not.toHaveProperty('pluginEngineLocalApplication');
+      await expect(startApplication({ ...deps, invoke: async args => {
+        const req = args[0] as { op?: string; payload?: { json?: { options: { localApplication: Record<string, unknown> } } } };
+        const payload = req.op === 'open' ? req.payload?.json : undefined;
+        if (payload) {
+          Object.assign(payload, patch);
+          if (hostToolsOnly === false) payload.options.localApplication.hostToolsOnly = false;
+        }
+        // Force a guest open past discovery to exercise the host authority independently.
+        const result = await deps.invoke(args);
+        return guest && req.op === 'caps' ? { ...result as object, pluginEngineLocalApplication: true } : result;
+      } })).rejects.toThrow(error);
+      expect(started).toHaveLength(0);
+      expect(host.runCount()).toBe(0);
+    } finally {
+      await host.dispose();
+    }
+  });
 
   // #14126: a stateless tools/list through the real reverse tunnel must fit the agy catalog
   // budget. Other ACP engines share this endpoint and still need the full field guidance.
@@ -2996,6 +3172,7 @@ describe('a plugin engine of another computer', () => {
   it.each([
     ['never connects cindy_exec during startup', 'none', false],
     ['connects cindy_exec while another Cindy MCP times out (agy drops the whole batch)', 'other-fails', false],
+    ['connects cindy_exec while another MCP rejects initialize', 'other-auth', true],
     ['connects cindy_exec while it gives up waiting for another MCP (agy drops the whole batch)', 'other-abandoned', false],
     ['probes server/discover first and connects a Cindy MCP that answers as an event stream', 'other-sse', true],
     ['connects cindy_exec while another MCP is broken and answers its handshake with a server error', 'other-500', true],
@@ -3017,7 +3194,10 @@ describe('a plugin engine of another computer', () => {
         start: async (input) => {
           starts += 1;
           const { url, token } = input.tunnel;
-          if (mode === 'other-fails') {
+          if (mode === 'other-auth') {
+            await connectStartupTools(input.tunnel);
+            expect(await post(url, token, 'private-test-service', 1, 'initialize')).toBe(401);
+          } else if (mode === 'other-fails') {
             await connectStartupTools(input.tunnel);
             expect(await post(url, token, 'cindy', 1, 'server/discover')).toBe(504);
           } else if (mode === 'other-abandoned') {
@@ -3064,8 +3244,9 @@ describe('a plugin engine of another computer', () => {
     });
     const deps: StartRemoteAgentDeps = {
       ...makeDeps(host),
-      prepareMcp: async () => ({ servers: new Map([['cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
+      prepareMcp: async () => ({ servers: new Map([[mode === 'other-auth' ? 'private-test-service' : 'cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
       fetchMcp: async (_url, init) => {
+        if (mode === 'other-auth') return new Response('private-test-body', { status: 401 });
         if (mode === 'other-fails') return new Response('upstream timed out', { status: 504 });
         if (mode === 'other-500') return new Response('MCP server failed to start', { status: 500 });
         if (mode === 'other-abandoned') {
@@ -3096,7 +3277,10 @@ describe('a plugin engine of another computer', () => {
         sessionId: `plugin-mcp-${mode}`, workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
       }, deps);
       if (!accepted) {
-        await expect(starting).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        await expect(starting).rejects.toThrow(mode === 'none'
+          ? /REMOTE_EXEC_MCP_UNREADY.*executor \(cindy_exec\) did not finish connecting/
+          : /REMOTE_EXEC_MCP_UNREADY.*executor connected, but another MCP server/);
+        await expect(starting).rejects.not.toThrow(/private-test|cindy-mcp\.test/);
         expect(starts).toBe(2);
         expect(closedHandles).toBe(2);
         return;
@@ -4948,6 +5132,22 @@ describe('shared startup lease budget', () => {
         await flush();
       }
     } finally { await handle.close(); }
+  });
+
+  // Unit (#15437): an older host only sends the generic marker. The real ACP starter
+  // must retry once and leave the failed service unknown even if the peer appends private text.
+  it('keeps an old host startup MCP failure unattributed after one retry', async () => {
+    const f = fixture();
+    Object.assign(f.state, {
+      pluginEngine: true, startFailureName: 'Error',
+      startFailure: '[REMOTE_AGENT_UNAVAILABLE] [REMOTE_EXEC_MCP_UNREADY] private-test-body',
+    });
+    const starting = f.start({ agentKind: 'acp', deviceId: 'executor-m', options: {
+      sessionId: 'legacy-mcp', workingDir: project, providerId: 'acp-plugin:fixture:engine', model: 'm',
+    } });
+    await expect(starting).rejects.toThrow(/could not confirm which startup tool failed/);
+    await expect(starting).rejects.not.toThrow(/private-test-body/);
+    expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
   });
 
   // Integration: the real same-account proxy replays the cached briefing alongside

@@ -90,6 +90,20 @@ export interface RunModelGroupBeforeSendPorts {
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   restoreScheduledBaseline?(sessionId: string): Promise<void>;
+  /**
+   * Retire an un-restored scheduled_model_baseline after pre-send smart routing has
+   * switched a non-scheduled turn onto another available candidate in the bound route.
+   */
+  retireScheduledBaseline?(
+    sessionId: string,
+    expectedBaseline: string,
+    target: {
+      agentKind: ModelGroupAgentKind;
+      providerId: string;
+      model: string;
+      agentDeviceId: string | null;
+    },
+  ): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string): Promise<void>;
   resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
@@ -157,6 +171,10 @@ export async function runModelGroupBeforeSend(
     autoResume?: boolean;
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
+    /** 会话本身无绑定且未被主动解除托管时，用作兜底的路由选择（如绑定自动化的 modelGroup）。 */
+    fallbackSelection?: ModelGroupSelection;
+    /** 调用方已确认当前路线准入失败（如远端设备离线），强制按不可用触发选源恢复。 */
+    forceCurrentUnavailable?: boolean;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
@@ -165,13 +183,13 @@ export async function runModelGroupBeforeSend(
   let applyingDeferredChoice = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
-    const binding = ports.resolveDeferredSelection ? await readModelGroupBindingForDispatch(sessionId) : null;
+    const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
+      ? await readModelGroupBindingForDispatch(sessionId) : null;
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
-    // Active scheduled model override: skip pre-send model-group routing during scheduled turns
-    // or when no deferred user choice supersedes the baseline.
-    if (row?.scheduledModelBaseline && (options.scheduled || !stored)) {
+    // Scheduled runs with an active temporary model override must not be re-routed.
+    if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable) {
       applyingDeferredChoice = false;
       return { switched: false };
     }
@@ -187,11 +205,26 @@ export async function runModelGroupBeforeSend(
     const agentKind = asModelGroupAgentKind(row.agentKind);
     if (!agentKind) return { switched: false };
 
-    const overrideSelection = row.source === 'bot'
-      && ports.readBotProfileModelGroup
-      && !(await isModelGroupSessionDetachedForDispatch(sessionId))
-      ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
+    // On a non-scheduled send, restoreBeforeSend has already run. If scheduledModelBaseline
+    // is still present (e.g. its remote computer is offline), evaluate the task's bound smart
+    // route against that baseline instead of bailing out onto the temporary scheduled model.
+    const savedScheduledBaseline = !deferred && row.scheduledModelBaseline
+      ? parseScheduledModelBaseline(row.scheduledModelBaseline)
       : null;
+    if (!deferred && row.scheduledModelBaseline && (!savedScheduledBaseline || savedScheduledBaseline.pendingBotProfileVersion)) {
+      return { switched: false };
+    }
+    const recoveringScheduledBaseline = savedScheduledBaseline !== null;
+
+    const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
+    const baselineSelection = options.forceCurrentUnavailable && savedScheduledBaseline && binding
+      && targetMatchesPickedKey(binding.pickedKey, {
+        ...savedScheduledBaseline,
+        agentDeviceId: savedScheduledBaseline.agentDeviceId === undefined ? row.agentDeviceId : savedScheduledBaseline.agentDeviceId,
+      }) ? binding.selection : null;
+    const overrideSelection = detached ? null : baselineSelection ?? (
+      row.source === 'bot' ? await ports.readBotProfileModelGroup?.(sessionId).catch(() => null) : null
+    ) ?? options.fallbackSelection ?? null;
 
     const current: ModelGroupTurnCurrentRoute = {
       source: row.source,
@@ -206,6 +239,19 @@ export async function runModelGroupBeforeSend(
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
     };
+    const evaluationCurrent: ModelGroupTurnCurrentRoute = recoveringScheduledBaseline && !options.forceCurrentUnavailable
+      ? {
+          ...current,
+          agentKind: makerToDbEngineKind(savedScheduledBaseline.agentKind),
+          providerId: savedScheduledBaseline.providerId ?? '',
+          model: savedScheduledBaseline.model,
+          agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
+            ? savedScheduledBaseline.agentDeviceId
+            : (row.agentDeviceId ?? null),
+          effort: savedScheduledBaseline.effort ?? null,
+          fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
+        }
+      : current;
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
     let deferredBindingOptions: { taskEffort: boolean; taskEffortLevel?: string } | undefined;
@@ -284,152 +330,244 @@ export async function runModelGroupBeforeSend(
           target.accountId !== currentAccountId ? { crossAccount: true } : {}),
       };
     } else {
-      decision = await ports.evaluateTurnRouting(sessionId, current, {
+      decision = await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         scheduled: options.scheduled === true,
         overrideSelection,
+        ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
       });
     }
 
-    if (decision.action !== 'switch' || options.signal?.aborted) {
-      return { switched: false };
-    }
+    const applySwitchDecision = async (
+      switchDecision: ModelGroupTurnDecisionSwitch,
+    ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch; stopRetry?: true }> => {
+      const targetMakerAgent = dbToMakerEngineKind(switchDecision.target.agentKind);
+      let committedModel = switchDecision.target.model;
+      let committedProviderId = switchDecision.target.providerId;
+      let switched = false;
+      let stopRetry = false;
+      const selectedFastMode = deferred?.options.fastMode === false ? false : switchDecision.target.fastMode;
+      const fallbackFastMode = recoveringScheduledBaseline
+        ? (savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode)
+        : (row.fastMode ?? false);
+      const nextFastMode = switchDecision.target.agentKind === 'acp'
+        ? false
+        : (selectedFastMode ?? fallbackFastMode);
 
-    const targetMakerAgent = dbToMakerEngineKind(decision.target.agentKind);
-    let committedModel = decision.target.model;
-    let committedProviderId = decision.target.providerId;
-    let switched = false;
-    const selectedFastMode = deferred?.options.fastMode === false ? false : decision.target.fastMode;
-    const nextFastMode = decision.target.agentKind === 'acp'
-      ? false
-      : (selectedFastMode ?? row.fastMode ?? false);
-
-    const useCrossPath = decision.crossEngine || decision.crossLocation || decision.crossAccount === true || decision.requiresHandoffForWindow === true;
-    const modelChoiceCommit = deferred && stored ? {
-      expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
-      binding: { selection: decision.selection, pickedKey: modelGroupCandidateKey(decision.target), options: deferredBindingOptions },
-    } : undefined;
-    const choiceOptions = modelChoiceCommit ? { modelChoiceCommit } : {};
-    const routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution> = modelChoiceCommit
-      ? { by: 'user', reason: 'explicit' }
-      : { by: 'model-group', reason: decision.cause };
-    let routeCommitted = false;
-    const commitRoute = () => {
-      if (routeCommitted || modelChoiceCommit) return;
-      routeCommitted = bindModelGroupSession(
-        sessionId,
-        decision.selection,
-        modelGroupCandidateKey({
-          agentKind: makerToDbEngineKind(targetMakerAgent),
-          providerId: committedProviderId,
-          model: committedModel,
-          agentDeviceId: decision.target.agentDeviceId || undefined,
-          accountId: decision.target.accountId,
-        }),
-      );
-    };
-    const localRoute = decision.target.agentDeviceId ? {} : {
-      ...(decision.target.accountId ? { accountId: decision.target.accountId } : {}),
-      ...(decision.crossAccount ? { accountChanges: true } : {}),
-      ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
-    };
-    if (!useCrossPath) {
-      if (!decision.target.agentDeviceId && ports.pinLocalSource) {
-        await ports.pinLocalSource(sessionId, {
-          providerId: decision.target.providerId,
-          ...(decision.target.accountId ? { accountId: decision.target.accountId } : {}),
+      // When recovering from an un-restored scheduledModelBaseline, switchDecision.crossEngine/crossLocation
+      // reflect the delta from the baseline, whereas actual runtime execution must compare against the live DB row.
+      const rowAccountId = recoveringScheduledBaseline && row.providerId
+        ? ports.readTaskAccount?.(sessionId, row.providerId)
+        : undefined;
+      const effectiveCrossEngine = recoveringScheduledBaseline
+        ? (switchDecision.target.agentKind !== agentKind
+          || (switchDecision.target.agentKind === 'acp' && switchDecision.target.providerId !== (row.providerId ?? '')))
+        : switchDecision.crossEngine;
+      const effectiveCrossLocation = recoveringScheduledBaseline
+        ? ((switchDecision.target.agentDeviceId ?? null) !== (row.agentDeviceId ?? null))
+        : switchDecision.crossLocation;
+      const effectiveCrossAccount = recoveringScheduledBaseline
+        ? (!effectiveCrossLocation && switchDecision.target.providerId === (row.providerId ?? '')
+          && (switchDecision.target.accountId ?? null) !== (rowAccountId ?? null)
+          && Boolean(switchDecision.target.accountId || rowAccountId))
+        : switchDecision.crossAccount === true;
+      const useCrossPath = effectiveCrossEngine || effectiveCrossLocation || effectiveCrossAccount || switchDecision.requiresHandoffForWindow === true;
+      const modelChoiceCommit = deferred && stored ? {
+        expected: stored.raw, scheduledBaseline: row.scheduledModelBaseline,
+        binding: { selection: switchDecision.selection, pickedKey: modelGroupCandidateKey(switchDecision.target), options: deferredBindingOptions },
+      } : undefined;
+      const choiceOptions = modelChoiceCommit ? { modelChoiceCommit } : {};
+      const routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution> = modelChoiceCommit
+        ? { by: 'user', reason: 'explicit' }
+        : { by: 'model-group', reason: switchDecision.cause };
+      let routeCommitted = false;
+      const commitRoute = () => {
+        if (routeCommitted || modelChoiceCommit) return;
+        routeCommitted = bindModelGroupSession(
+          sessionId,
+          switchDecision.selection,
+          modelGroupCandidateKey({
+            agentKind: makerToDbEngineKind(targetMakerAgent),
+            providerId: committedProviderId,
+            model: committedModel,
+            agentDeviceId: switchDecision.target.agentDeviceId || undefined,
+            accountId: switchDecision.target.accountId,
+          }),
+        );
+      };
+      const localRoute = switchDecision.target.agentDeviceId ? {} : {
+        ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
+        ...(effectiveCrossAccount ? { accountChanges: true } : {}),
+        ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
+      };
+      const fallbackEffort = recoveringScheduledBaseline
+        ? (savedScheduledBaseline.effort ?? row.effort ?? null)
+        : (row.effort ?? null);
+      const nextEffort = switchDecision.target.effort ?? fallbackEffort;
+      const crossEffort = recoveringScheduledBaseline ? nextEffort ?? undefined : switchDecision.target.effort;
+      const crossFastMode = recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
+        ? nextFastMode
+        : selectedFastMode;
+      if (!useCrossPath) {
+        if (!switchDecision.target.agentDeviceId && ports.pinLocalSource) {
+          await ports.pinLocalSource(sessionId, {
+            providerId: switchDecision.target.providerId,
+            ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
+          });
+        }
+        const sameRes = await ports.applySameEngineRoute({
+          ...choiceOptions,
+          sessionId,
+          model: switchDecision.target.model,
+          providerId: switchDecision.target.providerId,
+          effort: nextEffort,
+          fastMode: nextFastMode,
+          effortExplicit: Boolean(switchDecision.target.effort),
+          fastExplicit: selectedFastMode !== undefined,
+          routeChangeAttribution,
         });
-      }
-      const sameRes = await ports.applySameEngineRoute({
-        ...choiceOptions,
-        sessionId,
-        model: decision.target.model,
-        providerId: decision.target.providerId,
-        effort: decision.target.effort ?? row.effort ?? null,
-        fastMode: nextFastMode,
-        effortExplicit: Boolean(decision.target.effort),
-        fastExplicit: selectedFastMode !== undefined,
-        routeChangeAttribution,
-      });
-      if (sameRes.contextWindowConfirmationRequired) {
-        // 触发窗口缩容确认时自动升级为有界交接，避免阻塞任务发送。
+        if (sameRes.contextWindowConfirmationRequired) {
+          // 触发窗口缩容确认时自动升级为有界交接，避免阻塞任务发送。
+          const crossRes = await ports.performCrossSwitch({
+            ...choiceOptions,
+            sessionId,
+            targetAgentKind: targetMakerAgent,
+            agentDeviceId: switchDecision.target.agentDeviceId,
+            model: switchDecision.target.model,
+            providerId: switchDecision.target.providerId,
+            effort: crossEffort,
+            fastMode: crossFastMode,
+            skipBootstrap: !options.bootstrapAfterSwitch,
+            routeChangeAttribution,
+            ...localRoute,
+          });
+          switched = crossRes.switched;
+        } else if (sameRes.deferred || sameRes.superseded) {
+          stopRetry = true;
+        } else {
+          switched = true;
+          committedModel = sameRes.effectiveModelId ?? committedModel;
+          if (sameRes.effectiveProviderId) committedProviderId = sameRes.effectiveProviderId;
+        }
+      } else {
         const crossRes = await ports.performCrossSwitch({
-        ...choiceOptions,
+          ...choiceOptions,
           sessionId,
           targetAgentKind: targetMakerAgent,
-          agentDeviceId: decision.target.agentDeviceId,
-          model: decision.target.model,
-          providerId: decision.target.providerId,
-          effort: decision.target.effort,
-          fastMode: decision.target.agentKind === 'acp' ? false : selectedFastMode,
+          agentDeviceId: switchDecision.target.agentDeviceId,
+          model: switchDecision.target.model,
+          providerId: switchDecision.target.providerId,
+          effort: crossEffort,
+          fastMode: crossFastMode,
           skipBootstrap: !options.bootstrapAfterSwitch,
           routeChangeAttribution,
           ...localRoute,
         });
         switched = crossRes.switched;
-      } else if (!sameRes.deferred && !sameRes.superseded) {
-        switched = true;
-        committedModel = sameRes.effectiveModelId ?? committedModel;
-        if (sameRes.effectiveProviderId) committedProviderId = sameRes.effectiveProviderId;
       }
-    } else {
-      const crossRes = await ports.performCrossSwitch({
-        ...choiceOptions,
+
+      if (!switched) {
+        if (applyingDeferredChoice) throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route could not be applied');
+        return { switched: false, ...(stopRetry ? { stopRetry: true } : {}) };
+      }
+
+      commitRoute();
+
+      if (recoveringScheduledBaseline && row.scheduledModelBaseline) {
+        await ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, {
+          agentKind: makerToDbEngineKind(targetMakerAgent),
+          providerId: committedProviderId,
+          model: committedModel,
+          agentDeviceId: switchDecision.target.agentDeviceId,
+        }).catch((error) => {
+          log.warn('model group failed to retire scheduled baseline after switch', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+
+      if (applyingDeferredChoice) {
+        await ports.settleAppliedChoice?.(sessionId);
+        if (decisionId) ports.commitDeferredSelection?.(decisionId);
+        return { switched: true, decision: switchDecision };
+      }
+
+      if (ports.writeSwitchNote) {
+        const reason = ports.describeCause?.(switchDecision.cause) ?? DEFAULT_CAUSE_LABELS[switchDecision.cause];
+        const note: ModelGroupRouteNote = {
+          pluginName: switchDecision.groupName,
+          outcome: 'routed',
+          modelName: switchDecision.toLabel,
+          ...(switchDecision.target.effort ? { effort: switchDecision.target.effort } : {}),
+          reason: `${switchDecision.fromLabel} → ${reason}`,
+          source: 'model-group',
+        };
+        await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
+          log.warn('model group mid-task switch note failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+
+      log.info('model group mid-task switch applied before send', {
         sessionId,
-        targetAgentKind: targetMakerAgent,
-        agentDeviceId: decision.target.agentDeviceId,
-        model: decision.target.model,
-        providerId: decision.target.providerId,
-        effort: decision.target.effort,
-        fastMode: decision.target.agentKind === 'acp' ? false : selectedFastMode,
-        skipBootstrap: !options.bootstrapAfterSwitch,
-        routeChangeAttribution,
-        ...localRoute,
+        cause: switchDecision.cause,
+        from: switchDecision.fromLabel,
+        to: switchDecision.toLabel,
+        crossEngine: switchDecision.crossEngine,
+        crossLocation: switchDecision.crossLocation,
       });
-      switched = crossRes.switched;
-    }
-
-    if (!switched) {
-      if (applyingDeferredChoice) throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route could not be applied');
-      return { switched: false };
-    }
-
-    commitRoute();
+      return { switched: true, decision: switchDecision };
+    };
 
     if (applyingDeferredChoice) {
-      await ports.settleAppliedChoice?.(sessionId);
-      if (decisionId) ports.commitDeferredSelection?.(decisionId);
-      return { switched: true, decision };
+      if (decision.action !== 'switch' || options.signal?.aborted) {
+        return { switched: false };
+      }
+      return applySwitchDecision(decision);
     }
 
-    if (ports.writeSwitchNote) {
-      const reason = ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause];
-      const note: ModelGroupRouteNote = {
-        pluginName: decision.groupName,
-        outcome: 'routed',
-        modelName: decision.toLabel,
-        ...(decision.target.effort ? { effort: decision.target.effort } : {}),
-        reason: `${decision.fromLabel} → ${reason}`,
-        source: 'model-group',
-      };
-      await ports.writeSwitchNote(sessionId, note, `model-group-turn:${sessionId}:${randomUUID()}`).catch((error) => {
-        log.warn('model group mid-task switch note failed', {
+    const excludedCandidateKeys = new Set<string>();
+    const MAX_PRE_SEND_SWITCH_ATTEMPTS = 4;
+    for (let attempt = 0; attempt < MAX_PRE_SEND_SWITCH_ATTEMPTS; attempt++) {
+      if (options.signal?.aborted) return { switched: false };
+      const currentDecision = attempt === 0
+        ? decision
+        : await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
+            hasImages: options.hasImages === true,
+            autoResume: options.autoResume === true,
+            scheduled: options.scheduled === true,
+            overrideSelection,
+            excludedCandidateKeys,
+            ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
+          });
+      if (currentDecision.action !== 'switch' || options.signal?.aborted) {
+        return { switched: false };
+      }
+      const canRetryNextCandidate =
+        currentDecision.cause === 'preflight-unavailable' || currentDecision.cause === 'image-input';
+      try {
+        const applied = await applySwitchDecision(currentDecision);
+        if (applied.stopRetry) return { switched: false };
+        if (applied.switched || !canRetryNextCandidate) return applied;
+      } catch (error) {
+        if (!canRetryNextCandidate) throw error;
+        log.warn('model group pre-send switch candidate failed; trying next candidate', {
           sessionId,
+          cause: currentDecision.cause,
+          target: currentDecision.toLabel,
+          attempt: attempt + 1,
           error: error instanceof Error ? error.message : String(error),
         });
-      });
+      }
+      const failedKey = modelGroupCandidateKey(currentDecision.target);
+      if (excludedCandidateKeys.has(failedKey)) return { switched: false };
+      excludedCandidateKeys.add(failedKey);
     }
-
-    log.info('model group mid-task switch applied before send', {
-      sessionId,
-      cause: decision.cause,
-      from: decision.fromLabel,
-      to: decision.toLabel,
-      crossEngine: decision.crossEngine,
-      crossLocation: decision.crossLocation,
-    });
-    return { switched: true, decision };
+    return { switched: false };
   };
 
   try {

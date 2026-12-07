@@ -1,13 +1,13 @@
 /**
  * 自建中转服务的桌面端运行时(docs/self-hosted-relay-plan.md)。
  *
- * - 在这台电脑上开启中转(方式 B):Cindy 主进程内运行 `@cindy/device-link-relay`,本机作为主人设备
+ * - 在这台电脑上开启中转(方式 B):Cindy 主进程内运行 `@cindy/device-link-relay`,本机作为所有者设备
  *   连 `http://127.0.0.1:<端口>`;别的设备怎么访问到这台电脑由用户保证,Cindy 只列出本机地址。
- * - 部署到自己的服务器(方式 C):经已配置的 SSH 主机安装同一个中转内核,自动申请证书;本机是主人,
+ * - 部署到自己的服务器(方式 C):经已配置的 SSH 主机安装同一个中转内核,自动申请证书;本机是用户,
  *   远程生成加入链接、审批设备、升级与卸载(selfHostedRelayDeploy.ts)。可以部署到多台服务器(一台一个);
  *   部署完成只保存记录,改用哪条线路由用户自己切换。
- * - 加入别的中转:粘贴主人电脑给出的加入链接 → 申请 → 主人同意 → 保存中转凭证与签名密钥并切换。
- * - 设备签名(§16):主人密钥只在主人电脑;同意加入时主人核对配对证明后签发设备证书。
+ * - 加入别的中转:粘贴所有者电脑给出的加入链接 → 申请 → 用户同意 → 保存中转凭证与签名密钥并切换。
+ * - 设备签名(§16):用户密钥只在所有者电脑;同意加入时用户核对配对证明后签发设备证书。
  *
  * 只接受本机应用窗口的命令,不经设备互联代理。凭证、私钥、加入码、加入链接不写日志。
  */
@@ -167,7 +167,7 @@ let hostStarting: Promise<void> | null = null;
 let joinLink: { link: string; expiresAt: number; otherAccounts: boolean } | null = null;
 /** 这台电脑生成的加入链接里的配对秘密(只在内存,随链接一起过期)。`tenantCode`:同一条链接给其他账号用的邀请码。 */
 let pairSecrets: Array<{ relayId: string; secret: string; expiresAt: number; agentNetCode?: string; tenantCode?: string }> = [];
-/** 界面上要主人处理的申请;同账号自动放行的那些不在这里。 */
+/** 界面上要用户处理的申请;同账号自动放行的那些不在这里。 */
 let pendingRequests: SelfHostedRelayPairRequestView[] = [];
 /** 中转上全部待处理申请(含自动放行的),同意时按它核对。 */
 let pendingViews = new Map<string, SelfHostedRelayPairRequestView>();
@@ -176,7 +176,7 @@ let pendingAgentNet = new Map<string, JoinRequest>();
 /** 其他账号的加入申请(§5.5),键是界面上的 `tenant:` 申请 ID。 */
 let pendingTenants = new Map<string, TenantJoinRequest>();
 let pendingRefreshing = false;
-/** 主人:这条中转分享给了哪些账号;null = 还没读过,或这条中转不能分享给其他账号。 */
+/** 用户:这条中转分享给了哪些账号;null = 还没读过,或这条中转不能分享给其他账号。 */
 let tenants: SelfHostedRelayTenantView[] | null = null;
 let tenantsReading = false;
 /** 中转能不能分享给其他账号(按地址记一分钟,不随每次分享都问)。 */
@@ -279,20 +279,20 @@ export function getState(): SelfHostedRelayState {
   };
 }
 
-// ─── 主人身份 ────────────────────────────────────────────────────────────────
+// ─── 用户身份 ────────────────────────────────────────────────────────────────
 
 function generateOwnerSecrets(): RelaySecrets {
   return { credential: createDeviceCredential().credential, seed: createRelaySigningKey(crypto).seed };
 }
 
-/** 新建一份主人身份:凭证与签名私钥只存本机安全存储。 */
+/** 新建一份用户身份:凭证与签名私钥只存本机安全存储。 */
 function createOwnerSecrets(relayId: string): RelaySecrets {
   const secrets = generateOwnerSecrets();
   writeRelaySecrets(relayId, secrets);
   return secrets;
 }
 
-/** 交给中转初始化的主人信息(哈希、公钥、自签证书),不含秘密。 */
+/** 交给中转初始化的用户信息(哈希、公钥、自签证书),不含秘密。 */
 function ownerInitArgs(relayId: string, secrets: RelaySecrets, name: string) {
   const ownerPublicKey = relayPublicKeyOf(crypto, secrets.seed)!;
   const ownerDeviceId = authManager.getDeviceId();
@@ -314,7 +314,7 @@ function ownerInitArgs(relayId: string, secrets: RelaySecrets, name: string) {
   };
 }
 
-// ─── 本机中转(主人) ─────────────────────────────────────────────────────────
+// ─── 本机中转(所属用户) ─────────────────────────────────────────────────────────
 
 function stopPairing(): void {
   stopPendingPolling();
@@ -349,7 +349,7 @@ function removeRelayIdentity(relayId: string): void {
 }
 
 /**
- * 准备本机中转的数据目录与主人身份。主人秘密丢失(钥匙串被清)或数据来自旧版本时重建中转,
+ * 准备本机中转的数据目录与用户身份。所有者密钥丢失(钥匙串被清)或数据来自旧版本时重建中转,
  * 已加入的设备需要重新加入。返回中转 ID。
  */
 async function prepareHostData(dataDir: string, config: RelayConfig): Promise<string> {
@@ -451,9 +451,9 @@ function ensureHost(): Promise<void> {
   return hostStarting;
 }
 
-// ─── 主人管理(本机中转与服务器中转共用) ─────────────────────────────────────
+// ─── 用户管理(本机中转与服务器中转共用) ─────────────────────────────────────
 
-/** 当前作为主人使用的中转的管理入口地址。 */
+/** 当前作为用户使用的中转的管理入口地址。 */
 function ownerBase(): { baseUrl: string; credential: string; relayId: string; seed: string; ownerPublicKey: string } | null {
   const relay = activeSelfHostedRelay();
   const origin = activeRelayOrigin();
@@ -767,7 +767,7 @@ function relayOwnerAgentNetApi(): AgentNetClient | null {
   return ownerBase()?.credential ? ownerAgentNetApi() : null;
 }
 
-/** 主人:重读这条中转分享给了哪些账号(打开中转页、同意或撤销之后)。 */
+/** 用户:重读这条中转分享给了哪些账号(打开中转页、同意或撤销之后)。 */
 async function refreshTenants(): Promise<void> {
   if (tenantsReading) return;
   const assertOwner = captureOwner();
@@ -805,7 +805,7 @@ async function refreshTenants(): Promise<void> {
   }
 }
 
-/** 主人:不再分享给这个账号。它在中转上的网络连同设备一起删掉,已连着的设备立刻断开。 */
+/** 用户:不再分享给这个账号。它在中转上的网络连同设备一起删掉,已连着的设备立刻断开。 */
 async function revokeTenant(tenantId: string): Promise<CommandResult> {
   const assertOwner = captureOwner();
   const v2 = relayOwnerAgentNetApi();
@@ -845,7 +845,7 @@ function requireReady(): SelfHostedRelayErrorCode | null {
 
 /**
  * 退出加入的中转(尽力而为,中转不可达也照样在本机切回),并删掉本机在它上面的秘密。
- * 成员只退自己;别人分享来的中转上,这台电脑是本账号网络的主人,退出就把这个网络从中转上删掉,
+ * 成员只退自己;别人分享来的中转上,这台电脑是本账号网络的用户,退出就把这个网络从中转上删掉,
  * 本账号经它加入的其他设备一起断开(界面上确认时说明)。
  */
 async function leaveMemberRelay(): Promise<void> {
@@ -952,7 +952,7 @@ function cancelJoin(): void {
   if (join.status === 'connecting' || join.status === 'waiting') join = { status: 'idle' };
 }
 
-/** 同账号加入在拿到链接之前出的错(主人电脑没回应、已不在用那个中转、账号服务连不上)。 */
+/** 同账号加入在拿到链接之前出的错(所有者电脑没回应、已不在用那个中转、账号服务连不上)。 */
 class AccountJoinError extends Error {
   constructor(readonly code: SelfHostedRelayErrorCode) {
     super(code);
@@ -963,7 +963,7 @@ type JoinSource = { kind: 'link'; link: RelayJoinLink } | { kind: 'account'; off
 
 /**
  * 加入别的中转:粘贴的分享链接,或同账号另一台电脑回写的链接 → 申请 → 等放行 → 保存凭证并切换。
- * 同账号加入用事先登记在账号里的签名公钥申请,主人电脑核对后自动放行,不显示配对码。
+ * 同账号加入用事先登记在账号里的签名公钥申请,所有者电脑核对后自动放行,不显示配对码。
  */
 function startJoin(source: JoinSource): CommandResult {
   const assertOwner = captureOwner();
@@ -1046,7 +1046,7 @@ function startJoin(source: JoinSource): CommandResult {
       assertOwner();
       // 等待期间换了账号:凭证属于旧账号,不能写进新账号的配置。
       if (abort.signal.aborted || authManager.getCurrentUserId() !== accountUserId) return;
-      // 证书必须出自链接里的主人、发给本机这把公钥;否则中转可能被人替换,不加入。
+      // 证书必须出自链接里的用户、发给本机这把公钥;否则中转可能被人替换,不加入。
       acceptRelayDeviceCert(crypto, link, { relayId: info.relayId, deviceId, publicKey: identity.publicKey, cert: result.cert });
       const v2Result = v2Request && v2Poll ? await pollJoin(link.baseUrl, link.ownerPublicKey, v2Request.networkId, v2Request.requestId, v2Poll.pollToken, { ownerPinnedHttp: true, fetch: outboundFetch }) : null;
       assertOwner(); if (abort.signal.aborted) return;
@@ -1107,7 +1107,7 @@ function agentNetPollError(error: unknown): null {
 }
 
 /**
- * 别的账号分享来的链接(§5.5):在那台中转上建本账号自己的网络,本机是这个网络的主人。
+ * 别的账号分享来的链接(§5.5):在那台中转上建本账号自己的网络,本机是这个网络的用户。
  * 根密钥只在本机;两边显示同一个配对码,分享者同意后切换过去。本账号的其他设备之后经账号目录一键加入。
  */
 async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: AbortController, assertOwner: () => void, accountUserId: string): Promise<void> {
@@ -1246,8 +1246,8 @@ function hasRelayHistory(): boolean {
 }
 
 /**
- * 这台电脑作为主人正在用的中转;只提供这一个,别的设备据此列出「我的中转」。
- * 别人分享来的中转上,这台电脑是本账号网络的主人,也提供出来(`shared`),本账号其他设备一键加入。
+ * 这台电脑作为用户正在用的中转;只提供这一个,别的设备据此列出「我的中转」。
+ * 别人分享来的中转上,这台电脑是本账号网络的用户,也提供出来(`shared`),本账号其他设备一键加入。
  */
 function currentOffer(): Omit<RelayAccountOffer, 'ownerDeviceId' | 'updatedAt'> | null {
   const relay = activeSelfHostedRelay();
@@ -1317,7 +1317,7 @@ function scheduleOfferSync(): void {
 }
 
 /**
- * 主人电脑:回写同账号设备的加入申请——向正在用的中转要一个加入码,把一次性链接写回账号,
+ * 所有者电脑:回写同账号设备的加入申请——向正在用的中转要一个加入码,把一次性链接写回账号,
  * 并记下申请里的公钥,中转上出现这把公钥的申请时直接放行。已不在用那个中转时回写 RELAY_UNAVAILABLE。
  */
 async function answerAccountJoinRequests(): Promise<void> {
@@ -1395,7 +1395,7 @@ async function answerAccountJoinRequests(): Promise<void> {
   }
 }
 
-/** 加入方:登记签名公钥,等主人电脑回写一次性链接;用完就从账号里撤下。 */
+/** 加入方:登记签名公钥,等所有者电脑回写一次性链接;用完就从账号里撤下。 */
 async function requestAccountInvite(
   offer: RelayAccountOffer,
   key: RelaySigningKey,
@@ -1442,7 +1442,7 @@ async function requestAccountInvite(
           else invite = found;
         }
       } catch {
-        // 暂时读不到:接着等,到时间再报主人电脑没回应。
+        // 暂时读不到:接着等,到时间再报所有者电脑没回应。
       }
     }
   } finally {
@@ -1456,7 +1456,7 @@ async function requestAccountInvite(
   }
   if (!invite) throw new AccountJoinError('OWNER_UNAVAILABLE');
   const link = invite.link ? parseRelayJoinLink(invite.link) : null;
-  // 链接里的主人公钥必须与目录里这台电脑的一致,不认别的主人签的证书。
+  // 链接里的所有者公钥必须与目录里这台电脑的一致,不认其他拥有者签的证书。
   if (invite.error || !link || link.ownerPublicKey !== offer.ownerPublicKey) throw new AccountJoinError('RELAY_UNAVAILABLE');
   return link;
 }
@@ -1591,7 +1591,7 @@ function runDeployJob(plan: DeployJobPlan, work: (onStep: (step: SelfHostedRelay
 }
 
 /**
- * 部署或升级。身份(中转 ID、主人秘密)跟着这台服务器的部署记录走:重试与升级都保留它。
+ * 部署或升级。身份(中转 ID、所有者密钥)跟着这台服务器的部署记录走:重试与升级都保留它。
  * 检查通过、第一次改动服务器前才保存记录和新身份:在检查阶段停下的部署不留下任何东西。
  * 部署完成只保存记录,不切换线路;正在用的就是这个中转时(升级、重新部署)按新记录重连。
  */
@@ -1782,7 +1782,7 @@ async function checkServer(sshHostId: string): Promise<CommandResult> {
 const countOf = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined);
 
 /**
- * 用部署记录里的主人凭证读服务器中转的管理状态;没在用它时也能看到在线、设备数与证书到期。
+ * 用部署记录里的所有者凭证读服务器中转的管理状态;没在用它时也能看到在线、设备数与证书到期。
  * 返回的中转 ID 不是这份部署时按连不上处理,不把别的中转的数字当成自己的。
  */
 async function deploymentStatus(relayId: string): Promise<CommandResult> {
@@ -1943,7 +1943,7 @@ function installAgentNetRemoteSwitch(): void {
       const notReady = requireReady();
       if (notReady) return notReady === 'NOT_SIGNED_IN' ? 'NOT_SIGNED_IN' : 'SECURE_STORAGE_UNAVAILABLE';
       const relay = activeSelfHostedRelay();
-      // 本机中转主人在启用时可以补身份；加入的/部署的中转必须先有该网络的身份。
+      // 本机中转拥有者在启用时可以补身份；加入的/部署的中转必须先有该网络的身份。
       const canBootstrapHere = relay?.role === 'owner' && activeRelayOrigin() === 'host' && readRelayConfig().host.enabled;
       return relay && !readRelaySecrets(relay.relayId)?.agentNet && !canBootstrapHere ? 'RELAY_IDENTITY_MISSING' : null;
     },
@@ -2084,7 +2084,7 @@ async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> 
       return startJoin({ kind: 'link', link });
     }
     case 'refresh-account-relays':
-      // 打开中转页时:顺带看看这条中转分享给了哪些账号(主人才有)。
+      // 打开中转页时:顺带看看这条中转分享给了哪些账号(用户才有)。
       await Promise.all([refreshAccountRelays(false), refreshTenants()]);
       return { state: getState() };
     case 'revoke-tenant':

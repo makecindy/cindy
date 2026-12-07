@@ -30,6 +30,8 @@ function fixture() {
     captureRemotePluginTaskOpener: captureRemote,
     withRemotePluginTaskCreation,
     remoteSessionHandoff: async () => ({ ok: true, wakeKind: 'created', targetTitle: 'Fixture' }),
+    // No task here moved to another computer.
+    movedTaskRejection: () => null,
   };
   const call = new Function(...Object.keys(dependencies), wired)(...Object.values(dependencies)) as
     (params: { targetSessionId?: string; dispatcherSessionId: string; message: string; workingDir?: string; device?: string }) => Promise<Record<string, unknown>>;
@@ -83,7 +85,8 @@ it('records no relationship when creation fails', async () => {
 it.each(['ordinary-caller', 'remote-target', 'worker-target', 'owner-switch', 'verified-remote'])('records only a verified ordinary creation after %s', async reason => {
   const captureSource = readFileSync(new URL('../../maker-ipc/botTaskCreation.ts', import.meta.url), 'utf8');
   const begin = captureSource.indexOf('export async function captureBotCreatedTaskResponsibility');
-  const chunk = captureSource.slice(begin).replace('export ', '');
+  const end = captureSource.indexOf('export async function recordBotCollabLeadResponsibility', begin);
+  const chunk = captureSource.slice(begin, end).replace('export ', '');
   const js = ts.transpileModule(`${chunk}; return captureBotCreatedTaskResponsibility;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   let owner = 'owner-one';
   const save = vi.fn(async () => {});

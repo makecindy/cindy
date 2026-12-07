@@ -590,6 +590,10 @@ export class Session {
   getPluginEngineCommandNames(): readonly string[] {
     return this.handle.getPluginEngineCommandNames?.() ?? [];
   }
+  /** ACP-only: whether the live plugin session accepted the named MCP server. */
+  hasAcceptedMcpServer(name: string): boolean | undefined {
+    return this.handle.hasAcceptedMcpServer?.(name);
+  }
   /** 见 SessionOptions.remoteHostId。 */
   readonly remoteHostId: string | null;
   /** 见 SessionOptions.agentDeviceId。 */
@@ -1523,7 +1527,7 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      await this.handle.steer(msg, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      await this.handle.steer(withSteerContextNote(msg, this.handle), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
@@ -1755,6 +1759,18 @@ export class Session {
   listBackgroundTasks(): BackgroundTaskSnapshot[] {
     if (this.status === 'closed' || this.status === 'error') return [];
     return this.handle.listBackgroundTasks?.() ?? [];
+  }
+
+  /**
+   * 后台任务的输出文件:运行中或本会话最近结束的任务。agent 不提供时回退到运行中快照。
+   * 已关闭会话 → undefined(与 listBackgroundTasks 同口径)。
+   */
+  findBackgroundTaskOutputFile(taskId: string): string | undefined {
+    if (this.status === 'closed' || this.status === 'error') return undefined;
+    if (this.handle.findBackgroundTaskOutputFile) {
+      return this.handle.findBackgroundTaskOutputFile(taskId);
+    }
+    return this.listBackgroundTasks().find((task) => task.taskId === taskId)?.outputFile;
   }
 
   /**
@@ -2118,6 +2134,10 @@ export class Session {
 
   retryFailedRuntimeCapabilityCapture(): void {
     this.handle.retryFailedRuntimeCapabilityCapture?.();
+  }
+
+  guardRemoteRunForArchive(runId: string, phase: 'check' | 'seal'): boolean {
+    return this.handle.guardRemoteRunForArchive?.(runId, phase) === true;
   }
 
   /** Return the current per-session Pi runtime capability snapshot, if exposed. */
@@ -4360,6 +4380,44 @@ export class Session {
  */
 export function generateSessionId(): string {
   return randomUUID();
+}
+
+// Fixed, host-authored per-input context, not part of any system prompt or user intent.
+const STEER_CONTEXT_NOTE =
+  '(Steer note: This message arrived during the current turn. In your final response, account for both the original request and this input. '
+  + 'If it changes or replaces earlier instructions, follow the updated request and explain what changed. '
+  + 'If it adds separate information or work, cover both with an appropriate level of detail. Do not silently omit either.)';
+
+function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
+  const { content } = message;
+  const firstText = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').find((block) => block.text.trim())?.text;
+  const slashName = firstText?.trimStart().match(/^\/([^\s]*)(?:\s|$)/)?.[1];
+  // Keep ambiguous single-component slash tokens and native Skill invocations
+  // intact. A multi-component absolute path is ordinary input unless the
+  // runtime explicitly advertises that exact command name.
+  if (slashName !== undefined && (
+    !slashName.includes('/') || slashName.startsWith('skill:')
+    || handle.getRuntimeCapabilities?.()?.authorizedSlashCommandNames?.includes(slashName)
+    || handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`)
+  )) return message;
+  // Do not turn an empty input into a valid non-empty message.
+  if (typeof content === 'string' ? !content.trim()
+    : !content.some((block) => block.type !== 'text' || block.text.trim())) return message;
+
+  // The note is constant; never interpolate sender data into it. Neutralize
+  // a reserved line-leading note prefix (including indented headers), while
+  // preserving literal inline references to the marker in ordinary user text.
+  const escapeNote = (text: string) => text.replace(/^([^\S\r\n]*)\((Steer note:)/gim, '$1（$2');
+  const suffix = `\n\n---\n${STEER_CONTEXT_NOTE}`;
+  return {
+    ...message,
+    content: typeof content === 'string'
+      ? escapeNote(content) + suffix
+      : [
+          ...content.map((block) => block.type === 'text' ? { ...block, text: escapeNote(block.text) } : block),
+          { type: 'text', text: suffix },
+        ],
+  };
 }
 
 /**

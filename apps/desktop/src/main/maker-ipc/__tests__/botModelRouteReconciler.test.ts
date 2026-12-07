@@ -26,6 +26,27 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  // #16039: home changes while a group resolves the configured provider.
+  it('does not stage or commit a configured route on the old home and can apply after takeover', async () => {
+    const h = harness();
+    const saved = vi.fn();
+    let shadowed = false;
+    let moveDuringPick = true;
+    const route = { agentKind: 'claude-code' as const, model: 'claude', providerId: 'anthropic', effort: null, fastMode: false, agentDeviceId: 'mini' };
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner', apply: h.apply,
+      read: async () => ({ ...h.state, chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }], isReadOnlyCopy: () => shadowed }),
+      pickModelGroup: async () => { if (moveDuringPick) shadowed = true; return { route, commit: saved }; },
+    });
+    await reconcile('old-chat');
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+    moveDuringPick = false;
+    shadowed = false;
+    await reconcile('old-chat');
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith('old-chat', route, h.state.current);
+    expect(saved).toHaveBeenCalledOnce();
+  });
+
   // #15423, unit: reconcile is the production admission before pending apply.
   // Existing tests only lost a previously nonempty chain. A fresh empty chain
   // must admit an explicit task pick without granting the stale row/fallback.

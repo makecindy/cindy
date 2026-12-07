@@ -244,4 +244,17 @@ describe('private group reply source', () => {
     fireEvent.click(label);
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
+
+  it('jumps to the specific group message when sourceGroup carries a valid messageId', () => {
+    const messageId = '33333333-3333-4333-8333-333333333333';
+    const onSessionNavigate = vi.fn();
+    render(
+      <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+        <MessageSourceLabels sourceGroup={{ groupId: 'g#1', name: 'Design', messageId }} align="start" />
+      </SessionNavigationModeProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.groupSentNamed:Design' }));
+    expect(onSessionNavigate).toHaveBeenCalledWith('/bots/groups/g%231', '/bots/groups/g%231');
+    expect(mocks.navigate).toHaveBeenCalledWith(`/bots/groups/g%231?messageId=${messageId}`);
+  });
 });

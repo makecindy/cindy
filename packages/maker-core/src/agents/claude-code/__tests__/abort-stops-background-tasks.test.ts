@@ -620,7 +620,9 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await waitFor(() => seen.some((event) => event.turnContinuationId !== undefined), 'awaiting background');
       await session.steer('reload the save without restarting');
       await waitFor(() => submitted.length === 2, 'steer accepted once');
-      expect(submitted[1]).toMatchObject({ message: { content: 'reload the save without restarting' } });
+      expect(submitted[1]).toMatchObject({ message: {
+        content: expect.stringMatching(/^reload the save without restarting\n\n---\n\(Steer note: This message arrived during the current turn\.[\s\S]*Do not silently omit either\.\)$/),
+      } });
       expect(handle.listBackgroundTasks?.().map((task) => task.taskId)).toEqual(['worker']);
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();
@@ -3860,6 +3862,26 @@ describe('completed Bash runtime retention', () => {
       expect(handle.countPendingWakeContinuations?.()).toBe(0);
       expect(handle.isTurnRunning?.()).toBe(false);
     } finally { stream.end(); await handle.close(); await collected; }
+  });
+
+  // 依据:后台命令一结束就出了运行登记,任务面板读不到最终输出(用户只能看到「失败」却看不到报错)。
+  // 缺口:之前只覆盖运行中的输出登记。最小失败输入:task_started(带 output_file) → task_notification。
+  it('keeps the output file of an ended background command readable until the session closes', async () => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'bash-ended-output', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    session.onEvent(() => {});
+    try {
+      await session.send('background work');
+      stream.emit({ ...taskStarted('bash', 'local_bash'), output_file: '/tmp/claude/tasks/bash.output' });
+      await waitFor(() => session.listBackgroundTasks().length === 1, 'Bash started');
+      expect(session.findBackgroundTaskOutputFile('bash')).toBe('/tmp/claude/tasks/bash.output');
+      stream.emit(taskNotification('bash', 'failed'));
+      await waitFor(() => session.listBackgroundTasks().length === 0, 'Bash finished');
+      expect(session.findBackgroundTaskOutputFile('bash')).toBe('/tmp/claude/tasks/bash.output');
+      expect(session.findBackgroundTaskOutputFile('unknown')).toBeUndefined();
+    } finally { stream.end(); await session.close(); }
+    expect(session.findBackgroundTaskOutputFile('bash')).toBeUndefined();
   });
 
 });

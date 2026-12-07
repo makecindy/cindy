@@ -140,6 +140,11 @@ export type PrStatusResult =
       branch: string;
       /** 未解决 review thread 数;null = 查询失败 / token 不支持 GraphQL。 */
       unresolvedCount: number | null;
+      /**
+       * Every comment on the request, replies included (GitHub `totalCommentsCount`; GitLab user
+       * notes). Missing on older hosts; null means unavailable, not zero.
+       */
+      commentCount?: number | null;
       /** Missing on older hosts; null means unavailable, not zero. */
       checks?: PrChecksSummary | null;
       /** GitHub mergeStateStatus (CLEAN / DIRTY / BEHIND / BLOCKED …). Missing on older hosts. */
@@ -175,6 +180,7 @@ export type PrStatusResult =
 export type PrStatusFailureReason =
   | 'gh-missing'
   | 'gh-not-logged-in'
+  | 'gh-sso-required'
   | 'glab-missing'
   | 'glab-not-logged-in'
   | 'unsupported'

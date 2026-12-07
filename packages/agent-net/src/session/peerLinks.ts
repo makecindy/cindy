@@ -49,4 +49,15 @@ export type PeerLinks = Pick<DeviceLinkClient,
   connectionFor(peer: string): PeerLinks;
   /** 跨账号用的那条连接（官方中转上就是主连接）。 */
   crossAccountConnection(): PeerLinks;
+  /**
+   * 这个对端在两边各自的链路代次：承载它的那条 Device Link 连接（连同那条连接的代次）和会话层。getPeerLinkGeneration 只给
+   * 其中一边，链路换到另一边、或入站与出站各走一边时单看它分不出换没换过链路；按链路代次缓存结论的业务（如 WOL 记住旧版
+   * 对端不支持）两边一起比。Device Link 客户端本身没有这个方法：它只有一边。
+   */
+  getPeerLinkCounters?(peer: string): {
+    readonly connection: object;
+    readonly connectionEpoch: number;
+    readonly deviceLinkGeneration: number;
+    readonly sessionGeneration: number;
+  };
 };

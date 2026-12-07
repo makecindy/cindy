@@ -4,8 +4,7 @@ import os from 'node:os';
 import { ipcMain } from 'electron';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { ServerApiError } from '../serverApiClient.desktop.js';
-import { isPluginMarketPassthroughErrorCode } from './api.js';
+import { pluginMarketIpcError } from './ipcError.js';
 import {
   isGhostInstallApprovalToken,
   type GhostManifest,
@@ -29,6 +28,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
+import { pluginMarketServerIconCache } from './serverIconCacheHost.js';
 import {
   getPluginMarketService as service,
   type PluginIdleUpgradeRuntimeConfig,
@@ -192,6 +192,14 @@ export function notifyPluginIdleSystemResume(): void {
   service().notifyIdleSystemResume();
 }
 
+export function notifyPluginIdleScreenLocked(): void {
+  service().notifyIdleScreenLocked();
+}
+
+export function notifyPluginEngineIdle(runtimeId: string): void {
+  service().notifyPluginEngineIdle(runtimeId);
+}
+
 export function notifyPluginIdleOwnerChanged(): void {
   service().notifyIdleOwnerChanged();
 }
@@ -209,10 +217,8 @@ async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
   } catch (error) {
-    if (isIpcError(error)) throw error;
-    if (error instanceof ServerApiError && isPluginMarketPassthroughErrorCode(error.code)) {
-      throwIpcError(error.code, 'Plugin market operation failed');
-    }
+    const converted = pluginMarketIpcError(error);
+    if (converted) throw converted;
     log.warn('plugin market IPC failed', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -220,10 +226,33 @@ async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
+export interface PluginMarketIpcOptions {
+  /**
+   * 附着在 Host 上的客户端窗口：Host 才是插件事实的权威。评价族通道由 4C-2 的 Host
+   * 绑定提供，本地不得再用本机的安装快照与 token 计算安装状态。
+   */
+  readonly hostAttached?: boolean;
+}
+
+/**
+ * 评价族在附着模式下必须显式拒绝，而不是回落到桌面本地 service。
+ * 本地 service 会按本机安装快照与本地 token 计算 installedVersion / canReadOwnReview。
+ */
+export const HOST_SERVED_REVIEW_CHANNELS = [
+  'plugin-market:review-target',
+  'plugin-market:reviews',
+  'plugin-market:my-review',
+] as const;
+
+function unsupportedOnAttachedHost(channel: string): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', channel + ' is served by the attached Host');
+}
+
 /** 注册 renderer 可用的只读市场与显式安装/卸载写路径。 */
-export function registerPluginMarketIpc(): void {
+export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): void {
   if (registered) return;
   registered = true;
+  const hostAttached = options.hostAttached === true;
   setGhostUninstallLedgerPreparer((ghostId) =>
     service().prepareLocalUninstallTracking(ghostId),
   );
@@ -278,6 +307,7 @@ export function registerPluginMarketIpc(): void {
   });
   ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:review-target');
     const raw = requireObject(request);
     const target = raw.instanceId !== undefined
       ? { instanceId: requireString(raw.instanceId, 'instanceId') }
@@ -291,10 +321,12 @@ export function registerPluginMarketIpc(): void {
   };
   ipcMain.handle('plugin-market:reviews', (event, target: unknown, cursor: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews');
     return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
   });
   ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:my-review');
     return invokePluginMarket(() => service().myReview(reviewTarget(target)));
   });
   ipcMain.handle('plugin-market:put-my-review', (event, target: unknown, input: unknown) => {
@@ -310,10 +342,6 @@ export function registerPluginMarketIpc(): void {
   ipcMain.handle('plugin-market:delete-my-review', (event, target: unknown) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
-  });
-  ipcMain.handle('plugin-market:author-usage', (event, pluginId: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));
   });
   ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -528,5 +556,23 @@ export function registerPluginMarketIpc(): void {
   ipcMain.handle('plugin-market:git-preflight', (event) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().gitPreflight());
+  });
+  ipcMain.handle('plugin-market:cached-server-icon', (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(payload);
+    const sha256 = requireString(body.sha256, 'sha256');
+    const variant = body.variant === 'thumb' || body.variant === 'full' ? body.variant : null;
+    const url = body.url === undefined || body.url === null
+      ? null
+      : requireString(body.url, 'url');
+    if (!/^[0-9a-f]{64}$/.test(sha256) || !variant || (url !== null && url.length > 2048)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin market server icon request');
+    }
+    return pluginMarketServerIconCache.resolve({
+      sha256,
+      variant,
+      url,
+      fetch: body.fetch === true,
+    });
   });
 }

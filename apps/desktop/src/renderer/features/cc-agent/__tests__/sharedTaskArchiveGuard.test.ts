@@ -44,7 +44,8 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   const preflight = vi.fn(async (_id: string, _deviceId?: string | null): Promise<string> => 'clean');
   const confirmDialog = vi.fn(async () => true);
   const bindings = {
-    window: { electronAPI: { sharedTask: { account }, binding: { resolveSession: async () => ({ attached: false }) } } },
+    window: { electronAPI: { sharedTask: { account } } },
+    readBindingActionState: vi.fn().mockResolvedValue('unbound'),
     toast, t: (key: string) => key, sharedTaskErrorKey: () => 'sharedTask.retry',
     sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
     runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
@@ -209,7 +210,7 @@ describe('sidebar inbox Done with a bound automation', () => {
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
     const handler = callback('handleActionClick', {
-      window: { electronAPI: { binding: { resolveSession: async () => ({ attached: false }) } } },
+      readBindingActionState: vi.fn().mockResolvedValue('unbound'),
       toast, t: (key: string) => key,
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
@@ -384,7 +385,7 @@ describe('archive preserves the current task until preflight and confirmation fi
     const setConfirm = vi.fn();
     const confirmDialog = vi.fn(() => decision.promise);
     const resolvePreflight = vi.fn(() => preflight.promise);
-    const attachment = vi.fn(async () => ({ attached: false }));
+    const attachment = vi.fn(async (): Promise<'unbound' | 'unavailable' | 'attached'> => 'unbound');
     const schedules = vi.fn(async () =>
       new Map(
         scheduleNames.length > 0
@@ -392,7 +393,7 @@ describe('archive preserves the current task until preflight and confirmation fi
           : [],
       ));
     const bindings = {
-      window: { electronAPI: { binding: { resolveSession: attachment } } },
+      readBindingActionState: attachment,
       toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn() }, t: (key: string) => key,
       sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
       runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
@@ -488,14 +489,14 @@ describe('archive preserves the current task until preflight and confirmation fi
   // observable; existing confirmation cases start after those checks settled.
   it('sidebar samples the worktree after attachment and schedule lookup settle', async () => {
     const h = archiveHarness(entrypoints[0]!);
-    const attachment = deferred<{ attached: boolean }>();
+    const attachment = deferred<'unbound'>();
     const schedules = deferred<Map<string, { id: string; name: string; deviceId: string; deletable: boolean }[]>>();
     h.attachment.mockReturnValueOnce(attachment.promise);
     h.schedules.mockReturnValueOnce(schedules.promise);
     const pending = h.archive();
     expect(h.attachment).toHaveBeenCalled();
     expect(h.resolvePreflight).not.toHaveBeenCalled();
-    attachment.resolve({ attached: false });
+    attachment.resolve('unbound');
     await vi.waitFor(() => expect(h.schedules).toHaveBeenCalled());
     expect(h.resolvePreflight).not.toHaveBeenCalled();
     schedules.resolve(new Map());

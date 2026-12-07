@@ -1,3 +1,4 @@
+import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 /**
  * 首页伙伴段的一行（伙伴与群聊共用，对齐任务行的几何）：固定 78 高；44 头像距左 16，文字列从 72 开始，
@@ -7,10 +8,13 @@ import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
  * 伙伴与群聊的头像右下角共用实心状态点，待确认也通过预览前缀呈现。见 apps/mobile/docs/mobile-design-guide.md §3 的列表节奏例外。
  */
 import type { ReactElement, ReactNode } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { useMinuteNow } from '@/utils/useMinuteNow';
+import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
 
 export const COMPANION_ROW_HEIGHT = 78;
@@ -19,7 +23,7 @@ export const COMPANION_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
 export const COMPANION_ROW_DOT_SIZE = TEAMMATE_AVATAR.dot;
 const LEFT_INSET = spacing.lg;
 
-export type CompanionRowTrailing = { kind: 'time'; text: string } | { kind: 'working' };
+export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind: 'working' };
 
 export function CompanionListRow({
   avatar, title, titleBadge, device, trailing, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
@@ -50,19 +54,25 @@ export function CompanionListRow({
   testID?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }}
-    disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, pressed && !disabled && styles.pressed]} testID={testID}>
+  const { i18n } = useTranslation();
+  const date = trailing.kind === 'time' && trailing.timestamp !== undefined ? new Date(trailing.timestamp) : undefined;
+  const validDate = date && Number.isFinite(date.getTime()) ? date : undefined;
+  const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
+  const hasInlineSuffix = Boolean(titleBadge || device);
+  const fillsTitleRow = !titleBadge || Boolean(device);
+  return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled }}
+    disabled={disabled} onPress={onPress} rowStyle={styles.row} style={({ pressed }) => pressed && !disabled && styles.pressed} testID={testID}>
     <View style={styles.avatar}>{avatar}</View>
     <View style={[styles.body, !last && styles.divider]}>
       <View style={styles.titleRow}>
-        <Text numberOfLines={1} style={styles.title}>{title}</Text>
+        <Text numberOfLines={1} style={[styles.title, !hasInlineSuffix && styles.titleFill]}>{title}</Text>
         {titleBadge}
-        {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
-        <View style={styles.spacer} />
+        {device ? <Text numberOfLines={1} style={[styles.device, styles.deviceFill]}>{`· ${device}`}</Text> : null}
+        <View style={fillsTitleRow ? styles.trailingGap : styles.spacer} />
         <View style={styles.trailing}>
           {trailing.kind === 'working'
             ? <SessionRightSpinner testID="companion.row.working" />
-            : <Text numberOfLines={1} style={styles.time}>{trailing.text}</Text>}
+            : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
         </View>
       </View>
       <View style={styles.previewRow}>
@@ -79,7 +89,15 @@ export function CompanionListRow({
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
     </View>
-  </Pressable>;
+  </HomeReadingRow>;
+}
+
+function CompanionTime({ iso }: { iso: string }) {
+  const styles = useThemedStyles(makeStyles);
+  useMinuteNow();
+  return <Text numberOfLines={1} style={styles.time}>
+    {formatRemoteSessionSidebarTime(iso)}
+  </Text>;
 }
 
 /** Presence dot on the avatar's bottom-right, ringed with the page surface (desktop BotConnectionStatus). */
@@ -100,9 +118,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: lineHeight.listTitle },
   // Home list rhythm exception (mobile guide §3): 18/28 title, 15/26 preview, 13/22 metadata.
   title: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.medium },
+  // Fill remaining width when no inline badge/device suffix follows, avoiding zero-slack intrinsic truncation on Android Fabric.
+  titleFill: { flex: 1, minWidth: 0 },
   // Aligned to the title line (alignment exception): the name keeps its width, the computer name truncates first.
   device: { flexShrink: 3, color: colors.textTertiary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.regular },
+  deviceFill: { flexGrow: 1, minWidth: 0 },
   spacer: { flexGrow: 1, minWidth: spacing.sm },
+  trailingGap: { width: spacing.sm },
   trailing: { minWidth: COMPANION_ROW_DOT_SIZE, alignItems: 'flex-end', justifyContent: 'center' },
   time: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.regular, fontVariant: ['tabular-nums'] },
   previewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, height: lineHeight.subtitle },

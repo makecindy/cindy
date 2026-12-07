@@ -15,7 +15,7 @@ import {
 } from "@cindy/maker-shared/project-alias-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
-import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check, Monitor } from "lucide-react-native";
+import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import {
@@ -24,7 +24,7 @@ import {
   isProjectImage,
   isProjectImageDraft,
   PROJECT_EMOJIS,
-  PROJECT_SYMBOLS,
+  hostProjectSymbols,
   PROJECT_ICON_COLORS,
   parseProjectSymbol,
   parseProjectLetters,
@@ -43,6 +43,7 @@ import {
 } from "@cindy/maker-shared/project-alias-sync";
 import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { LinkedMobileDeviceIcon } from "@/device-link/MobileDeviceIcon";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -549,7 +550,7 @@ export function ProjectSettingsSheet({
     (mode === "emoji" &&
       !!customEmoji &&
       (!validProjectIcon(customEmoji) || customEmoji.includes(":")));
-  const symbols = PROJECT_SYMBOLS.filter((item) =>
+  const symbols = hostProjectSymbols(snapshot?.settingsVersion).filter((item) =>
     `${item.name} ${item.keywords}`
       .toLowerCase()
       .includes(query.toLowerCase().trim()),
@@ -765,7 +766,12 @@ export function ProjectSettingsSheet({
               )}
               <View style={styles.location}>
                 <View style={styles.computer}>
-                  <Monitor size={iconSize.md} color={colors.textSecondary} />
+                  <LinkedMobileDeviceIcon
+                    deviceId={deviceId}
+                    name={deviceName}
+                    size={iconSize.md}
+                    color={colors.textSecondary}
+                  />
                   <Text style={[styles.note, noteColor]}>
                     {deviceName || label("thisComputer")}
                   </Text>

@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { OrcaWorkerPanel } from '@/features/cc-agent/OrcaWorkerPanel';
+import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { useOrcaWorkerAttentionByLeadIds } from '@/features/cc-agent/hooks/useOrcaWorkerAttentionWatcher';
 import { useStopOrcaCollabWithoutNavigation } from '@/features/cc-agent/hooks/useStopOrcaCollab';
 import {
@@ -188,9 +189,11 @@ export function OrcaWorkersTabBody({
 
   const workerPanelProps = {
     leadSessionId: ctx.sessionId,
+    leadBotId: leadSession?.companion?.id ?? null,
     deviceId: ctx.deviceLinkDeviceId,
     agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
     leadPermissionMode: leadSession?.permissionMode ?? null,
+    leadModel: leadModelDefaultFromSession(leadSession),
     sshRemote: !!ctx.remoteHostId,
     viewVisible,
     chatRealtime,

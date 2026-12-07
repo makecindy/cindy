@@ -405,7 +405,10 @@ export function createChatOutboxDelivery(deps: {
         const oldest = previous?.page.messages.reduce<string | undefined>((seq, message) => !seq || BigInt(message.seq) < BigInt(seq) ? message.seq : seq, undefined)
           ?? row.chat!.afterServerSequence;
         const [page, self, actors] = await Promise.all([
-          client.load(room, oldest, row.chat!.input.threadRootId, 0, undefined, previous ? { previous: previous.page, skipMetadata: true } : undefined),
+          client.load(room, oldest, row.chat!.input.threadRootId, 0, undefined, {
+            ...(previous ? { previous: previous.page, skipMetadata: true } : {}),
+            maxBackfillNetworkPages: Number.POSITIVE_INFINITY,
+          }),
           client.me({ allowStale: true, signal: deps.signal }),
           previous ? Promise.resolve(previous.actors) : client.actors().catch(() => []),
         ]);

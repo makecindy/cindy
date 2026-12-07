@@ -57,6 +57,66 @@ const remoteRemovals = vi.hoisted(() => {
   };
 });
 
+/** 本地伙伴名册更新与删除广播的来源。 */
+const botProfilesMock = vi.hoisted(() => {
+  type BotRow = {
+    id: string;
+    status?: string;
+    sessions?: Array<{ id: string; kind: string; role: string; status: string }>;
+  };
+  let loaded = false;
+  let rows: BotRow[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    set(next: BotRow[], isLoaded = true) {
+      rows = next;
+      loaded = isLoaded;
+      for (const listener of listeners) listener();
+    },
+    get: () => rows,
+    hasLoaded: () => loaded,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    reset() {
+      rows = [];
+      loaded = false;
+      listeners.clear();
+    },
+  };
+});
+
+/** 伙伴群聊列表更新与删除广播的来源。 */
+const botGroupsMock = vi.hoisted(() => {
+  let snapshot: { groups: Array<{ id: string }>; loaded: boolean } = { groups: [], loaded: false };
+  const listeners = new Set<() => void>();
+  const removals = new Set<(groupId: string) => void>();
+  return {
+    remove(groupId: string) {
+      for (const listener of removals) listener(groupId);
+    },
+    subscribeRemoval(listener: (groupId: string) => void) {
+      removals.add(listener);
+      return () => removals.delete(listener);
+    },
+    set(groups: Array<{ id: string }>, loaded = true) {
+      snapshot = { groups, loaded };
+      for (const listener of listeners) listener();
+    },
+    snapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    reset() {
+      snapshot = { groups: [], loaded: false };
+      listeners.clear();
+      removals.clear();
+    },
+  };
+});
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -71,6 +131,16 @@ vi.mock('@/lib/sessionsStore', () => ({
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   subscribeRemoteSessionRemoval: remoteRemovals.subscribe,
+}));
+vi.mock('@/features/bots/botStore', () => ({
+  getBotProfiles: () => botProfilesMock.get(),
+  hasLoadedBotProfiles: () => botProfilesMock.hasLoaded(),
+  subscribeBotProfiles: botProfilesMock.subscribe,
+}));
+vi.mock('@/features/bots/botGroupStore', () => ({
+  getBotGroupListSnapshot: () => botGroupsMock.snapshot(),
+  subscribeBotGroups: botGroupsMock.subscribe,
+  subscribeBotGroupRemoval: botGroupsMock.subscribeRemoval,
 }));
 vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -106,6 +176,8 @@ afterEach(() => {
   fullscreenState.isFullscreen = true;
   sessionPatches.clear();
   remoteRemovals.clear();
+  botProfilesMock.reset();
+  botGroupsMock.reset();
   delete (window as Partial<Window>).electronAPI;
 });
 
@@ -163,8 +235,8 @@ describe('ChromeActions fullscreen fallback', () => {
 });
 
 function PathLabel(): React.ReactElement {
-  const { pathname } = useLocation();
-  return <span data-testid="path">{pathname}</span>;
+  const { pathname, search } = useLocation();
+  return <span data-testid="path">{pathname + search}</span>;
 }
 
 function OpenTask({ id }: { id: string }): React.ReactElement {
@@ -172,18 +244,39 @@ function OpenTask({ id }: { id: string }): React.ReactElement {
   return <button onClick={() => navigate(`/cc-agent/${id}`)}>{`open ${id}`}</button>;
 }
 
+function OpenPath({ label, to }: { label: string; to: string }): React.ReactElement {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(to)}>{label}</button>;
+}
+
 function OpenDraft(): React.ReactElement {
   const navigate = useNavigate();
   return <button onClick={() => navigate('/cc-agent/new')}>open draft</button>;
 }
 
-function Harness({ history }: { history: SessionBrowseHistory }): React.ReactElement {
+function Harness({
+  history,
+  ownerKey,
+}: {
+  history: SessionBrowseHistory;
+  ownerKey?: string;
+}): React.ReactElement {
   return (
     <>
-      <SessionHistoryButtons {...useSessionBrowseHistory({ history })} />
+      <SessionHistoryButtons {...useSessionBrowseHistory({ history, ownerKey })} />
       <PathLabel />
       <OpenTask id="b" />
       <OpenTask id="c" />
+      <OpenPath label="open companion" to="/bots/cindy/session/chat-1" />
+      <OpenPath label="open companion base" to="/bots/cindy" />
+      <OpenPath label="open remote companion" to="/bots/remote/mac-2/cindy" />
+      <OpenPath label="open group" to="/bots/groups/g-1" />
+      <OpenPath label="open group 2" to="/bots/groups/g-2" />
+      <OpenPath
+        label="open group notification"
+        to="/bots/groups/g-1?messageId=40000000-0000-4000-8000-000000000001"
+      />
+      <OpenPath label="open direct group" to="/bots/groups/g-1?conversationKind=direct" />
       <OpenDraft />
       {/* CodeMirror 文件编辑器的真实 DOM 形状(FileBodyView 的 PlaintextEditor)。 */}
       <div className="cm-editor">
@@ -360,5 +453,188 @@ describe('session browse history buttons', () => {
     // 焦点回到普通页面 → 同一个组合照旧导航。
     press(defaultCombo('session-history-back').combo);
     await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a'));
+  });
+
+  it('walks back from a companion to an ordinary task and forward into the companion again', async () => {
+    const user = userEvent.setup();
+    botProfilesMock.set([
+      {
+        id: 'cindy',
+        status: 'active',
+        sessions: [{ id: 'chat-1', kind: 'chat', role: 'canonical', status: 'active' }],
+      },
+    ]);
+    renderAt('/cc-agent/a');
+
+    await user.click(screen.getByRole('button', { name: 'open companion' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/cindy/session/chat-1');
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a');
+
+    // Forward returns directly to the companion's canonical chat route without bouncing through /bots/cindy.
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/cindy/session/chat-1');
+    expect(screen.getByRole('button', { name: 'titleBar.historyForwardUnavailable' })).toBeTruthy();
+  });
+
+  it('deduplicates companion base route redirects and preserves remote and group chats on the stack', async () => {
+    const user = userEvent.setup();
+    renderAt('/cc-agent/a');
+
+    // Base route followed by canonical session route collapses to one history slot.
+    await user.click(screen.getByRole('button', { name: 'open companion base' }));
+    await user.click(screen.getByRole('button', { name: 'open companion' }));
+    await user.click(screen.getByRole('button', { name: 'open remote companion' }));
+    await user.click(screen.getByRole('button', { name: 'open group' }));
+    await user.click(screen.getByRole('button', { name: 'open direct group' }));
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/remote/mac-2/cindy');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/cindy');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a');
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/cindy');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/remote/mac-2/cindy');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1?conversationKind=direct');
+  });
+
+  it('keeps hidden groups in back and forward history but forgets deleted groups and companions', async () => {
+    const user = userEvent.setup();
+    botProfilesMock.set([
+      {
+        id: 'cindy',
+        status: 'active',
+        sessions: [{ id: 'chat-1', kind: 'chat', role: 'canonical', status: 'active' }],
+      },
+    ]);
+    botGroupsMock.set([{ id: 'g-1' }]);
+    renderAt('/bots/cindy/session/chat-1');
+
+    await user.click(screen.getByRole('button', { name: 'open group' }));
+    await user.click(screen.getByRole('button', { name: 'open b' }));
+
+    act(() => botGroupsMock.set([]));
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/b');
+
+    act(() => {
+      botProfilesMock.set([]);
+      botGroupsMock.remove('g-1');
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'titleBar.historyBackUnavailable' }),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/b');
+  });
+
+  it('returns to the last companion from an off-stack page and forgets a deleting companion', async () => {
+    const user = userEvent.setup();
+    botProfilesMock.set([
+      {
+        id: 'cindy',
+        status: 'active',
+        sessions: [{ id: 'chat-1', kind: 'chat', role: 'canonical', status: 'active' }],
+      },
+    ]);
+    renderAt('/bots/cindy/session/chat-1');
+
+    // 从栈外页面（/cc-agent/new）点后退，直接回到栈顶伙伴的 canonical 路由。
+    await user.click(screen.getByRole('button', { name: 'open draft' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/new');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/cindy/session/chat-1');
+
+    // 伙伴切到 deleting 状态后，无需等到名册彻底移除即可立即从历史栈摘除。
+    await user.click(screen.getByRole('button', { name: 'open b' }));
+    act(() => {
+      botProfilesMock.set([
+        {
+          id: 'cindy',
+          status: 'deleting',
+          sessions: [{ id: 'chat-1', kind: 'chat', role: 'canonical', status: 'active' }],
+        },
+      ]);
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'titleBar.historyBackUnavailable' }),
+      ).toBeTruthy(),
+    );
+  });
+
+  it('resets seen companion tracking when ownerKey switches without unmounting', async () => {
+    const user = userEvent.setup();
+    const history = createSessionBrowseHistory();
+    botProfilesMock.set([
+      {
+        id: 'cindy',
+        status: 'active',
+        sessions: [{ id: 'chat-1', kind: 'chat', role: 'canonical', status: 'active' }],
+      },
+    ]);
+    const view = render(
+      <MemoryRouter initialEntries={['/bots/cindy/session/chat-1']}>
+        <Harness history={history} ownerKey="owner-1" />
+      </MemoryRouter>,
+    );
+    expect(history.snapshot().ids).toEqual(['/bots/cindy']);
+
+    // 切换账号后清空浏览栈并重置已见伙伴集合：即使新账号尚未拉回名册（空快照），
+    // 也不应把旧账号的 seenLocalBotIds 错当成“新账号删除了 cindy”。
+    botProfilesMock.set([]);
+    view.rerender(
+      <MemoryRouter initialEntries={['/bots/cindy/session/chat-1']}>
+        <Harness history={history} ownerKey="owner-2" />
+      </MemoryRouter>,
+    );
+    expect(history.snapshot().ids).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: 'open b' }));
+    await user.click(screen.getByRole('button', { name: 'open companion' }));
+    expect(history.snapshot().ids).toEqual(['b', '/bots/cindy']);
+
+    act(() => {
+      botProfilesMock.set([]);
+    });
+    expect(history.snapshot().ids).toEqual(['b', '/bots/cindy']);
+  });
+
+  it('walks back and forward across group chats, tasks, and notification jumps without replaying messageId', async () => {
+    const user = userEvent.setup();
+    renderAt('/cc-agent/a');
+
+    // 从通知带 ?messageId=... 进入群聊，切去第二个群聊再切普通任务；后退/前进沿栈还原各群聊。
+    await user.click(screen.getByRole('button', { name: 'open group notification' }));
+    await user.click(screen.getByRole('button', { name: 'open group 2' }));
+    await user.click(screen.getByRole('button', { name: 'open b' }));
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-2');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a');
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-2');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/b');
   });
 });

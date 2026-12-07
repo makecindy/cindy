@@ -33,7 +33,8 @@ describe('listRunningClaudeBashTasks', () => {
         { provider: 'codex', taskId: 'c1', status: 'running', taskType: 'local_bash' },
       ]),
     );
-    expect(tasks).toEqual([{ taskId: 'b1', title: 'pnpm test:unit' }]);
+    // toolUseId 供状态栏「后台命令」浮层取命令原文与开始时间。
+    expect(tasks).toEqual([{ taskId: 'b1', title: 'pnpm test:unit', toolUseId: 'tu-b1' }]);
   });
 
   // 状态栏按种类选文案:有命令仍在工作 →「正在后台工作」;只剩长驻服务 →「后台服务运行中」。

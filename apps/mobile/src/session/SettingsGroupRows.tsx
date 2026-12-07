@@ -67,7 +67,7 @@ export function SettingsGroup({
   return (
     <DisclosureItem style={styles.group} testID={testID}>
       {title ? (
-        <View style={styles.groupTitleRow}>
+        <View style={[styles.groupTitleRow, cardFill && { backgroundColor: cardFill }]}>
           <Text accessibilityRole="header" style={styles.groupTitle}>{title}</Text>
           {titleAccessory}
         </View>
@@ -106,10 +106,11 @@ function SettingsGroupFooter({
   testID?: string;
 }) {
   const styles = useSettingsRowStyles();
+  const cardFill = useContext(SettingsCardFill);
   const lines = messages?.filter((message): message is { text: string; testID?: string } => Boolean(message)) ?? [];
   if (!footer && lines.length === 0 && !footerAction) return null;
   return (
-    <View style={styles.groupFooterStack}>
+    <View style={[styles.groupFooterStack, cardFill && { backgroundColor: cardFill }]}>
       {footer ? <Text style={styles.groupFooter} testID={testID}>{footer}</Text> : null}
       {lines.map((message, index) => (
         <Text accessibilityLiveRegion="polite" key={message.testID ?? index} style={styles.groupFooter} testID={message.testID}>
@@ -192,6 +193,7 @@ export function InfoRow({
  * 可点击信息行:进入子页、轻量编辑或打开外部信息;右侧统一 lg + textTertiary 箭头。
  * 原地执行的动作(检查更新、清空日志)传 chevron={false},不画进入箭头。
  * `lead` 是行首 28–36 的头像或图标;`destructive` 只用于退出、解散这类不可逆动作。
+ * `selected` 只用于宽屏双栏的分类列表:标出右栏正在显示的那一项。
  */
 export function ActionInfoRow({
   accessibilityLabel,
@@ -202,6 +204,7 @@ export function ActionInfoRow({
   label,
   lead,
   onPress,
+  selected,
   testID,
   value = '',
 }: {
@@ -213,6 +216,7 @@ export function ActionInfoRow({
   label: string;
   lead?: ReactNode;
   onPress?(): void;
+  selected?: boolean;
   testID?: string;
   value?: string;
 }) {
@@ -222,10 +226,11 @@ export function ActionInfoRow({
     <Pressable
       accessibilityLabel={accessibilityLabel}
       accessibilityRole={accessibilityRole}
-      accessibilityState={{ disabled }}
+      accessibilityState={selected === undefined ? { disabled } : { disabled, selected }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [styles.row, lead ? styles.mediaRow : null, (pressed || disabled) && styles.pressed]}
+      style={({ pressed }) => [styles.row, lead ? styles.mediaRow : null, selected && styles.selected,
+        (pressed || disabled) && styles.pressed]}
       testID={testID}
     >
       <View style={styles.rowLine}>
@@ -313,6 +318,7 @@ const makeSettingsRowStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { gap: spacing.xs, justifyContent: 'center', minHeight: 52, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   // Rows led by an avatar keep the 52pt rhythm: the avatar, not the padding, sets the height.
   mediaRow: { paddingVertical: spacing.sm },
+  selected: { backgroundColor: colors.surfaceChip },
   rowLine: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
   // 左侧标签可换行(flex 1 + shrink);右侧取值右对齐、不收缩,过长截断在行宽 60% 内。
   rowLabel: { color: colors.textPrimary, flex: 1, flexShrink: 1, fontSize: typeScale.body, fontWeight: fontWeight.medium, lineHeight: lineHeight.body, minWidth: 0 },

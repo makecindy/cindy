@@ -75,6 +75,15 @@ describe('nextResetDeadlineMs', () => {
     expect(quotaResetReads([...sources, remote], NOW + 120_000, NOW + 121_500)).toEqual({
       providers: new Set(['anthropic']), remote: false, periodQuota: false,
     });
+    const stepPlan: MenubarSourceInput = {
+      ...local, id: 'step-plan', providerId: 'step-plan', family: 'stepfun-plan',
+      windows: [{ kind: 'custom', usedPercent: 10, resetsAtMs: null, expiresAtMs: NOW + 30_000, windowMinutes: 0 }],
+    };
+    expect(nextResetDeadlineMs([...sources, stepPlan], NOW)).toBe(NOW + 30_000);
+    expect(nextResetDeadlineMs([...sources, stepPlan], NOW + 30_000)).toBe(NOW + 60_000);
+    expect(quotaResetReads([stepPlan], NOW + 30_000, NOW + 31_500)).toEqual({
+      providers: new Set(), remote: false, periodQuota: false,
+    });
   });
 
   it('returns null when every reset time is already in the past or absent', () => {
