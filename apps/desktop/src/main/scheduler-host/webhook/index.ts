@@ -197,11 +197,18 @@ export class ScheduleWebhookHost {
       isBusy: (id) => scheduler.getInflightCount(id) > 0,
       fire: async (id, webhook, onRunCreated) => {
         // Plugin events never pass the server; they only need the local queue and scheduler.
-        if (this.remote && !this.options.local && !isPluginSource(await scheduler.get(id))) {
-          // Offline disk backlog must observe account release before starting a new run.
-          await this.remote.refresh({ passive: true });
-          if (this.remote.problem(id) === 'released') return {};
-          if (!this.remote.canDeliver(id)) return { deferred: true };
+        const schedule = await scheduler.get(id);
+        if (this.remote && !this.options.local && !isPluginSource(schedule)) {
+          // Managed sources (e.g. GitHub App) have no per-task endpoint and cannot appear in
+          // /endpoints/released; skip per-run management refreshes to avoid amplifying rate limits.
+          if (!isManagedWebhookSource(schedule?.webhookTrigger?.source)) {
+            // Offline disk backlog must observe account release before starting a new run.
+            const refreshed = await this.remote.refresh({ passive: true });
+            if (this.remote.problem(id) === 'released') return {};
+            if (!refreshed || !this.remote.canDeliver(id)) return { deferred: true };
+          } else if (!this.remote.canDeliver(id)) {
+            return { deferred: true };
+          }
         }
         if (this.stopped) return { deferred: true };
         // 接收连接是在某次创建/更新任务的工具调用里打开的，回调会带上那次调用的
