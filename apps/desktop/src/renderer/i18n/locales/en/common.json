@@ -266,9 +266,12 @@
     "retry": "Could not load. Retry",
     "moved": "Task moved",
     "failed": "Could not move the task. Stop it, check the destination directory and retry.",
-    "menuItem": "Continue on another computer…",
     "otherComputers": "Continue on another computer",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Move when this turn ends",
+      "description": "The task can move to {{name}} once this turn ends. You can wait for it or stop it now."
+    },
     "dialog": {
       "title": "Continue on another computer",
       "description": "The task moves to that computer with its conversation and project files, and continues there. The copy on this computer becomes read-only.",
@@ -20201,7 +20204,6 @@
         "moveToProjectFailed": "Failed to move to project",
         "moveToDialogueDone": "Moved to Chat",
         "moveToDialogueFailed": "Failed to move to Chat",
-        "moveToProjectRunningBlocked": "This session is running. Move it after it finishes.",
         "moveToProjectAttachedBlocked": "This session is being controlled remotely. Move it after control ends.",
         "moveToProjectRemoteUnsupported": "Moving remote sessions is not supported yet",
         "moveToProjectWorktreeBlocked": "This session’s working directory is a worktree, so it can’t be moved to another project yet",

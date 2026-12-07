@@ -266,9 +266,12 @@
     "retry": "Laden fehlgeschlagen. Erneut versuchen",
     "moved": "Aufgabe verschoben",
     "failed": "Die Aufgabe konnte nicht verschoben werden. Stoppe sie, prüfe das Zielverzeichnis und versuche es erneut.",
-    "menuItem": "Auf einem anderen Computer fortsetzen…",
     "otherComputers": "Auf einem anderen Computer fortsetzen",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Nach dieser Runde verschieben",
+      "description": "Die Aufgabe kann nach dieser Runde nach {{name}} verschoben werden. Du kannst warten oder sie jetzt stoppen."
+    },
     "dialog": {
       "title": "Auf einem anderen Computer fortsetzen",
       "description": "Die Aufgabe wird mit Unterhaltung und Projektdateien auf diesen Computer verschoben und dort fortgesetzt. Auf diesem Computer ist sie danach schreibgeschützt.",
@@ -20203,7 +20206,6 @@
         "moveToProjectFailed": "Verschieben in Projekt fehlgeschlagen",
         "moveToDialogueDone": "In Chat verschoben",
         "moveToDialogueFailed": "Verschieben in Chat fehlgeschlagen",
-        "moveToProjectRunningBlocked": "Diese Sitzung läuft. Verschiebe sie, sobald sie beendet ist.",
         "moveToProjectAttachedBlocked": "Diese Sitzung wird ferngesteuert. Verschiebe sie, sobald die Fernsteuerung beendet ist.",
         "moveToProjectRemoteUnsupported": "Das Verschieben von Remote-Sitzungen wird noch nicht unterstützt",
         "moveToProjectWorktreeBlocked": "Das Arbeitsverzeichnis dieser Aufgabe ist ein Worktree. Sie kann daher noch nicht in ein anderes Projekt verschoben werden.",

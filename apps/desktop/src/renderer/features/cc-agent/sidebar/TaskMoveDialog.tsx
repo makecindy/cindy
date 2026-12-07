@@ -22,6 +22,7 @@ import {
   taskMoveErrorCode,
   writeTaskMoveAutoContinue,
 } from './taskMoveClient';
+import { moveTaskNow } from './taskMoveDispatch';
 
 // Same action-button treatment as the shared confirm dialog: this dialog paints the
 // confirmation surface, where the default button palette has almost no contrast.
@@ -259,12 +260,15 @@ export function TaskMoveDialog({
     setError('');
     writeTaskMoveAutoContinue(autoContinue);
     try {
-      await requestTaskMove(session, {
-        action: 'start',
-        sessionId: session.id,
-        targetDeviceId: selected.device.deviceId,
-        targetProject: project || null,
-        move: { autoContinue, ...(info?.running ? { whenRunning } : {}) },
+      await moveTaskNow(session.id, session.deviceLinkDeviceId, async () => {
+        if (!current()) return;
+        await requestTaskMove(session, {
+          action: 'start',
+          sessionId: session.id,
+          targetDeviceId: selected.device.deviceId,
+          targetProject: project || null,
+          move: { autoContinue, ...(info?.running ? { whenRunning } : {}) },
+        });
       });
       if (current()) onDismiss();
     } catch (e) {

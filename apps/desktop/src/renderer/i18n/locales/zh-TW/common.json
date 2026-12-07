@@ -266,9 +266,12 @@
     "retry": "載入失敗，重試",
     "moved": "任務已移動",
     "failed": "無法移動任務。請停止任務，檢查目標目錄後重試。",
-    "menuItem": "在另一台電腦繼續…",
     "otherComputers": "在另一台電腦繼續",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "這一輪結束後再移",
+      "description": "這一輪結束後才能移到 {{name}}。可以等它結束，也可以立即停止。"
+    },
     "dialog": {
       "title": "在另一台電腦繼續",
       "description": "任務會連同對話和專案檔案移到那台電腦，並在那裡繼續。這台電腦上的任務將變為唯讀。",
@@ -20100,7 +20103,6 @@
         "moveToProjectFailed": "移動到專案失敗",
         "moveToDialogueDone": "已移到對話",
         "moveToDialogueFailed": "移到對話失敗",
-        "moveToProjectRunningBlocked": "任務正在執行，結束後再移動",
         "moveToProjectAttachedBlocked": "任務正在被接管，結束接管後再移動",
         "moveToProjectRemoteUnsupported": "暫不支援移動遠端任務",
         "moveToProjectWorktreeBlocked": "此任務的工作目錄是 worktree，暫不支援移動到其他專案",

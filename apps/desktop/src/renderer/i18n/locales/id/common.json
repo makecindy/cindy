@@ -266,9 +266,12 @@
     "retry": "Gagal memuat. Coba lagi",
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
-    "menuItem": "Lanjutkan di komputer lain…",
     "otherComputers": "Lanjutkan di komputer lain",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Pindahkan setelah giliran ini selesai",
+      "description": "Tugas bisa dipindahkan ke {{name}} setelah giliran ini selesai. Kamu bisa menunggu atau menghentikannya sekarang."
+    },
     "dialog": {
       "title": "Lanjutkan di komputer lain",
       "description": "Tugas dipindahkan ke komputer itu beserta percakapan dan file proyeknya, lalu dilanjutkan di sana. Di komputer ini tugas menjadi hanya baca.",
@@ -20186,7 +20189,6 @@
         "moveToProjectFailed": "Gagal memindahkan ke proyek",
         "moveToDialogueDone": "Dipindahkan ke Obrolan",
         "moveToDialogueFailed": "Gagal memindahkan ke Obrolan",
-        "moveToProjectRunningBlocked": "Sesi sedang berjalan. Pindahkan setelah selesai.",
         "moveToProjectAttachedBlocked": "Sesi sedang diambil alih dari jarak jauh. Pindahkan setelah kontrol jarak jauh berakhir.",
         "moveToProjectRemoteUnsupported": "Memindahkan sesi jarak jauh belum didukung",
         "moveToProjectWorktreeBlocked": "Direktori kerja sesi ini adalah worktree, jadi belum bisa dipindahkan ke proyek lain",
