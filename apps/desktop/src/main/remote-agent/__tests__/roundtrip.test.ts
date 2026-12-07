@@ -1743,6 +1743,10 @@ describe('remote agent round trip', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('uses the bound %s route and saved budget for a model switch', async (agentKind) => {
     const modelCalls: unknown[][] = [];
     const nativeSwitch = vi.fn(async () => ({ model: 'small-window', effort: null, fastMode: false as const }));
+    const previewModelSwitch = vi.fn(async (_model: string, opts?: { providerId?: string | null }) => ({
+      action: opts?.providerId === 'bound-route' ? 'hot' as const : 'unavailable' as const,
+      targetContextWindow: 800_000, windowVerified: true,
+    }));
     const settle = vi.fn((_kind: string, providerId: string | null, model: string, budget: number): number | null =>
       providerId === 'bound-route' ? Math.min(budget, model === 'small-window' ? 200_000 : 800_000) : null);
     const host = createRemoteAgentHost({
@@ -1750,12 +1754,15 @@ describe('remote agent round trip', () => {
       startHosted: async (input) => {
         hostInputs.push(input);
         return { ...fakeHostedAgent(input), async setModel(...args: unknown[]) { modelCalls.push(args); },
-          async requiresModelSwitchRebuild() { return false; }, applyHostedRuntimeSelection: nativeSwitch };
+          async requiresModelSwitchRebuild() { return false; }, applyHostedRuntimeSelection: nativeSwitch, previewModelSwitch };
       },
       settleContextWindowBudget: settle,
       readHostedSessionProvider: () => 'bound-route',
       providerAccess: {
-        resolve: async (_kind, _model, providerId) => providerId === 'route-alias' ? 'bound-route' : providerId ?? 'open-route',
+        resolve: async (_kind, _model, providerId) => {
+          if (providerId === 'closed-route') return null;
+          return providerId === 'route-alias' ? 'bound-route' : providerId ?? 'open-route';
+        },
         isAllowed: () => true,
       },
       runtimeSelectionDeviceId: () => 'agent-computer',
@@ -1778,6 +1785,8 @@ describe('remote agent round trip', () => {
       const selection = { providerId: 'bound-route', remoteRuntimeAxes: { effort: null, fastMode: false } };
       expect(await handle.requiresModelSwitchRebuild!('small-window', selection)).toBe(true);
       expect(settle).toHaveBeenLastCalledWith(agentKind, 'bound-route', 'small-window', 1_000_000);
+      await expect(handle.requiresModelSwitchRebuild!('m', { providerId: 'closed-route', contextWindowBudget: null }))
+        .rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
       if (agentKind !== 'pi') {
         await expect(handle.setModel!('small-window', selection)).rejects.toThrow('requires restarting');
         expect(nativeSwitch).not.toHaveBeenCalled();
@@ -1795,12 +1804,22 @@ describe('remote agent round trip', () => {
           await reopened.close({ reason: 'navigation' });
         }
       } else {
+        await expect(handle.previewModelSwitch!('m', { providerId: 'closed-route', contextWindowBudget: null }))
+          .rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+        expect(previewModelSwitch).not.toHaveBeenCalled();
+        for (const options of [{}, { contextWindowBudget: 500_000 }, { contextWindowBudget: null }]) {
+          await expect(handle.previewModelSwitch!('m', { providerId: 'route-alias', ...options }))
+            .resolves.toMatchObject({ action: 'hot' });
+          expect(previewModelSwitch).toHaveBeenLastCalledWith('m', {
+            providerId: 'bound-route', contextWindowBudget: options.contextWindowBudget === undefined ? 800_000 : options.contextWindowBudget,
+          });
+        }
         await handle.setModel!('small-window', { contextWindowBudget: 500_000 });
         expect(modelCalls.at(-1)).toEqual(['small-window', { contextWindowBudget: 200_000 }]);
         await handle.setModel!('m');
         expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: 500_000 }]);
-        await handle.setModel!('m', { contextWindowBudget: null });
-        expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: null }]);
+        await handle.setModel!('m', { providerId: 'route-alias', contextWindowBudget: null });
+        expect(modelCalls.at(-1)).toEqual(['m', { providerId: 'bound-route', contextWindowBudget: null }]);
         expect(await handle.requiresModelSwitchRebuild!('m', { providerId: 'route-alias', contextWindowBudget: 500_000 })).toBe(true);
         expect(settle).toHaveBeenLastCalledWith('pi', 'bound-route', 'm', 500_000);
       }

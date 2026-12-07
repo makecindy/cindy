@@ -731,6 +731,10 @@ function failProviderNotAllowed(): never {
   fail('REMOTE_AGENT_PROVIDER_NOT_ALLOWED', 'this provider is not allowed for remote use on this computer');
 }
 
+function isModelSwitchProbe(method: RemoteAgentMethod): boolean {
+  return method === 'requiresModelSwitchRebuild' || method === 'previewModelSwitch';
+}
+
 function readRemoteRuntimeAxes(value: unknown): {
   effort: Parameters<NonNullable<AgentSessionHandle['setEffort']>>[0] | null;
   fastMode: boolean | 'ultrafast';
@@ -3559,7 +3563,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         && deps.groupRelay?.isMemberAllowed?.(run.providerId, relay.member.memberKey) === false) {
         fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
       }
-      if (method === 'setModel') {
+      if (method === 'setModel' || isModelSwitchProbe(method)) {
         // 来源钉在分享的供应商上(本机按分享的那个供应商核对模型)，转给那台时换成那台上的这个供应商。
         const opts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] as Record<string, unknown> : {};
         if (access) {
@@ -3867,8 +3871,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       // 换模型时显式换来源(含 null = 默认)要落到开放的供应商上，只换模型则沿用当前来源。
       // 受邀者每次换模型都复核：来源钉在分享的供应商上(没带来源也显式带上)，且它要提供这个模型。
       if (method === 'send') bindCompanyUsage(run);
-      let nextProviderId: string | undefined;
-      let resolvedModelProvider: string | undefined;
+      let targetProviderId: string | undefined;
       let runtimeAxes: ReturnType<typeof readRemoteRuntimeAxes>;
       const pluginEngineRun = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
       // 插件引擎：来源就是引擎本身，不能换来源；关掉「允许被远程调用」或插件停用后不再开始新的一轮，也不再换模型。
@@ -3891,42 +3894,44 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
         fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
       }
-      const modelProbe = method === 'requiresModelSwitchRebuild' || method === 'previewModelSwitch';
+      const modelProbe = isModelSwitchProbe(method);
       const targetOptions = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1])
         ? args[1] as Record<string, unknown> : undefined;
-      const currentWindow = run.contextWindowBudget;
-      const supplied = targetOptions?.contextWindowBudget;
-      const requestedWindow = supplied === null ? null : normalizeContextWindowBudget(supplied) ?? currentWindow?.requested ?? null;
-      if (access && (method === 'setModel' || (run.trust === 'owner' && modelProbe))) {
+      if (access && (method === 'setModel' || modelProbe)) {
         const explicitProvider = targetOptions !== undefined && 'providerId' in targetOptions;
         const requested = explicitProvider ? targetOptions.providerId : run.providerId;
         const model = typeof args[0] === 'string' ? args[0] : '';
         runtimeAxes = run.trust === 'owner' && method !== 'previewModelSwitch'
           ? readRemoteRuntimeAxes(targetOptions?.remoteRuntimeAxes)
           : undefined;
-        if (method === 'setModel' || runtimeAxes || (modelProbe && explicitProvider && currentWindow && requestedWindow !== null)) {
+        if (method === 'setModel' || runtimeAxes || explicitProvider || run.trust === 'guest') {
           const resolved = await access.resolve(
             builtinKindOf(run.kind), model, typeof requested === 'string' ? requested : null,
             run.controller, run.sessionId, runtimeAxes ? { runtimeAxes } : undefined,
           );
           if (!resolved) failProviderNotAllowed();
-          if (explicitProvider) resolvedModelProvider = resolved;
-          if (method === 'setModel' && (explicitProvider || run.trust === 'guest')) {
-            nextProviderId = resolved;
-            callArgs = [args[0], { ...targetOptions, providerId: resolved }, ...args.slice(2)];
-          }
+          if (explicitProvider || run.trust === 'guest') targetProviderId = resolved;
         }
       }
+      const nextProviderId = method === 'setModel' ? targetProviderId : undefined;
+      const currentWindow = run.contextWindowBudget;
       let nextWindow: Run['contextWindowBudget'];
-      if (currentWindow && (method === 'setModel' || modelProbe) && typeof args[0] === 'string') {
-        const provider = resolvedModelProvider ?? (typeof targetOptions?.providerId === 'string'
-          ? targetOptions.providerId : boundProvider(run));
-        const applied = settleRunWindow(run, args[0], provider, requestedWindow);
-        nextWindow = { requested: requestedWindow, applied };
-        if (requestedWindow !== null || currentWindow.applied !== null || supplied !== undefined) {
-          callArgs = [args[0], { ...targetOptions,
-            ...(nextProviderId || resolvedModelProvider ? { providerId: nextProviderId ?? resolvedModelProvider } : {}),
-            contextWindowBudget: applied,
+      if ((method === 'setModel' || modelProbe) && typeof args[0] === 'string') {
+        let budgetOptions: { contextWindowBudget?: number | null } | undefined;
+        if (currentWindow) {
+          const supplied = targetOptions?.contextWindowBudget;
+          const requested = supplied === null ? null : normalizeContextWindowBudget(supplied) ?? currentWindow.requested;
+          const provider = targetProviderId ?? (typeof targetOptions?.providerId === 'string'
+            ? targetOptions.providerId : boundProvider(run));
+          const applied = settleRunWindow(run, args[0], provider, requested);
+          nextWindow = { requested, applied };
+          if (requested !== null || currentWindow.applied !== null || supplied !== undefined) {
+            budgetOptions = { contextWindowBudget: applied };
+          }
+        }
+        if (targetProviderId || budgetOptions) {
+          callArgs = [args[0], { ...targetOptions, ...budgetOptions,
+            ...(targetProviderId ? { providerId: targetProviderId } : {}),
           }, ...args.slice(2)];
         }
       }
