@@ -28,6 +28,7 @@ import {
   updateCustomProvider,
 } from '@/lib/customProviders';
 import { resetModelVisibilities } from '@/state/modelVisibilityPrefs';
+import type { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { localProvidersPageApi, ProvidersPageApiContext, type ProvidersPageApi } from './providersPageApi';
 import { useProviderSubscriptionCard } from './useProviderSubscriptionCard';
 import { useProviderTasksInUse } from './useProviderTasksInUse';
@@ -72,6 +73,8 @@ export const SOURCE_PROVIDERS_PAGE_FEATURES = [
   'accountUsage',
   'shareReceived',
   'shareJoin',
+  'byokRefresh',
+  'modelSettings',
 ] as const;
 
 export type ProvidersPageFeature =
@@ -87,6 +90,8 @@ export interface ProvidersPageSourceApi extends ProvidersPageApi {
     fetchModelsForRefresh: typeof fetchCustomProviderModelsForRefresh;
   };
   resetModelVisibilities: typeof resetModelVisibilities;
+  /** Reads account usage on the source's device; absent on this computer, which reads its own. */
+  accountUsage?: Parameters<typeof useProviderAccountUsage>[4];
 }
 
 /**
@@ -122,9 +127,9 @@ export interface ProvidersPageHooks {
   useXdAssetPrimaryAction: typeof useXdAssetPrimaryAction;
 }
 
-/** Where the providers page reads and writes. Only this computer for now. */
+/** Where the providers page reads and writes: this computer, or another device of the account. */
 export interface ProvidersPageSource {
-  target: { kind: 'local' };
+  target: { kind: 'local' } | { kind: 'remote'; deviceId: string };
   api: ProvidersPageSourceApi;
   hooks: ProvidersPageHooks;
   /** Whether the page shows a part. Fixed for the source, like its hooks. */

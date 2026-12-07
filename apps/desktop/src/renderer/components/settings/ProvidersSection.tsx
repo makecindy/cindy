@@ -692,7 +692,7 @@ function ManagedProviderHeader({
           ? { kind: 'connected' }
           : { kind: 'neutral', label: t(`settings.providers.byok.${state}`) }
       }
-      primaryAction={byok ? {
+      primaryAction={byok && can('byokRefresh') ? {
         label: t('settings.providers.byok.refresh'),
         onClick: () => void refresh(),
         disabled: busy,
@@ -989,7 +989,7 @@ function DetailHeader({
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [&>*]:shrink-0"
       >
         {detail && <div className="px-5 pb-4">{detail}</div>}
-        {provider?.subscriptionFastPolicy && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} /></div>}
+        {provider?.subscriptionFastPolicy && can('modelSettings') && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} /></div>}
         {/* Pooled subscription accounts show the provider card in the default account's row. */}
         {subscriptionPool && subscriptionKind && can('subscriptionAccounts') && (
           <SubscriptionAccountsSection
@@ -1019,7 +1019,7 @@ function DetailHeader({
               {usageCard}
             </div>
           ) : can('accountUsage') ? (
-            <ProviderAccountUsageModule provider={provider} />
+            <ProviderAccountUsageModule provider={provider} reader={pageApi.accountUsage} />
           ) : null)}
         {children}
       </div>
@@ -1088,7 +1088,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   const actionLabel = login.current ? 'settings.providers.button.cancel'
     : connected ? (can('disconnect') ? 'settings.providers.button.disconnect' : undefined)
     : poolUnknown ? 'subscriptionAccounts.signIn.retry'
-    : signIn ? 'subscriptionAccounts.login' : undefined;
+    : signIn && can('setup') ? 'subscriptionAccounts.login' : undefined;
   const act = async () => {
     if (poolUnknown && !login.current) {
       // Re-read only; a recovered account announces itself to the account list as well.
@@ -1288,7 +1288,7 @@ function AnthropicHeader({
         fallback: t('settings.providers.anthropic.subtitle'),
       })}
       status={status}
-      primaryAction={connected && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       provider={provider}
     />
   );
@@ -1452,7 +1452,7 @@ function OpenAiHeader({
           : t('settings.providers.openai.subtitle')
       }
       status={status}
-      primaryAction={connected && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       provider={provider}
       detail={recoveryDetail}
     />
@@ -1605,7 +1605,7 @@ function XaiHeader({
         fallback: t('settings.providers.xai.subtitle'),
       })}
       status={status}
-      primaryAction={connected && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       provider={provider}
     />
   );
@@ -1783,7 +1783,7 @@ function GenericOAuthHeader({
             : t('settings.providers.genericOAuth.subtitle')
       }
       status={status}
-      primaryAction={connected && !reconnectRequired && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected && !reconnectRequired ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       editAction={
         onEdit
           ? {
@@ -4539,6 +4539,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           />
                         )}
                         <UnifiedModelList
+                          readOnly={!can('modelSettings')}
                           provider={selectedBorrow.borrowed ? { ...modelsProvider, connected: true } : modelsProvider}
                           onAddSpeechModels={can('speechModels') && providerSpeechSetup(effectiveSelected) ? () => {
                             setSpeechProvider({ provider: effectiveSelected, owner: dataOwnerId, generation: ownerGeneration });
@@ -4611,6 +4612,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           </div>
                         )}
                         <UnifiedModelList
+                          readOnly={!can('modelSettings')}
                           key={effectiveSelected.id + ':gemini-images'}
                           provider={{
                             ...geminiImages,
