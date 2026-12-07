@@ -13,7 +13,8 @@
  *   - All curves & durations derive from --motion-* / --motion-ease-* tokens
  *     (zero raw cubic-bezier literals, zero infinite loops).
  *   - Respects prefers-reduced-motion, [data-cindy-reduced-motion="true"], and
- *     disabled controls (:disabled / aria-disabled="true").
+ *     disabled controls (:disabled / aria-disabled="true", checked in
+ *     sidebarIconMotion.ts before a control starts playing).
  */
 
 /* ── 1. Genuine two-state geometry (kept under reduced motion) ── */
@@ -221,21 +222,23 @@
     100% { opacity: 1; transform: scale(1); stroke-dasharray: 26; stroke-dashoffset: 0; }
   }
 
-  /* ── 5. Scoped hover & focus triggers (top-left zone only) ───────────── */
-  [data-sidebar-icon-motion] button[data-menu-open='false']:hover:not(:disabled):not([aria-disabled='true']) .lucide-menu {
+  /* ── 5. Scoped triggers (top-left zone only) ─────────────────────────────
+     sidebarIconMotion.ts sets [data-icon-motion] on hover / focus and clears it
+     once these keyframes finish, so leaving mid-way never snaps an icon back. */
+  [data-sidebar-icon-motion] button[data-menu-open='false'][data-icon-motion] .lucide-menu {
     & line { animation: sb-dash-pulse calc(var(--motion-base) * 2.3) var(--d, 0ms) 1; }
     & line:nth-child(2) { --cut: 2; }
     & line:nth-child(1) { --cut: 5.6; --d: calc(var(--motion-instant) * 0.75); }
     & line:nth-child(3) { --cut: 9.2; --d: calc(var(--motion-instant) * 1.5); }
   }
 
-  [data-sidebar-icon-motion='trigger']:is(:hover, :focus-within) .lucide-search,
-  [data-sidebar-icon-motion] :is(button, [role='menuitem']):is(:hover, [data-highlighted]):not(:disabled):not([aria-disabled='true']) .lucide-search {
+  [data-sidebar-icon-motion='trigger'][data-icon-motion] .lucide-search,
+  [data-sidebar-icon-motion] :is(button, [role='menuitem'])[data-icon-motion] .lucide-search {
     transform-origin: center;
     animation: sb-search-bounce calc(var(--motion-base) * 3.1) 1;
   }
 
-  [data-sidebar-icon-motion] :is(button, [role='menuitem']):is(:hover, [data-highlighted]):not(:disabled):not([aria-disabled='true']) {
+  [data-sidebar-icon-motion] :is(button, [role='menuitem'])[data-icon-motion] {
     & .lucide-arrow-left { --dx: -2px; animation: sb-shift calc(var(--motion-base) * 2.1) 1; }
     & .lucide-arrow-right { --dx: 2px; animation: sb-shift calc(var(--motion-base) * 2.1) 1; }
     & .lucide-circle-plus :is(path:nth-child(2), path:nth-child(3)) {
@@ -270,6 +273,7 @@
       & .db-tier-3 .db-inner-rim { animation: sb-db-rim calc(var(--motion-base) * 1.7) calc(var(--motion-instant) * 0.65) 1; }
     }
     & .lucide-folder-open-motion {
+      & .folder-back-layer { mask: var(--folder-front-mask); }
       & .folder-back { animation: sb-folder-back calc(var(--motion-base) * 2.8) 1; }
       & :is(.folder-front, .folder-mask-cut) { animation: sb-folder-flap calc(var(--motion-base) * 2.8) 1; }
     }

@@ -1,4 +1,4 @@
-import { forwardRef, useId } from 'react';
+import { forwardRef, useId, type CSSProperties } from 'react';
 import type { LucideIcon, LucideProps } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -9,6 +9,8 @@ import { cn } from '@/lib/utils';
  * 静息与减弱动效态仅显示原始闭合外框（.folder-back），完全不改变原始形态；
  * 悬停时通过实时同步的 SVG <mask> 遮挡后壁，前盖沿底边轴线向前倾开成 3D 透视
  * 开口形态，随后平滑合拢归位，不滞留变形，纯单色零填色、明暗主题通配。
+ * 遮罩只在动效播放期间挂上（sidebar-icon-motion.css 读取 --folder-front-mask）：
+ * 静息时遮罩全白、不改变画面，不挂可省去每次重绘的离屏合成。
  */
 export const FolderOpenMotionIcon: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(
   function FolderOpenMotionIcon(
@@ -70,7 +72,10 @@ export const FolderOpenMotionIcon: LucideIcon = forwardRef<SVGSVGElement, Lucide
           </mask>
         </defs>
 
-        <g mask={`url(#${frontMaskId})`}>
+        <g
+          className="folder-back-layer"
+          style={{ '--folder-front-mask': `url(#${frontMaskId})` } as CSSProperties}
+        >
           {/* 原始闭合 Lucide Folder 外框（静息态 100% 原样；悬停时极轻微收 7% 留出右侧立体阶梯层差） */}
           <path
             className="folder-back"

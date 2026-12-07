@@ -92,7 +92,7 @@ import {
   type SidebarNavigationEntryId,
   type SidebarNavigationItemId,
 } from './sidebarNavigationPrefs';
-import './sidebar-icon-motion.css';
+import { useSidebarIconMotion } from './sidebarIconMotion';
 
 /** 列表行通用样式 —— 各行同款 pill 行。 */
 const ROW_CLASS =
@@ -458,6 +458,7 @@ export function SidebarTopNav({
   const { search, allKnownProjects, openSignal } = useConversationSearchContext();
   const { dataOwnerId } = useAuth();
   const entries = useSidebarNavigationEntries();
+  useSidebarIconMotion();
   const [customizing, setCustomizing] = useState(false);
   const [showHiddenSearch, setShowHiddenSearch] = useState(false);
   const [searchOpenSignal, setSearchOpenSignal] = useState(0);

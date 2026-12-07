@@ -45,7 +45,7 @@ import type { SessionBrowseNavigation } from '@/features/cc-agent/useSessionBrow
 import { cn } from '@/lib/utils';
 
 import type { SidebarPeekTriggerProps } from '@/hooks/useSidebarPeek';
-import '@/components/sidebar/sidebar-icon-motion.css';
+import { useSidebarIconMotion } from '@/components/sidebar/sidebarIconMotion';
 import { CHROME_ACTIONS_GEOMETRY } from './chromeActionsGeometry';
 
 interface ChromeActionsProps {
@@ -71,6 +71,7 @@ export function ChromeActions({
 }: ChromeActionsProps) {
   const { t } = useTranslation();
   const { isMac, isFullscreen } = useMacFullscreen();
+  useSidebarIconMotion();
 
   // 钉死左上角:mac 非全屏让位红绿灯(78),其余 8。不随侧栏状态变化。
   const x =

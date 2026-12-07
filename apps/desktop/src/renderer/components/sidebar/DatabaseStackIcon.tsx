@@ -8,9 +8,15 @@ import { cn } from '@/lib/utils';
  * ---------------------------------------------------------------------------
  * 严格拆分为上 / 中 / 下三个完整等高闭口扁圆柱（rx=8.5, ry=2.2, 壁高 5）：
  *   - 略扁的椭圆弧与轻盈线宽为三层留出清晰内部留白，与同栏图标视觉重量一致；
- *   - 通过动态 SVG <mask> 实现逐帧同步的前后遮挡，悬停时底层稳固不动，
+ *   - 通过随层同步移动的 SVG <clipPath> 几何裁剪实现前后遮挡，悬停时底层稳固不动，
  *     上方两层依次轻盈向上跃起并优雅回落，灵动克制。
  */
+/** 裁剪外框，与图标画布余量一致；层跃起后仍完整覆盖下方内容。 */
+const CLIP_BOUNDS = 'M-8 -8H32V32H-8Z';
+/** 上层 / 中层圆柱的实心轮廓：落在轮廓内的下层线条被遮住。 */
+const TIER_1_SILHOUETTE = 'M3.5 4.5A8.5 2.2 0 0 1 20.5 4.5V9.5A8.5 2.2 0 0 1 3.5 9.5Z';
+const TIER_2_SILHOUETTE = 'M3.5 9.5A8.5 2.2 0 0 1 20.5 9.5V14.5A8.5 2.2 0 0 1 3.5 14.5Z';
+
 export const DatabaseStackIcon: LucideIcon = forwardRef<SVGSVGElement, LucideProps>(
   function DatabaseStackIcon(
     {
@@ -26,8 +32,8 @@ export const DatabaseStackIcon: LucideIcon = forwardRef<SVGSVGElement, LucidePro
     ref,
   ) {
     const uid = useId();
-    const maskTier2Id = `${uid}-db-mask-2`;
-    const maskTier3Id = `${uid}-db-mask-3`;
+    const clipTier1Id = `${uid}-db-clip-1`;
+    const clipTier2Id = `${uid}-db-clip-2`;
     const numericSize = Number(size);
     const hasNumericSize = Number.isFinite(numericSize);
     // 上下各预留 6 单位画布余量（viewBox="0 -6 24 36"），并通过对称负 marginBlock 保持
@@ -59,62 +65,28 @@ export const DatabaseStackIcon: LucideIcon = forwardRef<SVGSVGElement, LucidePro
         {...rest}
       >
         <defs>
-          {/* 中层遮罩：被上层完整圆柱（db-tier-1）实心轮廓实时遮挡 */}
-          <mask
-            id={maskTier2Id}
-            maskUnits="userSpaceOnUse"
-            x={-8}
-            y={-8}
-            width={40}
-            height={40}
-          >
-            <rect x={-8} y={-8} width={40} height={40} fill="white" stroke="none" />
-            <g className="db-tier db-tier-1">
-              <path
-                d="M3.5 4.5A8.5 2.2 0 0 1 20.5 4.5V9.5A8.5 2.2 0 0 1 3.5 9.5Z"
-                fill="black"
-                stroke="none"
-              />
-            </g>
-          </mask>
-
-          {/* 下层遮罩：被中层（db-tier-2）与上层（db-tier-1）完整圆柱轮廓实时遮挡 */}
-          <mask
-            id={maskTier3Id}
-            maskUnits="userSpaceOnUse"
-            x={-8}
-            y={-8}
-            width={40}
-            height={40}
-          >
-            <rect x={-8} y={-8} width={40} height={40} fill="white" stroke="none" />
-            <g className="db-tier db-tier-2">
-              <path
-                d="M3.5 9.5A8.5 2.2 0 0 1 20.5 9.5V14.5A8.5 2.2 0 0 1 3.5 14.5Z"
-                fill="black"
-                stroke="none"
-              />
-            </g>
-            <g className="db-tier db-tier-1">
-              <path
-                d="M3.5 4.5A8.5 2.2 0 0 1 20.5 4.5V9.5A8.5 2.2 0 0 1 3.5 9.5Z"
-                fill="black"
-                stroke="none"
-              />
-            </g>
-          </mask>
+          {/* 遮挡用几何裁剪：大矩形减去上层圆柱的实心轮廓（evenodd 挖洞）。轮廓路径带
+              db-tier-* 类，与对应层同步跃起；几何裁剪不像遮罩那样需要逐帧离屏合成。 */}
+          <clipPath id={clipTier1Id}>
+            <path className="db-tier db-tier-1" clipRule="evenodd" d={`${CLIP_BOUNDS} ${TIER_1_SILHOUETTE}`} />
+          </clipPath>
+          <clipPath id={clipTier2Id}>
+            <path className="db-tier db-tier-2" clipRule="evenodd" d={`${CLIP_BOUNDS} ${TIER_2_SILHOUETTE}`} />
+          </clipPath>
         </defs>
 
-        {/* 下层完整圆柱（y=14.5..19.5） */}
-        <g mask={`url(#${maskTier3Id})`}>
-          <g className="db-tier db-tier-3">
-            <ellipse className="db-inner-rim" cx={12} cy={14.5} rx={8.5} ry={2.2} opacity={0} />
-            <path d="M3.5 14.5V19.5A8.5 2.2 0 0 0 20.5 19.5V14.5" />
+        {/* 下层完整圆柱（y=14.5..19.5）：同时被中层与上层轮廓遮挡（两层裁剪取交集） */}
+        <g clipPath={`url(#${clipTier1Id})`}>
+          <g clipPath={`url(#${clipTier2Id})`}>
+            <g className="db-tier db-tier-3">
+              <ellipse className="db-inner-rim" cx={12} cy={14.5} rx={8.5} ry={2.2} opacity={0} />
+              <path d="M3.5 14.5V19.5A8.5 2.2 0 0 0 20.5 19.5V14.5" />
+            </g>
           </g>
         </g>
 
-        {/* 中层完整圆柱（y=9.5..14.5） */}
-        <g mask={`url(#${maskTier2Id})`}>
+        {/* 中层完整圆柱（y=9.5..14.5）：被上层轮廓遮挡 */}
+        <g clipPath={`url(#${clipTier1Id})`}>
           <g className="db-tier db-tier-2">
             <ellipse className="db-inner-rim" cx={12} cy={9.5} rx={8.5} ry={2.2} opacity={0} />
             <path d="M3.5 9.5V14.5A8.5 2.2 0 0 0 20.5 14.5V9.5" />
