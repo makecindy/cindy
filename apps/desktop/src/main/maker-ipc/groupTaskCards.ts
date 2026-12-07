@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { hasLeadingBotGroupMention, prependBotGroupMention } from '@cindy/maker-shared/botGroupMentions';
+import { BOT_GROUP_RENDERED_BROADCAST_LABELS, hasLeadingBotGroupMention, prependBotGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupLiveTaskReplyLine, buildBotGroupLiveTaskCard, buildBotGroupQuoteCard, isBotGroupNoReplyText,
   type BotGroupLiveTaskCardLabels, type BotGroupLiveTaskState, type BotGroupLiveTaskView, type BotGroupQuoteView,
@@ -223,7 +223,10 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         // Old queued retries already attempted a single-label body; keep their operation stable.
         const needsRoster = !item.attempts && item.text.trim().length > card.requesterName.trim().length + 1
           && hasLeadingBotGroupMention(item.text, card.requesterName);
-        const labels = needsRoster ? await deps.competingMentionLabels(card.roomId, card.requesterId!).catch(() => []) : [];
+        const labels = needsRoster ? [
+          ...BOT_GROUP_RENDERED_BROADCAST_LABELS,
+          ...await deps.competingMentionLabels(card.roomId, card.requesterId!).catch(() => []),
+        ] : [];
         text = prependBotGroupMention(item.text, card.requesterName, labels);
         if (needsRoster) {
           if (!deps.current() || deps.store().read()[messageId]?.outbox?.[0]?.op !== item.op) return;

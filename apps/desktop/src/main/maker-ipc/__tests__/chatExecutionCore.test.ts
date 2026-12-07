@@ -130,6 +130,13 @@ describe('group task card refresh', () => {
     { caseName: 'full-width longer member name', requesterName: 'Alice', labels: ['Alice Smith'], resultText: '＠Alice Smith 已修复', expectedText: '@Alice ＠Alice Smith 已修复' },
     { caseName: 'longer name is absent from roster', requesterName: 'Alice', labels: ['Alice Jones'], resultText: '@Alice Smith 已修复', expectedText: '@Alice Smith 已修复' },
     { caseName: 'roster read fails without blocking result', rosterUnavailable: true, resultText: '＠小满 已修复', expectedText: '@小满 已修复' },
+    { caseName: 'longer broadcast label', requesterName: 'All', resultText: '@All buddies done', expectedText: '@All @All buddies done' },
+    { caseName: 'legacy broadcast label despite roster read failure', requesterName: 'All', rosterUnavailable: true, resultText: '@All teammates done', expectedText: '@All @All teammates done' },
+    { caseName: 'localized broadcast label', requesterName: 'Tout', resultText: '@Tout le monde done', expectedText: '@Tout @Tout le monde done' },
+    { caseName: 'localized full-width broadcast', requesterName: 'Semua', resultText: '＠Semua Rekan done', expectedText: '@Semua ＠Semua Rekan done' },
+    { caseName: 'normal point to a requester whose name is a broadcast prefix', requesterName: 'All', resultText: '@All done', expectedText: '@All done' },
+    { caseName: 'typed-only alias is not a longer rendered name', requesterName: 'all', resultText: '@all bots done', expectedText: '@all bots done' },
+    { caseName: 'exact broadcast spelling with explicit requester ID', requesterName: 'Everyone', resultText: '@Everyone done', expectedText: '@Everyone done' },
   ])('avoids duplicating requester @mention on task card results ($caseName)', async ({ resultText, expectedText, requesterName = '小满', labels = [], rosterUnavailable }) => {
     let stored: Record<string, ChatLiveTaskCardRecord> = {
       card: {
