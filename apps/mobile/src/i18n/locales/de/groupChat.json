@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Ausgeblendete Gruppenchats",
+    "empty": "Keine ausgeblendeten Gruppenchats",
+    "restore": "Einblenden",
+    "loading": "Wird geladen…",
+    "conflict": "Die Sichtbarkeit der Gruppe hat sich geändert. Versuche es erneut."
+  },
   "assistant": {
     "actingFor": "{{name}} · für {{person}}"
   },

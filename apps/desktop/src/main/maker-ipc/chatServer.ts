@@ -2552,6 +2552,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const postedThreads = new Map<string, ThreadPost>();
   const commitThreadPost = (post: ThreadPost) => { post.prepared?.commit(); post.prepared = undefined; };
   const chatServer: ChatServerApi = {
+    hiddenGroups: input => result(async () => {
+      const action = z.discriminatedUnion('type', [
+        z.object({ type: z.literal('list') }).strict(),
+        z.object({ type: z.literal('restore'), id, revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
+      ]).parse(input);
+      await ensureRegistered();
+      if (!supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
+      if (action.type === 'list') return { groups: await personalList.listHiddenGroups(api) };
+      await personalList.restoreHiddenGroup(api, action.id, action.revision, randomUUID());
+      changed(action.id);
+      return { groups: [] };
+    }),
     mask: input => result(async () => {
       await register('foreground');
       if (!supportsMaskHistory || (input.action && !personalMask)) throw new Error('UNSUPPORTED_OPERATION');

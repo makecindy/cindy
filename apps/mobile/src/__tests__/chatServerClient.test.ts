@@ -943,6 +943,29 @@ describe('group lifecycle contract', () => {
     await expect(client.dissolve(id(1), 1, 'fixture-dissolve')).rejects.toThrow(code);
     expect(request.mock.calls.some(([, method]) => method === 'POST' || method === 'PATCH')).toBe(false);
   });
+  it('restores a hidden group to the ordinary mobile roster with the existing visibility write', async () => {
+    let hidden = true;
+    const request = vi.fn(async (path: string, method?: string, body?: unknown) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path === '/conversations?limit=100&includeHidden=true') {
+        return [{ ...room(), state: 'joined', list_hidden: hidden, list_revision: hidden ? 1 : 2 }];
+      }
+      if (path === '/conversations/' + id(1) + '/list-state' && method === 'POST') {
+        expect(body).toEqual({ operationId: 'restore-fixture', hidden: false, expectedRevision: 1 });
+        hidden = false;
+        return { conversationId: id(1), hidden, revision: 2 };
+      }
+      if (path === '/conversations?limit=100') return hidden ? [] : [{ ...room(), state: 'joined' }];
+      throw new Error(path);
+    });
+    const client = createChatServerClient(request as any);
+    expect(await client.list()).toEqual([]);
+    const [group] = await client.listHiddenGroups();
+    expect(group).toMatchObject({ id: id(1), revision: 1 });
+    await client.restoreHiddenGroup(group!.id, group!.revision, 'restore-fixture');
+    expect(await client.list()).toEqual([expect.objectContaining({ id: id(1) })]);
+    expect(await client.listHiddenGroups()).toEqual([]);
+  });
   it('hides after leave without snapshot access and does not hide a failed write', async () => {
     const failed = lifecycle({ reject: true });
     await expect(failed.client.hide(id(1), 'fixture-hide')).rejects.toThrow('REVISION_CONFLICT');

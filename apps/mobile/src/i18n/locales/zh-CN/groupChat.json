@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隐藏的群聊",
+    "empty": "没有已隐藏的群聊",
+    "restore": "取消隐藏",
+    "loading": "正在加载…",
+    "conflict": "群聊的显示状态已变化，请重试。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 替 {{person}}"
   },
