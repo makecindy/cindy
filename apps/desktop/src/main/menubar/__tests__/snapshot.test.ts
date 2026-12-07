@@ -1144,6 +1144,28 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
+  it('keeps Qianfan visible without counting it in merged or custom routes', () => {
+    const mimo = codex('mixed', 20, { providerId: 'mixed', family: 'mimo-token-plan', brand: 'MiMo' });
+    const qianfan = codex('qianfan-personal:mixed', 95, {
+      providerId: 'mixed', family: 'qianfan-personal', brand: 'Qianfan', plan: null,
+    });
+    const other = codex('other', 40, { providerId: 'other' });
+    const routes: MenubarRouteInput[] = [
+      { kind: 'merged', id: 'team', name: 'Team', members: [member('mixed'), member('other')] },
+      { kind: 'custom', id: 'daily', name: 'Daily', sources: [
+        { model: fable, name: 'MiMo', logoSvg: '', members: [member('mixed')] },
+      ] },
+    ];
+    const baseline = routed([mimo, other], routes).routing!;
+    const view = routed([mimo, qianfan, other], routes);
+    expect(view.sources).toContainEqual(expect.objectContaining({ id: qianfan.id, value: '5' }));
+    expect(view.routing!.nodes[`a:${qianfan.id}`]?.cell.value).toBe('5');
+    for (const id of ['m:team', 'r:daily', 'r:daily/c:0']) {
+      expect(baseline.nodes[id]).toBeDefined();
+      expect(view.routing!.nodes[id]).toEqual(baseline.nodes[id]);
+    }
+  });
+
   it('opens on Providers: one tube averaging merged accounts beside standalone providers, with each account one layer down', () => {
     const view = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]);
     const routing = view.routing!;

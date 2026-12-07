@@ -1337,7 +1337,10 @@ class Builder {
       t: this.t,
       settings: this.input.settings,
       visible: this.visible,
-      routable: this.ordered.filter((source) => this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id))),
+      routable: this.ordered.filter(source => {
+        if (source.kind === 'subscription' && source.family === 'qianfan-personal') return false;
+        return this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id));
+      }),
       read: (source, models) => this.routedReading(source, models, roomy),
       shortDuration: (ms) => this.shortDuration(ms),
       displayName: (name) => this.maskCustomText(name) ?? name,
