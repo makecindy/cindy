@@ -19,6 +19,8 @@ const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
 const BLOB_URL_1 = `cindy-media://blobs/${'1'.repeat(64)}.png`;
 const BLOB_URL_2 = `cindy-media://blobs/${'2'.repeat(64)}.png`;
 
+const comboQuestion = { question: 'Which option?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] };
+
 function makeImageFile(name: string, path?: string, type = 'image/png'): File {
   const file = new File([PNG_BYTES], name, { type });
   if (path) Object.defineProperty(file, 'path', { value: path });
@@ -118,7 +120,7 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     const { view, onAnswer } = renderPrompt({
       requestId: 'req-combo',
       delivery: 'async',
-      questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] }],
+      questions: [comboQuestion],
     });
 
     // Drop first image onto the card to enter supplement/draft mode automatically.
@@ -252,13 +254,28 @@ describe('AskUserQuestionBubble answer image rendering', () => {
       content: 'Which option?',
       isStreaming: false,
       askUserStatus: 'answered',
-      askUserQuestions: [{ question: 'Which option?' }],
+      askUserQuestions: [comboQuestion],
       askUserAnswers: { 'Which option?': JSON.stringify(['Plan B', 'Keep header compact']) },
       askUserImages: [{ url: BLOB_URL_2, mimeType: 'image/png', originalName: 'marked.png' }],
     };
     const comboView = render(createElement(AskUserQuestionBubble, { message: comboMsg, sessionId: 'sess-img' }));
     expect(comboView.getByText('Plan B')).not.toBeNull();
     expect(comboView.getByText('Keep header compact')).not.toBeNull();
+    expect(comboView.getByAltText('marked.png')).not.toBeNull();
+
+    // The same stored answer next to an image is literal JSON on a free-input question.
+    const literal = JSON.stringify(['Plan B', 'Keep header compact']);
+    comboView.rerender(createElement(AskUserQuestionBubble, {
+      sessionId: 'sess-img',
+      message: {
+        ...comboMsg,
+        content: 'Enter JSON',
+        askUserQuestions: [{ question: 'Enter JSON' }],
+        askUserAnswers: { 'Enter JSON': literal },
+      },
+    }));
+    expect(comboView.getByText(literal)).not.toBeNull();
+    expect(comboView.queryByText('Skipped')).toBeNull();
     expect(comboView.getByAltText('marked.png')).not.toBeNull();
   });
 });
