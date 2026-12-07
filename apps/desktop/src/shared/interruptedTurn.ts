@@ -87,3 +87,37 @@ export function mergeDismissedIntoErrorContent(raw: string): Record<string, unkn
   }
   return { message: raw, dismissed: true };
 }
+
+export function isBlockingAskUserToolName(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  return name === 'AskUserQuestion' || /(?:^|[_:.])ask_user_question$/.test(name);
+}
+
+export function interruptedAskCardState(card: {
+  status?: unknown;
+  withdrawalReason?: unknown;
+}): 'open' | 'closed' | 'settled' {
+  if (card.status === 'pending') return 'open';
+  if (card.status === 'cancelled' && !(typeof card.withdrawalReason === 'string' && card.withdrawalReason.trim())) {
+    return 'closed';
+  }
+  return 'settled';
+}
+
+export function findReopenableAskClientId(
+  messages: readonly {
+    role: string;
+    clientId: string;
+    askUserStatus?: string;
+    askUserWithdrawalReason?: string;
+  }[],
+): string | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role === 'user') return null;
+    if (message.role !== 'ask_user') continue;
+    if (message.askUserStatus === 'answered' || message.askUserWithdrawalReason?.trim()) return null;
+    return message.clientId;
+  }
+  return null;
+}

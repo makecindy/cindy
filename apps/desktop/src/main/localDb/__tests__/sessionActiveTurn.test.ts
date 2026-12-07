@@ -1194,6 +1194,55 @@ describe('sessionActiveTurn', () => {
     ]);
   });
 
+  it('leaves turns interrupted on an unanswered question out of resume candidates', async () => {
+    const { findInterruptedAwaitingAnswerSessionIds, listInterruptedResumeCandidateRows } =
+      await import('../interruptedResumeCandidates.js');
+    const client = createTestDbClient();
+    const startedAt = Date.now() - 10_000;
+    const insert = (
+      id: string, sid: string, role: string, content: unknown, createdAt: number,
+      extra: { rewindAt?: number; resolvedAt?: number } = {},
+    ) =>
+      client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          id, id, sid, role, JSON.stringify(content),
+          extra.resolvedAt === undefined ? null : JSON.stringify({ autoReviewUserText: { acceptedAt: extra.resolvedAt, text: '' } }),
+          createdAt, extra.rewindAt ?? null,
+        ],
+      );
+    const ask = (status: string, withdrawalReason?: string) =>
+      ({ requestId: 'r', questions: [{ question: 'a or b?' }], status, answers: null, ...(withdrawalReason ? { withdrawalReason } : {}) });
+    const askTool = { toolName: 'dynamic:cindy__ask_user_question', input: {} };
+    const ids = [
+      's-pending', 's-waiting-line', 's-closed-by-exit', 's-closed-by-user', 's-answered',
+      's-withdrawn', 's-old-question', 's-no-question',
+    ];
+    for (const id of ids) await seedSession(client, id, { startedAt });
+    await insert('p-1', 's-pending', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('p-2', 's-pending', 'tool_use', askTool, startedAt + 100);
+    await insert('w-1', 's-waiting-line', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('w-2', 's-waiting-line', 'assistant', 'sent the question, waiting for your choice', startedAt + 200);
+    await insert('e-1', 's-closed-by-exit', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('e-2', 's-closed-by-exit', 'assistant', 'waiting for your choice', startedAt + 200);
+    await insert('u-1', 's-closed-by-user', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('u-2', 's-closed-by-user', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 600);
+    await insert('a-1', 's-answered', 'ask_user', ask('answered'), startedAt + 100);
+    await insert('x-1', 's-withdrawn', 'ask_user', ask('cancelled', 'superseded'), startedAt + 100);
+    await insert('o-1', 's-old-question', 'ask_user', ask('pending'), startedAt - 1);
+    await insert('n-1', 's-no-question', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 100);
+
+    expect([...await findInterruptedAwaitingAnswerSessionIds(ids.map((sessionId) => ({ sessionId, startedAt })))].sort())
+      .toEqual(['s-closed-by-exit', 's-pending', 's-waiting-line']);
+    expect((await listInterruptedResumeCandidateRows(() => true)).map((row) => row.sessionId).sort()).toEqual([
+      's-answered',
+      's-closed-by-user',
+      's-no-question',
+      's-old-question',
+      's-withdrawn',
+    ]);
+  });
+
   it('offers interrupted companion tasks for resume but keeps hidden lanes and red dots out', async () => {
     const { listInterruptedResumeCandidateRows } = await import('../interruptedResumeCandidates.js');
     const { listInterruptedPendingSessionIds } = await import('../sessionActiveTurn.js');

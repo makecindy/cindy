@@ -1,3 +1,4 @@
+
 import { useEffect } from 'react';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { getCindyMakeMessageAttention } from '../../shared/cindyMakeAttention';
@@ -13,6 +14,7 @@ const log = createLogger('pending-alert-attention');
 const MAX_INITIAL_ATTEMPTS = 5;
 let _startedThisWindow = false;
 const _interruptedOwned = new Set<string>();
+const _awaitingAnswerOwned = new Set<string>();
 const _errorTailOwned = new Set<string>();
 let _refreshInFlight: Promise<void> | null = null;
 let _refreshDirty = false;
@@ -24,6 +26,7 @@ const _interruptedAckedEarly = new Set<string>();
 export function _resetPendingAlertAttentionForTests(): void {
   _startedThisWindow = false;
   _interruptedOwned.clear();
+  _awaitingAnswerOwned.clear();
   _errorTailOwned.clear();
   _interruptedAckedEarly.clear();
   _refreshInFlight = null;
@@ -31,6 +34,16 @@ export function _resetPendingAlertAttentionForTests(): void {
   _queryGen = 0;
   _appliedGen = 0;
   _initialQueryGen = 0;
+}
+
+export function isInterruptedAwaitingAnswer(sessionId: string): boolean {
+  return _awaitingAnswerOwned.has(sessionId);
+}
+
+function markAwaitingAnswer(sessionId: string): void {
+  _awaitingAnswerOwned.add(sessionId);
+  _interruptedOwned.delete(sessionId);
+  addSessionAttention(sessionId, 'awaiting');
 }
 
 function markAlert(sessionId: string): void {
@@ -87,6 +100,9 @@ export function refreshPendingAlerts(): Promise<void> {
 
 function noteInterruptedAck(sessionId: string): void {
   _interruptedAckedEarly.add(sessionId);
+  if (_awaitingAnswerOwned.delete(sessionId) && getSessionAttentionKind(sessionId) === 'awaiting') {
+    clearSessionAttention(sessionId);
+  }
   if (!_interruptedOwned.delete(sessionId)) return;
   if (_errorTailOwned.has(sessionId)) return;
   clearAlertIfStillError(sessionId);
@@ -106,12 +122,18 @@ async function initialFetch(): Promise<void> {
   const gen = ++_queryGen;
   _initialQueryGen = gen;
   const sessions = window.electronAPI.localDb.sessions;
-  const [interrupted, errorTail] = await Promise.all([
+  const [interrupted, errorTail, awaitingAnswer] = await Promise.all([
     sessions.interruptedPending(),
     sessions.errorTailPending(),
+    Promise.resolve(sessions.interruptedAwaitingAnswer?.())
+      .then((ids) => new Set(ids ?? []))
+      .catch(() => new Set<string>()),
   ]);
+  for (const id of awaitingAnswer) {
+    if (!_interruptedAckedEarly.has(id)) markAwaitingAnswer(id);
+  }
   for (const id of interrupted) {
-    if (_interruptedAckedEarly.has(id)) continue;
+    if (_interruptedAckedEarly.has(id) || awaitingAnswer.has(id)) continue;
     _interruptedOwned.add(id);
     markAlert(id);
   }
@@ -154,6 +176,10 @@ export function usePendingAlertAttention(): void {
         return;
       }
       if (typeof patch.interruptedTurnStartedAt === 'number' && !('lastTurnEndedAt' in patch)) {
+        if (_awaitingAnswerOwned.has(sessionId)) {
+          markAwaitingAnswer(sessionId);
+          return;
+        }
         _interruptedAckedEarly.delete(sessionId);
         _interruptedOwned.add(sessionId);
         markAlert(sessionId);

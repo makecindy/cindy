@@ -6360,6 +6360,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
       interruptedPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:interrupted-pending'),
+      interruptedAwaitingAnswer: (): Promise<string[]> =>
+        ipcRenderer.invoke('local-db:sessions:interrupted-awaiting-answer'),
       interruptedResumeCandidates: (): Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       > => ipcRenderer.invoke('local-db:sessions:interrupted-resume-candidates'),

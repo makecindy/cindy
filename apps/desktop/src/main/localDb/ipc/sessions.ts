@@ -142,7 +142,10 @@ import {
   listInterruptedPendingRows,
   setOnSessionTurnEndedPersisted,
 } from '../sessionActiveTurn';
-import { listInterruptedResumeCandidateRows } from '../interruptedResumeCandidates';
+import {
+  findInterruptedAwaitingAnswerSessionIds,
+  listInterruptedResumeCandidateRows,
+} from '../interruptedResumeCandidates';
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissSessionAlerts } from '../sessionAlertActions.js';
@@ -1230,6 +1233,13 @@ export function registerSessionIpc(
     const ownerScope = captureSessionReadOwner();
     const rows = await settleSessionRead(ownerScope, listInterruptedPendingRows());
     return rows.filter(({ sessionId, startedAt }) => !isHostAutoContinuePending(sessionId, startedAt)).map(({ sessionId }) => sessionId);
+  });
+
+  ipcMain.handle('local-db:sessions:interrupted-awaiting-answer', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const ownerScope = captureSessionReadOwner();
+    const rows = await settleSessionRead(ownerScope, listInterruptedPendingRows());
+    return [...await settleSessionRead(ownerScope, findInterruptedAwaitingAnswerSessionIds(rows))];
   });
 
   ipcMain.handle('local-db:sessions:interrupted-resume-candidates', async (event) => {

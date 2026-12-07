@@ -25,6 +25,7 @@ const clearMock = vi.mocked(clearSessionAttention);
 const kindMock = vi.mocked(getSessionAttentionKind);
 const errorTailPendingMock = vi.fn<() => Promise<string[]>>();
 const interruptedPendingMock = vi.fn<() => Promise<string[]>>();
+const interruptedAwaitingAnswerMock = vi.fn<() => Promise<string[]>>();
 const createdListeners: Array<
   (payload: { sessionId: string; message: { role?: string; agentMeta?: unknown } }, ownerStamp?: unknown) => void
 > = [];
@@ -45,6 +46,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
         sessions: {
           errorTailPending: errorTailPendingMock,
           interruptedPending: interruptedPendingMock,
+          interruptedAwaitingAnswer: interruptedAwaitingAnswerMock,
         },
         sessionsPush: {
           onPatched: (cb: typeof patchedListeners[number]) => {
@@ -66,6 +68,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     kindMock.mockReturnValue('error');
     errorTailPendingMock.mockResolvedValue([]);
     interruptedPendingMock.mockResolvedValue([]);
+    interruptedAwaitingAnswerMock.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -357,6 +360,45 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     if (newError) expect(clearMock).not.toHaveBeenCalledWith('resumed', expect.anything());
     else expect(clearMock).toHaveBeenCalledWith('resumed', { intent: 'explicit' });
     expect(clearMock).not.toHaveBeenCalledWith('waiting', expect.anything());
+  });
+
+  it('中断时在等回答的任务打蓝点，不被重算改红，确认后清掉', async () => {
+    interruptedPendingMock.mockResolvedValue(['asking', 'working']);
+    interruptedAwaitingAnswerMock.mockResolvedValue(['asking']);
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('working', 'error'));
+    expect(addMock).toHaveBeenCalledWith('asking', 'awaiting');
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+
+    addMock.mockClear();
+    await reconcile([]);
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+
+    kindMock.mockReturnValue('awaiting');
+    patchedListeners[0]!({ sessionId: 'asking', patch: { lastTurnEndedAt: Date.now() } });
+    expect(clearMock).toHaveBeenCalledWith('asking');
+  });
+
+  it('启动决定期间被藏起的等回答任务也打蓝点，之后的中断补丁不改红', async () => {
+    interruptedPendingMock.mockResolvedValue([]);
+    interruptedAwaitingAnswerMock.mockResolvedValue(['asking']);
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('asking', 'awaiting'));
+
+    addMock.mockClear();
+    patchedListeners[0]!({ sessionId: 'asking', patch: { interruptedTurnStartedAt: Date.now() - 1000 } });
+    expect(addMock).toHaveBeenCalledWith('asking', 'awaiting');
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    await reconcile([]);
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+  });
+
+  it('旧宿主没有等回答查询时退回中断红点', async () => {
+    interruptedPendingMock.mockResolvedValue(['asking']);
+    interruptedAwaitingAnswerMock.mockRejectedValue(new Error('No handler registered'));
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('asking', 'error'));
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'awaiting');
   });
 
   it('自动继续放弃时按中断补丁补上红点，之后的续跑确认照常清点', async () => {

@@ -248,6 +248,7 @@ import {
   APP_EXIT_INTERRUPTED_REASON,
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
+  findReopenableAskClientId,
 } from '../../../shared/interruptedTurn';
 import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/claudeGatewayError';
 import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
@@ -3103,6 +3104,10 @@ function CCAgentSessionContent({
       remoteTurnActive,
       mainTurnActiveForSession,
     ],
+  );
+  const interruptedAwaitingAskClientId = useMemo(
+    () => (interruptedFromSession ? findReopenableAskClientId(messages) : null),
+    [interruptedFromSession, messages],
   );
   useEffect(() => {
     if (sessionId && session && !interruptedFromSession) refreshPendingAlerts();
@@ -6240,6 +6245,7 @@ function CCAgentSessionContent({
             {!readOnly &&
               !errorTailMsg &&
               interruptedFromSession &&
+              !interruptedAwaitingAskClientId &&
               !recoveryPending &&
               !error &&
               !credentialSwitchWait &&
@@ -6433,6 +6439,7 @@ function CCAgentSessionContent({
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
       onJumpToMessage={requestFocusMessage}
+      reopenAskClientId={interruptedAwaitingAskClientId}
       pendingQueueClientIds={pendingQueueClientIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
