@@ -664,6 +664,7 @@ export function NewRemoteSessionContent({ creatingRef }: { creatingRef: { curren
   const outboxOwner = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner, getMobileAuthOwner);
   const {
     getConnectionEpoch,
+    getConnectionState,
     getDevicePresenceEpoch,
     getPresenceAvailability,
     getPresenceSnapshots,
@@ -763,7 +764,7 @@ export function NewRemoteSessionContent({ creatingRef }: { creatingRef: { curren
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
-  const deviceAvailable = getPresenceAvailability(selectedDeviceId);
+  const deviceAvailable = (getConnectionState?.(selectedDeviceId).status ?? deviceLinkStatus) === 'online';
   const deviceConnectionEpoch = selectedDeviceId
     ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
     : connectionEpoch;

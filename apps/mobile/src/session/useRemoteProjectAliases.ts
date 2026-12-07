@@ -36,7 +36,7 @@ export function useRemoteProjectAliasesState(
     subscribe,
     unsubscribe,
     recoveringDeviceIds,
-    getPresenceAvailability,
+    getConnectionState,
   } = useDeviceLink();
   const unresponsive = useUnresponsiveDevices();
   const idsKey = JSON.stringify([...new Set(deviceIds.filter(Boolean))].sort());
@@ -45,7 +45,7 @@ export function useRemoteProjectAliasesState(
       (id) =>
         !unresponsive.has(id) &&
         !recoveringDeviceIds.has(id) &&
-        getPresenceAvailability?.(id) !== false,
+        (getConnectionState?.(id).status ?? status) === 'online',
     ),
   );
   const binding = JSON.stringify([

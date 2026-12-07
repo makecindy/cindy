@@ -39,6 +39,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     ...h.context,
     invoke: h.invoke,
     getPresenceAvailability: (id: string) => !h.offline.has(id),
+    getConnectionState: (id: string) => ({ status: h.offline.has(id) ? 'offline' : 'online' }),
   }),
   subscribeRemoteProjectAliasesChanged: (cb: typeof h.push) => {
     h.push = cb;

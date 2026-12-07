@@ -200,6 +200,7 @@ vi.mock('lucide-react-native', () => {
 const h = vi.hoisted(() => ({
   params: {} as Record<string, string>,
   sheetProps: [] as any[],
+  deviceStatus: 'online' as 'online' | 'offline',
   invoke: vi.fn(async (_deviceId: string, channel: string) => undefined as unknown),
 }));
 vi.mock('expo-router', () => {
@@ -244,7 +245,8 @@ vi.mock('@/device-link/DeviceLinkContext', () => {
     unsubscribe: vi.fn(async () => {}),
     getConnectionEpoch: () => 1,
     getDevicePresenceEpoch: () => 0,
-    getPresenceAvailability: () => true,
+    getPresenceAvailability: () => null,
+    getConnectionState: () => ({ status: h.deviceStatus }),
     openLink: vi.fn(),
     holdBackgroundConnection: () => () => {},
     onAgentsChanged: () => () => {},
@@ -293,6 +295,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   h.params = { deviceId: DEVICE };
   h.sheetProps.length = 0;
+  h.deviceStatus = 'online';
   h.invoke.mockReset().mockImplementation(async (_deviceId: string, channel: string) =>
     channel === 'local-db:recent-workdirs:list' ? HOST_RECENT_DIRS : undefined);
   remoteSessionStore.clear();
@@ -315,6 +318,28 @@ async function renderScreen(): Promise<Root> {
   }
   return root;
 }
+
+it('settles an offline catalog with unknown presence without remote reads', async () => {
+  h.deviceStatus = 'offline';
+  h.invoke.mockImplementation(async (_deviceId, channel) => {
+    if (channel === 'local-db:recent-workdirs:list' || channel.includes('project-alias')) {
+      return new Promise(() => {});
+    }
+    return undefined;
+  });
+  const root = await renderScreen();
+  try {
+    await act(async () => h.sheetProps.at(-1).onWorkspaceSearchChange('missing'));
+    const last = h.sheetProps.at(-1);
+    expect(last.workspaceQuery).toBe('missing');
+    expect(last.workspaces).toEqual([]);
+    expect(last.workspaceCatalogPending).toBe(false);
+    expect(h.invoke.mock.calls.filter(([, channel]) =>
+      channel === 'local-db:recent-workdirs:list' || channel.includes('project-alias'))).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it('serves the full project list to the picker sheet on an empty query', async () => {
   const root = await renderScreen();
