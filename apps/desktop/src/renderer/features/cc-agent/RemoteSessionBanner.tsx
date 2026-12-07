@@ -68,7 +68,7 @@ export function RemoteSessionBanner({ status, issue, onResync, onFinalize, onOpe
         style={{ backgroundColor: dotColor }}
         aria-hidden
       />
-      <span className="flex-1 truncate text-12 text-[var(--text-secondary)]">{label}</span>
+      <span className="flex-1 truncate text-12 text-[var(--text-secondary)]" title={label}>{label}</span>
       {status === 'identity-untrusted' && onOpenSettings && (
         <Button
           variant="secondary"

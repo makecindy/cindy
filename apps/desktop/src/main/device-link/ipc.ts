@@ -106,6 +106,7 @@ import {
   replaceDeviceIdentityAndRestart,
   getUnresponsiveDeviceIds,
   getUntrustedTransportDeviceIds,
+  clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
@@ -350,6 +351,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       }).catch(() => undefined);
     },
     onDeviceDeleted: (deviceId) => {
+      clearPeerUntrustedTransport(deviceId);
       desktopWolService.forgetDevice(deviceId);
       void setWolTrustedProxyDevice(deviceId, false).catch(() => undefined);
     },

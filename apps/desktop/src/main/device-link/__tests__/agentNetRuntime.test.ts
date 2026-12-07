@@ -13,13 +13,13 @@ import { createDelegation, createPrivateNetwork, generateIdentity, issueCertific
 import { MAX_GRANT_LIFETIME_MS, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { AgentNetClient, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
-const state = vi.hoisted(() => ({ owner: 'membership-a', pending: false, enabled: true, onlyEncrypted: false, secrets: null as any, writes: [] as any[],
+const state = vi.hoisted(() => ({ owner: 'membership-a', pending: false, enabled: true, onlyEncrypted: false, removed: false, secrets: null as any, writes: [] as any[],
   official: false, officialBase: 'https://agent-net.example.test', officialApi: null as any, officialEnsure: vi.fn(), relayCredential: 'unit', diagnostics: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostics, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { getAppPath: () => '/unit-only-app' } }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.owner, getDeviceId: () => 'device-a' }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.owner, isAppSessionBoundaryPending: () => state.pending }));
-vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.enabled, agentNetOnlyEncrypted: state.onlyEncrypted }) }));
+vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.enabled, agentNetOnlyEncrypted: state.onlyEncrypted, agentNetRemoved: state.removed }) }));
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.official ? null : ({
   relayId: '11111111-1111-4111-8111-111111111111', name: 'unit relay', baseUrl: 'http://127.0.0.1:1', role: 'owner',
   credential: state.relayCredential, deviceId: 'device-a', ownerPublicKey: state.secrets?.agentNet?.rootPublicKey,
@@ -37,6 +37,7 @@ vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
   isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, onAgentNetIdentityRefusedChange,
+  verifyAgentNetTransportAttestation, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
   setAgentNetPendingScopedSocket, setAgentNetScopedSessionRoute } from '../agentNetRuntime.js';
@@ -148,6 +149,67 @@ it('evaluateTransportStatement classifies every rejection reason without weakeni
     accepted: true,
   });
 });
+
+it('re-verifies cold-start legacy statements once Agent-Net directory loads, flagging only unattested known peers', async () => {
+  state.official = true;
+  state.enabled = true;
+  state.onlyEncrypted = false;
+  state.owner = 'cold-start-account';
+  vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+  vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const rootPublicKey = publicBytes(root);
+  const selfIdentity = generateIdentity('device-a');
+  const selfCert = issueCertificate(root, { networkId: 'account:cold', subject: 'device-a', identity: selfIdentity, role: 'member' });
+  const brokenPeer = generateIdentity('broken-mac');
+  const brokenCert = issueCertificate(root, { networkId: 'account:cold', subject: 'broken-mac', identity: brokenPeer, role: 'member' });
+  const legitOffPeer = generateIdentity('legit-off-mac');
+  const legitOffCert = issueCertificate(root, { networkId: 'account:cold', subject: 'legit-off-mac', identity: legitOffPeer, role: 'member' });
+
+  const officialClient = new AgentNetClient('https://agent-net.example.test', selfIdentity, selfCert, rootPublicKey);
+  state.officialApi = officialClient;
+  state.officialEnsure.mockResolvedValue(officialClient);
+  vi.mocked(outboundFetch).mockResolvedValue(Response.json({ protocolVersion: 2, mode: 'official', features: [] }));
+
+  // Before Agent-Net finishes starting (`current === null`), all three peers pass cold-start verification:
+  // 1) broken-mac: known in Agent-Net directory, but sent NO proof (403 fallback)
+  // 2) legit-off-mac: known in Agent-Net directory, sent a valid signed "off" proof
+  // 3) v1-only-phone: never enrolled in Agent-Net
+  const legitOffProof = createTransportModeProof(legitOffPeer, 'device-a', 'req-off', false);
+  expect(verifyAgentNetTransportAttestation('broken-mac', 'req-broken', undefined)).toBe(true);
+  expect(verifyAgentNetTransportAttestation('legit-off-mac', 'req-off', legitOffProof)).toBe(true);
+  expect(verifyAgentNetTransportAttestation('v1-only-phone', 'req-v1', undefined)).toBe(true);
+
+  const failedPeers: Array<{ peer: string; reason: string | undefined }> = [];
+  const offFailed = onAgentNetColdStartAttestationFailed((peer, detail) => {
+    failedPeers.push({ peer, reason: detail?.reason });
+  });
+
+  const sock = Object.assign(new EventEmitter(), {
+    deviceId: 'device-a',
+    close: vi.fn(),
+    relayConnected: () => true,
+    knowsPeer: (peer: string) => peer === 'broken-mac' || peer === 'legit-off-mac',
+    certificateFor: (peer: string) =>
+      peer === 'broken-mac' ? brokenCert : peer === 'legit-off-mac' ? legitOffCert : undefined,
+    restrictPeers: vi.fn(),
+    setStunServers: vi.fn(),
+  });
+  sock.close.mockImplementation(() => sock.emit('close', 1000));
+  const openSpy = vi.spyOn(AgentNetWorkerSocket, 'open').mockResolvedValueOnce(sock as unknown as AgentNetWorkerSocket);
+
+  try {
+    await createAgentNetAppSocket();
+    expect(failedPeers).toEqual([{ peer: 'broken-mac', reason: 'missing-proof' }]);
+  } finally {
+    offFailed();
+    sock.close();
+    openSpy.mockRestore();
+    vi.mocked(outboundFetch).mockReset();
+  }
+});
 // 2026-11-26 用户定「被删后要能重新加入」：本机打开开关前问一次官方服务这台是否被移除过（officialAgentNetRemoved）：账号设备列表里
 // 没有它（重新登录后 Device Link 照常，同账号电脑在 Agent-Net 上都拦它），或身份被撤销。缺口：新判断，selfHostedRelayRuntime.test.ts
 // 只用它的替身。最小输入：列表里没有自己、读不到列表、没入过网、/directory 回 DEVICE_REVOKED、断网。tier:unit。
@@ -217,9 +279,15 @@ it('reports a removal instead of opening a connection every computer of the acco
     expect(removed).toHaveBeenCalledTimes(1);
 
     // After rejoining (even while off with no stored secret), membership resets so the next connect re-reads the list
-    // instead of looping back into removal on the stale pre-rejoin list.
+    // instead of looping back into removal on the stale pre-rejoin list. When agentNetRemoved auto-turned the switch off,
+    // an explicit rejoin without `force` must also proceed instead of returning 'skipped'.
     const previousSecrets = state.secrets;
-    state.secrets = null; state.enabled = false;
+    state.secrets = null; state.enabled = false; state.removed = false;
+    await expect(rejoinOfficialAgentNet()).resolves.toBe('skipped');
+    state.removed = true;
+    await expect(rejoinOfficialAgentNet()).resolves.toBe('rejoined');
+    expect(state.officialEnsure).toHaveBeenLastCalledWith('Unit device', { rejoin: true });
+    state.removed = false;
     await expect(rejoinOfficialAgentNet({ force: true })).resolves.toBe('rejoined');
     expect(state.officialEnsure).toHaveBeenLastCalledWith('Unit device', { rejoin: true });
     state.secrets = previousSecrets; state.enabled = true; removed.mockClear();
@@ -249,7 +317,7 @@ it('reports a removal instead of opening a connection every computer of the acco
   } finally { off(); useDeviceLinkDeviceList(async () => null); }
 });
 const relayId = '11111111-1111-4111-8111-111111111111';
-beforeEach(() => { state.owner = 'membership-a'; state.pending = false; state.enabled = true; state.onlyEncrypted = false; state.writes = [];
+beforeEach(() => { state.owner = 'membership-a'; state.pending = false; state.enabled = true; state.onlyEncrypted = false; state.removed = false; state.writes = [];
   state.diagnostics.mockClear();
   state.official = false; state.officialBase = 'https://agent-net.example.test'; state.officialApi = null; state.officialEnsure.mockReset(); state.relayCredential = 'unit';
   resetPeerOfficialStunCacheForTest(); delete process.env[AGENT_NET_UDP_PORT_ENV]; });

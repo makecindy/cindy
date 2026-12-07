@@ -525,7 +525,9 @@ export function noteAgentNetIdentityRefused(reason: string): boolean {
  */
 export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
   if (activeSelfHostedRelay() || !officialAgentNetBase()) { membership.reset(); return 'skipped'; }
-  if (options?.force !== true && !readRelaySecrets(officialAgentNetSlot())?.agentNet && readDeviceLinkSettings().agentNetEnabled !== true) {
+  const settings = readDeviceLinkSettings();
+  if (options?.force !== true && !readRelaySecrets(officialAgentNetSlot())?.agentNet
+    && settings.agentNetEnabled !== true && settings.agentNetRemoved !== true) {
     membership.reset();
     return 'skipped';
   }
@@ -696,6 +698,9 @@ export interface AgentNetAttestationRejection {
   at: number;
 }
 const lastAttestationRejections = new Map<string, AgentNetAttestationRejection>();
+const coldStartPendingStatements = new Map<string, { requestId: string; proof: unknown; at: number; scope: string }>();
+const coldStartAttestationFailedListeners = new Set<(peer: string, detail: AgentNetAttestationRejection | null) => void>();
+const directoryChangeListeners = new Set<() => void>();
 function recordAttestationRejection(peer: string, rejection: Omit<AgentNetAttestationRejection, 'at'>): void {
   if (lastAttestationRejections.size >= 256 && !lastAttestationRejections.has(peer)) {
     const oldest = lastAttestationRejections.keys().next().value;
@@ -706,8 +711,63 @@ function recordAttestationRejection(peer: string, rejection: Omit<AgentNetAttest
 export function lastAgentNetAttestationRejection(peer: string): AgentNetAttestationRejection | null {
   return lastAttestationRejections.get(peer) ?? null;
 }
+/**
+ * Legacy Device Link often connects before Agent-Net finishes cold-starting (`current === null`).
+ * Statements seen during that startup window are re-evaluated the moment `current` loads `/directory`;
+ * listeners are notified for any known Agent-Net peer whose cold-start handshake lacked valid attestation.
+ */
+export function onAgentNetColdStartAttestationFailed(
+  listener: (peer: string, detail: AgentNetAttestationRejection | null) => void,
+): () => void {
+  coldStartAttestationFailedListeners.add(listener);
+  return () => { coldStartAttestationFailedListeners.delete(listener); };
+}
+export function onAgentNetDirectoryChange(listener: () => void): () => void {
+  directoryChangeListeners.add(listener);
+  return () => { directoryChangeListeners.delete(listener); };
+}
+function notifyDirectoryChanged(): void {
+  for (const listener of directoryChangeListeners) {
+    try { listener(); } catch (error) { agentNetLog.warn('agent-net directory listener failed', error); }
+  }
+}
+function reverifyColdStartAttestations(socket: AgentNetAppSocket, directoryConfirmed: boolean): void {
+  if (current !== socket || coldStartPendingStatements.size === 0) return;
+  const scope = agentNetRouteScope();
+  for (const [peer, saved] of [...coldStartPendingStatements.entries()]) {
+    if (saved.scope !== scope) {
+      coldStartPendingStatements.delete(peer);
+      continue;
+    }
+    if (!socket.knowsPeer(peer)) {
+      if (directoryConfirmed) coldStartPendingStatements.delete(peer);
+      continue;
+    }
+    coldStartPendingStatements.delete(peer);
+    // Do not fault a signed proof that simply aged past the 90s proof window while Agent-Net was offline.
+    if (saved.proof != null && Date.now() - saved.at > 60_000) continue;
+    if (!verifyAgentNetTransportAttestation(peer, saved.requestId, saved.proof)) {
+      const detail = lastAgentNetAttestationRejection(peer);
+      for (const listener of coldStartAttestationFailedListeners) {
+        try { listener(peer, detail); } catch (error) { agentNetLog.warn('agent-net cold-start attestation listener failed', error); }
+      }
+    }
+  }
+}
 export function verifyAgentNetTransportAttestation(peer: string, requestId: string, proof: unknown): boolean {
-  if (!current?.knowsPeer(peer)) {
+  if (!current) {
+    if (isAgentNetActive()) {
+      if (coldStartPendingStatements.size >= 256 && !coldStartPendingStatements.has(peer)) {
+        const oldest = coldStartPendingStatements.keys().next().value;
+        if (oldest !== undefined) coldStartPendingStatements.delete(oldest);
+      }
+      coldStartPendingStatements.set(peer, { requestId, proof, at: Date.now(), scope: agentNetRouteScope() });
+    }
+    lastAttestationRejections.delete(peer);
+    return true;
+  }
+  coldStartPendingStatements.delete(peer);
+  if (!current.knowsPeer(peer)) {
     lastAttestationRejections.delete(peer);
     return true;
   }
@@ -985,6 +1045,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
       if ((error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') throw error;
     }
   };
+  let directoryConfirmed = false;
   let socket: AgentNetWorkerSocket;
   const initialPeerPathPreferences = readDeviceLinkSettings().peerPathPreferences;
   try { socket = await AgentNetWorkerSocket.open({ workerFile, assertCurrent: assertOwner, client: api, module, log: agentNetLog, userId: api.certificate.subject, cachedDirectory, directoryExpiresAt, stunServers, relayUdpServer,
@@ -1013,7 +1074,12 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
       for (const view of directory) if (view.notificationKey) notifyCovered.add(view.certificate.deviceId);
       // A read-only/full cache volume must not tear down an already authenticated live connection.
       // The owner-scope check above still fails closed; only this optional public cache is best effort.
+      directoryConfirmed = true;
       writeAgentNetDirectoryCache(directoryFile, directory);
+      if (current === socket) {
+        reverifyColdStartAttestations(socket, true);
+        notifyDirectoryChanged();
+      }
     },
   }); } catch (error) {
     approver.close();
@@ -1035,6 +1101,8 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   current = socket;
   currentSocketScope = agentNetRouteScope();
   previous?.close();
+  reverifyColdStartAttestations(socket, directoryConfirmed);
+  notifyDirectoryChanged();
   if (allowPeerStun && peerStunLookup?.pending) {
     void peerStunLookup.pending.then((peerStun) => {
       if (current !== socket) return;

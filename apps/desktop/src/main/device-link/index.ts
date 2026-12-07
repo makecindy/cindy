@@ -309,7 +309,7 @@ import {
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
-import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection,
+import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -3144,7 +3144,7 @@ function markPeerUntrustedTransport(deviceId: string): void {
   broadcast(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED, { deviceId, untrusted: true });
 }
 
-function clearPeerUntrustedTransport(deviceId: string): void {
+export function clearPeerUntrustedTransport(deviceId: string): void {
   if (!untrustedTransportDevices.delete(deviceId)) return;
   untrustedTransportLogAt.delete(`${deviceId}\u0000link-open`);
   untrustedTransportLogAt.delete(`${deviceId}\u0000link-accept`);
@@ -3176,6 +3176,20 @@ function reconcileUntrustedTransportDevices(): void {
 
 onAgentNetPathChange(reconcileUntrustedTransportDevices);
 onAgentNetRelayChange(reconcileUntrustedTransportDevices);
+onAgentNetDirectoryChange(reconcileUntrustedTransportDevices);
+onAgentNetColdStartAttestationFailed((peer, detail) => {
+  log.warn(
+    `device-link cold-start unattested legacy link closed peer=${shortDeviceRef(peer)}`
+    + ` reason=${detail?.reason ?? 'unknown'} hasCert=${detail?.hasCert ?? false}`
+    + ` offOnly=${detail?.offOnly ?? false}`,
+  );
+  const legacy = compatibilityConnection?.();
+  legacy?.closeLink(peer, 'transport-timeout', 'inbound');
+  legacy?.closeLink(peer, 'transport-timeout', 'outbound');
+  if (!isScopedPeer(peer)) {
+    markPeerUntrustedTransport(peer);
+  }
+});
 
 /** 当前被熔断判定为「无响应」的目标设备(控制端本地判定,供 getState / UI 镜像)。 */
 export function getUnresponsiveDeviceIds(): string[] {
