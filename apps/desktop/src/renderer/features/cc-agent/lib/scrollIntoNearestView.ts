@@ -57,11 +57,26 @@ export function scrollProjectGroupIntoView(
   container.scrollTo({ top: container.scrollTop + delta, behavior: scrollBehavior() });
 }
 
+const PINNED_SECTION_SELECTOR = '[data-sortable-scope="pinned"]';
+
+/** Open tasks whose pinned-section row unmounted in the commit whose effects are running now. */
+const activeRowsLeavingPinned = new Set<string>();
+
+function noteActiveRowLeavingPinned(sessionId: string): void {
+  activeRowsLeavingPinned.add(sessionId);
+  // React runs all passive unmounts of a commit before its passive mounts, synchronously, so the
+  // replacement row reads this before the microtask clears it.
+  queueMicrotask(() => activeRowsLeavingPinned.delete(sessionId));
+}
+
 /**
  * The open task's row scrolls itself into view when it becomes active, or mounts already active
  * (a project or section expanding around it). In the inbox a row also remounts when its task moves
  * to another section (e.g. a reply sends it from Pending to Working); that move must not scroll
  * the sidebar (2026-11-18 user decision), so in the inbox only becoming active scrolls.
+ * Unpinning (from any device or entry point) moves the open task out of the pinned section into the
+ * main list; that remount must not scroll either, while pinning still reveals the task at the top
+ * (2026-12-07 user decision).
  */
 export function useScrollActiveRowIntoView(
   ref: RefObject<Element | null>,
@@ -73,12 +88,20 @@ export function useScrollActiveRowIntoView(
     const mounting = !mounted.current;
     mounted.current = true;
     const row = ref.current;
-    if (!row || !isActive || navigationOnly || (mounting && inboxMode)) return;
+    const sessionId = row?.getAttribute('data-session-id') ?? null;
+    const inPinned = row?.closest(PINNED_SECTION_SELECTOR) != null;
+    // The row is detached by cleanup time, so decide here whether its unmount marks an unpin move.
+    const cleanup = isActive && sessionId && inPinned
+      ? () => noteActiveRowLeavingPinned(sessionId)
+      : undefined;
+    if (!row || !isActive || navigationOnly || (mounting && inboxMode)) return cleanup;
+    if (mounting && !inPinned && sessionId && activeRowsLeavingPinned.has(sessionId)) return cleanup;
     // Opening a pinned task can activate two rows. Keep the sidebar at the copy the user chose.
     const focusedRow = row.ownerDocument.activeElement?.closest('[data-sidebar-session-row="true"]');
     if (focusedRow && focusedRow !== row &&
-        focusedRow.getAttribute('data-session-id') === row.getAttribute('data-session-id')) return;
+        focusedRow.getAttribute('data-session-id') === sessionId) return cleanup;
     scrollIntoNearestView(row);
+    return cleanup;
   // navigationOnly / inboxMode are fixed for a mounted row; only a change of isActive scrolls.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive]);

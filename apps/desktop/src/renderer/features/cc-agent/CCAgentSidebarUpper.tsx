@@ -4103,6 +4103,10 @@ function ExpandedView({
           style={
             {
               scrollbarGutter: 'stable',
+              // 按最近活动排序时，刚对话的任务（连同所在项目）会被提到顶部。浏览器默认的
+              // 滚动锚定会跟着这一行把列表滚走，打断「接着处理下一条」；这里关掉，与手机端
+              // 一致：排序变化只换行序，滚动位置不动。
+              overflowAnchor: 'none',
               // 顶部溢出渐隐:滚动后首行不再紧贴「新建」被硬切(见 topFade 注释)。
               // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言;
               // 改动时同步 SIDEBAR_TOP_FADE_PX(定位项目时为标题留出的顶部空白)。

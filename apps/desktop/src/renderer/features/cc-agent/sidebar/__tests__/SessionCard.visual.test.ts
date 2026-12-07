@@ -407,6 +407,50 @@ describe('SessionCard visual cases', () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the sidebar still when the open task is unpinned, but reveals it when pinned', async () => {
+    const props = {
+      session: sessionCardVisualCases[0].session,
+      isActive: true,
+      isRunning: false,
+      hasAttentionNotification: false,
+      onClick: vi.fn(),
+      onAction: vi.fn(),
+      onRename: vi.fn(),
+      onTogglePin: vi.fn(),
+    };
+    // Pinned and main-list rows live under different parents, so moving between them remounts the row.
+    const sidebar = (place: 'pinned' | 'main' | 'none') =>
+      createElement(
+        'div',
+        null,
+        createElement(
+          'div',
+          { 'data-sortable-scope': 'pinned' },
+          place === 'pinned' ? createElement(SessionItem, props) : null,
+        ),
+        createElement('div', null, place === 'main' ? createElement(SessionItem, props) : null),
+      );
+    const scrollIntoView = vi.mocked(HTMLElement.prototype.scrollIntoView);
+    const view = render(sidebar('pinned'));
+    await Promise.resolve();
+    scrollIntoView.mockClear();
+
+    view.rerender(sidebar('main'));
+    await Promise.resolve();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    view.rerender(sidebar('pinned'));
+    await Promise.resolve();
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    // A later mount in the main list (e.g. its project expanding) still reveals the open task.
+    view.rerender(sidebar('none'));
+    await Promise.resolve();
+    scrollIntoView.mockClear();
+    view.rerender(sidebar('main'));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['list', 'text'] as const)('reuses the %s presentation for shared navigation without task actions', (variant) => {
     const session = { ...sessionCardVisualCases[0].session, preview: 'Shared message preview' };
     const onClick = vi.fn();
