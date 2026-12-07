@@ -4958,6 +4958,13 @@
         "deviceOAuthDesc": "일회용 기기 코드를 사용해 제공자 인증 페이지에서 인증하세요",
         "authorizeInBrowser": "브라우저에서 인증",
         "authorizeWithDeviceCode": "기기 코드 사용",
+        "copilot": {
+          "hostLabel": "GitHub 계정 유형",
+          "enterpriseDomain": "회사 GitHub Enterprise 도메인",
+          "enterpriseDomainHint": "회사 GitHub 주소입니다(예: company.ghe.com).",
+          "enterpriseDomainInvalid": "GitHub Enterprise 도메인을 입력하세요(예: company.ghe.com).",
+          "notEntitled": "이 GitHub 계정에는 Copilot이 없습니다. Copilot을 구독하거나 조직에 시트 할당을 요청하세요."
+        },
         "preparingDeviceCode": "기기 코드를 준비하는 중…",
         "deviceCodePrompt": "인증 페이지에 다음 일회용 기기 코드를 입력하세요:",
         "deviceCodeWaiting": "인증이 완료될 때까지 이 창을 열어 두세요.",

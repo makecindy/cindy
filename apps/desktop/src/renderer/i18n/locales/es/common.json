@@ -5097,6 +5097,13 @@
         "deviceOAuthDesc": "Autorizar en la página de verificación del proveedor con un código de dispositivo único",
         "authorizeInBrowser": "Autorizar en el navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
+        "copilot": {
+          "hostLabel": "Tipo de cuenta de GitHub",
+          "enterpriseDomain": "Dominio de GitHub Enterprise de la empresa",
+          "enterpriseDomainHint": "La dirección de GitHub de tu empresa, por ejemplo company.ghe.com.",
+          "enterpriseDomainInvalid": "Introduce un dominio de GitHub Enterprise, por ejemplo company.ghe.com.",
+          "notEntitled": "Esta cuenta de GitHub no tiene Copilot. Suscríbete a Copilot o pide a tu organización que te asigne una licencia."
+        },
         "preparingDeviceCode": "Preparando un código de dispositivo…",
         "deviceCodePrompt": "Ingrese este código de dispositivo único en la página de verificación:",
         "deviceCodeWaiting": "Mantenga esta ventana abierta mientras completa la autorización.",

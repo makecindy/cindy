@@ -4958,6 +4958,13 @@
         "deviceOAuthDesc": "以一次性设备码，于供方验证页完成授权",
         "authorizeInBrowser": "于浏览器授权",
         "authorizeWithDeviceCode": "用设备码",
+        "copilot": {
+          "hostLabel": "GitHub 账号之类",
+          "enterpriseDomain": "公司 GitHub Enterprise 之域",
+          "enterpriseDomainHint": "公司 GitHub 之址，如 company.ghe.com。",
+          "enterpriseDomainInvalid": "请书 GitHub Enterprise 之域，如 company.ghe.com。",
+          "notEntitled": "此 GitHub 账号无 Copilot。请先订 Copilot，或请所属组织分席。"
+        },
         "preparingDeviceCode": "方生设备码…",
         "deviceCodePrompt": "请于验证页输下列一次性设备码：",
         "deviceCodeWaiting": "授权未竟之前，请勿阖此窗口。",
