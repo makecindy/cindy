@@ -6,10 +6,11 @@ export default {
   notCovered: 'Main-process persistence, IPC authorization and the native context menu; covered by web-search-settings-store, selectionContextMenu and WebSearchEngineRow unit tests',
   cases: {
     default: { about: 'Bing preset by default; no custom address field' },
+    invalid: { about: 'Custom chosen, an unsafe javascript: address rejected inline and nothing saved' },
     custom: { about: 'A saved custom search address, marked customized with a restore action' },
   },
   async check(page, ui) {
-    if (ui.case !== 'default') return;
+    if (ui.case !== 'invalid') return;
     const card = page.locator('#settings-web-search-engine');
     await card.waitFor();
     // Choose Custom: the address field appears, nothing is saved until it passes validation.
@@ -21,10 +22,6 @@ export default {
     await input.fill('javascript:alert(1)//%s');
     await page.getByRole('button', { name: await ui.t('settings.webSearch.custom.save'), exact: true }).click();
     await page.getByText(await ui.t('settings.webSearch.custom.errors.unsupported-protocol'), { exact: true }).waitFor();
-    await ui.capture('custom-invalid', { locator: card });
-    await input.fill('https://duckduckgo.com/?q=%s');
-    await page.getByRole('button', { name: await ui.t('settings.webSearch.custom.save'), exact: true }).click();
-    await page.getByRole('button', { name: await ui.t('settings.defaults.restore'), exact: true }).waitFor();
-    await ui.capture('custom-saved', { locator: card });
+    await page.getByRole('button', { name: await ui.t('settings.defaults.restore'), exact: true }).waitFor({ state: 'detached' });
   },
 };
