@@ -1634,6 +1634,88 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(ends).toHaveLength(1);
   });
 
+  it('终态 error 后随 done:挂起合并,单条 turnEnd(error)且 requests 保住(Codex 失败回合形态)', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    expect(ends).toHaveLength(0);
+    nowRef.t = 2_610;
+    tr.handleEvent({
+      type: 'done',
+      data: {
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          segments: [{ id: 'seg1', model: 'm', inputTokens: 3, outputTokens: 2 }],
+        },
+      },
+    });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          requests: [{ id: 'seg1', model: 'm', inputTokens: 3, outputTokens: 2 }],
+        },
+      },
+    ]);
+    vi.advanceTimersByTime(1_000);
+    expect(ends).toHaveLength(1);
+  });
+
+  it('终态 error 后无 done:grace 超时按 error 无用量收尾,迟到 done 不再开尾', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    expect(ends).toHaveLength(0);
+    vi.advanceTimersByTime(500);
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+      },
+    ]);
+    tr.handleEvent({ type: 'done', data: { usage: { inputTokens: 9, outputTokens: 1 } } });
+    expect(ends).toHaveLength(1);
+  });
+
+  it('挂起 error 期间新回合启动:先以 error 收尾再开新回合,新回合正常完成', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    expect(ends).toHaveLength(0);
+    nowRef.t = 2_650;
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+      },
+    ]);
+    expect(starts).toHaveLength(2);
+    nowRef.t = 3_000;
+    tr.handleEvent({ type: 'done', data: { usage: { inputTokens: 4, outputTokens: 2 } } });
+    expect(ends).toHaveLength(2);
+    expect(ends[1]).toMatchObject({ endReason: 'completed' });
+  });
+
   it('claimed SDK boundaries keep one plugin turn open and accumulate usage', () => {
     const nowRef = { t: 0 };
     const { tr, starts, ends } = makeTranslator(nowRef);
@@ -1714,6 +1796,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     const usage = { inputTokens: 10, outputTokens: 16_000, cacheReadTokens: 4, cacheCreationTokens: 6 };
     tr.handleEvent({ type: 'error', source: 'pi',
       data: { reason: 'output-limit', isTerminal: true, usage } });
+    vi.advanceTimersByTime(500);
     expect(ends).toEqual([expect.objectContaining({
       endReason: 'error', agent: 'pi',
       usage: { ...usage, inputTokens: continuation ? 12 : 10, outputTokens: continuation ? 16_003 : 16_000 },
@@ -1734,6 +1817,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'error', data: { isTerminal: false, usage: { inputTokens: 99 } } });
     expect(ends).toHaveLength(0);
     tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    vi.advanceTimersByTime(500);
     expect(ends).toEqual([expect.objectContaining({ endReason: 'error' })]);
     expect(ends[0]).not.toHaveProperty('usage');
   });
@@ -1750,6 +1834,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     tr.handleEvent({ type: 'status', data: { isRunning: false } });
     tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    vi.advanceTimersByTime(500);
     expect(ends).toMatchObject([{ endReason: 'interrupted' }, { endReason: 'error' }]);
     vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(2);

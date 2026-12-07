@@ -1383,6 +1383,8 @@ export class GhostTurnTranslator {
   private endedAt = 0;
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private continuationUsage: GhostEventTurnEndData['usage'];
+  private pendingEndReason: GhostEventTurnEndData['endReason'] | null = null;
+  private pendingUsage: GhostEventTurnEndData['usage'];
   private startedAgent: string | null = null;
 
   constructor(
@@ -1415,7 +1417,7 @@ export class GhostTurnTranslator {
     if (ev.type === 'status') {
       const isRunning = readStatusIsRunning(ev) === true;
       if (isRunning) {
-        if (this.state === 'closing') this.finish(base, 'interrupted', undefined);
+        if (this.state === 'closing') this.finish(base, this.pendingEndReason ?? 'interrupted', undefined);
         if (this.state === 'idle') {
           this.state = 'running';
           this.startedAt = now();
@@ -1442,7 +1444,19 @@ export class GhostTurnTranslator {
           : undefined;
       if (ev.type === 'error' && data?.isTerminal === false) return;
       const usage = normalizeTurnUsage(data);
-      this.finish(base, ev.type === 'error' ? 'error' : 'completed', mergeTurnUsage(this.continuationUsage, usage));
+      if (ev.type === 'error') {
+        this.startDeferredEnd(base, 'error', usage);
+        return;
+      }
+      if (this.state === 'closing' && (this.pendingEndReason !== null || this.pendingUsage)) {
+        this.finish(
+          base,
+          this.pendingEndReason ?? 'completed',
+          mergeTurnUsage(mergeTurnUsage(this.continuationUsage, this.pendingUsage), usage),
+        );
+        return;
+      }
+      this.finish(base, 'completed', mergeTurnUsage(this.continuationUsage, usage));
     }
   }
 
@@ -1467,6 +1481,28 @@ export class GhostTurnTranslator {
     this.graceTimer = null;
   }
 
+  private startDeferredEnd(
+    base: GhostEventTurnStartData,
+    endReason: 'error',
+    usage: GhostEventTurnEndData['usage'],
+  ): void {
+    this.clearGraceTimer();
+    this.state = 'closing';
+    this.endedAt = this.opts.now();
+    this.pendingEndReason = endReason;
+    this.pendingUsage = usage;
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = null;
+      if (this.state === 'closing') {
+        this.finish(
+          base,
+          this.pendingEndReason ?? 'error',
+          mergeTurnUsage(this.continuationUsage, this.pendingUsage),
+        );
+      }
+    }, this.opts.graceMs ?? TURN_END_GRACE_MS);
+  }
+
   private finish(
     base: GhostEventTurnStartData,
     endReason: GhostEventTurnEndData['endReason'],
@@ -1477,6 +1513,8 @@ export class GhostTurnTranslator {
     this.state = 'idle';
     this.startedAgent = null;
     this.continuationUsage = undefined;
+    this.pendingUsage = undefined;
+    this.pendingEndReason = null;
     this.opts.sink.turnEnd({
       ...base,
       durationMs: Math.max(0, endAt - this.startedAt),
