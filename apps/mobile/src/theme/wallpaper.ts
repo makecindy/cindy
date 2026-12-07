@@ -270,21 +270,8 @@ export function useClearCompanionWallpaper(): (companionKey: string | null) => P
   );
 }
 
-// Bound the artwork contribution behind text without dimming the open canvas.
-// Chip surfaces have less contrast headroom than the main reading surface.
-function textSurfaceFill(surface: string, visible: number, maxArtwork: number, minimumAlpha: number) {
-  const alpha = Math.max(minimumAlpha, visible > maxArtwork ? Math.ceil(255 * (1 - maxArtwork / visible)) : 0);
-  return surface + alpha.toString(16).padStart(2, '0').toUpperCase();
-}
-
-export function wallpaperReadingFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
-  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 6, 0);
-}
-
-export function wallpaperReadingSurface(selected: WallpaperId, surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
-  return selected === 'none' ? undefined : { backgroundColor: wallpaperReadingFill(surface, mode, appearance) };
-}
-
-export function wallpaperRaisedFill(surface: string, mode: ThemeMode, appearance?: WallpaperAppearance) {
-  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, mode), 1, mode === 'dark' ? 0xA3 : 0xB8);
+// Desktop's in-page surfaces tint the canvas at 72% in Light and 64% in Dark.
+// Only the fill is translucent. The mobile surface tokens are six-digit hex.
+export function wallpaperRaisedFill(surface: string, mode: ThemeMode) {
+  return surface + (mode === 'dark' ? 'A3' : 'B8');
 }

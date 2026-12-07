@@ -1,4 +1,4 @@
-import { useWallpaper, wallpaperReadingSurface, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
@@ -4108,7 +4108,7 @@ function MessageBubble({
 }) {
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const { user: viewer } = useAuth();
-  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const { selected: wallpaper } = useWallpaper();
   const styles = useMessageReadingStyles();
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
@@ -4577,7 +4577,7 @@ function MessageBubble({
         actions.companionTurnContinuation && !isUser && item.message.kind === 'assistant' && styles.companionContinuedAnswer,
         actions.intermediateProcess && { paddingVertical: 0 },
         hookSource && styles.hookSourceBubble,
-        (isUser || hookSource) && wallpaper !== 'none' && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
+        (isUser || hookSource) && wallpaper !== 'none' && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode) },
         ownBubbleColors && { backgroundColor: ownBubbleColors.background, borderColor: ownBubbleColors.border },
       ]}
       testID={isUser ? 'message.userBubble' : 'message.agentBubble'}
@@ -4794,13 +4794,11 @@ function MessageBubble({
       }} />
   ) : null;
 
-  const readingSurface = wallpaperReadingSurface(wallpaper, colors.surface, mode, paperAppearance);
   const messageNode = isBotLetter ? (
     <View
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}
       style={[
         styles.messageItem,
-        readingSurface,
         styles.agentMessageItem,
         actions.companionAvatar ? styles.companionAvatarInset : null,
       ]}
@@ -4841,7 +4839,6 @@ function MessageBubble({
       ref={shareableMessage ? handleShareableMessageViewChange : undefined}
       style={[
         styles.messageItem,
-        readingSurface,
         isUser ? styles.userMessageItem : styles.agentMessageItem,
       ]}
     >

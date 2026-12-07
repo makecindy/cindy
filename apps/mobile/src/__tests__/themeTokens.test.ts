@@ -1,4 +1,3 @@
-import { wallpaperReadingFill, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { describe, expect, it } from 'vitest';
 import {
   darkColors,
@@ -17,45 +16,9 @@ import {
   type ThemeColors,
 } from '@/theme/tokens';
 
-// WCAG 2.1 对比度工具 —— 仅用于本文件 CTA 契约断言(sRGB 相对亮度法)。
-function hexToRgb(hex: string): [number, number, number] {
-  const h = hex.replace('#', '');
-  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
-  const n = parseInt(full, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-function channel(c: number): number {
-  const s = c / 255;
-  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-}
-function luminance(hex: string): number {
-  const [r, g, b] = hexToRgb(hex);
-  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-}
-function contrastRatio(fg: string, bg: string): number {
-  const l1 = luminance(fg);
-  const l2 = luminance(bg);
-  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1];
-  return (hi + 0.05) / (lo + 0.05);
-}
+import { contrastRatio, hexToRgb } from './wallpaperContrast';
 
 describe('theme tokens', () => {
-  it('keeps all three text tiers readable over worst-case fully visible wallpaper', () => {
-    for (const mode of ['light', 'dark'] as const) {
-      const colors = palettes[mode];
-      const appearance = { visibility: 100, blur: 0 };
-      const artworkChannel = mode === 'dark' ? 255 : 0;
-      for (const fill of [wallpaperReadingFill(colors.surface, mode, appearance),
-        wallpaperRaisedFill(colors.surfaceElevated, mode, appearance), wallpaperRaisedFill(colors.surfaceChip, mode, appearance)]) {
-        const alpha = Number.parseInt(fill.slice(7), 16) / 255;
-        const composite = '#' + hexToRgb(fill.slice(0, 7)).map(channel =>
-          Math.round(channel * alpha + artworkChannel * (1 - alpha)).toString(16).padStart(2, '0')).join('');
-        for (const text of [colors.textPrimary, colors.textSecondary, colors.textTertiary]) {
-          expect(contrastRatio(text, composite)).toBeGreaterThanOrEqual(4.5);
-        }
-      }
-    }
-  });
   // P1-6: validate the optional status palette on every neutral surface that
   // carries a badge or dot. Default palette contracts below still apply in full.
   it('keeps friendly status inks distinct and legible on light and dark surfaces', () => {

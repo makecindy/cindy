@@ -120,8 +120,7 @@ function hasRunningRemoteTasks(): boolean {
 export default function SettingsScreen() {
   const styles = useThemedStyles(makeStyles);
   const { colors, mode, preference: themePreference } = useTheme();
-  const appWallpaper = useAppWallpaper();
-  const { selected: wallpaper, appearance } = appWallpaper;
+  const { selected: wallpaper } = useAppWallpaper();
   const headerHeight = useOptionalHeaderHeight();
   const router = useRouter();
   const push = useGuardedPush();
@@ -500,7 +499,7 @@ export default function SettingsScreen() {
       </>
   );
 
-  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, appearance);
+  const cardFill = wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode);
   const sheets = (
     <>
       <SheetModal
@@ -596,7 +595,6 @@ export default function SettingsScreen() {
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="settings.screen">
       <WallpaperBackdrop scope="app" />
       <SimpleStackHeader
-        wallpaper={appWallpaper}
         scrollEdge
         backTestID="settings.backButton"
         onBack={() => goBackGuarded(router)}

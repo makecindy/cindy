@@ -373,7 +373,6 @@ export function ScreenHeader({
   title,
   titleTestID,
   syncing,
-  style,
 }: {
   action?: MainWindowAction;
   backTestID?: string;
@@ -386,12 +385,11 @@ export function ScreenHeader({
   title: string;
   titleTestID?: string;
   syncing?: boolean;
-  style?: StyleProp<ViewStyle>;
 }) {
   const styles = useThemedStyles(makeStyles);
   const compact = density === 'compact';
   return (
-    <View style={[styles.screenHeader, compact && styles.screenHeaderCompact, style]}>
+    <View style={[styles.screenHeader, compact && styles.screenHeaderCompact]}>
       {onBack ? (
         <ScreenBackButton
           compact={compact}

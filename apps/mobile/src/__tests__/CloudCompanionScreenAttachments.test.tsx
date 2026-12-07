@@ -103,12 +103,10 @@ beforeEach(() => {
 afterEach(() => act(() => root.unmount()));
 const render = () => act(async () => root.render(createElement(CloudCompanionScreen, { actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' })));
 
-// Both reply renderers share the column's fill; without artwork it has no background.
-it.each(['dark', 'light'] as const)('protects offline cloud replies over fully visible wallpaper in %s mode', async mode => {
+// Both reply renderers use the shared page backdrop without an additional column fill.
+it.each(['dark', 'light'] as const)('leaves both offline cloud reply formats over the page backdrop in %s mode', async mode => {
   h.platform = 'android';
   h.mode = mode;
-  const { palettes } = await import('@/theme/tokens');
-  const { wallpaperReadingFill } = await import('@/theme/wallpaper');
   const rich = '```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"t","kind":"text","props":{"text":"hello"}}\n```';
   h.room.messages = [message(2, id(1), [{ type: 'text', text: 'hello' }]), message(3, id(1), [{ type: 'text', text: rich }])];
   for (const selected of ['custom', 'none'] as const) {
@@ -118,7 +116,7 @@ it.each(['dark', 'light'] as const)('protects offline cloud replies over fully v
       const parent = container.querySelector(selector)!.parentElement!;
       const style = JSON.parse(parent.dataset.style!);
       const fill = Object.assign({}, ...[style].flat()).backgroundColor;
-      expect(fill).toBe(selected === 'none' ? undefined : wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+      expect(fill).toBeUndefined();
     }
   }
 });

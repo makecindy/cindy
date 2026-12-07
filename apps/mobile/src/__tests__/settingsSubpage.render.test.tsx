@@ -84,9 +84,7 @@ const page = (
 );
 
 describe('SettingsSubpage', () => {
-  it.each(['dark', 'light'] as const)('keeps Android settings navigation readable in %s mode', async mode => {
-    const { wallpaperReadingFill } = await import('@/theme/wallpaper');
-    const { palettes } = await import('@/theme/tokens');
+  it.each(['dark', 'light'] as const)('leaves Android settings navigation over its page backdrop in %s mode', async mode => {
     h.mode = mode;
     for (const selected of ['custom', 'none'] as const) {
       h.selected = selected;
@@ -95,24 +93,20 @@ describe('SettingsSubpage', () => {
         const title = byTestID('settings.voice.title')!;
         const bar = split ? title.parentElement : byTestID('settings.voice.backButton')!.parentElement;
         expect(bar?.contains(title)).toBe(true);
-        expect(bar?.getAttribute('data-fill')).toBe(selected === 'none' ? null :
-          wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+        expect(bar?.getAttribute('data-fill')).toBeNull();
       }
     }
   });
 
-  it('uses the current wallpaper picker preview for the Android back button and title', async () => {
+  it('leaves the Android back button and title over the wallpaper picker preview', async () => {
     const { WallpaperSettings } = await import('@/settings/WallpaperSettings');
-    const { wallpaperReadingFill } = await import('@/theme/wallpaper');
-    const { darkColors } = await import('@/theme/tokens');
     h.mode = 'dark';
     for (const selected of ['custom', 'none'] as const) {
       h.selected = selected;
       act(() => root.render(<WallpaperSettings />));
       const bar = byTestID('screen.backButton')!.parentElement!;
       expect(bar.textContent).toContain('settings.appearance.wallpaper.title');
-      expect(bar.getAttribute('data-fill')).toBe(selected === 'none' ? null :
-        wallpaperReadingFill(darkColors.surface, 'dark', { visibility: 100, blur: 0 }));
+      expect(bar.getAttribute('data-fill')).toBeNull();
     }
   });
 

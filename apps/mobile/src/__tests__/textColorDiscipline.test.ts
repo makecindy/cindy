@@ -346,3 +346,14 @@ describe('text color discipline', () => {
     expect(stale, '已修复的存量请从 KNOWN_PLACEHOLDER_DEBT 删除或调低次数').toEqual([]);
   });
 });
+
+// The rendered backdrop contrast suite measures these inks. Keep it tied to
+// the device selector in the shipping route when its label or icons change.
+it('uses the contrast-tested inks for the new-task device row', () => {
+  const route = readFileSync(join(ROOT, 'app/sessions/new.tsx'), 'utf8');
+  const device = route.match(/testID="newSession\.deviceSelector"[^>]*>([\s\S]*?)<\/Pressable>/)?.[1];
+  expect(device).toMatch(/<Laptop\s+color=\{colors\.textTertiary\}/);
+  expect(device).toMatch(/<Text\s+style=\{styles\.selectorText\}[^>]*>\{selectedDeviceLabel\}/);
+  expect(device).toMatch(/<ChevronsUpDown\s+color=\{colors\.borderStrong\}/);
+  expect(route).toMatch(/selectorText:\s*\{[^}]*color:\s*colors\.textSecondary/);
+});
