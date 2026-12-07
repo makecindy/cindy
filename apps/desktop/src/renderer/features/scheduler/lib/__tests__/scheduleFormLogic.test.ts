@@ -1380,8 +1380,6 @@ describe('plugin engine selection', () => {
   });
 });
 
-// 运行方式的阈值只有心跳两项可编辑，其余高级项由 API 维护。清空输入必须
-// 真的把这两项从保存载荷里摘掉，否则界面显示「恢复默认」但库里仍是旧值。
 describe('buildResidentConfig', () => {
   it('drops editable heartbeat fields when their inputs are cleared', () => {
     expect(buildResidentConfig({

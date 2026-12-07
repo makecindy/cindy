@@ -131,7 +131,6 @@ print(json.dumps({
     "resultText": "done"
 }))`;
 
-/** 持续运行的协议样板:先 ready,之后定时心跳、每个事件回 event_result,收 stop 才退出。 */
 const SCRIPT_PROTOCOL_RESIDENT_PYTHON_EXAMPLE = `import json, sys, threading, time
 
 def send(frame):
@@ -156,7 +155,6 @@ for line in sys.stdin:
 
 send({"protocol": "cindy-script/1", "type": "complete"})`;
 
-/** i18n suffix for every credential-safe utility candidate diagnostic. */
 const UTILITY_ATTEMPT_REASON_KEY: Record<UtilityTextAttemptReason, string> = {
   unsupported_transport: 'unsupportedTransport',
   agent_unavailable: 'agentUnavailable',
@@ -384,7 +382,6 @@ export function ScheduleFormDialog({
   const projectWorkingDir = editProjectSchedule ? (initial?.workingDir ?? null) : null;
   const isTemplateMode = mode === 'gallery' || !!selectedTemplate;
   const isScriptMode = (form.executionMode ?? 'agent') === 'script';
-  // 持续运行第一期只支持脚本；表单里 agent 下禁选，保存时校验再拦一道。
   const isResidentMode = form.lifecycle === 'resident';
   const promptVoice = useFieldVoiceInput({
     draftKey: `schedule-prompt:${open}:${initial?.id ?? 'new'}:${isScriptMode}`,
@@ -1389,8 +1386,6 @@ export function ScheduleFormDialog({
                             value={form.executionMode ?? 'agent'}
                             onValueChange={(mode) => {
                               setField('executionMode', mode);
-                              // 持续运行只对脚本开放：切回 AI 任务时这个轴跟着退回单次，
-                              // 不让一个对当前执行方式无效的选择留在表单里。
                               if (mode === 'agent') setField('lifecycle', 'oneshot');
                             }}
                             options={(['agent', 'script'] as const).map((mode) => ({
@@ -1412,8 +1407,6 @@ export function ScheduleFormDialog({
                               value={form.lifecycle ?? 'oneshot'}
                               onValueChange={(next) => {
                                 setField('lifecycle', next);
-                                // 常驻脚本要目录当 cwd：切过来时把对话工作区抬成项目，
-                                // 用户再选目录即可，不会存下一条没有 cwd 的配置。
                                 if (next === 'resident') setField('workspaceKind', 'project');
                               }}
                               options={[

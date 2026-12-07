@@ -379,7 +379,6 @@ export function registerScheduleHandlers(
         }
       }
       const result = await run();
-      // 控制端（手机）在列表/详情里看到执行体状态；桌面窗口走专用查询，不改本地契约。
       if (
         isDeviceLinkInvoke() &&
         (channel === MAKER_INVOKE.SCHEDULE_LIST || channel === MAKER_INVOKE.SCHEDULE_GET)
@@ -662,8 +661,6 @@ export function registerScheduleHandlers(
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, async (_e, id: unknown) =>
     withWebhookHost(id, (host, schedule) => host.rotateUrl(schedule)));
 
-  // 持续运行执行体：读走监督器的公开查询，读不到给明确空态；重启只碰执行体，
-  // 不经过 scheduler 的启停写入，所以不会改变自动化状态。
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_RESIDENT_STATUS, async (_e, id: unknown) =>
     residentStatusSnapshot(requireString(id, 'id')));
 

@@ -248,8 +248,6 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
               : null)
         : null;
     const registeredRole = registration?.kind === kind ? registration.role : null;
-    // 常驻脚本由控制面服务登记（不是 task-host），但同样由本进程 spawn，
-    // 面板终止必须与采样端的 terminable 判定一致。
     const roleAllowed =
       registeredRole === 'task-host' || (kind === 'script' && registeredRole === 'control-plane-service');
     if (

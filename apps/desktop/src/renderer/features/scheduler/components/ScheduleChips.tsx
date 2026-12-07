@@ -148,7 +148,6 @@ export function ProjectChip({
   onChangeDestination?: (v: Destination) => void;
   deviceScope?: FolderPickerDeviceScope;
   onRemoveRemoteProject?: (option: FolderPickerOption) => void | Promise<void>;
-  /** false → 不提供「对话工作区」入口（常驻脚本必须有目录当 cwd）。 */
   allowDialogue?: boolean;
 }) {
   const { t } = useTranslation();

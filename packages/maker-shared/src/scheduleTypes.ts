@@ -98,12 +98,7 @@ export interface RemoteScheduleCreateFromTemplateInput {
 }
 
 export interface RemoteSchedule {
-  /** 运行方式；旧版本电脑省略，视为跑完即止。 */
   lifecycle?: 'oneshot' | 'resident';
-  /**
-   * 执行体的最新读数（仅持续运行）。旧版本电脑省略该字段，控制端应显示
-   * 「不支持查看」而不是猜测运行中。
-   */
   residentExecutor?: {
     state: import('./residentExecutor.js').ResidentExecutorState;
     startedAt?: number;

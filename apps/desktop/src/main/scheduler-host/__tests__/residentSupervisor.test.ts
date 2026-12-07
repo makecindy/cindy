@@ -303,7 +303,6 @@ describe('ResidentSupervisor', () => {
       lines: ['boom', 'again'],
       restartMarkers: [{ afterLine: 1, count: 1 }],
     });
-    // 分界只由 markers 表达；再往 stderr 里写一行分隔会让界面画出两次「重启 #N」。
     expect(separators).toEqual([]);
   });
 

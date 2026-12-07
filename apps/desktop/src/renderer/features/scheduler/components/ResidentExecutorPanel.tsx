@@ -1,10 +1,3 @@
-/**
- * 持续运行执行体：状态、运行时长、重启次数、内存与日志尾部。
- *
- * 状态只来自主进程查询，读不到显示未知；不按自动化状态推测执行体状态。
- * 日志只读、手动刷新，最多 200 行；重启分界用行号表达，这里渲染成一条分隔。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
@@ -24,7 +17,6 @@ export function ResidentExecutorPanel({
 }: {
   scheduleId: string;
   status: ResidentExecutorStatus | null;
-  /** 变化时收起日志并清空缓存（切换自动化或重启后）。 */
   refreshKey?: string;
 }) {
   const { t } = useTranslation();
@@ -50,7 +42,6 @@ export function ResidentExecutorPanel({
     setFailed(false);
     try {
       const next = await api.residentLog(scheduleId);
-      // 请求期间切换了自动化或执行体已重启：迟到结果不能覆盖当前键的日志。
       if (cacheKeyRef.current !== cacheKey) return;
       setLog({ key: cacheKey, lines: next.lines.slice(-LOG_LIMIT), restartMarkers: next.restartMarkers });
     } catch {
@@ -60,8 +51,6 @@ export function ResidentExecutorPanel({
     }
   }, [cacheKey, scheduleId]);
 
-  // 展开状态下 cacheKey 变化（切换自动化/执行体重启）时主动读取新日志：
-  // 只把旧日志置空会让用户看到「没有日志」，而不是「尚未读取」。
   useEffect(() => {
     if (!open || log?.key === cacheKey) return;
     void loadLog();
@@ -170,7 +159,6 @@ export function ResidentExecutorPanel({
   );
 }
 
-/** 在日志行之间插入重启分隔；越界的分界按头尾处理，不静默丢掉。 */
 export function buildLogText(
   lines: readonly string[],
   markers: ReadonlyArray<{ afterLine: number; count: number }>,

@@ -39,10 +39,6 @@ export function ScheduleStatusChip({ variant, className }: Props) {
   );
 }
 
-/**
- * 执行体状态芯片：回答「它在不在」，与运行记录的「这一件做得怎么样」分开。
- * 已停止（自动化已停用）不单独显示，由调用方连同整行执行体信息一起隐藏。
- */
 export function ResidentStateChip({
   state,
   className,

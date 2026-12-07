@@ -34,8 +34,6 @@ export async function skipPrimaryHostRun(ctx: FireContext, resultText: string, s
 export function withPluginAutomationHost(runner: ScheduleRunner, accountFor?: (key: string) => Account): ScheduleRunner {
   const ensure = runner.ensureResidentExecutor;
   const release = runner.releaseResidentExecutor;
-  // 执行体也走同一道执行机判断：否则最外层钩子会在错误电脑上先把脚本拉起来；
-  // 已经拉起但归属不再成立的，顺手放掉。
   const guarded: ScheduleRunner = { async fire(schedule, ctx) {
     if (!schedule.primaryHostKey) return runner.fire(schedule, ctx);
     const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;

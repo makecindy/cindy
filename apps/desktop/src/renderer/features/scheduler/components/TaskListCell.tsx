@@ -47,7 +47,6 @@ interface Props {
   waitingForResources?: { inFlight: number; maxConcurrentRuns: number };
   queuedForSession?: boolean;
   deferredForSession?: { count: number; firstAt: number; lastReason?: string };
-  /** 持续运行自动化的执行体状态（列表用状态点，读不到 unknown）。 */
   residentState?: ResidentExecutorState;
 }
 
@@ -133,7 +132,6 @@ export function TaskListCell({
   } else if (s.status === 'paused') {
     subtitle = t('scheduler.cell.subtitlePaused');
   } else if (isResident) {
-    // 持续运行：上次运行时间被状态点取代；下一次何时触发仍有意义。
     subtitle = nextText;
   } else if (s.manual) {
     subtitle = lastText ?? (prRule ? t(`scheduler.prTrigger.${prRule.change}`) : s.webhookTrigger
@@ -437,7 +435,6 @@ export function TaskListCell({
   );
 }
 
-/** 列表状态点：运行中为呼吸点，熔断/无响应为红点，其余灰点；颜色语义沿用统一状态点规范。 */
 function ResidentListDot({ state }: { state: ResidentExecutorState }) {
   const { t } = useTranslation();
   const label = t(`scheduler.resident.state.${state}`);

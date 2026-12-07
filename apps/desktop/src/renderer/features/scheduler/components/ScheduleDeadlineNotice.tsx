@@ -1,8 +1,3 @@
-/**
- * 到期提示：截止时间与「已到期」。持续运行脚本主动结束后走同一条呈现
- * （引擎把截止时间提前到过去），不另做一套结束态。
- */
-
 import { useTranslation } from 'react-i18next';
 
 import appI18n from 'i18next';

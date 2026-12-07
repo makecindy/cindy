@@ -1,10 +1,3 @@
-/**
- * 持续运行执行体的状态读取与手动重启。
- *
- * 数据只来自主进程的公开查询；读不到就是 unknown，不根据自动化状态猜测。
- * 自动化处于启用态时每 5 秒刷新一次，停用或进入终态后停止轮询。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ResidentExecutorState,
@@ -57,7 +50,6 @@ export function useResidentExecutor(scheduleId: string, resident: boolean, enabl
     void refresh();
     if (!enabled) return;
     const timer = setInterval(() => {
-      // 进入终态后停掉轮询；手动重启把状态拉回启动中时会继续。
       if (!terminalRef.current) void refresh();
     }, POLL_MS);
     return () => clearInterval(timer);
@@ -74,7 +66,6 @@ export function useResidentExecutor(scheduleId: string, resident: boolean, enabl
   return { status, refresh, restart };
 }
 
-/** 列表用：批量读取持续运行自动化的执行体状态。 */
 export function useResidentStates(
   schedules: ReadonlyArray<{ id: string; lifecycle?: 'oneshot' | 'resident'; status: string }>,
 ): Map<string, ResidentExecutorState> {

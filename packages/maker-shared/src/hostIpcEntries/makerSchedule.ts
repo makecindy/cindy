@@ -28,10 +28,6 @@ const NOTIFY: HostIpcSchema = {
 };
 const OPAQUE_OBJECT: HostIpcSchema = { type: 'json' };
 const OPTIONAL_OPAQUE: HostIpcSchema = { type: 'json', optional: true, nullable: true };
-/**
- * 持续运行执行体的读数。只有带监督器的桌面端会填；不跑执行体的 Host 省略该字段，
- * 控制端据此显示「此电脑版本不支持查看」，而不是把缺字段当成运行中。
- */
 const RESIDENT_EXECUTOR: HostIpcSchema = {
   type: 'object',
   optional: true,
@@ -102,8 +98,6 @@ const SCHEDULE = {
     nextFireAt: { type: 'number', optional: true },
     expireAt: { type: 'number', optional: true, nullable: true },
     scheduleRevision: { type: 'number', optional: true },
-    // 运行方式与阈值的 wire 形状。lifecycle 缺省即 'oneshot'（老客户端忽略不认的
-    // 字段，行为不变）；residentConfig 是可选阈值补丁，引擎写入时已做范围校验。
     lifecycle: { type: 'string', enum: ['oneshot', 'resident'], optional: true },
     residentConfig: OPTIONAL_OPAQUE,
     residentExecutor: RESIDENT_EXECUTOR,
@@ -278,7 +272,6 @@ const CREATE_PROPERTIES = {
   preRunPlugin: OPTIONAL_OPAQUE,
   notify: NOTIFY,
   expireAt: { type: 'number', optional: true, nullable: true },
-  // 持续运行：创建/修改时都允许带上运行方式与阈值补丁；缺省即 'oneshot'。
   lifecycle: { type: 'string', enum: ['oneshot', 'resident'], optional: true },
   residentConfig: OPTIONAL_OPAQUE,
 } as const satisfies Readonly<Record<string, HostIpcSchema>>;

@@ -1042,9 +1042,6 @@ it('does not offer buddy inheritance for a lookalike project outside the active 
   expect(readFile).not.toHaveBeenCalled();
 });
 
-// 运行方式是「执行方式」之外的第三个独立轴(openspec resident-ui D1)。AI 任务选不了；
-// 切成脚本后可选，选中即收起触发配置、换常驻协议摘要，保存时带上生命周期与心跳阈值。
-// Tier: unit/jsdom; entry: the real dialog's SegmentedControls and Save.
 it('offers resident only for script automations and saves its thresholds', async () => {
   const h = mount(schedule({ workingDir: '/tmp/proj', preRunHook: { command: 'node pre.mjs' } }));
   const resident = () =>
@@ -1055,17 +1052,12 @@ it('offers resident only for script automations and saves its thresholds', async
   fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
   expect(resident().disabled).toBe(false);
   fireEvent.click(resident());
-  // 触发区收起：常驻脚本只把触发当作叫醒来源，屏幕上换成一句说明。
   expect(screen.queryByRole('radiogroup', { name: 'scheduler.editor.trigger.label' })).toBeNull();
   expect(screen.getByText('scheduler.editor.lifecycle.triggerCollapsed')).toBeTruthy();
-  // 协议摘要与示例一起换成常驻样板，用户照抄的就不是一次性 run 结尾的写法。
   expect(screen.getByText('scheduler.editor.script.residentProtocolSummary')).toBeTruthy();
   expect(screen.getByText(/event_result/)).toBeTruthy();
-  // 示例必须演示定时心跳：默认 60s 无响应就会被重启/熔断，照抄无心跳的样板跑不出
-  // 稳定执行体。只断言帧字面量不够——要确认那段发送循环真的被启动了。
   expect(screen.getByText(/type": "heartbeat"/)).toBeTruthy();
   expect(screen.getByText(/threading.Thread\(target=heartbeat/)).toBeTruthy();
-  // 前置检查只属于一次性运行：切过来后连输入框都不出现。
   expect(screen.queryByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder')).toBeNull();
   fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
     target: { value: 'node app.mjs' },
@@ -1087,12 +1079,9 @@ it('offers resident only for script automations and saves its thresholds', async
       true,
     ),
   );
-  // 旧的前置检查不能跟着保存进去，否则引擎会对一条没有该区域的常驻脚本先跑检查。
   expect((h.onSubmit.mock.calls[0][0] as { preRunHook?: unknown }).preRunHook).toBeUndefined();
 });
 
-// 心跳间隔比无响应超时还长 = 下一拍没到就被判无响应。这里走真实表单提交，
-// 确认拦在保存前而不是交给引擎拒收。
 it('refuses a heartbeat timeout shorter than its interval', async () => {
   const h = mount(schedule({ workingDir: '/tmp/proj' }));
   fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
@@ -1121,7 +1110,6 @@ it('refuses a heartbeat timeout shorter than its interval', async () => {
   );
 });
 
-// 只填了其中一项时，另一项要按引擎默认值参与比较，而不是跳过校验交给宿主拒收。
 it('compares a single heartbeat input against the default for the other one', async () => {
   const h = mount(schedule({ workingDir: '/tmp/proj' }));
   fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
@@ -1129,14 +1117,12 @@ it('compares a single heartbeat input against the default for the other one', as
   fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
     target: { value: 'node app.mjs' },
   });
-  // 默认间隔 10s：5s 超时必然在下一拍之前判无响应。
   fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
     target: { value: '5' },
   });
   h.save();
   expect(state.warning).toHaveBeenCalledWith('scheduler.editor.lifecycle.heartbeatTimeoutTooSmall');
   expect(h.onSubmit).not.toHaveBeenCalled();
-  // 默认超时 60s：30s 间隔仍然合法。
   fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
     target: { value: '' },
   });

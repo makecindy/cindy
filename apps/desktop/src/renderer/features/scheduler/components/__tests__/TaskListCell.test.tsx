@@ -184,7 +184,6 @@ describe('持续运行任务的列表呈现', () => {
     expect(screen.getByRole('img', { name: 'scheduler.resident.stateAria:scheduler.resident.state.circuit_open' }))
       .toBeTruthy();
     expect(screen.queryByText('scheduler.presentation.time.last')).toBeNull();
-    // 下一次触发仍然可见。
     expect(screen.getByText(/scheduler\.presentation\.time\.next/)).toBeTruthy();
   });
 

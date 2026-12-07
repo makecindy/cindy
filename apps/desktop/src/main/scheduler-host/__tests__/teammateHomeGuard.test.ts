@@ -35,8 +35,6 @@ it('skips the automations of a paused or deleted teammate', async () => {
   expect(await guarded.fire(schedule(project('bot_leo')), ctx)).toEqual({ sessionId: 'task-1' });
 });
 
-// PR #15827 review (P1): a resident executor kept running on the computer that had just handed
-// the teammate over, because only fire() consulted the hand-over state.
 it('does not start or keep a resident executor for a teammate that lives elsewhere', async () => {
   const runner = {
     fire: vi.fn(async () => ({ sessionId: 'task-1' })),

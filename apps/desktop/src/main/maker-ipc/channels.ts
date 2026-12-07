@@ -282,7 +282,6 @@ export const MAKER_INVOKE = {
   SCHEDULE_CREATE_FROM_TEMPLATE: 'maker:schedule:create-from-template',
   SCHEDULE_SCRIPT_CAPABILITY_STATUS: 'maker:schedule:script-capability-status',
   SCHEDULE_WEBHOOK_STATUS: 'maker:schedule:webhook-status',
-  /** 持续运行执行体的状态、日志尾部与手动重启（桌面宿主专有，Host 无监督器）。 */
   SCHEDULE_RESIDENT_STATUS: 'maker:schedule:resident-status',
   SCHEDULE_RESIDENT_LOG: 'maker:schedule:resident-log',
   SCHEDULE_RESIDENT_RESTART: 'maker:schedule:resident-restart',

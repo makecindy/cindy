@@ -386,14 +386,12 @@ export function createInitialAutomationFormState(schedule?: RemoteSchedule | nul
 }
 
 export interface AutomationExecutorView {
-  /** false = 这条自动化来自不支持查看执行体的旧电脑；状态名显示「不支持查看」。 */
   supported: boolean;
   state: import('@cindy/maker-shared/resident-executor').ResidentExecutorState;
   startedAt?: number;
   restartCount: number;
 }
 
-/** 仅持续运行自动化有执行体；旧宿主省略字段时 supported=false，不猜测。 */
 export function deriveAutomationExecutor(
   schedule: Pick<RemoteSchedule, 'lifecycle' | 'residentExecutor'>,
 ): AutomationExecutorView | null {
@@ -410,7 +408,6 @@ export function deriveAutomationExecutor(
   };
 }
 
-/** 执行体已运行时长；用手机的时长文案，未开始计时返回 null。 */
 export function formatExecutorUptime(
   startedAt: number | undefined,
   now: number,

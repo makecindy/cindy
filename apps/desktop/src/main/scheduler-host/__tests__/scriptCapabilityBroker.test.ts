@@ -678,7 +678,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(byMethod.get('feishu.recent_chats')).toBe(false);
     expect(byMethod.get('feishu.recent_messages')).toBe(false);
     expect(byMethod.get('sessions.dispatch')).toBe(false);
-    // state 两项能力:未装配 store 时不可用(桌面装配在 index.desktop 注入)
     expect(byMethod.get('state.get')).toBe(false);
     expect(byMethod.get('state.set')).toBe(false);
     expect(byMethod.get('notify')).toBe(false);
@@ -1353,7 +1352,6 @@ describe('SchedulerScriptCapabilityBroker', () => {
       .mockImplementationOnce(async () => { await gateB; return { ok: true, result: {} }; });
     const broker = new SchedulerScriptCapabilityBroker();
     const granted = new Set(['jira.read'] as const);
-    // resident 代次键:执行体在事件取消后仍存活,同一键下会继续发新调用。
     const runId = 'resident:sched-1:g1';
     const pA = broker.call(
       { method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'a.json' } },
@@ -1362,20 +1360,16 @@ describe('SchedulerScriptCapabilityBroker', () => {
     );
     const callIdA = registerCallMock.mock.calls[0][0] as string;
     try {
-      // 事件取消:清掉 A 的登记集合,但 A 自己还挂在派发器里没返回。
       broker.finalizeActiveCalls(runId);
       expect(cardService.inFlightCallInfoOf(callIdA)).toBeNull();
-      // 同一代次里脚本继续跑,发起新调用 B,以同一 runId 建一份新集合。
       const pB = broker.call(
         { method: 'jira.get', params: { issue_key: 'DING-2', out_file: 'b.json' } },
         granted,
         { schedule: schedule({ workingDir: tmp }), runId },
       );
       const callIdB = registerCallMock.mock.calls[1][0] as string;
-      // A 现在才返回:它的 finally 必须只清自己那份桶,不能把 B 的集合一起删掉。
       releaseA();
       await pA;
-      // B 仍可被回收——否则带 out_file 的 B 在事件结束后还能写盘。
       broker.finalizeActiveCalls(runId);
       expect(cardService.inFlightCallInfoOf(callIdB)).toBeNull();
       expect(await fsSlot.handleFsRequest('xd-atlassian', {
@@ -1495,8 +1489,6 @@ it('keeps dispatch retry keys stable and separates different schedules', async (
   expect(sendToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({ targetSessionId: 'owner', deliveryClientId: (c as { delivery_id: string }).delivery_id });
 });
 
-// state.get / state.set:授权与其余脚本能力同路径;store 未装配时报 UNSUPPORTED_CAPABILITY,
-// 装配后走真实 ResidentStateStore(临时目录)。
 describe("SchedulerScriptCapabilityBroker state capabilities", () => {
   let dir: string;
   beforeEach(() => {
@@ -1517,7 +1509,6 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
   });
 
   it("reads back a state value above the one-shot summary cap but within the frame cap", async () => {
-    // PR #15827 review (P1)：16 KB 远低于状态文件 256 KB 上限，get 不能按 8 KB 摘要上限截断。
     const broker = stateBroker();
     const value = "x".repeat(16 * 1024);
     await broker.call({ method: "state.set", params: { key: "blob", value } }, new Set(["state.set"]), { schedule: schedule() });
@@ -1555,8 +1546,6 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
   });
 
   it("desktop constructor passes the lease store so stale generations are rejected", async () => {
-    // 桌面构造器曾经只把租约存储取出来、没转给 SharedBroker：代次门卫因存储缺失
-    // 直接返回，旧执行体仍可能写状态/发通知（review P1 Security）。
     const broker = new SchedulerScriptCapabilityBroker({
       residentStateStore: new ResidentStateStore(dir),
       residentLeaseStore: {
@@ -1621,7 +1610,6 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
       broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 2 }),
     ).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(notifyUser).toHaveBeenCalledTimes(10);
-    // 另一个执行体代次有独立额度
     await expect(
       broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), generation: 3 }),
     ).resolves.toBeTruthy();

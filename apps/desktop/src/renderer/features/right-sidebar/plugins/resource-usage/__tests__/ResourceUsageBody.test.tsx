@@ -303,13 +303,6 @@ describe('ResourceUsageBody local-only gate', () => {
     ).toBeTruthy();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ResourceUsageBody 对 kind='agent-script' 渲染自动化名(label,
-  //   缺省回退 Script)并与其他 agent 进程同区展示。
-  // - Bug／规则依据：常驻脚本执行体登记为产品进程后,面板必须能识别该 kind,不能显示为未知。
-  // - 现有覆盖缺口：此前仅测试 agent-pi 与 agent-acp。
-  // - 最小失败输入：带 label 的 agent-script 与 label=null 的 agent-script 条目。
-  // - tier：unit(jsdom 组件单测)。
   it('renders agent-script entries with schedule label or Script fallback', () => {
     render(
       <ResourceUsageBody

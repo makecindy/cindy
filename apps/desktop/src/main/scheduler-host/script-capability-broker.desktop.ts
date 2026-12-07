@@ -18,7 +18,6 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
   constructor(
     deps: ConstructorParameters<typeof SharedBroker>[0] & {
       residentStateStore?: ResidentStateStoreShape;
-      /** 惰性工厂：首次状态调用才构造（装配点不必在测试环境触达 app.getPath）。 */
       residentStateStoreFactory?: () => ResidentStateStoreShape;
       residentLeaseStore?: ResidentLeaseStore;
       notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void;
@@ -51,7 +50,6 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
             preSend: () => { guard(); options?.preSend?.(); } }), device, request),
       },
       residentStateStore: resolveStore,
-      // 代次门卫读的就是这份租约存储：漏传会让 STALE_GENERATION 静默失效。
       residentLeaseStore,
       notifyUser,
     });

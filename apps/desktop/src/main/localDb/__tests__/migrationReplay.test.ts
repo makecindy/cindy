@@ -336,11 +336,9 @@ describeMigrationReplay('existing side-chat teams', () => {
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
       expect(columnNames(db, 'schedules')).toContain('primary_host_key');
       expect(columnNames(db, 'schedules')).toContain('group_delivery');
-      // 0177：resident 生命周期两列就位（引擎与 mapper 的生产读写依赖）。
       expect(columnNames(db, 'schedules')).toEqual(
         expect.arrayContaining(['lifecycle', 'resident_config']),
       );
-      // 0178：常驻执行体租约表就位（跨进程 CAS 换代与恢复都读写这张表）。
       expect(tableExists(db, 'schedule_resident_leases')).toBe(true);
       expect(columnNames(db, 'schedule_resident_leases')).toEqual(
         expect.arrayContaining([

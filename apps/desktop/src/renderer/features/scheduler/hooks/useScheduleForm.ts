@@ -274,7 +274,6 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     residentHeartbeatTimeoutSec: s.residentConfig?.heartbeatTimeoutMs
       ? String(Math.round(s.residentConfig.heartbeatTimeoutMs / 1000))
       : '',
-    // 界面只改两项心跳阀值，其余项保存时原样带回（见 buildResidentConfig）。
     residentConfigBase: s.residentConfig ?? undefined,
     scriptCommand: s.scriptConfig?.command ?? '',
     scriptTimeoutSec: s.scriptConfig?.timeoutMs
@@ -489,15 +488,10 @@ export function useScheduleForm(initial: Schedule | null = null): UseScheduleFor
       return { key: 'scheduler.editor.validation.scriptCommandRequired' };
     }
     if (current.lifecycle === 'resident') {
-      // 持续运行第一期只支持脚本：表单里这个轴对 AI 任务不可选，绕过界面也拦下。
       if (current.executionMode !== 'script') return { key: 'scheduler.editor.lifecycle.scriptOnly' };
-      // 常驻脚本挂在项目目录上：对话工作区没有目录可给脚本当 cwd。
       if (current.workspaceKind !== 'project' || !current.workingDir.trim()) {
         return { key: 'scheduler.editor.lifecycle.projectWorkspaceRequired' };
       }
-      // 心跳超时小于心跳间隔 = 下一拍还没到就被判无响应，保存时就直接拦下。
-      // 留空的一项按引擎默认值算：只填 30s 间隔时默认 60s 超时仍合法；
-      // 只填 5s 超时时默认 10s 间隔会被拦下，而不是交给宿主拒收。
       const heartbeatIntervalMs = parseScriptTimeoutMs(current.residentHeartbeatSec ?? '');
       const heartbeatTimeoutMs = parseScriptTimeoutMs(current.residentHeartbeatTimeoutSec ?? '');
       if (heartbeatIntervalMs !== undefined || heartbeatTimeoutMs !== undefined) {

@@ -32,8 +32,6 @@ function row(generation: number): Row {
 
 describe('DrizzleResidentLeaseStore takeover', () => {
   it('returns the generation written by this CAS instead of a later reread', async () => {
-    // PR #15827 review (P1)：两个 supervisor 竞争 takeover 时，成功后重读可能
-    // 读到对手刚写的新代次，双方就会拿同一代次通过后续检查。
     const rows = [row(5), row(7)];
     let reads = 0;
     const written: Array<Record<string, unknown>> = [];

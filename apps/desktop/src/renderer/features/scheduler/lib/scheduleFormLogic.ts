@@ -192,19 +192,9 @@ export interface ScheduleFormState {
   notifyFeishu: boolean;
   notifyWecomGroup?: boolean;
   groupDelivery?: ScheduleGroupDelivery | null;
-  /**
-   * 运行形态。缺省按单次处理（老表单状态与测试字面量不必补）。
-   * 持续运行只能配脚本执行方式：它没有「一轮对话结束」这个生命周期锚点。
-   */
   lifecycle?: 'oneshot' | 'resident';
-  /** 持续运行心跳间隔（秒，文本输入）。空 → 不下发，按引擎默认值。 */
   residentHeartbeatSec?: string;
-  /** 持续运行心跳超时（秒，文本输入）。必须 ≥ 心跳间隔；空 → 按引擎默认值。 */
   residentHeartbeatTimeoutSec?: string;
-  /**
-   * 打开编辑时已有的完整常驻配置。界面只暴露两项，其余项（启动超时、停止宽限、
-   * 重启上限、熔断冷却、内存上限）原样带回，避免保存一次就把 API 设过的值抹回默认。
-   */
   residentConfigBase?: ScheduleResidentConfig;
 }
 
@@ -532,7 +522,6 @@ export function parseScriptTimeoutMs(sec: string): number | undefined {
   return Number.isFinite(n) && n > 0 ? Math.floor(n * 1000) : undefined;
 }
 
-/** 持续运行的心跳阈值:只收用户显式填写的那几项,空 → 不下发(引擎取默认值)。 */
 export function buildResidentConfig(
   form: Pick<
     ScheduleFormState,
@@ -542,10 +531,6 @@ export function buildResidentConfig(
   if (form.lifecycle !== 'resident') return undefined;
   const heartbeatIntervalMs = parseScriptTimeoutMs(form.residentHeartbeatSec ?? '');
   const heartbeatTimeoutMs = parseScriptTimeoutMs(form.residentHeartbeatTimeoutSec ?? '');
-  // 从已有配置出发：界面只改两项，其余（启动超时、停止宽限、重启上限、
-  // 熔断冷却、内存上限）必须原样带回，否则保存一次就把其他入口设的值抹回默认。
-  // 这两个可编辑字段必须先摘掉再按输入重建：清空输入表示恢复引擎默认值，
-  // 若只做条件覆盖，旧值会继续被保存，界面看起来「清不掉」。
   const { heartbeatIntervalMs: _ignoredInterval, heartbeatTimeoutMs: _ignoredTimeout, ...base } =
     form.residentConfigBase ?? {};
   return {
@@ -555,10 +540,6 @@ export function buildResidentConfig(
   };
 }
 
-/**
- * 已保存的自动任务 → 表单的引擎字段。插件引擎任务('acp')放进 pluginEngine，内置引擎的字段回到默认
- * (切回内置引擎时由表单的默认模型回填)；其余与旧版一致。
- */
 export function scheduleEngineFormFields(
   s: Schedule,
 ): Pick<ScheduleFormState, 'agentKind' | 'modelAgentKind' | 'boundAgent' | 'model' | 'providerId' | 'pluginEngine'> {
@@ -769,10 +750,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
         : null,
     }),
     ...(form.groupDelivery === undefined ? {} : { groupDelivery: form.groupDelivery }),
-    // 运行方式：缺省跑完即止。持续运行只在脚本模式下有效；AI 任务表单里
-    // 这个轴不可选，切过来也会在这里回退成 oneshot。
     lifecycle: form.lifecycle === 'resident' && isScript ? 'resident' : 'oneshot',
-    // 恒带 key：从持续运行改回跑完即止时 null 清掉阈值行，否则旧心跳配置跟着更新落库。
     residentConfig: form.lifecycle === 'resident' && isScript ? buildResidentConfig(form) ?? null : null,
     notify: {
       desktop: form.notifyDesktop,
@@ -786,10 +764,8 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
     base.workingDir = form.workingDir.trim();
     base.useWorktree = false;
     if (base.lifecycle === 'resident') {
-      // 持续运行不配前置检查：区域不出现，保存时也不能带着旧的启用标记进去。
       base.preRunHook = undefined;
       base.preRunPlugin = null;
-      // 常驻脚本总挂在项目目录上：对话工作区没有 cwd，隔离工作区会随任务结束被回收。
       base.workspaceKind = 'project';
       base.useWorktree = false;
     }

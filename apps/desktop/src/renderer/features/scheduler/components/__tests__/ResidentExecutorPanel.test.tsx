@@ -67,7 +67,6 @@ describe('ResidentExecutorPanel', () => {
     expect(screen.getByText('scheduler.resident.uptime')).toBeTruthy();
     expect(screen.getByText('scheduler.resident.restarts:3')).toBeTruthy();
     expect(screen.getByText('scheduler.resident.memory')).toBeTruthy();
-    // 这三个读数会原位刷新；数字宽度不固定会让整行左右跳（DESIGN.md 等宽数字）。
     for (const label of ['scheduler.resident.uptime', 'scheduler.resident.restarts:3', 'scheduler.resident.memory']) {
       expect(screen.getByText(label).className).toContain('tabular-nums');
     }
@@ -87,7 +86,6 @@ describe('ResidentExecutorPanel', () => {
     expect(pre?.textContent).not.toContain('line-0\n');
     expect(pre?.textContent).toContain('scheduler.resident.restartMarker:2');
     expect(pre?.textContent).toContain('line-200');
-    // 只读：日志面板没有输入控件。
     expect(screen.queryByRole('textbox')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.resident.logRefresh' }));
@@ -104,7 +102,6 @@ describe('ResidentExecutorPanel', () => {
 
     residentLog.mockImplementation(async () => ({ lines: ['second-generation'], restartMarkers: [] }));
     rerender(<ResidentExecutorPanel scheduleId="s1" status={status({})} refreshKey="2000:1" />);
-    // 保持展开时必须去读新一代日志：只把旧日志置空会显示成「没有日志」。
     await screen.findByText(/second-generation/);
     await waitFor(() => expect(residentLog).toHaveBeenCalledTimes(2));
     expect(screen.queryByText('scheduler.resident.logEmpty')).toBeNull();

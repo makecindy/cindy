@@ -682,7 +682,6 @@ interface Harness {
 
 function makeHarness(opts?: {
   runnerImpl?: (s: Schedule, ctx: FireContext) => Promise<FireResult>;
-  /** 直接以现成对象作 runner（类实例守卫用例用，保留方法接收者语义）。 */
   runnerOverride?: ScheduleRunner & { fire: (s: Schedule, ctx: FireContext) => Promise<FireResult> };
   ensureResidentExecutor?: (input: ResidentExecutorEnsureInput) => Promise<void>;
   releaseResidentExecutor?: (input: ResidentExecutorReleaseInput) => Promise<void>;
@@ -747,8 +746,6 @@ function makeHarness(opts?: {
     instanceId: 'test-scheduler',
     processId: 1234,
   });
-  // runnerOverride（类实例守卫用例）不带 vi.fn 包装，运行期仍兼容默认路径的
-  // mock 访问（仅默认 harness 的用例访问 .fire.mock）。
   return { scheduler, storage, clock, runner: runner as Harness['runner'], fireCalls };
 }
 
@@ -9461,7 +9458,6 @@ describe('resident lifecycle (持续运行)', () => {
     residentConfig: { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 60_000 },
   };
 
-  // 条件驱动的让步等待：每轮只让出一个宏任务（0ms 不计真实等待），有界防悬挂。
   const yieldUntil = async (cond: () => boolean, tries = 500): Promise<void> => {
     for (let i = 0; i < tries && !cond(); i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   };
@@ -9481,7 +9477,6 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
     expect(calls).toBe(1);
-    // 名字改动不触及执行体，也不重新拉起。
     await expect(h.scheduler.update(s.id, { name: 'renamed' })).resolves.toBeTruthy();
     expect(calls).toBe(1);
   });
@@ -9497,7 +9492,6 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     await h.scheduler.create(residentInput);
     await yieldUntil(() => releaseCalls > 0, 20);
-    // 钩子失败时监督器自己会退避或熔断；引擎再 release 会把恢复状态清成 stopped。
     expect(releaseCalls).toBe(0);
   });
 
@@ -9508,8 +9502,6 @@ describe('resident lifecycle (持续运行)', () => {
       async fire(s: Schedule): Promise<FireResult> {
         return { sessionId: `sess-${s.id}` };
       }
-      // 刻意用普通原型方法：若引擎取出函数后裸调，this 为 undefined，
-      // 读 this.seen 即抛 TypeError——守卫「从 this.runner 取钩子再裸调」这族回归。
       ensureResidentExecutor(): Promise<void> {
         this.seen.push('ensure');
         return Promise.resolve();
@@ -9728,8 +9720,6 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
     order.length = 0;
-    // 顺序 = 中止 → 放掉 → 才落库（spec :91 原文；review r2 P1-4：只断言
-    // ['release'] 时顺序倒置不会红）。包一层 storage.delete 记录落库时刻。
     const innerDelete = h.storage.delete.bind(h.storage);
     (h.storage as unknown as { delete: (id: string) => Promise<void> }).delete = async (id: string) => {
       order.push('delete');
@@ -9765,7 +9755,6 @@ describe('resident lifecycle (持续运行)', () => {
       h.scheduler.update(partial.id, { residentConfig: { heartbeatIntervalMs: 0 } }),
     ).rejects.toThrow(/heartbeatIntervalMs/);
 
-    // 相互约束：等待就绪预算不得超过事件硬上限（review P2-7）。
     await expect(
       h.scheduler.create({
         ...residentInput,
@@ -9813,7 +9802,6 @@ describe('resident lifecycle (持续运行)', () => {
     });
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
-    // runNow 要等本轮终态才返回，只能先拿 pending；runId 从存储里取
     const pending = h.scheduler.runNow(s.id);
     await ensureStarted;
     const runId = [...h.storage.runs.values()].find(
@@ -9827,7 +9815,6 @@ describe('resident lifecycle (持续运行)', () => {
     const run = runs.find((r) => r.id === runId);
     expect(run?.status).toBe('aborted');
     expect(order).toContain('ensure-start');
-    // 已中止的 signal 不再交给 runner：不投递、不挂起
     expect(order).not.toContain('fire-start');
   });
 
@@ -9974,7 +9961,6 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.update(s.id, { name: 'renamed-no-rights' });
     expect(ensures).toBe(0);
 
-    // impacted 编辑（阈值变更）同样不得拉起：门禁必须拦在拉起条件之前。
     ensures = 0;
     await h.scheduler.update(s.id, {
       residentConfig: { ...s.residentConfig, heartbeatIntervalMs: 15_000 },
@@ -10015,7 +10001,6 @@ describe('resident lifecycle (持续运行)', () => {
     });
     expect(order).toEqual([]);
 
-    // review r2 P2-8：能力清单删除（→ []）同样命中 impacted。
     order.length = 0;
     await h.scheduler.update(s.id, {
       scriptConfig: { ...residentInput.scriptConfig, command: 'node watch.js', capabilities: [] },
@@ -10038,7 +10023,6 @@ describe('resident lifecycle (持续运行)', () => {
         ensureSignals.push(input.signal);
         if (first) {
           first = false;
-          // 钩子无视 signal：拉起后挂住不返回，制造「暂停时执行体未就绪」的窗口。
           await pendingEnsure1;
         }
       },
@@ -10054,11 +10038,8 @@ describe('resident lifecycle (持续运行)', () => {
     expect(ensureSignals[0]!.aborted).toBe(false);
     order.length = 0;
     await h.scheduler.pause(s.id);
-    // 拉起钩子收到中止；放掉照常执行（执行体尚未就绪 → 空放）。
     expect(ensureSignals[0]!.aborted).toBe(true);
     expect(order).toEqual(['release']);
-    // 迟到的钩子随后完成：执行体启动了但已无人认领，drain 就地放掉（r6）；
-    // 任务已暂停，不得再触发。
     releaseEnsure1();
     await clock.advance(60_000);
     await h.scheduler.tick();
@@ -10089,10 +10070,6 @@ describe('resident lifecycle (持续运行)', () => {
     });
     try {
       await h.scheduler.start();
-    // create 路径的等待预算 = startTimeoutMs（r2 P2-4 同类落点，r3 P1-A 指出
-    // create 漏了）：两值都设 5000，假时钟推进触发硬上限；钩子#1 仍挂着
-    //（无视 signal），条目必须保留在 residentEnsureControllers（挂在钩子
-    // settle 而非 race 上），随后编辑仍能经 abortResidentEnsure 中止它。
     const s = await h.scheduler.create({
       ...residentInput,
       residentConfig: { ...residentInput.residentConfig, eventHardCapMs: 5000, startTimeoutMs: 5000 },
@@ -10100,8 +10077,6 @@ describe('resident lifecycle (持续运行)', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(ensureSignals[0]!.aborted).toBe(true);
     expect(calls).toBe(1);
-    // 编辑（impacted）：条目还在 → abortResidentEnsure 能再中止（幂等）；随后
-    // 放掉旧、按新配置重拉。
     order.length = 0;
     await h.scheduler.update(s.id, {
       scriptConfig: { ...residentInput.scriptConfig, command: 'node watch-2.js' },
@@ -10128,7 +10103,6 @@ describe('resident lifecycle (持续运行)', () => {
       ensureResidentExecutor: async ({ signal }) => {
         calls += 1;
         signals.push(signal);
-        // 钩子#1（创建的后台拉起）挂着；钩子#2（投递路径）立即返回。
         if (calls === 1) await oldSettled;
       },
       releaseResidentExecutor: async () => {},
@@ -10137,11 +10111,8 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
     expect(calls).toBe(1);
-    // 创建的后台拉起仍在飞，手动触发再拉起一次 → 重叠拉起。
     await h.scheduler.runNow(s.id);
     expect(calls).toBe(2);
-    // 钩子#2 先落（settle 只摘自己）；旧拉起的登记必须保留——单控制器覆盖
-    // 会在这里把入口丢掉（变异点）。
     await Promise.resolve();
     await Promise.resolve();
     await h.scheduler.pause(s.id);
@@ -10171,7 +10142,6 @@ describe('resident lifecycle (持续运行)', () => {
         residentConfig: { ...residentInput.residentConfig, eventHardCapMs: 300_000, startTimeoutMs: 5_000 },
       });
       await vi.advanceTimersByTimeAsync(5_000);
-      // 若误用 eventHardCapMs（300s）当预算，5s 处不会中止 → 本断言红。
       expect(ensureSignal!.aborted).toBe(true);
     } finally {
       await h.scheduler.stop();
@@ -10180,10 +10150,6 @@ describe('resident lifecycle (持续运行)', () => {
   });
 
   it('持续运行 review r3 N-2：暂停先落库后中止，入口短路或迟到拉起二选一，绝不留活执行体', async () => {
-    // 类定义：结局已定为中止后不得再**持有**执行体。上游把 pause 改成「决定
-    // 先落库、再中止在飞」，中止窗口后于写库 —— 于是本轮放行后 runNow 可能
-    // 已经穿过入口调起 ensure（旧序下必然短路）。两种时序都合法，唯一的不变量
-    // 是：暂停结算后每个 ensure 起的执行体都已放开，且不留栅栏。
     let calls = 0;
     let released = 0;
     const ensureSignals: AbortSignal[] = [];
@@ -10209,11 +10175,7 @@ describe('resident lifecycle (持续运行)', () => {
       runnerImpl: async () => ({ sessionId: 'sess-r' }),
     });
     await h.scheduler.start();
-    // 带 targetSessionId：validate 检查在 ensure 之前（runNowInner 顺序），
-    // 才能把中止窗口稳定地卡在钩子调用前。
     const s = await h.scheduler.create({ ...residentInput, targetSessionId: 'session-normal' });
-    // create 的静默拉起是 fire-and-forget：先等它结算，否则它可能落在
-    // 本轮计数里，把「迟到拉起」和「建任务时的拉起」混在一起。
     await yieldUntil(() => calls >= 1);
     const callsAfterCreate = calls;
     holdValidate = true;
@@ -10223,13 +10185,9 @@ describe('resident lifecycle (持续运行)', () => {
     releaseValidate();
     await expect(pausePromise).resolves.toBeTruthy();
     await expect(runPromise).resolves.toBeTruthy();
-    // 旧序（中止先于落库）→ calls 不变；新序（落库先于中止）→ 迟到拉起已被中止。
     if (calls > callsAfterCreate) {
       expect(ensureSignals[ensureSignals.length - 1]?.aborted).toBe(true);
     }
-    // 不论哪种时序：暂停结算后不得留下任何被持有的执行体。钩子可能被调多次
-    // （建任务拉起 + 迟到拉起），持有按任务 id 只记一份，所以断言看持有表与
-    // 放掉次数，不看「一次拉起一次放开」的机械配对。
     await yieldUntil(() => released >= 1);
     expect(released).toBeGreaterThanOrEqual(1);
     const holders = (h.scheduler as unknown as {
@@ -10363,12 +10321,9 @@ describe('resident lifecycle (持续运行)', () => {
     try {
       await h.scheduler.start();
       await h.scheduler.create(residentInput);
-      // tick 派发把任务从 activeSchedules 摘走，此刻它只留在 automaticDispatchSchedules
-      // （runId 键）——旧实现只扫前者，stop 会漏掉这条在飞事件。
       clock.advance(60_000);
       const ticking = h.scheduler.tick();
       await fireStartedPromise;
-      // abortInflightAndWait 的等待轮询走 setTimeout：假时钟下要先推 vi 时钟再等 stop。
       const stopping = h.scheduler.stop();
       await vi.advanceTimersByTimeAsync(200);
       await Promise.all([ticking, stopping]);
@@ -10412,14 +10367,11 @@ describe('resident lifecycle (持续运行)', () => {
       expect(fires).toBe(1);
       const pausing = h.scheduler.pause(s.id);
       await releaseEnteredPromise;
-      // 放掉等待期间行在库里还是 active：tick 内的周期 reload 会把它放回调度表，
-      // 下一个认领环若无栅栏 choke 就会重新投递一个正在拆除的任务。
       await tickOnce(h, clock, 60_000);
       expect(fires).toBe(1);
       releaseGate?.();
       await pausing;
       expect((await h.scheduler.get(s.id))?.status).toBe('paused');
-      // 暂停完成后也不再投递
       await tickOnce(h, clock, 60_000);
       expect(fires).toBe(1);
     } finally {
@@ -10506,7 +10458,6 @@ describe('resident lifecycle (持续运行)', () => {
       },
     });
     const originalUpdate = h.storage.update.bind(h.storage);
-    // 用假件自身的签名（接口 update 还有 mode 第 4 参，假件未实现）。
     h.storage.update = async (...args: Parameters<InMemoryStorage['update']>) => {
       order.push('save');
       return originalUpdate(...args);
@@ -10522,8 +10473,6 @@ describe('resident lifecycle (持续运行)', () => {
 
     expect(order.indexOf('run-aborted')).toBeGreaterThan(order.indexOf('fire-start'));
     expect(order.indexOf('release')).toBeGreaterThan(order.indexOf('run-aborted'));
-    // save/ensure 在本次编辑前已有更早的条目（fireOneInner 落 nextFireAt、创建时
-    // 的拉起），顺序断言取本次编辑产生的最后一次。
     expect(order.lastIndexOf('save')).toBeGreaterThan(order.indexOf('release'));
     expect(order.lastIndexOf('ensure')).toBeGreaterThan(order.lastIndexOf('save'));
     expect(h.storage.deletedScheduleIds).toEqual([]);
@@ -10671,8 +10620,6 @@ describe('resident lifecycle (持续运行)', () => {
     expect(silencedRun?.silenced ?? false).toBe(true);
   });
 
-  // ---- review r4 类级守卫：栅栏生命周期收口 / 派发窗口复检 / 回滚补拉 ----
-
   it('r4 守卫：update 重试轮守卫不匹配抛出后拆除栅栏不泄漏（try/finally 收口）', async () => {
     const clock = new FakeClock();
     const h = makeHarness({
@@ -10684,10 +10631,6 @@ describe('resident lifecycle (持续运行)', () => {
     const s = await h.scheduler.create(residentInput);
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(1);
-    // 第一轮写库前先模拟并发写（另一实例改 name 并抬高 updatedAt）再返回
-    // null（CAS 落空）→ 引擎重读递归；递归轮带旧 expected，与并发写后的行
-    // 不匹配 → 守卫 throw。手写清除点（r3）在该路径没有出口，栅栏永久泄漏
-    // = fail-closed 永不派发；r4 收口到 finally。
     const realUpdate = h.storage.update.bind(h.storage);
     let outerSeen = false;
     vi.spyOn(h.storage, 'update').mockImplementation(async (id, updates, expected) => {
@@ -10718,7 +10661,6 @@ describe('resident lifecycle (持续运行)', () => {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
-    // 泄漏的栅栏会让派发选环永久 choke：必须恢复投递。
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
@@ -10745,7 +10687,6 @@ describe('resident lifecycle (持续运行)', () => {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
-    // 行在库里仍是 active：下个 tick 回表继续投递（不因失败路径 choke）。
     expect((await h.scheduler.get(s.id))?.status).toBe('active');
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(2);
@@ -10763,15 +10704,8 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const expireAt = clock.now() + 130_000;
     const s = await h.scheduler.create({ ...residentInput, expireAt });
-    await tickOnce(h, clock); // 60s：首拍投递，行仍 active（130s 才过期）
+    await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(1);
-    // 钉住过期探针的窗口不变量（review r4 Greptile P1-A / Codex P2-E 报告的
-    // 「探针在途时 pause 完成、旧快照继续派发」）：探针写挂起期间完整跑完
-    // pause（栅栏 + 摘表 + 落库 paused），探针 settle 后 CAS 落空，expireSchedule
-    // 按「在途一律 true」收口 → continue，本轮不派发，已拆行不发起认领。
-    // （探针返回 false 的 !hasExpired 路径是同步的，不存在可插入的窗口，
-    // 因此认领环内无需探针后复检；认领后的真窗口由 insertRun 后的 DB 真值
-    // 复查把守 —— 见下方认领窗口用例。）
     let releaseProbe!: () => void;
     const probeGate = new Promise<void>((r) => {
       releaseProbe = r;
@@ -10794,12 +10728,12 @@ describe('resident lifecycle (持续运行)', () => {
       return realClaim(...args);
     });
     clock.setTo(expireAt + 1);
-    const ticking = h.scheduler.tick(); // 不等待：卡在探针挂起点
-    await h.scheduler.pause(s.id); // 探针在途期间完成整个暂停
+    const ticking = h.scheduler.tick();
+    await h.scheduler.pause(s.id);
     releaseProbe();
     await ticking;
-    expect(h.fireCalls.length).toBe(1); // 旧快照未派发
-    expect(claimCalls).toBe(0); // 已拆行连认领都不发起（存储层拒非 active 不是本防线的职责）
+    expect(h.fireCalls.length).toBe(1);
+    expect(claimCalls).toBe(0);
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
     const fences = (h.scheduler as unknown as {
       residentTeardownFences: Map<string, number>;
@@ -10824,10 +10758,6 @@ describe('resident lifecycle (持续运行)', () => {
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(1);
     ensureCalls = 0;
-    // claim 只锁触发槽位,不锁行:认领通过后在 insertRun 处挂起。pause 打标并
-    // 纳入等待(等管线 settle 才继续);等待上限(FakeClock 越过)到点后 pause 放
-    // 行完成、栅栏退出,迟到的管线恢复后由合并停机守卫按打标收尾——不登记控制
-    // 器、不拉起执行体、不投递。管线内不读存储。
     let releaseInsert!: () => void;
     const insertGate = new Promise<void>((r) => {
       releaseInsert = r;
@@ -10842,17 +10772,17 @@ describe('resident lifecycle (持续运行)', () => {
       return realInsert(...args);
     });
     clock.advance(60_000);
-    const ticking = h.scheduler.tick(); // 认领通过,卡在 insertRun 挂起点
-    await new Promise((r) => setTimeout(r, 0)); // 让派发链走到挂起点
-    const pausing = h.scheduler.pause(s.id); // 打标 + 纳入等待
-    await new Promise((r) => setTimeout(r, 0)); // 让 pause 进入等待轮询
-    clock.advance(6_000); // 越过 abortInflightAndWait 的 5s 等待上限(假时钟)
-    await pausing; // 上限到点,放弃等待继续落库 paused,栅栏退出
+    const ticking = h.scheduler.tick();
+    await new Promise((r) => setTimeout(r, 0));
+    const pausing = h.scheduler.pause(s.id);
+    await new Promise((r) => setTimeout(r, 0));
+    clock.advance(6_000);
+    await pausing;
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
-    releaseInsert(); // 迟到的管线恢复,栅栏已退,由合并守卫按打标收尾
+    releaseInsert();
     await ticking;
-    expect(h.fireCalls.length).toBe(1); // 已拆任务不投递
-    expect(ensureCalls).toBe(0); // 不拉起执行体
+    expect(h.fireCalls.length).toBe(1);
+    expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
     expect(runs[0]).toEqual(
       expect.objectContaining({ status: 'aborted', errorMsg: 'schedule teardown in progress' }),
@@ -10877,22 +10807,19 @@ describe('resident lifecycle (持续运行)', () => {
         ensureCalls += 1;
       },
       releaseResidentExecutor: async () => {
-        await pauseGate; // 挂住 pause 的放掉钩子，制造栅栏在场窗口
+        await pauseGate;
       },
       runnerImpl: async () => ({ sessionId: 'sess-r' }),
     });
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
-    ensureCalls = 0; // create 的拉起不计入拆除窗口
-    // runNow 未与 pause/delete 串行化（serializeScheduleMutation 只盖 CRUD）。
-    // 手工强投对已完成拆除的行放行（r3 恢复路径语义），只拦「拆除进行中」：
-    // 栅栏在场（放掉已开跑、写库未落）时 insertRun 之后不得再给该任务投递。
-    const pausing = h.scheduler.pause(s.id); // 卡在放掉钩子，栅栏在场
+    ensureCalls = 0;
+    const pausing = h.scheduler.pause(s.id);
     await new Promise((r) => setTimeout(r, 0));
     const run = await h.scheduler.runNow(s.id);
-    expect(run.runId).toBeTruthy(); // fail-closed 不抛错，拿 runId 收场
-    expect(h.fireCalls.length).toBe(0); // 拆除进行中不投递
-    expect(ensureCalls).toBe(0); // 复查在 ensure 之前，不拉起执行体
+    expect(run.runId).toBeTruthy();
+    expect(h.fireCalls.length).toBe(0);
+    expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
     expect(runs[0]).toEqual(
       expect.objectContaining({ status: 'aborted', errorMsg: 'schedule torn down before dispatch' }),
@@ -10923,26 +10850,26 @@ describe('resident lifecycle (持续运行)', () => {
     });
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
-    ensureCalls = 0; // create 的拉起不计入拆除窗口
+    ensureCalls = 0;
     const origInsert = h.storage.insertRun.bind(h.storage);
     let insertEntered = false;
     vi.spyOn(h.storage, 'insertRun').mockImplementation(async (...args) => {
       insertEntered = true;
-      await insertGate; // 管线停在 insertRun：attempt 只在 inflightAttempts
+      await insertGate;
       return origInsert(...args);
     });
     const claimMarkers = () =>
       (h.scheduler as unknown as { claimTeardownAbortedRunIds: Set<string> }).claimTeardownAbortedRunIds;
     clock.advance(60_000);
-    const ticking = h.scheduler.tick(); // 认领通过,停在 insertRun
-    await yieldUntil(() => insertEntered); // 派发链到达挂起点（条件驱动，不睡固定时长）
-    const pausing = h.scheduler.pause(s.id); // 打标 + 纳入等待,栅栏在场
-    await yieldUntil(() => claimMarkers().size > 0); // pause 打标并进入等待轮询
-    releaseInsert(); // 栅栏仍在场(等待计数未归零):迟到管线被 2427 栅栏子句拦下
-    await pausing; // 收尾 attempt 让计数归零,pause 正常落库,无需等 5s 上限
+    const ticking = h.scheduler.tick();
+    await yieldUntil(() => insertEntered);
+    const pausing = h.scheduler.pause(s.id);
+    await yieldUntil(() => claimMarkers().size > 0);
+    releaseInsert();
+    await pausing;
     await ticking;
-    expect(h.fireCalls.length).toBe(0); // 管线被栅栏拦下,从未到达投递
-    expect(ensureCalls).toBe(0); // 不拉起执行体
+    expect(h.fireCalls.length).toBe(0);
+    expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
     expect(runs[0]).toEqual(
       expect.objectContaining({ status: 'aborted', errorMsg: 'schedule torn down before dispatch' }),
@@ -10979,7 +10906,7 @@ describe('resident lifecycle (持续运行)', () => {
       },
       runnerImpl: async () => {
         runsStarted += 1;
-        if (runsStarted >= 2) await runGatePromise; // 只挂第二笔（runNow）的 run
+        if (runsStarted >= 2) await runGatePromise;
         runsSettled = true;
         return { sessionId: 'sess-r' };
       },
@@ -10987,27 +10914,20 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const expireAt = clock.now() + 90_000;
     const s = await h.scheduler.create({ ...residentInput, expireAt });
-    await tickOnce(h, clock); // 60s：首拍结算
-    // 挂一笔不结算的 runNow in-flight：终结收口的 abort 等待真正悬挂，
-    // resume 才能落在「等待上限内」的窗口里。
+    await tickOnce(h, clock);
     const runNowPromise = h.scheduler.runNow(s.id);
-    await new Promise((r) => setTimeout(r, 0)); // run 进入 in-flight
+    await new Promise((r) => setTimeout(r, 0));
     clock.setTo(expireAt + 1);
-    const ticking = h.scheduler.tick(); // 过期探针在 in-flight 守卫之前 → 收口启动
-    await new Promise((r) => setTimeout(r, 0)); // 收口进入 abort 等待
-    // 常规 CRUD 无法复活过期行（resume/update 都保持 status=expired）；真实可
-    // 达的复活路径是时钟回拨（NTP 纠偏）后 resume：hasExpired 变假 → active
-    // 回表 + 重新拉起。结算时行已回表 → 复检跳过放掉，执行体保住。
+    const ticking = h.scheduler.tick();
+    await new Promise((r) => setTimeout(r, 0));
     clock.setTo(expireAt - 30_000);
-    await h.scheduler.resume(s.id); // 窗口内复活：回表 + 重新拉起
-    runGate?.(); // in-flight run 结算 → abort 等待解除
+    await h.scheduler.resume(s.id);
+    runGate?.();
     await ticking;
     await runNowPromise;
-    // 结算豁免（settlingRunId）使 abort 等待首查即 0：回调在既有 await 内的
-    // 微任务落地，无需真实等待轮次（否则复检移除的变异不可见）。
     await yieldUntil(() => runsSettled);
     expect(releaseCalls).toBe(0);
-    expect(ensureCalls).toBe(4); // create + 首拍 fire + runNow + resume 各一次
+    expect(ensureCalls).toBe(4);
     expect((await h.scheduler.get(s.id))?.status).toBe('active');
     releaseGate?.();
     await h.scheduler.stop();
@@ -11042,7 +10962,6 @@ describe('resident lifecycle (持续运行)', () => {
     await expect(
       h.scheduler.update(s.id, { scriptConfig: { command: 'node watch2.js', capabilities: [] } }),
     ).rejects.toThrow('db down');
-    // 回滚「这次编辑」不回滚「已放掉」：放掉过一次就要按旧配置补拉。
     await new Promise((r) => setTimeout(r, 0));
     expect(releaseCalls).toBe(1);
     expect(ensureCalls).toBe(1);
@@ -11050,7 +10969,6 @@ describe('resident lifecycle (持续运行)', () => {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
-    // 回滚后任务活着：恢复投递。
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
@@ -11073,11 +10991,8 @@ describe('resident lifecycle (持续运行)', () => {
     });
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
-    await tickOnce(h, clock); // 首拍结算
+    await tickOnce(h, clock);
     ensureCalls = 0;
-    // 手动管线在 lastFiredAt 落库处挂起：此时 attempt 尚未登记控制器，
-    // pause 的 abort 等待可能直接放行。挂起解除后管线靠「入窗在册 → 现已
-    // 离册」的拆除复查丢弃，不拉执行体、不投递。
     let releaseUpdate!: () => void;
     let updateEntered = false;
     const updateGate = new Promise<void>((r) => {
@@ -11092,15 +11007,15 @@ describe('resident lifecycle (持续运行)', () => {
       return origUpdate(id, patch, ...rest);
     });
     const running = h.scheduler.runNow(s.id);
-    await yieldUntil(() => updateEntered); // 管线停在 lastFiredAt 落库
-    const pausing = h.scheduler.pause(s.id); // 拆除窗口内完成
-    await pausing; // 确定性：栅栏已退场，复查只能走「在册→离册」分支
+    await yieldUntil(() => updateEntered);
+    const pausing = h.scheduler.pause(s.id);
+    await pausing;
     releaseUpdate();
     await running;
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
-    expect(ensureCalls).toBe(0); // 复查在 ensure 之前：不为旧管线拉执行体
+    expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
-    expect(runs).toHaveLength(2); // 首拍成功 + 迟到管线被丢弃的 aborted 行
+    expect(runs).toHaveLength(2);
     expect(runs[runs.length - 1]).toEqual(
       expect.objectContaining({ status: 'aborted', errorMsg: 'schedule no longer active before dispatch' }),
     );
@@ -11130,7 +11045,7 @@ describe('resident lifecycle (持续运行)', () => {
       },
       runnerImpl: async () => {
         runsStarted += 1;
-        if (runsStarted >= 2) await runGatePromise; // 只挂强投这笔
+        if (runsStarted >= 2) await runGatePromise;
         return { sessionId: 'sess-r' };
       },
     });
@@ -11139,18 +11054,16 @@ describe('resident lifecycle (持续运行)', () => {
     await tickOnce(h, clock);
     ensureCalls = 0;
     releaseCalls = 0;
-    await h.scheduler.pause(s.id); // 暂停放掉自动持有
+    await h.scheduler.pause(s.id);
     expect(releaseCalls).toBe(1);
     releaseCalls = 0;
-    // 暂停行强投（任务列表允许）：执行体持有不再属于任何在册表，
-    // 停机必须经持有登记表释放它。
     const running = h.scheduler.runNow(s.id);
-    await yieldUntil(() => ensureCalls === 1); // 手动持有已登记
+    await yieldUntil(() => ensureCalls === 1);
     const stopping = h.scheduler.stop();
-    runGate?.(); // 停机 abortInflightAndWait 在等强投结算：先放行，随后才走放掉
+    runGate?.();
     await stopping;
     await running;
-    expect(releaseCalls).toBe(1); // 单点放掉：结算路径不再重复释放
+    expect(releaseCalls).toBe(1);
   });
 
   it('r5 守卫：暂停行强投正常结算后放掉执行体，不留悬空持有', async () => {
@@ -11174,8 +11087,7 @@ describe('resident lifecycle (持续运行)', () => {
     releaseCalls = 0;
     await h.scheduler.pause(s.id);
     releaseCalls = 0;
-    await h.scheduler.runNow(s.id); // 强投并正常结算
-    // 结算时行已离册：本次持有无归属，放掉并摘除登记。
+    await h.scheduler.runNow(s.id);
     expect(releaseCalls).toBe(1);
     expect(ensureCalls).toBe(1);
     const holders = (h.scheduler as unknown as {
@@ -11194,8 +11106,7 @@ describe('resident lifecycle (持续运行)', () => {
       clock,
       ensureResidentExecutor: () => {
         ensureCall += 1;
-        if (ensureCall === 1) return Promise.resolve(); // create 的启动拉起即刻成功
-        // runNow 的拉起挂着不返回且无视 abort signal：Codex 场景的迟到成功
+        if (ensureCall === 1) return Promise.resolve();
         return new Promise<void>((resolve) => {
           resolveEnsure = resolve;
         });
@@ -11208,12 +11119,12 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
     const pending = h.scheduler.runNow(s.id);
-    await yieldUntil(() => typeof resolveEnsure === 'function'); // 拉起已在飞
-    await h.scheduler.pause(s.id); // abort → race 判负；放掉 create 建立的持有
+    await yieldUntil(() => typeof resolveEnsure === 'function');
+    await h.scheduler.pause(s.id);
     expect(releaseCalls).toBe(1);
-    resolveEnsure(); // 钩子无视 signal，迟到成功
+    resolveEnsure();
     await pending;
-    await yieldUntil(() => releaseCalls >= 2); // 迟到的成功无人认领 → 就地放掉
+    await yieldUntil(() => releaseCalls >= 2);
     expect(releaseCalls).toBe(2);
     const holders = (h.scheduler as unknown as {
       residentExecutorHolders: Map<string, unknown>;
@@ -11243,8 +11154,6 @@ describe('resident lifecycle (持续运行)', () => {
     releaseCalls = 0;
     vi.spyOn(h.storage, 'update').mockRejectedValueOnce(new Error('db down'));
     await expect(h.scheduler.pause(s.id)).rejects.toThrow('db down');
-    // 落库先于任何拆除（upstream 的 pause 语义）：写库失败什么都没动，
-    // 不放假执行体、不需要回滚补拉，缓存行仍 active。
     expect(releaseCalls).toBe(0);
     expect(ensureCalls).toBe(0);
     const cached = (h.scheduler as unknown as {
@@ -11256,7 +11165,6 @@ describe('resident lifecycle (持续运行)', () => {
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
     expect((await h.scheduler.get(s.id))?.status).toBe('active');
-    // 恢复后任务继续投递。
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
@@ -11281,9 +11189,6 @@ describe('resident lifecycle (持续运行)', () => {
     expect(h.fireCalls.length).toBe(1);
     ensureCalls = 0;
     releaseCalls = 0;
-    // 首步 persistPaused 成功、末步 delete 失败：行停在 paused（可重试删除），
-    // 执行体已按拆除路径放掉，且绝不再补拉——恢复成 active 会与库里的
-    // paused 打架（upstream 的 delete 语义）。
     vi.spyOn(h.storage, 'delete').mockRejectedValueOnce(new Error('db down'));
     await expect(h.scheduler.delete(s.id)).rejects.toThrow('db down');
     expect(releaseCalls).toBe(1);
@@ -11293,7 +11198,6 @@ describe('resident lifecycle (持续运行)', () => {
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
-    // 停在 paused 的任务不再投递。
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(1);
     await h.scheduler.stop();
@@ -11310,8 +11214,6 @@ describe('resident lifecycle (持续运行)', () => {
       },
       releaseResidentExecutor: async () => {
         releaseCalls += 1;
-        // 并发写落在拆除窗口内（释放钩子等待期）：外轮 CAS 判空 → 递归轮
-        // fresh read 拿到并发版 → expected 守卫在递归轮自己的写库之前抛出。
         await h.storage.update(s.id, { nextFireAt: (s.nextFireAt ?? 0) + 1 });
       },
     });
@@ -11325,7 +11227,6 @@ describe('resident lifecycle (持续运行)', () => {
     await expect(
       h.scheduler.update(s.id, { residentConfig: { heartbeatIntervalMs: 20_000, heartbeatTimeoutMs: 60_000 } }, { ...before! }),
     ).rejects.toThrow('Schedule changed; refresh before executing the approved action');
-    // 外轮已摘表放掉执行体；递归 throw 出口必须恢复缓存行（并发版）并补拉。
     await yieldUntil(() => ensureCalls >= 1);
     expect(releaseCalls).toBe(1);
     const cached = (h.scheduler as unknown as {
@@ -11337,17 +11238,12 @@ describe('resident lifecycle (持续运行)', () => {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
-    // 恢复后任务继续投递（用的是并发版行）。
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(2);
     await h.scheduler.stop();
   });
 
   it('r9 守卫：runNow 预登记窗口内删除挂起在释放钩子，恢复后按栅栏收尾不投递', async () => {
-    // review r9 Codex P1「先立栅栏再排水」的判别用例：runNow 挂在首次
-    // storage.get（attempt 未登记，排水不可见）；delete 走到释放钩子挂起时
-    // 栅栏已立。放行 runNow → 复查必须在栅栏上收尾（若删除仍先排水后立栅
-    // 栏，此刻栅栏未立，run 会照旧拉起执行体并投递）。
     const clock = new FakeClock();
     let ensureCalls = 0;
     let releaseCalls = 0;
@@ -11382,16 +11278,15 @@ describe('resident lifecycle (持续运行)', () => {
       return origGet(id);
     }) as typeof h.storage.get);
     const pending = h.scheduler.runNow(s.id);
-    await yieldUntil(() => typeof releaseGet === 'function'); // runNow 挂在预登记窗口
+    await yieldUntil(() => typeof releaseGet === 'function');
     const deleting = h.scheduler.delete(s.id);
-    await yieldUntil(() => releaseCalls >= 1); // delete 挂在释放钩子（栅栏已立）
+    await yieldUntil(() => releaseCalls >= 1);
     releaseGet!();
     const result = await pending;
     expect(result.runId).toBe('id-3');
     releaseGateResolve!();
     await deleting;
     expect(await h.scheduler.get(s.id)).toBeNull();
-    // run 以 aborted + 栅栏消息收尾，无投递、无执行体拉起。
     const drop = updateRunSpy.mock.calls.find((c) => c[1].errorMsg?.includes('torn down'));
     expect(drop?.[1].status).toBe('aborted');
     expect(h.fireCalls.length).toBe(1);
@@ -11405,9 +11300,6 @@ describe('resident lifecycle (持续运行)', () => {
   });
 
   it('r9 守卫：删除整体完成（豁免排水）后落库窗口恢复，update 判空收尾不投递', async () => {
-    // 存储契约允许 get→update 之间行消失（update 返回 null）。豁免本 run 的
-    // 删除（引擎自删豁免同语义）让删除整体完成后，落库窗口才恢复：栅栏已退、
-    // 离册复查看不见（入窗快照在删除前），此时 update 返回 null 必须直接收尾。
     const clock = new FakeClock();
     let ensureCalls = 0;
     let releaseCalls = 0;
@@ -11447,12 +11339,11 @@ describe('resident lifecycle (持续运行)', () => {
       }) as typeof h.storage.update,
     );
     const pending = h.scheduler.runNow(s.id);
-    await yieldUntil(() => typeof releaseUpdate === 'function'); // 挂在落库窗口
+    await yieldUntil(() => typeof releaseUpdate === 'function');
     await h.scheduler.delete(s.id, { exemptRunIds: ['id-3'] });
     releaseUpdate!();
     const result = await pending;
     expect(result.runId).toBe('id-3');
-    // run 以 aborted + 删除消息收尾，无投递、无执行体拉起。
     const drop = updateRunSpy.mock.calls.find((c) => c[1].errorMsg?.includes('deleted before dispatch'));
     expect(drop?.[1].status).toBe('aborted');
     expect(h.fireCalls.length).toBe(1);
@@ -11484,13 +11375,11 @@ describe('resident lifecycle (持续运行)', () => {
     try {
       await h.scheduler.start();
       const s = await h.scheduler.create({ ...residentInput, residentConfig: { eventHardCapMs: 5_000, startTimeoutMs: 4_000 } });
-      // 首次（create 启动拉起）同步 throw：controller 必须当场收尾，不留残册。
       const pending = h.scheduler.runNow(s.id);
       await vi.advanceTimersByTimeAsync(5_000);
-      await pending; // ensure 失败按 run 落 failed 结算，不向调用方 reject
+      await pending;
       const failedRun = [...h.storage.runs.values()][0];
       expect(failedRun?.status).toBe('failed');
-      // 钩子无视 abort 信号，超时后迟到成功：残册放行判定不得挡住放掉。
       resolveSecond();
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(0);
@@ -11543,10 +11432,7 @@ describe('resident lifecycle (持续运行)', () => {
     const s = await h.scheduler.create(residentInput);
     await tickOnce(h, clock);
     await h.scheduler.pause(s.id);
-    releaseCalls = 0; // pause 自身的释放已计入；此后只统计本轮强投的收口
-    // 打在 schedule 行的终局写（updateSchedulingSnapshot 的 lastFinishedAt 补丁）：
-    // 该写失败时 finishRunSchedule 的 retire 不会跑，catch 守卫是唯一放掉路径；
-    // 若改打 run 行 updateRun，retire 已先行放掉，测不到守卫。
+    releaseCalls = 0;
     const realUpdate = h.storage.update.bind(h.storage);
     const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch) => {
       if (patch && 'lastFinishedAt' in patch) throw new Error('db down');
@@ -11578,16 +11464,12 @@ describe('resident lifecycle (持续运行)', () => {
     });
     const h = makeHarness({
       clock,
-      // 第 1/2 次调用 = s1/s2 的启动拉起；写库失败不产生任何补拉。
       ensureResidentExecutor: async () => {
         ensureCalls += 1;
       },
       releaseResidentExecutor: async () => {
         releaseCalls += 1;
       },
-      // s2 的强投 run 挂死，把 stop 的排水窗口撑开；窗口内让 s1 的
-      // pause 挂在写库上，随后写库失败：什么都没拆，因此既不需要回滚
-      // 也不需要补拉，最终只剩 stop 对 s1/s2 的两份持有被放掉。
       runnerImpl: (schedule) =>
         new Promise<{ sessionId: string }>((resolve) => {
           if (schedule.id === s2.id) {
@@ -11600,8 +11482,7 @@ describe('resident lifecycle (持续运行)', () => {
     const s1 = await h.scheduler.create(residentInput);
     const s2 = await h.scheduler.create({ ...residentInput, name: 'r11-s2' });
     void h.scheduler.runNow(s2.id);
-    await yieldUntil(() => runnerStarted); // s2 的 run 在飞
-    // pause 的状态写挂起：让 pause 停在落库上，与动作拆解无关。
+    await yieldUntil(() => runnerStarted);
     const realUpdate = h.storage.update.bind(h.storage);
     const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch) => {
       if ((patch as { status?: string } | undefined)?.status === 'paused') {
@@ -11609,15 +11490,13 @@ describe('resident lifecycle (持续运行)', () => {
       }
       return realUpdate(id, patch);
     });
-    // 拒绝处理即时挂上：Linux 的 unhandled-rejection 检测先于后续 await 触发。
     const pausingRejected = expect(h.scheduler.pause(s1.id)).rejects.toThrow('db down');
     await yieldUntil(() => ensureCalls >= 2);
-    const stopping = h.scheduler.stop(); stopping.then(()=>{stoppingSettled=true;},()=>{stoppingSettled=true;}); // 目标快照在此刻定格
+    const stopping = h.scheduler.stop(); stopping.then(()=>{stoppingSettled=true;},()=>{stoppingSettled=true;});
     rejectPausedWrite(new Error('db down'));
-    resolveS2Run(); // s2 run 结算 → 排水完成
+    resolveS2Run();
     await yieldUntil(() => stoppingSettled);
     await pausingRejected;
-    // 写库失败未拆任何持有：只有 stop 自己的两份（s1+s2）被放掉。
     await yieldUntil(() => releaseCalls >= 2);
     expect(releaseCalls).toBe(2);
     const fences = (h.scheduler as unknown as {

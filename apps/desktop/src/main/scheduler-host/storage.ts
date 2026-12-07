@@ -607,8 +607,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return scheduleToCamel(updated);
   }
 
-  // ---------- Resident leases（持续运行执行体租约） ----------
-
   async latestClosureFailure(scheduleId: string, sessionId: string) {
     const [row] = await this.getDb().select({
       firedAt: scheduleRuns.firedAt, recovered: failureRecoveredSql('schedule_runs'),

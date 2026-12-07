@@ -1,7 +1,3 @@
-/**
- * 「重启执行体」：只在自动化启用且执行体存在时可用；不改变启停状态。
- */
-
 import type { ResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
 import { RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';

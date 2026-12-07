@@ -428,8 +428,6 @@ const FROZEN_REPLAY_DEFECT_GUARDS: Record<string, (db: Database.Database) => boo
     const columns = db
       .prepare(`PRAGMA table_info('schedules')`)
       .all() as Array<{ name: string }>;
-    // 同 0084:精简/合成 fixture 可能不建 schedules 表,裸 ALTER 不该炸掉整条
-    // 迁移链,按 no-op 跳过;列已存在则为重放,同样跳过。
     if (columns.length === 0) return true;
     return columns.some((column) => column.name === 'lifecycle');
   },

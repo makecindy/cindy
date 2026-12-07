@@ -746,21 +746,15 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
-  // 持续运行（变更 1）：lifecycle/resident_config 往返保真 + 租约四方法 + FK 级联。
-  // 引擎层 InMemoryStorage 测试已覆盖调用语义；这里证明真实 SQLite 路径保真：
-  // oneshot 缺省不写、部分阈值 JSON 原样往返、代次原子递增保留 restartCount/lastError、
-  // 删除自动化时租约随行级联消失。
   it('round-trips resident lifecycle fields and lease rows through SQLite', async () => {
     const harness = createStorageHarness();
     try {
-      // oneshot 缺省：列有默认值，读回为 'oneshot'，residentConfig 为 null。
       await harness.storage.insert(baseSchedule());
       expect(await harness.storage.get('sch-1')).toMatchObject({
         lifecycle: 'oneshot',
         residentConfig: null,
       });
 
-      // resident：部分阈值原样往返（缺省值不落盘）。
       await harness.storage.insert(baseSchedule({
         id: 'sch-resident',
         name: 'resident watch',
@@ -785,8 +779,6 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
   it('keeps the handwritten scheduler DDL aligned with the drizzle schema', () => {
     const harness = createStorageHarness();
     try {
-      // 文件头注释要求 SCHEDULER_DDL 与 schema.ts 投影逐列同步（review P2-8）；
-      // schema 列必须都能在 DDL 里找到，否则 drizzle 写入会在真实库上炸。
       const scheduleDdlCols = (
         harness.sqlite.pragma('table_info(schedules)') as Array<{ name: string }>
       ).map((c) => c.name);
