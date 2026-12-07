@@ -311,13 +311,26 @@ export function WorktreeRecycleCard() {
     }
   };
 
-  const pausedLocalRows = !failed && rows !== null ? rows.filter((row) => row.state === 'paused') : [];
+  const isPassiveReferenceWait = (row: WorktreeRecycleStatus) =>
+    row.state === 'waiting' &&
+    (row.reason === 'in-use' || row.reason === 'pi-subagent-reference');
+  const retryableLocalRows =
+    !failed && rows !== null
+      ? rows.filter(
+          (row) => row.state === 'paused' || (row.state === 'waiting' && !isPassiveReferenceWait(row)),
+        )
+      : [];
   const keptLocalRows = !failed && rows !== null ? rows.filter((row) => row.state === 'kept') : [];
   const actionableLocalRows =
     !failed && rows !== null
-      ? rows.filter((row) => row.state === 'paused' || row.state === 'kept')
+      ? rows.filter(
+          (row) =>
+            row.state === 'paused' ||
+            row.state === 'kept' ||
+            (row.state === 'waiting' && !isPassiveReferenceWait(row)),
+        )
       : [];
-  const retryableCount = pausedLocalRows.length + remoteRecords.length;
+  const retryableCount = retryableLocalRows.length + remoteRecords.length;
   const hasExpandableDetails = actionableLocalRows.length > 0 || remoteRecords.length > 0;
   const hasAttentionSection = failed || !remoteStorageReadable || hasExpandableDetails;
   const canOpenPath = typeof window.electronAPI?.openPath === 'function';
@@ -330,7 +343,7 @@ export function WorktreeRecycleCard() {
     setBusy('all');
     let hadError = false;
     try {
-      for (const row of pausedLocalRows) {
+      for (const row of retryableLocalRows) {
         try {
           await window.electronAPI.worktreeRecycle.control({
             id: row.id,
@@ -599,6 +612,7 @@ export function WorktreeRecycleCard() {
                   )}
                   {hasExpandableDetails && (
                     <Button
+                      data-settings-search-action="Toggle worktree recycle attention details"
                       variant="secondary"
                       tone="quiet"
                       size="sm"
@@ -655,6 +669,7 @@ export function WorktreeRecycleCard() {
                               {canOpenPath && (
                                 <Tip text={t('settings.worktreeRecycle.openDirectory')}>
                                   <Button
+                                    data-settings-search-action="Open worktree directory in file manager"
                                     variant="secondary"
                                     tone="quiet"
                                     size="sm"

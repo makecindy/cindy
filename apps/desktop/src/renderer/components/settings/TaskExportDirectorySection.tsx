@@ -29,7 +29,7 @@ export function TaskExportDirectorySection() {
 
   return (
     <StorageDirectoryRow
-      anchorProps={setting.anchorProps}
+      {...setting.anchorProps}
       controlProps={setting.controlProps}
       title={setting.title}
       description={setting.description}
@@ -44,7 +44,6 @@ export function TaskExportDirectorySection() {
       busy={busy}
       canReset={Boolean(state && (state.unreadable || state.path))}
       resetLabel={t('settings.about.storage.taskExportDirectoryReset')}
-      resetActionLabel="Ask for a location on each session export"
       onReset={() => void update('reset')}
       chooseLabel={t('settings.about.storage.taskExportDirectoryChoose')}
       onChoose={() => void update('choose')}

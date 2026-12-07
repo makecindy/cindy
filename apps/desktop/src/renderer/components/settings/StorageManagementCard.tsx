@@ -105,8 +105,6 @@ const FIXED_CACHE_DIRS: readonly {
   },
 ];
 
-const STORAGE_ACTION_SEARCH_LABEL = 'Run the labeled storage cleanup or folder action';
-
 type CleanPhase =
   | { kind: 'idle' }
   | { kind: 'scanned'; scan: ScanResult }
@@ -156,11 +154,18 @@ export function StorageOverviewView({
   const totalBytes = databaseBytes !== null && mediaBytes !== null && fixedCacheBytes !== null
     ? databaseBytes + mediaBytes + fixedCacheBytes
     : null;
-  const overviewPercent = usagePercent !== undefined
-    ? usagePercent
-    : databaseBytes === null || warningThresholdGiB <= 0
+  const rawThresholdPercent =
+    databaseBytes === null || warningThresholdGiB <= 0
       ? null
-      : Math.min(100, (databaseBytes / (warningThresholdGiB * GIB_BYTES)) * 100);
+      : (databaseBytes / (warningThresholdGiB * GIB_BYTES)) * 100;
+  const thresholdDisplayPercent =
+    usagePercent !== undefined ? usagePercent : rawThresholdPercent;
+  const overviewPercent =
+    usagePercent !== undefined
+      ? usagePercent
+      : rawThresholdPercent === null
+        ? null
+        : Math.min(100, rawThresholdPercent);
 
   const segments = [
     {
@@ -212,7 +217,7 @@ export function StorageOverviewView({
               {description}
             </p>
           ) : (
-            overviewPercent !== null &&
+            thresholdDisplayPercent !== null &&
             warningThresholdGiB > 0 && (
               <p className="mt-1 flex items-center gap-1.5 text-12 leading-[1.5] tabular-nums text-[var(--settings-section-sublabel)]">
                 <span
@@ -221,7 +226,7 @@ export function StorageOverviewView({
                 />
                 <span>
                   {t('settings.about.storage.databaseThresholdStatus', {
-                    percent: Math.round(overviewPercent),
+                    percent: Math.round(thresholdDisplayPercent),
                     threshold: warningThresholdGiB,
                   })}
                 </span>
@@ -555,7 +560,7 @@ export function StorageManagementCard() {
                   )}
                   <Tip text={t(dir.openButtonKey)}>
                     <Button
-                      data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                      data-settings-search-action="Open this local media cache directory in the file manager"
                       variant="secondary"
                       tone="quiet"
                       size="sm"
@@ -568,7 +573,7 @@ export function StorageManagementCard() {
                     </Button>
                   </Tip>
                   <Button
-                    data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                    data-settings-search-action="Clear this local media cache directory"
                     variant="secondary"
                     tone="danger"
                     size="sm"
@@ -596,7 +601,7 @@ export function StorageManagementCard() {
                   </span>
                 )}
                 <Button
-                  data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                  data-settings-search-action="Clear remote IM media cache files"
                   variant="secondary"
                   tone="danger"
                   size="sm"
@@ -613,10 +618,11 @@ export function StorageManagementCard() {
 
       {/* 3. 存储位置：四项合并为同一分组卡，行间缩进分割线 */}
       <SettingsSection
-        title={t('settings.about.storage.locationsSectionTitle')}
+        title={t(storageManagementCardSettings.aboutStorageLocationsSectionTitle.titleKey)}
+        titleId={storageManagementCardSettings.aboutStorageLocationsSectionTitle.targetId}
         action={
           <span className="text-11 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.storage.locationsSectionHint')}
+            {t(storageManagementCardSettings.aboutStorageLocationsSectionTitle.descriptionKey)}
           </span>
         }
       >
@@ -654,7 +660,7 @@ export function StorageManagementCard() {
             hint={t(storageManagementCardSettings.aboutStorageCleanupLabel.descriptionKey)}
             action={(
               <Button
-                data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                data-settings-search-action="Scan reclaimable local storage artifacts"
                 variant="secondary"
                 size="sm"
                 compact
@@ -708,11 +714,17 @@ export function StorageManagementCard() {
                       })}
                     />
                     <div className="mt-1 flex items-center justify-end gap-2">
-                      <Button variant="secondary" size="sm" compact onClick={() => setPhase({ kind: 'idle' })}>
+                      <Button
+                        data-settings-search-action="Cancel pending storage cleanup scan"
+                        variant="secondary"
+                        size="sm"
+                        compact
+                        onClick={() => setPhase({ kind: 'idle' })}
+                      >
                         {t('settings.about.storage.cancelButton')}
                       </Button>
                       <Button
-                        data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                        data-settings-search-action="Confirm and delete scanned reclaimable storage artifacts"
                         variant="cta"
                         size="sm"
                         compact
@@ -753,7 +765,7 @@ export function StorageManagementCard() {
             hint={t(storageManagementCardSettings.aboutStorageReconcileLabel.descriptionKey)}
             action={(
               <Button
-                data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                data-settings-search-action="Run read-only storage integrity reconciliation"
                 variant="secondary"
                 size="sm"
                 compact
@@ -1242,6 +1254,7 @@ function DatabaseSlimmingSection({
             <div className="col-span-2 flex justify-end gap-2">
               {backupDirectory.selected && (
                 <Button
+                  data-settings-search-action="Reset database slimming backup directory to default"
                   variant="secondary"
                   size="sm"
                   compact
@@ -1251,7 +1264,7 @@ function DatabaseSlimmingSection({
                 </Button>
               )}
               <Button
-                data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                data-settings-search-action="Choose a custom backup directory for database slimming"
                 variant="secondary"
                 size="sm"
                 compact
@@ -1280,7 +1293,7 @@ function DatabaseSlimmingSection({
                 {phase.result.backupCreated && (
                   <div>
                     <Button
-                      data-settings-search-action={STORAGE_ACTION_SEARCH_LABEL}
+                      data-settings-search-action="Open the database slimming backup file location"
                       variant="secondary"
                       size="sm"
                       compact

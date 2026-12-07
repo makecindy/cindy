@@ -36,7 +36,7 @@ export function BuddyWorkspaceDirectorySection() {
   if (!api) return null;
   return (
     <StorageDirectoryRow
-      anchorProps={setting.anchorProps}
+      {...setting.anchorProps}
       controlProps={setting.controlProps}
       title={setting.title}
       description={setting.description}

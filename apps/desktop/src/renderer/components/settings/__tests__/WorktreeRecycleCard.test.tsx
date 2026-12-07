@@ -41,11 +41,12 @@ it('collapses paused recycle failures into a summary row, expands details on dem
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
 });
 
-it('hides normal background recycle states (waiting / retrying) and supports batch retryAll for paused rows', async () => {
+it('hides passive background recycle states (retrying / reference-wait), surfaces waiting changed rows, and supports batch retryAll', async () => {
   const list = vi.fn()
     .mockResolvedValueOnce([
       { id: 'bg-1', generation: 'g1', name: 'happy-hawking', path: '/bg-1', state: 'retrying', reason: 'pending', failures: 0 },
       { id: 'bg-2', generation: 'g1', name: 'sincere-leakey', path: '/bg-2', state: 'waiting', reason: 'in-use', failures: 0 },
+      { id: 'bg-3', generation: 'g1', name: 'calm-noether', path: '/bg-3', state: 'waiting', reason: 'pi-subagent-reference', failures: 0 },
     ]);
   const control = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list, control } }, configurable: true });
@@ -53,20 +54,27 @@ it('hides normal background recycle states (waiting / retrying) and supports bat
   await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
   expect(screen.queryByText('settings.worktreeRecycle.attentionTitle')).toBeNull();
   expect(screen.queryByText('happy-hawking')).toBeNull();
+  expect(screen.queryByText('calm-noether')).toBeNull();
   view.unmount();
 
-  const pausedList = vi.fn().mockResolvedValue([
+  const actionableList = vi.fn().mockResolvedValue([
     { id: 'p1', generation: 'g1', name: 'sturdy-lovelace', path: '/p1', state: 'paused', reason: 'failed', failures: 3 },
-    { id: 'p2', generation: 'g2', name: 'witty-hertz', path: '/p2', state: 'paused', reason: 'submodule', failures: 3 },
+    { id: 'w1', generation: 'g2', name: 'witty-hertz', path: '/w1', state: 'waiting', reason: 'changed', failures: 0 },
+    { id: 'bg-in-use', generation: 'g3', name: 'busy-curie', path: '/bg-in-use', state: 'waiting', reason: 'in-use', failures: 0 },
   ]);
-  Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list: pausedList, control } }, configurable: true });
+  Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list: actionableList, control } }, configurable: true });
   render(<WorktreeRecycleCard />);
-  const retryAllBtn = await screen.findByRole('button', { name: 'settings.worktreeRecycle.retryAll' });
+  await screen.findByText('settings.worktreeRecycle.attentionTitle');
+  fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+  await screen.findByText('witty-hertz');
+  expect(screen.getByText('settings.worktreeRecycle.reason.changed', { exact: false })).toBeTruthy();
+  expect(screen.queryByText('busy-curie')).toBeNull();
+  const retryAllBtn = screen.getByRole('button', { name: 'settings.worktreeRecycle.retryAll' });
   fireEvent.click(retryAllBtn);
   await waitFor(() => expect(control).toHaveBeenCalledTimes(2));
   expect(control).toHaveBeenNthCalledWith(1, { id: 'p1', generation: 'g1', action: 'retry' });
-  expect(control).toHaveBeenNthCalledWith(2, { id: 'p2', generation: 'g2', action: 'retry' });
-  await waitFor(() => expect(pausedList).toHaveBeenCalledTimes(2));
+  expect(control).toHaveBeenNthCalledWith(2, { id: 'w1', generation: 'g2', action: 'retry' });
+  await waitFor(() => expect(actionableList).toHaveBeenCalledTimes(2));
 });
 
 describe('retained directories', () => {

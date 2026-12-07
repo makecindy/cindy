@@ -28,7 +28,6 @@ export function ProjectsRootSection() {
       busy={busy}
       canReset={state?.source === 'setting'}
       resetLabel={t('settings.about.storage.projectsRootReset')}
-      resetActionLabel="Restore the suggested projects folder"
       onReset={() => void update('reset')}
       chooseLabel={t('settings.about.storage.projectsRootChoose')}
       onChoose={() => void update('choose')}

@@ -86,7 +86,7 @@ export type StorageDirectoryPathDisplay =
   | null;
 
 export interface StorageDirectoryRowProps {
-  anchorProps?: { id?: string } & Record<`data-${string}`, string | undefined>;
+  id?: string;
   controlProps?: Record<string, string | undefined>;
   title: string;
   description?: string;
@@ -95,7 +95,6 @@ export interface StorageDirectoryRowProps {
   busy: boolean;
   canReset: boolean;
   resetLabel: string;
-  resetActionLabel?: string;
   onReset: () => void;
   onOpen?: () => void;
   openLabel?: string;
@@ -109,7 +108,7 @@ export interface StorageDirectoryRowProps {
  * Enforces unified Badge, monospace path/popover, Info tooltip, and compact action weights.
  */
 export function StorageDirectoryRow({
-  anchorProps,
+  id,
   controlProps,
   title,
   description,
@@ -118,7 +117,6 @@ export function StorageDirectoryRow({
   busy,
   canReset,
   resetLabel,
-  resetActionLabel,
   onReset,
   onOpen,
   openLabel,
@@ -167,6 +165,7 @@ export function StorageDirectoryRow({
           <PopoverTrigger asChild>
             <Tip text={t('settings.about.storage.dialogueDirectoryFullPath')}>
               <Button
+                data-settings-search-action="Inspect the full storage directory path"
                 {...controlProps}
                 variant="secondary"
                 tone="quiet"
@@ -193,6 +192,7 @@ export function StorageDirectoryRow({
               {pathDisplay.details}
             </p>
             <Button
+              data-settings-search-action="Copy the storage directory path to the clipboard"
               {...controlProps}
               variant="secondary"
               size="sm"
@@ -211,7 +211,7 @@ export function StorageDirectoryRow({
 
   return (
     <SettingsRow
-      {...anchorProps}
+      id={id}
       wrap
       title={
         <span className="inline-flex items-center gap-1.5">
@@ -242,8 +242,8 @@ export function StorageDirectoryRow({
           {canReset && (
             <Tip text={resetLabel}>
               <Button
+                data-settings-search-action="Reset the storage directory to its default"
                 {...controlProps}
-                data-settings-search-action={resetActionLabel}
                 variant="secondary"
                 tone="quiet"
                 size="sm"
@@ -260,6 +260,7 @@ export function StorageDirectoryRow({
           {onOpen && openLabel && (
             <Tip text={openLabel}>
               <Button
+                data-settings-search-action="Open the storage directory in the file manager"
                 {...controlProps}
                 variant="secondary"
                 tone="quiet"
@@ -275,6 +276,7 @@ export function StorageDirectoryRow({
             </Tip>
           )}
           <Button
+            data-settings-search-action="Choose a custom storage directory"
             {...controlProps}
             variant="secondary"
             size="sm"
