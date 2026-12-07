@@ -961,6 +961,28 @@ it.each(['allowOnce', 'deny'])('companion permission preserves complete evidence
   expect(host.querySelector('[data-testid="interaction.permission.card"]')).toBeNull();
 });
 
+it('renders quota exhaustion guidance on the real mobile permission card', async () => {
+  const reason = 'The automatic review model gateway quota is exhausted. Check usage or billing.';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission',
+    requestId: 'permission-quota',
+    toolName: 'Bash',
+    description: 'Automatic review could not finish, so this action needs your confirmation.',
+    input: { command: 'npm test' },
+    metadata: {
+      autoReviewUnavailable: true,
+      autoReviewUnavailableReason: 'quota_exhausted',
+      autoReviewReason: reason,
+    },
+  } }]);
+  await act(async () => root.render(<Harness companion />));
+
+  expect(host.textContent).toContain('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA');
+  expect(host.textContent).not.toContain('interaction.permission.autoReviewUnavailable');
+  expect(host.textContent).not.toContain('interaction.permission.autoReviewReason');
+  expect(host.textContent).not.toContain(reason);
+});
+
 it('companion permission shows the whole input when no single field leads, never the 500-character preview', async () => {
   const tail = 'unique-tail-' + 'y'.repeat(40);
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
