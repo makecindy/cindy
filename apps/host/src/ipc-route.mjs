@@ -121,6 +121,7 @@ export function createHostIpcRoute(deps) {
     let checkReply;
     const uiLocale = trustedNativeClient && usesGhostDisplayLocale(channel)
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
+    const requestReplyChecks = [];
     const ctx = Object.freeze({
       caller: audience,
       ...(callerDocument !== undefined ? { callerDocument } : {}),
@@ -128,10 +129,21 @@ export function createHostIpcRoute(deps) {
       ...(uiLocale !== undefined ? { uiLocale } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
+      registerReplyCheck(check) { requestReplyChecks.push(check); },
       checkBeforeReply: check => { checkReply = check; },
     });
     let result;
     let isReplyCurrent;
+    const replyScopeIsCurrent = () => {
+      try {
+        const replyChecks = getHostIpcReplyChecks(ctx);
+        return ownerIsCurrent(ctx.owner) && (!isReplyCurrent || isReplyCurrent())
+          && requestReplyChecks.every(check => check())
+          && (!replyChecks || [...replyChecks].every(check => check()));
+      } catch {
+        return false;
+      }
+    };
     try {
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
@@ -143,6 +155,7 @@ export function createHostIpcRoute(deps) {
       return {
         ...handlerFailure(error, signal),
         ...(isReplyCurrent || checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+        ...(requestReplyChecks.length ? { replyScopeIsCurrent } : {}),
         checkReply,
       };
     }
@@ -152,17 +165,10 @@ export function createHostIpcRoute(deps) {
     }
     const mismatch = focus && !focus.ticket && isHostIpcFocusTicket(result)
       ? undefined : checkHostIpcValue(entry.result, result, 'result');
-    const replyChecks = getHostIpcReplyChecks(ctx);
-    const replyScopeIsCurrent = (isReplyCurrent || replyChecks) && (() => {
-      try {
-        return ownerIsCurrent(ctx.owner) && (!isReplyCurrent || isReplyCurrent())
-          && (!replyChecks || [...replyChecks].every(check => check()));
-      } catch {
-        return false;
-      }
-    });
     return {
-      status: 200, body: { ok: true, result }, mismatch, replyScopeIsCurrent, checkReply,
+      status: 200, body: { ok: true, result }, mismatch, checkReply,
+      replyScopeIsCurrent: isReplyCurrent || requestReplyChecks.length || getHostIpcReplyChecks(ctx)
+        ? replyScopeIsCurrent : undefined,
       ...(checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
     };
   }
@@ -205,7 +211,8 @@ export function createHostIpcRoute(deps) {
         ms: now() - started,
         ...(response.body.ok && mismatch ? { detail: mismatch } : {}),
       });
-      return prepareReply && (response.body.ok || replyOwnerIsCurrent) ? { ...response, prepareReply } : response;
+      return prepareReply && (response.body.ok || replyOwnerIsCurrent || (!admitted.body.ok && replyScopeIsCurrent))
+        ? { ...response, prepareReply } : response;
     },
   };
 }

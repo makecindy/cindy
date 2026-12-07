@@ -29,7 +29,7 @@ import type { CompanionHomeRegistry } from './homes.js';
 import type { CompanionArrivalNotice } from './capabilities.js';
 import { assertCompanionIdentity, CompanionIdentityConflict, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
-import { readAllRoomMessages, searchCompanionRooms, transcriptPageOf, type CompanionRoomSearchFilter, type CompanionRoomSearchResult } from './room.js';
+import { createCompanionTranscriptCache, readAllRoomMessages, searchCompanionRooms, transcriptPageOf, type CompanionRoomSearchFilter, type CompanionRoomSearchResult } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, mergeCompanionsInto, readProfileSnapshot } from './merge.js';
 import { importCloudHistory } from './materialize.js';
@@ -61,7 +61,7 @@ export interface CompanionCloudHost {
     version: (deviceId: string) => Promise<number>;
     receiveVersion?: (deviceId: string) => Promise<number>;
     targets: (deviceId: string, botId?: string) => Promise<CompanionTransferTarget[]>;
-    handOver: (deviceId: string, botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
+    handOver?: (deviceId: string, botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
     merge?: (deviceId: string, keepBotId: string, fromBotIds: string[]) => Promise<CompanionMergeResult>;
     flush?: (deviceId: string, botId: string) => Promise<CompanionCloudActionResult>;
   };
@@ -95,7 +95,7 @@ export interface CompanionCloudRuntime {
   transferTargets: (botId?: string) => Promise<CompanionTransferTarget[]>;
   homeChoices: (botId: string, includeProjectNotice?: boolean) => Promise<CompanionHomeChoices>;
   switchHome: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
-  transcript: (botId: string, before?: string) => Promise<CompanionTranscriptPage>;
+  transcript: (botId: string, before?: string, assertWritable?: () => void) => Promise<CompanionTranscriptPage>;
   receivePrivateReport: (botId: string) => Promise<boolean>;
   cindyCopies: () => Promise<CompanionCindyCopy[]>;
   mergeCindy: (keepBotId: string, fromBotIds: string[]) => Promise<CompanionMergeResult>;
@@ -105,7 +105,7 @@ export interface CompanionCloudRuntime {
   profileFailure: (botId: string) => BotProfileSourceFailure | undefined;
   needsModelSetup: (botId: string) => boolean;
   dismissArrivalNotices: (botId: string) => void;
-  attachment: (botId: string, mediaId: string) => Promise<CompanionHistoryAttachment>;
+  attachment: (botId: string, mediaId: string, assertWritable?: () => void) => Promise<CompanionHistoryAttachment>;
   retire: (botId: string) => Promise<void>;
   retireHere: (botId: string, expectedActorId: string) => Promise<boolean>;
   isShadowed: (botId: string) => boolean;
@@ -161,7 +161,6 @@ function actionFailure(error: unknown, fallback: 'FAILED' | 'OFFLINE' = 'FAILED'
 }
 
 const AUTO_RETRY_MS = 60_000;
-const TRANSCRIPT_CACHE_MS = 5 * 60_000;
 const PROFILE_CACHE_MS = 5 * 60_000;
 
 export const COMPANION_BUSY_WAIT_MS = 4 * 60_000;
@@ -420,7 +419,7 @@ export function startCompanionCloud(input: {
     }
   }
 
-  const transcripts = new Map<string, { at: number; messages: CompanionTranscriptMessage[] }>();
+  const transcripts = createCompanionTranscriptCache();
 
   const materializing = new Map<string, Promise<CompanionMaterializeResult>>();
   const autoRetryAt = new Map<string, number>();
@@ -1115,7 +1114,9 @@ export function startCompanionCloud(input: {
         return runtime.takeOver(botId, options?.allowMissingProfile ? { allowMissingProfile: true } : undefined);
       }
       let result: CompanionCloudActionResult;
-      try { result = await input.host.homeLink!.handOver(choices.homeDeviceId!, botId, targetDeviceId, options); }
+      const remoteHandOver = input.host.homeLink?.handOver;
+      if (!remoteHandOver) return { ok: false, code: 'HOME_OUTDATED' };
+      try { result = await remoteHandOver(choices.homeDeviceId!, botId, targetDeviceId, options); }
       catch (error) {
         await refreshForeground?.().catch(() => undefined);
         publish();
@@ -1136,7 +1137,7 @@ export function startCompanionCloud(input: {
       const inserted = await importCloudHistory({api:input.api,host,sessionId,botActorId:actor.id,roomId,fence,
         ...(input.media ? {download:input.media.download} : {})});
       if (inserted > 0) state.update(botId,actor.id,entry => {entry.pendingRebuild=true;});
-      transcripts.delete(roomId);
+      transcripts.invalidate(roomId);
       publish();
       return true;
     },
@@ -1148,16 +1149,16 @@ export function startCompanionCloud(input: {
         room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter);
     },
 
-    async transcript(botId, before) {
+    async transcript(botId, before, assertWritable) {
       const actor = actorOf(botId);
       if (!actor) throw new Error('COMPANION_NOT_FOUND');
-      const roomId = await mirror.ensureRoom(actor.externalId, actor.id, actor.name);
-      const cached = transcripts.get(roomId);
-      const messages = input.transcript ? await input.transcript(roomId, actor.id, !before)
-        : before && cached && Date.now() - cached.at < TRANSCRIPT_CACHE_MS ? cached.messages
-        : await readAllRoomMessages(input.api, roomId, actor.id);
-      transcripts.set(roomId, { at: Date.now(), messages });
-      return transcriptPageOf(messages, before ? Number(before) : undefined);
+      const roomId = await mirror.ensureRoom(actor.externalId, actor.id, actor.name, assertWritable);
+      if (input.transcript) {
+        const messages = await input.transcript(roomId, actor.id, !before);
+        return transcriptPageOf(messages, before ? Number(before) : undefined);
+      }
+      return transcripts.read(roomId, before, () => readAllRoomMessages(input.api, roomId, actor.id),
+        assertWritable && (() => input.api(`/conversations/${roomId}/messages?limit=1`)));
     },
 
 
@@ -1223,11 +1224,11 @@ export function startCompanionCloud(input: {
       state.update(botId, entry.actorId, next => { delete next.arrivalNotices; });
     },
 
-    async attachment(botId, mediaId) {
+    async attachment(botId, mediaId, assertWritable) {
       const actor = actorOf(botId);
       if (!actor || !input.media) throw new Error('COMPANION_NOT_FOUND');
-      const roomId = await mirror.ensureRoom(actor.externalId, actor.id, actor.name);
-      return input.media.download(roomId, mediaId);
+      const roomId = await mirror.ensureRoom(actor.externalId, actor.id, actor.name, assertWritable);
+      return input.media.download(roomId, mediaId, assertWritable && { assertWritable });
     },
 
     async retire(botId) {
