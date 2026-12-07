@@ -19,6 +19,13 @@ interface PoolEntry {
 const POOL_CAPACITY = 5;
 const POOL_CONTAINER_ID = 'browser-webview-pool';
 
+export class BrowserCapacityProtectedError extends Error {
+  constructor() {
+    super('BROWSER_CAPACITY_PROTECTED: release or close a protected page before opening another');
+    this.name = 'BrowserCapacityProtectedError';
+  }
+}
+
 class BrowserWebviewPoolImpl {
   private entries = new Map<string, PoolEntry>();
   private accessCounter = 0;
@@ -240,7 +247,7 @@ class BrowserWebviewPoolImpl {
       if (this.pinned.has(entry.tabId) || this.retained.has(entry.tabId) || this.foreground === entry.tabId) continue;
       if (!victim || entry.lastAccess < victim.lastAccess) victim = entry;
     }
-    if (!victim) throw new Error('BROWSER_CAPACITY_PROTECTED: release or close a protected page before opening another');
+    if (!victim) throw new BrowserCapacityProtectedError();
     this.release(victim.tabId, 'lru');
   }
 
