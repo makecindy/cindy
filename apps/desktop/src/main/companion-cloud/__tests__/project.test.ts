@@ -94,11 +94,11 @@ describe('teammate project setup through the cloud', () => {
     const config = { ...botProjectMemoryReview({ botId: 'bot_mia', displayName: 'Mia',
       title: '{{name}} · 整理记忆', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       followTeammateModel: true, preRunHook: { command: MEMORY_REVIEW_HOOK_COMMAND, timeoutMs: 10_000 } };
-    const arrive = (definition = config) => applyProjectAutomations({
+    const arrive = (definition = config, paused = false) => applyProjectAutomations({
       botId: 'bot_mia', io: here.io, selfDeviceId: 'desk', assertCurrent: vi.fn(),
-      rows: [{ id: config.id, value: { config: definition, originDeviceId: 'desk', paused: false } }],
+      rows: [{ id: config.id, value: { config: definition, originDeviceId: 'desk', paused } }],
     });
-    expect(await arrive()).toEqual(new Map([[config.id, 'configuration']]));
+    expect(await arrive()).toEqual(new Map([[config.id, 'retired-review']]));
     await arrive();
     expect(here.automations.size).toBe(0);
     expect(here.io.upsertAutomation).not.toHaveBeenCalled();
@@ -111,6 +111,10 @@ describe('teammate project setup through the cloud', () => {
     await arrive(custom);
     await arrive();
     expect(here.automations.get(config.id)).toEqual({ config: custom, paused: false });
+
+    await arrive(config, true);
+    expect(here.automations.get(config.id)).toEqual({ config: custom, paused: true });
+    expect((await readProjectValues('bot_mia', here.io, 'desk'))[0]?.customReview).toBe(true);
 
     // A same-path script may have been customized outside the project file.
     here.automations.clear();

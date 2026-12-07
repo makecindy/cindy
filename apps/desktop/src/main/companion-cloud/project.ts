@@ -7,8 +7,8 @@
  * The file and scheduler side is injected (host.ts) so the rules here stay testable.
  */
 import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
-import { isUntouchedBundledMemoryReview } from '../maker-ipc/botMemoryTidyMigration.js';
-import { errorCode, type CompanionAutomationRestoreIssue, type CompanionLog } from './types.js';
+import { isUntouchedBundledMemoryReview, LEGACY_REVIEW_CONFIG_ID } from '../maker-ipc/botMemoryTidyMigration.js';
+import { errorCode, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_PROJECT_RULES_KEY, canonicalJson, type CompanionPreferenceValue,
 } from './uploader.js';
@@ -78,7 +78,9 @@ export async function readProjectValues(botId: string, io: CompanionProjectIo, s
     for (const entry of await io.automations(workingDir)) {
       if (!CONFIG_ID.test(entry.config.id)) continue;
       const value: ProjectAutomationValue = { config: entry.config, paused: entry.paused, ...(selfDeviceId ? { originDeviceId: selfDeviceId } : {}) };
-      values.push({ key: `${COMPANION_AUTOMATION_PREFIX}${entry.config.id}`, value });
+      const customReview = entry.config.id === LEGACY_REVIEW_CONFIG_ID
+        && (!isUntouchedBundledMemoryReview(entry.config, null, { botId }) || !await io.hasRetiredReviewCheck(workingDir));
+      values.push({ key: `${COMPANION_AUTOMATION_PREFIX}${entry.config.id}`, value, ...(customReview ? { customReview: true } : {}) });
     }
   } catch { values.push({ key: COMPANION_AUTOMATION_PREFIX, value: null, unread: true }); }
   return values;
@@ -153,13 +155,13 @@ function localRoute(config: ProjectAutomationValue['config'], selfDeviceId: stri
 export async function applyProjectAutomations(input: {
   botId: string; rows: Array<{ id: string; value: unknown }>; io: CompanionProjectIo;
   selfDeviceId: string | null; assertCurrent: () => void; log?: CompanionLog;
-}): Promise<Map<string, CompanionAutomationRestoreIssue>> {
+}): Promise<Map<string, CompanionAutomationRestoreResult>> {
   const { io } = input;
-  const unrestored = new Map<string, CompanionAutomationRestoreIssue>();
+  const unrestored = new Map<string, CompanionAutomationRestoreResult>();
   const workingDir = await io.prepareProject(input.botId, input.assertCurrent);
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
-  async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreIssue) {
+  async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreResult) {
     // The former local definition may still be active from before a hand-over.
     // Keep the newer cloud value and prevent the old prompt from running here.
     input.assertCurrent();
@@ -187,9 +189,9 @@ export async function applyProjectAutomations(input: {
       const retired = localCustom || await io.hasRetiredReviewCheck(workingDir);
       input.assertCurrent();
       if (retired) {
-        if (here && !localCustom && !here.paused) await io.setAutomationPaused(workingDir, id, true);
+        if (here && !here.paused && (!localCustom || arrived.paused)) await io.setAutomationPaused(workingDir, id, true);
         // Keep the source record: its script on the other computer may be customized.
-        unrestored.set(id, 'configuration');
+        unrestored.set(id, 'retired-review');
         continue;
       }
     }

@@ -1,3 +1,6 @@
+import { valueHash } from '../uploader.js';
+import { materializeCompanion } from '../materialize.js';
+import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPANION_CLOUD_VERSION, parseCompanionCloudRemoteActionResult } from '@cindy/device-link';
 import { createIpcError, missingBotModelError } from '../../../shared/ipc-errors.js';
@@ -1106,6 +1109,59 @@ describe('transfer', () => {
     });
     expect(t.calls).toHaveLength(0);
     expect(t.state.isDemoted('bot_mia')).toBe(false);
+  });
+
+  // #16234: exercise the persistent restore ledger and both production upload filters.
+  it.each(['background', 'handover'] as const)('uploads an edited retired review through %s', async mode => {
+    const config = botProjectMemoryReview({ botId: 'bot_mia', displayName: 'Mia', title: '{{name}} · Review memory',
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    const key = `companion.automation.v1:${config.id}`;
+    const source = { config, paused: false, originDeviceId: 'old' };
+    const replacement = { config: { ...config, prompt: 'Review release notes' }, paused: true, originDeviceId: 'desk' };
+    let local: 'absent' | 'default' | 'edited' = 'absent';
+    let server = source;
+    let revision = 2;
+    const t = setup({ home: 'desk', devices: [device('laptop')],
+      homeLink: { version: async () => COMPANION_CLOUD_VERSION, targets: async () => [], handOver: async () => ({ ok: true }) },
+      readValues: async () => [{ key: 'companion.profile.v1', value: MIA }, ...(local === 'absent' ? [] : [{
+        key, value: local === 'edited' ? replacement : { ...source, paused: true }, customReview: local === 'edited',
+      }])],
+      handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') return [
+          { key: 'companion.profile.v1', value: MIA, revision: 1 }, { key, value: server, revision },
+        ];
+        if (route === '/preferences') {
+          const body = data as { key: string; value: typeof source; expectedRevision: number };
+          expect(body.key).toBe(key);
+          expect(body.expectedRevision).toBe(revision);
+          server = body.value;
+          return { revision: ++revision };
+        }
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        return {};
+      } });
+    const actor = { ...t.actors[0]!, avatar: null };
+    const reason = mode === 'background' ? 'configuration' : 'retired-review';
+    await materializeCompanion({ api: fakeApi((route) => route === '/preferences' ? [
+      { key: 'companion.profile.v1', value: MIA, revision: 1 }, { key, value: source, revision },
+    ] : []).api, state: t.state, actor, roomId: async () => ROOM,
+      host: { ...t.local.host, applyAutomations: async () => new Map([[config.id, reason]]) } });
+    expect(t.state.bot('bot_mia')?.restoreBlockedKeys).toContain(key);
+    // This device may have uploaded a prior copy even before the failed restore.
+    t.state.update('bot_mia', actor.id, entry => {
+      entry.prefs[key] = { revision: 1, local: true, hash: valueHash(replacement) };
+    });
+    await t.runtime.syncNow();
+    local = 'default';
+    await t.runtime.syncNow();
+    expect(revision).toBe(2);
+    local = 'edited';
+    if (mode === 'handover') expect(await t.runtime.switchHome('bot_mia', 'laptop')).toEqual({ ok: true });
+    else await t.runtime.syncNow();
+    expect(server).toEqual(replacement);
+    expect(revision).toBe(3);
+    expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
   });
 
   const largeFrontmatter = `---\r\nname: large\r\ndescription: ${'x'.repeat(71_560)}\r\n---\r\n\r\nsmall\r\n`;

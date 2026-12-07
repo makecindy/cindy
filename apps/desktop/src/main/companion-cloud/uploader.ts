@@ -4,10 +4,11 @@
  * are written; values that disappeared locally become `null` tombstones.
  */
 import { createHash } from 'node:crypto';
+import { LEGACY_REVIEW_CONFIG_ID, isUntouchedBundledMemoryReview } from '../maker-ipc/botMemoryTidyMigration.js';
 import type { LocalBotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, type CompanionApi, type CompanionLog } from './types.js';
-import { STORE_KEY_MAX_LENGTH, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
+import { STORE_KEY_MAX_LENGTH, readCompanionRestoreValue, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
 
 export const COMPANION_PROFILE_KEY = 'companion.profile.v1';
 export const COMPANION_MEMORY_PREFIX = 'companion.memory.v1:';
@@ -60,6 +61,8 @@ export interface CompanionPreferenceValue {
   key: string;
   value: unknown;
   unread?: boolean;
+  /** A validated local project review with a customized definition or check script. Never sent. */
+  customReview?: boolean;
   /** A skill's files as listed here; skillFiles.ts turns them into the value before upload. */
   localFiles?: LocalBotSkillFile[];
 }
@@ -229,6 +232,30 @@ export function createCompanionUploader(deps: {
     const localValues = await deps.readValues(botId, actorId);
     const entry = deps.state.bot(botId);
     const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
+    const reviewKey = COMPANION_AUTOMATION_PREFIX + LEGACY_REVIEW_CONFIG_ID;
+    const customReview = blocked.has(reviewKey) ? localValues.find(row => row.key === reviewKey && row.customReview) : undefined;
+    if (customReview) {
+      const reason = entry?.automationRestoreIssues?.[reviewKey];
+      let retired = reason === 'retired-review';
+      if (reason === 'configuration') {
+        // Older receipts used the same reason for retirement and invalid definitions.
+        // Only the actual retired source authorizes replacing one of those records.
+        const cloud = await readCompanionRestoreValue(deps.api, deps.store, actorId, reviewKey);
+        const config = (cloud?.value as { config?: { id: string } } | null)?.config;
+        retired = !!config && isUntouchedBundledMemoryReview(config, null, { botId });
+      }
+      if (retired) {
+        blocked.delete(reviewKey);
+        if (entry?.prefs[reviewKey]?.local || entry?.stored?.[reviewKey]?.local) deps.state.update(botId, actorId, state => {
+          // Old ownership hashes may even match the new local edit. Reseed from
+          // the server so an interrupted upload cannot skip it or send a deletion.
+          delete state.prefs[reviewKey];
+          delete state.stored?.[reviewKey];
+          state.prefsSeeded = false;
+          state.storeSeeded = false;
+        });
+      }
+    }
     const read = localValues.filter(value => !blocked.has(value.key));
     const unread = read.filter(entry => entry.unread).map(entry => entry.key);
     if (unread.length && options.requireAll) throw new Error(COMPANION_READ_INCOMPLETE);
@@ -359,6 +386,17 @@ export function createCompanionUploader(deps: {
         revision = resolved;
       }
       deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { hash: storeHash, revision, local: true, ...(storeValue !== null ? { prefRevision } : {}) } }; });
+    }
+    if (customReview && !blocked.has(reviewKey)) {
+      const saved = deps.state.bot(botId);
+      const pref = saved?.prefs[reviewKey];
+      const stored = saved?.stored?.[reviewKey];
+      const uploaded = pref?.local && pref.hash === valueHash(customReview.value)
+        || stored?.local && stored.hash === storedValueHash(customReview.value, stored.prefRevision ?? 0);
+      if (uploaded) deps.state.update(botId, actorId, state => {
+        state.restoreBlockedKeys = state.restoreBlockedKeys?.filter(key => key !== reviewKey);
+        delete state.automationRestoreIssues?.[reviewKey];
+      });
     }
     // A reader limited to the preferences would also miss a later store value another computer
     // wrote (it wins over this computer's preference row on restore): not complete for it either.
