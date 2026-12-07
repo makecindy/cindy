@@ -2688,15 +2688,22 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
 
       // When reliable queue depth is 0 (no pending ACK to wake onPeerSendProgress, e.g. transient
       // socket write buffer backpressure or legacy peer), keep the 500ms fast retry.
-      relay.route = origRoute;
+      relay.route = (senderId, socket, envelope) => {
+        if (
+          senderId === 'mac-healthy'
+          && envelope.kind === 'push'
+          && (envelope.payload as { channel?: string } | undefined)?.channel === '__cindy/device-link/transport-ack'
+        ) return;
+        origRoute(senderId, socket, envelope);
+      };
       sendSpy.mockRestore();
       expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(0);
+      let fastSocketBlocked = true;
       const wsBackpressureSpy = vi.spyOn(target, 'sendInvokeResult').mockImplementation((...args) => {
         if (args[1] === 'fallback-isolated') {
           throw new DeviceLinkError('BACKPRESSURE', 'reliable transport buffer is full');
         }
-        if (args[1] === 'ws-backpressure-1'
-          && wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'ws-backpressure-1').length <= 6) {
+        if (args[0] === 'mac-healthy' && fastSocketBlocked) {
           throw new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
         }
         return DeviceLinkClient.prototype.sendInvokeResult.apply(target, args);
@@ -2716,15 +2723,30 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
         { ok: true, result: 'fast' },
         'local-db:sessions:list',
       )).toBe(true);
-      expect(__testing.remoteInvokeResultOutboxSize()).toBe(2);
+      expect(__testing.sendInvokeResultSafe(
+        target,
+        'mac-healthy',
+        'ws-backpressure-2',
+        { ok: true, result: 'fast too' },
+        'local-db:sessions:list',
+      )).toBe(true);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
       await vi.advanceTimersByTimeAsync(500);
       expect(wsBackpressureSpy.mock.calls.map(([, id]) => id)).toEqual([
-        'fallback-isolated', 'ws-backpressure-1', 'ws-backpressure-1',
+        'fallback-isolated', 'ws-backpressure-1', 'ws-backpressure-2', 'ws-backpressure-1',
       ]);
-      await vi.advanceTimersByTimeAsync(2_500);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(0);
+      expect(__testing.remoteInvokeResultOutboxSize()).toBe(3);
+      fastSocketBlocked = false;
+      const beforeDrain = wsBackpressureSpy.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wsBackpressureSpy.mock.calls.slice(beforeDrain).filter(([dst]) => dst === 'mac-healthy')
+        .map(([, id]) => id)).toEqual(['ws-backpressure-1', 'ws-backpressure-2']);
+      expect(target.getReliableSendQueueDepth('mac-healthy')).toBe(2);
       expect(wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'fallback-isolated')).toHaveLength(2);
-      expect(wsBackpressureSpy.mock.calls.filter(([, id]) => id === 'ws-backpressure-1')).toHaveLength(7);
       expect(__testing.remoteInvokeResultOutboxSize()).toBe(1);
+      relay.route = origRoute;
       wsBackpressureSpy.mockRestore();
       __testing.flushRemoteInvokeResultOutbox('phone-ctrl');
       expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);

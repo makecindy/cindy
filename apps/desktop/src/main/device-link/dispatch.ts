@@ -5561,9 +5561,18 @@ function flushRemoteInvokeResultOutbox(
   }
   const now = Date.now();
   const blockedPeers = new Set<string>();
+  const fastRetry = options?.fastRetry;
+  const fastRetryByPeer = fastRetry === undefined ? null : new Map<string, boolean>();
   for (const [key, queued] of remoteInvokeResultOutbox) {
     if (onlySrc && queued.src !== onlySrc) continue;
-    if (options?.fastRetry !== undefined && options.fastRetry !== needsFastOutboxRetry(client, queued.src)) continue;
+    if (fastRetryByPeer) {
+      let peerNeedsFastRetry = fastRetryByPeer.get(queued.src);
+      if (peerNeedsFastRetry === undefined) {
+        peerNeedsFastRetry = needsFastOutboxRetry(client, queued.src);
+        fastRetryByPeer.set(queued.src, peerNeedsFastRetry);
+      }
+      if (fastRetry !== peerNeedsFastRetry) continue;
+    }
     if (now - queued.queuedAt >= outboxEntryMaxAgeMs(queued.channel, queued.args)) {
       log.warn(
         `dropping expired invoke-result outbox entry for ${queued.channel ?? '?'} ` +
