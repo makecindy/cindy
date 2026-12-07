@@ -31,7 +31,8 @@ export function useMobileRemoteReadRecovery(
         }),
         isStillCurrent,
         reconcileActivity: true,
-        loadScheduleIndex: loadSharedSessionScheduleIndex,
+        loadScheduleIndex: (target, maker, canStart) =>
+          loadSharedSessionScheduleIndex(target, maker, canStart, { includeHistory: true, coalesceEvents: false }),
         onScheduleReadProgressed: target => {
           invalidateScheduleIndexForDevice(target);
           publishMobileReplayedScheduleReads(target);

@@ -34,6 +34,7 @@ export async function markSessionScheduleRunsRead(
   deviceId: string,
   isActive: () => boolean = () => true,
   options: {
+    archived?: boolean;
     onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void;
     queueTransientReplay?: boolean;
   } = {},
@@ -41,7 +42,10 @@ export async function markSessionScheduleRunsRead(
   if (!sessionId || !deviceId || !isActive()) return [];
   const owner = getMobileAuthOwner();
   const queueTransientReplay = options.queueTransientReplay ?? true;
-  const index = await loadSharedSessionScheduleIndex(deviceId, maker, isActive);
+  const index = await loadSharedSessionScheduleIndex(deviceId, maker, isActive, {
+    includeHistory: options.archived,
+    coalesceEvents: false,
+  });
   if (!isActive() || !isMobileAuthOwnerCurrent(owner)) return [];
   options.onIndex?.(index);
   const info = index.get(sessionId);

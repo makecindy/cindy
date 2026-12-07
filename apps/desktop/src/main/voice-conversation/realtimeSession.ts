@@ -252,6 +252,7 @@ const DIAGNOSTIC_CALL_ID =
   /^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|mcall-[a-z0-9]{1,12}-[a-z0-9]{1,8})$/;
 const HANDSHAKE_BODY_MAX_BYTES = 4_096;
 const HANDSHAKE_BODY_TIMEOUT_MS = 500;
+const NORMAL_CLOSE_TIMEOUT_MS = 1_000;
 /** Interactive voice calls abort instead of hammering early or hanging past this Retry-After window. */
 export const MAX_REALTIME_RETRY_AFTER_MS = 10_000;
 const QUOTA_ERROR_CODES = new Set([
@@ -2642,6 +2643,7 @@ export class RealtimeVoiceSession {
   }
   stop(): void {
     if (this.stopped) return;
+    // Close/error listeners must see the session as stopped before we touch the socket.
     this.stopped = true;
     clearTimeout(this.dialTimer);
     this.dialTimer = undefined;
@@ -2693,6 +2695,31 @@ export class RealtimeVoiceSession {
     this.pendingGreetingCapture = null;
     this.supersedePendingProgress = false;
     this.totalBuffered = 0;
-    this.socket?.terminate();
+
+    const socket = this.socket;
+    this.socket = undefined;
+    if (!socket) return;
+    if (this.lastDisconnect || socket.readyState !== WebSocket.OPEN) {
+      socket.terminate();
+      return;
+    }
+
+    // Do not keep the call or its lease alive while waiting for the peer.
+    const finish = () => {
+      clearTimeout(timer);
+      socket.off('close', finish);
+    };
+    const forceClose = () => {
+      finish();
+      socket.terminate();
+    };
+    const timer = setTimeout(forceClose, NORMAL_CLOSE_TIMEOUT_MS);
+    timer.unref();
+    socket.once('close', finish);
+    try {
+      socket.close(1000);
+    } catch {
+      forceClose();
+    }
   }
 }

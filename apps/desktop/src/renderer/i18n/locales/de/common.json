@@ -1810,6 +1810,8 @@
     },
     "detail": {
       "balanceCaption": "Guthaben",
+      "allowanceCredits": "{{remaining}} / {{total}} Credits",
+      "allowanceTokens": "{{remaining}} / {{total}} Token",
       "quotaCaption": "Verbleibendes Kontingent",
       "apiKey": "API-Schlüssel",
       "subscription": "Abo",
@@ -3421,7 +3423,13 @@
         "busy": "Eine andere Pi-Aktualisierung läuft bereits.",
         "installFailed": "Die Installation von Pi ist fehlgeschlagen. Die vorherige Version ist weiterhin ausgewählt. Prüfe deine Verbindung und den verfügbaren Speicherplatz und versuch es erneut.",
         "openFailed": "Die Versionshinweise konnten nicht geöffnet werden.",
-        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren."
+        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren.",
+        "verifying": "Ergebnis wird geprüft…",
+        "selectedRestart": "{{version}} ausgewählt. Nach einem Neustart von Cindy aktiv",
+        "notApplied": "Pi {{version}} wurde nicht installiert. Die vorherige Version ist weiterhin ausgewählt. Du kannst es erneut versuchen.",
+        "notNewer": "Diese Pi-Version oder eine neuere wird bereits verwendet.",
+        "versionUnknown": "Die aktuelle Pi-Version lässt sich gerade nicht bestätigen. Versuche es gleich noch einmal.",
+        "selectionInvalid": "Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung."
       },
       "autoUpdateWindowLabel": "Zeitfenster für automatische Updates",
       "autoUpdateWindowDescription": "Startet Updates nur innerhalb dieses Zeitfensters neu, wenn der Computer inaktiv ist und keine Aufgaben laufen.",
@@ -10796,27 +10804,7 @@
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
         "usesValue": "{{value}} Nutzungen",
-        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis.",
-        "author": {
-          "title": "Aktive Geräte",
-          "average": "Tagesdurchschnitt der letzten 7 Tage",
-          "caption": "Die Tage richten sich nach UTC. Ein Gerät kann in mehreren Kategorien erscheinen. In der Gesamtsumme zählt jedes Gerät pro Tag einmal.",
-          "kind": "Kategorie",
-          "below_minimum": "Weniger als 5",
-          "suppressed": "Ausgeblendet",
-          "unavailable": "Keine Daten",
-          "kinds": {
-            "total": "Gesamt",
-            "tool": "Tool-Aufrufe",
-            "execution": "Ausführungen",
-            "main-view": "Plugin-Seiten",
-            "panel": "Seitenleisten-Panels",
-            "task-view": "Aufgabenseiten",
-            "card-action": "Kartenaktionen",
-            "control-point": "Kontrollpunkte",
-            "engine-turn": "Engine-Runden"
-          }
-        }
+        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis."
       },
       "contribution": {
         "unreadReview": "Neues Plugin-Ergebnis",
@@ -12972,7 +12960,32 @@
       "back": "Zurück",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} Tokens",
-      "noProgress": "Noch keine Fortschrittsdetails"
+      "noProgress": "Noch keine Fortschrittsdetails",
+      "serviceRunning": "Dienst · läuft",
+      "exitCode": "Exit-Code {{code}}",
+      "duration": "Dauer {{duration}}",
+      "startedAt": "Gestartet",
+      "endedAt": "Beendet",
+      "lastOutput": "Letzte Ausgabe",
+      "ago": "vor {{time}}",
+      "outputSize": "Ausgabegröße",
+      "runsOn": "Läuft auf {{name}}",
+      "serviceUrlHint": "In der Ausgabe gefundene lokale Adresse",
+      "openInSidebar": "In Seitenleiste öffnen",
+      "command": "Befehl",
+      "output": "Ausgabe",
+      "outputUpdated": "vor {{time}} aktualisiert",
+      "finalOutput": "Endergebnis",
+      "wrap": "Zeilen umbrechen",
+      "revealOutput": "Vollständige Ausgabe im Ordner zeigen",
+      "truncated": "Nur die letzten {{limit}} · vollständige Ausgabe {{size}}",
+      "jumpToLatest": "Zum Neuesten",
+      "locateInChat": "Im Gespräch zeigen",
+      "viewInChat": "Im Gespräch ansehen",
+      "hintWork": "Danach setzt {{appName}} die Aufgabe automatisch fort",
+      "hintService": "Dienste laufen weiter und enden nicht von selbst",
+      "hintEnded": "{{appName}} hat dieses Ergebnis erhalten",
+      "outputUnavailableTitle": "Ausgabe nicht verfügbar"
     },
     "resourceUsage": {
       "sections": {
@@ -16998,6 +17011,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Die Rücknahme ist in diesem Fenster nicht verfügbar.",
+      "desktopOnly": "Aufgaben lassen sich im Desktop-Modus übernehmen und zurückholen.",
+      "bindingUnavailable": "Der Übernahmestatus ist vorübergehend nicht verfügbar.",
       "remoteUser": "Remote-Benutzer",
       "channels": {
         "feishu": "FeiShu"
@@ -18212,6 +18228,35 @@
       "remoteStopUnsupported": "Die Version von {{appName}} auf dem Remote-Rechner ist zu alt, um Hintergrundaufgaben von hier aus zu stoppen. Aktualisiere sie und versuche es erneut",
       "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
     },
+    "backgroundCommands": {
+      "title": "Hintergrundbefehle",
+      "viewTooltip": "Hintergrundbefehle anzeigen",
+      "workingCount_one": "{{count}} arbeitet",
+      "workingCount_other": "{{count}} arbeiten",
+      "serviceCount_one": "{{count}} Dienst",
+      "serviceCount_other": "{{count}} Dienste",
+      "openInPanel": "Im Bereich anzeigen",
+      "groupWork": "In Arbeit",
+      "groupService": "Dienste",
+      "service": "Dienst",
+      "outputAgo": "Ausgabe vor {{time}}",
+      "stalled": "Seit {{time}} keine neue Ausgabe",
+      "expand": "Details anzeigen",
+      "collapse": "Details ausblenden",
+      "stop": "Diesen Befehl stoppen",
+      "copyCommand": "Befehl kopieren",
+      "copyOutput": "Ausgabe kopieren",
+      "copied": "Kopiert",
+      "openService": "{{url}} im Seitenleisten-Browser öffnen",
+      "serviceOnOtherComputer": "Diese Adresse gehört zum Computer, auf dem der Befehl läuft, und lässt sich hier nicht öffnen",
+      "footerWork": "Wenn der Befehl fertig ist, setzt {{appName}} diese Aufgabe automatisch fort",
+      "footerMixed": "{{appName}} macht automatisch weiter, wenn Arbeitsbefehle fertig sind; Dienste laufen weiter, bis du sie stoppst",
+      "footerService": "Die Aufgabe ist erledigt, der Dienst läuft aber noch. Stoppe ihn, wenn du ihn nicht mehr brauchst, um Port und Ressourcen freizugeben",
+      "outputUnavailable": "Die Ausgabe dieses Befehls kann gerade nicht gelesen werden",
+      "outputUnavailableRemote": "Die Ausgabe vom anderen Computer ist nicht verfügbar. Das dortige {{appName}} ist möglicherweise veraltet; nach einem Update wird sie hier angezeigt",
+      "outputUnavailableEnded": "Der Befehl ist beendet, seine Ausgabe kann nicht mehr gelesen werden",
+      "outputCleaned": "Die Ausgabedatei wurde bereits bereinigt"
+    },
     "interruptedBanner": {
       "text": "Diese Aufgabe wurde unterbrochen, weil die App während der Ausführung beendet wurde.",
       "continueAction": "Aufgabe fortsetzen",
@@ -18797,13 +18842,6 @@
       "openInCurrentWindow": "Im aktuellen Fenster öffnen",
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
-    },
-    "pluginRecommendation": {
-      "title": "Empfohlene Plugins",
-      "install": "{{name}} installieren",
-      "mute": "Nicht mehr empfehlen",
-      "muteNamed": "{{name}} nicht mehr empfehlen",
-      "installed": "Installiert"
     },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
@@ -23445,7 +23483,10 @@
       "emptyRepo": "Dieses Repository hat noch keine Commits, daher kann kein Worktree erstellt werden. Der Worker arbeitet in {{directory}}.",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "Änderungen werden direkt in {{project}} bei {{branch}} vorgenommen",
-      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden."
+      "loadFailed": "Das Projektverzeichnis konnte nicht gelesen werden.",
+      "remoteUnsupported": "Die Unterstützung für Worker-Projekte auf dem entfernten Computer konnte nicht bestätigt werden. Es wurde kein Worker erstellt.",
+      "fallbackDefault": "Der Worker kann weiterhin im Standardverzeichnis des Leads erstellt werden.",
+      "useDefault": "Standardverzeichnis des Leads verwenden"
     },
     "editWorker": {
       "title": "Worker bearbeiten",

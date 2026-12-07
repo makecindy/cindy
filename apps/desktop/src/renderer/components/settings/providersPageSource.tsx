@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
+import type { ProviderView } from '@cindy/model-providers';
 
 import {
   useProviderSharePendingRequests,
@@ -28,6 +29,7 @@ import {
   updateCustomProvider,
 } from '@/lib/customProviders';
 import { resetModelVisibilities } from '@/state/modelVisibilityPrefs';
+import type { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { localProvidersPageApi, ProvidersPageApiContext, type ProvidersPageApi } from './providersPageApi';
 import { useProviderSubscriptionCard } from './useProviderSubscriptionCard';
 import { useProviderTasksInUse } from './useProviderTasksInUse';
@@ -72,6 +74,14 @@ export const SOURCE_PROVIDERS_PAGE_FEATURES = [
   'accountUsage',
   'shareReceived',
   'shareJoin',
+  'byokRefresh',
+  'modelSettings',
+  // Restoring a built-in provider's own name.
+  'resetName',
+  // The model panel: context limit, compaction, price and image input of one model.
+  'modelPanel',
+  // Cindy AI's quota of the device the page shows, when the page is not this computer's.
+  'deviceCredit',
 ] as const;
 
 export type ProvidersPageFeature =
@@ -87,6 +97,13 @@ export interface ProvidersPageSourceApi extends ProvidersPageApi {
     fetchModelsForRefresh: typeof fetchCustomProviderModelsForRefresh;
   };
   resetModelVisibilities: typeof resetModelVisibilities;
+  /** Reads account usage on the source's device; absent on this computer, which reads its own. */
+  accountUsage?: Parameters<typeof useProviderAccountUsage>[4];
+  /**
+   * One provider with its full settings (endpoints included) for editing its connection; absent
+   * on this computer, whose list already carries them.
+   */
+  readProvider?: (providerId: string) => Promise<ProviderView | undefined>;
 }
 
 /**
@@ -120,15 +137,22 @@ export interface ProvidersPageHooks {
   useModelAccessCreditUsageResult: typeof useModelAccessCreditUsageResult;
   useClaudeAccountUsageResult: typeof useClaudeAccountUsageResult;
   useXdAssetPrimaryAction: typeof useXdAssetPrimaryAction;
+  /**
+   * A sign-in the source runs for this provider and shows itself (a device code, a browser link or
+   * a code to paste back); null on this computer, whose headers show their own.
+   */
+  useProviderLoginPrompt: (providerId: string | undefined) => ReactNode;
 }
 
-/** Where the providers page reads and writes. Only this computer for now. */
+/** Where the providers page reads and writes: this computer, or another device of the account. */
 export interface ProvidersPageSource {
-  target: { kind: 'local' };
+  target: { kind: 'local' } | { kind: 'remote'; deviceId: string; deviceName: string };
   api: ProvidersPageSourceApi;
   hooks: ProvidersPageHooks;
   /** Whether the page shows a part. Fixed for the source, like its hooks. */
   can: (feature: ProvidersPageFeature) => boolean;
+  /** Cindy AI's quota of the source's device, shown with `deviceCredit`; absent on this computer. */
+  DeviceCredit?: ComponentType;
 }
 
 // Looks each import up when called, as the page's direct imports did, so loading this module
@@ -182,6 +206,7 @@ export const localProvidersPageSource: ProvidersPageSource = {
     useModelAccessCreditUsageResult: atCall(() => useModelAccessCreditUsageResult),
     useClaudeAccountUsageResult: atCall(() => useClaudeAccountUsageResult),
     useXdAssetPrimaryAction: atCall(() => useXdAssetPrimaryAction),
+    useProviderLoginPrompt: () => null,
   },
   can: () => true,
 };

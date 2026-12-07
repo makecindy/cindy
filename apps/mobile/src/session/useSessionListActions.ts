@@ -796,7 +796,8 @@ export function useSessionListActions(options?: {
       ?? { cleared: false, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? 0, receiptVersion: undefined };
     const { incomingEpoch: incomingEpochAtSwipe, receiptVersion } = optimistic;
     const cachedRunIds = options?.cachedUnreadRunIds ?? [];
-    const mayHaveSchedules = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source);
+    const archived = session.status === 'archived';
+    const mayHaveSchedules = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source, archived);
     const superseded = new Error('RECEIPT_SUPERSEDED');
     const isCurrent = () => isMobileAuthOwnerCurrent(owner)
       && (remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? incomingEpochAtSwipe) === incomingEpochAtSwipe
@@ -848,6 +849,7 @@ export function useSessionListActions(options?: {
     });
     const scheduleRead = mayHaveSchedules
       ? markSessionScheduleRunsRead(maker, session.id, devices.rpcDeviceId, isCurrent, {
+        archived,
         queueTransientReplay: options?.allowOfflineQueue === true,
       }).then((markedRunIds) => {
         scheduleSucceeded = true;

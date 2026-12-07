@@ -2,7 +2,7 @@ import { HOOK_CONTROL_INVOKE } from '../../shared/hookControlIpc.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { HostClient } from '../host-delegation.js';
 import { isHostClientMode } from '../host-client-mode.js';
-import { HOST_IM_LIST_BINDINGS, type ImBindingSnapshotRow } from '../../shared/imClientControl.js';
+import { HOST_IM_LIST_BINDINGS, isHostImProvider, type ImBindingSnapshotRow } from '../../shared/imClientControl.js';
 
 type Provider = 'telegram' | 'feishu' | 'discord';
 type Owner = { dataOwnerId: string | null; ownerGeneration: number };
@@ -26,9 +26,7 @@ const actions: Readonly<Partial<Record<string, string>>> = {
   'discordBot:set-channel-access': 'set-channel-access',
 };
 
-export function isHostImProvider(provider: unknown): provider is Provider {
-  return provider === 'telegram' || provider === 'feishu' || provider === 'discord';
-}
+export { isHostImProvider };
 
 export function rejectDesktopImChange(): never {
   throw createIpcError('UNSUPPORTED_CAPABILITY', 'IM transport settings are managed by the Host in client mode');

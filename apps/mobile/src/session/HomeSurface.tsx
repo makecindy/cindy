@@ -379,12 +379,13 @@ import { useMinuteNow } from '@/utils/useMinuteNow';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
 import {
   clearConfirmedScheduleRunReads,
-  getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
+  isCurrentSessionScheduleIndex,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
+  scheduleIndexSessionIdsForDevice,
 } from '@/session/scheduleIndex';
 import { createScheduleIndexDeferRegistry } from '@/session/scheduleIndexDefer';
 import {
@@ -1376,8 +1377,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       },
       markAutomationTaskRead: async (targetDeviceId, session) => {
         const maker = createMobileMakerTransport({ deviceId: targetDeviceId, invoke });
-        if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source)) {
-          await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true);
+        const archived = session.status === 'archived';
+        if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source, archived)) {
+          await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true, { archived });
         }
         await maker.clearSessionAttention(session.id, 'explicit').catch((err: unknown) => {
           if (!isWorktreeChannelNotAllowedError(err)) throw err;
@@ -1427,7 +1429,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // 节流(单飞 + 30s TTL):focus / hydrate / schedule 推送三个触发源高频交叠,每次都全量
     // 重放 1+N×listRuns 会拥塞 device-link 管道、拖慢会话打开的关键读(见 scheduleIndex 注释)。
     // Authoritative events invalidate the shared cache before notifying screens.
-    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId);
     void homeDeviceSyncLimiterRef.current.run(async () => {
       if (
         !screenFocusedRef.current || AppState.currentState !== 'active'
@@ -1443,7 +1444,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (!nextIndex) return;
         if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
         if (!isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)) return;
-        if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex)) return;
         // A patchable skipped event does not invalidate this read. Keep its
         // newer timing even if the host read the index before the skip.
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
@@ -2221,9 +2222,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (version === (scheduleEventVersionsRef.current.get(deviceId) ?? 0)) continue;
       scheduleEventVersionsRef.current.set(deviceId, version);
       const projection = snapshot.lastProjection;
-      const sessionIds = remoteSessionStore.getSessions()
-        .filter((session) => session.deviceLinkDeviceId === deviceId)
-        .map((session) => session.id);
+      const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), deviceId);
       if (snapshot.scheduleTimings.size > 0 && sessionIds.length > 0) {
         const deviceSessionSet = new Set(sessionIds);
         setScheduleIndex((current) => applyRemoteScheduleTimingsToIndex(
@@ -2256,9 +2255,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }), [refreshDeviceScheduleIndex]);
 
   useEffect(() => subscribeMobileReplayedScheduleReads(deviceId => {
-    const sessionIds = remoteSessionStore.getSessions()
-      .filter(session => session.deviceLinkDeviceId === deviceId || session.canonicalDeviceId === deviceId)
-      .map(session => session.id);
+    const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), deviceId);
+    if (sessionIds.length === 0) return;
     refreshDeviceScheduleIndex(deviceId, sessionIds);
   }), [refreshDeviceScheduleIndex]);
 
@@ -2269,9 +2267,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     for (const device of devicesRef.current) {
       if (!homeSyncTargetDeviceIdsRef.current.has(device.deviceId)) continue;
       if (onlyDeviceIds && !onlyDeviceIds.has(device.deviceId)) continue;
-      const sessionIds = remoteSessionStore.getSessions()
-        .filter((session) => session.deviceLinkDeviceId === device.deviceId)
-        .map((session) => session.id);
+      const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), device.deviceId);
       if (sessionIds.length === 0) continue;
       refreshDeviceScheduleIndex(device.deviceId, sessionIds);
     }

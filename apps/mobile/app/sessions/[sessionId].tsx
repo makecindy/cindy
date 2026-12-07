@@ -157,6 +157,7 @@ import {
 } from 'react-native';
 import { Text, TextInput } from '@/components/AppText';
 import { PendingAnswerTrailingInsetContext, usePendingQuestionScroll } from '@/session/usePendingQuestionScroll';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import Reanimated, { useAnimatedStyle } from 'react-native-reanimated';
 import { MobileAgentMark } from '@/components/MobileAgentMark';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -1342,7 +1343,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     typeof remoteSessionStore.enterSessionMessageDetail
   > | null>(null);
   const messageScreenFocusedRef = useRef(false);
-  const messageAppActiveRef = useRef(AppState.currentState === 'active');
+  const messageAppActiveRef = useRef(getEffectiveAppState() === 'active');
   // Stable: MessageRenderer re-runs its companion read acknowledgement when this changes.
   const isReadingPositionActive = useCallback(
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, []);
@@ -1369,7 +1370,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }, [deviceId, notificationResponse, sessionId]),
   );
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       const active = nextState === 'active';
       messageAppActiveRef.current = active;
       if (!active) {
@@ -2729,6 +2730,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 同一轻量索引同时提供历史失败提示和未读记录；已读不会消除历史失败。
   const scheduleNoticeSource = JSON.stringify([getActiveMobileSessionRealm(), auth.user?.id, deviceId, sessionId]);
   const sessionSourceForSchedule = currentSession?.source;
+  const sessionArchivedForSchedule = currentSession?.status === 'archived';
   const [scheduleFailure, setScheduleFailure] = useState<{ source: string; run?: FailedScheduleRunSnapshot;
   } | null>(null);
   // —— 会话未读「真实展示即已读」回执 ——
@@ -2770,7 +2772,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 驻留计时器可能在没有真实前台展示的情况下(甚至后台恢复补跑时)发出 explicit
   // 回执。把 AppState 作为回执 effect 的重算信号:离开 active 立刻取消未到期的
   // 计时,回到 active 重新起满一轮 dwell。
-  const [appStateActive, setAppStateActive] = useState(AppState.currentState === 'active');
+  const [appStateActive, setAppStateActive] = useState(getEffectiveAppState() === 'active');
   useSharedTaskAccess(deviceId, sessionId, appStateActive);
   const sharedTaskExit = useLeaveSharedTask({
     deviceId, enabled: settingsOpen && !isSharedTaskAccessRevoked,
@@ -2778,7 +2780,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     onError: (message) => { setSettingsOpen(false); setError(message); },
   });
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       setAppStateActive(nextState === 'active');
     });
     return () => subscription.remove();
@@ -2791,8 +2793,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const cancel = deferScheduleIndexHydration(() => {
       // An ordinary task has no automation runs to mark read or failures to show. Skip the
       // device-wide index scan when the current index already says this task is unbound.
-      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule)) return;
+      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) return;
       void withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, sessionId, deviceId, isActive, {
+        archived: sessionArchivedForSchedule,
         onIndex: (index) => setScheduleFailure({ source: scheduleNoticeSource, run: index.get(sessionId)?.latestFailedRun }),
       })).catch((err) => {
         if (isActive() && isTransientRemoteError(err)) {
@@ -2806,7 +2809,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
     });
     return () => { active = false; cancel(); };
-  }, [appStateActive, connectionEpoch, deviceId, invoke, maker, remoteHistoryAvailable, scheduleEventSnapshot.sessionIndexVersion, scheduleNoticeSource, sessionId, sessionSourceForSchedule]));
+  }, [appStateActive, connectionEpoch, deviceId, invoke, maker, remoteHistoryAvailable, scheduleEventSnapshot.sessionIndexVersion, scheduleNoticeSource, sessionArchivedForSchedule, sessionId, sessionSourceForSchedule]));
   useFocusEffect(useCallback(() => {
     if (!appStateActive || !remoteHistoryAvailable || !completedRunId || !deviceId || !sessionId) return;
     const owner = getMobileAuthOwner();

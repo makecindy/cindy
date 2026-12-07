@@ -2907,6 +2907,13 @@ export interface AgentSessionHandle {
   listBackgroundTasks?(): BackgroundTaskSnapshot[];
 
   /**
+   * 后台任务的输出文件(SDK task_started 的 output_file):仍在运行的任务,以及本会话
+   * 最近结束的少量任务(有界)。宿主据此读取后台命令结束后的最终输出;路径只来自
+   * 任务登记,调用方不能自带。不支持的 agent 留空(宿主回退到 listBackgroundTasks)。
+   */
+  findBackgroundTaskOutputFile?(taskId: string): string | undefined;
+
+  /**
    * Native continuation count: wake claims and bounded completion-to-start
    * retention for provider-triggered background Bash follow-up. This probe
    * does not itself claim a product turn or change send/Stop semantics.

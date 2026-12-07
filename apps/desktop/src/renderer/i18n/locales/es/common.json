@@ -1843,6 +1843,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} créditos",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Cuota restante",
       "apiKey": "Clave API",
       "subscription": "Suscripción",
@@ -3469,7 +3471,13 @@
         "busy": "Se está realizando otra actualización de Pi.",
         "installFailed": "No se pudo instalar Pi. La versión anterior sigue seleccionada. Comprueba tu conexión y el espacio disponible en disco, y vuelve a intentarlo.",
         "openFailed": "No se pudieron abrir las notas de la versión.",
-        "restartRequired": "Pi {{version}} está instalado. Reinicia Cindy para habilitar Pi."
+        "restartRequired": "Pi {{version}} está instalado. Reinicia Cindy para habilitar Pi.",
+        "verifying": "Comprobando el resultado…",
+        "selectedRestart": "{{version}} seleccionada. Reinicia Cindy para usarla",
+        "notApplied": "Pi {{version}} no se instaló. La versión anterior sigue seleccionada. Puedes volver a intentarlo.",
+        "notNewer": "Ya se usa esta versión de Pi o una más reciente.",
+        "versionUnknown": "No se pudo confirmar la versión actual de Pi. Vuelve a intentarlo en un momento.",
+        "selectionInvalid": "La versión seleccionada no está disponible. Instala una versión para recuperarla."
       },
       "autoUpdateWindowLabel": "Ventana de actualización automática",
       "autoUpdateWindowDescription": "Solo reinicia para aplicar actualizaciones dentro de esta ventana cuando el equipo esté inactivo y sin tareas activas.",
@@ -10898,27 +10906,7 @@
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
         "downloadsValue": "{{value}} descargas",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado.",
-        "author": {
-          "title": "Dispositivos activos",
-          "average": "Promedio diario de 7 días",
-          "caption": "Las fechas se rigen por UTC. Un dispositivo puede figurar en varias categorías. El total cuenta cada dispositivo una vez al día.",
-          "kind": "Categoría",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sin datos",
-          "kinds": {
-            "total": "Total",
-            "tool": "Llamadas a herramientas",
-            "execution": "Ejecuciones",
-            "main-view": "Páginas del complemento",
-            "panel": "Paneles laterales",
-            "task-view": "Páginas de tareas",
-            "card-action": "Acciones de tarjetas",
-            "control-point": "Puntos de control",
-            "engine-turn": "Turnos del motor"
-          }
-        }
+        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado."
       },
       "contribution": {
         "unreadReview": "Nuevo resultado del complemento",
@@ -13087,7 +13075,32 @@
       "back": "Atrás",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "Aún no hay detalles de progreso"
+      "noProgress": "Aún no hay detalles de progreso",
+      "serviceRunning": "Servicio · en ejecución",
+      "exitCode": "Código de salida {{code}}",
+      "duration": "Duración {{duration}}",
+      "startedAt": "Inicio",
+      "endedAt": "Fin",
+      "lastOutput": "Última salida",
+      "ago": "hace {{time}}",
+      "outputSize": "Tamaño de la salida",
+      "runsOn": "En ejecución en {{name}}",
+      "serviceUrlHint": "Dirección local encontrada en la salida",
+      "openInSidebar": "Abrir en la barra lateral",
+      "command": "Comando",
+      "output": "Salida",
+      "outputUpdated": "actualizada hace {{time}}",
+      "finalOutput": "resultado final",
+      "wrap": "Ajustar líneas",
+      "revealOutput": "Mostrar la salida completa en la carpeta",
+      "truncated": "Solo los últimos {{limit}} · salida completa {{size}}",
+      "jumpToLatest": "Ir a lo más reciente",
+      "locateInChat": "Mostrar en la conversación",
+      "viewInChat": "Ver en la conversación",
+      "hintWork": "Al terminar, {{appName}} continuará la tarea automáticamente",
+      "hintService": "Los servicios siguen activos y no terminan por sí solos",
+      "hintEnded": "{{appName}} ya recibió este resultado",
+      "outputUnavailableTitle": "Salida no disponible"
     },
     "resourceUsage": {
       "sections": {
@@ -17148,6 +17161,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "No se puede recuperar el control desde esta ventana.",
+      "desktopOnly": "Puedes tomar y recuperar el control de tareas en modo de escritorio.",
+      "bindingUnavailable": "El estado de control no está disponible temporalmente.",
       "remoteUser": "Usuario remoto",
       "channels": {
         "feishu": "FeiShu"
@@ -18390,6 +18406,37 @@
       "bashWorkStatus_many": "Trabajando en segundo plano ({{count}} comandos)…",
       "bashServiceStatus_many": "{{count}} servicios en segundo plano en ejecución"
     },
+    "backgroundCommands": {
+      "title": "Comandos en segundo plano",
+      "viewTooltip": "Ver comandos en segundo plano",
+      "workingCount_one": "{{count}} en curso",
+      "workingCount_other": "{{count}} en curso",
+      "workingCount_many": "{{count}} en curso",
+      "serviceCount_one": "{{count}} servicio",
+      "serviceCount_other": "{{count}} servicios",
+      "serviceCount_many": "{{count}} servicios",
+      "openInPanel": "Ver en el panel",
+      "groupWork": "En curso",
+      "groupService": "Servicios",
+      "service": "Servicio",
+      "outputAgo": "Salida hace {{time}}",
+      "stalled": "Sin salida nueva desde hace {{time}}",
+      "expand": "Mostrar detalles",
+      "collapse": "Ocultar detalles",
+      "stop": "Detener este comando",
+      "copyCommand": "Copiar comando",
+      "copyOutput": "Copiar salida",
+      "copied": "Copiado",
+      "openService": "Abrir {{url}} en el navegador lateral",
+      "serviceOnOtherComputer": "Esta dirección está en el equipo que ejecuta el comando y no se puede abrir aquí",
+      "footerWork": "Cuando termine el comando, {{appName}} retomará esta tarea automáticamente",
+      "footerMixed": "{{appName}} continúa automáticamente cuando terminan los comandos de trabajo; los servicios siguen activos hasta que los detengas",
+      "footerService": "La tarea ya terminó, pero el servicio sigue en ejecución. Detenlo cuando no lo necesites para liberar el puerto y los recursos",
+      "outputUnavailable": "No se puede leer la salida de este comando ahora",
+      "outputUnavailableRemote": "La salida del otro equipo no está disponible. Puede que su {{appName}} esté desactualizado; actualízalo para verla aquí",
+      "outputUnavailableEnded": "El comando terminó y ya no se puede leer su salida",
+      "outputCleaned": "El archivo de salida ya se eliminó"
+    },
     "interruptedBanner": {
       "text": "Esta tarea se interrumpió porque la aplicación se cerró mientras se ejecutaba.",
       "continueAction": "Continuar tarea",
@@ -18987,13 +19034,6 @@
       "openInCurrentWindow": "Abrir en la ventana actual",
       "locateProject": "Localizar proyecto",
       "shiftClick": "Shift+clic"
-    },
-    "pluginRecommendation": {
-      "title": "Complementos recomendados",
-      "install": "Instalar {{name}}",
-      "mute": "No volver a recomendar",
-      "muteNamed": "No volver a recomendar {{name}}",
-      "installed": "Instalado"
     },
     "ghostSummon": {
       "directiveLabel": "Directiva añadida para el modelo",
@@ -23707,7 +23747,10 @@
       "emptyRepo": "Este repositorio aún no tiene commits, por lo que no se puede crear un worktree. El Worker trabajará en {{directory}}.",
       "detachedHead": "HEAD separado · {{sha}}",
       "directDetached": "Los cambios se harán directamente en {{project}} en {{branch}}",
-      "loadFailed": "No se pudo leer el directorio del proyecto."
+      "loadFailed": "No se pudo leer el directorio del proyecto.",
+      "remoteUnsupported": "No se pudo confirmar que el ordenador remoto admita proyectos de Worker. No se creó ningún Worker.",
+      "fallbackDefault": "Puedes crear el Worker en el directorio predeterminado del Lead.",
+      "useDefault": "Usar el directorio predeterminado del Lead"
     },
     "editWorker": {
       "title": "Editar Worker",
