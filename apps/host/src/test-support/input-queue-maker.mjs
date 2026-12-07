@@ -11,6 +11,13 @@ export function createFakeMaker() {
       return { id, agentKind: 'claude-code', model: 'stored-model', workDir: '/tmp' };
     },
     listActiveSessions() { return [...sessions.values()]; },
+    isIsolatedBotSession(id) { return false; },
+    readLocalStartupUserPromptGeneration() { return 0; },
+    async readLatestStartupUserPrompt(_readWindowUserPrompt) {
+      return { status: 'ok', userPrompt: undefined, generation: 0 };
+    },
+    whenUserPromptInvalidationSettled() { return Promise.resolve(); },
+    whenColdCodexMarkerSweepSettled() { return Promise.resolve(); },
     async closeSession(id) { sessions.delete(id); },
     async closeSessionIfCurrent(session) {
       if (sessions.get(session.id) === session) sessions.delete(session.id);
