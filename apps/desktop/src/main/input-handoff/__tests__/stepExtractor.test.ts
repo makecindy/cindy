@@ -335,4 +335,60 @@ describe('logical field plans', () => {
     expect(applyFieldPlan(step, [{ label: '系统密码', contentType: 'text', targets: [{ label: 'Password' }] }])).toBe(true);
     expect(step.shown[0]).toMatchObject({ contentType: 'password' });
   });
+
+  // 2026-12-07 real run: a registrar's sign-in page also lays out a site search and, at the bottom, a newsletter
+  // box. A username-and-password plan was rejected for not covering the newsletter box, and the owner on another
+  // computer got a screenshot instead of the two fields.
+  describe('on a page with other forms', () => {
+    const page = (extra: NativeAxNode[] = []) => extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://www.registrar.example/myaccount/login/', frame: [0, 60, 1200, 840] }),
+      node('0.0', 'AXTextField', { subrole: 'AXSearchField', desc: 'Search the site', frame: [700, 70, 300, 30] }),
+      node('0.1', 'AXLink', { title: 'Sign In', frame: [1050, 70, 80, 30] }),
+      node('0.2', 'AXHeading', { title: 'Sign in to your account', frame: [100, 200, 400, 40] }),
+      node('0.3', 'AXTextField', { desc: 'Username', fp: 'user', frame: [100, 260, 300, 30] }),
+      node('0.4', 'AXTextField', { desc: 'Password', fp: 'pass', secure: true, frame: [100, 300, 300, 30] }),
+      ...extra,
+      node('0.6', 'AXLink', { title: 'Forgot password?', frame: [100, 340, 200, 20] }),
+      node('0.7', 'AXButton', { title: 'Sign in', frame: [100, 380, 120, 36] }),
+      node('0.8', 'AXHeading', { title: 'Newsletter', frame: [100, 1500, 300, 30] }),
+      node('0.9', 'AXTextField', { placeholder: 'you@yours.com', fp: 'news', frame: [100, 1540, 300, 30] }),
+      node('0.10', 'AXButton', { title: 'Send', frame: [420, 1540, 80, 30] }),
+    ]));
+    const plan = [
+      { label: 'Account username', contentType: 'username' as const, targets: [{ label: 'Username' }] },
+      { label: 'Account password', contentType: 'password' as const, targets: [{ label: 'Password' }] },
+    ];
+
+    it('asks only for the planned fields and confirms with that form\'s own button', () => {
+      const step = page();
+      expect(step.shown.map((c) => c.kind === 'text' && c.contentType)).toEqual(['username', 'password', 'text']);
+      expect(applyFieldPlan(step, plan)).toBe(true);
+      expect(step.shown).toMatchObject([
+        { kind: 'text', label: 'Account username', contentType: 'username' },
+        { kind: 'text', label: 'Account password', contentType: 'password' },
+      ]);
+      expect(step.signIn).toBe(true);
+      // The newsletter's Send is not this form's button.
+      expect(step.controls.filter((c) => c.kind === 'button' && c.primary).map((c) => c.label)).toEqual(['Sign in']);
+      // Left out of the card, the newsletter box stays bound, so a re-read still compares the whole page.
+      expect([...step.bindings.values()].filter((b) => b.kind === 'text')).toHaveLength(4);
+    });
+
+    it('matches labels that differ only in case or spacing, never two fields', () => {
+      const step = page();
+      expect(applyFieldPlan(step, plan.map((field) => ({ ...field, targets: [{ label: ` ${field.targets[0].label.toUpperCase()} ` }] })))).toBe(true);
+      expect(step.shown).toHaveLength(2);
+      const twice = page([node('0.5', 'AXTextField', { desc: 'username', fp: 'user2', frame: [100, 330, 300, 30] })]);
+      expect(applyFieldPlan(twice, [{ ...plan[0], targets: [{ label: 'USERNAME' }] }])).toBe(false);
+    });
+
+    it('rejects a plan that leaves out a field of the same form, or a secret anywhere', () => {
+      const sameForm = page([node('0.5', 'AXTextField', { desc: 'Company', fp: 'company', frame: [100, 330, 300, 30] })]);
+      const before = JSON.stringify(sameForm.shown);
+      expect(applyFieldPlan(sameForm, plan)).toBe(false);
+      expect(JSON.stringify(sameForm.shown)).toBe(before);
+      const secret = page();
+      expect(applyFieldPlan(secret, [plan[0]])).toBe(false);
+    });
+  });
 });

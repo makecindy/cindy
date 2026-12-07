@@ -567,13 +567,61 @@ function warnForEmbeddedPasswords(source: InputHandoffSource, controls: ScreenCo
   })) source.warning = 'embedded-frame';
 }
 
+const sameLabel = (a: string, b: string) => a.replace(/\s+/g, ' ').trim().toLowerCase() === b.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** The field the agent named: its exact label, else the one label that differs only in case or spacing. */
+function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>, label: string) {
+  const exact = fields.filter((c) => c.label === label);
+  return exact.length ? exact : fields.filter((c) => sameLabel(c.label, label));
+}
+
+/**
+ * Fields the plan leaves out stay on the page and off the card, but only fields of another form: a page
+ * also lays out a search box, a newsletter address or a footer form (2026-12-07, a sign-in page whose
+ * newsletter box at the bottom turned a username-and-password plan into a screenshot). A field next to a
+ * planned one, with no button, link or option between them, is part of the same form, and a password or
+ * a code is never left for nobody to fill: either rejects the plan.
+ */
+function leftOutFieldsElsewhere(controls: ScreenControl[], fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>, used: Set<string>): boolean {
+  const order = controls.filter((c) => c.kind !== 'note');
+  for (const field of fields) {
+    if (used.has(field.id)) continue;
+    if (field.contentType === 'password' || field.contentType === 'one-time-code') return false;
+    const at = order.findIndex((c) => c.id === field.id);
+    for (const step of [-1, 1]) {
+      for (let i = at + step; i >= 0 && i < order.length && order[i].kind === 'text'; i += step) {
+        if (used.has(order[i].id)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * The planned form's own button: the first submit-like one after its last field, before any other field.
+ * The page-wide pick follows the page's last input, which may be the left-out form's (its "Send").
+ * None found: the host confirms with Return in the last field, which submits that field's own form.
+ */
+function markPlannedPrimary(controls: ScreenControl[], planned: Set<string>): void {
+  for (const control of controls) if (control.kind === 'button') delete control.primary;
+  const last = controls.reduce((at, control, i) => (planned.has(control.id) ? i : at), -1);
+  for (let i = last + 1; i < controls.length; i++) {
+    const control = controls[i];
+    if (control.kind === 'text') return;
+    if (control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label)) {
+      control.primary = true;
+      return;
+    }
+  }
+}
+
 /** Validate the entire plan before replacing any field. Ambiguous labels never guess a target. */
 export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): boolean {
   const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
   const used = new Set<string>();
   const replacements: Array<{ control: typeof fields[number]; binding: ControlBinding }> = [];
   for (const field of plan) {
-    const matches = field.targets.map((target) => fields.filter((c) => c.label === target.label));
+    const matches = field.targets.map((target) => planTargets(fields, target.label));
     if (!matches.length || matches.some((items) => items.length !== 1)) return false;
     const originals = matches.map((items) => items[0]);
     const bindings = originals.map((c) => step.bindings.get(c.id));
@@ -596,7 +644,8 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
       ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
     } });
   }
-  if (used.size !== fields.length || !fields.length) return false;
+  if (!used.size || !leftOutFieldsElsewhere(step.controls, fields, used)) return false;
+  const leftOut = new Set(fields.filter((c) => !used.has(c.id)).map((c) => c.id));
   const first = step.controls.findIndex((c) => used.has(c.id));
   step.controls = step.controls.filter((c) => !used.has(c.id));
   step.controls.splice(first, 0, ...replacements.map((r) => r.control));
@@ -604,7 +653,9 @@ export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): b
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
   if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
-  step.shown = ownerControls(step.controls);
+  // The left-out fields keep their bindings, so a re-read still compares the whole page, but the owner is not asked.
+  step.shown = ownerControls(step.controls).filter((c) => !leftOut.has(c.id));
+  if (leftOut.size) markPlannedPrimary(step.controls, new Set(replacements.map((r) => r.control.id)));
   warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;

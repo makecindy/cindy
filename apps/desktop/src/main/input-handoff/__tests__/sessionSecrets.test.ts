@@ -148,7 +148,7 @@ describe('代输入 secrets', () => {
     const typed: unknown[] = [];
     page.driver.pointer = async request => { typed.push(request); return { ok: true }; };
     const entered: Array<string | undefined> = [];
-    const { session, latest } = start(page.driver, target => {
+    const { session, latest, finished } = start(page.driver, target => {
       entered.push(target.url);
       markSecretEntered(target.url);
     }, rejectedPlan ? [
@@ -170,6 +170,9 @@ describe('代输入 secrets', () => {
       expect(latest()).toMatchObject({ picture: true, source: { origin: 'https://login.example.com' } });
       session.cancel();
       expect(isSecretPage(url)).toBe(true);
+      // The receipt says the agent's fields were not matched and the owner was answering on a picture.
+      expect(finished[0]).toMatchObject({ shown: 'picture' });
+      expect(finished[0].fieldPlanUnmatched).toBe(rejectedPlan ? true : undefined);
     } finally {
       session.cancel();
       clearSecretPages();

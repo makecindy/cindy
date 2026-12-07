@@ -86,6 +86,15 @@ export interface HandoffResult {
   ambiguousTitles?: string[];
   /** A QR code from the agent's own screenshot: the owner reports the scan, Cindy cannot see it. */
   scanned?: true;
+  /**
+   * What the card last offered the owner while it waited, so an unanswered request says where it stood:
+   * a form of fields, a screenshot, a code to scan, a sign-in on the window itself, a sign-in code, or nothing.
+   */
+  shown?: 'form' | 'picture' | 'qr' | 'window' | 'code' | 'nothing';
+  /** The agent's fields could not be matched to the page one to one, so the owner got no form of them. */
+  fieldPlanUnmatched?: true;
+  /** The owner opened the live view of the window from another device. */
+  liveViewOpened?: true;
 }
 
 /** The window a live view shows, located by the host when the owner opens it. */
@@ -125,6 +134,15 @@ export interface HandoffSessionOptions {
 }
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** What a waiting card offers the owner; a sign-in on the window still shows its form when the agent named the fields. */
+function shownOf(snapshot: InputHandoffSnapshot): NonNullable<HandoffResult['shown']> {
+  if (snapshot.qr) return 'qr';
+  if (snapshot.picture) return 'picture';
+  if (snapshot.directSignIn && !snapshot.preferRemoteForm) return 'window';
+  if (snapshot.deviceCode) return 'code';
+  return snapshot.controls.some((control) => control.kind === 'text') ? 'form' : 'nothing';
+}
 
 /**
  * Handoffs move keyboard focus; only one may act on the desktop at a time.
@@ -321,6 +339,9 @@ export class InputHandoffSession {
   private signInMode = false;
   private fieldPlanSurface: string | undefined;
   private fieldPlanRetired = false;
+  private fieldPlanUnmatched = false;
+  private shownLast: HandoffResult['shown'];
+  private liveViewOpened = false;
   /** The owner has been asked something, so a screen with nothing to ask means they finished it. */
   private asked = false;
   /** The last step that asked the owner for something: shown again while the agent's completion hint is pending. */
@@ -410,8 +431,9 @@ export class InputHandoffSession {
       ...(picture ? { picture: true as const } : {}),
       ...(this.liveViewOffered() ? { liveView: true as const } : {}),
       ...(this.directSignInOffered() ? { directSignIn: true as const } : {}),
-      ...(this.directSignInOffered() && this.options.fields && !this.fieldPlanRetired
-        ? { preferRemoteForm: true as const } : {}),
+      // The agent named the fields: from another device the owner answers in the form, step after step
+      // (a code after the password too), not on a picture of the window.
+      ...(this.directSignInOffered() && this.options.fields?.length ? { preferRemoteForm: true as const } : {}),
       ...(!picture && !qr && this.phase === 'ready' && step?.deviceCode ? { deviceCode: { ...step.deviceCode } } : {}),
       ...(qr ? { qr } : {}),
     };
@@ -451,6 +473,7 @@ export class InputHandoffSession {
     const raised = await withDesktopTurn(() => driver.raise!(target)).catch(() => null);
     // A window macOS would not bring forward can be watched but not worked in: no live view of it.
     if (!raised || 'error' in raised || raised.activated === false || this.ended || this.target !== target) return null;
+    this.liveViewOpened = true;
     return {
       pid: target.pid,
       app: target.app,
@@ -734,7 +757,9 @@ export class InputHandoffSession {
   private publish(phase: InputHandoffPhase): void {
     this.phase = phase;
     this.revision++;
-    this.options.publish(this.snapshot());
+    const snapshot = this.snapshot();
+    if (phase === 'ready') this.shownLast = shownOf(snapshot);
+    this.options.publish(snapshot);
   }
 
   /** The owner types a password straight into this page: the agent's page reads pause there, as after a form. */
@@ -1370,6 +1395,9 @@ export class InputHandoffSession {
       ...(this.step?.source.origin ? { finalOrigin: this.step.source.origin } : {}),
       ...(this.answeredOn ? { answeredOn: { ...this.answeredOn } } : {}),
       ...(this.ambiguousTitles ? { ambiguousTitles: this.ambiguousTitles } : {}),
+      ...(this.shownLast ? { shown: this.shownLast } : {}),
+      ...(this.fieldPlanUnmatched ? { fieldPlanUnmatched: true as const } : {}),
+      ...(this.liveViewOpened ? { liveViewOpened: true as const } : {}),
     });
   }
 
@@ -1465,6 +1493,7 @@ export class InputHandoffSession {
       } else if (this.submissions === 0 && !this.directSignInOffered()) {
         // Rejecting the plan must not discard the page's verified source or
         // leave picture input unprotected while later AX reads are unavailable.
+        this.fieldPlanUnmatched = true;
         this.unreadablePage = { source: step.source, url: step.url, signIn: step.signIn };
         this.guardSignInPage(this.unreadablePage);
         throw new Error('Field plan no longer matches the screen');

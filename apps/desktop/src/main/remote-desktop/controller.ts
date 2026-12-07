@@ -143,6 +143,17 @@ const HANDOFF_WINDOW_OPS = new Set([
   'frame',
 ]);
 
+/**
+ * A window lease may paste what the viewer copied into the window (a password from the viewer's own
+ * password manager): written to this computer's clipboard and pasted with the shortcut, which input
+ * keeps inside the window. Nothing of this computer's clipboard goes back, and nothing syncs.
+ */
+function handoffPaste(request: { op: string; action?: unknown; sync?: unknown }): boolean {
+  if (request.op === 'clipboard') return request.action === 'paste';
+  return request.op === 'clipboardContent' && request.sync !== true
+    && ['begin', 'write', 'commit', 'cancel'].includes(request.action as string);
+}
+
 export interface DesktopOfferIceContext {
   peerDeviceId: string;
   region?: string;
@@ -1341,7 +1352,7 @@ export class RemoteDesktopController {
     source: 'relay' | 'media',
   ): Promise<unknown> {
     const active = this.require(peer, request.lease);
-    if (active.handoff && !HANDOFF_WINDOW_OPS.has(request.op))
+    if (active.handoff && !HANDOFF_WINDOW_OPS.has(request.op) && !handoffPaste(request))
       throw new Error('DESKTOP_HANDOFF_WINDOW_ONLY');
     // A plugin screen has no relay still picture: its video is WebRTC only.
     if (active.screen && request.op === 'frame') return { jpeg: null };

@@ -314,6 +314,36 @@ it.each(['control', 'meta'])(
     );
   },
 );
+// 2026-12-07 regression: in a 代输入 window view Cmd+V pasted the controlled computer's old clipboard,
+// so a password copied here never arrived. There the computer pastes the pushed clipboard itself.
+it('lets the computer paste in a window view, without sending the V or holding the keys', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const key = (type: 'keydown' | 'keyup', code: string) => {
+    const event = new KeyboardEvent(type, { code, metaKey: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(event);
+    return event;
+  };
+  key('keydown', 'MetaLeft');
+  expect(key('keydown', 'KeyV').defaultPrevented).toBe(true);
+  key('keyup', 'KeyV');
+  key('keydown', 'KeyA');
+  key('keyup', 'KeyA');
+  key('keyup', 'MetaLeft');
+  vi.advanceTimersByTime(34);
+  expect(messages.filter((m) => m.type === 'clipboardIntent').map((m) => m.action)).toEqual(['paste']);
+  // Nothing waits for a gate: the next keys go straight on, and no V reaches the computer.
+  expect(events().filter((event) => event.kind === 'key')).toEqual([
+    { kind: 'key', code: 'MetaLeft', down: true },
+    { kind: 'key', code: 'KeyA', down: true },
+    { kind: 'key', code: 'KeyA', down: false },
+    { kind: 'key', code: 'MetaLeft', down: false },
+  ]);
+});
 const macHost = () => {
   viewer.receive({
     type: 'init',

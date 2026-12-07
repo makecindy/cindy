@@ -198,6 +198,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     // and which modifier is copy/paste on the controlled computer.
     inputGateUntil = 0,
     clipboardModifier = "control",
+    pasteOnHost = false,
     cx = 0.5,
     cy = 0.5,
     drag = false,
@@ -1811,14 +1812,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   // the local clipboard (or `inputGate` / the deadline releases it); Cmd/Ctrl+C
   // and +X ask it to pull the computer's new copy soon after. Both are intents:
   // the keys themselves still reach the computer unchanged.
+  // `pasteOnHost` (a 代输入 window view, which never syncs): the computer pastes
+  // the pushed clipboard itself, so the V is not sent and nothing waits for it.
+  // True when the key is taken here.
   function clipboardShortcut(e, code) {
     const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
-    if (!config.desktop || e.repeat || e.altKey || !chord) return;
+    if (!config.desktop || e.altKey || !chord) return false;
+    if (code === "KeyV" && pasteOnHost) {
+      if (!e.repeat) post({ type: "clipboardIntent", action: "paste" });
+      return true;
+    }
+    if (e.repeat) return false;
     if (code === "KeyV") {
       inputGateUntil = performance.now() + 1200;
       post({ type: "clipboardIntent", action: "paste" });
     } else if (code === "KeyC" || code === "KeyX")
       post({ type: "clipboardIntent", action: "copy" });
+    return false;
   }
   listen(document, "keydown", (e) => {
     if (config.desktop) {
@@ -1854,7 +1864,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (control && validKeys.has(normalizedKey(e.code))) {
       e.preventDefault();
       const code = normalizedKey(e.code);
-      clipboardShortcut(e, code);
+      if (clipboardShortcut(e, code)) return;
       pressKey(code);
     }
   });
@@ -2760,6 +2770,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
+        pasteOnHost = config.desktop && message.pasteOnHost === true;
         inputGateUntil = 0;
         dw = message.width;
         dh = message.height;

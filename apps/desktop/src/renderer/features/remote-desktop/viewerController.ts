@@ -77,6 +77,8 @@ export interface ViewerSnapshot {
   fittedDisplay: Size | null;
   /** 代输入 window view: the one window shown (only it can be clicked or typed into). */
   window?: { app: string; title?: string } | null;
+  /** The latest paste shortcut in a 代输入 window view that did not paste: its error code, once per attempt. */
+  pasteFailure?: { code: string; attempt: number } | null;
   /** Device screen view: the plugin screen shown; clicks are touches on that device. */
   screen?: RemoteDesktopLeaseScreen | null;
   /** Device screen view: the picture's upright size now (it changes as the device turns). */
@@ -214,6 +216,7 @@ export class DesktopViewerController {
   private pasteSync: Promise<void> | null = null;
   /** Serial of the latest paste wait: only it may open the picture's gate. */
   private pasteWait = 0;
+  private pasteAttempt = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSettings = false;
   private preferenceRevision = 0;
@@ -565,6 +568,8 @@ export class DesktopViewerController {
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
         // Only the controlled computer's own copy/paste modifier is a clipboard shortcut.
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
+        // A 代输入 window view never syncs: its paste shortcut pushes this computer's clipboard and pastes there.
+        pasteOnHost: !!this.scope.target?.handoff,
       });
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
       // On a device screen the mouse is a finger and typing goes to the device;
@@ -1470,6 +1475,19 @@ export class DesktopViewerController {
    * snapshot from Main at once.
    */
   private clipboardIntent(action: 'copy' | 'paste'): void {
+    // A 代输入 window view: only a paste, done by the computer (the picture sent no V for it).
+    if (this.scope.target?.handoff) {
+      if (action !== 'paste' || !this.state.controlling) return;
+      const attempt = ++this.pasteAttempt;
+      if (this.state.pasteFailure) this.publish({ pasteFailure: null });
+      void this.clipboard('paste').catch((error: unknown) => {
+        const code = error instanceof Error ? error.message : '';
+        // A stopped connection shows its own state; only the latest paste reports.
+        if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt && !this.disposed)
+          this.publish({ pasteFailure: { code, attempt } });
+      });
+      return;
+    }
     const wanted =
       this.state.preferences.clipboardSync && this.state.controlling && !!this.api.clipboardSync;
     if (action === 'copy') {
