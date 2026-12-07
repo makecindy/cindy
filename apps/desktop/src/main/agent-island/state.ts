@@ -832,9 +832,8 @@ export function applyAgentIslandEvent(
       ? formatIslandToolDetail(toolName, toolInput, { wording: state.toolWording }, data ?? undefined)
       : firstNonEmptyString(data?.description, data?.toolDescription);
     markSessionRunning(state, session, now);
-    if (toolUseId) {
-      dismissPendingInteraction(state, session, toolUseId, now, { requirePending: true });
-    }
+    // Claude Code may report the assistant's tool_use after canUseTool has
+    // requested confirmation for the same ID. Only dismissal/result settles it.
     if (session.pendingInteractionIds.size > 0) {
       session.currentToolUseId = null;
       session.toolDetailUntil = null;

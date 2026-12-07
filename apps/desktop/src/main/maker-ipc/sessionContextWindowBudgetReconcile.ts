@@ -17,7 +17,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
-import type { createSessionContextBudget } from '../maker-host/sessionContextBudgetCore.js';
+import { contextWindowBudgetSettledElsewhere, type createSessionContextBudget } from '../maker-host/sessionContextBudgetCore.js';
 import type { Logger } from '../logger.js';
 import { applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -84,6 +84,8 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
         agentKind: sessions.agentKind,
         model: sessions.model,
         providerId: sessions.providerId,
+        agentDeviceId: sessions.agentDeviceId,
+        remoteHostId: sessions.remoteHostId,
       })
       .from(sessions)
       .where(eq(sessions.id, sessionId))
@@ -98,6 +100,9 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     if (!contextWindowBudgetChangesEffectiveWindow({
       catalog, agent, providerId, modelId: row.model,
       previous, next: latestBudget,
+      // 引擎在另一台电脑上：路由可能只在那台的目录里，本机收敛不出值也要按保存值的变化重建
+      // （否则两边都算成 null，判为「没变」，执行端永远停在旧窗口）。
+      settledElsewhere: contextWindowBudgetSettledElsewhere(row),
     })) {
       // **不能**在这里清重放意图：`previous` 只是「上一个保存值」，不是活实例当前的窗口。
       // 例：实例 300K、模型级上限 500K，回合中先存 500K 再存 600K —— 第二次比较的两个保存

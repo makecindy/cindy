@@ -376,6 +376,8 @@
     "createFailedNotice": "Gagal membuat sesi: {{message}}",
     "backToEdit": "Kembali ke mode ubah",
     "retry": "Coba lagi",
+    "changeModel": "Ganti model",
+    "useProjectFolder": "Gunakan folder proyek",
     "firstMessageNotSent": "Pesan pertama tidak terkirim; isinya sudah dikembalikan ke kolom input.",
     "attachmentsNotCarriedBack": "{{count}} lampiran tidak bisa dibawa kembali. Tambahkan lagi.",
     "pendingAttachmentsNotCarriedBack": "Lampiran yang masih dipilih atau diunggah tidak bisa dibawa kembali. Tambahkan lagi.",

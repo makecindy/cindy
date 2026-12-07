@@ -336,6 +336,9 @@ export function antigravityGeminiModels(
 }
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
+  // Qianfan stays in the Providers view but never matches a route member.
+  const routable = new Set(host.routable);
+  const visibleRoutable = host.visible.filter(source => routable.has(source));
   const liveAntigravityGeminiModels = new Map(host.visible.flatMap((source) => {
     if (source.kind !== 'subscription') return [];
     const models = antigravityGeminiModels(source);
@@ -654,7 +657,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       // account signed in on two computers is one source here, and its second member is not missing.
       const connections = [...byConnection].flatMap(([key, members]) =>
         memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, {
-          sources: host.visible,
+          sources: visibleRoutable,
           listUnread: false,
           parentName: routeName,
           geminiProvider: route.id === 'auto:antigravity',
@@ -668,7 +671,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       }
       for (const item of route.members) {
         if (item.partial) continue;
-        for (const source of host.visible) if (matches(source, item)) covered.add(source.id);
+        for (const source of visibleRoutable) if (matches(source, item)) covered.add(source.id);
       }
       connections.sort((a, b) => a.order - b.order);
       // A single connection with several accounts: the route's next layer is those accounts.

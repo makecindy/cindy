@@ -44,7 +44,8 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
   const preflight = vi.fn(async (_id: string, _deviceId?: string | null): Promise<string> => 'clean');
   const confirmDialog = vi.fn(async () => true);
   const bindings = {
-    window: { electronAPI: { sharedTask: { account }, binding: { resolveSession: async () => ({ attached: false }) } } },
+    window: { electronAPI: { sharedTask: { account } } },
+    readBindingActionState: vi.fn().mockResolvedValue('unbound'),
     toast, t: (key: string) => key, sharedTaskErrorKey: () => 'sharedTask.retry',
     sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
     runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
@@ -201,7 +202,8 @@ describe('sidebar inbox Done with a bound automation', () => {
   function done(names: Map<string, string[]>, current = true, rows = ['before', 'task', 'after'], remaining = rows) {
     const runSessionAction = vi.fn(async (_id: string, _action: string): Promise<boolean> => true);
     const handleSessionClick = vi.fn();
-    const navigate = vi.fn();
+    const guardedNavigate = vi.fn();
+    const makeGenericNewMakerRouteState = vi.fn(() => ({ workspacePrompt: 'generic', restoreLastCreatedWorkspace: true }));
     const markSessionsRead = vi.fn(async () => true);
     const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
     const toast = { warning: vi.fn(), error: vi.fn() };
@@ -210,12 +212,13 @@ describe('sidebar inbox Done with a bound automation', () => {
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
     const handler = callback('handleActionClick', {
-      window: { electronAPI: { binding: { resolveSession: async () => ({ attached: false }) } } },
+      readBindingActionState: vi.fn().mockResolvedValue('unbound'),
       toast, t: (key: string) => key,
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
       shouldKeepCompletedTaskActive, markSessionsRead, markCompletedTaskHandled,
-      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, guardedNavigate: navigate, pickSessionIdAfterRemoval,
+      viewedSessionIdRef: { current: 'task' }, handleSessionClick, guardedNavigate, pickSessionIdAfterRemoval,
+      makeGenericNewMakerRouteState,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
       isSessionRemovalRouteCurrent: () => current,
@@ -224,7 +227,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     return { session, run: () => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
       return handler('task', 'complete');
-    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
+    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, guardedNavigate, makeGenericNewMakerRouteState };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
@@ -271,7 +274,10 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(last.handleSessionClick).toHaveBeenCalledWith('before');
     const only = done(new Map(), true, ['task']);
     await only.run();
-    expect(only.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.anything());
+    expect(only.makeGenericNewMakerRouteState).toHaveBeenCalledWith('/cc-agent/new');
+    expect(only.guardedNavigate).toHaveBeenCalledWith('/cc-agent/new', {
+      state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
+    });
   });
   it('skips another completed row and advances past the previous display limit', async () => {
     const h = done(new Map(), true, ['before', 'task', 'busy'], ['before', 'revealed']);
@@ -283,7 +289,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     cancelled.runSessionAction.mockResolvedValue(false);
     await cancelled.run();
     expect(cancelled.handleSessionClick).not.toHaveBeenCalled();
-    expect(cancelled.navigate).not.toHaveBeenCalled();
+    expect(cancelled.guardedNavigate).not.toHaveBeenCalled();
     const unread = done(new Map([['task', ['Follow-up']]]));
     unread.markSessionsRead.mockResolvedValue(false);
     await unread.run();
@@ -291,64 +297,105 @@ describe('sidebar inbox Done with a bound automation', () => {
     const moved = done(new Map(), false);
     await moved.run();
     expect(moved.handleSessionClick).not.toHaveBeenCalled();
-    expect(moved.navigate).not.toHaveBeenCalled();
+    expect(moved.guardedNavigate).not.toHaveBeenCalled();
   });
 });
 
 describe('explicit read of a remote automation result', () => {
   const readSource = ts.createSourceFile('useMarkSessionsRead.ts', readFileSync(resolve(process.cwd(),
     'src/renderer/features/cc-agent/hooks/useMarkSessionsRead.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-  function remoteRead() {
+  function remoteRead(announce = false) {
     const remoteIndex = new Map([
       ['task', { unreadRunIds: ['current-run'] }],
       ['other', { unreadRunIds: ['unrelated-run'] }],
     ]);
-    const readRemoteScheduleIndex = vi.fn().mockResolvedValue(remoteIndex);
+    const readAndSyncRemoteScheduleIndex = vi.fn().mockResolvedValue({ status: 'ok', index: remoteIndex });
     const markScheduleRunsReadAndSync = vi.fn().mockResolvedValue({ processed: ['current-run'], failed: [] });
+    const formatScheduleReadSyncError = vi.fn(
+      (t: (key: string) => string, res: { refreshResult?: string; firstError?: string; failed: string[] }) =>
+        res.refreshResult === 'superseded'
+          ? t('ccAgent.layout.markAllReadRefreshReason.superseded')
+          : res.refreshResult === 'gave-up'
+            ? t('ccAgent.layout.markAllReadRefreshReason.gaveUp')
+            : res.refreshResult === 'revoked'
+              ? t('ccAgent.layout.markAllReadRefreshReason.revoked')
+              : (res.firstError ?? String(res.failed.length)),
+    );
     const invalidateSessionScrollBookmark = vi.fn();
-    const toast = { error: vi.fn() };
+    const toast = { error: vi.fn(), success: vi.fn() };
+    const log = { warn: vi.fn() };
     const read = callback('markSessionsRead', {
-      clearSessionAttentionMany: vi.fn(), invalidateSessionScrollBookmark, readRemoteScheduleIndex, markScheduleRunsReadAndSync,
+      clearSessionAttentionMany: vi.fn(),
+      invalidateSessionScrollBookmark,
+      readAndSyncRemoteScheduleIndex,
+      markScheduleRunsReadAndSync,
+      formatScheduleReadSyncError,
       remoteProjectsStore: { getSessionScheduleInfo: () => undefined },
       getPublishedAutomationScheduleSessionIndex: () => new Map([['task', { unreadRunIds: ['local-run'] }]]),
-      toast, t: (key: string) => key,
+      toast,
+      log,
+      t: (key: string, params?: Record<string, unknown>) =>
+        params?.error !== undefined ? `${key}:${String(params.error)}` : key,
     }, readSource);
-    return { read: () => read(['task'], 'studio', { announce: false }), readRemoteScheduleIndex, markScheduleRunsReadAndSync, invalidateSessionScrollBookmark, toast };
+    return {
+      read: () => read(['task'], 'studio', { announce }),
+      readAndSyncRemoteScheduleIndex,
+      markScheduleRunsReadAndSync,
+      formatScheduleReadSyncError,
+      invalidateSessionScrollBookmark,
+      toast,
+      log,
+    };
   }
   it('reads the owner snapshot when the completion arrives before the mirrored run', async () => {
     const h = remoteRead();
     expect(await h.read()).toBe(true);
     expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
-    expect(h.readRemoteScheduleIndex).toHaveBeenCalledWith('studio');
+    expect(h.readAndSyncRemoteScheduleIndex).toHaveBeenCalledWith('studio');
     expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith(['current-run'], 'studio');
   });
-  it('returns a failed write to the Done action', async () => {
+  it('returns a failed write to the Done action with the Done failure toast', async () => {
     const h = remoteRead();
     h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: ['current-run'], firstError: 'offline' });
     expect(await h.read()).toBe(false);
     expect(h.invalidateSessionScrollBookmark).not.toHaveBeenCalled();
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
   });
-  // PR #11796: writes can all succeed while the controller mirror stays stale.
-  it('does not settle Done when the mirror refresh failed after a no-op', async () => {
+  // PR #11796: writes can all succeed while the controller mirror stays stale;
+  // superseded/uncommitted mirror sync on a no-op must not settle Done.
+  it('does not settle Done when the mirror sync is superseded on a no-op', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockResolvedValueOnce(new Map());
-    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: [], firstError: 'gave-up' });
+    h.readAndSyncRemoteScheduleIndex.mockResolvedValueOnce({ status: 'superseded' });
     expect(await h.read()).toBe(false);
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
+    expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
   });
-  it('refreshes the controller when another device has already read the run', async () => {
+  it('settles a no-op in one synced index read when another device already read the run', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockResolvedValueOnce(new Map());
-    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: [] });
+    h.readAndSyncRemoteScheduleIndex.mockResolvedValueOnce({ status: 'ok', index: new Map() });
     expect(await h.read()).toBe(true);
-    expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith([], 'studio');
+    expect(h.readAndSyncRemoteScheduleIndex).toHaveBeenCalledExactlyOnceWith('studio');
+    expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
+    expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
+  });
+  it('formats localized refresh reasons for explicit mark-all-read instead of leaking raw superseded', async () => {
+    const h = remoteRead(true);
+    h.markScheduleRunsReadAndSync.mockResolvedValueOnce({
+      processed: ['current-run'],
+      failed: [],
+      firstError: 'Remote schedule refresh: superseded',
+      refreshResult: 'superseded',
+    });
+    expect(await h.read()).toBe(false);
+    expect(h.toast.error).toHaveBeenCalledWith(
+      'ccAgent.layout.markAllReadFailed:ccAgent.layout.markAllReadRefreshReason.superseded',
+    );
   });
   it('reports an unavailable owner index without acknowledging the action', async () => {
     const h = remoteRead();
-    h.readRemoteScheduleIndex.mockRejectedValueOnce(new Error('offline'));
+    h.readAndSyncRemoteScheduleIndex.mockRejectedValueOnce(new Error('offline'));
     expect(await h.read()).toBe(false);
-    expect(h.toast.error).toHaveBeenCalled();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
     expect(h.markScheduleRunsReadAndSync).not.toHaveBeenCalled();
   });
 });
@@ -385,7 +432,7 @@ describe('archive preserves the current task until preflight and confirmation fi
     const setConfirm = vi.fn();
     const confirmDialog = vi.fn(() => decision.promise);
     const resolvePreflight = vi.fn(() => preflight.promise);
-    const attachment = vi.fn(async () => ({ attached: false }));
+    const attachment = vi.fn(async (): Promise<'unbound' | 'unavailable' | 'attached'> => 'unbound');
     const schedules = vi.fn(async () =>
       new Map(
         scheduleNames.length > 0
@@ -393,7 +440,7 @@ describe('archive preserves the current task until preflight and confirmation fi
           : [],
       ));
     const bindings = {
-      window: { electronAPI: { binding: { resolveSession: attachment } } },
+      readBindingActionState: attachment,
       toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn() }, t: (key: string) => key,
       sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
       runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
@@ -490,14 +537,14 @@ describe('archive preserves the current task until preflight and confirmation fi
   // observable; existing confirmation cases start after those checks settled.
   it('sidebar samples the worktree after attachment and schedule lookup settle', async () => {
     const h = archiveHarness(entrypoints[0]!);
-    const attachment = deferred<{ attached: boolean }>();
+    const attachment = deferred<'unbound'>();
     const schedules = deferred<Map<string, { id: string; name: string; deviceId: string; deletable: boolean }[]>>();
     h.attachment.mockReturnValueOnce(attachment.promise);
     h.schedules.mockReturnValueOnce(schedules.promise);
     const pending = h.archive();
     expect(h.attachment).toHaveBeenCalled();
     expect(h.resolvePreflight).not.toHaveBeenCalled();
-    attachment.resolve({ attached: false });
+    attachment.resolve('unbound');
     await vi.waitFor(() => expect(h.schedules).toHaveBeenCalled());
     expect(h.resolvePreflight).not.toHaveBeenCalled();
     schedules.resolve(new Map());

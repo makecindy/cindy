@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   isSharedTaskPeer,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
@@ -48,16 +48,29 @@ export function useControlledShareIds(
     ids: ReadonlySet<string>;
   } | null>(null);
 
+  const controlStateRef = useRef<{
+    deviceId: string;
+    owner: typeof owner;
+    enabled: boolean | undefined;
+  } | null>(null);
+
   useEffect(() => {
-    if (!deviceId || isSharedTaskPeer(deviceId) || received.length === 0) return;
     const link = window.electronAPI?.deviceLink;
-    if (!link) return;
+    if (!deviceId || isSharedTaskPeer(deviceId) || !link) {
+      controlStateRef.current = null;
+      return;
+    }
+    // received pushes rebuild the read effect, not the local control decision.
+    // Do not carry that decision to another target or account generation.
+    const previousControlState = controlStateRef.current;
+    const controlState = previousControlState?.deviceId === deviceId && previousControlState.owner === owner
+      ? previousControlState : { deviceId, owner, enabled: undefined };
+    controlStateRef.current = controlState;
     let active = true;
     let revision = 0;
     let pending = false;
     let peerAvailable: boolean | undefined;
     let relayAvailable: boolean | undefined;
-    let localControlEnabled: boolean | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let readinessRetryAttempt = 0;
     const invalidate = () => {
@@ -82,7 +95,7 @@ export function useControlledShareIds(
     };
     const refresh = async () => {
       if (!active || pending || peerAvailable === false || relayAvailable === false
-        || localControlEnabled === false || !isDataOwnerGenerationCurrent(owner)) return;
+        || controlState.enabled === false || received.length === 0 || !isDataOwnerGenerationCurrent(owner)) return;
       if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = null;
@@ -123,6 +136,15 @@ export function useControlledShareIds(
         if (current()) pending = false;
       }
     };
+    const unsubscribeControlTarget = link.onControlTargetChanged?.((event) => {
+      if (event.deviceId !== deviceId || event.enabled === controlState.enabled) return;
+      controlState.enabled = event.enabled;
+      invalidate();
+      if (event.enabled) void refresh();
+    });
+    // Keep observing local control even during an empty received snapshot.
+    // There is no catalog to read or retry until shares appear again.
+    if (received.length === 0) return unsubscribeControlTarget;
     const onFocus = () => { void refresh(); };
     const unsubscribe = link.onStatusChanged?.(({ status }) => {
       relayAvailable = status === 'online';
@@ -144,12 +166,6 @@ export function useControlledShareIds(
       // 只重查当前目标；建链与合并在途 open 仍由 main 的既有 invoke 路径处理。
       invalidate();
       void refresh();
-    });
-    const unsubscribeControlTarget = link.onControlTargetChanged?.((event) => {
-      if (event.deviceId !== deviceId || event.enabled === localControlEnabled) return;
-      localControlEnabled = event.enabled;
-      invalidate();
-      if (event.enabled) void refresh();
     });
     window.addEventListener('focus', onFocus);
     void refresh();

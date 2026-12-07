@@ -399,6 +399,27 @@ describe('useOrcaWorkerSelection', () => {
     });
   });
 
+  it('finishes a successful remote create without waiting for the Worker list refresh', async () => {
+    let rejectRefresh!: (reason: Error) => void;
+    mocks.refresh.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectRefresh = reject; }));
+    const { result } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1', deviceId: 'host-b' }), { wrapper });
+    act(() => result.current.setCreateOpen(true));
+    let completed = false;
+    await act(async () => {
+      void result.current.handleCreateWorker({
+        role: 'tester', agent: 'codex', model: 'gpt-5.4', providerId: null, initialTask: '',
+        executionDeviceId: 'host-c', workingDir: '/remote/project',
+      }).then(() => { completed = true; });
+    });
+    expect(mocks.createWorker).toHaveBeenCalledOnce();
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(result.current.createOpen).toBe(false);
+    expect(completed).toBe(true);
+    await act(async () => rejectRefresh(new Error('refresh timed out')));
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(result.current.createOpen).toBe(false);
+  });
+
   it('advances to the next label when an archived worker owns the generated label', async () => {
     mocks.workers = [];
     mocks.createWorker
