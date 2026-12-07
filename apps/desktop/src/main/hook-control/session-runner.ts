@@ -83,6 +83,7 @@ import {
   prependNoteToWireUserMessage,
 } from '../maker-ipc/agentHandoff.js';
 import { resolveSessionPlanReconcileDecision } from '../maker-ipc/planReconcile.js';
+import { clearSealedCodexPlanState } from '../localDb/codexPlanState.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
 import {
@@ -2132,6 +2133,16 @@ export function createMakerHookSessionRunner(
                 // 三条发送路径共用的唯一入口(门控→快照→扫描兜底),与 main/IM 同语义。
                 resolveSessionPlanReconcileDecision(session.id),
               );
+              // 与 register.ts 同口径:sealed 章一次性消费——注释注入即消费,
+              // 完成说明不逐轮重发(review P2)。
+              const sealedTurnId = decision?.sealedTurnId;
+              if (sealedTurnId) {
+                void readImRuntimePorts()
+                  .enqueueDurableWrite(session.id, `plan-seal-consume:${session.id}:${sealedTurnId}`, () =>
+                    clearSealedCodexPlanState(session.id, sealedTurnId),
+                  )
+                  .catch(() => undefined);
+              }
               return decision?.note ?? null;
             } catch {
               return null;

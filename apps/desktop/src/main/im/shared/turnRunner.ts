@@ -141,6 +141,7 @@ import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHi
 import { beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import { resolveSessionPlanReconcileDecision } from '../../maker-ipc/planReconcile';
+import { clearSealedCodexPlanState } from '../../localDb/codexPlanState';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
@@ -2236,6 +2237,14 @@ export function createTurnRunner(
           const decision = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
             resolveSessionPlanReconcileDecision(rowId),
           );
+          // 与 register.ts 同口径:sealed 章一次性消费——注释注入即消费,下一轮
+          // 同一份「已全部完成」不再重复注入(review P2:完成说明每轮重发)。
+          const sealedTurnId = decision?.sealedTurnId;
+          if (sealedTurnId) {
+            void enqueueDurableWrite(rowId, `plan-seal-consume:${rowId}:${sealedTurnId}`, () =>
+              clearSealedCodexPlanState(rowId, sealedTurnId),
+            ).catch(() => undefined);
+          }
           return decision?.note ?? null;
         } catch {
           return null;
