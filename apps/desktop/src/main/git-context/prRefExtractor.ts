@@ -62,18 +62,28 @@ export function extractPrRefs(text: string): PrRef[] {
   return refs;
 }
 
-/** 卡片声明 PR 的属性名;库里存的是净化后的 html,只有合格值才会保留。 */
-export const CARD_PR_STATUS_ATTR = 'data-ghost-pr-status';
-const CARD_PR_STATUS_RE = / data-ghost-pr-status="([^"]+)"/g;
+/**
+ * 卡片指向某条 PR 的标记,与 renderer 订阅卡片 PR 状态的同一组(ghostCardPrStatus SLOT_ATTR_RE):
+ * 状态位 pr-status 只在跟进中出现,未跟进的卡片靠 pr-open-only / pr-merge-ready,已合并或关闭的
+ * 卡片还有 task-archive。库里存的是净化后的 html,净化器对四者用同一套校验,只保留合格值。
+ */
+const CARD_PR_ATTR_RE = / data-ghost-(?:pr-status|pr-open-only|pr-merge-ready|task-archive)="([^"]+)"/g;
+/** SQL 预筛用的子串(LIKE 模式);命中后仍以 CARD_PR_ATTR_RE + 校验为准。 */
+export const CARD_PR_ATTR_LIKE = ['%data-ghost-pr-%', '%data-ghost-task-archive=%'] as const;
+
+/** 卡片 html 是否带有指向 PR 的标记(未校验值,供落库后是否触发登记的快速判断)。 */
+export function cardHtmlMayDeclarePr(html: string): boolean {
+  return / data-ghost-(?:pr-status|pr-open-only|pr-merge-ready|task-archive)="/.test(html);
+}
 
 /**
- * 从净化后的插件卡片 html 里取卡片声明的 PR(`data-ghost-pr-status`)。
+ * 从净化后的插件卡片 html 里取这张卡对应的 PR。
  * GitHub 写 `owner/repo#123`,GitLab 写规范化的完整 MR 链接,和卡片状态位同一套校验。
- * 只认这个声明,不扫卡片正文:正文里可能列着别的 PR,不代表这张卡讲的是它们。
+ * 只认这些标记,不扫卡片正文:正文里可能列着别的 PR,不代表这张卡讲的是它们。
  */
 export function extractCardPrRefs(html: string): PrRef[] {
   const urls: string[] = [];
-  for (const m of html.matchAll(CARD_PR_STATUS_RE)) {
+  for (const m of html.matchAll(CARD_PR_ATTR_RE)) {
     const value = m[1].trim();
     if (!cardPrSlotKey(value)) continue;
     const short = /^([^/#]+)\/([^/#]+)#(\d+)$/.exec(value);

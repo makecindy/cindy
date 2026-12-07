@@ -4,7 +4,7 @@
  * 写路径:localDb/ipc/messages.ts 的 createMessage 在消息落库后 fire-and-forget
  * 调 recordPrRefsForMessage(只扫 user / assistant 角色)。提取到新 PR 引用时
  * upsert 并通过注入的 broadcast 通知所有 renderer 窗口刷新。
- * 插件卡片用 `data-ghost-pr-status` 声明它讲的 PR:卡片落库(recordPrRefsForCards)或
+ * 插件卡片用 data-ghost-pr-* / task-archive 标明它对应的 PR:卡片落库(recordPrRefsForCards)或
  * 带卡片编号的工具结果落库时登记;卡片可见性跟随引用它的消息,回滚/清空后一并撤掉。
  *
  * 读路径:git-context IPC 的 listPrRefs(sessionId)，排除手动移除的关联，
@@ -25,7 +25,7 @@ import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
 import { ghostCardRootCallId } from '../../shared/ghost';
 import { createLogger } from '../logger.js';
 import {
-  CARD_PR_STATUS_ATTR, extractCardPrRefs, extractPrRefs, messageContentToText, type PrRef,
+  CARD_PR_ATTR_LIKE, cardHtmlMayDeclarePr, extractCardPrRefs, extractPrRefs, messageContentToText, type PrRef,
 } from './prRefExtractor.js';
 import { parseGithubPr, parseGithubReadArgs, prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
@@ -50,9 +50,25 @@ export interface SessionPrRef extends PrRef {
 /** 只有这两类角色的文本参与提取——tool_result 里的 PR 列表是噪音(详见 prRefExtractor)。 */
 const SCANNED_ROLES = new Set(['user', 'assistant']);
 
-/** 工具结果里的卡片编号(xdt_card_id / xdt_anchor_card_id),落库压缩时也会保留。 */
-const CARD_ID_IN_CONTENT_RE = /xdt_(?:anchor_)?card_id/;
-const CARD_ID_IN_CONTENT_LIKE = '%card_id%';
+/**
+ * 工具结果里让卡片上屏的编号(xdt_card_id),落库压缩时也会保留。xdt_anchor_card_id
+ * 只把媒体挂到已上屏的卡下面,不会让卡片显示出来,所以不算。
+ */
+const CARD_ID_IN_CONTENT_RE = /xdt_card_id/;
+const CARD_ID_IN_CONTENT_LIKE = '%xdt_card_id%';
+
+/** 与渲染层同口径:工具结果解析成对象后读顶层 xdt_card_id。 */
+function shownCardId(content: unknown): string | null {
+  const text = messageContentToText(content);
+  if (!CARD_ID_IN_CONTENT_RE.test(text)) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const id = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).xdt_card_id : undefined;
+    return typeof id === 'string' && id.length > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Reorder writes small positive ordinals; older add paths wrote Unix milliseconds.
@@ -113,6 +129,11 @@ export async function recordPrRefsForCards(sessionId: string): Promise<void> {
       sessionId, err: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+/** 每条写卡路径落库后调用:卡片声明了 PR 才登记到所属任务,不阻塞出卡。 */
+export function trackCardPrRefs(card: { sessionId: string | null; html: string }): void {
+  if (card.sessionId && cardHtmlMayDeclarePr(card.html)) void recordPrRefsForCards(card.sessionId);
 }
 
 /** Import transactions may skip tombstones/rewound rows; never publish adapter candidates. */
@@ -326,7 +347,7 @@ interface PrMention {
 
 /**
  * 本任务里仍然可见的插件卡片所声明的 PR。卡片本身不带可见性:工具结果里的卡片编号
- * (含 to_latest 挪位后的锚点、衍生卡的母卡)或出口钩子卡对应的 assistant 消息还在,
+ * (衍生卡看母卡)或出口钩子卡对应的 assistant 消息还在,
  * 且未被回滚、不在清空边界之前,卡片才算可见;时间取最近一条引用它的消息。
  */
 async function readVisibleCardMentions(
@@ -339,7 +360,7 @@ async function readVisibleCardMentions(
     .from(ghostCards)
     .where(and(
       eq(ghostCards.sessionId, sessionId),
-      sql`instr(${ghostCards.html}, ${CARD_PR_STATUS_ATTR}) > 0`,
+      or(...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern))),
     ));
   const declared = cards
     .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
@@ -360,7 +381,7 @@ async function readVisibleCardMentions(
     .orderBy(desc(messages.createdAt));
   const mentions: PrMention[] = [];
   for (const card of declared) {
-    const anchor = anchors.find(row => row.clientId === card.root || row.content.includes(card.root));
+    const anchor = anchors.find(row => row.clientId === card.root || shownCardId(row.content) === card.root);
     if (anchor) mentions.push({ at: anchor.createdAt, refs: card.refs, origin: 'card' });
   }
   return mentions;

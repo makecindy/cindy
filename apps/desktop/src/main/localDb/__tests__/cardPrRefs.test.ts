@@ -19,6 +19,7 @@ import {
   recordPrRefsForCards,
   recordPrRefsForMessage,
   setPrRefsChangedListener,
+  trackCardPrRefs,
 } from '../../git-context/prRefsStore';
 
 const h = vi.hoisted(() => ({ client: null as unknown, changed: vi.fn() }));
@@ -78,6 +79,16 @@ describe('extractCardPrRefs', () => {
     expect(extractCardPrRefs(cardHtml('not-a-pr'))).toEqual([]);
     expect(extractCardPrRefs('<div>https://github.com/example/repo/pull/3</div>')).toEqual([]);
   });
+
+  // Desktop run: a viewed, not-followed GitHub card has no pr-status slot, only these markers.
+  it('reads the open-only, merge-ready and archive markers of cards that are not followed', () => {
+    const viewed = '<div data-ghost-width="full"><span data-ghost-pr-open-only="example/repo#13">open</span>'
+      + '<button data-ghost-pr-merge-ready="example/repo#13">merge</button></div>';
+    expect(extractCardPrRefs(viewed)).toMatchObject([{ prNumber: 13 }]);
+    const merged = `<div><button data-ghost-task-archive="${MR}" data-ghost-task-archive-auto="">archive</button></div>`;
+    expect(extractCardPrRefs(merged)).toMatchObject([{ provider: 'gitlab', prNumber: 7 }]);
+    expect(extractCardPrRefs('<div data-ghost-pr-settings="PR 设置"></div>')).toEqual([]);
+  });
 });
 
 describe('plugin card PR associations', () => {
@@ -97,35 +108,34 @@ describe('plugin card PR associations', () => {
     await recordPrRefsForCards('s');
     expect(h.changed).toHaveBeenCalledTimes(1);
 
-    // The ask card for an unpublished branch gains its PR on update after publishing.
+    // The ask card for an unpublished branch gains its PR on update after publishing,
+    // as a not-followed card: only the open-only marker names the PR.
     const ask = '0d6b1c9a-7e2f-4c3b-8a1d-5e6f7a8b9c0d';
     putCard(ask, '<div>publish?</div>');
     await putToolResult('ask-result', ask, 30);
-    putCard(ask, cardHtml(MR));
+    putCard(ask, `<div><span data-ghost-pr-open-only="${MR}">open</span></div>`);
     await recordPrRefsForCards('s');
     expect(await prNumbers()).toEqual([7, 5]);
     expect(h.changed).toHaveBeenCalledTimes(2);
   });
 
-  it('follows anchored moves and spawned cards, and drops the PR when the card is rewound or cleared', async () => {
+  it('follows spawned cards, ignores media anchors, and drops the PR when the card is rewound or cleared', async () => {
     putCard(`${CALL}::sp1`, cardHtml('example/repo#6'));
+    // A media anchor only hangs media under a card that is already shown; it never shows the card.
+    await putToolResult('poll', CALL, 10, 'xdt_anchor_card_id');
+    expect(await prNumbers()).toEqual([]);
     await putToolResult('first', CALL, 20);
     expect(await prNumbers()).toEqual([6]);
 
-    // to_latest re-anchors the card further down; the original row is then rewound.
-    await putToolResult('moved', CALL, 40, 'xdt_anchor_card_id');
+    await putToolResult('later-poll', CALL, 40, 'xdt_anchor_card_id');
     db.update(messages).set({ rewindAt: 50 }).where(eq(messages.id, 'first')).run();
-    await recomputePrRefsForSession('s');
-    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 6, lastSeenAt: 40 }]);
-
-    db.update(messages).set({ rewindAt: 60 }).where(eq(messages.id, 'moved')).run();
     await recomputePrRefsForSession('s');
     expect(await prNumbers()).toEqual([]);
 
     db.update(messages).set({ rewindAt: null }).run();
     await recomputePrRefsForSession('s');
-    expect(await prNumbers()).toEqual([6]);
-    db.update(sessions).set({ clearedAt: 45 }).where(eq(sessions.id, 's')).run();
+    expect(await listPrRefs('s')).toMatchObject([{ prNumber: 6, lastSeenAt: 20 }]);
+    db.update(sessions).set({ clearedAt: 30 }).where(eq(sessions.id, 's')).run();
     await recomputePrRefsForSession('s');
     expect(await prNumbers()).toEqual([]);
   });
@@ -151,6 +161,15 @@ describe('plugin card PR associations', () => {
     expect(await listPrRefs('s')).toMatchObject([
       { prNumber: 9, firstSeenAt: 10, lastSeenAt: 40, associationOrigin: 'message' },
     ]);
+  });
+
+  it('registers an exit-hook card drawn after its assistant message was saved', async () => {
+    const turn = { id: 'turn', sessionId: 's', role: 'assistant' as const, content: 'done', createdAt: 20 };
+    db.insert(messages).values({ ...turn, clientId: 'turn' }).run();
+    await recordPrRefsForMessage(turn);
+    putCard('turn', cardHtml('example/repo#12'));
+    trackCardPrRefs({ sessionId: 's', html: cardHtml('example/repo#12') });
+    await vi.waitFor(async () => expect(await prNumbers()).toEqual([12]));
   });
 
   it('ignores cards of other tasks and cards without a task', async () => {
