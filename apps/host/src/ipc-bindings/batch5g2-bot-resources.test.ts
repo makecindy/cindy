@@ -17,6 +17,7 @@ import test, { type TestContext } from 'node:test';
 import { buildBotMemoryScopeKey, MakerMemoryManager, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { BOT_RESOURCES_IPC, findHostIpcEntry, HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { MemoryStorage } from '../../../../packages/maker-core/src/memory/storage.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
@@ -250,8 +251,8 @@ test('parent companion memory, home and project skills survive Host reopen and c
   assert.ok(h.refreshes.includes(bot + '-session'));
 });
 
-async function writePreviousHostMemory(h: Awaited<ReturnType<typeof fixture>>, cwd: string) {
-  await h.addBot(bot);
+async function writePreviousHostMemory(h: Awaited<ReturnType<typeof fixture>>, cwd: string,
+  name: string = seedMemory.name, body: string = seedMemory.body) {
   const directory = path.resolve(cwd, botProfileMemoryDir(bot, h.root));
   const old = new MakerMemoryManager({
     basePath: h.root,
@@ -261,13 +262,16 @@ async function writePreviousHostMemory(h: Awaited<ReturnType<typeof fixture>>, c
     resolveStorageDir: () => directory,
   });
   try {
-    const { filename } = await (await old.getStore(buildBotMemoryScopeKey(bot))).write(seedMemory);
+    const store = await old.getStore(buildBotMemoryScopeKey(bot));
+    const { filename } = await store.write({ ...seedMemory, name, body });
+    assert.equal((await store.read(filename)).body, body);
     return { directory, filename };
   } finally { old.dispose(); }
 }
 
 test('previous Host memory at the misplaced path is imported once and is writable in the owner Home', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
+  await h.addBot(bot);
   const { filename } = await writePreviousHostMemory(h, h.legacyHostCwd);
   h.hold(true);
   const before = h.fingerprint();
@@ -285,6 +289,7 @@ test('previous Host memory at the misplaced path is imported once and is writabl
 
 test('a changed Host launch directory recovers memory from the known install root and preserves an unknown source', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
+  await h.addBot(bot);
   const oldCwd = h.legacyHostCwd;
   const { directory, filename } = await writePreviousHostMemory(h, oldCwd);
   const oldFile = path.join(directory, filename);
@@ -310,6 +315,95 @@ test('a changed Host launch directory recovers memory from the known install roo
   assert.equal(await fsp.readFile(path.join(botProfileMemoryDir(h.root, bot), filename), 'utf8'), original);
   assert.equal(await fsp.readFile(oldFile, 'utf8'), original);
 });
+
+// Integration: the real Host migration and memory IPC previously shared one
+// global receipt. Two old launch directories are the smallest input that can
+// expose a new source after a successful import.
+test('sequential discovery of two legacy Host memory sources preserves each source and the current Home',
+  { timeout: 60_000 }, async t => {
+    const h = await fixture(t);
+    await h.addBot(bot);
+    const first = path.join(h.profile, 'first');
+    const second = path.join(h.profile, 'second');
+    const alias = path.join(h.profile, 'alias-of-first');
+    const a = await writePreviousHostMemory(h, first, 'first-note', 'First source');
+    const deleted = await writePreviousHostMemory(h, first, 'discarded', 'Discarded after import');
+    const b = await writePreviousHostMemory(h, second, 'second-note', 'Second source');
+    const collision = await writePreviousHostMemory(h, second, 'first-note', 'Conflicting source');
+    const sources = [a.directory, b.directory];
+    const sourceFiles = () => sources.map(dir => fs.readdirSync(dir).sort().map(name =>
+      [name, fs.readFileSync(path.join(dir, name))]));
+    const original = sourceFiles();
+    await fsp.symlink(first, alias, 'junction');
+    const list = async () => (await h.invoke<BotMemorySummary[]>('memory:list', bot)).map(item => item.filename).sort();
+    const read = (filename: string) => h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+
+    h.launchFrom(first);
+    await h.reopen();
+    await h.migrate();
+    assert.deepEqual(await list(), [a.filename, deleted.filename].sort());
+    const revision = await read(deleted.filename);
+    await h.invoke('memory:delete', { botId: bot, filename: deleted.filename, expectedUpdatedAt: revision.updatedAt });
+
+    // B is newly in range. The install root is another spelling of A, whose
+    // deleted shard must stay hidden even before an admitted startup migration.
+    h.launchFrom(second, alias);
+    await h.reopen();
+    h.hold(true);
+    const before = h.fingerprint();
+    const expected = [a.filename, b.filename].sort();
+    assert.deepEqual(await list(), expected);
+    assert.equal((await read(a.filename)).body, 'First source');
+    assert.equal((await read(b.filename)).body, 'Second source');
+    assert.deepEqual(h.fingerprint(), before, 'reading newly discoverable sources is read-only');
+    h.hold(false);
+    await h.migrate();
+
+    for (const cwd of [first, second]) {
+      h.launchFrom(cwd);
+      await h.reopen();
+      const cold = h.fingerprint();
+      await h.migrate();
+      assert.deepEqual(await list(), expected);
+      assert.equal((await read(a.filename)).body, 'First source');
+      assert.equal((await read(b.filename)).body, 'Second source');
+      assert.deepEqual(h.fingerprint(), cold, 'a processed source is not written again');
+    }
+    await assert.rejects(read(deleted.filename), { code: 'NOT_FOUND' });
+    assert.equal((await new MemoryStorage(a.directory).read(a.filename)).body, 'First source');
+    assert.equal((await new MemoryStorage(b.directory).read(b.filename)).body, 'Second source');
+    assert.equal((await new MemoryStorage(b.directory).read(collision.filename)).body, 'Conflicting source');
+    assert.deepEqual(sourceFiles(), original);
+  });
+
+test('a version-one legacy Host memory receipt allows discovery of a second source',
+  { timeout: 60_000 }, async t => {
+    const h = await fixture(t);
+    await h.addBot(bot);
+    const first = path.join(h.profile, 'first');
+    const second = path.join(h.profile, 'second');
+    const a = await writePreviousHostMemory(h, first, 'first-note', 'First source');
+    const b = await writePreviousHostMemory(h, second, 'second-note', 'Second source');
+    h.launchFrom(first);
+    await h.reopen();
+    await h.migrate();
+    const home = botProfileMemoryDir(h.root, bot);
+    const target = path.join(home, a.filename);
+    const current = await h.invoke<BotMemoryDetail>('memory:read', bot, a.filename);
+    await h.invoke('memory:update', { botId: bot, filename: a.filename, title: current.title,
+      expectedUpdatedAt: current.updatedAt, body: 'Edited in the owner Home' });
+    const migrated = await fsp.readFile(target);
+    await fsp.writeFile(path.join(home, '.cindy-host-memory-path-v1.json'), '{"schemaVersion":1}\n');
+
+    for (const cwd of [second, first]) {
+      h.launchFrom(cwd);
+      await h.reopen();
+      await h.migrate();
+      const records = await h.invoke<BotMemorySummary[]>('memory:list', bot);
+      assert.deepEqual(records.map(item => item.filename).sort(), [a.filename, b.filename].sort());
+      assert.deepEqual(await fsp.readFile(target), migrated);
+    }
+  });
 
 for (const [action, boundary] of [['update', 'hold'], ['delete', 'hold'], ['update', 'owner']] as const) {
   const expected = boundary === 'hold' ? 'returns its receipt during hold and repairs both indexes on release' : 'rejects the old receipt on owner change';

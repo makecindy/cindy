@@ -75,6 +75,17 @@ test('every git-github channel is registered with the GitHub family scope', () =
     ['bot-resources', 'git-github', 'im-bindings']);
 });
 
+test('all companion memory and skill channels register one reply scope', () => {
+  const resources = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'bot-resources');
+  assert.ok(resources);
+  const channels = HOST_IPC_FAMILIES['bot-resources'].map(entry => entry.channel).sort();
+  assert.deepEqual([...(resources.replyChannels ?? [])].sort(), channels);
+  const ctx = testAssemblyContext();
+  const scopes = createHostReplyScopes(ctx);
+  for (const channel of channels) assert.equal(typeof scopes(channel), 'function', channel);
+  assert.throws(() => createHostReplyScopes(ctx, [...HOST_FAMILY_ASSEMBLY, resources]), /has two reply scopes/);
+});
+
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {
   const ctx = testAssemblyContext();
   const builtin = HOST_INLINE_REPLY_SCOPES.find(c => c.family === 'builtin-api-key')!;
