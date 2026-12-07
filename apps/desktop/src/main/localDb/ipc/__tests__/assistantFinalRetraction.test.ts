@@ -109,6 +109,10 @@ function setupDb(): void {
       association_source TEXT NOT NULL DEFAULT 'legacy', association_origin TEXT,
       UNIQUE(session_id, provider, host, owner, repo, pr_number)
     );
+    CREATE TABLE ghost_cards (
+      call_id TEXT PRIMARY KEY, ghost_id TEXT NOT NULL, session_id TEXT, html TEXT NOT NULL,
+      height INTEGER NOT NULL, v INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
+    );
   `);
   sqlite.prepare("INSERT INTO sessions (id, cleared_at, status) VALUES ('s1', NULL, 'active')").run();
   const db = drizzle(sqlite, {

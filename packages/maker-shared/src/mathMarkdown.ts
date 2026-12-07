@@ -1240,7 +1240,7 @@ export function tokenizeInlineMath(latex: string): InlineMathSegment[] {
     if (!segments[0].text) segments.shift();
   }
   if (segments.length > 0 && segments[segments.length - 1].kind === 'text') {
-    segments[segments.length - 1].text = segments[segments.length - 1].text.replace(/\s+$/, '');
+    segments[segments.length - 1].text = segments[segments.length - 1].text.trimEnd();
     if (!segments[segments.length - 1].text) segments.pop();
   }
   return segments;

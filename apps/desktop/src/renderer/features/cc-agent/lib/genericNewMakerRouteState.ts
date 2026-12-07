@@ -45,7 +45,10 @@ function resolveCurrentTaskDevice(pathname: string): string | null | undefined {
 }
 
 /** Prefer the last creation. Until one is recorded, inherit the current task's computer. */
-export function makeGenericNewMakerRouteState(pathname: string): NewMakerRouteState {
+export function makeGenericNewMakerRouteState(
+  pathname: string,
+  ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
+): NewMakerRouteState {
   if (consumePendingLocalPluginEngineNavigation()) {
     const state = makeDialogueNewMakerRouteState(null);
     return {
@@ -57,7 +60,7 @@ export function makeGenericNewMakerRouteState(pathname: string): NewMakerRouteSt
       },
     };
   }
-  if (getLastCreatedTaskWorkspace(getDataOwnerGeneration().dataOwnerId)) {
+  if (getLastCreatedTaskWorkspace(ownerId)) {
     return { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true };
   }
   const deviceId = resolveCurrentTaskDevice(pathname);

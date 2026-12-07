@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} correspondances · {{files}} fichiers",
     "contentSummaryTruncated": " · Tronqué à la limite",
     "indexing": "Création de l'index des fichiers…",
+    "partialNameSearch": "La recherche porte uniquement sur les {{n}} premiers fichiers.",
+    "noPartialNameMatch": "Aucun nom correspondant parmi les {{n}} premiers fichiers examinés.",
     "noNameMatch": "Aucun nom de fichier correspondant.",
     "nameSearchPrompt": "Saisissez un mot-clé pour rechercher par nom de fichier.",
     "nameResultSummary": "{{n}} résultats · correspondance par nom",

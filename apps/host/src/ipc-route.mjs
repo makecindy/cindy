@@ -57,6 +57,10 @@ function handlerFailure(error, signal) {
 }
 
 /**
+ * `captureReplyScope` is the registry from assembly/manifest.ts createHostReplyScopes: the scope a
+ * family registered for the channel, captured on admission and checked with the owner right before
+ * the reply is written (finalizeReply).
+ *
  * @param {{
  *   instanceId?: string,
  *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,

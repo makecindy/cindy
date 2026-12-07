@@ -174,7 +174,7 @@ test('publish keeps the remote success through hold and reconciles the verified 
       stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
     assertWritable, profileHoldGeneration: () => holdGeneration, onUsageRefreshed() {}, onLocalStateChanged() {},
     publication: {
-      owner: () => ({ id: owner.dataOwnerId, authorId: orgMode ? 'member-acme' : 'fixture-author' }),
+      owner: () => ({ id: owner.dataOwnerId, authorId: orgMode ? 'acme' : 'fixture-author' }),
       canPublish: () => true, policy: () => ({ canWrite: true, allowedVisibilities: ['PUBLIC', 'PRIVATE', 'DEPARTMENT_SCOPED'] }),
       upload: (url, init, check) => { check(); assert.ok(url.startsWith(hubUrl + '/')); return fetch(url, init); },
       pollIntervalMs: 5,
@@ -303,8 +303,11 @@ test('publish keeps the remote success through hold and reconciles the verified 
   holdGeneration++;
   holdAtVisibility = false;
   assert.equal((await scan()).success, true);
-  assert.equal((await invoke('registry:get-by-name', [{ name }])).manifest.installs[absolutePath].catalogScope, 'team');
+  assert.equal((await invoke('registry:get-by-name', [{ name }])).manifest.installs[absolutePath].catalogScope, undefined);
   assert.equal(requests.filter(([, request]) => request.endsWith('/set-visibility')).length, 1);
+  assert.equal((await invoke('set-published-visibility', [{ name, visibility: 'shared' }], null)).success, true);
+  assert.equal((await invoke('registry:get-by-name', [{ name }])).manifest.installs[absolutePath].catalogScope, 'team');
+  assert.equal(requests.filter(([, request]) => request.endsWith('/set-visibility')).length, 2);
   rejectVisibility = true;
   const rejectedVisibility = await invoke('set-published-visibility', [{ name, visibility: 'private' }], null);
   assert.equal(rejectedVisibility.success, false);

@@ -1042,9 +1042,19 @@ function rebaseStoredDefaultTuplePreference(): void {
   }
 }
 
-/** 在读草稿做跨窗口互斥判断（如 onAttach / onSelect）前先对齐共享存储真相。 */
+/** 在读草稿做跨窗口互斥判断（如 onAttach / onSelect）或新窗口挂载前先对齐共享存储真相。 */
 export function rebaseDraftFromStorage(): NewMakerDraft {
-  rebaseStoredDefaultTuplePreference();
+  const worktreeChanged = applyStoredWorktreePreference(readStoredWorktreePreference());
+  const stored = readStoredDefaultTuplePreference();
+  const tupleChanged =
+    stored !== undefined &&
+    !hasSameDefaultTuplePreference(stored, defaultTuplePreferenceOf(currentDraft));
+  if (tupleChanged && stored) {
+    currentDraft = mergeStoredTuple(stored);
+  }
+  if (worktreeChanged || tupleChanged) {
+    emit();
+  }
   return currentDraft;
 }
 
@@ -2049,6 +2059,85 @@ export function applyRemoteDraftModelGroupPreference(
 }
 
 /**
+ * device-link 被控端：应用控制端写穿的新建任务插件引擎偏好。
+ * 与 `applyRemoteDraftModelGroupPreference` 对称：校验为有效插件引擎选择后写入默认，
+ * 清除互斥的模型组 / 插件模型 / 远程内置模型覆盖，且**不**设置 `pendingLocalPluginEngineNavigation`、
+ * **不**改写当前窗口正在查看的 device-link / SSH 临时任务目标。
+ */
+export function applyRemoteDraftPluginEnginePreference(
+  selection: {
+    providerId: string;
+    modelId: string;
+    effort?: string;
+    deviceId?: string;
+  } | null,
+): boolean {
+  rebaseStoredDefaultTuplePreference();
+  if (selection === null) {
+    if (currentDraft.pluginEngine === null) return false;
+    currentDraft = {
+      ...currentDraft,
+      pluginEngine: null,
+      pluginEngineSourcePinned: false,
+    };
+    scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+    emit();
+    return true;
+  }
+  const providerId = selection.providerId.trim();
+  const modelId = selection.modelId.trim();
+  if (!pluginEngineKeyFromProviderId(providerId) || !modelId) return false;
+  const deviceId = typeof selection.deviceId === 'string' && selection.deviceId.trim()
+    ? selection.deviceId.trim()
+    : undefined;
+  const previous = currentDraft.pluginEngine;
+  const sameEngineModel =
+    previous?.providerId === providerId &&
+    previous.modelId === modelId &&
+    (previous.deviceId ?? undefined) === deviceId;
+  const effort = isPluginEngineEffort(selection.effort)
+    ? selection.effort
+    : sameEngineModel
+      ? previous?.effort
+      : undefined;
+  const permissionMode = currentDraft.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(currentDraft);
+  const nextPluginEngine: PluginEngineSelection = {
+    providerId,
+    modelId,
+    ...(deviceId ? { deviceId } : {}),
+    ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
+    ...(effort ? { effort } : {}),
+  };
+  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const alreadyActive =
+    JSON.stringify(currentDraft.pluginEngine) === JSON.stringify(nextPluginEngine)
+    && currentDraft.pluginModel === null
+    && currentDraft.modelGroup === null
+    && currentDraft.pluginEngineSourcePinned === true
+    && !currentDraft.remoteModelChoice
+    && currentDraft.defaultTupleCustomized
+    && currentDraft.defaultTupleSelectionCustomized
+    && (!isLocalTaskDraft || currentDraft.agentDeviceId === null);
+  if (alreadyActive) return false;
+  const next: NewMakerDraft = {
+    ...currentDraft,
+    ...(currentDraft.vendor === 'orca' ? { vendor: 'cc' } : {}),
+    pluginEngine: nextPluginEngine,
+    pluginModel: null,
+    modelGroup: null,
+    pluginEngineSourcePinned: true,
+    defaultTupleCustomized: true,
+    defaultTupleSelectionCustomized: true,
+    ...(isLocalTaskDraft ? { agentDeviceId: null, agentDeviceName: null } : {}),
+  };
+  delete next.remoteModelChoice;
+  currentDraft = next;
+  scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+  emit();
+  return true;
+}
+
+/**
  * Preselects a local plugin engine on the new-task draft (for example from the quota panel's
  * "New task" action), routing the draft onto this computer and clearing mutually exclusive
  * selections without touching Claude/Codex/Pi prefs.
@@ -2306,9 +2395,13 @@ function patchVendorPrefsInternal(
       };
     }
   }
-  const nextPluginEngine = explicitPermissionMode
-    ? syncPluginEnginePermission(currentDraft.pluginEngine, explicitPermissionMode)
-    : currentDraft.pluginEngine;
+  const clearsRemoteExclusiveOverlays = opts.selectVendor === true && opts.markModelChoice;
+  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+  const nextPluginEngine = clearsRemoteExclusiveOverlays
+    ? null
+    : explicitPermissionMode
+      ? syncPluginEnginePermission(currentDraft.pluginEngine, explicitPermissionMode)
+      : currentDraft.pluginEngine;
   const updatesLocalBuiltinVendor =
     opts.selectVendor === true ||
     (opts.markModelChoice &&
@@ -2316,7 +2409,7 @@ function patchVendorPrefsInternal(
       !currentDraft.agentDeviceId &&
       !currentDraft.deviceLinkDeviceId &&
       vendor === currentDraft.vendor);
-  currentDraft = {
+  const nextDraft: NewMakerDraft = {
     ...currentDraft,
     vendor: opts.selectVendor ? vendorAfterRemotePreferenceWrite(activeDataOwnerId, vendor, currentDraft.vendor) : currentDraft.vendor,
     ...(updatesLocalBuiltinVendor ? { localBuiltinVendor: normalizeLocalBuiltinVendor(vendor) } : {}),
@@ -2327,7 +2420,16 @@ function patchVendorPrefsInternal(
     ...(explicitPermissionMode ? { permissionMode: explicitPermissionMode } : {}),
     lastByVendor: nextLastByVendor,
     pluginEngine: nextPluginEngine,
+    ...(clearsRemoteExclusiveOverlays
+      ? {
+          pluginEngineSourcePinned: false,
+          pluginModel: null,
+          ...(isLocalTaskDraft ? { agentDeviceId: null, agentDeviceName: null } : {}),
+        }
+      : {}),
   };
+  if (clearsRemoteExclusiveOverlays) delete nextDraft.remoteModelChoice;
+  currentDraft = nextDraft;
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
 }

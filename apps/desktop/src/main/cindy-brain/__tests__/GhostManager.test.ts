@@ -31,17 +31,30 @@ import {
 import { signGhostPackage } from '../ghostSignature';
 import { GhostInstallReceiptStore, hashApprovedSkillContent } from '../ghostInstallReceipt';
 import { forgeInstallOriginForMembership } from '../forgeOidcInstallConfirmBridge';
-import { installedGhostPhysicalRelId, installedGhostStoragePart, pluginInstallStoragePart } from '../../../shared/pluginIdentity';
+import { blockedInstanceRegistryMarketError, createPluginLogicalIdentity, findInstalledGhostByIdentity,
+  hasDeliveryNamespace, installedGhostPhysicalRelId, installedGhostStoragePart,
+  organizationMarketPlacementError, pluginInstallStoragePart } from '../../../shared/pluginIdentity';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
 import { writeTestCindyPackage } from './cindyPackageFixture';
-import { PluginMarketLedger } from '../../plugin-market/ledger';
-import { projectPluginPublishingSource, projectPluginInstallationSource } from '../pluginPublishingSource';
+import { PluginMarketLedger, ghostManifestDigest } from '../../plugin-market/ledger';
+import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement } from '../pluginPublishingSource';
 import * as pluginInstanceRegistry from '../pluginInstanceRegistry';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 import { hasPluginHostToolGroupApproval } from '../taskCapability';
+import * as ghostInstallConsent from '../ghostInstallConsent';
+import { withGhostInstallLock } from '../ghostInstallLock';
+import { bindPendingMarketRecordToInspectedPackage } from '../ghostFirstPartyFacts';
+import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.desktop';
+import { throwIpcError } from '../../utils/ipcValidate';
 
 const productionManager = createGhostProductionCallbacks<{ getGhostManager(): GhostManager }>({
   functions: ['getGhostManager'], initialize: 'let managerSingleton = null;',
+});
+const productionMarketInstaller = createGhostProductionCallbacks<{
+  installOrUpdateMarketGhostPackage: typeof import('../index')['installOrUpdateMarketGhostPackage'];
+}>({
+  functions: ['installOrUpdateMarketGhostPackage', 'installOrUpdateMarketGhostPackageLocked', 'throwInstallError'],
+  variables: ['installAndDock'],
 });
 
 const canLinkFile = (() => {
@@ -4730,27 +4743,134 @@ describe('GhostManager · list', () => {
     expect(prepare).toHaveBeenCalledTimes(1);
   });
 
-  function listingManager(ledger: PluginMarketLedger): GhostManager {
+  function listingManager(
+    ledger: PluginMarketLedger,
+    subject: string | null = null,
+    broadcast = vi.fn<(ghosts: InstalledGhost[]) => void>(),
+  ): GhostManager {
     return productionManager({
       // Keep production source callbacks; unrelated app services stay isolated.
       GhostManager: class extends GhostManager {
         constructor(options: GhostManagerOptions) {
-          super({ getRootDir: options.getRootDir, prepareListingSources: options.prepareListingSources });
+          super({ getRootDir: options.getRootDir, onChanged: options.onChanged, prepareListingSources: options.prepareListingSources,
+            sourcesForInstance: options.sourcesForInstance });
         }
       },
       brainRootDir: () => rootDir,
       activeOwnerScopeKey: () => 'owner',
-      broadcastGhostsChanged: vi.fn(),
+      broadcastGhostsChanged: broadcast,
       getResolvedMainLocale: () => 'zh-CN',
       loadGhostTrustRegistry: () => ({}),
       isTrustedBundledSource: () => false,
       log: { warn: vi.fn(), info: vi.fn() },
       getGhostSetupManifestTracker: () => ({ seed: vi.fn() }),
       getPluginMarketLedger: () => ledger,
+      getActiveAppSession: () => ({ mode: subject ? 'cloud' : 'signed-out', dataOwnerId: subject, generation: 1 }),
+      resolveDefaultInstallSubject: (session: { dataOwnerId: string | null }) => session.dataOwnerId,
       projectPluginPublishingSource,
       projectPluginInstallationSource,
+      projectPluginDefaultSidebarPlacement,
     }).getGhostManager();
   }
+
+  // Unit / market placement review: use the real installer and source wiring with
+  // one org package and its update. Only publish after the release ledger is ready,
+  // or a newly signed-in sidebar can mistake the default for an explicit pin.
+  it('first publishes market installs and updates with the committed sidebar policy, then respects an account opt-out', async () => {
+    const owner = 'market-user';
+    const pluginId = `c${'a'.repeat(24)}`;
+    const namespace = 'acme';
+    const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
+    const broadcast = vi.fn<(ghosts: InstalledGhost[]) => void>();
+    const spawnIfResident = vi.fn();
+    const recordGhostAdded = vi.fn();
+    manager = listingManager(ledger, owner, broadcast);
+    const log = { warn: vi.fn() };
+    const { installOrUpdateMarketGhostPackage } = productionMarketInstaller({
+      ...ghostInstallConsent, withGhostInstallLock, bindPendingMarketRecordToInspectedPackage,
+      createDesktopGhostPackageInstaller,
+      blockedInstanceRegistryMarketError, createPluginLogicalIdentity,
+      findInstalledGhostByIdentity, organizationMarketPlacementError, hasDeliveryNamespace,
+      ghostManifestDigest, throwIpcError, log, broadcastGhostsChanged: broadcast, spawnIfResident, recordGhostAdded,
+      getGhostManager: () => manager,
+      captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => () => {},
+      rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
+      rejectUnauthorizedTokenBroker() {}, bindPluginUsage: async () => {},
+      getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => {} }),
+      getGhostRuntime: () => ({ stop() {}, resetFuse() {} }),
+      pluginDeviceSync: { beginMutation: () => () => {} },
+      stopPluginAppInstance: async () => {},
+      stopGhostNodeRuntimeForUpdate: async () => {},
+      getGhostAgentSlot: () => ({ clearGhost() {} }),
+      getGhostErrandSlot: () => ({ clearGhost() {} }),
+      withActiveOwnerGhostOauthMutationLock: (_id: string, run: () => unknown) => run(),
+      getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients() {} }),
+    });
+    let installed: InstalledGhost | undefined;
+    for (const version of ['1.0.0', '2.0.0']) {
+      const mainView = { html: 'main.html', title: 'Hello' };
+      const file = await makeCindy(`market-${version}.cindy`, {
+        ...goodManifest(), slots: ['tool', 'main-view'], version, mainView,
+      }, { 'main.html': '<main>Hello</main>' });
+      const record = {
+        ghostId: 'hello', pluginId, namespace, scope: 'organization' as const, organizationId: 'org-1',
+        releaseId: version, version, source: 'market' as const, installed: true, defaultInstall: true,
+        sha256: crypto.createHash('sha256').update(await fs.promises.readFile(file)).digest('hex'),
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      };
+      broadcast.mockClear();
+      installed = await installOrUpdateMarketGhostPackage(file, {
+        ghostId: 'hello', pluginId, namespace, version, pendingMarketRecord: record,
+        consent: { mode: 'exempt', reason: 'server-default-install' },
+        ...(installed ? { expectedInstalledApproval: ghostInstallApprovalToken(installed.approval) } : {}),
+        afterCommitInLock: async () => {
+          await Promise.resolve();
+          expect(broadcast).not.toHaveBeenCalled();
+          ledger.upsertInstallation(record);
+        },
+      });
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ manifest: expect.objectContaining({ version }), defaultSidebarPlacement: 'top' }),
+      ]);
+    }
+    expect(recordGhostAdded).toHaveBeenCalledOnce();
+    expect(spawnIfResident).toHaveBeenCalledTimes(2);
+    const row = ledger.installationForPlugin({ ghostId: 'hello', namespace })!;
+    ledger.markRemovedRecord(row, owner);
+    ledger.upsertInstallation(row);
+    const [ghost] = await manager.listAsync();
+    expect(ghost?.installationSource?.kind).toBe('organization');
+    expect(ghost?.defaultSidebarPlacement).toBeUndefined();
+  });
+
+  // Unit regression from the sidebar policy review. A readable market ledger and
+  // an approved receipt still give provenance before there is an account for placement.
+  // The IO retry tests below cover invalid ledgers, not a valid ledger without an owner.
+  it.each([null, 'acme'] as const)('keeps instance and listing sources without a placement subject (%s)', async namespace => {
+    const pluginId = `c${'a'.repeat(24)}`;
+    const file = await makeCindy('market.cindy', goodManifest());
+    const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
+    ledger.upsertInstallation({
+      ghostId: 'hello', pluginId, namespace, scope: namespace === null ? 'public' : 'organization',
+      organizationId: namespace === null ? null : 'org-1',
+      releaseId: 'release', version: '1.0.0', source: 'market', installed: true, defaultInstall: true,
+      sha256: crypto.createHash('sha256').update(await fs.promises.readFile(file)).digest('hex'),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    manager = listingManager(ledger);
+    const installed = await manager.install(file, { namespace, registrySource: 'market', pluginId });
+    if (!('ghost' in installed)) throw new Error('market fixture did not install');
+    const expected = {
+      installationSource: namespace === null ? { kind: 'market' } : { kind: 'organization', namespace },
+      publishingSource: namespace === null ? { kind: 'public-market', pluginId } : { kind: 'unavailable' },
+    };
+    const instance = manager.findInstalledInstance(installedGhostStoragePart(installed.ghost));
+    expect(instance).toMatchObject(expected);
+    expect(instance?.defaultSidebarPlacement).toBeUndefined();
+    const ghosts = await manager.listAsync();
+    expect(ghosts).toMatchObject([expected]);
+    expect(ghosts[0]?.defaultSidebarPlacement).toBeUndefined();
+  });
 
   // #11035, unit: the source helper alone misses the official-trust override in
   // installed listings. Hold reconciliation at the old revision across the first

@@ -566,7 +566,83 @@ const MENTION_DIRECTIVE_RE = new RegExp(
 );
 
 /** roster 单项解析(id 不含 `,` / `)`,与生成端的 manifest 约束一致)。 */
-const ROSTER_ITEM_RE = /「(.+?)」\(id: ([^,)]+)(?:,指令 \$(\S{1,32}))?\)/g;
+const ROSTER_ITEM_MARKER = '」(id: ';
+const ROSTER_COMMAND_TAIL_RE = /,指令 \$(\S{1,32})\)/y;
+
+function findNextLineBreak(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 0x0a || ch === 0x0d || ch === 0x2028 || ch === 0x2029) return i;
+  }
+  return text.length;
+}
+
+function findNextTailDelim(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 0x2c || ch === 0x29) return i;
+  }
+  return -1;
+}
+
+function parseRosterItems(roster: string): Array<{ name: string; ghostId: string; command?: string }> {
+  const ghosts: Array<{ name: string; ghostId: string; command?: string }> = [];
+  let cursor = 0;
+  let nextMarker = -1;
+  let nextLineBreak = -1;
+  let nextTailDelim = -1;
+  while (cursor < roster.length) {
+    const open = roster.indexOf('「', cursor);
+    if (open < 0) break;
+    if (nextLineBreak <= open) {
+      nextLineBreak = findNextLineBreak(roster, open + 1);
+    }
+    if (nextMarker < open + 2) {
+      nextMarker = roster.indexOf(ROSTER_ITEM_MARKER, open + 2);
+      if (nextMarker < 0) break;
+    }
+    let matched = false;
+    while (nextMarker >= 0) {
+      if (nextMarker > nextLineBreak) {
+        cursor = nextLineBreak + 1;
+        matched = true;
+        break;
+      }
+      const tailStart = nextMarker + ROSTER_ITEM_MARKER.length;
+      if (nextTailDelim < tailStart) {
+        nextTailDelim = findNextTailDelim(roster, tailStart);
+        if (nextTailDelim < 0) return ghosts;
+      }
+      if (nextTailDelim > tailStart) {
+        const delimChar = roster.charCodeAt(nextTailDelim);
+        if (delimChar === 0x29) {
+          ghosts.push({
+            name: roster.slice(open + 1, nextMarker),
+            ghostId: roster.slice(tailStart, nextTailDelim),
+          });
+          cursor = nextTailDelim + 1;
+          matched = true;
+          break;
+        }
+        ROSTER_COMMAND_TAIL_RE.lastIndex = nextTailDelim;
+        const cmdTail = ROSTER_COMMAND_TAIL_RE.exec(roster);
+        if (cmdTail) {
+          ghosts.push({
+            name: roster.slice(open + 1, nextMarker),
+            ghostId: roster.slice(tailStart, nextTailDelim),
+            command: cmdTail[1],
+          });
+          cursor = ROSTER_COMMAND_TAIL_RE.lastIndex;
+          matched = true;
+          break;
+        }
+      }
+      nextMarker = roster.indexOf(ROSTER_ITEM_MARKER, tailStart);
+    }
+    if (!matched) break;
+  }
+  return ghosts;
+}
 
 /**
  * 从消息内容尾部拆出意识指令/提示段。命中返回 { 剥离后的正文, 结构化指令 };
@@ -645,10 +721,7 @@ export function splitGhostDirective(
   }
   const mention = MENTION_DIRECTIVE_RE.exec(content);
   if (mention) {
-    const ghosts: Array<{ name: string; ghostId: string; command?: string }> = [];
-    for (const m of mention[2].matchAll(ROSTER_ITEM_RE)) {
-      ghosts.push({ name: m[1], ghostId: m[2], ...(m[3] ? { command: m[3] } : {}) });
-    }
+    const ghosts = parseRosterItems(mention[2]);
     if (ghosts.length === 0) return null;
     return {
       body: content.slice(0, mention.index),

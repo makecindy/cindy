@@ -375,6 +375,8 @@
     "createFailedNotice": "Échec de la création de la tâche : {{message}}",
     "backToEdit": "Revenir à la modification",
     "retry": "Réessayer",
+    "changeModel": "Changer de modèle",
+    "useProjectFolder": "Utiliser le dossier du projet",
     "firstMessageNotSent": "Le premier message n'a pas été envoyé ; son contenu a été restauré dans la zone de saisie.",
     "attachmentsNotCarriedBack": "{{count}} pièce(s) jointe(s) n'ont pas pu être récupérée(s). Veuillez les ajouter à nouveau.",
     "pendingAttachmentsNotCarriedBack": "Les pièces jointes encore en cours de sélection ou d'envoi n'ont pas pu être récupérées. Veuillez les ajouter à nouveau.",
@@ -1075,6 +1077,7 @@
   },
   "worktreeRestore": {
     "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
+    "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
     "textPendingSnapshot": "Le worktree « {{name}} » de cette tâche contient un instantané de modifications non appliqué.",
     "restoreAction": "Restaurer le worktree",
     "applySnapshotAction": "Appliquer les modifications",

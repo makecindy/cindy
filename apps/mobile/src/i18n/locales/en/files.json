@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} matches · {{files}} files",
     "contentSummaryTruncated": " · Truncated at limit",
     "indexing": "Building file index…",
+    "partialNameSearch": "Searching only the first {{n}} files.",
+    "noPartialNameMatch": "No matching file names in the first {{n}} files searched.",
     "noNameMatch": "No matching file names.",
     "nameSearchPrompt": "Enter a keyword to search by file name.",
     "nameResultSummary": "{{n}} results · matched by name",

@@ -27,6 +27,7 @@ import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigi
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { rebaseDraftFromStorage } from '@/state/newMakerDraft';
 import {
   makeNewTaskSecondaryWindowRouteState,
   NEW_TASK_SECONDARY_WINDOW_TARGET,
@@ -100,6 +101,9 @@ export function SecondaryWindowBootGate() {
     }
     const newTaskDraftHint = parseNewTaskSecondaryWindowTarget(bootSessionId);
     if (newTaskDraftHint) {
+      // Prewarmed spare windows may have missed or throttled cross-window `storage` events
+      // while hidden; rebase persisted preferences before mounting `/cc-agent/new`.
+      rebaseDraftFromStorage();
       navigate(NEW_TASK_SECONDARY_WINDOW_TARGET, {
         replace: true,
         state: makeNewTaskSecondaryWindowRouteState(getBootDeviceId(), newTaskDraftHint),

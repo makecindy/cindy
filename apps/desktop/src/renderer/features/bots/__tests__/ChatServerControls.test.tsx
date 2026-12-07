@@ -35,7 +35,7 @@ vi.mock('../useBotGroupVoiceInput', () => {
 }) }; });
 
 const mocks = vi.hoisted(() => ({
-  status: vi.fn(), react: vi.fn(), reactors: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(),
+  status: vi.fn(), react: vi.fn(), reactors: vi.fn(), readers: vi.fn(), thread: vi.fn(), followThread: vi.fn(), reply: vi.fn(), createInvite: vi.fn(), previewInvite: vi.fn(), acceptInvite: vi.fn(),
   mask: vi.fn(), mentions: vi.fn(), refresh: vi.fn(), shareToMain: vi.fn(), ownerCurrent: true,
   owner: { dataOwnerId: 'account-a' as string | null, generation: 1 },
   materialize: vi.fn(async (files: readonly AttachedFile[]) => [...files]),
@@ -76,6 +76,7 @@ beforeEach(() => {
   mocks.mentions.mockResolvedValue({ ok: true, mentions: [{ messageId: 'question', sequence: '1' }], hasMore: false });
   mocks.react.mockResolvedValue({ ok: true });
   mocks.reactors.mockResolvedValue({ ok: true, reactors: [] });
+  mocks.readers.mockResolvedValue({ ok: true, readers: { messageId: 'm1', eligibleCount: 1, readCount: 0, listed: true, readers: [] } });
   mocks.thread.mockResolvedValue({ ok: true, root: message, replies: [], hasMore: false });
   mocks.createInvite.mockResolvedValue({ ok: true, link: 'cindy://chat-invite/test', expiresAt: '' });
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
@@ -651,6 +652,56 @@ describe('chat interaction controls', () => {
     expect(within(selfRow as HTMLElement).getByTestId('read-receipt').getAttribute('data-read')).toBe('true');
     const botRow = document.querySelector('[data-bot-group-message-id="r-bot"]')!;
     expect(botRow.querySelector('[data-message-reactions][data-inline]')).not.toBeNull();
+  });
+
+  // User bug report (2026-12-07 desktop thread merged self replies), unit tier:
+  // Minimal failing input: two consecutive self replies within 5 minutes (first read, second unread)
+  // followed by a masked self reply (starts its own block). Existing bare-thread test had only one self reply.
+  // Guards against rendering duplicate read marks under continued replies or tracking the stale head message.
+  it('keeps a single header read receipt per merged self block reflecting its latest reply and keeps masked blocks separate', async () => {
+    const room: BotGroupDetail = {
+      ...group,
+      id: 'thread-merged-read-receipt',
+      supportsMessageReaders: true,
+      members: [
+        ...group.members,
+        { botId: 'me', name: 'Chris', displayName: 'Chris', avatar: '', avatarColor: '', isSelf: true, status: 'active' },
+      ],
+    };
+    const t0 = 1_760_000_000_000;
+    mocks.thread.mockResolvedValue({
+      ok: true,
+      root: { ...message, id: 'root', createdAt: t0, content: 'Root prompt' },
+      replies: [
+        { ...message, id: 'r-self-1', sequence: 2, createdAt: t0 + 10_000, authorKind: 'user', isSelf: true, authorBotId: null, authorName: '', content: 'First line', readByOthers: true },
+        { ...message, id: 'r-self-2', sequence: 3, createdAt: t0 + 20_000, authorKind: 'user', isSelf: true, authorBotId: null, authorName: '', content: 'Second line', readByOthers: false },
+        {
+          ...message,
+          id: 'r-mask',
+          sequence: 4,
+          createdAt: t0 + 30_000,
+          authorKind: 'user',
+          isSelf: true,
+          authorBotId: null,
+          authorName: '',
+          content: 'Masked reply',
+          readByOthers: true,
+          maskAttribution: { self: { id: 'me', name: 'Chris', avatarUrl: null }, companion: { id: 'bot', name: 'Ann', avatarUrl: null }, sourceMessageId: 'root' },
+        },
+      ],
+      hasMore: false,
+    });
+    render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} />);
+    await screen.findByText('Masked reply');
+    const firstRow = document.querySelector('[data-bot-group-message-id="r-self-1"]') as HTMLElement;
+    const secondRow = document.querySelector('[data-bot-group-message-id="r-self-2"]') as HTMLElement;
+    const maskRow = document.querySelector('[data-bot-group-message-id="r-mask"]') as HTMLElement;
+    const mergedReceipt = within(firstRow).getByTestId('read-receipt');
+    expect(mergedReceipt.getAttribute('data-read')).toBe('false');
+    expect(within(secondRow).queryByTestId('read-receipt')).toBeNull();
+    fireEvent.click(mergedReceipt);
+    await waitFor(() => expect(mocks.readers).toHaveBeenCalledWith({ groupId: room.id, messageId: 'r-self-2' }));
+    expect(within(maskRow).getByTestId('read-receipt').getAttribute('data-read')).toBe('true');
   });
 
   // bot-group-chat.md §10「关注开关」: the server keeps the reader's last click.

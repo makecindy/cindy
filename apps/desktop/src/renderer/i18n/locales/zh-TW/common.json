@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "已關閉空閒時自動安裝更新",
       "autoUpdateSaveFailed": "儲存自動更新設定失敗",
       "analyticsLabel": "使用統計",
-      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。你的對話、檔案和提示詞都不在統計範圍內，未公開的模型名稱、管道名稱和服務位址也不會上傳。",
+      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。我們也會彙總插件的安裝來源、解除安裝、停用、啟用、使用及呼叫失敗情形，僅使用短期帳號代號避免重複計數。統計不會上傳你的對話、檔案、提示詞、搜尋字詞、錯誤詳細資訊，也不會上傳未公開的模型名稱、管道名稱和服務位址。",
       "analyticsEnabledToast": "已開啟使用統計",
       "analyticsDisabledToast": "已關閉使用統計",
       "analyticsSaveFailed": "儲存使用統計設定失敗",
@@ -4510,7 +4510,8 @@
           "updated": "已更新供應商",
           "saveFailed": "儲存失敗",
           "deleted": "已刪除供應商",
-          "deleteFailed": "刪除失敗"
+          "deleteFailed": "刪除失敗",
+          "credentialsNotWritten": "Cindy 桌面端正在使用設定，這個連線沒有完整儲存，可能缺少金鑰。請稍後打開它檢查，並重新填寫金鑰。"
         },
         "deleteConfirm": {
           "title": "刪除供應商？",
@@ -15711,6 +15712,14 @@
           "taskLabel": "{{title}}（{{id}}）",
           "untitledTask": "任務"
         },
+        "remoteAgent": {
+          "offlineNamed": "執行 Agent 的電腦「{{device}}」目前離線，這個任務暫時無法繼續。",
+          "accessDeniedNamed": "未獲准遠端存取電腦「{{device}}」，這個任務暫時無法繼續。",
+          "unresponsiveNamed": "執行 Agent 的電腦「{{device}}」多次未回應，呼叫已暫時暫停。",
+          "recoveryModelCommand": "傳送 /model 為目前任務更換模型，再重發這則訊息。",
+          "recoveryOpenTaskOrNew": "在 Cindy 裡開啟這個任務更換模型，或傳送 /new 開啟新任務。",
+          "recoveryOpenTask": "在 Cindy 裡開啟這個任務更換模型，再回到這裡重發這則訊息。"
+        },
         "outputLimit": {
           "usage": "本次模型請求已輸出 {{outputTokens}} tokens。",
           "usageWithReasoning": "本次模型請求已輸出 {{outputTokens}} tokens，其中 {{reasoningTokens}} tokens 用於思考。",
@@ -18252,6 +18261,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
+      "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "該任務的 worktree「{{name}}」有一份未應用的更改快照。",
       "restoreAction": "恢復 worktree",
       "applySnapshotAction": "恢復更改",
@@ -19505,6 +19515,11 @@
       "markedAsRead_one": "已將 {{count}} 筆執行記錄標為已讀",
       "markedAsRead_other": "已將 {{count}} 筆執行記錄標為已讀",
       "markAllReadFailed": "全部標記已讀失敗：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "遠端連線狀態已變更，請重試",
+        "gaveUp": "遠端電腦暫時無法連線，請檢查連線後重試",
+        "revoked": "對這台電腦的存取權已撤銷"
+      },
       "apiKeyDialog": {
         "title": "需要連線 Cindy AI",
         "description": "傳送訊息前需要先在「模型供應商」連線 Cindy AI，點選下方前往設定",
@@ -22625,6 +22640,7 @@
       "managementApiUnavailable": "Hub 管理 API 暫未就緒，請稍後再試",
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
       "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
+      "resultUnknown": "操作結果尚未確認，請先重新整理確認後再試一次。",
       "default": "操作失敗，請稍後重試"
     },
     "installPicker": {
@@ -23806,9 +23822,42 @@
         "emailSubject": "Cindy 退款申請 - {{orderId}}",
         "sendAction": "寄送退款申請",
         "gmailFallbackDescription": "退款申請中包含訂單資訊。開啟 Gmail 會將這些資訊分享給 Google，是否繼續？",
-        "emailBody": "您好，我想申請以下訂單的退款，請協助處理。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n付款金額：{{amount}}\n\n遇到的問題：\n（請簡單描述您遇到的情況）\n\n謝謝。",
+        "emailBody": "您好，我想申請以下訂單的退款，請協助處理。\n\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n付款金額：{{amount}}\n\n遇到的問題：\n{{reason}}\n\n謝謝。",
         "fields": {
           "amount": "付款金額"
+        }
+      },
+      "refundRequest": {
+        "title": "申請退款",
+        "progressTitle": "退款進度",
+        "viewAction": "查看進度",
+        "description": "請簡單說明退款原因。核查通過後，款項會原路退回，處理結果會透過電子郵件通知你。",
+        "reasonLabel": "退款原因",
+        "reasonPlaceholder": "例如：誤購、重複付款、功能不符合預期",
+        "submit": "提交申請",
+        "submitted": "退款申請已提交",
+        "submitFailed": "提交失敗，請稍後再試",
+        "notAvailable": "這筆訂單暫時無法申請退款",
+        "cancelAction": "撤回申請",
+        "canceled": "已撤回退款申請",
+        "cancelFailed": "撤回失敗，請稍後再試",
+        "status": {
+          "SUBMITTED": "退款審核中",
+          "WAITING_INVOICE_VOID": "等待作廢發票",
+          "REFUNDING": "退款處理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未通過",
+          "ESCALATED": "人工複核中",
+          "CANCELED": "已撤回"
+        },
+        "statusHint": {
+          "SUBMITTED": "已收到申請，正在核查，結果會透過電子郵件通知你。",
+          "WAITING_INVOICE_VOID": "這筆訂單已開立發票，需先作廢發票，完成後會自動退款。",
+          "REFUNDING": "退款已發起，正在等待支付管道入帳。",
+          "REFUNDED": "款項已原路退回。",
+          "REJECTED": "這次申請未通過。如有疑問，可補充說明後再次申請。",
+          "ESCALATED": "需要人工進一步核查，結果會透過電子郵件通知你。",
+          "CANCELED": "你已撤回這次申請。"
         }
       },
       "invoice": {
