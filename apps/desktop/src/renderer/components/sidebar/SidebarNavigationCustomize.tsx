@@ -54,8 +54,14 @@ const newDraft = (resetting = false): CustomizeDraft => ({
 export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomizeProps) {
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
-  const { sidebarVisible } = useGhostMainViews();
-  const defaultTopAppIds = sidebarVisible.filter(item => item.defaultAtTop).map(item => appEntryId(item.instanceId));
+  const { routeCapable, sidebarVisible } = useGhostMainViews();
+  const defaultTopAppIds = [
+    ...new Set(
+      [...routeCapable, ...sidebarVisible]
+        .filter((item) => item.defaultAtTop)
+        .map((item) => appEntryId(item.instanceId)),
+    ),
+  ];
   const prefs = useSidebarNavigationPrefs(dataOwnerId, defaultTopAppIds);
   const appIds = sidebarVisible.map((item) => item.instanceId);
   const apps = new Map(sidebarVisible.map((item) => [item.instanceId, item]));
@@ -111,7 +117,10 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
   const save = () => {
     const latest = getSidebarNavigationPrefs(dataOwnerId, defaultTopAppIds);
     const resolve = (id: SidebarNavigationEntryId) => isChecked(id, draft, latest);
-    const appEntries = appIds.map(appEntryId);
+    const toggledAppIds = [...draft.toggled.keys()].filter(
+      (id): id is SidebarNavigationAppEntryId => !isBuiltInEntry(id),
+    );
+    const appEntries = [...new Set([...appIds.map(appEntryId), ...toggledAppIds])];
     let order = latest.order;
     if (draft.resetting) {
       // Keep a reorder made after Reset. Otherwise let future default order apply.

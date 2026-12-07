@@ -184,7 +184,11 @@ function applyOverride(value: unknown, defaultTopAppIds: readonly SidebarNavigat
   };
 }
 
-function toOverride(prefs: SidebarNavigationPrefs, defaultTopAppIds: readonly SidebarNavigationAppEntryId[]): SidebarNavigationOverride {
+function toOverride(
+  prefs: SidebarNavigationPrefs,
+  defaultTopAppIds: readonly SidebarNavigationAppEntryId[],
+  editedAppIds?: readonly SidebarNavigationAppEntryId[],
+): SidebarNavigationOverride {
   const defaults = defaultPrefs();
   const override: SidebarNavigationOverride = {};
   if (
@@ -198,7 +202,8 @@ function toOverride(prefs: SidebarNavigationPrefs, defaultTopAppIds: readonly Si
     const selected = prefs.visible.includes(id);
     if (selected !== defaults.visible.includes(id)) visibility[id] = selected;
   }
-  for (const id of new Set([...prefs.appsAtTop, ...defaultTopAppIds])) {
+  const appIds = editedAppIds ? new Set(editedAppIds) : new Set([...prefs.appsAtTop, ...defaultTopAppIds]);
+  for (const id of appIds) {
     const selected = prefs.appsAtTop.includes(id);
     if (selected !== defaultTopAppIds.includes(id)) visibility[id] = selected;
   }
@@ -289,7 +294,7 @@ export function setSidebarNavigationPrefs(
   if (!owner) return false;
   const next = normalize(prefs);
   // Keep this window consistent even if the owner guard or storage refuses the write.
-  const override = toOverride(next, defaultTopAppIds);
+  const override = toOverride(next, defaultTopAppIds, options?.editedAppIds);
   if (options && !options.reset) {
     const previousVisibility = cachedOwner(owner).override.visibility ?? {};
     for (const id of validAppEntries(Object.keys(previousVisibility))) {

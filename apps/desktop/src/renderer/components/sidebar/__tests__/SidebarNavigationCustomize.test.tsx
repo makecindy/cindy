@@ -553,3 +553,59 @@ it('follows organization defaults, stores both override directions, and resets h
   fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
   expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({ 'app:_ns__acme__helper': false });
 });
+
+// PR #16328 review regression (unit/jsdom, configuration-and-overrides §2):
+// Production SidebarNavigationCustomize + sidebarNavigationPrefs; existing tests keep
+// sidebarVisible fixed until Done. Minimal failure: a plugin toggled in Customize leaves
+// sidebarVisible (while remaining routeCapable), or an untouched hidden default plugin sits
+// only in routeCapable during an edit or Reset.
+it('preserves pending plugin toggles that leave sidebarVisible and avoids writing false for untouched hidden defaults', () => {
+  const plain = { ...SITES, instanceId: '_root__helper', title: 'Public' };
+  const org = { ...SITES, instanceId: '_ns__acme__helper', title: 'Organization', defaultAtTop: true };
+  const hiddenOrg = { ...SITES, instanceId: '_ns__acme__hidden', title: 'HiddenOrg', defaultAtTop: true };
+
+  // 1) Non-default plugin with a saved true override: uncheck, hide in sidebar, then Done -> clears true override.
+  setSidebarNavigationPrefs(OWNER, {
+    order: [...defaults().order],
+    visible: [...defaults().visible],
+    appsAtTop: ['app:_root__helper'],
+  });
+  mainViewsMock.routeCapable = [plain, hiddenOrg];
+  mainViewsMock.sidebarVisible = [plain];
+  let view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public' }));
+  mainViewsMock.sidebarVisible = [];
+  view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
+  view.unmount();
+
+  // 2) Organization defaultAtTop plugin: uncheck, hide in sidebar (still routeCapable), then Done -> persists false override.
+  mainViewsMock.routeCapable = [org, hiddenOrg];
+  mainViewsMock.sidebarVisible = [org];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Organization' }));
+  mainViewsMock.sidebarVisible = [];
+  view.rerender(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  // 3) Untouched hidden org default (only in routeCapable): toggling another entry or Reset never writes false for it.
+  mainViewsMock.routeCapable = [hiddenOrg];
+  mainViewsMock.sidebarVisible = [];
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
+    visibility: { search: false, 'app:_ns__acme__helper': false },
+  });
+  view.unmount();
+
+  view = render(<SidebarNavigationCustomize onDone={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
+  fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
+  expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
+});
